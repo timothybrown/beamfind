@@ -1,0 +1,21 @@
+# Beamfind: udev rules for the bench's USBTMC instruments.
+#
+# Each rule gives one instrument's /dev/usbtmc* node, matched by USB vendor and
+# product ID, to group testgear with mode 0660, so the Beamfind service can open it
+# whether or not anyone is logged in at the machine's console. In order: the
+# Tektronix MSO2024B (0699:03a4), the Tektronix AFG2021 (0699:0349) and the
+# Keithley 2230-30-1 (05e6:2230).
+#
+# Install it as /etc/udev/rules.d/70-beamfind.rules, then reload the rules
+# (udevadm control --reload, then udevadm trigger) or replug the instruments.
+# The group testgear must exist (groupadd --system testgear), and the user the
+# service runs as must be in it (usermod -aG testgear <user>). The service runs
+# under that user's systemd manager, which only gets a new group when it restarts:
+# reboot, or log out fully (every session, with lingering off) and log in again.
+#
+# The serial DMM's FTDI port (/dev/ttyUSB*) needs no rule here. It belongs to the
+# distribution's serial group: uucp on Arch, dialout on Debian, Ubuntu and Fedora.
+# To use the DMM, the service's user must be in that group too.
+ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*", ATTRS{idVendor}=="0699", ATTRS{idProduct}=="03a4", GROUP="testgear", MODE="0660"
+ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*", ATTRS{idVendor}=="0699", ATTRS{idProduct}=="0349", GROUP="testgear", MODE="0660"
+ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*", ATTRS{idVendor}=="05e6", ATTRS{idProduct}=="2230", GROUP="testgear", MODE="0660"

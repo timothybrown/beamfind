@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+
+# install.sh sets uv_dir to the directory where it found uv.
+PATH="${uv_dir:+$uv_dir:}$HOME/.local/bin:$PATH"
+export PATH
+unset GIT_DIR
+
+pushed=
+while read -r oldrev newrev ref; do
+    if [ "$ref" = refs/heads/main ]; then
+        pushed=$newrev
+    fi
+done
+case "$pushed" in
+    *[!0]*) ;;
+    *) exit 0 ;; # no main update, or main was deleted
+esac
+
+# Git starts receive hooks in .git. Build from the checkout above it.
+CDPATH='' cd "$(dirname "$0")/../.."
+base="$HOME/.local/share/beamfind"
+. "$base/lib.sh"
+
+(umask 077; : >> "$base/deploy.lock")
+exec 9>>"$base/deploy.lock"
+flock -x 9
+# Stage what main points at now, not what this push reported: another push may have
+# moved it while this one waited for the lock (final review F18).
+if ! commit=$(git rev-parse --verify --quiet 'refs/heads/main^{commit}' 9>&-); then
+    printf '%s\n' 'main no longer exists, so nothing was staged' >&2
+    exit 0
+fi
+release=$(build_release "$commit" 9>&-)
+if links_to "$base/current" "$release" 9>&-; then
+    say_already_current "$release" 9>&-
+    exit 0
+fi
+switch_link "$base/pending" "$release" 9>&-
+# Release the lock before restart takes it again.
+exec 9>&-
+
+if beamfind restart; then
+    exit 0
+else
+    status=$?
+    case "$status" in
+        3|4) printf '%s\n' 'run `beamfind restart` when idle' >&2 ;;
+        *) exit "$status" ;;
+    esac
+fi

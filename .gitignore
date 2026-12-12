@@ -1,0 +1,27 @@
+# Local notes (a link outside the repository)
+/docs
+.DS_Store
+# Local research notes (review runs, prompts, logs, reports)
+/research/
+# Local development workspace (plans, briefs, reports)
+/.superpowers/
+
+# Claude Code: personal instructions and settings, and its worktrees
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/
+
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+build/
+.pytest-tmp/
+.pytest_cache/
+.ruff_cache/
+# Hypothesis's example database (tests/test_safety_property.py)
+.hypothesis/
+
+# The 2230 probe's reports, written where it runs
+probe-2230*.json

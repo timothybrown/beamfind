@@ -1,0 +1,113 @@
+                                                                     Commands Listed in Alphabetical Order
+
+
+
+                            DOWN moves the example level one step lower.
+
+                            DEF restores the example default of 2 V.
+
+
+                 Returns    An example reading, in volts.
+
+
+
+[SOURce:]VOLTage:LIMit[:LEVel]
+                            Example description text for a fixture entry. It stands in for the description
+                            of a real command and repeats none of it, so these words say nothing about any
+                            instrument. A second sentence wraps here so that the parser has several lines
+                            to skip before the first field.
+
+
+                   Group    Source
+
+
+                  Syntax    [SOURce:]VOLTage:LIMit[:LEVel] {<voltage>|MIN|MAX}
+                            [SOURce:]VOLTage:LIMit[:LEVel]?
+
+
+      Related Commands      INSTrument:SELect
+                            [SOURce:]VOLTage:LIMit:STATe
+
+
+              Arguments     <voltage> is the example value. This line and the next two are filler text
+                            written for the test fixture, in place of the argument notes of a real manual.
+                            They wrap over three lines, as the original layout does.
+                            MIN picks the example floor (0 V).
+
+                            MAX picks the example ceiling. Both words are shown here only so that the field
+                            keeps two paragraphs, as the layout needs.
+
+
+                Examples    VOLT:LIM 12
+
+                            VOLT:LIM? then reads back 12.0 in this example, which is
+                            the example limit from the line above.
+
+
+
+[SOURce:]VOLTage:LIMit:STATe
+                            Example description text for the second fixture entry, which starts near the foot
+                            of a page so that its fields fall on the next one. Nothing here comes from a real
+                            manual.
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                                  2-35
+Commands Listed in Alphabetical Order
+
+
+
+                   Group     Source
+
+
+                   Syntax    [SOURce:]VOLTage:LIMit:STATe {0|OFF|1|ON}
+                             [SOURce:]VOLTage:LIMit:STATe?
+
+
+       Related Commands      INSTrument:SELect
+                             [SOURce:]VOLTage:LIMit[:LEVel]
+
+
+               Arguments     0 or OFF leaves the example limit unused.
+
+                             1 or ON puts it to use.
+
+
+                Examples     VOLT:LIM:STAT 1
+
+
+
+[SOURce:]VOLTage:TRIGgered[:IMMediate]
+                             Example description text for the third fixture entry. Its lines are as long as a
+                             real entry's, so the page keeps its width. An example level of 2500000 μV is
+                             2.5 V; the μ is here so that the fixture is read as UTF-8 text. The rest of the
+                             paragraph is filler, written for the test, that runs on to a fifth line before
+                             it stops.
+
+
+                   Group     Source
+
+
+                   Syntax    [SOURce:]VOLTage:TRIGgered[:IMMediate] {<voltage>|MIN|MAX}
+                             [SOURce:]VOLTage:TRIGgered[:IMMediate]?
+
+
+       Related Commands      INSTrument:SELect
+
+
+               Arguments     <voltage> is the example value for the next trigger. This filler wraps onto two
+                             more lines, so that a field's value runs over several lines here as it does in
+                             the original layout.
+                             MIN picks the example floor.
+
+                             MAX picks the example ceiling.
+
+
+                Examples     VOLT:TRIG 2.5
+
+
+
+
+2-36                         Synthetic Fixture in the Layout of a Programmer Manual
+

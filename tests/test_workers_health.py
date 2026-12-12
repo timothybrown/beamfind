@@ -1,0 +1,1685 @@
+"""Instrument workers: opening, identity, generations, health and recovery (Design
+5.2, 13), and the kernel log lines that come with a USB fault.
+
+The worker here drives a real UsbtmcTransport over a SimKernelPort around a
+ScriptedDevice, so unplugging (``device.gone``), replugging and a wedged read behave as
+the kernel's do. Every wait is on an event or a condition the test controls, never on
+a sleep that hopes the worker got there first.
+"""
+
+import asyncio
+import json
+import logging
+import math
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+from conftest import FakeClock, FakeDriver, ScriptedDevice
+
+from beamfind.catalog.model import Catalog
+from beamfind.config import ChannelLimit, UnitConfig
+from beamfind.effects import Effect
+from beamfind.journal import Journal, public_id
+from beamfind.kernlog import MAX_LINES, kernel_lines
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.transports.base import (
+    AmbiguousIO,
+    DeadlineExceeded,
+    DeviceGone,
+    TransportError,
+)
+from beamfind.transports.discovery import DiscoveryError
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
+from beamfind.workers import (
+    Authority,
+    Health,
+    InstrumentWorker,
+    Priority,
+    Refused,
+    TransportFault,
+    UnitUnavailable,
+)
+
+pytestmark = pytest.mark.anyio
+
+MINI = Path(__file__).parent / "catalog" / "mini.json"
+
+# mini.json's entries plus what a driver's identity check and error collection read,
+# and the clean-up step a sequence sends.
+EXTRA_ENTRIES = [
+    {
+        "id": "common.idn",
+        "header": "*IDN?",
+        "page": "2-17",
+        "group": "Status",
+        "description": "Reads the identification.",
+        "pattern": "*IDN",
+        "query": {
+            "wire": "*IDN?",
+            "effect": "PASSIVE",
+            "reply": "line",
+            "verified_on_bench": "test",
+        },
+    },
+    {
+        "id": "system.error",
+        "header": "SYSTem:ERRor[:NEXT]",
+        "page": "2-45",
+        "group": "System",
+        "description": "Reads the oldest error in the queue.",
+        "pattern": "SYSTem:ERRor[:NEXT]",
+        "query": {
+            "wire": "SYSTEM:ERROR?",
+            "effect": "PASSIVE",
+            "reply": "line",
+            "internal": "read by the worker",
+            "verified_on_bench": "test",
+        },
+    },
+    {
+        "id": "system.local",
+        "header": "SYSTem:LOCal",
+        "page": "test",
+        "group": "System",
+        "description": "Returns the instrument to local control: a clean-up step.",
+        "pattern": "SYSTem:LOCal",
+        "set": {
+            "wire": "SYSTEM:LOCAL",
+            "effect": "CONFIGURE",
+            "internal": "sent by the driver's write framing",
+        },
+    },
+]
+
+IDN = b"KEITHLEY INSTRUMENTS,2230-30-1,1234567,1.15-1.03\n"
+# What the scripted 2230 answers. INSTRUMENT:COMBINE? isn't here: reading it wedges
+# the device (no reply; the read stalls it), which is how these tests get ambiguous I/O.
+SCRIPT = {
+    b"*IDN?\n": [(IDN, True)],
+    b"SYSTEM:ERROR?\n": [(b'0, "No error"\n', True)],
+    b"VOLTAGE?\n": [(b"5\n", True)],
+}
+
+READER = Authority("token-a", "session A", "none")
+PROMPT = Authority("token-a", "session A", "prompt")
+SAFE = Authority("token-a", "session A", "safe")
+CH1 = {"CH1": ChannelLimit(volts=5.0, amps=0.2)}
+WAIT_S = 5.0  # how long a test waits for something the worker must do
+NODE = "/dev/usbtmc1"
+USB_PATH = "1-8.4"
+
+
+def health_catalog() -> Catalog:
+    data = json.loads(MINI.read_text())
+    data["entries"] += EXTRA_ENTRIES
+    return Catalog.model_validate(data)
+
+
+class Rig:
+    """A started worker on a simulated 2230 port, with a FakeDriver that identifies
+    with ``*IDN?``.
+
+    Every open builds a new UsbtmcTransport (kept in ``transports``) around a new
+    SimKernelPort (kept in ``ports``), as ``open_usbtmc`` finds the device afresh. The
+    callbacks record each call in ``calls``, in order.
+    """
+
+    def __init__(
+        self,
+        journal_dir: Path,
+        unit: UnitConfig,
+        *,
+        driver: FakeDriver | None = None,
+        clock: FakeClock | None = None,
+        sleep=None,
+        kernel_log=None,
+        open_transport=None,
+        admit=None,
+        on_generation=None,
+    ) -> None:
+        self.clock = clock or FakeClock()
+        self.device = ScriptedDevice(SCRIPT, clock=self.clock.monotonic)
+        self.driver = driver or FakeDriver(idn_query="common.idn")
+        self.journal = Journal(journal_dir)
+        self.calls: list[tuple] = []
+        self.ports: list[SimKernelPort] = []
+        self.transports: list[UsbtmcTransport] = []
+        self._admit_hook = admit
+        self._on_generation_hook = on_generation
+        self.worker = InstrumentWorker(
+            unit,
+            self.driver,
+            open_transport or self.open_transport,
+            health_catalog(),
+            self.journal,
+            admit=self._admit,
+            authorize=lambda *args, **kwargs: self.calls.append(
+                ("authorize", *args[1:4])
+            ),
+            finished=lambda authority, unit, wrote: self.calls.append(
+                ("finished", authority.session, unit, wrote)
+            ),
+            on_generation=self._on_generation,
+            clock=self.clock.monotonic,
+            sleep=sleep or self.clock.sleep,
+            kernel_log=kernel_log or (lambda usb_path, since: []),
+        )
+
+    def open_transport(self) -> UsbtmcTransport:
+        def open_port() -> SimKernelPort:
+            port = SimKernelPort(
+                self.device, clock=self.clock.monotonic, sleep=self.clock.sleep
+            )
+            self.ports.append(port)
+            return port
+
+        transport = UsbtmcTransport(
+            open_port,
+            StbMode.NONE,
+            usb_path=USB_PATH,
+            node=NODE,
+            clock=self.clock.monotonic,
+            sleep=self.clock.sleep,
+        )
+        self.transports.append(transport)
+        return transport
+
+    def _admit(self, authority: Authority, unit: str) -> None:
+        self.calls.append(("admit", authority.session, unit))
+        if self._admit_hook is not None:
+            self._admit_hook(authority, unit)
+
+    def _on_generation(self, unit: str, generation: int) -> None:
+        self.calls.append(("on_generation", unit, generation))
+        if self._on_generation_hook is not None:
+            self._on_generation_hook(unit, generation)
+
+    def calls_to(self, name: str) -> list[tuple]:
+        return [call for call in self.calls if call[0] == name]
+
+    async def run(
+        self,
+        fn,
+        *,
+        authority: Authority = READER,
+        writes: bool = False,
+        priority: Priority = Priority.NORMAL,
+        allow_unhealthy: bool = False,
+        label: str = "test call",
+    ):
+        return await self.worker.submit(
+            fn,
+            label=label,
+            authority=authority,
+            writes=writes,
+            deadline_s=30.0,
+            priority=priority,
+            allow_unhealthy=allow_unhealthy,
+        )
+
+    async def safe(self, fn=None):
+        """A bench_safe item: route "safe", SAFE priority, past an unhealthy unit."""
+        return await self.run(
+            fn or self.driver.emergency_off,
+            authority=SAFE,
+            writes=True,
+            priority=Priority.SAFE,
+            allow_unhealthy=True,
+            label="bench_safe",
+        )
+
+    async def settle(self) -> None:
+        """Return once every item queued before now has finished (a JOB item runs after
+        them all). It opens the unit if it isn't open."""
+        await self.run(lambda ctx: None, priority=Priority.JOB)
+
+    async def idle(self) -> None:
+        """Wait until nothing is queued or running, without queueing anything."""
+        state = self.worker.state
+        await wait_until(lambda: state.queued == 0 and state.busy is None)
+
+    async def initialize(self) -> None:
+        self.worker.initialize()
+        await self.idle()
+
+    async def quarantine(self) -> None:
+        """Wedge the device with a query it never answers; recover quarantines it."""
+        self.driver.hooks["recover"] = lambda ctx, error: Health.QUARANTINED
+        with pytest.raises(AmbiguousIO):
+            await self.run(query("instrument.combine"))
+        assert self.worker.state.health is Health.QUARANTINED
+        del self.driver.hooks["recover"]
+
+
+async def wait_for(event: threading.Event) -> None:
+    assert await asyncio.to_thread(event.wait, WAIT_S), "timed out"
+
+
+async def wait_until(condition) -> None:
+    end = time.monotonic() + WAIT_S
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        await asyncio.sleep(0.001)
+
+
+def query(entry_id: str):
+    return lambda ctx: ctx.query(entry_id)
+
+
+def mark(driver: FakeDriver, text: str):
+    """A sequence that records itself in the driver's call list, to show the order."""
+    return lambda ctx: driver.calls.append(text)
+
+
+@dataclass
+class Noted:
+    """A sequence's result that carries notes, as a ToolResult does (Task 13)."""
+
+    value: object = None
+    notes: list[str] = field(default_factory=list)
+
+
+def writing_emergency_off(*, verified: bool):
+    """An emergency_off shaped like the 2230's (Task 15): clear, its own identity
+    check, then a write. With ``verified`` False it can't confirm the outputs off."""
+
+    def emergency_off(ctx):
+        ctx.transport.clear(ctx.deadline)
+        ctx.query("common.idn")
+        ctx.send("output.state", {"state": False})
+        if not verified:
+            return "unknown"
+        ctx.unit.off_verified = True
+        return "off"
+
+    return emergency_off
+
+
+@pytest.fixture
+async def make_rig(tmp_path, unit_config):
+    rigs: list[Rig] = []
+
+    def make(**options) -> Rig:
+        journal_dir = tmp_path / f"rig{len(rigs)}"
+        journal_dir.mkdir()
+        rig = Rig(journal_dir, unit_config(), **options)
+        rigs.append(rig)
+        rig.worker.start()
+        return rig
+
+    yield make
+    for rig in rigs:
+        await rig.worker.stop(drain_s=WAIT_S)
+        thread = rig.worker._thread
+        if thread is not None:
+            await asyncio.to_thread(thread.join, WAIT_S)
+            assert not thread.is_alive()
+
+
+# Start-up initialization
+
+
+async def test_initialize_runs_in_the_background(make_rig):
+    rig = make_rig()
+    reached, release = threading.Event(), threading.Event()
+
+    def held_identify(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+
+    rig.driver.hooks["identify"] = held_identify
+    assert rig.worker.initialize() is None  # it returns while identify is held
+    assert rig.worker.state.health is Health.INITIALIZING
+    await wait_for(reached)
+    assert rig.worker.state.health is Health.INITIALIZING
+    release.set()
+    await rig.idle()
+    state = rig.worker.state
+    assert state.health is Health.OK
+    assert state.generation == 1 and state.connected
+    assert rig.calls_to("on_generation") == [("on_generation", "supply", 1)]
+    assert rig.driver.calls == ["identify", "on_connect", "snapshot", "collect_errors"]
+    assert state.snapshot == {"source": "fake"} and state.snapshot_at is not None
+    assert rig.device.received == [b"*IDN?\n"]
+
+
+async def test_initialize_claims_no_lease(make_rig):
+    def lease_held(authority, unit):
+        raise PermissionError("supply is reserved by session B")
+
+    rig = make_rig(admit=lease_held)
+    await rig.initialize()
+    assert rig.worker.state.health is Health.OK
+    assert rig.calls_to("admit") == [] and rig.calls_to("finished") == []
+    assert "on_connect" in rig.driver.calls
+    # Its commands are the worker's own: no session.
+    assert {r["session_id"] for r in rig.journal.recent_audit(100)} == {None}
+
+
+async def test_initialize_queues_ahead_of_everything_else(make_rig):
+    rig = make_rig()
+    reached, release = threading.Event(), threading.Event()
+
+    def blocker(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+
+    order = []
+    first = asyncio.create_task(rig.run(blocker))
+    await wait_for(reached)
+    normal = asyncio.create_task(rig.run(lambda ctx: order.append("normal")))
+    await wait_until(lambda: rig.worker.state.queued == 1)
+    safe = asyncio.create_task(rig.safe(lambda ctx: order.append("safe")))
+    await wait_until(lambda: rig.worker.state.queued == 2)
+    rig.driver.hooks["snapshot"] = lambda ctx: order.append("start-up") or {}
+    rig.worker.initialize()
+    release.set()
+    await asyncio.gather(first, normal, safe)
+    assert order == ["start-up", "safe", "normal"]
+
+
+async def test_initialize_twice_is_an_error(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    with pytest.raises(RuntimeError, match="already"):
+        rig.worker.initialize()
+
+
+async def test_a_failed_start_up_leaves_the_unit_absent(make_rig):
+    rig = make_rig()
+    rig.device.gone = True
+    await rig.initialize()
+    state = rig.worker.state
+    assert state.health is Health.ABSENT
+    assert "DeviceGone" in state.health_reason
+    assert state.generation == 0 and not state.connected
+    assert rig.driver.calls == []
+
+
+async def test_a_start_up_that_fails_after_identity_leaves_the_unit_ok(make_rig):
+    rig = make_rig()
+
+    def snapshot_fails(ctx):
+        raise ValueError("unparseable reading")
+
+    rig.driver.hooks["snapshot"] = snapshot_fails
+    await rig.initialize()
+    state = rig.worker.state
+    assert state.health is Health.OK and state.connected
+    assert any("unparseable reading" in notice for notice in state.notices)
+
+
+# Identity before any write
+
+
+async def test_no_write_before_identify(make_rig):
+    rig = make_rig()
+
+    class Mismatch(Exception):
+        pass
+
+    def wrong_serial(ctx):
+        raise Mismatch("expected serial 1234567, found 7654321")
+
+    rig.driver.hooks["identify"] = wrong_serial
+    with pytest.raises(Mismatch):
+        await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
+    assert rig.device.received == [b"*IDN?\n"]
+    assert rig.ports[-1]._closed  # the transport was closed
+    state = rig.worker.state
+    assert not state.connected and state.health is Health.ABSENT
+    assert "expected serial 1234567" in state.health_reason
+    assert "on_connect" not in rig.driver.calls
+    # The next call opens afresh, and identifies again.
+    del rig.driver.hooks["identify"]
+    await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
+    assert len(rig.transports) == 2
+    assert rig.device.received == [b"*IDN?\n", b"*IDN?\n", b"VOLTAGE 1\n"]
+    assert rig.worker.state.health is Health.OK
+
+
+async def test_a_write_before_identity_is_refused(make_rig):
+    rig = make_rig()
+
+    def identify_writes(ctx):
+        ctx.send("system.local")
+
+    rig.driver.hooks["identify"] = identify_writes
+    with pytest.raises(Refused, match="identity"):
+        await rig.run(lambda ctx: None)
+    assert rig.device.received == [b"*IDN?\n"]
+
+
+async def test_open_from_a_later_submit_runs_on_connect(make_rig):
+    rig = make_rig()
+    rig.device.gone = True
+    await rig.initialize()
+    assert rig.worker.state.health is Health.ABSENT
+    rig.device.gone = False
+    await rig.run(mark(rig.driver, "sequence"))
+    assert rig.driver.calls == ["identify", "on_connect", "sequence", "collect_errors"]
+    state = rig.worker.state
+    assert state.health is Health.OK and state.generation == 1
+
+
+async def test_on_connect_once_per_generation(make_rig):
+    rig = make_rig()
+    await rig.run(mark(rig.driver, "first"))
+    await rig.run(mark(rig.driver, "second"))
+    assert rig.driver.calls.count("on_connect") == 1
+    rig.device.gone = True  # a replug: the old descriptor stays dead
+    rig.device.gone = False
+    with pytest.raises(DeviceGone):
+        await rig.run(query("source.voltage"))
+    await rig.run(mark(rig.driver, "third"))
+    calls = [c for c in rig.driver.calls if c != "collect_errors"]
+    assert calls == [
+        "identify",
+        "on_connect",
+        "first",
+        "second",
+        "identify",
+        "on_connect",
+        "third",
+    ]
+    assert rig.worker.state.generation == 2
+
+
+async def test_after_a_failed_on_connect_reads_run_and_writes_are_refused(make_rig):
+    rig = make_rig()
+    failures = [ValueError("the cap didn't read back")] * 4
+
+    def flaky_on_connect(ctx):
+        if failures:
+            raise failures.pop()
+
+    def standing() -> list[str]:
+        return [n for n in rig.worker.state.notices if "on_connect hasn't" in n]
+
+    rig.driver.hooks["on_connect"] = flaky_on_connect
+    # Read-only calls run, with a note that the set-up didn't complete.
+    for _ in range(2):
+        result = await rig.run(lambda ctx: Noted("read"))
+        assert result.value == "read"
+        assert any("on_connect" in n and "read back" in n for n in result.notes)
+    assert len(standing()) == 1  # one standing notice, journaled once
+    journaled = [
+        r
+        for r in rig.journal.recent_audit(100)
+        if r["type"] == "notice" and "on_connect" in r["detail"].get("notice", "")
+    ]
+    assert len(journaled) == 1
+    # A writing call retries on_connect first, and is refused when it fails again,
+    # naming what still turns the outputs off (ledger L310).
+    for _ in range(2):
+        with pytest.raises(Refused, match="read back") as refused:
+            await rig.run(mark(rig.driver, "write"), authority=PROMPT, writes=True)
+        assert "bench_safe still turns the outputs off" in refused.value.reason
+    # Once it succeeds, writing calls run, it isn't run again, and the notice goes.
+    await rig.run(mark(rig.driver, "write"), authority=PROMPT, writes=True)
+    await rig.run(mark(rig.driver, "again"), authority=PROMPT, writes=True)
+    calls = [c for c in rig.driver.calls if c != "collect_errors"]
+    assert calls == ["identify"] + ["on_connect"] * 5 + ["write", "again"]
+    assert standing() == []
+    assert rig.worker.state.generation == 1
+
+
+async def test_a_failed_on_connect_notice_goes_with_its_connection(make_rig):
+    rig = make_rig()
+
+    def on_connect_fails(ctx):
+        raise ValueError("the cap didn't read back")
+
+    rig.driver.hooks["on_connect"] = on_connect_fails
+    await rig.run(lambda ctx: None)
+    assert any("on_connect hasn't" in n for n in rig.worker.state.notices)
+    rig.device.gone = True
+    with pytest.raises(DeviceGone):
+        await rig.run(query("source.voltage"))
+    assert not any("on_connect hasn't" in n for n in rig.worker.state.notices)
+
+
+async def test_on_connect_writes_are_the_workers_own(make_rig):
+    rig = make_rig()
+
+    def install_a_cap(ctx):
+        ctx.send("system.local")  # stands in for the 2230's cap writes
+
+    rig.driver.hooks["on_connect"] = install_a_cap
+    await rig.run(query("source.voltage"), authority=PROMPT, writes=True)
+    # The caller wrote nothing: its lease isn't extended for the worker's writes.
+    assert rig.calls_to("finished") == [("finished", "token-a", "supply", False)]
+    sessions = {
+        r["command"]: r["session_id"]
+        for r in rig.journal.recent_audit(100)
+        if r["type"] == "command"
+    }
+    assert sessions == {
+        "*IDN?": None,
+        "SYSTEM:LOCAL": None,
+        "VOLTAGE?": public_id("token-a"),
+    }
+
+
+async def test_ensure_identified_returns_the_generation(make_rig):
+    rig = make_rig()
+    assert await rig.worker.ensure_identified() == 1
+    assert rig.driver.calls[:2] == ["identify", "on_connect"]
+    assert await rig.worker.ensure_identified() == 1
+    assert rig.driver.calls.count("identify") == 1
+    assert rig.calls_to("admit") == []
+    rig.device.gone = True
+    rig.device.gone = False
+    with pytest.raises(DeviceGone):
+        await rig.run(query("source.voltage"))
+    assert await rig.worker.ensure_identified() == 2
+
+
+# Unplugged or power-cycled (Review Focus 2)
+
+
+async def test_device_gone_after_commit(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    assert rig.worker.state.snapshot is not None
+
+    def fn(ctx):
+        op_id = ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+        ctx.unit.turned_on_by = {"CH1": op_id}
+        rig.device.gone = True  # unplugged at the point of no return
+        ctx.send("output.state", {"state": True})
+
+    with pytest.raises(DeviceGone) as raised:
+        await rig.run(fn, authority=PROMPT, writes=True)
+    [op] = rig.journal.operations()
+    assert op["status"] == "unknown"
+    assert op["generation"] == 1
+    state = rig.worker.state
+    assert state.health is Health.ABSENT and not state.connected
+    assert state.snapshot is None and state.snapshot_at is None
+    assert state.turned_on_by == {} and state.off_verified is False
+    assert raised.value.fault.usb_path == USB_PATH
+    sent_before = list(rig.device.received)
+
+    rig.device.gone = False
+    await rig.run(lambda ctx: None)
+    assert state.generation == 2
+    assert rig.calls_to("on_generation")[-1] == ("on_generation", "supply", 2)
+    assert state.snapshot is None
+    assert rig.device.received[len(sent_before) :] == [b"*IDN?\n"]
+    assert b"OUTPUT ON\n" not in rig.device.received  # never sent, never replayed
+    assert state.health is Health.OK
+
+
+async def test_device_gone_during_a_sequence_is_reported(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    rig.device.gone = True
+    with pytest.raises(DeviceGone) as raised:
+        await rig.run(query("source.voltage"))
+    fault = raised.value.fault
+    assert isinstance(fault, TransportFault)
+    assert (fault.unit, fault.node, fault.usb_path) == ("supply", NODE, USB_PATH)
+    assert fault.command == "VOLTAGE?"
+    assert "next call opens it again" in fault.tried
+    assert "USB cable" in fault.next_step
+    notes = "\n".join(raised.value.__notes__)
+    for part in ("supply", NODE, USB_PATH, "VOLTAGE?", fault.next_step):
+        assert part in notes
+    assert rig.worker.state.health is Health.ABSENT
+
+
+async def test_an_absent_device_is_reported_at_open(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    rig.device.gone = True
+    with pytest.raises(DeviceGone):
+        await rig.run(query("source.voltage"))
+    with pytest.raises(DeviceGone) as raised:  # still unplugged: the open fails
+        await rig.run(query("source.voltage"))
+    fault = raised.value.fault
+    assert fault.command is None and fault.usb_path == USB_PATH  # the last known path
+    assert rig.worker.state.health is Health.ABSENT
+    assert rig.worker.state.generation == 1
+
+
+async def test_a_discovery_error_at_open_is_caught(make_rig):
+    def two_matches():
+        raise DiscoveryError("2 USBTMC devices match 05e6:2230 serial '1234567'")
+
+    rig = make_rig(open_transport=two_matches)
+    with pytest.raises(DiscoveryError) as raised:
+        await rig.run(lambda ctx: None)
+    assert isinstance(raised.value.fault, TransportFault)
+    state = rig.worker.state
+    assert state.health is Health.ABSENT and "2 USBTMC devices" in state.health_reason
+    with pytest.raises(DiscoveryError):  # the worker still serves
+        await rig.run(lambda ctx: None)
+
+
+# Ambiguous I/O and recovery
+
+
+async def test_no_io_after_ambiguity_but_recover(make_rig):
+    driver = FakeDriver(idn_query="common.idn", error_query="system.error")
+
+    def recover(ctx, error):
+        ctx.transport.clear(ctx.deadline)
+        ctx.query("common.idn")
+        return Health.OK
+
+    driver.hooks["recover"] = recover
+    rig = make_rig(driver=driver)
+    await rig.initialize()
+    port = rig.ports[-1]
+    writes_before = len(port.writes)
+
+    def fn(ctx):
+        try:
+            ctx.query("instrument.combine")  # never answered: the device wedges
+        finally:
+            with ctx.cleanup():
+                ctx.send("system.local")
+
+    with pytest.raises(AmbiguousIO) as raised:
+        await rig.run(fn)
+    assert port.writes[writes_before:] == [b"INSTRUMENT:COMBINE?\n", b"*IDN?\n"]
+    assert port.clear_calls == 1 and port.stb_calls == 0
+    assert driver.recovered == [raised.value]
+    assert driver.calls[-2:] == ["collect_errors", "recover"]  # no collection after it
+    assert rig.worker.state.health is Health.OK
+    assert any("clean-up skipped" in note for note in raised.value.__notes__)
+    # Recovered, the unit serves the next call on the same connection.
+    assert await rig.run(query("source.voltage")) == "5"
+    assert rig.worker.state.generation == 1
+
+
+@pytest.mark.parametrize("safe_waiting", [False, True])
+async def test_a_queued_turn_off_skips_the_kernel_log(make_rig, safe_waiting):
+    """Final review F27 (ledger L238): the kernel-log read for a fault's report runs
+    journalctl on the worker's thread, for up to JOURNALCTL_TIMEOUT_S. With a
+    turn-off (a SAFE item, such as bench_safe) queued behind the faulting call, it is
+    skipped, so the turn-off isn't kept waiting; the report says why."""
+    seen = []
+    rig = make_rig(
+        kernel_log=lambda usb_path, since: seen.append(usb_path) or ["usb 1-8.4: reset"]
+    )
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.QUARANTINED
+    await rig.initialize()
+    reached, release = threading.Event(), threading.Event()
+
+    def held_then_lost(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+        return ctx.query("instrument.combine")  # never answered
+
+    call = asyncio.create_task(rig.run(held_then_lost))
+    await wait_for(reached)
+    if safe_waiting:
+        safe = asyncio.create_task(rig.safe(writing_emergency_off(verified=True)))
+        await wait_until(lambda: rig.worker.state.queued == 1)
+    release.set()
+    with pytest.raises(AmbiguousIO) as raised:
+        await call
+    lines = raised.value.fault.kernel_lines
+    if safe_waiting:
+        assert seen == []
+        [line] = lines
+        assert "a turn-off is waiting" in line
+        assert await safe == "off"
+    else:
+        assert seen == [USB_PATH]
+        assert lines == ("usb 1-8.4: reset",)
+
+
+async def test_ambiguous_io_carries_kernel_lines(make_rig):
+    lines = [
+        "2026-12-10T09:00:00+0000 labhost kernel: usb 1-8.4: reset high-speed USB device number 7 using xhci_hcd",
+        "2026-12-10T09:00:00+0000 labhost kernel: hub 1-8:1.0: port 4 disabled by hub (EMI?), re-enabling...",
+        "2026-12-10T09:00:01+0000 labhost kernel: usb 1-8.40: new full-speed USB device number 9 using xhci_hcd",
+        "2026-12-10T09:00:01+0000 labhost kernel: usb 1-8.6: reset high-speed USB device number 3 using xhci_hcd",
+        "2026-12-10T09:00:02+0000 labhost kernel: usbtmc 1-8.4:1.0: usbtmc_read: unable to read data, error -110",
+    ]
+    journal = "\n".join(lines)
+    argvs, seen = [], []
+
+    def kernel_log(usb_path, since):
+        seen.append((usb_path, since))
+        return kernel_lines(
+            usb_path, since, run=lambda argv: argvs.append(argv) or journal
+        )
+
+    rig = make_rig(kernel_log=kernel_log)
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.QUARANTINED
+    await rig.initialize()
+    with pytest.raises(AmbiguousIO) as raised:
+        await rig.run(query("instrument.combine"))
+    fault = raised.value.fault
+    assert fault.kernel_lines == (lines[0], lines[1], lines[4])
+    notes = raised.value.__notes__
+    assert all(any(line in note for note in notes) for line in fault.kernel_lines)
+    assert not any("1-8.40" in note or "1-8.6" in note for note in notes)
+    [(usb_path, since)] = seen
+    assert usb_path == USB_PATH
+    assert abs(since - time.time()) < 5  # a wall-clock time, not the fake monotonic
+    [argv] = argvs
+    assert argv[argv.index("--since") + 1] == f"@{math.floor(since)}"
+    assert fault.command == "INSTRUMENT:COMBINE?"
+    assert "quarantined" in fault.tried
+    assert "bench_safe" in fault.next_step
+    assert (fault.node, fault.hub) == (NODE, "1-8")
+
+
+async def test_ambiguity_in_error_collection_recovers_and_keeps_the_result(make_rig):
+    driver = FakeDriver(idn_query="common.idn", error_query="instrument.combine")
+    rig = make_rig(driver=driver)
+    result = await rig.run(query("source.voltage"))
+    assert result == "5"  # a plain string can't carry notes, so they're logged
+    assert driver.calls[-2:] == ["collect_errors", "recover"]
+    assert rig.ports[-1].clear_calls == 1
+    assert rig.worker.state.health is Health.OK
+
+
+async def test_after_a_commit_an_ambiguity_makes_the_outcome_unknown(make_rig):
+    rig = make_rig()
+
+    def fn(ctx):
+        ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+        try:
+            ctx.query("instrument.combine")
+        except AmbiguousIO:
+            pass  # a sequence that swallows it still can't claim "done"
+        ctx.set_outcome("done")
+
+    await rig.run(fn, authority=PROMPT, writes=True)
+    [op] = rig.journal.operations()
+    assert op["status"] == "unknown"
+    assert "AmbiguousIO" in op["outcome_detail"]["error"]
+
+
+async def test_commit_refuses_on_a_poisoned_transport(make_rig):
+    rig = make_rig()
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.QUARANTINED
+
+    def fn(ctx):
+        try:
+            ctx.query("instrument.combine")
+        except AmbiguousIO:
+            ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+
+    with pytest.raises(Refused, match="recovery"):
+        await rig.run(fn, authority=PROMPT, writes=True)
+    assert rig.journal.operations() == []
+
+
+async def test_a_failing_recover_quarantines(make_rig):
+    rig = make_rig()
+
+    def recover_breaks(ctx, error):
+        raise RuntimeError("bug in recover")
+
+    rig.driver.hooks["recover"] = recover_breaks
+    with pytest.raises(AmbiguousIO):
+        await rig.run(query("instrument.combine"))
+    state = rig.worker.state
+    assert state.health is Health.QUARANTINED and not state.connected
+
+
+async def test_quarantined_unit_refuses_but_safe_passes(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    await rig.quarantine()
+    state = rig.worker.state
+    assert not state.connected  # closed: a bench_safe item reopens it afresh
+    with pytest.raises(UnitUnavailable) as raised:
+        await rig.run(lambda ctx: None)
+    assert raised.value.state is state
+    assert re.fullmatch(
+        r"supply is quarantined since \d\d:\d\d:\d\d: .*INSTRUMENT:COMBINE\?.*;"
+        r" call bench_safe.*",
+        str(raised.value),
+    ), str(raised.value)
+    assert state.health_since is not None and "test call" in state.health_reason
+    with pytest.raises(ValueError, match="allow_unhealthy"):
+        await rig.run(lambda ctx: None, allow_unhealthy=True)
+    assert await rig.safe() == "off"
+    assert state.health is Health.OK  # it verified every output off
+
+
+async def test_a_quarantined_unit_refuses_at_submit_while_the_worker_is_busy(
+    make_rig,
+):
+    rig = make_rig()
+    await rig.initialize()
+    await rig.quarantine()
+    reached, release = threading.Event(), threading.Event()
+
+    def held_safe(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+        return rig.driver.emergency_off(ctx)
+
+    safe = asyncio.create_task(rig.safe(held_safe))
+    await wait_for(reached)
+    with pytest.raises(UnitUnavailable, match="quarantined"):  # at once, not queued
+        await rig.run(lambda ctx: None)
+    assert rig.worker.state.queued == 0
+    release.set()
+    assert await safe == "off"
+    assert [r for r in rig.journal.recent_audit(100) if r["type"] == "refused"] == []
+
+
+async def test_an_item_queued_before_the_quarantine_is_refused_at_dequeue(make_rig):
+    rig = make_rig()
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.QUARANTINED
+    await rig.initialize()
+    reached, release = threading.Event(), threading.Event()
+
+    def wedge(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+        ctx.query("instrument.combine")
+
+    ran = []
+    first = asyncio.create_task(rig.run(wedge))
+    await wait_for(reached)
+    queued = asyncio.create_task(rig.run(lambda ctx: ran.append("ran")))
+    await wait_until(lambda: rig.worker.state.queued == 1)
+    release.set()
+    with pytest.raises(AmbiguousIO):
+        await first
+    with pytest.raises(UnitUnavailable, match="quarantined"):
+        await queued
+    assert ran == []
+    [refusal] = [r for r in rig.journal.recent_audit(100) if r["type"] == "refused"]
+    assert refusal["detail"]["stage"] == "health"
+
+
+async def test_quarantine_survives_reopen(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    await rig.quarantine()
+    state = rig.worker.state
+    rig.device.gone = True
+    with pytest.raises(DeviceGone):  # bench_safe finds it unplugged
+        await rig.safe()
+    assert state.health is Health.QUARANTINED
+    assert any("stays quarantined" in notice for notice in state.notices)
+    rig.device.gone = False
+    with pytest.raises(UnitUnavailable, match="quarantined"):
+        await rig.run(lambda ctx: None)
+    # A bench_safe that reopens it but can't verify the outputs off doesn't end it.
+    rig.driver.hooks["emergency_off"] = lambda ctx: "unknown"
+    assert await rig.safe() == "unknown"
+    assert state.generation == 2 and state.health is Health.QUARANTINED
+    with pytest.raises(UnitUnavailable, match="quarantined"):
+        await rig.run(lambda ctx: None)
+
+
+async def test_safe_item_on_a_quarantined_unit_skips_identify_and_on_connect(
+    make_rig,
+):
+    rig = make_rig()
+    await rig.initialize()
+    await rig.quarantine()
+    # The quarantine closed the descriptor, so the replug isn't noticed by the
+    # worker: what it shows is that bench_safe works on the re-enumerated device,
+    # through a port opened on its new USB connection.
+    connection = rig.device.connection
+    rig.device.gone = True  # unplugged and plugged back in
+    rig.device.gone = False
+    assert rig.device.connection == connection + 1
+    ports_before = len(rig.ports)
+    mark_at = len(rig.driver.calls)
+    assert await rig.safe() == "off"
+    assert rig.driver.calls[mark_at:] == ["emergency_off", "collect_errors"]
+    [port] = rig.ports[ports_before:]  # one new port, on the new connection
+    assert port.clear_calls == 1 and not port._closed
+    assert all(old._closed for old in rig.ports[:ports_before])
+    state = rig.worker.state
+    assert state.health is Health.OK and state.generation == 2
+    # The next normal item identifies, then runs on_connect once.
+    mark_at = len(rig.driver.calls)
+    await rig.run(mark(rig.driver, "normal"))
+    await rig.run(mark(rig.driver, "again"))
+    calls = [c for c in rig.driver.calls[mark_at:] if c != "collect_errors"]
+    assert calls == ["identify", "on_connect", "normal", "again"]
+
+
+async def test_safe_item_on_a_healthy_unit_defers_on_connect(make_rig):
+    rig = make_rig()
+    await rig.safe(mark(rig.driver, "safe"))
+    await rig.run(mark(rig.driver, "normal"))
+    calls = [c for c in rig.driver.calls if c != "collect_errors"]
+    assert calls == ["identify", "safe", "on_connect", "normal"]
+
+
+async def test_wedged_unit_retries_one_reopen(make_rig):
+    rig = make_rig()
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.WEDGED
+    await rig.initialize()
+    with pytest.raises(AmbiguousIO):
+        await rig.run(query("instrument.combine"))
+    state = rig.worker.state
+    assert state.health is Health.WEDGED and not state.connected
+    since = state.health_since
+    # The device is still stalled: the reopen's identity check wedges again.
+    opened = len(rig.transports)
+    with pytest.raises(UnitUnavailable, match="supply is wedged since") as raised:
+        await rig.run(lambda ctx: None)
+    assert len(rig.transports) == opened + 1  # one reopen attempt
+    assert isinstance(raised.value.__cause__, AmbiguousIO)
+    assert state.health is Health.WEDGED and state.health_since == since
+    assert not state.connected
+    # The device comes back by itself: the next call's one attempt succeeds.
+    rig.device.stalled = False
+    await rig.run(mark(rig.driver, "normal"))
+    assert len(rig.transports) == opened + 2
+    assert state.health is Health.OK
+    assert rig.driver.calls[-3:] == ["on_connect", "normal", "collect_errors"]
+
+
+async def wedge_with(rig: Rig, health: Health) -> None:
+    """Make the unit QUARANTINED or WEDGED, with its transport closed."""
+    if health is Health.QUARANTINED:
+        await rig.quarantine()
+        return
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.WEDGED
+    with pytest.raises(AmbiguousIO):
+        await rig.run(query("instrument.combine"))
+    del rig.driver.hooks["recover"]
+    assert rig.worker.state.health is Health.WEDGED
+
+
+@pytest.mark.parametrize("health", [Health.QUARANTINED, Health.WEDGED])
+async def test_bench_safe_retries_after_one_that_couldnt_verify_off(make_rig, health):
+    rig = make_rig()
+    await rig.initialize()
+    await wedge_with(rig, health)
+    state = rig.worker.state
+    rig.driver.hooks["emergency_off"] = writing_emergency_off(verified=False)
+    assert await rig.safe() == "unknown"
+    assert state.health is health and state.connected  # left open, unidentified
+    rig.driver.hooks["emergency_off"] = writing_emergency_off(verified=True)
+    received = len(rig.device.received)
+    assert await rig.safe() == "off"
+    assert rig.device.received[received:] == [b"*IDN?\n", b"OUTPUT OFF\n"]
+    assert state.health is Health.OK
+    assert rig.device.received.count(b"OUTPUT OFF\n") == 2
+
+
+async def test_bench_safe_retries_after_one_that_overran_its_deadline(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    await rig.quarantine()
+
+    def overrun(ctx):
+        ctx.transport.clear(ctx.deadline)
+        ctx.query("common.idn")
+        rig.clock.now += 100  # past the deadline: the write isn't sent
+        ctx.send("output.state", {"state": False})
+
+    rig.driver.hooks["emergency_off"] = overrun
+    with pytest.raises(DeadlineExceeded):
+        await rig.safe()
+    assert rig.worker.state.connected
+    rig.driver.hooks["emergency_off"] = writing_emergency_off(verified=True)
+    assert await rig.safe() == "off"
+    assert rig.worker.state.health is Health.OK
+
+
+async def test_bench_safe_retries_after_one_whose_caller_left_after_the_open(
+    make_rig,
+):
+    reached, release = threading.Event(), threading.Event()
+    hold = []
+
+    def held_open(unit, generation):
+        if hold:
+            reached.set()
+            assert release.wait(WAIT_S)
+
+    rig = make_rig(on_generation=held_open)
+    await rig.initialize()
+    await rig.quarantine()
+    rig.driver.hooks["emergency_off"] = writing_emergency_off(verified=True)
+    hold.append(True)
+    first = asyncio.create_task(rig.safe())
+    await wait_for(reached)  # bench_safe has opened the unit
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first  # the item is marked cancelled before the worker goes on
+    hold.clear()
+    release.set()
+    await rig.idle()
+    state = rig.worker.state
+    assert state.connected and state.health is Health.QUARANTINED
+    assert "emergency_off" not in rig.driver.calls  # it never got that far
+    assert await rig.safe() == "off"
+    assert state.health is Health.OK
+
+
+def turning_off(ctx):
+    """bench_safe's sequence as Task 19 dispatches it: emergency_off's shape (clear,
+    its own identity check, then the write) where the worker delegated identity,
+    otherwise make_safe's (the write alone, the worker having identified it)."""
+    if ctx.identity_delegated:
+        ctx.transport.clear(ctx.deadline)
+        ctx.query("common.idn")
+    ctx.send("output.state", {"state": False})
+    ctx.unit.off_verified = True
+    return Noted("off")
+
+
+async def leave_a_stale_connection(rig: Rig, health: Health) -> None:
+    """Leave the unit ``health`` with its transport open, then replug the device, so
+    the open descriptor is on the old USB connection (ruling: Task 19's in-item
+    reopen). A quarantined or wedged unit keeps its transport open after a bench_safe
+    that couldn't verify the outputs off."""
+    await rig.initialize()
+    if health is not Health.OK:
+        await wedge_with(rig, health)
+        rig.driver.hooks["emergency_off"] = writing_emergency_off(verified=False)
+        assert await rig.safe() == "unknown"
+        del rig.driver.hooks["emergency_off"]
+    state = rig.worker.state
+    assert state.connected and state.health is health
+    rig.device.gone = True  # unplugged and plugged back in
+    rig.device.gone = False
+
+
+@pytest.mark.parametrize("health", [Health.OK, Health.QUARANTINED, Health.WEDGED])
+async def test_bench_safe_reopens_a_stale_connection_once(make_rig, health):
+    """Controller ruling (carried from Task 12): a bench_safe item that meets
+    DeviceGone on a connection opened before it (a USB replug since) reopens once
+    within the item and goes on, so one bench_safe turns the outputs off; identity
+    still comes first on the new connection: the worker's on a healthy unit, the
+    driver's (after its clear) on a quarantined or wedged one."""
+    rig = make_rig()
+    await leave_a_stale_connection(rig, health)
+    state = rig.worker.state
+    generation = state.generation
+    opened = len(rig.transports)
+    received = len(rig.device.received)
+    result = await rig.safe(turning_off)
+    assert result.value == "off"
+    assert len(rig.transports) == opened + 1  # one reopen
+    assert state.generation == generation + 1
+    assert rig.calls_to("on_generation")[-1] == (
+        "on_generation",
+        "supply",
+        generation + 1,
+    )
+    # Nothing reached the device on the stale descriptor; on the new one, identity
+    # came before the write.
+    assert rig.device.received[received:] == [b"*IDN?\n", b"OUTPUT OFF\n"]
+    if health is Health.OK:
+        assert "identify" in rig.driver.calls  # the worker's
+    else:
+        assert rig.ports[-1].clear_calls == 1  # the clear went to the new connection
+    assert any("reopened it once" in note for note in result.notes)
+    assert state.health is Health.OK and state.connected
+    # on_connect waits for the next item that isn't bench_safe's.
+    mark_at = len(rig.driver.calls)
+    await rig.run(mark(rig.driver, "normal"))
+    calls = [c for c in rig.driver.calls[mark_at:] if c != "collect_errors"]
+    expected = ["on_connect", "normal"] if health is Health.OK else ["identify"]
+    assert calls[: len(expected)] == expected
+
+
+async def test_bench_safe_reopens_only_once_and_reports_a_device_still_gone(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    rig.device.gone = True  # unplugged, and not back
+    opened = len(rig.transports)
+    with pytest.raises(DeviceGone) as raised:
+        await rig.safe(turning_off)
+    assert len(rig.transports) == opened + 1  # the one reopen, which failed
+    state = rig.worker.state
+    assert state.health is Health.ABSENT and not state.connected
+    notes = "\n".join(raised.value.__notes__)
+    assert "reopened it once" in notes
+    assert "next step:" in notes  # the fault report
+
+
+def reopen_notices(rig: Rig) -> list[str]:
+    return [
+        r["detail"]["notice"]
+        for r in rig.journal.recent_audit(500)
+        if r["type"] == "notice" and "reopened it once" in r["detail"].get("notice", "")
+    ]
+
+
+@pytest.mark.parametrize("health", [Health.OK, Health.QUARANTINED])
+async def test_bench_safe_journals_its_reopen(make_rig, health):
+    """Review round 1 of Task 19 (R46): the in-item reopen is in the audit log as a
+    notice, not only in the result's notes and the service log. A healthy unit never
+    passes through ABSENT, so no health change records it."""
+    rig = make_rig()
+    await leave_a_stale_connection(rig, health)
+    result = await rig.safe(turning_off)
+    assert result.value == "off"
+    [notice] = reopen_notices(rig)
+    assert "supply" in notice and "bench_safe" in notice
+    assert notice not in rig.worker.state.notices  # an event, not a standing notice
+
+
+async def test_a_failed_reopen_reports_the_command_the_stale_connection_lost(
+    make_rig,
+):
+    """Review round 1 of Task 19 (R46): when the one reopen fails too, the fault
+    report still names the command in flight when the stale connection failed."""
+    rig = make_rig()
+    await rig.initialize()
+    rig.device.gone = True  # unplugged, and not back
+    with pytest.raises(DeviceGone) as raised:
+        await rig.safe(turning_off)
+    notes = "\n".join(raised.value.__notes__)
+    assert "command in flight: OUTPUT OFF" in notes
+    assert raised.value.fault.command == "OUTPUT OFF"
+    assert len(reopen_notices(rig)) == 1
+
+
+async def test_bench_safe_does_not_reopen_a_connection_it_opened(make_rig):
+    """A device lost on the connection the item opened itself is gone: no retry."""
+    rig = make_rig()
+    await rig.initialize()
+    await rig.quarantine()  # closes the transport
+    calls = []
+
+    def lost_on_the_new_connection(ctx):
+        calls.append("ran")
+        rig.device.gone = True
+        return turning_off(ctx)
+
+    with pytest.raises(DeviceGone):
+        await rig.safe(lost_on_the_new_connection)
+    assert calls == ["ran"]
+    assert rig.worker.state.health is Health.QUARANTINED
+
+
+async def test_a_normal_item_does_not_reopen_a_stale_connection(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    rig.device.gone = True
+    rig.device.gone = False
+    opened = len(rig.transports)
+    with pytest.raises(DeviceGone):
+        await rig.run(query("source.voltage"))
+    assert len(rig.transports) == opened  # no reopen within the item
+    assert rig.worker.state.health is Health.ABSENT
+
+
+async def test_identity_delegated_only_for_bench_safe_on_an_unhealthy_unit(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    seen = []
+    await rig.run(lambda ctx: seen.append(ctx.identity_delegated))
+    await rig.safe(lambda ctx: seen.append(ctx.identity_delegated))
+    await rig.quarantine()
+    await rig.safe(lambda ctx: seen.append(ctx.identity_delegated))
+    assert seen == [False, False, True]
+
+
+# Draining: bench_safe still runs (ruling R36: turning off is never blocked by a
+# condition that isn't a safety problem)
+
+
+async def test_bench_safe_runs_while_draining(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    reached, release = threading.Event(), threading.Event()
+
+    def held(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+
+    running = asyncio.create_task(rig.run(held))
+    await wait_for(reached)
+    order = []
+    queued_normal = asyncio.create_task(rig.run(lambda ctx: order.append("normal")))
+    queued_safe = asyncio.create_task(rig.safe(lambda ctx: order.append("safe 1")))
+    await wait_until(lambda: rig.worker.state.queued == 2)
+    rig.worker.drain()
+    with pytest.raises(UnitUnavailable, match="restarting"):
+        await queued_normal  # cancelled by the drain
+    with pytest.raises(UnitUnavailable, match="restarting"):
+        await rig.run(lambda ctx: order.append("refused"))
+    later_safe = asyncio.create_task(rig.safe(lambda ctx: order.append("safe 2")))
+    await wait_until(lambda: rig.worker.state.queued == 2)
+    release.set()
+    await running
+    await queued_safe
+    await later_safe
+    assert order == ["safe 1", "safe 2"]
+
+
+async def test_bench_safe_queued_during_stop_runs_before_the_worker_ends(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    reached, release = threading.Event(), threading.Event()
+
+    def held(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+
+    running = asyncio.create_task(rig.run(held))
+    await wait_for(reached)
+    stopping = asyncio.create_task(rig.worker.stop(drain_s=WAIT_S))
+    await wait_until(lambda: rig.worker.draining)
+    order = []
+    safe = asyncio.create_task(rig.safe(lambda ctx: order.append("safe")))
+    await wait_until(lambda: rig.worker.state.queued >= 1)
+    release.set()
+    await running
+    await safe
+    assert await stopping is True
+    assert order == ["safe"]
+    # Once the worker has stopped, nothing runs, bench_safe's items included.
+    with pytest.raises(UnitUnavailable, match="restarting"):
+        await rig.safe(lambda ctx: order.append("too late"))
+    assert order == ["safe"]
+
+
+async def test_a_bench_safe_submitted_as_the_stop_marker_is_taken_is_refused(make_rig):
+    """Review round 1 of Task 19 (R46), the race ``_end_of_queue`` closes: a bench_safe
+    submitted after stop()'s marker has left the queue, but before the worker has
+    marked itself stopped, is refused (the service is restarting) instead of waiting
+    for ever, and nothing runs after the marker."""
+    rig = make_rig()
+    await rig.initialize()
+    worker = rig.worker
+    taken, submitted = threading.Event(), threading.Event()
+    real_get = worker._queue.get
+
+    def get(*args, **kwargs):
+        entry = real_get(*args, **kwargs)
+        if entry[2] is None and not taken.is_set():
+            taken.set()  # the marker is out of the queue; the worker isn't stopped
+            assert submitted.wait(WAIT_S)
+        return entry
+
+    worker._queue.get = get
+    # The idle worker is waiting in the real get(); one item brings it back to the
+    # loop, whose next get() is this one.
+    await rig.run(lambda ctx: None)
+    stopping = asyncio.create_task(worker.stop(drain_s=WAIT_S))
+    await wait_for(taken)
+    ran = []
+    late = asyncio.create_task(rig.safe(lambda ctx: ran.append("safe")))
+    await wait_until(lambda: worker.state.queued == 1)  # it got into the queue
+    submitted.set()
+    async with asyncio.timeout(WAIT_S):
+        with pytest.raises(UnitUnavailable, match="restarting"):
+            await late
+        assert await stopping is True
+    assert ran == []
+    assert worker.state.queued == 0
+
+
+async def test_stop_counts_a_bench_safe_still_running_as_unfinished(make_rig, caplog):
+    """Review round 1 of Task 19 (R46): bench_safe runs during a drain (ruling R36)
+    and never commits. One still turning the unit off when the drain time runs out
+    is unfinished: stop returns False and says so in the service log, and its
+    caller is told the outputs are unknown."""
+    rig = make_rig()
+    await rig.initialize()
+    reached, release = threading.Event(), threading.Event()
+
+    def held(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+        return "off"
+
+    safe = asyncio.create_task(rig.safe(held))
+    await wait_for(reached)
+    caplog.set_level(logging.ERROR, logger="beamfind.workers")
+    try:
+        assert await rig.worker.stop(drain_s=1.0) is False
+    finally:
+        release.set()
+    with pytest.raises(UnitUnavailable, match="bench_safe") as raised:
+        await safe
+    assert "unknown" in str(raised.value)
+    assert "outputs off" in rig.worker.unfinished  # Task 22: why, for the daemon
+    assert "journaled" not in rig.worker.unfinished
+    [record] = [
+        r
+        for r in caplog.records
+        if r.name == "beamfind.workers" and "bench_safe" in r.getMessage()
+    ]
+    assert record.levelno == logging.ERROR
+
+
+async def test_start_up_racing_an_item_that_loses_the_device_ends_ok(make_rig):
+    rig = make_rig()
+    reached, release = threading.Event(), threading.Event()
+
+    def held(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+        try:
+            ctx.query("source.voltage")  # the device is gone: DeviceGone
+        finally:
+            rig.device.gone = False  # back before start-up opens it
+
+    task = asyncio.create_task(rig.run(held))
+    await wait_for(reached)
+    rig.worker.initialize()
+    rig.device.gone = True
+    release.set()
+    with pytest.raises(DeviceGone):
+        await task
+    await rig.idle()
+    state = rig.worker.state
+    assert state.connected and state.generation == 2
+    assert state.health is Health.OK
+    await rig.run(
+        lambda ctx: ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1),
+        authority=PROMPT,
+        writes=True,
+    )
+    [op] = rig.journal.operations()
+    assert op["generation"] == 2
+
+
+async def test_commit_refuses_after_the_device_went_away(make_rig):
+    rig = make_rig()
+
+    def fn(ctx):
+        rig.device.gone = True
+        try:
+            ctx.query("source.voltage")
+        except DeviceGone:
+            ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+
+    with pytest.raises(Refused, match="went away"):
+        await rig.run(fn, authority=PROMPT, writes=True)
+    assert rig.journal.operations() == []
+    assert rig.calls_to("authorize") == []
+
+
+# Health
+
+
+async def test_health_changes_set_reason_since_and_a_notice(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    state = rig.worker.state
+    assert state.health is Health.OK and state.health_since is not None
+    before = time.time()
+    rig.device.gone = True
+    with pytest.raises(DeviceGone):
+        await rig.run(query("source.voltage"))
+    assert state.health is Health.ABSENT
+    assert before <= state.health_since <= time.time()
+    assert "test call" in state.health_reason
+    notices = [r for r in rig.journal.recent_audit(100) if r["type"] == "notice"]
+    assert [(n["detail"]["previous"], n["detail"]["health"]) for n in notices] == [
+        ("initializing", "ok"),
+        ("ok", "absent"),
+    ]
+
+
+def recording_sleep(clock: FakeClock, sleeps: list, received: list | None = None):
+    """A fake sleep that records each wait (with how many messages the device had
+    received by then) and advances ``clock``."""
+
+    def sleep(seconds: float) -> None:
+        sleeps.append((seconds, None if received is None else len(received)))
+        clock.sleep(seconds)
+
+    return sleep
+
+
+async def test_waits_before_first_query_after_an_incomplete_intent(make_rig):
+    clock, sleeps = FakeClock(), []
+    driver = FakeDriver(idn_query="common.idn", startup_wait_s=0.2)
+    received: list = []
+    rig = make_rig(
+        driver=driver, clock=clock, sleep=recording_sleep(clock, sleeps, received)
+    )
+    rig.device.received = received
+    rig.journal.intent(
+        rig.journal.new_op_id(),
+        session=None,
+        label="earlier run",
+        unit="supply",
+        generation=1,
+        effect=Effect.ENERGIZE,
+        route="prompt",
+        grant_id=None,
+        channels=["CH1"],
+        values={"CH1": {"volts": 5.0, "amps": 0.2}},
+        detail={},
+    )
+    await rig.initialize()
+    assert sleeps == [(0.2, 0)]  # before the first query
+    assert rig.device.received[0] == b"*IDN?\n"
+    # Only before the first query: a reopen doesn't wait again.
+    rig.device.gone = True
+    rig.device.gone = False
+    with pytest.raises(DeviceGone):
+        await rig.run(query("source.voltage"))
+    await rig.run(lambda ctx: None)
+    assert sleeps == [(0.2, 0)]
+
+
+async def test_no_wait_without_an_incomplete_intent_for_the_unit(make_rig):
+    clock, sleeps = FakeClock(), []
+    driver = FakeDriver(idn_query="common.idn", startup_wait_s=0.2)
+    rig = make_rig(driver=driver, clock=clock, sleep=recording_sleep(clock, sleeps))
+    rig.journal.intent(
+        rig.journal.new_op_id(),
+        session=None,
+        label="earlier run",
+        unit="scope",
+        generation=1,
+        effect=Effect.ENERGIZE,
+        route="prompt",
+        grant_id=None,
+        channels=[],
+        values={},
+        detail={},
+    )
+    await rig.initialize()
+    assert sleeps == []
+    assert rig.worker.state.health is Health.OK
+
+
+async def test_a_failed_on_generation_closes_the_connection(make_rig):
+    def revoke_fails(unit, generation):
+        raise RuntimeError("couldn't revoke the grants")
+
+    rig = make_rig(on_generation=revoke_fails)
+    with pytest.raises(RuntimeError, match="revoke"):
+        await rig.run(lambda ctx: None)
+    state = rig.worker.state
+    assert not state.connected and state.health is Health.ABSENT
+    assert rig.device.received == []  # nothing was sent on it
+    assert rig.ports[-1]._closed
+
+
+async def test_recover_ok_on_a_still_poisoned_transport_is_wedged(make_rig):
+    rig = make_rig()
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.OK  # it cleared nothing
+    with pytest.raises(AmbiguousIO) as raised:
+        await rig.run(query("instrument.combine"))
+    state = rig.worker.state
+    assert state.health is Health.WEDGED and not state.connected
+    assert "still needs recovery" in raised.value.fault.tried
+
+
+async def test_wedging_again_while_quarantined_stays_quarantined(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    await rig.quarantine()
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.WEDGED
+
+    def turn_off_without_clearing(ctx):
+        ctx.query("source.voltage")  # the device is still stalled: the write fails
+
+    with pytest.raises(AmbiguousIO):
+        await rig.safe(turn_off_without_clearing)
+    state = rig.worker.state
+    assert state.health is Health.QUARANTINED
+    assert any("wedged again" in notice for notice in state.notices)
+
+
+async def test_a_failed_safe_item_on_a_quarantined_unit_reads_no_error_queue(
+    make_rig,
+):
+    driver = FakeDriver(idn_query="common.idn", error_query="system.error")
+    rig = make_rig(driver=driver)
+    await rig.initialize()
+    await rig.quarantine()
+
+    class Mismatch(Exception):
+        pass
+
+    def wrong_device(ctx):
+        ctx.transport.clear(ctx.deadline)
+        raise Mismatch("expected serial 1234567, found 7654321")
+
+    driver.hooks["emergency_off"] = wrong_device
+    received = len(rig.device.received)
+    with pytest.raises(Mismatch):
+        await rig.safe()
+    assert rig.device.received[received:] == []  # not even the error queue
+    assert rig.worker.state.health is Health.QUARANTINED
+
+
+async def test_safe_item_on_a_wedged_unit_skips_identify(make_rig):
+    rig = make_rig()
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.WEDGED
+    await rig.initialize()
+    with pytest.raises(AmbiguousIO):
+        await rig.run(query("instrument.combine"))
+    mark_at = len(rig.driver.calls)
+    assert await rig.safe() == "off"
+    assert rig.driver.calls[mark_at:] == ["emergency_off", "collect_errors"]
+    assert rig.worker.state.health is Health.OK  # it verified every output off
+
+
+async def test_commit_refuses_while_the_unit_isnt_ok(make_rig):
+    rig = make_rig()
+    reached, release = threading.Event(), threading.Event()
+
+    def held_then_energize(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+        ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+
+    task = asyncio.create_task(
+        rig.run(held_then_energize, authority=PROMPT, writes=True)
+    )
+    await wait_for(reached)
+    rig.worker.initialize()  # INITIALIZING while the call is still preparing
+    release.set()
+    with pytest.raises(Refused, match="initializing"):
+        await task
+    assert rig.journal.operations() == []
+    await rig.idle()
+    assert rig.worker.state.health is Health.OK
+
+
+async def test_the_start_up_item_logs_its_failure(make_rig, caplog):
+    rig = make_rig()
+    rig.device.gone = True
+    with caplog.at_level(logging.WARNING, logger="beamfind.workers"):
+        rig.worker.initialize()
+        # Logged as the item is handed over, just after the worker stops being busy.
+        await wait_until(lambda: "start-up failed: DeviceGone" in caplog.text)
+    assert "next step:" in caplog.text  # the fault report, from the error's notes
+
+
+# Kernel log lines
+
+
+def test_kernel_lines_device_and_hub_only():
+    lines = [
+        "2026-12-10T09:00:00+0000 labhost kernel: usb 1-8.4: USB disconnect, device number 7",
+        "2026-12-10T09:00:00+0000 labhost kernel: usb 1-8.40: new full-speed USB device",
+        "2026-12-10T09:00:00+0000 labhost kernel: usb 1-8.6: reset high-speed USB device",
+        "2026-12-10T09:00:01+0000 labhost kernel: hub 1-8:1.0: over-current condition",
+        "2026-12-10T09:00:01+0000 labhost kernel: usb 1-8-port4: Cannot enable. Maybe the USB cable is bad?",
+        "2026-12-10T09:00:02+0000 labhost kernel: usbtmc 1-8.4:1.0: usbtmc_read: error -110",
+        "2026-12-10T09:00:02+0000 labhost kernel: usb 1-7: new high-speed USB device",
+    ]
+    argvs = []
+    kept = kernel_lines(
+        "1-8.4", 1765357200.7, run=lambda argv: argvs.append(argv) or "\n".join(lines)
+    )
+    assert kept == [lines[0], lines[3], lines[4], lines[5]]
+    assert argvs == [
+        [
+            "journalctl",
+            "-k",
+            "--since",
+            "@1765357200",
+            "-o",
+            "short-iso",
+            "--no-pager",
+        ]
+    ]
+
+
+def test_kernel_lines_keeps_at_most_the_last_twenty():
+    lines = [
+        f"2026-12-10T09:00:{i:02d}+0000 labhost kernel: usb 1-8.4: event {i}"
+        for i in range(30)
+    ]
+    kept = kernel_lines("1-8.4", 0, run=lambda argv: "\n".join(lines))
+    assert MAX_LINES == 20
+    assert kept == lines[-20:]
+
+
+def test_kernel_lines_from_an_unreadable_journal():
+    def unreadable(argv):
+        raise FileNotFoundError(2, "No such file or directory", "journalctl")
+
+    [line] = kernel_lines("1-8.4", 0, run=unreadable)
+    assert "couldn't be read" in line and "journalctl" in line
+
+
+def test_kernel_lines_for_a_device_on_a_root_port():
+    lines = [
+        "x kernel: usb 3: something about bus 3's root hub",
+        "x kernel: usb 3-1: USB disconnect, device number 2",
+        "x kernel: usb 3-10: another device",
+    ]
+    assert kernel_lines("3-1", 0, run=lambda argv: "\n".join(lines)) == [lines[1]]
+
+
+def test_transport_fault_names_every_part():
+    fault = TransportFault(
+        unit="supply",
+        node=NODE,
+        usb_path=USB_PATH,
+        command="OUTPUT?",
+        tried="recover returned quarantined; closed the transport",
+        kernel_lines=("usb 1-8.4: reset",),
+        next_step="call bench_safe",
+    )
+    text = "\n".join(fault.lines())
+    for part in (
+        "supply",
+        NODE,
+        "1-8.4 (hub 1-8)",
+        "OUTPUT?",
+        "recover returned",
+        "usb 1-8.4: reset",
+        "call bench_safe",
+    ):
+        assert part in text
+    assert fault.hub == "1-8"
+
+
+def test_transport_error_is_still_a_transport_error():
+    # The worker passes transport errors through with notes, so callers that catch
+    # TransportError keep working.
+    assert issubclass(DeviceGone, TransportError)

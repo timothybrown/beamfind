@@ -1,0 +1,65 @@
+[project]
+name = "beamfind"
+version = "0.1.0"
+description = "An MCP server that lets Claude Code drive USB bench instruments, with a human approval for anything that energizes"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Timothy Brown" }]
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "claude-code",
+    "lab-automation",
+    "test-equipment",
+    "bench-instruments",
+    "power-supply",
+    "scpi",
+    "usbtmc",
+    "keithley",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: No Input/Output (Daemon)",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Natural Language :: English",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Interface Engine/Protocol Translator",
+    "Topic :: System :: Hardware",
+    "Topic :: System :: Hardware :: Universal Serial Bus (USB)",
+]
+requires-python = ">=3.14"
+dependencies = ["mcp==2.3.0", "pydantic>=2", "anyio>=4"]
+
+[project.urls]
+Homepage = "https://github.com/timothybrown/beamfind"
+Repository = "https://github.com/timothybrown/beamfind"
+Issues = "https://github.com/timothybrown/beamfind/issues"
+
+[project.scripts]
+beamfindd = "beamfind.daemon:main"
+beamfind = "beamfind.cli:main"
+beamfind-bridge = "beamfind.bridge:main"
+
+[dependency-groups]
+dev = ["pytest", "hypothesis", "ruff"]
+
+[build-system]
+# 1.27 is the first hatchling with PEP 639 licence metadata (license-files).
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/beamfind"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The repository root, so tests import the scripts in tools/ as the package `tools`.
+pythonpath = ["."]
+# Keep tmp_path inside the repository rather than the system temp directory.
+addopts = ["--basetemp=.pytest-tmp"]

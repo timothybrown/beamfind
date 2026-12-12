@@ -1,0 +1,1732 @@
+"""Instrument workers: the queue, sequences and the commit gate (Design 5.2, 9.2).
+
+Every wait in these tests is on an event or a condition the test controls (a held
+command, a queue length, a later call that can only run once the earlier ones have
+finished), never on a sleep that hopes the worker got there first.
+"""
+
+import asyncio
+import dataclasses
+import json
+import logging
+import math
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+from conftest import FakeClock, FakeDriver, FakeTransport
+from pydantic import ValidationError
+
+from beamfind.catalog.model import Catalog
+from beamfind.catalog.scpi import ParsedCommand, parse
+from beamfind.config import ChannelLimit, UnitConfig, load_bench
+from beamfind.effects import Effect
+from beamfind.journal import INTENTS, Journal, JournalError, public_id
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    DeadlineExceeded,
+    TransportError,
+)
+from beamfind.workers import (
+    CLEANUP_S,
+    Authority,
+    Cancelled,
+    Health,
+    InstrumentWorker,
+    Priority,
+    Refused,
+    UnitState,
+    UnitUnavailable,
+)
+
+pytestmark = pytest.mark.anyio
+
+MINI = Path(__file__).parent / "catalog" / "mini.json"
+EXAMPLE = Path(__file__).parents[1] / "deploy" / "bench.example.toml"
+
+# Entries added to mini.json for these tests: an error queue for collect_errors, an
+# ENERGIZE form a direct command may send, and a FORBIDDEN form a catalog forgot to
+# refuse.
+EXTRA_ENTRIES = [
+    {
+        "id": "system.error",
+        "header": "SYSTem:ERRor[:NEXT]",
+        "page": "2-45",
+        "group": "System",
+        "description": "Reads the oldest error in the queue.",
+        "pattern": "SYSTem:ERRor[:NEXT]",
+        "query": {
+            "wire": "SYSTEM:ERROR?",
+            "effect": "PASSIVE",
+            "reply": "line",
+            "internal": "read by the worker",
+            "verified_on_bench": "test",
+        },
+    },
+    {
+        "id": "voltage.live",
+        "header": "VOLTage:LIVE",
+        "page": "test",
+        "group": "Source",
+        "description": "A test form that changes what a live output delivers.",
+        "pattern": "VOLTage:LIVE",
+        "set": {
+            "wire": "VOLTAGE:LIVE",
+            "effect": "ENERGIZE",
+            "args": [
+                {"name": "volts", "type": "number", "min": 0, "max": 30, "safety": True}
+            ],
+        },
+    },
+    {
+        "id": "system.password",
+        "header": "SYSTem:PASSword",
+        "page": "test",
+        "group": "System",
+        "description": "A FORBIDDEN form the catalog didn't mark refused.",
+        "pattern": "SYSTem:PASSword",
+        "set": {"wire": "SYSTEM:PASSWORD", "effect": "FORBIDDEN"},
+    },
+    {
+        "id": "system.local",
+        "header": "SYSTem:LOCal",
+        "page": "test",
+        "group": "System",
+        "description": "Returns the instrument to local control: a clean-up step.",
+        "pattern": "SYSTem:LOCal",
+        "set": {
+            "wire": "SYSTEM:LOCAL",
+            "effect": "CONFIGURE",
+            "internal": "sent by the driver's write framing",
+        },
+    },
+]
+
+DEFAULT_REPLIES = {
+    "INSTRUMENT:COMBINE?": "NONE",
+    "SYSTEM:ERROR?": '0, "No error"',
+    "VOLTAGE?": "5",
+}
+
+TOKEN_A, TOKEN_B = "token-a", "token-b"
+PROMPT_A = Authority(TOKEN_A, "session A", "prompt")
+PROMPT_B = Authority(TOKEN_B, "session B", "prompt")
+READER = Authority(TOKEN_A, "session A", "none")
+SAFE = Authority(TOKEN_A, "session A", "safe")
+CH1 = {"CH1": ChannelLimit(volts=5.0, amps=0.2)}
+WAIT_S = 5.0  # how long a test waits for something the worker must do
+
+
+def mini_catalog(
+    *, verified: frozenset[str] = frozenset(), **changes: object
+) -> Catalog:
+    """mini.json with EXTRA_ENTRIES, ``changes`` to its top level, and the query forms
+    of the entries in ``verified`` marked as verified on the bench."""
+    data = json.loads(MINI.read_text())
+    data["entries"] += EXTRA_ENTRIES
+    data |= changes
+    for entry in data["entries"]:
+        if entry["id"] in verified:
+            entry["query"]["verified_on_bench"] = "test"
+    return Catalog.model_validate(data)
+
+
+@dataclass
+class Result:
+    """A sequence's result with notes, as a ToolResult has (Task 13)."""
+
+    value: object = None
+    notes: list[str] = field(default_factory=list)
+
+
+class Bench:
+    """A started worker around a FakeTransport and a FakeDriver.
+
+    Its callbacks record each call in ``calls``, in order, then run the test's hook.
+    """
+
+    def __init__(
+        self,
+        journal_dir: Path,
+        unit: UnitConfig,
+        *,
+        catalog: Catalog | None = None,
+        clock: FakeClock | None = None,
+        driver: FakeDriver | None = None,
+        replies: dict[str, str] | None = None,
+        admit=None,
+        authorize=None,
+        finished=None,
+    ) -> None:
+        self.catalog = catalog or mini_catalog()
+        self.calls: list[tuple] = []
+        self.timers: list[float | None] = []  # each authorize's timer_s
+        self.transport = FakeTransport(
+            DEFAULT_REPLIES | (replies or {}),
+            clock=clock.monotonic if clock else None,
+        )
+        self.driver = driver or FakeDriver()
+        self.journal_dir = journal_dir
+        self.journal = Journal(journal_dir)
+        self._hooks = {"admit": admit, "authorize": authorize, "finished": finished}
+        timing = {"clock": clock.monotonic, "sleep": clock.sleep} if clock else {}
+        self.worker = InstrumentWorker(
+            unit,
+            self.driver,
+            lambda: self.transport,
+            self.catalog,
+            self.journal,
+            admit=self._admit,
+            authorize=self._authorize,
+            finished=self._finished,
+            on_generation=self._on_generation,
+            kernel_log=lambda usb_path, since: [],  # never the real journalctl
+            **timing,
+        )
+
+    def _admit(self, authority: Authority, unit: str) -> None:
+        self.calls.append(("admit", authority.session, unit))
+        if self._hooks["admit"]:
+            self._hooks["admit"](authority, unit)
+
+    def _authorize(
+        self, authority, unit, generation, effect, values, *, timer_s=None
+    ) -> None:
+        self.calls.append(("authorize", authority, unit, generation, effect, values))
+        self.timers.append(timer_s)
+        if self._hooks["authorize"]:
+            self._hooks["authorize"](authority, unit, generation, effect, values)
+
+    def _finished(self, authority: Authority, unit: str, wrote: bool) -> None:
+        self.calls.append(("finished", authority.session, unit, wrote))
+        if self._hooks["finished"]:
+            self._hooks["finished"](authority, unit, wrote)
+
+    def _on_generation(self, unit: str, generation: int) -> None:
+        self.calls.append(("on_generation", unit, generation))
+
+    def calls_to(self, name: str) -> list[tuple]:
+        return [call for call in self.calls if call[0] == name]
+
+    async def run(
+        self,
+        fn,
+        *,
+        authority: Authority = PROMPT_A,
+        writes: bool = True,
+        priority: Priority = Priority.NORMAL,
+        deadline_s: float = 30.0,
+        label: str = "test call",
+    ):
+        return await self.worker.submit(
+            fn,
+            label=label,
+            authority=authority,
+            writes=writes,
+            deadline_s=deadline_s,
+            priority=priority,
+        )
+
+    def start(self, fn, **options) -> asyncio.Task:
+        return asyncio.create_task(self.run(fn, **options))
+
+    async def settle(self) -> None:
+        """Return once every item queued before now has finished: a JOB item runs
+        after them all, on the same thread."""
+        await self.run(
+            lambda ctx: None, writes=False, authority=READER, priority=Priority.JOB
+        )
+
+    def events(self, kind: str) -> list[dict]:
+        return [r for r in self.journal.recent_audit(1000) if r["type"] == kind]
+
+    def commands(self) -> list[dict]:
+        return self.events("command")
+
+
+async def wait_for(event) -> None:
+    """Wait, off the event loop, for a threading.Event the worker thread sets."""
+    assert await asyncio.to_thread(event.wait, WAIT_S), "timed out"
+
+
+async def wait_until(condition) -> None:
+    """Wait for a condition on state the worker changes (such as a queue length)."""
+    end = time.monotonic() + WAIT_S
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        await asyncio.sleep(0.001)
+
+
+@pytest.fixture
+async def make_bench(tmp_path, unit_config):
+    benches: list[Bench] = []
+
+    def make(**options) -> Bench:
+        journal_dir = tmp_path / f"bench{len(benches)}"
+        journal_dir.mkdir()
+        bench = Bench(journal_dir, unit_config(), **options)
+        benches.append(bench)
+        bench.worker.start()
+        return bench
+
+    yield make
+    for bench in benches:
+        bench.transport.release_all()
+        await bench.worker.stop(drain_s=WAIT_S)
+        # stop() waits on the worker's clock, which may be fake: so no worker thread
+        # outlives its test, wait for the thread itself too.
+        thread = bench.worker._thread
+        if thread is not None:
+            await asyncio.to_thread(thread.join, WAIT_S)
+            assert not thread.is_alive()
+
+
+def send_volts(volts: float):
+    """A sequence that sets the voltage (a CONFIGURE write)."""
+    return lambda ctx: ctx.send("source.voltage", {"volts": volts})
+
+
+def energize(ctx) -> Result:
+    """A sequence that passes the commit gate, then turns the output on."""
+    ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+    ctx.send("output.state", {"state": True})
+    return Result("on")
+
+
+# Types
+
+
+def test_types():
+    assert [p.name for p in sorted(Priority)] == ["SAFE", "NORMAL", "JOB"]
+    assert {h.name for h in Health} == {
+        "OK",
+        "ABSENT",
+        "INITIALIZING",
+        "QUARANTINED",
+        "WEDGED",
+    }
+    state = UnitState("supply")
+    assert (state.health, state.generation, state.safe_epoch) == (Health.ABSENT, 0, 0)
+    assert state.turned_on_by == {} and state.notices == []
+    assert UnitState("psa").notices is not state.notices
+    assert Authority(None, "start-up", "none").grant_id is None
+    assert Refused("no").reason == "no"
+
+
+def test_unit_config_factory_is_valid(unit_config):
+    unit = unit_config()
+    assert isinstance(unit, UnitConfig)
+    assert (unit.name, unit.driver) == ("supply", "keithley2230")
+    assert unit.usb_serial == unit.instrument_serial == "1234567"
+    # The example bench file's limits and wiring.
+    example = load_bench(EXAMPLE).units["supply"]
+    assert unit.limits == example.limits
+    assert unit.wiring == example.wiring
+    assert unit.wiring_date == example.wiring_date
+    assert unit_config(name="psa").name == "psa"
+    with pytest.raises(ValidationError):
+        unit_config(name="x")
+
+
+# The queue
+
+
+async def test_sequences_never_interleave(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("VOLTAGE 1")
+
+    def two_steps(volts):
+        def fn(ctx):
+            ctx.send("source.voltage", {"volts": volts})
+            ctx.send("source.voltage", {"volts": volts + 0.5})
+            return volts
+
+        return fn
+
+    first = bench.start(two_steps(1))
+    await wait_for(hold.reached)
+    second = bench.start(two_steps(2))
+    await wait_until(lambda: bench.worker.state.queued == 1)
+    hold.release.set()
+    assert (await first, await second) == (1, 2)
+    assert bench.transport.sent == [
+        "VOLTAGE 1",
+        "VOLTAGE 1.5",
+        "VOLTAGE 2",
+        "VOLTAGE 2.5",
+    ]
+
+
+async def test_many_callers_never_interleave(make_bench):
+    bench = make_bench()
+
+    def two_steps(volts):
+        def fn(ctx):
+            ctx.send("source.voltage", {"volts": volts})
+            ctx.send("source.voltage", {"volts": volts + 0.5})
+
+        return fn
+
+    await asyncio.gather(*(bench.start(two_steps(v)) for v in range(1, 21)))
+    sent = bench.transport.sent
+    assert len(sent) == 40
+    for first, second in zip(sent[::2], sent[1::2]):
+        assert second == first + ".5"
+
+
+async def test_safe_priority_jumps_queue(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("VOLTAGE 1")
+    blocker = bench.start(send_volts(1))
+    await wait_for(hold.reached)
+    order = []
+    normal = bench.start(lambda ctx: order.append("normal"))
+    await wait_until(lambda: bench.worker.state.queued == 1)
+    job = bench.start(lambda ctx: order.append("job"), priority=Priority.JOB)
+    await wait_until(lambda: bench.worker.state.queued == 2)
+    safe = bench.start(
+        lambda ctx: order.append("safe"), priority=Priority.SAFE, authority=SAFE
+    )
+    await wait_until(lambda: bench.worker.state.queued == 3)
+    hold.release.set()
+    await asyncio.gather(blocker, normal, job, safe)
+    assert order == ["safe", "normal", "job"]
+
+
+async def test_transport_opens_on_the_first_sequence(make_bench):
+    bench = make_bench()
+    assert bench.transport.opened == 0  # start() opens nothing
+    await bench.run(send_volts(1))
+    await bench.run(send_volts(2))
+    assert bench.transport.opened == 1
+    assert bench.worker.state.connected
+
+
+async def test_submit_needs_a_finite_deadline_and_a_bool_writes(make_bench):
+    bench = make_bench()
+    for deadline_s in (0, -1, math.nan, math.inf):
+        with pytest.raises(ValueError, match="deadline"):
+            await bench.run(send_volts(1), deadline_s=deadline_s)
+    with pytest.raises(TypeError, match="writes"):
+        await bench.run(send_volts(1), writes=1)
+    assert bench.transport.sent == []
+
+
+# Cancellation
+
+
+async def test_cancel_while_queued_never_runs(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("VOLTAGE 1")
+    blocker = bench.start(send_volts(1))
+    await wait_for(hold.reached)
+    ran = []
+    queued = bench.start(lambda ctx: ran.append("ran"), authority=PROMPT_B)
+    await wait_until(lambda: bench.worker.state.queued == 1)
+    queued.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await queued
+    hold.release.set()
+    await blocker
+    await bench.settle()
+    assert ran == []
+    assert ("admit", TOKEN_B, "supply") not in bench.calls
+    [event] = bench.events("cancelled")
+    assert event["session_id"] == public_id(TOKEN_B)
+    assert event["unit"] == "supply"
+    assert event["detail"]["stage"] == "queued"
+
+
+async def test_cancel_before_commit_sends_nothing_energizing(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("VOLTAGE 5")
+    raised = []
+
+    def fn(ctx):
+        ctx.send("source.voltage", {"volts": 5})  # "A"; the caller is cancelled here
+        try:
+            ctx.commit(Effect.ENERGIZE, {}, CH1)
+        except Cancelled:
+            raised.append("Cancelled")
+            raise
+        ctx.send("output.state", {"state": True})
+
+    task = bench.start(fn)
+    await wait_for(hold.reached)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    hold.release.set()
+    await bench.settle()
+    assert raised == ["Cancelled"]
+    assert bench.transport.sent == ["VOLTAGE 5"]
+    assert bench.journal.operations() == []
+    [event] = bench.events("cancelled")
+    assert event["session_id"] == public_id(TOKEN_A)
+    assert event["detail"]["stage"] == "running"
+    # The claim is still released, and VOLTAGE was a write.
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", True)]
+
+
+async def test_check_cancelled_stops_a_sequence_between_steps(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("VOLTAGE 1")
+
+    def fn(ctx):
+        ctx.send("source.voltage", {"volts": 1})
+        ctx.check_cancelled()
+        ctx.send("source.voltage", {"volts": 2})
+
+    task = bench.start(fn)
+    await wait_for(hold.reached)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    hold.release.set()
+    await bench.settle()
+    assert bench.transport.sent == ["VOLTAGE 1"]
+
+
+async def test_commit_first_then_caller_gone_still_finishes(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("OUTPUT ON")
+
+    def fn(ctx):
+        energize(ctx)
+        ctx.check_cancelled()  # a committed sequence can't be cancelled
+        ctx.send("source.voltage", {"volts": 5})  # its later steps still run
+        return Result("on")
+
+    task = bench.start(fn)
+    await wait_for(hold.reached)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    hold.release.set()
+    await bench.settle()
+    assert bench.transport.sent == ["OUTPUT ON", "VOLTAGE 5"]
+    [op] = bench.journal.operations()
+    assert op["status"] == "done"
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", True)]
+    assert bench.events("cancelled") == []
+
+
+async def test_results_cross_threads_safely(make_bench):
+    bench = make_bench()
+    loop = asyncio.get_running_loop()
+    problems = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda loop, context: problems.append(context))
+    try:
+        hold = bench.transport.hold("VOLTAGE 1")
+        task = bench.start(lambda ctx: send_volts(1)(ctx) or Result("late"))
+        await wait_for(hold.reached)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        hold.release.set()
+        # The worker resolves the cancelled call's Future, then this one's, in order.
+        await bench.settle()
+    finally:
+        loop.set_exception_handler(previous)
+    assert problems == []
+    assert task.cancelled()
+
+
+# The commit gate
+
+
+async def test_journal_failure_prevents_the_write(make_bench, monkeypatch):
+    bench = make_bench()
+
+    def failing_intent(op_id, **fields):
+        raise JournalError("disk full")
+
+    monkeypatch.setattr(bench.journal, "intent", failing_intent)
+    with pytest.raises(Refused, match="couldn't journal the intent: disk full"):
+        await bench.run(energize)
+    assert bench.transport.sent == []
+    assert bench.journal.operations() == []
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", False)]
+    [event] = bench.events("refused")
+    assert "disk full" in event["detail"]["reason"]
+
+
+async def test_unsynced_intent_gets_a_failed_outcome(make_bench, monkeypatch):
+    """The intent reached the file but its sync failed: the best-effort outcome keeps
+    it from being reported as incomplete for ever."""
+    bench = make_bench()
+    write_intent = bench.journal.intent
+
+    def unsynced_intent(op_id, **fields):
+        write_intent(op_id, **fields)
+        raise JournalError("fsync failed")
+
+    monkeypatch.setattr(bench.journal, "intent", unsynced_intent)
+    with pytest.raises(Refused, match="couldn't journal the intent: fsync failed"):
+        await bench.run(energize)
+    assert bench.transport.sent == []
+    assert bench.journal.incomplete() == []
+    [op] = bench.journal.operations()
+    assert op["status"] == "failed"
+    assert "fsync failed" in op["outcome_detail"]["reason"]
+
+
+async def test_safe_epoch_refuses_an_older_item(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("VOLTAGE 1")
+    blocker = bench.start(send_volts(1))
+    await wait_for(hold.reached)
+    older = bench.start(energize)
+    await wait_until(lambda: bench.worker.state.queued == 1)
+    assert bench.worker.begin_safe() == 1
+    safe = bench.start(
+        lambda ctx: ctx.send("output.state", {"state": False}),
+        authority=SAFE,
+        priority=Priority.SAFE,
+    )
+    await wait_until(lambda: bench.worker.state.queued == 2)
+    hold.release.set()
+    await blocker
+    await safe
+    with pytest.raises(Refused, match="bench_safe ran after this call was made"):
+        await older
+    assert bench.transport.sent == ["VOLTAGE 1", "OUTPUT OFF"]
+    assert bench.journal.operations() == []
+    [event] = bench.events("refused")
+    assert event["session_id"] == public_id(TOKEN_A)
+
+
+async def test_safe_epoch_is_the_one_the_call_was_received_with(make_bench):
+    """Review round 1 of Task 19 (R46): an Authority carries each unit's bench_safe
+    epoch from when the server received the call, so a call that reaches submit
+    only after a bench_safe began is still refused at its commit. An epoch above the
+    unit's own counts as the unit's (fail closed)."""
+    bench = make_bench()
+    received = dataclasses.replace(PROMPT_A, safe_epochs={"supply": 0})
+    assert bench.worker.begin_safe() == 1
+    with pytest.raises(Refused, match="bench_safe ran after this call was made"):
+        await bench.run(energize, authority=received)
+    assert bench.transport.sent == []
+    assert bench.journal.operations() == []
+    ahead = dataclasses.replace(PROMPT_A, safe_epochs={"supply": 7})
+    assert bench.worker.begin_safe() == 2
+    assert (await bench.run(energize, authority=ahead)).value == "on"
+    # Another unit's epoch, or none, leaves the one at submit.
+    other = dataclasses.replace(PROMPT_A, safe_epochs={"afg": 0})
+    assert (await bench.run(energize, authority=other)).value == "on"
+    assert dataclasses.replace(PROMPT_A, safe_epochs={"supply": 0}) == PROMPT_A
+
+
+# The second check, once the intent is written (final review F4): the intent is
+# synced outside the item's lock, so a bench_safe, a drain, a caller going away or
+# a grant ending can land during the sync. The commit checks everything again after
+# it, under the lock, and a refusal there journals the intent's outcome as failed.
+
+AFTER_INTENT = "refused after the intent was written; nothing was sent"
+
+
+def slow_intent(bench: Bench, monkeypatch) -> tuple[threading.Event, threading.Event]:
+    """Hold each intent open, as a slow sync would: (writing, release). The intent
+    is written once the test releases it."""
+    writing, release = threading.Event(), threading.Event()
+    write_intent = bench.journal.intent
+
+    def held(op_id, **fields):
+        writing.set()
+        release.wait(WAIT_S)
+        write_intent(op_id, **fields)
+
+    monkeypatch.setattr(bench.journal, "intent", held)
+    return writing, release
+
+
+def failed_after_intent(bench: Bench, reason: str) -> dict:
+    """The one operation was journaled, then failed with nothing sent: it."""
+    [op] = bench.journal.operations()
+    assert op["status"] == "failed"
+    assert op["outcome_detail"] == {"reason": f"{AFTER_INTENT}: {reason}"}
+    assert bench.journal.incomplete() == []
+    return op
+
+
+async def test_the_commit_checks_again_once_the_intent_is_written(
+    make_bench, monkeypatch
+):
+    """The normal path: while the intent is synced, the item is committing (not
+    yet committed) and its lock is free; then every check runs again, authorize
+    too, and the call goes ahead."""
+    bench = make_bench()
+    writing, release = slow_intent(bench, monkeypatch)
+    task = bench.start(energize)
+    await wait_for(writing)
+    item = bench.worker._current
+    assert item.state == "committing"
+    assert item.lock.acquire(blocking=False)  # not held during the sync
+    item.lock.release()
+    release.set()
+    assert (await task).value == "on"
+    assert len(bench.calls_to("authorize")) == 2
+    assert bench.transport.sent == ["OUTPUT ON"]
+    [op] = bench.journal.operations()
+    assert op["status"] == "done"
+
+
+async def test_bench_safe_during_the_intent_refuses_the_commit(make_bench, monkeypatch):
+    """F4 (Sol's C5): bench_safe begins while an approved call's intent is synced.
+    The second check refuses the call, with nothing sent; bench_safe's item runs
+    after it."""
+    bench = make_bench()
+    writing, release = slow_intent(bench, monkeypatch)
+    task = bench.start(energize)
+    await wait_for(writing)
+    assert bench.worker.begin_safe() == 1
+    safe = bench.start(
+        lambda ctx: ctx.send("output.state", {"state": False}),
+        authority=SAFE,
+        priority=Priority.SAFE,
+    )
+    await wait_until(lambda: bench.worker.state.queued == 1)
+    release.set()
+    with pytest.raises(Refused, match="bench_safe ran after this call was made"):
+        await task
+    await safe
+    assert bench.transport.sent == ["OUTPUT OFF"]
+    op = failed_after_intent(bench, "bench_safe ran after this call was made")
+    [event] = bench.events("refused")
+    assert event["detail"]["reason"] == "bench_safe ran after this call was made"
+    # Backlog 2's M2: the refusal's audit event names the operation it refused.
+    assert event["op_id"] == op["op_id"]
+
+
+async def test_a_stop_that_finds_an_intent_being_written_says_so(
+    make_bench, monkeypatch, caplog
+):
+    """Backlog 2's M1: stop() returns True for a call still writing its intent when
+    the drain ends (it hasn't committed, and its commit refuses), but logs one
+    warning saying so: if the process ends first, the next start lists that intent
+    as unfinished, and the service log says why. The call wrote before its commit
+    (as output_on's preparation writes caps, timers and enables, the master off),
+    so the warning says only that the write its intent gates was never sent, not
+    that nothing was (backlog 3's review, Minor 4). Nor does it say those writes
+    stand: the refused call's clean-up may undo some of them (R38 puts output_on's
+    enables back), once its intent write resumes (Sol's check of the R82 cleanup)."""
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+    writing, release = slow_intent(bench, monkeypatch)
+
+    def prepared_then_energized(ctx) -> Result:
+        send_volts(1)(ctx)  # the preparation's write, before the commit
+        return energize(ctx)
+
+    task = bench.start(prepared_then_energized, label="supply_output_on")
+    await wait_for(writing)
+    with caplog.at_level(logging.WARNING, logger="beamfind.workers"):
+        assert await bench.worker.stop(drain_s=0.2) is True
+    [warning] = [r for r in caplog.records if "writing its intent" in r.getMessage()]
+    assert warning.levelno == logging.WARNING
+    message = warning.getMessage()
+    for part in (
+        "supply_output_on",
+        "OUTPUT ON) was never sent",
+        "may already have been sent",
+        "may undo",
+        "unfinished",
+    ):
+        assert part in message, part
+    assert "nothing was sent" not in message
+    assert "stand" not in message
+    release.set()
+    with pytest.raises(Refused, match="the service is restarting"):
+        await task
+    assert bench.transport.sent == ["VOLTAGE 1"]  # the gated OUTPUT ON never went
+
+
+async def test_a_failure_making_the_op_id_strands_nothing(make_bench, monkeypatch):
+    """Backlog 2's M3: the op ID is made inside the commit's guarded step, so a
+    failure there puts the item back to running, and it ends finished, never left
+    committing."""
+    bench = make_bench()
+
+    def broken() -> str:
+        raise RuntimeError("no op ID")
+
+    monkeypatch.setattr(bench.journal, "new_op_id", broken)
+    items = []
+
+    def fn(ctx):
+        items.append(ctx._item)
+        return energize(ctx)
+
+    with pytest.raises(RuntimeError, match="no op ID"):
+        await bench.run(fn)
+    [item] = items
+    assert item.state == "finished"
+    assert item.op_id is None
+    assert bench.transport.sent == []
+    assert bench.journal.operations() == []
+
+
+async def test_a_drain_during_the_intent_refuses_the_commit(make_bench, monkeypatch):
+    """F4: stop() finds the call writing its intent, which isn't committed: it
+    returns True without waiting for the sync, and the second check refuses the
+    call, the service draining."""
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+    writing, release = slow_intent(bench, monkeypatch)
+    task = bench.start(energize)
+    await wait_for(writing)
+    assert await bench.worker.stop(drain_s=0.2) is True
+    assert bench.worker.unfinished is None
+    release.set()
+    with pytest.raises(Refused, match="the service is restarting"):
+        await task
+    assert bench.transport.sent == []
+    failed_after_intent(bench, "the service is restarting")
+
+
+async def test_a_caller_gone_during_the_intent_refuses_the_commit(
+    make_bench, monkeypatch
+):
+    """F4: the caller goes away while its call's intent is synced. The cancel
+    doesn't wait for the sync (F16), and the second check stops the call with
+    nothing sent."""
+    bench = make_bench()
+    writing, release = slow_intent(bench, monkeypatch)
+    raised = []
+
+    def fn(ctx):
+        try:
+            return energize(ctx)
+        except Cancelled:
+            raised.append("Cancelled")
+            raise
+
+    task = bench.start(fn)
+    await wait_for(writing)
+    started = time.monotonic()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert time.monotonic() - started < WAIT_S / 2  # it didn't wait for the sync
+    release.set()
+    await bench.settle()
+    assert raised == ["Cancelled"]
+    assert bench.transport.sent == []
+    op = failed_after_intent(
+        bench, "the caller went away before the point of no return"
+    )
+    [event] = bench.events("cancelled")
+    assert event["detail"]["stage"] == "running"
+    assert event["op_id"] == op["op_id"]  # backlog 2's M2
+
+
+async def test_a_grant_ending_during_the_intent_refuses_the_commit(
+    make_bench, monkeypatch
+):
+    """F4: the arming grant expires while the call's intent is synced: authorize,
+    run again in the second check, refuses the call with nothing sent."""
+    expired = threading.Event()
+
+    def authorize(*args):
+        if expired.is_set():
+            raise Refused("the grant expired")
+
+    bench = make_bench(authorize=authorize)
+    writing, release = slow_intent(bench, monkeypatch)
+    armed = Authority(TOKEN_A, "session A", "arming", "grant-1")
+    task = bench.start(energize, authority=armed)
+    await wait_for(writing)
+    expired.set()
+    release.set()
+    with pytest.raises(Refused, match="the grant expired"):
+        await task
+    assert len(bench.calls_to("authorize")) == 2
+    assert bench.transport.sent == []
+    failed_after_intent(bench, "the grant expired")
+
+
+async def test_authorize_gets_actual_values_and_generation(make_bench):
+    bench = make_bench()
+    await bench.settle()  # opened: the first connection is generation 1
+    bench.worker.state.generation = 3
+    values = {"CH1": ChannelLimit(volts=5.0004, amps=0.2)}
+    await bench.run(lambda ctx: ctx.commit(Effect.ENERGIZE, {}, values))
+    # Before the intent and again after it (F4).
+    call = ("authorize", PROMPT_A, "supply", 3, Effect.ENERGIZE, values)
+    assert bench.calls_to("authorize") == [call, call]
+    [op] = bench.journal.operations()
+    assert op["generation"] == 3
+    assert bench.timers == [None, None]
+
+
+async def test_authorize_gets_the_calls_timer(make_bench):
+    """Ruling R76 (D2(a)): the commit hands authorize the output timer the call
+    arms, so an armed call's can be held within its grant."""
+    bench = make_bench()
+    values = {"CH1": ChannelLimit(volts=5.0, amps=0.2)}
+    await bench.run(lambda ctx: ctx.commit(Effect.ENERGIZE, {}, values, timer_s=60))
+    assert bench.timers == [60, 60]  # before the intent and after it (F4)
+
+
+async def test_intent_carries_values_and_channels(make_bench):
+    bench = make_bench()
+    values = {
+        "CH2": ChannelLimit(volts=3.3, amps=0.05),
+        "CH1": ChannelLimit(volts=5.0, amps=0.2),
+    }
+    armed = Authority(TOKEN_A, "session A", "arming", "grant-1")
+    op_id = await bench.run(
+        lambda ctx: ctx.commit(Effect.ENERGIZE, {"expect": "both"}, values),
+        authority=armed,
+    )
+    [op] = bench.journal.operations()
+    assert op["op_id"] == op_id
+    assert op["channels"] == ["CH1", "CH2"]
+    assert op["values"] == {
+        "CH1": {"volts": 5.0, "amps": 0.2},
+        "CH2": {"volts": 3.3, "amps": 0.05},
+    }
+    assert (op["route"], op["grant_id"], op["label"]) == (
+        "arming",
+        "grant-1",
+        "session A",
+    )
+    assert op["session_id"] == public_id(TOKEN_A)
+    assert (op["unit"], op["effect"], op["detail"]) == (
+        "supply",
+        "ENERGIZE",
+        {"expect": "both"},
+    )
+    assert op["status"] == "done"
+
+
+async def test_commit_clears_off_verified_and_sets_the_op_id(make_bench):
+    bench = make_bench()
+    seen = []
+
+    def fn(ctx):
+        assert ctx.op_id is None
+        ctx.unit.off_verified = True  # as a driver does after reading every output off
+        op_id = ctx.commit(Effect.ENERGIZE, {}, CH1)
+        seen.append((op_id, ctx.op_id, ctx.unit.off_verified))
+        ctx.send("output.state", {"state": True})
+
+    await bench.run(fn)
+    [(op_id, ctx_op_id, off_verified)] = seen
+    assert op_id == ctx_op_id and off_verified is False
+    # Commands after the commit are audited with the op ID.
+    [command] = bench.commands()
+    assert (command["command"], command["op_id"]) == ("OUTPUT ON", op_id)
+
+
+async def test_off_verified_resets_when_a_sequence_starts(make_bench):
+    bench = make_bench()
+    bench.worker.state.off_verified = True
+    seen = await bench.run(
+        lambda ctx: ctx.unit.off_verified, writes=False, authority=READER
+    )
+    assert seen is False
+
+
+async def test_set_outcome_is_journaled(make_bench):
+    bench = make_bench()
+
+    def readback_failed(ctx):
+        ctx.commit(Effect.ENERGIZE, {}, CH1)
+        ctx.set_outcome("failed", {"master": "off"})
+        return Result()
+
+    def raised_after_done(ctx):
+        ctx.commit(Effect.ENERGIZE, {}, CH1)
+        ctx.set_outcome("done")
+        raise RuntimeError("readback lost")
+
+    await bench.run(readback_failed)
+    with pytest.raises(RuntimeError, match="readback lost"):
+        await bench.run(raised_after_done)
+    first, second = bench.journal.operations()
+    assert (first["status"], first["outcome_detail"]) == ("failed", {"master": "off"})
+    assert second["status"] == "unknown"
+    assert "readback lost" in second["outcome_detail"]["error"]
+
+
+async def test_set_outcome_checks_its_status(make_bench):
+    bench = make_bench()
+    with pytest.raises(ValueError, match="bogus"):
+        await bench.run(lambda ctx: ctx.set_outcome("bogus"))
+
+
+async def test_authorize_refusal_stops_before_write(make_bench):
+    def authorize(*args):
+        raise PermissionError("the grant has expired")
+
+    bench = make_bench(authorize=authorize)
+    with pytest.raises(Refused, match="the grant has expired"):
+        await bench.run(energize)
+    assert bench.transport.sent == []
+    assert bench.journal.operations() == []
+    [event] = bench.events("refused")
+    assert event["session_id"] == public_id(TOKEN_A)
+    assert event["detail"]["reason"] == "the grant has expired"
+
+
+async def test_commit_refuses_read_only_safe_and_repeated_commits(make_bench):
+    bench = make_bench()
+    with pytest.raises(Refused, match="read-only"):
+        await bench.run(energize, writes=False, authority=READER)
+    with pytest.raises(Refused, match="bench_safe"):
+        await bench.run(energize, authority=SAFE, priority=Priority.SAFE)
+    assert bench.journal.operations() == []
+
+    def twice(ctx):
+        ctx.commit(Effect.ENERGIZE, {}, CH1)
+        ctx.commit(Effect.ENERGIZE, {}, CH1)
+        ctx.send("output.state", {"state": True})
+
+    with pytest.raises(Refused, match="already"):
+        await bench.run(twice)
+    [op] = bench.journal.operations()
+    assert op["status"] == "unknown"  # it raised after its commit
+    assert bench.transport.sent == []
+
+
+async def test_commit_values_must_be_channel_limits(make_bench):
+    bench = make_bench()
+    with pytest.raises(TypeError, match="ChannelLimit"):
+        await bench.run(
+            lambda ctx: ctx.commit(
+                Effect.ENERGIZE, {}, {"CH1": {"volts": 5, "amps": 1}}
+            )
+        )
+    assert bench.journal.operations() == []
+
+
+# Admission and finishing
+
+
+class LeaseHeld(Exception):
+    pass
+
+
+async def test_admit_runs_at_dequeue_and_its_exception_reaches_the_caller(make_bench):
+    def admit(authority, unit):
+        if authority.session == TOKEN_B:
+            raise LeaseHeld("supply is leased to session A until 10:42")
+
+    bench = make_bench(admit=admit)
+    hold = bench.transport.hold("VOLTAGE 1")
+    blocker = bench.start(send_volts(1), writes=False, authority=READER)
+    await wait_for(hold.reached)
+    ran = []
+    task = bench.start(lambda ctx: ran.append("ran"), authority=PROMPT_B)
+    await wait_until(lambda: bench.worker.state.queued == 1)
+    assert bench.calls_to("admit") == []  # not when it was submitted
+    hold.release.set()
+    with pytest.raises(LeaseHeld, match="leased to session A"):
+        await task
+    await blocker
+    assert ran == []
+    assert bench.calls_to("admit") == [("admit", TOKEN_B, "supply")]
+    assert bench.calls_to("finished") == []  # nothing was claimed
+    [event] = bench.events("refused")
+    assert event["session_id"] == public_id(TOKEN_B)
+    assert event["detail"]["stage"] == "admission"
+
+
+async def test_read_only_items_skip_admit_and_finished(make_bench):
+    bench = make_bench()
+    assert (
+        await bench.run(lambda ctx: ctx.query("instrument.combine"), writes=False)
+        == "NONE"
+    )
+    assert bench.calls_to("admit") == bench.calls_to("finished") == []
+
+
+async def test_finished_runs_before_the_next_dequeue(make_bench):
+    leases = {}
+
+    def admit(authority, unit):
+        holder = leases.get(unit)
+        if holder not in (None, authority.session):
+            raise LeaseHeld(f"{unit} is leased to {holder}")
+
+    def finished(authority, unit, wrote):
+        if wrote:
+            leases[unit] = authority.session
+
+    bench = make_bench(admit=admit, finished=finished)
+    hold = bench.transport.hold("VOLTAGE 1")
+    first = bench.start(send_volts(1), authority=PROMPT_A)
+    await wait_for(hold.reached)
+    second = bench.start(send_volts(2), authority=PROMPT_B)
+    await wait_until(lambda: bench.worker.state.queued == 1)
+    hold.release.set()
+    await first
+    with pytest.raises(LeaseHeld, match=f"leased to {TOKEN_A}"):
+        await second
+    assert [c for c in bench.calls if c[0] in ("admit", "finished")] == [
+        ("admit", TOKEN_A, "supply"),
+        ("finished", TOKEN_A, "supply", True),
+        ("admit", TOKEN_B, "supply"),
+    ]
+    assert bench.transport.sent == ["VOLTAGE 1"]
+
+
+async def test_wrote_is_false_without_a_set_form(make_bench):
+    bench = make_bench()
+    await bench.run(lambda ctx: ctx.query("instrument.combine"))
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", False)]
+
+
+# Deadlines
+
+
+async def test_deadline_counts_from_dequeue(make_bench):
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+    hold = bench.transport.hold("VOLTAGE 1")
+    blocker = bench.start(send_volts(1))
+    await wait_for(hold.reached)
+    deadlines = []
+
+    def later(ctx):
+        deadlines.append(ctx.deadline)
+        ctx.send("source.voltage", {"volts": 2})
+        return ctx.remaining_s()
+
+    task = bench.start(later, deadline_s=10)
+    await wait_until(lambda: bench.worker.state.queued == 1)
+    clock.now += 100  # it waits in the queue far longer than its deadline
+    dequeued_at = clock.now
+    hold.release.set()
+    assert await task == 10
+    await blocker
+    assert deadlines == [dequeued_at + 10]
+    assert bench.transport.sent == ["VOLTAGE 1", "VOLTAGE 2"]
+
+
+async def test_deadline_passed_to_every_transport_call(make_bench):
+    bench = make_bench(driver=FakeDriver(error_query="system.error"))
+    deadlines = []
+
+    def fn(ctx):
+        deadlines.append(ctx.deadline)
+        ctx.send("source.voltage", {"volts": 5})
+        ctx.query("instrument.combine")
+        ctx.direct(parse(bench.catalog, "VOLT 3"))
+        ctx.direct(parse(bench.catalog, "VOLT?"))
+
+    await bench.run(fn)
+    calls = bench.transport.calls
+    assert [(method, command) for method, command, _ in calls] == [
+        ("send", "VOLTAGE 5"),
+        ("send", "INSTRUMENT:COMBINE?"),
+        ("receive", "INSTRUMENT:COMBINE?"),
+        ("send", "VOLTAGE 3"),
+        ("send", "VOLTAGE?"),
+        ("receive", "VOLTAGE?"),
+        ("send", "SYSTEM:ERROR?"),  # collect_errors, after the sequence
+        ("receive", "SYSTEM:ERROR?"),
+    ]
+    assert {deadline for _, _, deadline in calls} == set(deadlines)
+
+
+async def test_a_send_after_the_deadline_outside_cleanup_sends_nothing(make_bench):
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+
+    def fn(ctx):
+        ctx.send("source.voltage", {"volts": 1})
+        clock.now += 31
+        ctx.send("source.voltage", {"volts": 2})
+
+    with pytest.raises(DeadlineExceeded):
+        await bench.run(fn, deadline_s=30)
+    assert bench.transport.sent == ["VOLTAGE 1"]
+    assert [c["command"] for c in bench.commands()] == ["VOLTAGE 1"]
+
+
+# Clean-up after an overrun (ruling R27)
+
+
+def overrun_then_clean_up(clock: FakeClock, windows: list[float]):
+    """A sequence that overruns its deadline, then returns to local in clean-up."""
+
+    def fn(ctx):
+        try:
+            ctx.send("source.voltage", {"volts": 1})
+            clock.now += 31
+            ctx.send("source.voltage", {"volts": 2})  # DeadlineExceeded, unsent
+        finally:
+            with ctx.cleanup():
+                windows.append(clock.now + CLEANUP_S)
+                ctx.send("system.local")
+                clock.now += 1  # clean-up takes time; its window doesn't restart
+
+    return fn
+
+
+async def test_cleanup_after_an_overrun_gets_a_fresh_window(make_bench):
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+    windows = []
+    with pytest.raises(DeadlineExceeded):
+        await bench.run(overrun_then_clean_up(clock, windows), deadline_s=30)
+    assert bench.transport.sent == ["VOLTAGE 1", "SYSTEM:LOCAL"]
+    [window] = windows
+    assert [c for c in bench.transport.calls if c[1] == "SYSTEM:LOCAL"] == [
+        ("send", "SYSTEM:LOCAL", window)
+    ]
+    assert [c["command"] for c in bench.commands()] == ["VOLTAGE 1", "SYSTEM:LOCAL"]
+
+
+async def test_cleanup_before_the_deadline_keeps_the_sequence_deadline(make_bench):
+    bench = make_bench()
+    deadlines = []
+
+    def fn(ctx):
+        deadlines.append(ctx.deadline)
+        with ctx.cleanup():
+            ctx.send("system.local")
+
+    await bench.run(fn)
+    assert bench.transport.calls == [("send", "SYSTEM:LOCAL", deadlines[0])]
+
+
+async def test_the_cleanup_window_is_bounded(make_bench):
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+
+    def fn(ctx):
+        clock.now += 31
+        with ctx.cleanup():
+            ctx.send("system.local")  # opens the window
+            clock.now += CLEANUP_S
+            ctx.send("source.voltage", {"volts": 1})  # after the window: unsent
+
+    with pytest.raises(DeadlineExceeded, match="clean-up"):
+        await bench.run(fn, deadline_s=30)
+    assert bench.transport.sent == ["SYSTEM:LOCAL"]
+
+
+async def test_cleanup_sends_only_passive_or_configure_forms(make_bench):
+    bench = make_bench()
+    live = parse(bench.catalog, "VOLT 3")
+
+    def energize_in_cleanup(ctx):
+        with ctx.cleanup():
+            ctx.send("output.state", {"state": False})
+
+    def direct_in_cleanup(ctx):
+        with ctx.cleanup():
+            ctx.direct(live)
+
+    def commit_in_cleanup(ctx):
+        with ctx.cleanup():
+            ctx.commit(Effect.ENERGIZE, {}, CH1)
+
+    with pytest.raises(Refused, match="PASSIVE or CONFIGURE"):
+        await bench.run(energize_in_cleanup)
+    with pytest.raises(Refused, match="clean-up"):
+        await bench.run(direct_in_cleanup)
+    with pytest.raises(Refused, match="clean-up can't commit"):
+        await bench.run(commit_in_cleanup)
+    assert bench.transport.sent == []
+    assert bench.journal.operations() == []
+
+
+async def test_cleanup_is_skipped_on_a_poisoned_transport(make_bench):
+    bench = make_bench(driver=FakeDriver(error_query="system.error"))
+    bench.transport.fail_next("VOLTAGE 1", AmbiguousIO("write", "VOLTAGE 1", "EPIPE"))
+    after = []
+
+    def fn(ctx):
+        try:
+            ctx.send("source.voltage", {"volts": 1})
+        finally:
+            with ctx.cleanup():
+                ctx.send("system.local")
+                after.append("ran on")
+
+    with pytest.raises(AmbiguousIO) as raised:  # the original error, not masked
+        await bench.run(fn)
+    assert bench.transport.sent == ["VOLTAGE 1"]
+    assert after == []
+    assert [c["command"] for c in bench.commands()] == ["VOLTAGE 1"]
+    # After ambiguous I/O, recover is the only hook: no error collection.
+    assert bench.driver.calls == ["identify", "on_connect", "recover"]
+    assert any("clean-up skipped" in note for note in raised.value.__notes__)
+
+
+async def test_collect_errors_runs_after_an_overrun(make_bench):
+    clock = FakeClock()
+    bench = make_bench(clock=clock, driver=FakeDriver(error_query="system.error"))
+    windows = []
+    with pytest.raises(DeadlineExceeded):
+        await bench.run(overrun_then_clean_up(clock, windows), deadline_s=30)
+    assert bench.transport.sent == ["VOLTAGE 1", "SYSTEM:LOCAL", "SYSTEM:ERROR?"]
+    # One window for the sequence's clean-up and the worker's error collection.
+    [window] = windows
+    assert [c[2] for c in bench.transport.calls if c[1] == "SYSTEM:ERROR?"] == [
+        window,
+        window,
+    ]
+    assert bench.driver.calls == ["identify", "on_connect", "collect_errors"]
+
+
+# Journal and audit truthfulness (ruling R28)
+
+
+async def test_commit_after_the_deadline_journals_nothing(make_bench):
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+
+    def fn(ctx):
+        clock.now += 31
+        return energize(ctx)
+
+    with pytest.raises(DeadlineExceeded, match="commit"):
+        await bench.run(fn, deadline_s=30)
+    assert bench.journal.operations() == []
+    assert bench.calls_to("authorize") == []
+    assert bench.transport.sent == []
+
+
+async def test_a_completed_sequence_whose_caller_left_is_not_cancelled(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("VOLTAGE 1")
+
+    def fn(ctx):  # it never checks for cancellation
+        ctx.send("source.voltage", {"volts": 1})
+        ctx.send("source.voltage", {"volts": 2})
+
+    task = bench.start(fn)
+    await wait_for(hold.reached)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    hold.release.set()
+    await bench.settle()
+    assert bench.transport.sent == ["VOLTAGE 1", "VOLTAGE 2"]
+    assert bench.events("cancelled") == []
+
+
+async def test_a_send_on_a_poisoned_transport_is_not_audited_or_a_write(make_bench):
+    bench = make_bench()
+    refusals = []
+
+    def fn(ctx):
+        try:
+            ctx.query("status.operation.instrument.enable")  # no reply: poisoned
+        except AmbiguousIO:
+            try:
+                ctx.send("system.local")
+            except TransportError as e:
+                refusals.append(str(e))
+            raise
+
+    with pytest.raises(AmbiguousIO):
+        await bench.run(fn)
+    assert bench.transport.sent == ["STATUS:OPERATION:INSTRUMENT:ENABLE?"]
+    [refusal] = refusals
+    assert "recovery" in refusal and "SYSTEM:LOCAL" in refusal
+    assert [c["command"] for c in bench.commands()] == [
+        "STATUS:OPERATION:INSTRUMENT:ENABLE?"
+    ]
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", False)]
+
+
+async def test_an_unexpected_authorize_error_is_refused_and_logged(make_bench, caplog):
+    def authorize(*args):
+        raise TypeError("authorize() got an unexpected argument")
+
+    bench = make_bench(authorize=authorize)
+    with (
+        caplog.at_level(logging.ERROR, logger="beamfind.workers"),
+        pytest.raises(Refused, match="unexpected argument"),
+    ):
+        await bench.run(energize)
+    [record] = [r for r in caplog.records if r.exc_info]
+    assert record.exc_info[0] is TypeError
+    assert bench.transport.sent == []
+
+
+# Errors and the audit log
+
+
+async def test_collect_errors_once_per_sequence(make_bench):
+    driver = FakeDriver(error_query="system.error")
+    bench = make_bench(
+        driver=driver, replies={"SYSTEM:ERROR?": '-222, "Data out of range"'}
+    )
+    result = await bench.run(energize)
+    assert driver.calls == ["identify", "on_connect", "collect_errors"]
+    assert result.notes == ['-222, "Data out of range"']
+    assert bench.transport.sent == ["OUTPUT ON", "SYSTEM:ERROR?"]
+    [op] = bench.journal.operations()
+    on, error_query = bench.commands()
+    assert (on["command"], on["op_id"]) == ("OUTPUT ON", op["op_id"])
+    assert error_query["command"] == "SYSTEM:ERROR?"
+    assert error_query["reply"] == '-222, "Data out of range"'
+    assert error_query["op_id"] == op["op_id"]
+
+    await bench.run(lambda ctx: ctx.query("instrument.combine"), writes=False)
+    assert driver.calls == ["identify", "on_connect"] + ["collect_errors"] * 2
+    assert bench.transport.sent.count("SYSTEM:ERROR?") == 2
+
+
+async def test_no_error_collection_after_ambiguous_io(make_bench):
+    driver = FakeDriver(error_query="system.error")
+    bench = make_bench(driver=driver)
+    bench.transport.fail_next("VOLTAGE 5", AmbiguousIO("write", "VOLTAGE 5", "EPIPE"))
+    with pytest.raises(AmbiguousIO):
+        await bench.run(send_volts(5))
+    assert driver.calls == ["identify", "on_connect", "recover"]
+    assert bench.transport.sent == ["VOLTAGE 5"]
+    [command] = bench.commands()
+    assert command["command"] == "VOLTAGE 5"
+    assert "EPIPE" in command["errors"][0]
+    # A failed write may still have reached the instrument.
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", True)]
+
+
+async def test_contract_violation_after_commit_is_unknown(make_bench):
+    bench = make_bench()
+    bench.transport.fail_next("OUTPUT ON", ContractViolation("reply over its cap"))
+    with pytest.raises(ContractViolation):
+        await bench.run(energize)
+    [op] = bench.journal.operations()
+    assert op["status"] == "unknown"
+
+
+async def test_query_refuses_an_unverified_form(make_bench):
+    catalog = mini_catalog(
+        queries_require_verification=True, verified=frozenset({"source.voltage"})
+    )
+    bench = make_bench(catalog=catalog)
+    with pytest.raises(Refused, match=r"INSTRUMENT:COMBINE\? .*verified"):
+        await bench.run(lambda ctx: ctx.query("instrument.combine"), writes=False)
+    with pytest.raises(Refused, match="verified"):
+        await bench.run(
+            lambda ctx: ctx.direct(parse(catalog, "INST:COM?")), writes=False
+        )
+    assert await bench.run(lambda ctx: ctx.query("source.voltage"), writes=False) == "5"
+    assert bench.transport.sent == ["VOLTAGE?"]
+
+
+async def test_direct_refuses_internal_and_refused_forms(make_bench):
+    bench = make_bench()
+    catalog = bench.catalog
+    triggered = catalog.entry("voltage.triggered")
+    cases = {
+        "OUTP ON": "use supply_output_on",
+        "STAT:OPER:INST:EVEN?": "read by the worker",
+    }
+    for text, reason in cases.items():
+        with pytest.raises(Refused, match=reason):
+            await bench.run(lambda ctx, t=text: ctx.direct(parse(catalog, t)))
+    refused = ParsedCommand(triggered, "set", triggered.set, {}, "VOLT:TRIG")
+    with pytest.raises(Refused, match="triggered levels"):
+        await bench.run(lambda ctx: ctx.direct(refused))
+    assert bench.transport.sent == []
+
+
+async def test_direct_refuses_a_command_from_another_catalog(make_bench):
+    bench = make_bench()
+    other = mini_catalog()  # equal, but not this worker's catalog
+    with pytest.raises(Refused, match="catalog"):
+        await bench.run(lambda ctx: ctx.direct(parse(other, "VOLT 3")))
+    assert bench.transport.sent == []
+
+
+async def test_direct_energizing_form_needs_the_commit(make_bench):
+    bench = make_bench()
+    live = parse(bench.catalog, "VOLT:LIVE 3")
+    with pytest.raises(Refused, match="commit"):
+        await bench.run(lambda ctx: ctx.direct(live))
+    assert bench.transport.sent == []
+
+    def committed(ctx):
+        ctx.commit(Effect.ENERGIZE, {"command": live.text}, {})
+        return ctx.direct(live)
+
+    assert await bench.run(committed) is None
+    assert bench.transport.sent == ["VOLTAGE:LIVE 3"]
+
+
+async def test_forbidden_forms_are_never_sent(make_bench):
+    bench = make_bench()
+    with pytest.raises(Refused, match="forbidden"):
+        await bench.run(lambda ctx: ctx.send("system.password"))
+    with pytest.raises(Refused, match="forbidden"):
+        await bench.run(lambda ctx: ctx.direct(parse(bench.catalog, "SYST:PASS")))
+    assert bench.transport.sent == []
+
+
+async def test_driver_refusal_from_render_is_refused(make_bench):
+    bench = make_bench()
+    with pytest.raises(Refused, match="above the maximum"):
+        await bench.run(send_volts(31))
+    assert bench.transport.sent == []
+
+
+async def test_every_command_is_audited_once(make_bench):
+    bench = make_bench()
+
+    def fn(ctx):
+        ctx.send("source.voltage", {"volts": 5})
+        return ctx.query("instrument.combine")
+
+    await bench.run(fn, authority=PROMPT_B)
+    first, second = bench.commands()
+    assert (first["command"], first["reply"], first["errors"]) == (
+        "VOLTAGE 5",
+        None,
+        [],
+    )
+    assert (second["command"], second["reply"]) == ("INSTRUMENT:COMBINE?", "NONE")
+    assert first["session_id"] == second["session_id"] == public_id(TOKEN_B)
+    assert first["unit"] == "supply" and first["op_id"] is None
+
+
+# Journal failures never skip clean-up
+
+
+async def test_audit_failure_does_not_skip_cleanup(make_bench, monkeypatch, caplog):
+    bench = make_bench()
+
+    def failing_audit(*args, **kwargs):
+        raise JournalError("audit disk full")
+
+    monkeypatch.setattr(bench.journal, "audit", failing_audit)
+
+    def fn(ctx):
+        ctx.send("source.voltage", {"volts": 5})
+        ctx.send("output.state", {"state": False})  # the sequence's clean-up
+        return Result()
+
+    with caplog.at_level(logging.ERROR, logger="beamfind.workers"):
+        result = await bench.run(fn)
+    assert bench.transport.sent == ["VOLTAGE 5", "OUTPUT OFF"]
+    assert sum("audit disk full" in note for note in result.notes) == 2
+    assert "audit disk full" in caplog.text
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", True)]
+
+
+async def test_event_failure_does_not_skip_finishing(make_bench, monkeypatch):
+    def authorize(*args):
+        raise PermissionError("not approved")
+
+    bench = make_bench(authorize=authorize)
+
+    def failing_event(*args, **kwargs):
+        raise JournalError("audit disk full")
+
+    monkeypatch.setattr(bench.journal, "event", failing_event)
+    with pytest.raises(Refused, match="not approved") as raised:
+        await bench.run(energize)
+    assert any("audit disk full" in note for note in raised.value.__notes__)
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", False)]
+    await bench.settle()  # the worker still serves
+
+
+async def test_outcome_failure_goes_into_notes(make_bench, monkeypatch, caplog):
+    bench = make_bench()
+
+    def failing_outcome(*args, **kwargs):
+        raise JournalError("journal disk full")
+
+    monkeypatch.setattr(bench.journal, "outcome", failing_outcome)
+    with caplog.at_level(logging.ERROR, logger="beamfind.workers"):
+        result = await bench.run(energize)
+    assert result.value == "on"
+    assert any("journal disk full" in note for note in result.notes)
+    assert "journal disk full" in caplog.text
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", True)]
+
+
+# Draining and stopping
+
+
+async def test_drain_refuses_new_and_cancels_queued(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("VOLTAGE 1")
+
+    def prepare_then_energize(ctx):
+        ctx.send("source.voltage", {"volts": 1})
+        return energize(ctx)
+
+    running = bench.start(prepare_then_energize)
+    await wait_for(hold.reached)
+    ran = []
+    queued = bench.start(lambda ctx: ran.append("ran"))
+    await wait_until(lambda: bench.worker.state.queued == 1)
+    bench.worker.drain()
+    assert bench.worker.draining
+    with pytest.raises(UnitUnavailable, match="the service is restarting") as raised:
+        await queued
+    assert raised.value.state is bench.worker.state
+    with pytest.raises(UnitUnavailable, match="the service is restarting"):
+        await bench.run(send_volts(2))
+    hold.release.set()
+    with pytest.raises(Refused, match="the service is restarting"):
+        await running
+    assert ran == []
+    assert bench.transport.sent == ["VOLTAGE 1"]
+    assert bench.journal.operations() == []
+
+
+async def test_drain_lets_a_committed_item_finish(make_bench):
+    bench = make_bench()
+    hold = bench.transport.hold("OUTPUT ON")
+
+    def fn(ctx):
+        energize(ctx)
+        ctx.send("source.voltage", {"volts": 5})
+        return Result("on")
+
+    task = bench.start(fn)
+    await wait_for(hold.reached)
+    bench.worker.drain()
+    hold.release.set()
+    assert (await task).value == "on"
+    assert bench.transport.sent == ["OUTPUT ON", "VOLTAGE 5"]
+    [op] = bench.journal.operations()
+    assert op["status"] == "done"
+    assert await bench.worker.stop(drain_s=WAIT_S) is True
+
+
+async def test_stop_reports_a_stuck_item_unknown(make_bench):
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+    hold = bench.transport.hold("OUTPUT ON")
+    task = bench.start(energize)
+    await wait_for(hold.reached)
+    assert await bench.worker.stop(drain_s=0.2) is False
+    [op] = bench.journal.operations()
+    assert op["status"] == "unknown"
+    assert op["outcome_detail"] == {"reason": "the service stopped during the call"}
+    with pytest.raises(UnitUnavailable, match="the service stopped during the call"):
+        await task
+    # When the stuck call does finish, its outcome isn't journaled a second time.
+    hold.release.set()
+    await wait_until(lambda: bench.calls_to("finished"))
+    records = (bench.journal_dir / INTENTS).read_text().splitlines()
+    assert [json.loads(r)["type"] for r in records] == ["intent", "outcome"]
+    assert bench.journal.operations()[0]["status"] == "unknown"
+
+
+async def test_stop_with_nothing_running_is_true(make_bench):
+    bench = make_bench()
+    await bench.run(energize)
+    assert await bench.worker.stop(drain_s=WAIT_S) is True
+    with pytest.raises(UnitUnavailable, match="the service is restarting"):
+        await bench.run(energize)
+
+
+async def test_stop_while_collecting_errors_after_the_outcome_is_true(make_bench):
+    """The sequence has returned and its outcome is journaled; only the error queue
+    read is still in flight, so no committed sequence was left running."""
+    clock = FakeClock()
+    bench = make_bench(clock=clock, driver=FakeDriver(error_query="system.error"))
+    hold = bench.transport.hold("SYSTEM:ERROR?")
+    task = bench.start(energize)
+    await wait_for(hold.reached)
+    assert await bench.worker.stop(drain_s=0.2) is True
+    [op] = bench.journal.operations()
+    assert op["status"] == "done"
+    hold.release.set()
+    assert (await task).value == "on"
+
+
+class CommittingDriver(FakeDriver):
+    def collect_errors(self, ctx) -> list[str]:
+        ctx.commit(Effect.ENERGIZE, {}, CH1)
+        return []
+
+
+async def test_collecting_errors_cannot_commit(make_bench):
+    bench = make_bench(driver=CommittingDriver())
+    result = await bench.run(lambda ctx: Result("read"))
+    assert any("clean-up can't commit" in note for note in result.notes)
+    assert bench.journal.operations() == []
+
+
+async def test_a_second_stop_still_reports_the_stuck_item(make_bench):
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+    hold = bench.transport.hold("OUTPUT ON")
+    task = bench.start(energize)
+    await wait_for(hold.reached)
+    assert await bench.worker.stop(drain_s=0.2) is False
+    # Why, for App.stop and the daemon (Task 22): the operation, journaled unknown.
+    [op] = bench.journal.operations()
+    first = bench.worker.unfinished
+    assert "journaled as unknown" in first
+    assert op["op_id"] in first
+    assert await bench.worker.stop(drain_s=0.2) is False
+    assert bench.worker.unfinished == first
+    with pytest.raises(UnitUnavailable):
+        await task
+    records = (bench.journal_dir / INTENTS).read_text().splitlines()
+    assert [json.loads(r)["type"] for r in records] == ["intent", "outcome"]
+    hold.release.set()
+    await wait_for(bench.worker._exited)
+    assert await bench.worker.stop(drain_s=0.2) is True
+    assert bench.worker.unfinished is None
+
+
+async def test_stop_says_when_it_couldnt_journal_the_unknown_outcome(
+    make_bench, monkeypatch
+):
+    """A committed item still running at the drain's end whose unknown outcome
+    can't be journaled: stop is False, and its reason doesn't claim it was."""
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+    hold = bench.transport.hold("OUTPUT ON")
+    task = bench.start(energize)
+    await wait_for(hold.reached)
+
+    def failing(op_id, status, detail):
+        raise JournalError("the disk is full")
+
+    monkeypatch.setattr(bench.journal, "outcome", failing)
+    assert await bench.worker.stop(drain_s=0.2) is False
+    assert "isn't journaled" in bench.worker.unfinished
+    assert "the disk is full" in bench.worker.unfinished
+    assert "journaled as unknown" not in bench.worker.unfinished
+    with pytest.raises(UnitUnavailable):
+        await task
+
+
+async def test_stop_does_not_wait_past_the_drain_on_a_held_commit(
+    make_bench, monkeypatch, caplog
+):
+    """A commit whose authorize hangs holds the item's lock; stop() gives up on it
+    when the drain time is over, says so, and returns False. (The intent's sync no
+    longer holds the lock: F4.)"""
+    clock = FakeClock()
+    authorizing, release = threading.Event(), threading.Event()
+
+    def hung_authorize(*args):
+        authorizing.set()
+        release.wait(WAIT_S)
+
+    bench = make_bench(clock=clock, authorize=hung_authorize)
+    task = bench.start(energize)
+    await wait_for(authorizing)
+    started = time.monotonic()
+    with caplog.at_level(logging.ERROR, logger="beamfind.workers"):
+        assert await bench.worker.stop(drain_s=0.2) is False
+    assert time.monotonic() - started < WAIT_S / 2  # it didn't wait for the lock
+    assert "couldn't check" in caplog.text
+    # Nothing is journaled for it, and its reason doesn't claim otherwise (Task 22).
+    assert "couldn't check" in bench.worker.unfinished
+    assert "journaled as unknown" not in bench.worker.unfinished
+    with pytest.raises(UnitUnavailable, match="couldn't check"):
+        await task
+    release.set()

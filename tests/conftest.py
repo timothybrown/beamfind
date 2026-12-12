@@ -1,0 +1,447 @@
+"""Shared fixtures and test doubles.
+
+Test modules import the helpers by name: ``from conftest import FakeClock``.
+"""
+
+import re
+import shutil
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from beamfind.config import UnitConfig
+from beamfind.transports.base import (
+    AmbiguousIO,
+    DeadlineExceeded,
+    ReplyContract,
+    Transport,
+    TransportError,
+)
+from beamfind.transports.usbtmc import MAV
+from beamfind.workers import Health
+
+
+@pytest.fixture(scope="session")
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def short_socket_path() -> Iterator[Path]:
+    """A path for a Unix socket, in a fresh directory under /tmp that is removed
+    afterwards with whatever is in it. macOS limits a socket's path to 104 bytes,
+    which a path under ``tmp_path`` can exceed (Global Constraints: the one use of
+    /tmp)."""
+    directory = Path(tempfile.mkdtemp(prefix="tg-", dir="/tmp"))
+    try:
+        yield directory / "mcp.sock"
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def make_unit_config(**overrides) -> UnitConfig:
+    """A valid unit: the example bench file's supply, with ``overrides`` replacing fields.
+
+    Tests build every UnitConfig through this (the ``unit_config`` fixture), never
+    directly, so a new required field is added here and nowhere else.
+    """
+    fields = {
+        "name": "supply",
+        "driver": "keithley2230",
+        "usb_serial": "1234567",
+        "instrument_serial": "1234567",
+        # deploy/bench.example.toml's limits and wiring
+        "limits": {
+            "CH1": {"volts": 12.0, "amps": 1.0},
+            "CH2": {"volts": 6.0, "amps": 0.1},
+            "CH3": {"volts": 0.0, "amps": 0.1},
+        },
+        "wiring": {
+            "CH1": "10 Ω load through the DMM's A input; DMM V across the load",
+            "CH2": "scope CH2, AC coupled, no load",
+            "CH3": "nothing",
+        },
+        "wiring_date": date(2026, 12, 9),
+    } | overrides
+    return UnitConfig.model_validate(fields)
+
+
+@pytest.fixture
+def unit_config() -> Callable[..., UnitConfig]:
+    """A factory ``(**overrides) -> UnitConfig`` for a valid unit (``make_unit_config``)."""
+    return make_unit_config
+
+
+# A notice that speaks of power-on output. Ruling R45: the 2230-30-1 has no Output
+# Recall setting and always powers up with its outputs off, so none ever does. The
+# one filter every test uses (the final review's F26: it was written three ways).
+POWER_ON_NOTICE = re.compile(r"power[- ]on|output recall|OUTPUT:PON", re.IGNORECASE)
+
+
+def power_on_notices(notices: Iterable[str]) -> list[str]:
+    """The notices that speak of power-on output (``POWER_ON_NOTICE``)."""
+    return [n for n in notices if POWER_ON_NOTICE.search(n)]
+
+
+@pytest.fixture
+def set_live_enabled(monkeypatch) -> None:
+    """supply_set_live enabled (``SET_LIVE_ENABLED``, ruling R76's switch). The
+    bench follow-up (2026-12-12) enabled it; the tests that use it say they need it,
+    so turning the switch off again fails only the tests of the switch itself."""
+    from beamfind.instruments import keithley2230
+
+    monkeypatch.setattr(keithley2230, "SET_LIVE_ENABLED", True)
+
+
+@pytest.fixture
+def set_live_disabled(monkeypatch) -> None:
+    """supply_set_live turned off with ruling R76's switch (``SET_LIVE_ENABLED``):
+    every call refused before any I/O, giving the route around it."""
+    from beamfind.instruments import keithley2230
+
+    monkeypatch.setattr(keithley2230, "SET_LIVE_ENABLED", False)
+
+
+# How long a FakeTransport hold waits for its release before it fails the call, so a
+# test that forgets to release one fails instead of hanging.
+HOLD_SAFETY_S = 10.0
+
+
+@dataclass
+class Hold:
+    """A command held in FakeTransport.send: ``reached`` is set once the command has
+    been recorded as sent; the call returns when ``release`` is set."""
+
+    command: str
+    reached: threading.Event = field(default_factory=threading.Event)
+    release: threading.Event = field(default_factory=threading.Event)
+
+
+class FakeTransport(Transport):
+    """A Transport double for the worker's tests.
+
+    - ``sent`` lists every command that reached the "device", in order; ``calls``
+      lists every call as (method, command, deadline).
+    - ``replies`` maps a query's text to its reply. A query with no reply poisons the
+      transport and raises AmbiguousIO, as an unanswered read does.
+    - ``hold(command)`` makes the next send of ``command`` block, after it is recorded
+      as sent, until the hold is released.
+    - ``fail_next(command, error)`` makes the next send of ``command`` raise ``error``
+      after it is recorded; an AmbiguousIO poisons the transport.
+    - Given ``clock``, a send after its deadline raises DeadlineExceeded, unsent, as
+      UsbtmcTransport does.
+    - Opening it clears ``poisoned``, as reopening a UsbtmcTransport does.
+    """
+
+    def __init__(
+        self,
+        replies: Mapping[str, str] | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.replies = dict(replies or {})
+        self.clock = clock
+        self.usb_path = "1-8.4"
+        self.node = "/dev/usbtmc1"
+        self.poisoned = False
+        self.is_open = False
+        self.opened = 0
+        self.closed = 0
+        self.sent: list[str] = []
+        self.calls: list[tuple[str, str | None, float | None]] = []
+        self._holds: dict[str, Hold] = {}
+        self._failures: dict[str, BaseException] = {}
+        self._last: str | None = None
+        self._lock = threading.Lock()
+
+    def hold(self, command: str) -> Hold:
+        hold = Hold(command)
+        with self._lock:
+            self._holds[command] = hold
+        return hold
+
+    def release_all(self) -> None:
+        with self._lock:
+            holds = list(self._holds.values())
+        for hold in holds:
+            hold.release.set()
+
+    def fail_next(self, command: str, error: BaseException) -> None:
+        with self._lock:
+            self._failures[command] = error
+
+    def open(self) -> None:
+        if self.is_open:
+            raise TransportError("already open")
+        self.is_open = True
+        self.poisoned = False
+        self.opened += 1
+
+    def close(self) -> None:
+        self.is_open = False
+        self.closed += 1
+
+    def send(self, command: str, deadline: float) -> None:
+        self.calls.append(("send", command, deadline))
+        self._usable()
+        if self.clock is not None and self.clock() >= deadline:
+            raise DeadlineExceeded("deadline passed; nothing was sent")
+        self.sent.append(command)
+        self._last = command
+        with self._lock:
+            failure = self._failures.pop(command, None)
+            hold = self._holds.get(command)
+        if failure is not None:
+            if isinstance(failure, AmbiguousIO):
+                self.poisoned = True
+            raise failure
+        if hold is not None:
+            hold.reached.set()
+            if not hold.release.wait(HOLD_SAFETY_S):
+                raise TransportError(f"the hold on {command!r} was never released")
+            with self._lock:
+                if self._holds.get(command) is hold:
+                    del self._holds[command]
+
+    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
+        self.calls.append(("receive", self._last, deadline))
+        self._usable()
+        reply = self.replies.get(self._last or "")
+        if reply is None:
+            self.poisoned = True
+            raise AmbiguousIO("read", self._last or "", "no reply")
+        return reply.encode()
+
+    def read_stb(self, deadline: float) -> int:
+        self.calls.append(("read_stb", None, deadline))
+        self._usable()
+        return 0
+
+    def clear(self, deadline: float) -> None:
+        self.calls.append(("clear", None, deadline))
+        self.poisoned = False
+
+    def _usable(self) -> None:
+        if not self.is_open:
+            raise TransportError("not open")
+        if self.poisoned:
+            raise TransportError("needs recovery")
+
+
+class FakeDriver:
+    """A driver double for the worker: it records each hook the worker calls, by name
+    and in order, in ``calls``.
+
+    - ``collect_errors`` returns ``errors``; with ``error_query`` (a catalog entry ID)
+      it first reads that query through the context, so its command is audited, and
+      adds a reply that doesn't start with ``0``.
+    - ``identify`` reads ``idn_query`` through the context, if given.
+    - ``snapshot`` returns ``{"source": "fake"}``.
+    - ``recover`` records the error in ``recovered``; by default it clears the
+      transport and returns ``Health.OK``.
+    - ``emergency_off`` (which the worker never calls: a test's bench_safe sequence
+      does) by default clears the transport, marks every output verified off and
+      returns ``"off"``.
+    - ``hand_back`` (remote while held, Task 31; its ``local_key`` is ``"Local"``) by
+      default sends ``system.local`` and records the unit's remote mode as local. The
+      worker hands back only a unit whose driver has recorded a remote mode, so a
+      test whose sequences record none sees no hand-back.
+    - A test changes a hook by setting ``hooks[name]``: it gets the hook's arguments,
+      replaces the default behaviour above (after the recorded call and any
+      ``idn_query`` read), and its return value is the hook's.
+    """
+
+    local_key = "Local"
+
+    def __init__(
+        self,
+        *,
+        errors: Sequence[str] = (),
+        error_query: str | None = None,
+        idn_query: str | None = None,
+        startup_wait_s: float = 0.0,
+    ) -> None:
+        self.errors = list(errors)
+        self.error_query = error_query
+        self.idn_query = idn_query
+        self.startup_wait_s = startup_wait_s
+        self.calls: list[str] = []
+        self.recovered: list[BaseException] = []
+        self.hooks: dict[str, Callable] = {}
+
+    def collect_errors(self, ctx) -> list[str]:
+        self.calls.append("collect_errors")
+        if "collect_errors" in self.hooks:
+            return self.hooks["collect_errors"](ctx)
+        found = list(self.errors)
+        if self.error_query is not None:
+            reply = ctx.query(self.error_query)
+            if not reply.startswith("0"):
+                found.append(reply)
+        return found
+
+    def identify(self, ctx) -> None:
+        self.calls.append("identify")
+        if self.idn_query is not None:
+            ctx.query(self.idn_query)
+        if "identify" in self.hooks:
+            self.hooks["identify"](ctx)
+
+    def on_connect(self, ctx) -> None:
+        self.calls.append("on_connect")
+        if "on_connect" in self.hooks:
+            self.hooks["on_connect"](ctx)
+
+    def hand_back(self, ctx) -> None:
+        self.calls.append("hand_back")
+        if "hand_back" in self.hooks:
+            self.hooks["hand_back"](ctx)
+            return
+        ctx.send("system.local")
+        ctx.record_remote("local")
+
+    def observe_reply(self, ctx, entry_id: str, reply: str) -> None:
+        pass
+
+    def snapshot(self, ctx) -> dict:
+        self.calls.append("snapshot")
+        if "snapshot" in self.hooks:
+            return self.hooks["snapshot"](ctx)
+        return {"source": "fake"}
+
+    def recover(self, ctx, error) -> Health:
+        self.calls.append("recover")
+        self.recovered.append(error)
+        if "recover" in self.hooks:
+            return self.hooks["recover"](ctx, error)
+        ctx.transport.clear(ctx.deadline)
+        return Health.OK
+
+    def emergency_off(self, ctx):
+        self.calls.append("emergency_off")
+        if "emergency_off" in self.hooks:
+            return self.hooks["emergency_off"](ctx)
+        ctx.transport.clear(ctx.deadline)
+        ctx.unit.off_verified = True
+        return "off"
+
+
+# FakeClock.wall's time at its start: a wall clock for leases, which persist.
+WALL_START = 1_800_000_000.0
+
+
+class FakeClock:
+    """Simulated time: one fake monotonic clock and a sleep that advances it.
+
+    Pass ``clock.monotonic`` as every ``clock=`` (or ``monotonic=``) and
+    ``clock.sleep`` as every ``sleep=``, so waiting costs no real time and every part
+    agrees on the time (Global Constraints, simulated time).
+    """
+
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def wall(self) -> float:
+        """The wall time on this clock, for leases (``App(wall=...)``)."""
+        return WALL_START + self.now
+
+    def sleep(self, seconds: float) -> None:
+        if seconds < 0:
+            raise ValueError("sleep length must be non-negative")
+        self.now += seconds
+
+
+# A scripted transfer: (data, eom), or (data, eom, delay_s) for one that becomes
+# ready delay_s after its message was handled.
+Transfer = tuple[bytes, bool] | tuple[bytes, bool, float]
+
+
+class ScriptedDevice:
+    """A SimDevice (``beamfind.sim.kernel``) that answers fixed messages.
+
+    ``script`` maps each whole message, as written (``b"*IDN?\\n"``), to its reply's
+    device transfers. A transfer with a delay becomes ready that long after its message
+    was handled, measured on ``clock``: pass the clock the port uses. A message that
+    isn't in the script, or maps to ``[]``, gets no reply.
+
+    It behaves as the 2230 did on the bench:
+    - MAV (bit 4 of ``stb()``) is set while a reply's next transfer is ready;
+    - a read with no reply ready or coming stalls it (``stalled``), so the simulated
+      port's writes fail with EPIPE, until ``clear()``;
+    - a new message's reply queues behind any reply not yet read: once queued, only
+      ``clear()`` takes one back.
+
+    ``next_transfer`` honours the size the host asks for, as USBTMC devices must: a
+    longer transfer is split, and its first part goes without EOM.
+
+    ``received`` lists every message handled. Set ``gone`` to unplug it, and clear it
+    to plug it back in. Unplugging ends the USB connection (``connection`` counts
+    them): the bus reset loses any reply queued for the host, and ports opened before
+    stay dead. ``stalled`` and the script are kept.
+    """
+
+    def __init__(
+        self,
+        script: Mapping[bytes, Sequence[Transfer]],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.script = dict(script)
+        self.clock = clock
+        self.received: list[bytes] = []
+        self.stalled = False
+        self.connection = 0
+        self._gone = False
+        self._queue: list[tuple[bytes, bool, float]] = []  # (data, eom, ready_at)
+
+    @property
+    def gone(self) -> bool:
+        return self._gone
+
+    @gone.setter
+    def gone(self, value: bool) -> None:
+        if value and not self._gone:
+            self.connection += 1
+            self._queue = []
+        self._gone = value
+
+    def handle(self, message: bytes) -> None:
+        self.received.append(message)
+        now = self.clock()
+        self._queue += [
+            (data, eom, now + (rest[0] if rest else 0.0))
+            for data, eom, *rest in self.script.get(message, [])
+        ]
+
+    def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
+        if not self._ready():
+            return None
+        data, eom, ready_at = self._queue[0]
+        if len(data) > max_len:
+            self._queue[0] = (data[max_len:], eom, ready_at)
+            return data[:max_len], False
+        del self._queue[0]
+        return data, eom
+
+    def reply_pending(self) -> bool:
+        return bool(self._queue) and not self._ready()
+
+    def on_unanswered_read(self) -> None:
+        self.stalled = True
+
+    def clear(self) -> None:
+        self.stalled = False
+        self._queue = []
+
+    def stb(self) -> int:
+        return MAV if self._ready() else 0
+
+    def _ready(self) -> bool:
+        return bool(self._queue) and self._queue[0][2] <= self.clock()

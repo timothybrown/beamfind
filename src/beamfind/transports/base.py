@@ -1,0 +1,94 @@
+"""What every transport offers: reply contracts, errors and the Transport protocol.
+
+Design 5.2: every command form declares the reply it gets, and a transport reads
+exactly that, never reading when no reply is due. After ambiguous I/O a transport
+sends and receives nothing more until it is cleared or reopened.
+"""
+
+from dataclasses import dataclass
+from enum import StrEnum, auto
+from typing import Literal, Protocol
+
+
+class ReplyKind(StrEnum):
+    NONE = auto()  # no reply: nothing is read
+    LINE = auto()  # a line of text; one trailing LF is removed
+    BLOCK = auto()  # an IEEE 488.2 definite-length block; the payload is returned
+    BINARY = auto()  # bare bytes, such as the scope's HARDCopy PNG
+    PROMPT = auto()  # the DMM's prompt protocol (serial transport only)
+
+
+@dataclass(frozen=True)
+class ReplyContract:
+    kind: ReplyKind
+    max_bytes: int = 65536
+    deadline_s: float = 2.0
+
+
+class TransportError(Exception):
+    """The instrument couldn't be reached, or the transport refused the call."""
+
+
+class DeviceGone(TransportError):
+    """The device was unplugged or its node vanished (ENODEV, ENOENT, ESHUTDOWN)."""
+
+
+class DeadlineExceeded(TransportError):
+    """The deadline had passed before any I/O started, so nothing was sent."""
+
+
+class AmbiguousIO(TransportError):
+    """I/O failed partway, so the instrument's state is unknown.
+
+    The transport is poisoned: it refuses all I/O until it is cleared or reopened.
+    """
+
+    def __init__(self, phase: Literal["write", "read"], command: str, detail: str):
+        super().__init__(f"ambiguous {phase} of {command!r}: {detail}")
+        self.phase = phase
+        self.command = command
+        self.detail = detail
+
+
+class ContractViolation(TransportError):
+    """A reply read to its end that doesn't fit its contract.
+
+    Nothing was left unread, so the descriptor stays usable.
+    """
+
+
+class Transport(Protocol):
+    """One open connection to one instrument, used by one worker thread.
+
+    Every ``deadline`` is a ``time.monotonic()`` value: the sequence's deadline. No
+    call starts I/O after it; each blocking call gets the time left, but at least the
+    kernel's 100 ms minimum, so a call can overrun the deadline by that much. That
+    bound holds while the device answers: Linux applies the timeout to each USB
+    transfer within a call, and READ_STB and the clear use its fixed 5 s control
+    timeout, so a device that stalls partway can hold a call longer.
+    """
+
+    usb_path: str | None
+    node: str | None  # the device node it opens, such as /dev/usbtmc1, for reports
+    poisoned: bool
+
+    def open(self) -> None: ...
+
+    def close(self) -> None: ...
+
+    def send(self, command: str, deadline: float) -> None:
+        """Send one message: ``command`` plus LF. Never resends any part of it."""
+        ...
+
+    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
+        """Read the reply the contract describes, by the earlier of ``deadline`` and
+        the call's start plus ``contract.deadline_s``."""
+        ...
+
+    def read_stb(self, deadline: float) -> int:
+        """The status byte as it is now."""
+        ...
+
+    def clear(self, deadline: float) -> None:
+        """Clear the device's I/O (USBTMC INITIATE_CLEAR); unpoisons on success."""
+        ...

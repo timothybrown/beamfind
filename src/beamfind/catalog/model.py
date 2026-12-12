@@ -1,0 +1,464 @@
+"""Catalogs (Design 8): an instrument's executable entries, written and reviewed by hand.
+
+Every command the server sends is a form's hand-written ``wire`` text plus its rendered
+arguments, and every direct command is parsed against an entry's ``pattern``
+(``catalog.scpi``). The header matching both use lives here, so loading a catalog can
+check that each wire parses back to its own entry.
+"""
+
+import itertools
+import json
+import re
+from enum import StrEnum, auto
+from functools import cache
+from pathlib import Path
+from typing import Annotated, Any, Literal, NamedTuple, Self
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    PrivateAttr,
+    ValidationError,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
+
+from beamfind.config import ConfigError
+from beamfind.effects import Effect
+from beamfind.transports.base import ReplyKind
+
+
+def _effect_by_name(value: object) -> Effect:
+    if isinstance(value, Effect):
+        return value
+    if isinstance(value, str) and value in Effect.__members__:
+        return Effect[value]
+    raise ValueError(
+        f"{value!r} isn't an effect: use one of {', '.join(Effect.__members__)}"
+    )
+
+
+# On disk an effect is its name ("ENERGIZE"), never its number; its JSON schema says
+# so too, so a result carrying one validates against the schema it is listed with.
+EffectName = Annotated[
+    Effect,
+    BeforeValidator(_effect_by_name),
+    PlainSerializer(lambda e: e.name, return_type=str),
+    WithJsonSchema({"type": "string", "enum": list(Effect.__members__)}),
+]
+
+# A NaN limit would pass every comparison.
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+
+
+def _not_blank(reason: str) -> str:
+    if not reason.strip():
+        raise ValueError("give a reason: it can't be blank")
+    return reason
+
+
+# Why something is refused. A blank one would read as "not refused" somewhere.
+Reason = Annotated[str, AfterValidator(_not_blank)]
+
+# A mnemonic's capitals are its short form; the whole word, upper-cased, is its long form.
+_MNEMONIC = r"[A-Z]+[a-z]*"
+_INFIX = r"<[a-z]+>"
+# Optional nodes before the first required node carry their colon after the name
+# ("[SOURce:]VOLTage"), the others before it ("VOLTage[:LEVel]"). Only required nodes
+# take an infix, so a parsed command always has every infix's value.
+_PATTERN = re.compile(
+    rf"(?:\[{_MNEMONIC}:\])*{_MNEMONIC}(?:{_INFIX})?"
+    rf"(?:\[:{_MNEMONIC}\]|:{_MNEMONIC}(?:{_INFIX})?)*"
+)
+_NODE = re.compile(rf"(\[)?:?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
+_COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
+# Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0").
+_VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*")
+_INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
+WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
+_WIRE_TEXT = re.compile(r"[!-~]+")  # printable ASCII without spaces
+
+
+def short_form(mnemonic: str) -> str:
+    """``VOLTage`` → ``VOLT``; ``CH1`` → ``CH1``."""
+    return re.sub("[a-z]", "", mnemonic)
+
+
+class Node(NamedTuple):
+    """One node of a pattern: ``VOLTage``, ``[:LEVel]`` or ``ISUMmary<x>``."""
+
+    mnemonic: str
+    infix: str | None = None
+    optional: bool = False
+
+    @property
+    def short(self) -> str:
+        return short_form(self.mnemonic)
+
+    @property
+    def long(self) -> str:
+        return self.mnemonic.upper()
+
+
+@cache
+def pattern_nodes(pattern: str) -> tuple[Node, ...]:
+    """The nodes of a pattern; ValueError if it isn't one."""
+    if _COMMON.fullmatch(pattern):
+        return (Node(pattern),)
+    if not _PATTERN.fullmatch(pattern):
+        raise ValueError(
+            f"{pattern!r} isn't a pattern: write nodes as capitals then lower-case letters,"
+            " joined by ':'; optional nodes as [NODE:] before the first required node and"
+            " [:NODE] after it; an infix as <x> on a required node; or *NAME"
+        )
+    return tuple(Node(m[2], m[3], m[1] is not None) for m in _NODE.finditer(pattern))
+
+
+def match_pattern(
+    pattern: str, words: list[str], long_only: bool = False
+) -> dict[str, int] | None:
+    """The infix values if ``words`` (a header split at ':') spell ``pattern``, else None.
+
+    Each word is a node's short or long form, case-insensitively, and nothing in between;
+    with ``long_only``, exactly its long form, upper case. ``[...]`` nodes may be left
+    out, and an infixed node takes digits.
+    """
+    return _match(pattern_nodes(pattern), words, long_only)
+
+
+def _match(
+    nodes: tuple[Node, ...], words: list[str], long_only: bool
+) -> dict[str, int] | None:
+    if not nodes:
+        return None if words else {}
+    node, rest = nodes[0], nodes[1:]
+    if node.optional and (skipped := _match(rest, words, long_only)) is not None:
+        return skipped
+    if not words or (infix := _match_node(node, words[0], long_only)) is None:
+        return None
+    tail = _match(rest, words[1:], long_only)
+    return None if tail is None else infix | tail
+
+
+def _match_node(node: Node, word: str, long_only: bool) -> dict[str, int] | None:
+    def spells(text: str) -> bool:
+        if long_only:
+            return text == node.long
+        return text.upper() in (node.short, node.long)
+
+    if node.infix is None:
+        return {} if spells(word) else None
+    m = _INFIXED.fullmatch(word)
+    if m is None or not spells(m[1]):
+        return None
+    try:
+        return {node.infix: int(m[2])}
+    except ValueError:  # more digits than int() converts
+        return None
+
+
+class _Model(BaseModel):
+    # A misspelt key is an error, not ignored: a misspelt "refused" would make a form sendable.
+    model_config = ConfigDict(extra="forbid")
+
+
+class ArgType(StrEnum):
+    NUMBER = auto()  # a plain decimal number, quantized
+    INT = auto()
+    BOOL = auto()  # ON, OFF, 1 or 0; sent as ON or OFF
+    ENUM = auto()  # one of `values`, in its short or long form
+    CHANNEL = auto()  # an ENUM that names a channel
+    STRING = auto()  # one quoted string of at most `max_len` characters
+
+
+class Argument(_Model):
+    name: str
+    type: ArgType
+    unit: str | None = None
+    min: Finite | None = None
+    max: Finite | None = None
+    values: list[str] | None = None
+    safety: bool = False
+    optional: bool = False
+    max_len: int | None = None
+
+    @field_validator("values")
+    @classmethod
+    def _check_values(cls, values: list[str] | None) -> list[str] | None:
+        if values is None:
+            return None
+        owners: dict[str, int] = {}  # each short and long form -> the value it names
+        for i, value in enumerate(values):
+            if not _VALUE.fullmatch(value):
+                raise ValueError(
+                    f"{value!r} isn't a value: write capitals (the short form),"
+                    " then lower-case letters, then digits"
+                )
+            for form in {short_form(value), value.upper()}:
+                first = owners.setdefault(form, i)
+                if first != i:
+                    raise ValueError(
+                        f"{values[first]!r} and {value!r} share the form {form}"
+                    )
+        return values
+
+    @model_validator(mode="after")
+    def _check_type(self) -> Self:
+        if self.type in (ArgType.ENUM, ArgType.CHANNEL) and not self.values:
+            raise ValueError(f"{self.type} arguments need values")
+        if self.type is ArgType.STRING and self.max_len is None:
+            raise ValueError("string arguments need max_len")
+        # Safety arguments take only plain numbers, checked against both limits.
+        if self.safety and self.type not in (ArgType.NUMBER, ArgType.INT):
+            raise ValueError(f"a safety argument is a number or int, not {self.type}")
+        if self.safety and (self.min is None or self.max is None):
+            raise ValueError("a safety argument needs both min and max")
+        return self
+
+
+class Form(_Model):
+    """A set or a query: what is sent, what it does, and who may send it."""
+
+    wire: str  # the canonical text sent, without arguments; "{x}" for an infix
+    effect: EffectName
+    args: list[Argument] = []
+    reply: ReplyKind = ReplyKind.NONE
+    max_bytes: int = 65536
+    deadline_s: Finite = 2.0
+    # A live-state predicate, and why a direct command is refused while it holds.
+    refuse_when: dict[str, Reason] = {}
+    verified_on_bench: str | None = None
+    # Only the driver's sequences and the worker send it; why a direct command can't.
+    internal: Reason | None = None
+    refused: Reason | None = None  # nobody sends it, the driver included; why
+
+    # What only its entry knows, recorded when the entry is validated, so that
+    # scpi.render can check it: the infix ranges, and the entry's own refusal.
+    _infix_ranges: dict[str, tuple[int, int]] | None = PrivateAttr(None)
+    _entry_refused: str | None = PrivateAttr(None)
+
+    @property
+    def infix_ranges(self) -> dict[str, tuple[int, int]] | None:
+        """Its entry's infix ranges; None until it belongs to an entry."""
+        return self._infix_ranges
+
+    @property
+    def entry_refused(self) -> str | None:
+        """Why its entry is refused as a whole, if it is."""
+        return self._entry_refused
+
+    @model_validator(mode="after")
+    def _optional_last(self) -> Self:
+        flags = [arg.optional for arg in self.args]
+        if flags != sorted(flags):
+            raise ValueError("optional arguments must come after the required ones")
+        return self
+
+    def _join(self, entry: Entry) -> None:
+        ranges = dict(entry.infixes)
+        if self._infix_ranges is not None and (
+            (self._infix_ranges, self._entry_refused) != (ranges, entry.refused)
+        ):
+            raise ValueError("a form object can belong to only one entry")
+        self._infix_ranges = ranges
+        self._entry_refused = entry.refused
+
+
+class Entry(_Model):
+    id: str  # stable, lower-case and dotted: "source.voltage"
+    header: str  # the manual's heading exactly as printed, typos included
+    page: str
+    group: str
+    description: str
+    pattern: str  # the corrected syntax the parser matches
+    infixes: dict[str, tuple[int, int]] = {}  # each <name>'s inclusive range
+    set: Form | None = None
+    query: Form | None = None
+    refused: Reason | None = None  # refused as a whole; then it needs no forms
+
+    @field_validator("pattern")
+    @classmethod
+    def _check_pattern(cls, pattern: str) -> str:
+        pattern_nodes(pattern)
+        return pattern
+
+    @model_validator(mode="after")
+    def _check_forms(self) -> Self:
+        in_pattern = {node.infix for node in pattern_nodes(self.pattern) if node.infix}
+        if missing := in_pattern - self.infixes.keys():
+            raise ValueError(
+                f"the pattern's {_names('<{}>', missing)} has no range in infixes"
+            )
+        if unused := self.infixes.keys() - in_pattern:
+            raise ValueError(
+                f"infixes has {_names('{!r}', unused)}, which the pattern lacks"
+            )
+        for name, (low, high) in self.infixes.items():
+            if not 0 <= low <= high:
+                raise ValueError(
+                    f"<{name}>'s range, {low} to {high}, must be ascending and not negative"
+                )
+        for kind, form in _forms(self):
+            _check_wire(kind, form)
+            in_wire = set(WIRE_INFIX.findall(form.wire))
+            if unknown := in_wire - in_pattern:
+                raise ValueError(
+                    f"the {kind} wire has {_names('{{{}}}', unknown)}, not in infixes"
+                )
+            if dropped := in_pattern - in_wire:
+                raise ValueError(f"the {kind} wire lacks {_names('{{{}}}', dropped)}")
+            names = [arg.name for arg in form.args] + sorted(in_pattern)
+            if len(names) != len(set(names)):
+                raise ValueError(
+                    f"the {kind} form's argument and infix names must be unique"
+                )
+            form._join(self)
+        return self
+
+
+def _check_wire(kind: str, form: Form) -> None:
+    wire = form.wire
+    if not _WIRE_TEXT.fullmatch(wire) or ";" in wire:
+        raise ValueError(
+            f"the {kind} wire {wire!r} must be the header alone:"
+            " printable ASCII, with no spaces or ';'"
+        )
+    if kind == "query":
+        if not wire.endswith("?") or wire.count("?") != 1:
+            raise ValueError(f"the query wire {wire!r} must end in its only '?'")
+        if form.reply is ReplyKind.NONE:
+            raise ValueError("the query needs a reply kind, not none")
+    elif "?" in wire:
+        raise ValueError(f"the set wire {wire!r} can't have a '?'")
+
+
+def _names(template: str, names: set[str]) -> str:
+    return ", ".join(template.format(name) for name in sorted(names))
+
+
+def _forms(entry: Entry) -> list[tuple[Literal["set", "query"], Form]]:
+    pairs: list[tuple[Literal["set", "query"], Form | None]] = [
+        ("set", entry.set),
+        ("query", entry.query),
+    ]
+    return [(kind, form) for kind, form in pairs if form is not None]
+
+
+class Catalog(_Model):
+    model: str
+    dialect: Literal["scpi"]
+    queries_require_verification: bool = False
+    predicates: list[str] = []  # the refuse_when keys the driver can evaluate
+    entries: list[Entry]
+
+    _by_id: dict[str, Entry] = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_entries(self) -> Self:
+        by_id: dict[str, Entry] = {}
+        wires: dict[tuple[str, str], str] = {}
+        for entry in self.entries:
+            if entry.id in by_id:
+                raise ValueError(f"duplicate entry ID {entry.id!r}")
+            by_id[entry.id] = entry
+            for kind, form in _forms(entry):
+                first = wires.setdefault((kind, form.wire), entry.id)
+                if first != entry.id:
+                    raise ValueError(
+                        f"{first} and {entry.id} have the same {kind} wire {form.wire!r}"
+                    )
+                for predicate in form.refuse_when:
+                    if predicate not in self.predicates:
+                        raise ValueError(
+                            f"{entry.id}: refuse_when uses {predicate!r},"
+                            " which isn't in predicates"
+                        )
+        for entry in self.entries:
+            for kind, form in _forms(entry):
+                self._check_parses_back(entry, kind, form)
+        self._by_id = by_id
+        return self
+
+    def _check_parses_back(self, entry: Entry, kind: str, form: Form) -> None:
+        """The wire spells its own pattern in long form, and a form that can be sent
+        matches no other entry, so parsing its wire finds this entry and form."""
+        for filled in _infix_samples(entry.infixes):
+            header = WIRE_INFIX.sub(lambda m, f=filled: str(f[m[1]]), form.wire)
+            words = header.removesuffix("?").split(":")
+            if match_pattern(entry.pattern, words, long_only=True) != filled:
+                raise ValueError(
+                    f"{entry.id}: the {kind} wire {form.wire!r} doesn't spell"
+                    f" {entry.pattern} in long form, upper case"
+                )
+            if entry.refused is not None or form.refused is not None:
+                continue
+            others = [
+                other.id
+                for other in self.entries
+                if other is not entry
+                and match_pattern(other.pattern, words) is not None
+            ]
+            if others:
+                raise ValueError(
+                    f"{entry.id}: the {kind} wire {form.wire!r} also matches"
+                    f" {', '.join(others)}, so it wouldn't parse back to its own entry"
+                )
+
+    def entry(self, id: str) -> Entry:
+        """The entry with this ID; KeyError if there is none."""
+        return self._by_id[id]
+
+
+def _infix_samples(infixes: dict[str, tuple[int, int]]) -> list[dict[str, int]]:
+    """Each combination of the infixes' lowest and highest values."""
+    names = sorted(infixes)
+    ends = [sorted(set(infixes[name])) for name in names]
+    return [dict(zip(names, values)) for values in itertools.product(*ends)]
+
+
+def load_catalog(path: Path) -> Catalog:
+    """Read and check a catalog file (JSON)."""
+    try:
+        raw = path.read_bytes()
+    except OSError as e:
+        raise ConfigError(f"{path}: can't read it: {e.strerror}") from e
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique_keys)
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path}, line {e.lineno}, column {e.colno}: {e.msg}") from e
+    except ValueError as e:  # not UTF-8, or a key given twice
+        raise ConfigError(f"{path}: {e}") from e
+    try:
+        return Catalog.model_validate(data)
+    except ValidationError as e:
+        raise ConfigError(f"{path}: {_describe(e, data)}") from e
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A key given twice is an error: json keeps the last, and a reviewer may read the first."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
+def _describe(error: ValidationError, data: object) -> str:
+    """Each problem as "entries.3.set.effect (source.voltage): <message>", joined with "; "."""
+    problems = []
+    for e in error.errors():
+        loc = e["loc"]
+        where = ".".join(str(part) for part in loc)
+        if len(loc) >= 2 and loc[0] == "entries" and isinstance(loc[1], int):
+            entry = data["entries"][loc[1]]  # pydantic found it there, so it exists
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                where += f" ({entry['id']})"
+        message = e["msg"].removeprefix("Value error, ")
+        problems.append(f"{where}: {message}" if where else message)
+    return "; ".join(problems)

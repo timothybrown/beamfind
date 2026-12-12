@@ -1,0 +1,2682 @@
+"""Instrument workers (Design 5.2): one thread and one priority queue per instrument.
+
+A tool call becomes a sequence: a function the worker runs on its own thread with a
+SequenceContext, as a whole, never interleaved with another sequence on the unit.
+
+- **The commit gate.** An energizing or destructive action passes ``ctx.commit``, the
+  point of no return, under the item's lock. Before it, a caller that goes away stops
+  the sequence; the gate also refuses after ``bench_safe``, while draining, when the
+  unit isn't healthy or its transport needs recovery, and when ``authorize`` refuses.
+  Then the intent is journaled, outside the lock, and every check runs again under
+  it once the intent is written (final review F4): a refusal there journals the
+  intent as failed, with nothing sent, and its audit event names the operation.
+  Only then may the sequence send the write. After it, the worker owns the item to
+  its end and journals the outcome, whatever happens to the caller.
+- **Admission.** A ``writes=True`` item calls ``admit`` (claim the lease) as it leaves
+  the queue, and ``finished`` (release it) when it ends, before the next item leaves.
+- **Journal failures never skip clean-up.** An audit or event record that can't be
+  written becomes a note on the result and a line in the service log; the sequence
+  goes on, so it still returns the instrument to local. Only the intent is a gate: if
+  it can't be journaled, the write isn't sent.
+- **Clean-up** (``ctx.cleanup()``, and the worker's error collection) gets a window of
+  its own once the deadline has passed, so an overrun still returns the instrument to
+  local; after ambiguous I/O it is skipped (Global Constraints; ruling R27).
+- **Opening and identity** (Design 5.2). An item that finds the transport closed opens
+  a new one (``open_transport()``, then ``.open()``; a closed one is never reused).
+  Each open is a new connection generation, announced to ``on_generation``. Then
+  ``driver.identify`` runs, and until it has passed nothing but PASSIVE queries goes
+  out on that connection. ``driver.on_connect`` runs once per generation, before the
+  first item that isn't a bench_safe item. A bench_safe item on a quarantined or
+  wedged unit runs neither: its driver's ``emergency_off`` clears the device and
+  identifies it before writing (ledger ruling R1), so turning off comes first. A
+  bench_safe item that meets ambiguous I/O on its healthy route escalates once,
+  within its own deadline, to that emergency route (ruling R76, D3, amending R1):
+  the ordinary recovery is skipped and the unit quarantined, and a verified off
+  ends the quarantine.
+- **Health.** Start-up is INITIALIZING; a unit that's identified is OK; one that's
+  gone, or can't be opened or identified, is ABSENT, and the next call opens it again.
+  After ambiguous I/O the sequence stops, and the only further I/O is
+  ``driver.recover``, whose answer is the health: OK, QUARANTINED (every call is
+  refused but bench_safe's, until a bench_safe verifies every output off or a later
+  recover says OK) or WEDGED (each call gets one reopen attempt).
+- **Transport faults** (Design 13) are reported in the error's notes and as its
+  ``fault``: the unit, device node, USB path, command in flight, what recovery tried,
+  the kernel's lines about the device and its hub, and the next step.
+- **Remote while held** (Design 5.2; the user's, 2026-12-11). The driver records the
+  unit's remote mode (``ctx.record_remote``) and keeps it in remote only while
+  ``ctx.remote_hold()`` says a session holds it. Once nobody holds it, the worker
+  hands it back with its own item, which runs the driver's ``hand_back``: asked
+  after every item (after ``finished``), every ``hand_back_poll_s`` while idle, and
+  by ``request_hand_back`` (the App, after bench_release); and once more at a clean
+  stop, whoever holds it. A fault changes no record: after ambiguous I/O, a lost
+  device, recovery or a clear, ``remote`` stays as it was, so the next framing on a
+  unit left in remote checks for a takeover. A takeover the driver finds
+  (``ctx.report_takeover``) goes to ``on_taken_back`` and leaves a standing notice.
+  Recording it also counts it (``takeovers``) and marks a re-check: the first item
+  that writes once the unit isn't taken back runs ``on_connect`` again first, as on
+  a new connection, since while the panel was the user's they may have changed what
+  it installed (revision 3.6: a panel Combine and back turns CH1's and CH2's caps
+  off). The item decides that once, in ``_prepare``, with the hold lookup its
+  ``remote_hold`` then keeps, so no write gets between the reclaim and the
+  re-check, and one that finds the unit taken back runs nothing for it and keeps
+  the mark. ``reclaimed`` (bench_reclaim, Task 32) withdraws the notice, unless a
+  takeover was recorded since bench_reclaim read the count (backlog 1; final
+  review F11 and F12).
+- **Nothing set up on a unit taken back** (backlog 3; final review F13). Until that
+  re-check, ``ctx.taken_back`` says so, and ``on_connect`` (at start-up, after a
+  replug, on any reconnection) only reads. A write that finds the unit taken back
+  gets no set-up at all (no open, identify or on_connect), so it sends nothing,
+  even as the first contact after a replug; a turn-off (SAFE priority) is set up
+  as usual.
+"""
+
+import asyncio
+import logging
+import math
+import queue
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from enum import IntEnum, StrEnum, auto
+from typing import TYPE_CHECKING, Any, Literal
+
+from beamfind.catalog.model import Catalog, Entry, Form
+from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
+from beamfind.config import ChannelLimit, UnitConfig
+from beamfind.effects import MARKED_EFFECTS, Effect
+from beamfind.journal import Journal, JournalError
+from beamfind.kernlog import JOURNALCTL_TIMEOUT_S, kernel_lines
+from beamfind.transports.base import (
+    AmbiguousIO,
+    DeadlineExceeded,
+    DeviceGone,
+    ReplyContract,
+    Transport,
+    TransportError,
+)
+from beamfind.transports.discovery import hub_path
+
+if TYPE_CHECKING:
+    from beamfind.instruments.base import Driver
+
+log = logging.getLogger(__name__)
+
+Route = Literal["none", "prompt", "arming", "safe"]
+Hold = Literal["held", "free", "taken_back"]
+RemoteMode = Literal["local", "held", "unknown"]
+Status = Literal["done", "failed", "unknown"]
+STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
+
+RESTARTING = "the service is restarting"
+STOPPED_DURING_CALL = "the service stopped during the call"
+CALLER_GONE = "the caller went away"
+# The outcome of a commit refused by its second check, once its intent was written
+# (final review F4).
+AFTER_INTENT = "refused after the intent was written; nothing was sent"
+# Remote while held (Design 5.2, the user's, 2026-12-11): what a takeover's notice and
+# refusals start with.
+TAKEN_BACK = "the user took the panel back"
+# Final review F14 (backlog 3): how the notice of a unit taken back for another reason
+# than its panel (the lease file set aside at start-up) begins.
+TREATED_AS_TAKEN_BACK = "treated as taken back"
+# The beginnings of a takeover's notice: one stands at a time.
+_TAKEOVER_NOTICES = (TAKEN_BACK, TREATED_AS_TAKEN_BACK)
+# Builder's number: how often an idle worker asks whether a unit it left in remote is
+# still held.
+HAND_BACK_POLL_S = 5.0
+# Builder's number (ruling R74): the longest the worker's thread waits to learn who
+# holds its unit when another thread holds the leases' lock. Past it, the worker's own
+# hand-back skips the round, and a sequence that may not wait reads "free".
+HOLD_LOOKUP_S = 0.05
+# Clean-up's own window once the sequence's deadline has passed (ruling R27).
+CLEANUP_S = 5.0
+# Builder's numbers. Opening, identifying and on_connect get PREPARE_S (plus any
+# start-up wait) before an item's own deadline starts; the driver's recover gets
+# RECOVER_S from when it starts; the worker's own items' sequences (the start-up
+# snapshot, ensure_identified) get OWN_ITEM_S.
+PREPARE_S = 30.0
+RECOVER_S = 30.0
+OWN_ITEM_S = 30.0
+# How often stop() looks to see whether the running item has finished.
+STOP_POLL_S = 0.01
+# Queued after every item by stop(), so the thread ends once the queue is empty.
+_STOP_PRIORITY = 99
+# Start-up goes ahead of every other item, bench_safe's included.
+_STARTUP_PRIORITY = -1
+
+
+class Priority(IntEnum):
+    SAFE = 0
+    NORMAL = 1
+    JOB = 2
+
+
+class Health(StrEnum):
+    OK = auto()
+    ABSENT = auto()
+    INITIALIZING = auto()
+    QUARANTINED = auto()
+    WEDGED = auto()
+
+
+# What the user can do about a unit in each state; it ends UnitUnavailable's text and
+# a transport fault's report.
+NEXT_STEPS: dict[Health, str] = {
+    Health.OK: "check its state, then call again",
+    Health.ABSENT: (
+        "check that it's switched on and its USB cable is in; the next call opens it"
+        " again"
+    ),
+    Health.INITIALIZING: "wait for start-up to finish, then call again",
+    Health.QUARANTINED: (
+        "call bench_safe, which clears it and turns its outputs off; reopening or"
+        " power-cycling it doesn't end the quarantine"
+    ),
+    Health.WEDGED: (
+        "call again: each call reopens it once; if that keeps failing, power-cycle it"
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Authority:
+    """Who asked, and how the action was approved.
+
+    ``session`` is the session's token (the bridge's or the CLI's); it is None only
+    for the worker's own items, such as start-up initialization. A token is never
+    shown (ruling R43), so it is left out of the repr, and with it out of the repr
+    of everything holding an Authority (CallContext, the worker's items).
+
+    ``safe_epochs`` is each unit's bench_safe epoch when the server received the
+    call. An item submitted with it keeps that epoch (or the unit's own, if lower),
+    so a bench_safe that began while the call was still on its way to the worker
+    refuses it at its commit. It says when the call was made, not who approved it,
+    so it doesn't take part in comparing Authorities.
+    """
+
+    session: str | None = field(repr=False)
+    label: str
+    route: Route
+    grant_id: str | None = None
+    safe_epochs: Mapping[str, int] | None = field(default=None, compare=False)
+
+
+STARTUP = Authority(None, "start-up", "none")
+IDENTIFY = Authority(None, "identify", "none")
+# The worker's own item that returns a unit to local once nobody holds it.
+HAND_BACK = Authority(None, "hand-back", "none")
+
+
+@dataclass
+class UnitState:
+    """What the service knows about one unit. The worker thread changes it; anything
+    may read it."""
+
+    name: str
+    connected: bool = False
+    generation: int = 0
+    health: Health = Health.ABSENT
+    health_reason: str | None = None
+    health_since: float | None = None  # wall time
+    busy: str | None = None  # the running call's label
+    busy_since: float | None = None  # wall time
+    queued: int = 0
+    last_error: str | None = None
+    snapshot: dict | None = None  # the last state the driver read
+    snapshot_at: float | None = None  # wall time
+    # True only after the current sequence read every output as off; reset when each
+    # sequence starts and at commit.
+    off_verified: bool = False
+    # channel -> the op ID of this instance's output-on that turned it on; cleared
+    # when the channel is seen off.
+    turned_on_by: dict[str, str] = field(default_factory=dict)
+    # Connect-time changes and other reports for status and bench_status.
+    notices: list[str] = field(default_factory=list)
+    safe_epoch: int = 0
+    # Whether the driver left the unit in remote under a session's hold ("held"),
+    # returned it to local ("local"), or may have left it in remote ("unknown"); only
+    # the driver's record_remote and report_takeover change it. remote_since is the
+    # wall time of its last change.
+    remote: RemoteMode = "unknown"
+    remote_since: float | None = None
+
+
+class UnitUnavailable(Exception):
+    """The unit can't take the call now; ``state`` is the unit's state."""
+
+    def __init__(self, message: str, state: UnitState) -> None:
+        super().__init__(message)
+        self.state = state
+
+
+class Refused(Exception):
+    """A refusal, with the reason the caller is told."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Cancelled(Exception):
+    """The caller went away before the sequence's point of no return."""
+
+    def __init__(self, message: str = f"{CALLER_GONE} before the point of no return"):
+        super().__init__(message)
+
+
+class _SkippedCleanup(TransportError):
+    """Clean-up met a poisoned transport; ``cleanup()`` ends quietly on it."""
+
+
+class _ItemState(StrEnum):
+    QUEUED = auto()
+    RUNNING = auto()  # it has left the queue
+    # In ctx.commit, its intent being written: not yet committed (final review F4).
+    # The commit checks again after the intent, and refuses or commits.
+    COMMITTING = auto()
+    COMMITTED = auto()  # it has passed ctx.commit
+    FINISHED = auto()
+    CANCELLED = auto()  # from QUEUED, RUNNING or COMMITTING, never from COMMITTED
+
+
+@dataclass(eq=False)
+class _Item:
+    """One submitted sequence. ``state``, ``op_id`` and ``outcome_by`` change only
+    under ``lock``. The worker's own start-up item has no caller: no loop or future."""
+
+    fn: Callable[[SequenceContext], Any]
+    label: str
+    authority: Authority
+    writes: bool
+    deadline_s: float
+    priority: Priority
+    allow_unhealthy: bool
+    safe_epoch: int  # the unit's when the call was received (or submitted)
+    loop: asyncio.AbstractEventLoop | None
+    future: asyncio.Future | None
+    startup: bool = False
+    # The clean stop's hand-back: it runs whoever holds the unit.
+    final: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    state: _ItemState = _ItemState.QUEUED
+    cancel_reason: str | None = None
+    op_id: str | None = None
+    # Who journals the outcome: the worker when the sequence ends, or stop() when it
+    # gives up on it. Set once, so the outcome is journaled once.
+    outcome_by: Literal["worker", "stop"] | None = None
+
+
+@dataclass(frozen=True)
+class TransportFault:
+    """A transport fault's report (Design 13). The worker adds its ``lines()`` to the
+    error's notes and sets it as the error's ``fault``."""
+
+    unit: str
+    node: str | None  # the device node, such as /dev/usbtmc1
+    usb_path: str | None  # such as 1-8.4
+    command: str | None  # the command in flight, if any
+    tried: str  # what recovery tried
+    kernel_lines: tuple[str, ...]
+    next_step: str
+
+    @property
+    def hub(self) -> str | None:
+        return None if self.usb_path is None else hub_path(self.usb_path)
+
+    def lines(self) -> list[str]:
+        where = self.usb_path or "unknown"
+        if self.hub is not None:
+            where += f" (hub {self.hub})"
+        return [
+            f"unit: {self.unit}",
+            f"device node: {self.node or 'unknown'}",
+            f"USB path: {where}",
+            f"command in flight: {self.command or 'none'}",
+            f"recovery: {self.tried}",
+            "kernel log:"
+            if self.kernel_lines
+            else "kernel log: no lines about the device or its hub",
+            *(f"  {line}" for line in self.kernel_lines),
+            f"next step: {self.next_step}",
+        ]
+
+
+def _describe(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+def _find[E: BaseException](error: BaseException | None, kind: type[E]) -> E | None:
+    """``error`` if it is a ``kind``, else the first one it was raised from or while
+    handling; None if there's none."""
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        if isinstance(error, kind):
+            return error
+        seen.add(id(error))
+        error = error.__cause__ or error.__context__
+    return None
+
+
+class SequenceContext:
+    """What a sequence uses to talk to its instrument, on the worker's thread.
+
+    Every command is a catalog form rendered with ``render``, sent with the sequence's
+    deadline, and audited once with the op ID (None before the commit).
+    """
+
+    def __init__(self, worker: InstrumentWorker, item: _Item, deadline: float) -> None:
+        self.unit: UnitState = worker.state
+        self.authority: Authority = item.authority
+        self.op_id: str | None = None
+        self.deadline: float = deadline  # monotonic, on the worker's clock
+        self._worker = worker
+        self._item = item
+        self._notes: list[str] = []
+        self._outcome: tuple[Status, dict] = ("done", {})
+        self._wrote = False  # whether any set form may have reached the instrument
+        self._framing = 0  # how many framing() blocks are open
+        # Remote while held: the unit's mode as the item began, and whether this
+        # item has reported a takeover, or found the unit taken back when it
+        # decided on a re-check (``_prepare``): it then never keeps remote for a
+        # hold, and a write is refused.
+        self._remote_at_start: RemoteMode = self.unit.remote
+        self._took_back = False
+        # The op ID of an intent the commit's second check refused (final review
+        # F4): the refusal's audit event names it (backlog 2's M2).
+        self._refused_op_id: str | None = None
+        # A takeover a bench_safe item found: the worker records it (on_taken_back,
+        # which saves the leases) once the item has answered (R73, M1).
+        self._deferred_takeover: str | None = None
+        self._sent = False  # whether anything was sent to the instrument
+        # Whether the worker leaves the error queue alone at the end (reset by the
+        # next command sent).
+        self._skip_errors = False
+        self._cleaning = 0  # how many cleanup() blocks are open
+        self._window: float | None = None  # clean-up's deadline, once it has one
+        self._closed = False
+        self._started_wall = time.time()
+        # Where the item is: start, open, identify, on_connect, sequence, errors or
+        # recover.
+        self._stage = "start"
+        self._in_flight: str | None = None  # the command being sent or read
+        self._ambiguous: AmbiguousIO | None = None  # the first ambiguous I/O
+        self._gone: DeviceGone | None = None  # the first DeviceGone in I/O
+        self._fault_after_commit = False
+        # A bench_safe item on a quarantined or wedged unit: its driver identifies it.
+        self._identity_delegated = False
+        # Whether this item opened the transport it is using, and whether a bench_safe
+        # item has used its one reopen after a stale connection, and its one
+        # escalation to the emergency route after ambiguous I/O (ruling R76, D3).
+        self._opened = False
+        self._reopened = False
+        self._escalated = False
+        self._recovering = False
+        # Inside _as_worker(): connection set-up the worker does for itself.
+        self._worker_io = 0
+
+    @property
+    def transport(self) -> Transport | None:
+        """The unit's open transport, for the driver's ``recover`` and
+        ``emergency_off``."""
+        return self._worker._transport
+
+    @property
+    def identity_delegated(self) -> bool:
+        """Whether this is a bench_safe item on a quarantined or wedged unit, for which
+        the worker ran neither ``identify`` nor ``on_connect``: its sequence must be
+        the driver's ``emergency_off``, which clears the device and identifies it
+        before any write (ledger ruling R1). Otherwise a bench_safe item runs the
+        driver's ``make_safe``, the worker having identified the unit."""
+        return self._identity_delegated
+
+    def remaining_s(self) -> float:
+        return self.deadline - self._worker._clock()
+
+    def clock(self) -> float:
+        """The worker's clock now (monotonic; the fake clock in tests), on which a
+        driver measures how long something has lasted."""
+        return self._worker._clock()
+
+    def remote_hold(self) -> Hold:
+        """Whether this item may leave the unit in remote (Design 5.2, remote while
+        held): ``"taken_back"`` once the user took the panel back (the worker's
+        ``hold``, a takeover this item reported, or the hold lookup the worker made
+        for this item as it decided on a re-check); ``"held"`` if a session holds
+        the unit and either it was already in remote under a hold when the item
+        began or the item is a session's write (not bench_safe's, and not the
+        worker's own connection set-up); otherwise ``"free"``. So start-up is always
+        free, and bench_safe never takes remote for a hold. It asks ``hold``, which
+        may wait on the lease lock.
+
+        It is ``"free"`` too wherever the worker couldn't hand the unit back later:
+        in the worker's own recovery, in a bench_safe the worker didn't identify the
+        unit for (``identity_delegated``), and on a connection the worker hasn't
+        identified and set up (on_connect). Those hand the panel back themselves.
+
+        Only a session's write waits for the leases' lock: it must know whether the
+        unit was taken back before it writes, and its claim waited on that lock just
+        before. Every other item, bench_safe's included, waits at most
+        ``HOLD_LOOKUP_S`` (rulings R73, R74): past that the answer is ``"free"``, so
+        the panel is handed back, the safe direction."""
+        if self._took_back:
+            return "taken_back"
+        worker = self._worker
+        session_write = (
+            self._item.writes
+            and self.authority.session is not None
+            and self.authority.route != "safe"
+            and not self._worker_io
+        )
+        hold = worker._lookup_hold(block=session_write and not self._recovering)
+        if hold is None:
+            return "free"
+        if hold == "taken_back":
+            return hold
+        if (
+            hold != "held"
+            or self._recovering
+            or self._identity_delegated
+            or not (worker._identified and worker._on_connect_done)
+        ):
+            return "free"
+        if self._remote_at_start == "held" or session_write:
+            return "held"
+        return "free"
+
+    @property
+    def taken_back(self) -> bool:
+        """Whether the unit is, or may still be, the user's (final review F13): this
+        item found it taken back (the hold lookup ``_prepare`` made for it, or a
+        takeover it reported), or a takeover was recorded and no write has
+        re-checked the unit since (the worker's re-check mark). Every takeover the
+        leases hold sets that mark, start-up's included, so it covers them all
+        without asking the leases; it stays set after bench_reclaim until the first
+        write's re-check. ``on_connect`` only reads then: what it would install
+        waits for that re-check, which runs it again."""
+        if self._took_back:
+            return True
+        worker = self._worker
+        with worker._lock:
+            return worker._recheck_due
+
+    @property
+    def takeover_why(self) -> str | None:
+        """Why the unit is taken back when that isn't its panel: the reason its
+        takeover's notice gives (``mark_taken_back``'s ``why``: the lease file set
+        aside at start-up, final review F14). None for a takeover at the panel, so a
+        write's refusal says the user took it back only when they did."""
+        worker = self._worker
+        with worker._lock:
+            return worker._takeover_why
+
+    def record_remote(self, mode: RemoteMode) -> None:
+        """Record the unit's remote mode; ``remote_since`` changes only with it."""
+        if mode not in ("local", "held", "unknown"):
+            raise ValueError(f"a remote mode is local, held or unknown, not {mode!r}")
+        self._worker._record_remote(mode)
+
+    def report_takeover(self, detail: str) -> None:
+        """The user took the panel back (its local key or the power switch): the
+        worker's ``on_taken_back`` ends the unit's leases and grants and records it,
+        the unit is in local mode, and a standing notice says so. From here this
+        item never keeps remote for a hold.
+
+        In a bench_safe item, ``on_taken_back`` and the notice wait until the item
+        has answered, still on the worker's thread and before its next item:
+        bench_safe never waits on the leases (ruling R73, M1)."""
+        self._took_back = True
+        self.record_remote("local")
+        log.warning("%s: %s: %s", self.unit.name, TAKEN_BACK, detail)
+        if self.authority.route == "safe":
+            if self._deferred_takeover is None:
+                self._deferred_takeover = detail
+            return
+        self._worker._record_takeover(detail)
+
+    def edit_notices(self, edit: Callable[[list[str]], list[str]]) -> None:
+        """Replace the unit's notices with ``edit`` of a copy of them, under the
+        worker's lock, as every writer does, so no update is lost to another
+        thread's (``reclaimed``)."""
+        self._worker._edit_notices(edit)
+
+    def skip_error_collection(self) -> None:
+        """Leave the error queue unread at the end of this item, unless something
+        is sent after this call (such as a refusal that sent nothing)."""
+        self._skip_errors = True
+
+    @contextmanager
+    def framing(self) -> Iterator[None]:
+        """What only frames the caller's sequence: a write sequence's
+        ``begin_write`` and ``end_write`` (``Driver.write_sequence``), and a driver's
+        own navigation that its framing undoes, such as a channel selection. The set
+        forms sent inside it don't count as the caller's write, so they leave no
+        automatic lease, but they are audited as the caller's."""
+        self._framing += 1
+        try:
+            yield
+        finally:
+            self._framing -= 1
+
+    def send(self, entry_id: str, args: dict | None = None) -> None:
+        """Send the entry's set form."""
+        form = self._form(entry_id, "set")
+        self._check_cleanup(form)
+        self._check_identity(form, "set")
+        self._transact(self._render(form, args), None)
+
+    def query(self, entry_id: str, args: dict | None = None) -> str:
+        """Send the entry's query form and return its reply."""
+        form = self._form(entry_id, "query")
+        self._check_cleanup(form)
+        self._check_identity(form, "query")
+        self._check_verified(form)
+        reply = self._transact(self._render(form, args), form)
+        assert reply is not None
+        return self._query_reply(entry_id, reply)
+
+    def direct(self, parsed: ParsedCommand) -> str | None:
+        """Send a parsed direct command; return its reply, or None for a set.
+
+        Refuses a command parsed against another catalog, ``internal`` and ``refused``
+        forms, an unverified query where the catalog requires verification, and an
+        ENERGIZE or DESTRUCTIVE form before this sequence's commit.
+        """
+        entry, form = parsed.entry, parsed.form
+        if self._cleaning:
+            raise Refused(
+                "clean-up sends only the driver's own forms, not direct commands"
+            )
+        if self._recovering:
+            raise Refused(
+                "recovery sends only the driver's own forms, not direct commands"
+            )
+        if self._entry(entry.id, refuse=True) is not entry or form is not getattr(
+            entry, parsed.kind, None
+        ):
+            raise Refused(f"{parsed.text!r} wasn't parsed with {self._model}'s catalog")
+        for reason in (entry.refused, form.refused, form.internal):
+            if reason is not None:
+                raise Refused(reason)
+        self._check_identity(form, parsed.kind)
+        if parsed.kind == "query":
+            self._check_verified(form)
+        if form.effect in MARKED_EFFECTS and self.op_id is None:
+            raise Refused(
+                f"{parsed.text!r} is {form.effect.name}: it is sent only after the"
+                " call's commit"
+            )
+        text = self._render(form, parsed.args)
+        reply = self._transact(text, form if parsed.kind == "query" else None)
+        return None if reply is None else self._query_reply(entry.id, reply)
+
+    def _query_reply(self, entry_id: str, reply: bytes) -> str:
+        text = reply.decode("latin-1")
+        self._worker._driver.observe_reply(self, entry_id, text)
+        return text
+
+    @contextmanager
+    def cleanup(self) -> Iterator[None]:
+        """Clean-up steps, such as returning to local and collecting errors.
+
+        Inside it only PASSIVE and CONFIGURE forms are sent, ``direct`` and ``commit``
+        are refused, and once the sequence's deadline has passed, commands get a window
+        of ``CLEANUP_S`` from the first one sent after it (one window per sequence). On
+        a poisoned transport it sends nothing and ends quietly at its first command,
+        with a note, so it doesn't hide the error that poisoned it.
+        """
+        self._cleaning += 1
+        try:
+            yield
+        except _SkippedCleanup:
+            self._notes.append(
+                "clean-up skipped: the transport needs recovery after ambiguous I/O"
+            )
+        finally:
+            self._cleaning -= 1
+
+    def check_cancelled(self) -> None:
+        """Raise Cancelled if the caller has gone and the sequence hasn't committed."""
+        with self._item.lock:
+            if self._item.state is _ItemState.CANCELLED:
+                raise Cancelled()
+
+    def commit(
+        self,
+        effect: Effect,
+        detail: dict,
+        values: dict[str, ChannelLimit],
+        *,
+        timer_s: float | str | None = None,
+    ) -> str:
+        """The point of no return; returns the op ID. ``values`` are the final values
+        per channel: per field, the larger of the stated value and what the instrument
+        will hold. ``timer_s`` is the output timer the call arms, if it has one: an
+        armed call's must end within its grant (ruling R76, D2(a)), and "none" (a
+        call that turns its timer off) no grant allows.
+
+        It runs ``authorize`` under the item's lock, which a cancelling caller on the
+        event loop waits for: ``authorize`` must not wait on the event loop. The
+        intent is synced outside that lock, and the checks, ``authorize`` included,
+        run again after it (final review F4): a refusal then journals the intent's
+        outcome as failed, with nothing sent.
+        """
+        return self._worker._commit(self, effect, detail, values, timer_s)
+
+    def set_outcome(self, status: Status, detail: dict | None = None) -> None:
+        """The outcome to journal if the sequence returns normally after its commit.
+        Ambiguous I/O or a lost device after the commit makes it ``unknown`` instead."""
+        if status not in STATUSES:
+            raise ValueError(
+                f"an outcome is one of {', '.join(STATUSES)}, not {status!r}"
+            )
+        self._outcome = (status, {} if detail is None else detail)
+
+    def note(self, text: str) -> None:
+        self._notes.append(text)
+
+    # Helpers
+
+    @contextmanager
+    def _as_worker(self) -> Iterator[None]:
+        """The worker's own connection set-up (identity and on_connect) inside an
+        item: audited as the worker's, like start-up's commands, and not counted as
+        the caller's writes, so it doesn't extend the caller's lease."""
+        self._worker_io += 1
+        try:
+            yield
+        finally:
+            self._worker_io -= 1
+
+    @property
+    def _model(self) -> str:
+        return self._worker._catalog.model
+
+    def _entry(self, entry_id: str, *, refuse: bool = False) -> Entry | None:
+        try:
+            return self._worker._catalog.entry(entry_id)
+        except KeyError:
+            if refuse:
+                return None
+            raise ValueError(
+                f"{self._model}'s catalog has no entry {entry_id!r}"
+            ) from None
+
+    def _form(self, entry_id: str, kind: Literal["set", "query"]) -> Form:
+        form = getattr(self._entry(entry_id), kind)
+        if form is None:
+            raise ValueError(f"{entry_id} has no {kind} form")
+        return form
+
+    def _check_cleanup(self, form: Form) -> None:
+        if self._cleaning and form.effect not in (Effect.PASSIVE, Effect.CONFIGURE):
+            raise Refused(
+                f"{form.wire} is {form.effect.name}: clean-up sends only PASSIVE or"
+                " CONFIGURE forms"
+            )
+
+    def _check_identity(self, form: Form, kind: Literal["set", "query"]) -> None:
+        """Until identity has passed on this connection, only PASSIVE queries go out:
+        nothing that changes the instrument (Design 5.2)."""
+        if self._worker._identified or self._identity_delegated:
+            return
+        if kind == "query" and form.effect is Effect.PASSIVE:
+            return
+        raise Refused(
+            f"{form.wire} wasn't sent: {self.unit.name}'s identity hasn't been checked"
+            " on this connection"
+        )
+
+    def _check_verified(self, form: Form) -> None:
+        if (
+            self._worker._catalog.queries_require_verification
+            and form.verified_on_bench is None
+        ):
+            raise Refused(
+                f"{form.wire} isn't verified on the bench, and {self._model}'s catalog"
+                " sends only verified queries"
+            )
+
+    def _render(self, form: Form, args: dict | None) -> str:
+        if form.effect is Effect.FORBIDDEN:
+            raise Refused(f"{form.wire} is forbidden")
+        try:
+            return render(form, args or {})
+        except CommandRefused as e:
+            raise Refused(e.reason) from e
+
+    def _transact(self, text: str, query: Form | None) -> bytes | None:
+        """Send ``text``, and for a query read its reply; audit it once either way."""
+        if self._closed:
+            raise RuntimeError(f"the sequence has ended; {text!r} wasn't sent")
+        transport = self.transport
+        if transport is None:
+            raise TransportError(f"the transport isn't open; {text!r} wasn't sent")
+        if transport.poisoned:  # nothing is sent, so nothing is audited
+            if self._cleaning:
+                raise _SkippedCleanup(f"{text!r} wasn't sent")
+            raise TransportError(
+                f"the transport needs recovery after ambiguous I/O; {text!r} wasn't sent"
+            )
+        deadline = self._io_deadline(text)
+        self._sent = True
+        self._skip_errors = False
+        self._in_flight = text
+        try:
+            transport.send(text, deadline)
+        except DeadlineExceeded:
+            self._in_flight = None
+            raise  # nothing was sent, so there's nothing to audit
+        except BaseException as e:
+            self._note_fault(e)
+            self._count_write(query)  # it may have got there
+            self._audit(text, None, [_describe(e)])
+            raise
+        self._count_write(query)
+        if query is None:
+            self._in_flight = None
+            self._audit(text, None, [])
+            return None
+        contract = ReplyContract(query.reply, query.max_bytes, query.deadline_s)
+        try:
+            reply = transport.receive(contract, deadline)
+        except BaseException as e:
+            self._note_fault(e)
+            self._audit(text, None, [_describe(e)])
+            raise
+        self._in_flight = None
+        self._audit(text, reply, [])
+        return reply
+
+    def _count_write(self, query: Form | None) -> None:
+        """A set form counts as the caller's write, unless the worker sent it."""
+        if query is None and not (self._worker_io or self._framing):
+            self._wrote = True
+
+    def _note_fault(self, error: BaseException) -> None:
+        """Remember the first lost device and the first ambiguous I/O, and whether
+        either came after the commit."""
+        if isinstance(error, DeviceGone):
+            if self._gone is None:
+                self._gone = error
+        elif isinstance(error, AmbiguousIO):
+            if self._ambiguous is None:
+                self._ambiguous = error
+        else:
+            return
+        if self.op_id is not None:
+            self._fault_after_commit = True
+
+    def _io_deadline(self, text: str) -> float:
+        """The deadline for a command: the sequence's, or after it, clean-up's window."""
+        now = self._worker._clock()
+        if now < self.deadline:
+            return self.deadline
+        if not self._cleaning:
+            raise DeadlineExceeded(
+                f"the deadline passed before {text!r}; nothing was sent"
+            )
+        if self._window is None:
+            self._window = now + CLEANUP_S
+        if now >= self._window:
+            raise DeadlineExceeded(
+                f"the clean-up window passed before {text!r}; nothing was sent"
+            )
+        return self._window
+
+    def _audit(self, text: str, reply: bytes | None, errors: list[str]) -> None:
+        """Audit a command; a failure is a note and a log line, never an exception,
+        so the sequence's clean-up still runs."""
+        try:
+            self._worker._journal.audit(
+                None if self._worker_io else self.authority.session,
+                self.unit.name,
+                text,
+                reply,
+                errors,
+                op_id=self.op_id,
+            )
+        except JournalError as e:
+            message = f"the audit log couldn't record {text!r}: {e}"
+            log.error("%s: %s", self.unit.name, message)
+            self._notes.append(message)
+
+
+class InstrumentWorker:
+    """One unit's thread and priority queue. See the module docstring."""
+
+    def __init__(
+        self,
+        unit: UnitConfig,
+        driver: Driver,
+        open_transport: Callable[[], Transport],
+        catalog: Catalog,
+        journal: Journal,
+        *,
+        admit: Callable[[Authority, str], None],
+        # (authority, unit, generation, effect, values, *, timer_s)
+        authorize: Callable[..., None],
+        finished: Callable[[Authority, str, bool], None],
+        on_generation: Callable[[str, int], None],
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        kernel_log: Callable[[str, float], list[str]] = kernel_lines,
+        hold: Callable[[str], Hold] = lambda unit: "free",
+        on_taken_back: Callable[[str, str], list[dict]] = lambda unit, detail: [],
+        hand_back_poll_s: float | None = None,
+        try_hold: Callable[[str, float], Hold | None] | None = None,
+    ) -> None:
+        self.unit = unit
+        self.state = UnitState(name=unit.name)
+        self.draining = False
+        self._driver = driver
+        self._open_transport = open_transport
+        self._catalog = catalog
+        self._journal = journal
+        self._admit = admit
+        self._authorize = authorize
+        self._finished = finished
+        self._on_generation = on_generation
+        self._clock = clock
+        self._sleep = sleep
+        self._kernel_log = kernel_log
+        if hand_back_poll_s is not None and not (
+            isinstance(hand_back_poll_s, (int, float))
+            and math.isfinite(hand_back_poll_s)
+            and hand_back_poll_s > 0
+        ):
+            raise ValueError(
+                "hand_back_poll_s is None or a positive number of seconds, not"
+                f" {hand_back_poll_s!r}"
+            )
+        self._hold = hold
+        # hold waiting at most the given seconds: None if it can't tell by then (the
+        # App's, when another thread holds the leases' lock). Without one, hold is
+        # asked.
+        self._try_hold = try_hold
+        self._on_taken_back = on_taken_back
+        self._hand_back_poll_s = hand_back_poll_s
+        self._transport: Transport | None = None
+        # The open connection: whether identify has passed on it, and whether
+        # on_connect has run. The worker thread alone changes them.
+        self._identified = False
+        self._on_connect_done = False
+        # The last device node and USB path seen, for reports while it's absent; and
+        # when the device last answered without a fault (wall time).
+        self._node: str | None = None
+        self._usb_path: str | None = None
+        self._last_good_wall: float | None = None
+        self._startup_queued = False
+        self._startup_waited = False
+        # The standing notice that on_connect hasn't completed on this connection.
+        self._connect_notice: str | None = None
+        self._queue: queue.PriorityQueue[tuple[int, int, _Item | None]] = (
+            queue.PriorityQueue()
+        )
+        # Guards state.queued, state.safe_epoch, state.busy*, state.generation, the
+        # health fields, draining and the fields below. Lock order: an item's lock,
+        # then this one; never the reverse.
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._pending: set[_Item] = set()  # submitted, not yet dequeued
+        self._current: _Item | None = None
+        self._thread: threading.Thread | None = None
+        self._stop_queued = False
+        # Remote while held: whether a hand-back item is queued, and whether the
+        # driver has recorded a remote mode since this start. A driver that never
+        # records one (it has no remote mode to leave, or never enters it) is never
+        # handed back.
+        self._hand_back_pending = False
+        self._remote_tracked = False
+        # Takeovers recorded on this unit (``_takeover_notice``): bench_reclaim reads
+        # the count before its save, and ``reclaimed`` withdraws the notice only if
+        # it hasn't moved (backlog 1; final review F11).
+        self._takeovers = 0
+        # The ``why`` of the takeover last recorded (``_takeover_notice``), None for
+        # one at the panel; a write's refusal gives it (``takeover_why``; backlog
+        # 3's review, Minor 2). ``reclaimed`` clears it with the notice.
+        self._takeover_why: str | None = None
+        # Set as a takeover is recorded: the first item that writes once the unit
+        # isn't taken back runs on_connect again first (``_prepare``; revision 3.6,
+        # final review F12).
+        self._recheck_due = False
+        # Set when the worker thread takes stop()'s marker: no more queued work.
+        self._stopped = False
+        self._exited = threading.Event()
+        # Why the last stop() returned False, in words for the service log and the
+        # daemon's exit (Task 22); None after a stop() that returned True.
+        self.unfinished: str | None = None
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None:
+                raise RuntimeError(f"{self.unit.name}'s worker has already started")
+            self._thread = threading.Thread(
+                target=self._run, name=f"worker-{self.unit.name}", daemon=True
+            )
+        self._thread.start()
+
+    def initialize(self) -> None:
+        """Queue start-up ahead of every other item, bench_safe's included, and return
+        at once. Start-up opens and identifies the unit, runs ``on_connect`` and takes
+        a snapshot; the health is INITIALIZING until it ends. It is the worker's own
+        item: it claims no lease, so another session's lease never blocks its
+        protective writes. App.start calls it once (Task 18)."""
+        with self._lock:
+            if self._startup_queued:
+                raise RuntimeError(f"{self.unit.name}'s start-up is already queued")
+            if self.draining:
+                raise UnitUnavailable(f"{self.unit.name}: {RESTARTING}", self.state)
+            self._startup_queued = True
+            item = _Item(
+                fn=self._startup,
+                label="start-up",
+                authority=STARTUP,
+                writes=False,
+                deadline_s=OWN_ITEM_S,
+                priority=Priority.SAFE,
+                allow_unhealthy=False,
+                safe_epoch=self.state.safe_epoch,
+                loop=None,
+                future=None,
+                startup=True,
+            )
+            self._seq += 1
+            self._pending.add(item)
+            self.state.queued += 1
+            if self.state.health not in (Health.QUARANTINED, Health.WEDGED):
+                # Not journaled: this runs on the caller's thread, the event loop.
+                self._apply_health(
+                    Health.INITIALIZING, "start-up: opening and identifying it"
+                )
+            self._queue.put((_STARTUP_PRIORITY, self._seq, item))
+
+    async def ensure_identified(self) -> int:
+        """Open and identify the unit if it isn't (with ``on_connect``, as for any
+        call), and return its connection generation. It writes nothing of its own
+        (bench_arm, Task 19)."""
+        return await self.submit(
+            self._generation,
+            label="identify",
+            authority=IDENTIFY,
+            writes=False,
+            deadline_s=OWN_ITEM_S,
+        )
+
+    async def submit[T](
+        self,
+        fn: Callable[[SequenceContext], T],
+        *,
+        label: str,
+        authority: Authority,
+        writes: bool,
+        deadline_s: float,
+        priority: Priority = Priority.NORMAL,
+        allow_unhealthy: bool = False,
+    ) -> T:
+        """Queue ``fn`` and wait for its result. If this wait is cancelled before the
+        sequence commits, the sequence is skipped or stopped; after, it runs on. Its
+        commit is refused after any bench_safe begun since the call was received
+        (``authority.safe_epochs``), or, without that, since now.
+
+        A quarantined unit refuses every call but a bench_safe item's, which passes
+        ``allow_unhealthy=True`` (ledger ruling R1). While the worker drains, only
+        bench_safe's items (route ``"safe"``) are taken, until stop()'s marker
+        leaves the queue: turning off is never blocked by a condition that isn't a
+        safety problem (ruling R36).
+        """
+        if type(writes) is not bool:
+            raise TypeError(f"writes must be True or False, not {writes!r}")
+        if not isinstance(authority, Authority):
+            raise TypeError(f"authority must be an Authority, not {authority!r}")
+        if not (math.isfinite(deadline_s) and deadline_s > 0):
+            raise ValueError(
+                f"the deadline must be a positive number of seconds, not {deadline_s!r}"
+            )
+        if allow_unhealthy and authority.route != "safe":
+            raise ValueError(
+                "allow_unhealthy is only for bench_safe's items, whose route is 'safe'"
+            )
+        loop = asyncio.get_running_loop()
+        received = (authority.safe_epochs or {}).get(self.unit.name)
+        with self._lock:
+            if self._stopped or (self.draining and authority.route != "safe"):
+                raise UnitUnavailable(f"{self.unit.name}: {RESTARTING}", self.state)
+            if self.state.health is Health.QUARANTINED and not allow_unhealthy:
+                raise UnitUnavailable(self._unavailable_text(), self.state)
+            epoch = self.state.safe_epoch
+            if isinstance(received, int) and not isinstance(received, bool):
+                epoch = min(epoch, received)  # never later than the unit's own
+            item = _Item(
+                fn=fn,
+                label=label,
+                authority=authority,
+                writes=writes,
+                deadline_s=deadline_s,
+                priority=Priority(priority),
+                allow_unhealthy=allow_unhealthy,
+                safe_epoch=epoch,
+                loop=loop,
+                future=loop.create_future(),
+            )
+            self._seq += 1
+            self._pending.add(item)
+            self.state.queued += 1
+            self._queue.put((item.priority, self._seq, item))
+        assert item.future is not None
+        try:
+            return await item.future
+        except asyncio.CancelledError:
+            # Never held for long: a commit syncs its intent outside the item's lock
+            # (F4, F16). One writing its intent (COMMITTING) hasn't committed.
+            with item.lock:
+                if item.state in (
+                    _ItemState.QUEUED,
+                    _ItemState.RUNNING,
+                    _ItemState.COMMITTING,
+                ):
+                    item.state = _ItemState.CANCELLED
+                    item.cancel_reason = CALLER_GONE
+            raise
+
+    def begin_safe(self) -> int:
+        """Start a bench_safe: every item submitted before now is refused at its commit."""
+        with self._lock:
+            self.state.safe_epoch += 1
+            return self.state.safe_epoch
+
+    def request_hand_back(self, *, block: bool = True) -> bool:
+        """Queue one hand-back item if the unit may be in remote (its ``remote`` is
+        ``"held"`` or ``"unknown"``), it is healthy and its connection is open,
+        identified, past on_connect and not poisoned, the worker isn't draining or
+        stopped, none is queued already, and ``hold`` doesn't say ``"held"``.
+        Returns whether it queued one. It asks ``hold``, which may wait on the lease
+        lock, so call it off the event loop; with ``block`` False it doesn't wait,
+        and queues nothing if it can't tell now. The item checks every condition
+        again when it runs, and sends nothing if one no longer holds."""
+        with self._lock:
+            if self._hand_back_pending or not self._can_hand_back():
+                return False
+        hold = self._lookup_hold(block=block)
+        if hold is None or hold == "held":
+            return False
+        with self._lock:
+            if self._hand_back_pending or not self._can_hand_back():
+                return False
+            item = self._hand_back_item()
+            self._hand_back_pending = True
+            self._seq += 1
+            self._pending.add(item)
+            self.state.queued += 1
+            self._queue.put((item.priority, self._seq, item))
+            return True
+
+    def mark_taken_back(self, since_epoch: float, *, why: str | None = None) -> None:
+        """The standing notice for a takeover recorded before this start (App.start
+        calls it before the worker's thread starts). ``why`` is for a unit taken back
+        for another reason than its panel: the lease file set aside at start-up
+        (final review F14), which the notice then gives instead of a key."""
+        self._takeover_notice(since_epoch, [], before_start=True, why=why)
+
+    def takeovers(self) -> int:
+        """How many takeovers this worker has recorded. bench_reclaim reads it before
+        its save, for ``reclaimed``."""
+        with self._lock:
+            return self._takeovers
+
+    def reclaimed(self, seen: int) -> bool:
+        """The user approved bench_reclaim, which read ``takeovers()`` as ``seen``
+        before saving the reclaim: withdraw the takeover notice and return True. If
+        a takeover was recorded since (the count moved), its notice stands, and
+        this returns False: a unit can't be taken back again until it is held
+        again, so that is a new takeover, which the leases record too, unless the
+        reclaim's save came after it.
+
+        The re-check of what on_connect installs (revision 3.6: a panel Combine and
+        back leaves CH1's and CH2's caps at 10.5 V, off) isn't this method's: the
+        takeover marked it as it was recorded, so a write the reclaim lets through
+        before this runs still makes it. It sends nothing."""
+        with self._lock:
+            if self._takeovers != seen:
+                return False
+            self.state.notices = [
+                n for n in self.state.notices if not n.startswith(_TAKEOVER_NOTICES)
+            ]
+            self._takeover_why = None
+            return True
+
+    def _lookup_hold(self, *, block: bool) -> Hold | None:
+        """``hold`` for this unit; without ``block``, ``try_hold`` (if given), which
+        waits at most ``HOLD_LOOKUP_S`` and gives None when it can't tell by then."""
+        if block or self._try_hold is None:
+            return self._hold(self.unit.name)
+        return self._try_hold(self.unit.name, HOLD_LOOKUP_S)
+
+    def _record_takeover(self, detail: str) -> None:
+        """``on_taken_back`` (which never fails the item), then the notice."""
+        try:
+            ended = self._on_taken_back(self.unit.name, detail)
+        except Exception:  # the takeover still stands on the unit
+            log.exception("%s: on_taken_back failed", self.unit.name)
+            ended = []
+        self._takeover_notice(time.time(), ended)
+
+    def _edit_notices(self, edit: Callable[[list[str]], list[str]]) -> None:
+        with self._lock:
+            self.state.notices = edit(list(self.state.notices))
+
+    def _record_remote(self, mode: RemoteMode) -> None:
+        with self._lock:
+            self._remote_tracked = True
+            if mode != self.state.remote:
+                self.state.remote = mode
+                self.state.remote_since = time.time()
+
+    def _takeover_notice(
+        self,
+        since_epoch: float,
+        ended: list[dict],
+        *,
+        before_start: bool = False,
+        why: str | None = None,
+    ) -> None:
+        """The standing notice of a takeover, replacing any earlier one; with
+        ``why``, the reason a unit is taken back without its panel (F14). The list
+        is replaced, not changed, so a reader never sees it change."""
+        try:
+            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since_epoch))
+        except OverflowError, OSError, ValueError, TypeError:
+            when = "an unknown time"
+        turning_off = (
+            "turning off still works (bench_safe and the unit's own output-off tool)."
+        )
+        if why is not None:
+            notice = (
+                f"{TREATED_AS_TAKEN_BACK} since {when}: {why}. Writes to"
+                f" {self.unit.name} are refused until then; {turning_off}"
+            )
+        else:
+            key = self._driver.local_key
+            how = f"its {key} key or its power switch" if key else "its power switch"
+            ended_text = "".join(
+                f" {lease['label']}'s lease ({lease['holder_id']}) ended."
+                for lease in ended
+            )
+            notice = (
+                f"{TAKEN_BACK} at {when}"
+                + (", before this start" if before_start else "")
+                + f", with {how}.{ended_text} Writes to {self.unit.name} are refused"
+                f" until the user approves bench_reclaim; {turning_off}"
+            )
+        with self._lock:
+            self.state.notices = [
+                n for n in self.state.notices if not n.startswith(_TAKEOVER_NOTICES)
+            ] + [notice]
+            self._takeover_why = why
+            self._takeovers += 1
+            self._recheck_due = True
+
+    def _can_hand_back(self, *, stopping: bool = False) -> bool:
+        """With the lock held: whether a hand-back may go out on the open connection
+        (``stopping``: the clean stop's, past the drain)."""
+        transport = self._transport
+        return (
+            self._remote_tracked
+            and self._driver.local_key is not None
+            and (stopping or not (self.draining or self._stopped))
+            and self.state.remote in ("held", "unknown")
+            and self.state.health is Health.OK
+            and self.state.connected
+            and transport is not None
+            and not transport.poisoned
+            and self._identified
+            and self._on_connect_done
+        )
+
+    def _hand_back_item(self, *, final: bool = False) -> _Item:
+        """The worker's own hand-back item: it never opens, identifies or runs
+        on_connect (``_attempt``). The clean stop's (``final``) ignores holds."""
+        return _Item(
+            fn=self._driver.hand_back,
+            label=HAND_BACK.label,
+            authority=HAND_BACK,
+            writes=False,
+            deadline_s=OWN_ITEM_S,
+            priority=Priority.NORMAL,
+            allow_unhealthy=False,
+            safe_epoch=self.state.safe_epoch,
+            loop=None,
+            future=None,
+            final=final,
+        )
+
+    def _maybe_hand_back(self, *, block: bool = True) -> None:
+        """``request_hand_back`` from the worker's own thread, which a failure there
+        (in ``hold``, say) must never stop: it is logged."""
+        try:
+            self.request_hand_back(block=block)
+        except Exception:  # logged; the worker keeps serving
+            log.exception("%s: couldn't check whether to hand back", self.unit.name)
+
+    def drain(self) -> None:
+        """Refuse new calls and cancel queued ones; a running item's commit refuses.
+        bench_safe's items (route ``"safe"``) are kept, and still taken, until
+        stop()'s marker leaves the queue (ruling R36)."""
+        with self._lock:
+            self.draining = True
+            # A queued hand-back isn't cancelled: it sends nothing while draining,
+            # and the stop's own hand-back follows the marker.
+            pending = [
+                i
+                for i in self._pending
+                if i.authority.route != "safe" and i.authority is not HAND_BACK
+            ]
+        for item in pending:
+            with item.lock:
+                if item.state is not _ItemState.QUEUED:
+                    continue
+                item.state = _ItemState.CANCELLED
+                item.cancel_reason = RESTARTING
+            self._settle(
+                item,
+                error=UnitUnavailable(f"{self.unit.name}: {RESTARTING}", self.state),
+            )
+
+    async def stop(self, drain_s: float) -> bool:
+        """Drain, then wait up to ``drain_s`` for the running item.
+
+        True if no committed sequence, and no bench_safe item, was left running.
+        Otherwise that sequence's outcome is journaled as unknown (a bench_safe
+        item's outputs are unknown), its caller is told so, it is named in the
+        service log, and it returns False; a later stop() returns False again (for a
+        bench_safe item, while it still runs). A committed item whose sequence has
+        returned, with its outcome journaled, but is still reading the error queue,
+        doesn't count as running, and nor does one still writing its intent: its
+        commit checks again after the intent, and refuses (F4). If the item can't be
+        checked within ``drain_s`` (its lock is held, as by a commit whose
+        ``authorize`` hangs), it is reported in the service log and to its caller,
+        and it returns False: nothing is journaled for it.
+
+        ``unfinished`` then says which of these it was, and whether the unknown
+        outcome was journaled (it says "journaled as unknown" only when it was); it
+        is None after a stop() that returned True.
+        """
+        self.drain()
+        with self._lock:
+            if not self._stop_queued:
+                self._stop_queued = True
+                self._seq += 1
+                self._queue.put((_STOP_PRIORITY, self._seq, None))
+        return await asyncio.to_thread(self._finish_stopping, drain_s)
+
+    # The worker thread
+
+    def _run(self) -> None:
+        try:
+            while True:
+                try:
+                    _, _, item = self._queue.get(timeout=self._hand_back_poll_s)
+                except queue.Empty:  # idle for hand_back_poll_s: is it still held?
+                    # It doesn't wait on the leases (R74): a busy lock skips a round.
+                    self._maybe_hand_back(block=False)
+                    continue
+                if item is None:
+                    self._end_of_queue()
+                    return
+                try:
+                    self._run_item(item, queued=True)
+                except BaseException as e:  # a bug in the worker: keep serving
+                    log.exception(
+                        "%s: the worker failed running %s", self.unit.name, item.label
+                    )
+                    self._settle(
+                        item, error=RuntimeError(f"internal error in the worker: {e!r}")
+                    )
+        finally:
+            self._exited.set()
+
+    def _end_of_queue(self) -> None:
+        """stop()'s marker has left the queue: refuse what's left. Every item sorts
+        before the marker, so only a submit that raced it can have left one; under
+        the lock, a later submit sees ``_stopped`` and refuses itself."""
+        left: list[_Item] = []
+        with self._lock:
+            self._stopped = True
+            while True:
+                try:
+                    _, _, item = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                if item is not None:
+                    self._pending.discard(item)
+                    self.state.queued -= 1
+                    left.append(item)
+        for item in left:
+            with item.lock:
+                if item.state is _ItemState.QUEUED:
+                    item.state = _ItemState.CANCELLED
+                    item.cancel_reason = RESTARTING
+            self._settle(
+                item,
+                error=UnitUnavailable(f"{self.unit.name}: {RESTARTING}", self.state),
+            )
+
+        # The clean stop hands the unit back, whoever holds it, before the thread
+        # exits: stop() waits for that, up to its drain time.
+        with self._lock:
+            needed = self._can_hand_back(stopping=True)
+        if needed:
+            try:
+                self._run_item(self._hand_back_item(final=True))
+            except Exception:  # a bug: logged, and the thread ends
+                log.exception("%s: the stop's hand-back failed", self.unit.name)
+
+    def _run_item(self, item: _Item, *, queued: bool = False) -> None:
+        """Run one item. One that came off the queue (``queued``) stops counting as
+        queued under the same lock that makes it current, so the worker never looks
+        idle in between."""
+        with item.lock:
+            skipped = item.state is _ItemState.CANCELLED
+            if not skipped:
+                item.state = _ItemState.RUNNING
+        if skipped:
+            with self._lock:
+                if queued:
+                    self._pending.discard(item)
+                    self.state.queued -= 1
+                if item.authority is HAND_BACK:
+                    self._hand_back_pending = False
+            self._event(
+                "cancelled",
+                item,
+                {"call": item.label, "stage": "queued", "reason": item.cancel_reason},
+            )
+            if item.startup:
+                self._startup_ended(Cancelled(item.cancel_reason or CALLER_GONE))
+            if item.authority is not HAND_BACK:
+                self._maybe_hand_back(block=False)
+            return
+
+        ctx = SequenceContext(self, item, self._clock() + item.deadline_s)
+        with self._lock:
+            if queued:
+                self._pending.discard(item)
+                self.state.queued -= 1
+            self._current = item
+            self.state.busy = item.label
+            self.state.busy_since = ctx._started_wall
+            health_at_start = self.state.health
+        self.state.off_verified = False
+        admitted = ran = False
+        result: Any = None
+        error: BaseException | None = None
+        try:
+            error = self._check_health(item, ctx)
+            if error is None and item.writes:
+                try:
+                    self._admit(item.authority, self.unit.name)
+                    admitted = True
+                except BaseException as e:  # noqa: BLE001 - its exception is the refusal (R2)
+                    error = e
+                    self._event(
+                        "refused",
+                        item,
+                        {"call": item.label, "stage": "admission", "reason": str(e)},
+                        ctx._notes,
+                    )
+            if error is None:
+                result, error, ran = self._attempt(item, ctx)
+                gone = self._stale(item, ctx, error)
+                if gone is not None:
+                    # Outside the except clause that caught it, so a failure of the
+                    # second attempt isn't chained to the stale connection's.
+                    self._reopen_stale(item, ctx, gone)
+                    result, error, ran = self._attempt(item, ctx)
+                ambiguous = self._escalation(item, ctx, error)
+                if ambiguous is not None:
+                    self._escalate(item, ctx, ambiguous)
+                    result, error, ran = self._attempt(item, ctx)
+                stage = ctx._stage
+                self._record_stop(item, error, ctx._notes, ctx._refused_op_id)
+                if item.op_id is not None:
+                    self._journal_outcome(item, *self._outcome(ctx, error), ctx._notes)
+                # A hand-back that sent nothing leaves the error queue unread.
+                collect = ran and (item.authority is not HAND_BACK or ctx._sent)
+                collected = self._collect_errors(ctx, error) if collect else None
+                error = self._after(item, ctx, error, collected, stage, health_at_start)
+        finally:
+            ctx._closed = True
+            if item.startup:
+                try:
+                    self._startup_ended(error)
+                except Exception:
+                    log.exception("%s: couldn't end start-up", self.unit.name)
+            if admitted:
+                try:
+                    self._finished(item.authority, self.unit.name, ctx._wrote)
+                except BaseException as e:
+                    message = f"couldn't release the claim on {self.unit.name}: {_describe(e)}"
+                    log.exception("%s: %s", self.unit.name, message)
+                    ctx._notes.append(message)
+            with item.lock:
+                if item.state in (_ItemState.RUNNING, _ItemState.COMMITTED):
+                    item.state = _ItemState.FINISHED
+                cancelled = item.state is _ItemState.CANCELLED
+            # After finished, so a hold that ended with this item is seen; queued
+            # before the item stops being current, so the worker never looks idle
+            # in between. It doesn't wait on the leases (R74): if their lock is busy,
+            # the next idle poll asks again.
+            if item.authority is not HAND_BACK:
+                self._maybe_hand_back(block=False)
+            deferred = ctx._deferred_takeover
+            with self._lock:
+                if item.authority is HAND_BACK:
+                    self._hand_back_pending = False
+                self._current = None
+                if deferred is None:
+                    self.state.busy = None
+                    self.state.busy_since = None
+                else:
+                    self.state.busy = f"{item.label}: recording the takeover"
+                if error is not None and not isinstance(error, Cancelled):
+                    self.state.last_error = f"{item.label}: {_describe(error)}"
+            self._deliver(item, result, error, ctx._notes, cancelled)
+            if deferred is not None:
+                # A bench_safe item's takeover, once it has answered (R73, M1):
+                # still before the next item, which mustn't write until it stands.
+                try:
+                    self._record_takeover(deferred)
+                finally:
+                    with self._lock:
+                        self.state.busy = None
+                        self.state.busy_since = None
+
+    def _attempt(
+        self, item: _Item, ctx: SequenceContext
+    ) -> tuple[Any, BaseException | None, bool]:
+        """Prepare the unit as the item needs, then run its sequence. Returns the
+        result, the error and whether the sequence itself started."""
+        ran = False
+        try:
+            ctx.check_cancelled()
+            if item.authority is HAND_BACK:
+                # The worker's own: never opens, identifies or runs on_connect. It
+                # checks again that it is still needed (the clean stop's ignores the
+                # hold), and if not, sends nothing.
+                # A busy leases' lock (None) skips it too: the next poll asks again,
+                # and nothing is handed back on a guess (R74).
+                if not item.final and self._lookup_hold(block=False) in ("held", None):
+                    return None, None, False
+                with self._lock:
+                    if not self._can_hand_back(stopping=item.final):
+                        return None, None, False
+            else:
+                self._prepare(item, ctx)
+            ctx._stage = "sequence"
+            ctx.check_cancelled()
+            ran = True
+            return item.fn(ctx), None, ran
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            return None, e, ran
+
+    def _stale(
+        self, item: _Item, ctx: SequenceContext, error: BaseException | None
+    ) -> DeviceGone | None:
+        """The DeviceGone a bench_safe item met on a connection opened before it, if
+        it may reopen once within the item: the device was unplugged or power-cycled
+        since (a USB replug), so the old descriptor is dead but the device may be
+        back. Not after any other fault, a cancellation or its one reopen, and not on
+        a connection the item opened itself: then the device is really gone."""
+        if (
+            error is None
+            or item.authority.route != "safe"
+            or isinstance(error, Cancelled)
+        ):
+            return None
+        if ctx._reopened or ctx._opened or ctx._ambiguous is not None:
+            return None
+        return ctx._gone or _find(error, DeviceGone)
+
+    def _reopen_stale(
+        self, item: _Item, ctx: SequenceContext, gone: DeviceGone
+    ) -> None:
+        """Close the stale connection and drop what was known about it, as ``_lost``
+        does, but keep the health, so the second attempt is prepared as the first
+        was: a quarantined or wedged unit stays delegated (its emergency_off clears
+        the device and identifies it before any write), and a healthy one is
+        identified by the worker on the new connection. Turning off comes first."""
+        self._close()
+        state = self.state
+        state.snapshot = None
+        state.snapshot_at = None
+        state.off_verified = False
+        state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
+        ctx._reopened = True
+        ctx._gone = None
+        # ctx._in_flight is kept: if the reopen fails too, the fault report names the
+        # command the stale connection lost. The second attempt's commands replace it.
+        ctx._stage = "start"
+        message = (
+            f"{self.unit.name}'s connection was opened before the device was last"
+            f" unplugged or power-cycled ({_describe(gone)}); {item.label} reopened"
+            " it once"
+        )
+        log.warning("%s", message)
+        ctx.note(message)
+        # In the audit log too: a healthy unit never passes through ABSENT here, so
+        # no health change records the replug.
+        try:
+            self._journal.event(
+                "notice",
+                self.unit.name,
+                {"notice": message},
+                session=item.authority.session,
+            )
+        except JournalError as e:
+            problem = f"the audit log couldn't record the reopen: {e}"
+            log.error("%s: %s", self.unit.name, problem)
+            ctx.note(problem)
+
+    def _escalation(
+        self, item: _Item, ctx: SequenceContext, error: BaseException | None
+    ) -> AmbiguousIO | None:
+        """The ambiguous I/O a bench_safe item met on its healthy route, if it may
+        escalate (ruling R76, D3, amending R1): a bench_safe item (route ``"safe"``,
+        ``allow_unhealthy``) that the worker identified the unit for, whose attempt
+        left the transport poisoned, with time left before its deadline. Not after
+        a cancellation, a lost device or its one escalation, and not on the
+        emergency route itself: then the ordinary recovery decides."""
+        if (
+            item.authority.route != "safe"
+            or not item.allow_unhealthy
+            or ctx._escalated
+            or ctx._identity_delegated
+            or isinstance(error, Cancelled)
+            or ctx._gone is not None
+        ):
+            return None
+        transport = self._transport
+        if transport is None or not transport.poisoned:
+            return None
+        if ctx.remaining_s() <= 0:
+            ctx.note(
+                f"{item.label} met ambiguous I/O with no time left before its"
+                " deadline, so it didn't escalate to its emergency route"
+            )
+            return None
+        found = ctx._ambiguous or _find(error, AmbiguousIO)
+        if found is None:  # poisoned some other way, such as a failed clear
+            detail = "no error" if error is None else _describe(error)
+            found = AmbiguousIO(
+                "read", ctx._in_flight or "", f"the transport needs recovery: {detail}"
+            )
+        return found
+
+    def _escalate(self, item: _Item, ctx: SequenceContext, error: AmbiguousIO) -> None:
+        """Ruling R76 (D3): the same bench_safe item tries once more, on the
+        emergency route, within what is left of its own deadline. The ordinary
+        recovery is skipped: the unit is quarantined, as a recovery with no evidence
+        would leave it, and the next attempt is delegated, so the driver's
+        emergency_off clears the device, identifies it, then turns every output off
+        and verifies it. A verified off ends the quarantine, as after any bench_safe
+        on a quarantined unit; anything less leaves it quarantined."""
+        ctx._escalated = True
+        message = (
+            f"{item.label} met ambiguous I/O on its healthy route ({_describe(error)}),"
+            " so it escalated once to its emergency route: a USBTMC clear, the"
+            " identity check, then the master off, verified"
+        )
+        log.warning("%s: %s", self.unit.name, message)
+        ctx.note(message)
+        # The first attempt's verdicts and faults are not the second's.
+        self.state.off_verified = False
+        ctx._ambiguous = None
+        ctx._stage = "start"
+        self._set_health(
+            Health.QUARANTINED,
+            f"{_describe(error)} during {item.label}, which escalated to its"
+            " emergency route",
+        )
+
+    def _check_health(
+        self, item: _Item, ctx: SequenceContext
+    ) -> UnitUnavailable | None:
+        """Refuse an item that left the queue after its unit was quarantined, unless
+        it is a bench_safe item. A hand-back checks the health itself, and on an
+        unhealthy unit sends nothing, quietly."""
+        if item.authority is HAND_BACK:
+            return None
+        with self._lock:
+            if self.state.health is not Health.QUARANTINED or item.allow_unhealthy:
+                return None
+            error = UnitUnavailable(self._unavailable_text(), self.state)
+        self._event(
+            "refused",
+            item,
+            {"call": item.label, "stage": "health", "reason": str(error)},
+            ctx._notes,
+        )
+        return error
+
+    # Opening, identity and on_connect
+
+    def _prepare(self, item: _Item, ctx: SequenceContext) -> None:
+        """Open, identify and run on_connect as the item needs, before its sequence.
+
+        Preparing gets ``PREPARE_S`` (plus any start-up wait); the item's own deadline
+        then starts afresh, so connecting doesn't eat into the sequence's time.
+        """
+        safe = item.authority.route == "safe"
+        with self._lock:
+            health = self.state.health
+            recheck = self._recheck_due
+        if item.writes and not safe and recheck:
+            # After a takeover (revision 3.6; backlog 1): decided once, with the
+            # blocking hold lookup begin_write's remote_hold would make, which this
+            # item then keeps if it says taken back. Taken back: no re-check, and
+            # the mark stays (a write is refused; a turn-off goes on, and ends in
+            # local). Otherwise the reclaim is saved: on_connect again, as on a new
+            # connection; until it completes, calls that write are refused.
+            if self._lookup_hold(block=True) == "taken_back":
+                ctx._took_back = True
+                if item.priority is not Priority.SAFE:
+                    # Final review F13 (backlog 3): a write the unit refuses before
+                    # any I/O while the user holds its panel gets no set-up either,
+                    # so nothing at all is sent for it, even as the first contact
+                    # after a replug (no open, identify or on_connect). A turn-off
+                    # (SAFE priority: a unit's output-off tool) is set up as usual,
+                    # and its on_connect only reads.
+                    return
+            else:
+                with self._lock:
+                    self._recheck_due = False
+                self._on_connect_done = False
+        delegated = safe and health in (Health.QUARANTINED, Health.WEDGED)
+        if delegated:
+            # Turning off comes first: emergency_off clears the device and identifies
+            # it before any write (ledger ruling R1); on_connect waits for a later
+            # item. Granted whether or not this item opens the transport: an earlier
+            # bench_safe may have left it open and unidentified.
+            ctx._identity_delegated = True
+        if health is Health.WEDGED and not safe and self._transport is not None:
+            self._close()  # a wedged unit gets one reopen attempt per call
+        needed = (
+            self._transport is None
+            or (not delegated and not self._identified)
+            or (not safe and not self._on_connect_done)
+        )
+        if not needed:
+            return
+        ctx.deadline = self._clock() + PREPARE_S
+        ctx._window = None
+        if self._transport is None:
+            ctx._stage = "open"
+            ctx._opened = True
+            self._open()
+            ctx.deadline += self._startup_wait()
+        if not delegated:
+            if not self._identified:
+                ctx._stage = "identify"
+                with ctx._as_worker():
+                    self._driver.identify(ctx)
+                self._identified = True
+                # Identified: OK, from ABSENT, from WEDGED (this call's reopen
+                # attempt), and from whatever an item racing start-up left. Start-up
+                # itself stays INITIALIZING until it ends. A quarantined unit never
+                # gets here: its items are refused, or are bench_safe's (delegated).
+                if health is not Health.OK and not (
+                    item.startup and health is Health.INITIALIZING
+                ):
+                    self._set_health(
+                        Health.OK,
+                        f"identified on connection {self.state.generation}"
+                        + (
+                            ", reopened after it wedged"
+                            if health is Health.WEDGED
+                            else ""
+                        ),
+                    )
+            if not safe and not self._on_connect_done:
+                self._connect(item, ctx)
+        ctx.deadline = self._clock() + item.deadline_s
+        ctx._window = None
+
+    def _connect(self, item: _Item, ctx: SequenceContext) -> None:
+        """Run on_connect, the generation's protective set-up.
+
+        If it fails without a transport fault, a read-only call goes on with a note
+        (so status still works), and a call that writes is refused: each item retries
+        it until it succeeds. A fault (ambiguous I/O, a lost device) or a cancelled
+        caller stops the item as usual.
+        """
+        ctx._stage = "on_connect"
+        try:
+            with ctx._as_worker():
+                self._driver.on_connect(ctx)
+        except Exception as e:
+            transport = self._transport
+            faulted = ctx._gone is not None or transport is None or transport.poisoned
+            if faulted or isinstance(e, Cancelled):
+                raise
+            generation = self.state.generation
+            if item.writes:
+                raise Refused(
+                    f"{self.unit.name}'s set-up on connection {generation} (on_connect)"
+                    f" failed, so calls that write are refused until it succeeds:"
+                    f" {_describe(e)}; bench_safe still turns the outputs off"
+                ) from e
+            log.warning(
+                "%s: on_connect failed; %s goes on read-only: %s",
+                self.unit.name,
+                item.label,
+                _describe(e),
+            )
+            self._connect_notice = (
+                f"on_connect hasn't completed on connection {generation}: its"
+                " protections may not be installed, so calls that write are refused"
+                " until it does"
+            )
+            self._notice(self._connect_notice, once=True)
+            ctx.note(
+                f"{self.unit.name}'s set-up (on_connect) didn't complete:"
+                f" {_describe(e)}; calls that write are refused until it does"
+            )
+            return
+        self._on_connect_done = True
+        self._withdraw_connect_notice()
+
+    def _withdraw_connect_notice(self) -> None:
+        """Drop the standing notice once on_connect has run, or its connection has
+        closed. The list is replaced, not changed, so a reader never sees it change."""
+        text, self._connect_notice = self._connect_notice, None
+        if text is not None:
+            self._edit_notices(lambda notices: [n for n in notices if n != text])
+
+    def _open(self) -> None:
+        """Open a new connection: whatever ``open_transport`` returns now, never a
+        closed transport again (a re-enumerated device has a new node, Task 5).
+
+        Anything it raises is the open's failure, ``DiscoveryError`` (which isn't a
+        TransportError) included; ``_after`` sorts them out.
+        """
+        transport = self._open_transport()
+        self._node = getattr(transport, "node", None) or self._node
+        self._usb_path = getattr(transport, "usb_path", None) or self._usb_path
+        try:
+            transport.open()
+        except BaseException:
+            try:
+                transport.close()
+            except Exception as e:  # noqa: BLE001 - the open's own error matters more
+                log.warning("%s: closing a failed open: %s", self.unit.name, e)
+            raise
+        self._transport = transport
+        self._identified = self._on_connect_done = False
+        with self._lock:
+            self.state.generation += 1
+            generation = self.state.generation
+        state = self.state
+        state.connected = True
+        # A new connection drops what was cached about the last one (Design 5.2).
+        state.snapshot = None
+        state.snapshot_at = None
+        state.off_verified = False
+        self._last_good_wall = time.time()
+        try:
+            self._on_generation(self.unit.name, generation)
+        except BaseException:
+            log.exception(
+                "%s: on_generation failed for connection %d; closing it",
+                self.unit.name,
+                generation,
+            )
+            self._close()
+            raise
+
+    def _startup_wait(self) -> float:
+        """Before the first query after the service started: if the journal has an
+        intent for this unit with no outcome, wait the driver's ``startup_wait_s``,
+        so an operation from the earlier run can finish (Design 5.2). Returns the
+        time waited."""
+        if self._startup_waited:
+            return 0.0
+        self._startup_waited = True
+        wait = float(self._driver.startup_wait_s)
+        if wait <= 0:
+            return 0.0
+        try:
+            pending = any(
+                intent["unit"] == self.unit.name
+                for intent in self._journal.incomplete()
+            )
+        except Exception as e:  # noqa: BLE001 - unreadable: wait, to be safe
+            log.warning(
+                "%s: couldn't read the journal's incomplete intents (%s); waiting anyway",
+                self.unit.name,
+                _describe(e),
+            )
+            pending = True
+        if not pending:
+            return 0.0
+        log.info(
+            "%s: an operation from an earlier run may still be running; waiting %s s"
+            " before the first query",
+            self.unit.name,
+            wait,
+        )
+        self._sleep(wait)
+        return wait
+
+    def _startup(self, ctx: SequenceContext) -> None:
+        """Start-up's own sequence: once opened, identified and connected, a snapshot."""
+        snapshot = self._driver.snapshot(ctx)
+        self.state.snapshot = snapshot
+        self.state.snapshot_at = time.time()
+
+    def _startup_ended(self, error: BaseException | None) -> None:
+        """End INITIALIZING: OK if the unit is identified, ABSENT if not. A fault
+        during start-up, or an item that raced it, may already have set the health."""
+        with self._lock:
+            initializing = self.state.health is Health.INITIALIZING
+        identified = self._transport is not None and self._identified
+        if initializing:
+            if identified:
+                self._set_health(Health.OK, "identified at start-up")
+            else:
+                why = "it wasn't identified" if error is None else _describe(error)
+                self._set_health(Health.ABSENT, f"start-up couldn't identify it: {why}")
+        if identified and error is not None:
+            self._notice(f"start-up didn't finish: {_describe(error)}")
+
+    def _generation(self, ctx: SequenceContext) -> int:
+        return self.state.generation
+
+    def _close(self) -> None:
+        transport, self._transport = self._transport, None
+        self._identified = self._on_connect_done = False
+        self.state.connected = False
+        self._withdraw_connect_notice()
+        if transport is not None:
+            try:
+                transport.close()
+            except Exception as e:  # noqa: BLE001 - it is closed either way
+                log.warning("%s: closing the transport: %s", self.unit.name, e)
+
+    # Faults, recovery and health
+
+    def _after(
+        self,
+        item: _Item,
+        ctx: SequenceContext,
+        error: BaseException | None,
+        collected: BaseException | None,
+        stage: str,
+        health_at_start: Health,
+    ) -> BaseException | None:
+        """Deal with a transport fault the item met, and report it (Design 13).
+        Returns the error to hand the caller."""
+        gone = ctx._gone or _find(error, DeviceGone) or _find(collected, DeviceGone)
+        transport = self._transport
+        tried: str | None = None
+        command = ctx._in_flight
+        if gone is not None:
+            tried = self._lost(item, gone)
+        elif transport is not None and transport.poisoned:
+            ambiguous = (
+                ctx._ambiguous
+                or _find(error, AmbiguousIO)
+                or _find(collected, AmbiguousIO)
+            )
+            if ambiguous is None:  # poisoned some other way, such as a failed clear
+                detail = "no error" if error is None else _describe(error)
+                ambiguous = AmbiguousIO(
+                    "read", command or "", f"the transport needs recovery: {detail}"
+                )
+            command = ambiguous.command or command
+            tried = self._recover(item, ctx, ambiguous)
+        elif error is not None and stage == "open":
+            tried = f"opened it afresh, which failed: {_describe(error)}"
+            self._unreachable(f"couldn't open it for {item.label}: {_describe(error)}")
+        if error is not None and stage in ("open", "identify"):
+            self._close()  # any failure while opening or identifying closes it
+            if stage == "identify" and gone is None and ctx._gone is None:
+                self._unreachable(
+                    f"its identity check failed during {item.label}: {_describe(error)}"
+                )
+                if tried is None and isinstance(error, TransportError):
+                    tried = "closed the transport; the next call opens it again"
+        fault = None
+        if tried is None:
+            if self._transport is not None and not self._transport.poisoned:
+                self._last_good_wall = time.time()
+            self._end_quarantine_if_verified(item)
+        else:
+            fault = self._fault(ctx, command, tried)
+            ctx._notes.extend(fault.lines())
+            if error is not None:
+                _attach(error, fault)
+        with self._lock:
+            still_wedged = self.state.health is Health.WEDGED
+            text = self._unavailable_text()
+        if (
+            error is not None
+            and stage in ("open", "identify")
+            and health_at_start is Health.WEDGED
+            and still_wedged
+        ):
+            # This call's one reopen attempt failed: the unit is still unavailable.
+            unavailable = UnitUnavailable(text, self.state)
+            unavailable.__cause__ = error
+            unavailable.add_note(f"one reopen was tried: {_describe(error)}")
+            if fault is not None:
+                _attach(unavailable, fault)
+            error = unavailable
+        return error
+
+    def _lost(self, item: _Item, error: DeviceGone) -> str:
+        """The device went away: unplugged, power-cycled or re-enumerated. Close the
+        transport and drop what was known about its state. Returns what was tried."""
+        self._close()
+        state = self.state
+        state.snapshot = None
+        state.snapshot_at = None
+        state.off_verified = False
+        state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
+        with self._lock:
+            quarantined = state.health is Health.QUARANTINED
+        if quarantined:
+            self._notice(
+                f"{state.name} went away (unplugged or power-cycled) during"
+                f" {item.label} while quarantined; it stays quarantined until bench_safe"
+                " verifies its outputs off"
+            )
+            return "closed the transport; it stays quarantined"
+        self._set_health(
+            Health.ABSENT,
+            f"the device went away during {item.label}: {_describe(error)}",
+        )
+        return "closed the transport; the next call opens it again"
+
+    def _recover(self, item: _Item, ctx: SequenceContext, error: AmbiguousIO) -> str:
+        """Run the driver's recover, the only I/O after ambiguous I/O, with a deadline
+        of its own; its answer sets the health. Returns what was tried."""
+        ctx._stage = "recover"
+        ctx.deadline = self._clock() + RECOVER_S
+        ctx._window = None
+        ctx._recovering = True
+        failure: str | None = None
+        result: object = None
+        try:
+            result = self._driver.recover(ctx, error)
+        except BaseException as e:  # a failed recovery quarantines; it's logged
+            gone = _find(e, DeviceGone)
+            if gone is not None:
+                ctx._gone = ctx._gone or gone
+                return f"recovery found the device gone; {self._lost(item, gone)}"
+            log.exception(
+                "%s: recover failed after %s; quarantined", self.unit.name, item.label
+            )
+            failure = _describe(e)
+        finally:
+            ctx._recovering = False
+        transport = self._transport
+        if failure is not None or not (
+            isinstance(result, Health)
+            and result in (Health.OK, Health.QUARANTINED, Health.WEDGED)
+        ):
+            tried = (
+                f"recover failed ({failure})"
+                if failure is not None
+                else f"recover returned {result!r}, not ok, quarantined or wedged"
+            )
+            health = Health.QUARANTINED
+        elif result is Health.OK and (transport is None or transport.poisoned):
+            tried = "recover returned ok, but the transport still needs recovery"
+            health = Health.WEDGED
+        else:
+            assert isinstance(result, Health)
+            health = result
+            tried = f"recover returned {health}"
+        reason = f"{_describe(error)} during {item.label}"
+        with self._lock:
+            current = self.state.health
+        if health is Health.OK:
+            if current in (Health.QUARANTINED, Health.WEDGED):
+                self._set_health(Health.OK, f"recovered after {reason}")
+            return tried
+        self._close()
+        tried += "; closed the transport"
+        if health is Health.WEDGED and current is Health.QUARANTINED:
+            # Only OK from recover, or bench_safe verifying off, ends a quarantine.
+            self._notice(
+                f"{self.unit.name} wedged again ({reason}) while quarantined; it stays"
+                " quarantined"
+            )
+        else:
+            self._set_health(health, reason)
+        return tried
+
+    def _unreachable(self, reason: str) -> None:
+        """The unit couldn't be opened or identified: ABSENT, unless it is quarantined
+        or wedged, which only recovery or bench_safe ends."""
+        with self._lock:
+            if self.state.health in (Health.QUARANTINED, Health.WEDGED):
+                return
+        self._set_health(Health.ABSENT, reason)
+
+    def _end_quarantine_if_verified(self, item: _Item) -> None:
+        """A bench_safe item that verified every output off, with no fault, ends a
+        quarantine or a wedge."""
+        if item.authority.route != "safe" or not self.state.off_verified:
+            return
+        transport = self._transport
+        if transport is None or transport.poisoned:
+            return
+        with self._lock:
+            unhealthy = self.state.health in (Health.QUARANTINED, Health.WEDGED)
+        if unhealthy:
+            self._set_health(Health.OK, f"{item.label} verified every output off")
+
+    def _fault(
+        self, ctx: SequenceContext, command: str | None, tried: str
+    ) -> TransportFault:
+        """The report on a transport fault, with the kernel's lines since the device
+        last answered without one."""
+        usb_path = self._usb_path
+        with self._lock:
+            # A turn-off waiting (bench_safe's item, or a unit's output-off tool):
+            # journalctl may take JOURNALCTL_TIMEOUT_S on this thread, so it waits
+            # for a report that is only advice (final review F27).
+            turn_off_waiting = any(
+                i.priority is Priority.SAFE and not i.startup for i in self._pending
+            )
+        if usb_path is None:
+            lines: tuple[str, ...] = (
+                "no USB path is known: it hasn't been found since the service started",
+            )
+        elif turn_off_waiting:
+            skipped = (
+                "not read: a turn-off is waiting, and reading the kernel log can take"
+                f" up to {JOURNALCTL_TIMEOUT_S:g} s"
+            )
+            lines = (skipped,)
+        else:
+            since = ctx._started_wall
+            if self._last_good_wall is not None:
+                since = min(since, self._last_good_wall)
+            try:
+                lines = tuple(self._kernel_log(usb_path, since))
+            except Exception as e:  # noqa: BLE001 - the report goes on without them
+                lines = (f"the kernel log couldn't be read: {_describe(e)}",)
+        with self._lock:
+            health = self.state.health
+        return TransportFault(
+            unit=self.unit.name,
+            node=self._node,
+            usb_path=usb_path,
+            command=command,
+            tried=tried,
+            kernel_lines=lines,
+            next_step=NEXT_STEPS[health],
+        )
+
+    def _set_health(self, health: Health, reason: str) -> None:
+        """Change the health, with its reason and time, and journal the change as a
+        notice. The worker thread calls it."""
+        with self._lock:
+            changed, previous = self._apply_health(health, reason)
+        if not changed:
+            return
+        level = logging.INFO if health is Health.OK else logging.WARNING
+        log.log(level, "%s is %s: %s", self.unit.name, health, reason)
+        try:
+            self._journal.event(
+                "notice",
+                self.unit.name,
+                {"health": str(health), "previous": str(previous), "reason": reason},
+            )
+        except JournalError as e:
+            log.error(
+                "%s: the audit log couldn't record the health change: %s",
+                self.unit.name,
+                e,
+            )
+
+    def _apply_health(self, health: Health, reason: str) -> tuple[bool, Health]:
+        """With the lock held: set the health. The same health again keeps its time,
+        and a quarantine or wedge keeps its first reason too (what was in flight)."""
+        state = self.state
+        previous = state.health
+        if health is previous:
+            if health not in (Health.QUARANTINED, Health.WEDGED):
+                state.health_reason = reason
+            return False, previous
+        state.health = health
+        state.health_reason = reason
+        state.health_since = time.time()
+        return True, previous
+
+    def _unavailable_text(self) -> str:
+        """With the lock held: "<unit> is <health> since <time>: <reason>; <next>"."""
+        state = self.state
+        since = (
+            "start-up"
+            if state.health_since is None
+            else time.strftime("%H:%M:%S", time.localtime(state.health_since))
+        )
+        reason = state.health_reason or "no reason was recorded"
+        return (
+            f"{state.name} is {state.health} since {since}: {reason};"
+            f" {NEXT_STEPS[state.health]}"
+        )
+
+    def _notice(self, text: str, *, once: bool = False) -> None:
+        """A report for status and bench_status, also journaled as a notice. With
+        ``once``, a notice already standing isn't logged or journaled again. The list
+        is replaced under the lock, as every writer does (``reclaimed``)."""
+        with self._lock:
+            standing = text in self.state.notices
+            if not standing:
+                self.state.notices = [*self.state.notices, text]
+        if standing and once:
+            return
+        log.warning("%s: %s", self.unit.name, text)
+        try:
+            self._journal.event("notice", self.unit.name, {"notice": text})
+        except JournalError as e:
+            log.error(
+                "%s: the audit log couldn't record a notice: %s", self.unit.name, e
+            )
+
+    # The commit gate and the journal
+
+    def _commit(
+        self,
+        ctx: SequenceContext,
+        effect: Effect,
+        detail: dict,
+        values: dict[str, ChannelLimit],
+        timer_s: float | str | None = None,
+    ) -> str:
+        """The point of no return (``SequenceContext.commit``), in three steps (final
+        review F4):
+
+        1. Under the item's lock, every check (``_commit_check``). The item is then
+           committing, not yet committed.
+        2. The intent, written and synced outside the lock, so that a caller going
+           away, stop() and bench_safe don't wait for the sync.
+        3. Under the lock again, every check again, ``authorize`` included, which
+           checks the grant's expiry too: what happened during the sync refuses the
+           call now. A refusal journals the intent's outcome as failed, since
+           nothing was sent, and raises. Otherwise the item is committed.
+        """
+        item = ctx._item
+        authority = item.authority
+        for channel, value in values.items():
+            if not isinstance(value, ChannelLimit):
+                raise TypeError(
+                    f"{channel}'s final values must be a ChannelLimit, not {value!r}"
+                )
+        with item.lock:
+            generation = self._commit_check(ctx, effect, values, timer_s)
+            item.state = _ItemState.COMMITTING
+        op_id: str | None = None
+        try:
+            # Inside the guarded step, so a failure here can't strand the item as
+            # committing (backlog 2's M3).
+            op_id = self._journal.new_op_id()
+            self._journal.intent(
+                op_id,
+                session=authority.session,
+                label=authority.label,
+                unit=self.unit.name,
+                generation=generation,
+                effect=effect,
+                route=authority.route,
+                grant_id=authority.grant_id,
+                channels=sorted(values),
+                values={
+                    channel: {"volts": value.volts, "amps": value.amps}
+                    for channel, value in values.items()
+                },
+                detail=detail,
+            )
+        except JournalError as e:
+            self._uncommit(item)
+            reason = f"couldn't journal the intent: {e}"
+            # The record may be on disk without its sync; an outcome keeps it from
+            # being reported as incomplete for ever.
+            if op_id is not None:
+                self._journal_failed(op_id, reason)
+            raise Refused(reason) from e
+        except BaseException:
+            self._uncommit(item)
+            raise
+        refusal: BaseException | None = None
+        with item.lock:
+            try:
+                self._commit_check(ctx, effect, values, timer_s, written=True)
+            except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
+                refusal = e
+                if item.state is _ItemState.COMMITTING:
+                    item.state = _ItemState.RUNNING
+            else:
+                item.state = _ItemState.COMMITTED
+                item.op_id = op_id
+                ctx.op_id = op_id
+                self.state.off_verified = False
+        if refusal is not None:
+            why = refusal.reason if isinstance(refusal, Refused) else str(refusal)
+            self._journal_failed(op_id, f"{AFTER_INTENT}: {why or _describe(refusal)}")
+            ctx._refused_op_id = op_id
+            raise refusal
+        return op_id
+
+    def _commit_check(
+        self,
+        ctx: SequenceContext,
+        effect: Effect,
+        values: dict[str, ChannelLimit],
+        timer_s: float | str | None,
+        *,
+        written: bool = False,
+    ) -> int:
+        """With the item's lock held: raise unless the commit may go on (Cancelled
+        if the caller has gone, DeadlineExceeded, otherwise Refused), and return the
+        connection generation ``authorize`` was given. Before the intent is
+        ``written`` the item is running; after it, committing."""
+        item = ctx._item
+        authority = item.authority
+        nothing = "nothing was sent" if written else "nothing was journaled or sent"
+        if item.state is _ItemState.CANCELLED:
+            raise Cancelled()
+        if item.state is not (_ItemState.COMMITTING if written else _ItemState.RUNNING):
+            raise Refused("this call has already passed its point of no return")
+        if ctx._cleaning:
+            raise Refused("clean-up can't commit")
+        if ctx._recovering:
+            raise Refused("recovery can't commit")
+        if ctx._gone is not None:
+            # DeviceGone doesn't poison the transport, so check it here.
+            raise Refused(f"the device went away during this call; {nothing}")
+        if authority.route == "safe":
+            raise Refused(
+                "a bench_safe sequence never commits: turning off isn't energizing"
+            )
+        if not item.writes:
+            raise Refused("this call was submitted as read-only, so it can't energize")
+        with self._lock:
+            unit_epoch = self.state.safe_epoch
+            draining = self.draining
+            generation = self.state.generation
+            health = self.state.health
+        if item.safe_epoch < unit_epoch:
+            raise Refused("bench_safe ran after this call was made")
+        if draining:
+            raise Refused(RESTARTING)
+        if health is not Health.OK:
+            raise Refused(
+                f"{self.unit.name} is {health}: nothing energizing is sent to it"
+            )
+        transport = self._transport
+        if transport is None:
+            raise Refused(f"the transport isn't open; {nothing}")
+        if transport.poisoned:
+            raise Refused(
+                f"the transport needs recovery after ambiguous I/O; {nothing}"
+            )
+        if ctx.remaining_s() <= 0:
+            raise DeadlineExceeded(f"the deadline passed before the commit; {nothing}")
+        try:
+            self._authorize(
+                authority,
+                self.unit.name,
+                generation,
+                effect,
+                values,
+                timer_s=timer_s,
+            )
+        except Refused:
+            raise
+        except Exception as e:  # unexpected: still a refusal, with its traceback
+            log.exception(
+                "%s: authorize failed for %s; refused", self.unit.name, item.label
+            )
+            raise Refused(str(e) or _describe(e)) from e
+        return generation
+
+    @staticmethod
+    def _uncommit(item: _Item) -> None:
+        """A commit that stopped at its intent: the item is running again, unless
+        its caller went away meanwhile."""
+        with item.lock:
+            if item.state is _ItemState.COMMITTING:
+                item.state = _ItemState.RUNNING
+
+    def _journal_failed(self, op_id: str, reason: str) -> None:
+        """Journal an operation that sent nothing as failed, if the journal can."""
+        try:
+            self._journal.outcome(op_id, "failed", {"reason": reason})
+        except JournalError as e:
+            log.error(
+                "%s: couldn't journal operation %s as failed: %s",
+                self.unit.name,
+                op_id,
+                e,
+            )
+
+    @staticmethod
+    def _outcome(
+        ctx: SequenceContext, error: BaseException | None
+    ) -> tuple[Status, dict]:
+        """A committed item's outcome: unknown if it raised, or met ambiguous I/O or a
+        lost device after the commit; otherwise what the sequence set."""
+        if error is not None:
+            return "unknown", {"error": _describe(error)}
+        fault = ctx._ambiguous or ctx._gone
+        if ctx._fault_after_commit and fault is not None:
+            return "unknown", {"error": _describe(fault)}
+        return ctx._outcome
+
+    def _record_stop(
+        self,
+        item: _Item,
+        error: BaseException | None,
+        notes: list[str],
+        refused_op_id: str | None = None,
+    ) -> None:
+        """Record a call stopped by cancellation before its commit, or by Refused. A
+        sequence that ran to its end after its caller left isn't recorded cancelled.
+        One the commit's second check stopped (``refused_op_id``) names the intent
+        it journaled as failed (backlog 2's M2)."""
+        if isinstance(error, Cancelled) and item.op_id is None:
+            reason = item.cancel_reason or str(error)
+            self._event(
+                "cancelled",
+                item,
+                {"call": item.label, "stage": "running", "reason": reason},
+                notes,
+                op_id=refused_op_id,
+            )
+        elif isinstance(error, Refused):
+            self._event(
+                "refused",
+                item,
+                {"call": item.label, "stage": "running", "reason": error.reason},
+                notes,
+                op_id=refused_op_id,
+            )
+
+    def _event(
+        self,
+        kind: Literal["cancelled", "refused"],
+        item: _Item,
+        detail: dict,
+        notes: list[str] | None = None,
+        *,
+        op_id: str | None = None,
+    ) -> None:
+        """An audit event about the item, naming its operation: the committed one,
+        or ``op_id``, an intent refused after it was written."""
+        try:
+            self._journal.event(
+                kind,
+                self.unit.name,
+                detail,
+                item.op_id or op_id,
+                session=item.authority.session,
+            )
+        except JournalError as e:
+            message = f"the audit log couldn't record that {item.label} was {kind}: {e}"
+            log.error("%s: %s", self.unit.name, message)
+            if notes is not None:
+                notes.append(message)
+
+    def _journal_outcome(
+        self, item: _Item, status: Status, detail: dict, notes: list[str]
+    ) -> bool:
+        """Journal the item's outcome, unless stop() has; False if it had."""
+        with item.lock:
+            if item.outcome_by is not None:
+                return False
+            item.outcome_by = "worker"
+        assert item.op_id is not None
+        try:
+            self._journal.outcome(item.op_id, status, detail)
+        except JournalError as e:
+            message = f"couldn't journal the outcome ({status}) of operation {item.op_id}: {e}"
+            log.error("%s: %s", self.unit.name, message)
+            notes.append(message)
+        return True
+
+    def _collect_errors(
+        self, ctx: SequenceContext, error: BaseException | None
+    ) -> Exception | None:
+        """Read the instrument's error queue once, unless the transport is poisoned or
+        the device has gone. Returns what stopped the read, if anything.
+
+        After a bench_safe sequence that the worker didn't identify for (on a
+        quarantined or wedged unit), only one that returned normally has passed its
+        own identity check; after a failed one the queue isn't read, since the
+        device's identity is unknown and reading it removes entries."""
+        transport = self._transport
+        if transport is None or transport.poisoned or ctx._gone is not None:
+            return None
+        if ctx._skip_errors:  # the sequence asked (skip_error_collection)
+            return None
+        if ctx._identity_delegated and error is not None:
+            return None
+        ctx._stage = "errors"
+        found: list[str] = []
+        try:
+            with ctx.cleanup():
+                found = self._driver.collect_errors(ctx)
+        except Exception as e:  # noqa: BLE001 - noted and logged; the call's result stands
+            message = f"couldn't read the error queue: {_describe(e)}"
+            log.warning("%s: %s", self.unit.name, message)
+            ctx._notes.append(message)
+            return e
+        ctx._notes.extend(found)
+        return None
+
+    def _deliver(
+        self,
+        item: _Item,
+        result: Any,
+        error: BaseException | None,
+        notes: list[str],
+        cancelled: bool,
+    ) -> None:
+        """Attach the notes and hand the result or error to the caller."""
+        if notes:
+            if cancelled:
+                log.info(
+                    "%s: notes on %s, whose caller went away: %s",
+                    self.unit.name,
+                    item.label,
+                    notes,
+                )
+            elif error is not None:
+                for note in notes:
+                    error.add_note(note)
+            elif isinstance(getattr(result, "notes", None), list):
+                result.notes.extend(notes)
+            else:
+                log.info("%s: notes on %s: %s", self.unit.name, item.label, notes)
+        if error is not None and not isinstance(error, Exception):
+            error = RuntimeError(f"the sequence raised {_describe(error)}")
+        self._settle(item, result, error)
+
+    def _settle(
+        self, item: _Item, result: Any = None, error: BaseException | None = None
+    ) -> None:
+        """Resolve the caller's Future on its loop, unless it is already done. The
+        worker's own start-up item has no caller: a failure goes to the service log."""
+        if item.future is None or item.loop is None:
+            if error is not None:
+                notes = "".join(f"\n  {n}" for n in getattr(error, "__notes__", ()))
+                log.warning(
+                    "%s: %s failed: %s%s",
+                    self.unit.name,
+                    item.label,
+                    _describe(error),
+                    notes,
+                )
+            return
+        future = item.future
+
+        def resolve() -> None:
+            if future.done():  # cancelled by the caller, or settled already
+                return
+            if error is not None:
+                future.set_exception(error)
+            else:
+                future.set_result(result)
+
+        try:
+            item.loop.call_soon_threadsafe(resolve)
+        except RuntimeError:  # the caller's loop has closed
+            log.warning(
+                "%s: dropped the result of %s: its event loop has closed",
+                self.unit.name,
+                item.label,
+            )
+
+    def _finish_stopping(self, drain_s: float) -> bool:
+        """stop()'s waiting and reporting, off the event loop. Every wait, the item's
+        lock included, ends when ``drain_s`` has passed on the worker's clock."""
+        end = self._clock() + drain_s
+        with self._lock:
+            started = self._thread is not None
+        if started:
+            while not self._exited.is_set():
+                left = end - self._clock()
+                if left <= 0:
+                    break
+                self._sleep(min(STOP_POLL_S, left))
+        with self._lock:
+            item = self._current
+        if item is None:
+            self.unfinished = None
+            return True
+        if not self._acquire_by(item.lock, end):
+            # Its holder is stuck, such as a commit whose authorize hangs.
+            message = (
+                f"couldn't check {item.label} within the drain time: it may have"
+                " committed, and if so its outcome isn't journaled; check bench_status"
+            )
+            log.error("%s: %s", self.unit.name, message)
+            self._settle(
+                item, error=UnitUnavailable(f"{self.unit.name}: {message}", self.state)
+            )
+            self.unfinished = message
+            return False
+        try:
+            # bench_safe's items run during a drain (ruling R36) and never commit:
+            # one still turning the unit off hasn't finished.
+            turning_off = (
+                item.authority.route == "safe" and item.state is not _ItemState.FINISHED
+            )
+            if not turning_off and item.state is not _ItemState.COMMITTED:
+                # It never committed, and its commit refuses now: one writing its
+                # intent (COMMITTING) checks again once the intent is written (F4).
+                if item.state is _ItemState.COMMITTING:
+                    # Backlog 2's M1: the service log says why the next start may
+                    # list that intent as unfinished. What the call wrote before
+                    # its commit (such as caps, timers or enables, the master off)
+                    # may have gone out, and its clean-up may undo some of it once
+                    # the intent write resumes (R38 puts output_on's enables back);
+                    # only the write its intent gates certainly didn't.
+                    log.warning(
+                        "%s: %s was writing its intent when the drain ended; the"
+                        " write its intent gates (such as the master's OUTPUT ON)"
+                        " was never sent, and its commit refuses; what it wrote"
+                        " before its commit (such as output_on's caps, timers and"
+                        " enables) may already have been sent, and its clean-up may"
+                        " undo some of it; if the process ends first, the next start"
+                        " lists the intent as unfinished",
+                        self.unit.name,
+                        item.label,
+                    )
+                self.unfinished = None
+                return True
+            claimed_by = item.outcome_by
+            if claimed_by is None and not turning_off:
+                item.outcome_by = "stop"
+        finally:
+            item.lock.release()
+        if turning_off:
+            message = (
+                f"{item.label} was still turning {self.unit.name}'s outputs off when"
+                f" the {drain_s:g} s drain ran out, so they are unknown: call bench_safe"
+                " again once the service is back"
+            )
+            log.error("%s: %s", self.unit.name, message)
+            self._settle(
+                item, error=UnitUnavailable(f"{self.unit.name}: {message}", self.state)
+            )
+            self.unfinished = message
+            return False
+        if claimed_by == "worker":
+            self.unfinished = None
+            return True  # the sequence had returned and its outcome is journaled
+        if claimed_by == "stop":
+            # An earlier stop() journaled it as unknown (or said it couldn't), and
+            # said so; its words stand.
+            if self.unfinished is None:  # not expected: say only what is known
+                self.unfinished = (
+                    f"{item.label} (operation {item.op_id}) was still running after"
+                    " the drain, and an earlier stop gave up on it: its outcome is"
+                    " unknown; check bench_status"
+                )
+            return False
+        running = (
+            f"{item.label} (operation {item.op_id}) was still running when the drain"
+            " ended"
+        )
+        try:
+            self._journal.outcome(
+                item.op_id, "unknown", {"reason": STOPPED_DURING_CALL}
+            )
+        except JournalError as e:
+            log.error(
+                "%s: couldn't journal operation %s as unknown: %s",
+                self.unit.name,
+                item.op_id,
+                e,
+            )
+            self.unfinished = (
+                f"{running}, and writing its unknown outcome to the journal failed"
+                f" ({e}): its outcome isn't journaled; check bench_status"
+            )
+        else:
+            self.unfinished = (
+                f"{running}: its outcome is journaled as unknown; check bench_status"
+            )
+        self._settle(
+            item,
+            error=UnitUnavailable(
+                f"{self.unit.name}: {STOPPED_DURING_CALL} (operation {item.op_id});"
+                " its outcome is unknown: check bench_status",
+                self.state,
+            ),
+        )
+        return False
+
+    def _acquire_by(self, lock: threading.Lock, end: float) -> bool:
+        """Take ``lock`` if it comes free before ``end`` on the worker's clock."""
+        while not lock.acquire(blocking=False):
+            left = end - self._clock()
+            if left <= 0:
+                return False
+            self._sleep(min(STOP_POLL_S, left))
+        return True
+
+
+def _attach(error: BaseException, fault: TransportFault) -> None:
+    """Set ``fault`` on the error, if the error takes attributes."""
+    try:
+        error.fault = fault  # type: ignore[attr-defined]
+    except AttributeError:
+        pass

@@ -1,0 +1,42 @@
+# Beamfind bench file: an EXAMPLE to adapt, not a configuration to use as it is.
+#
+# The service reads ~/.config/beamfind/bench.toml. Write yours from this example
+# with your bench in front of you: your instruments' serial numbers, the wiring
+# actually in place and limits that wiring can safely take. Then check it with
+#   beamfindd --check --config ~/.config/beamfind/bench.toml
+
+# Optional; the default is shown. Holds the journal, the audit log and leases.
+# state_dir = "~/.local/state/beamfind"
+
+# A unit's name is its table key: 2 to 16 lower-case letters and digits,
+# starting with a letter, and not bench, capture, command or job.
+[units.supply]
+driver = "keithley2230"
+usb_serial = "1234567"          # the USB device's serial number
+instrument_serial = "1234567"   # the third field of *IDN?
+fixture_revision = 1            # your fixture's revision; optional, default 1
+combine_allowed = "none"        # series, parallel and track are refused
+timer_default_s = 3600          # the output timer the preview proposes
+wiring_date = 2026-12-09        # when the wiring below was declared; required
+# fixture_revision and wiring_date are your record of which setup the limits and
+# wiring below describe: the revision of your fixture (the wiring and loads around
+# the instrument) and the date you declared that wiring. The service only checks
+# them, for a whole number and a TOML date, and acts on neither. Update both
+# whenever you rewire, along with the wiring and limits.
+
+# Enforced by the server and installed in the 2230 as VOLTage:LIMit. Set each
+# channel's limits to what its wiring and load can safely take, not to what the
+# instrument can deliver. The 2230's limits must name exactly CH1, CH2 and CH3,
+# each within its channel's rating (CH1 and CH2: 30 V, 1.5 A; CH3: 6 V, 5 A).
+[units.supply.limits]
+CH1 = { volts = 12.0, amps = 1.0 }
+CH2 = { volts = 6.0, amps = 0.1 }
+CH3 = { volts = 0.0, amps = 0.1 }
+
+# What each output is wired to, in your own words, for the channels the
+# instrument has. This example's wiring: a 10 Ω load on CH1, measured by a DMM,
+# a scope input on CH2, and nothing on CH3.
+[units.supply.wiring]
+CH1 = "10 Ω load through the DMM's A input; DMM V across the load"
+CH2 = "scope CH2, AC coupled, no load"
+CH3 = "nothing"

@@ -1,0 +1,32 @@
+{
+  "alphabetical": 75,
+  "group_tables": 71,
+  "corrections": {
+    "[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+    "[SOURce]:CHANnel:OUTPut:[STATe]": "[SOURce:]CHANnel:OUTPut[:STATe]",
+    "STATus:OPERation:INSTrument:ISUmmary<x>:ENABle": "STATus:OPERation:INSTrument:ISUMmary<x>:ENABle",
+    "STATus:OPERation:INSTrument:ISUmmary<x>[:EVENt]?": "STATus:OPERation:INSTrument:ISUMmary<x>[:EVENt]?",
+    "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle7": "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle",
+    "STATus:QUESTionable:INSTrument:ISUMmary<x>:[EVENt]?": "STATus:QUEStionable:INSTrument:ISUMmary<x>[:EVENt]?"
+  },
+  "only_in_alphabetical": [
+    "STATus:OPERation:ENABle",
+    "STATus:OPERation[:EVENt]?",
+    "SYSTem:ERRor?",
+    "[SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement]"
+  ],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-09",
+  "notes": {
+    "method": "Every page of the alphabetical section (pp. 2-13 to 2-50) and of the group tables (Tables 2-5 to 2-14, pp. 2-7 to 2-12) read in the pdftotext -layout text; the 75 headings and their pages also match the PDF's own bookmarks; the corrected headings checked on the rendered pages.",
+    "group_tables": "74 rows, 71 headers: Table 2-5 prints STATus:OPERation:INSTrument[:EVENt]? and STATus:OPERation:INSTrument[:ENABle]? twice each, and Table 2-7 prints SYSTem:MODUle? twice.",
+    "SYSTem:ERRor?": "Table 2-7 (p. 2-9) prints SYSTem:MODUle? a second time where SYSTem:ERRor? belongs, with a description that fits the error query.",
+    "STATus:OPERation:ENABle": "Not in Table 2-5; its alphabetical entry (p. 2-37) is complete.",
+    "STATus:OPERation[:EVENt]?": "Not in Table 2-5; its alphabetical entry (p. 2-38) is complete.",
+    "[SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement]": "Not in Table 2-10 or 2-12. Its entry (p. 2-34, Group Trigger) has no example; it may be another spelling of [SOURce:]VOLTage:TRIGgered[:IMMediate] (p. 2-36), which Table 2-10 lists.",
+    "STATus:OPERation:INSTrument[:ENABle]?": "Not corrected, though wrong as printed: an optional ENABle would make STAT:OPER:INST? both this query and STATus:OPERation:INSTrument[:EVENt]?. Table 2-5 calls it a set/query; the meant form is for the catalog and the bench to settle.",
+    "[SOURce:]APPly": "Not corrected: the manual spells it APPly throughout. APPL worked on the bench, so the catalog's pattern is [SOURce:]APPLy."
+  }
+}

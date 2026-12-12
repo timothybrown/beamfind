@@ -1,0 +1,5 @@
+{
+  "type": "stdio",
+  "command": "ssh",
+  "args": ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "lab-host", "~/.local/bin/beamfind-bridge"]
+}

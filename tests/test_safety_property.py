@@ -1,0 +1,2958 @@
+"""The safety invariant as a property test (Design 14; plan Task 26).
+
+Two hypothesis state machines drive a whole simulated App through the SDK's
+in-memory ``Client``, as Claude Code meets it (the legacy era), with random sequences
+of tool calls, direct commands, front-panel actions, replugs, power cycles, cancelled
+calls and fake-clock advances. After every step an oracle checks the core invariant
+against the simulator's own record of every change (``Sim2230.transitions``):
+
+    no output goes live, no live setpoint changes and no protection is loosened
+    without a matching user approval (a prompted call or an arming grant) journaled
+    in the same step.
+
+- **NoApproval** calls no marked tool but bench_reclaim, so nothing may energize at
+  all.
+- **WithGrant** (and **WithGrantCountingFromTimerOn**, the same on the sim's other
+  timer branch, with fewer examples) holds a grant the user approved (bench_arm,
+  supply CH1 up to 5 V and 0.5 A for 60 minutes): whatever energizes must be inside
+  it. Two of its rules must
+  succeed, so a server that refuses everything fails: an armed supply_output_on with
+  the preview's expect, from the master off with only CH1 enabled and inside the
+  envelope; and an armed supply_set_live inside the envelope, with the expect_before
+  status gives, on CH1 live inside it, its timer_s drawn within the grant's time
+  left, as the turn-on's is. The oracle holds what set_live leaves live to its
+  timer_s after the commit (rule 1; bench 2026-12-12, the sim's timer).
+
+Beyond the brief's rules, both machines also power-cycle the 2230 (it comes back with
+every output off, ruling R45) and lose a reply on purpose (the sim's ``ignore_next``),
+so recovery, quarantine and bench_safe's clear are reached too. And some rules aim at
+the moments the guards exist for, which uniformly drawn rules reach too rarely for
+300 examples to meet them (shown by breaking each guard), each with a call that must
+exercise a guard. In both machines, these rules set up the state at the panel, as the
+user might: an enable while the master is on, new setpoints for a live channel
+(configure, APPLy, or VOLT and CURR on the selected channel), and a reply lost while
+an output is live with and without the R67 recovery conditions. In WithGrant, on
+preconditions: an armed turn-on of a channel the
+grant doesn't cover, with the preview's own expect, and an armed set_live above the
+envelope; and the armed turn-on that must succeed sometimes follows a cap the user
+changed at the panel, which output_on must install again. The direct commands also
+include every query command_query sends, as it is sent, so one the 2230 answers only
+in remote mode is drawn often.
+
+Remote while held (Task 31; Design 5.2): the user's Menu key (``menu``) takes the
+panel back from a unit Beamfind holds in remote, and three rules must succeed around
+it: a held write keeps remote (``held_write_keeps_remote``: a server that never keeps
+remote fails there), a status after the Menu key sees the takeover, and turning off
+still works once the unit is taken back. A power cycle while held is a takeover too,
+one rule presses Menu just before a mode read whose remote proof then loses its
+reply (ruling R72), one presses it, with Output if drawn, in the middle of a held
+configure's body (ruling R73), and, in NoApproval, one presses it during a
+turn-off's framing, after its takeover check passed: the first call must still turn
+every output off (backlog 4), entering remote once more, which the oracle allows a
+turn-off's framing alone. (In WithGrant that rule's takeover would keep the armed
+rules from the grant's checks: backlog 4's review, Opus I1.)
+
+The user's way back (Task 32): ``reclaim`` is the user approving
+``bench_reclaim(["supply"])``. bench_reclaim, which the user approves and which
+energizes nothing, is the one marked tool both machines call. NoApproval's "no intent
+at all" (item 4) still holds, since a reclaim journals an event, not an intent. When
+the supply isn't taken back and A can hold it, the rule first makes a takeover of its
+own, judged as a step: a held write, the Menu key, a refused write and, if drawn, a
+panel Combine SERIES and back to NONE, which turns CH1's and CH2's caps off
+(revision 3.6); and a takeover due but not yet found, a status finds first. So most
+drawn reclaims reclaim. Once a reclaim lists the supply, no
+takeover is due; if drawn, a held write (a CH3 turn-off, or a configure, which a
+unit taken back refuses) follows it in a step of its own. It must succeed and keep
+remote (a server whose reclaim doesn't give the writes back fails there), and must
+re-check the caps first: a connect begins in its step and returns, and every channel
+then off has its cap installed if the combine mode is NONE (Task 32 M5, backlog 1: a
+server that skips the re-check fails there, which the oracle's item 7 can't see, a
+panel change being excused until the next connect). In WithGrant, the user's new
+bench_arm while the supply is taken back is refused, naming bench_reclaim, and grants
+nothing.
+
+The harness
+- Rules are synchronous. Each machine runs its App and its clients in a blocking
+  portal (anyio) on one fake clock, with a fake sleep that advances it, and a
+  ``Sim2230`` (10 Ω on CH1) on the same clock, so settling, reply delays, timers and
+  grant expiry cost no real time. Start-up initialization finishes, and is judged,
+  before the first rule. The real worker, driver, transport, journal, leases and arming run: nothing on
+  the safety path is replaced.
+- Observers call through to the real code and only record: the journal's
+  ``intent`` notes the fake time, how many transitions the sim had and the worker's
+  running call when each intent was journaled, so a write is ordered after its
+  commit; the driver's ``on_connect`` notes what was live (as the sim's next message
+  will find it) and the combine mode as it began, whether it returned, and whether
+  it only read, the unit being taken back (final review F13, backlog 3); the sim's
+  ``on_unanswered_read`` notes each wedge, with the message behind it and whether
+  the 2230 was in remote mode. The clear observer records the driver method,
+  connection identity, mode reply in that framing and the actual mode at clear.
+  The worker's commit notes when each commit passed its second check, after its
+  intent (backlog 4's review, Sol 2), with each channel's live state and timer
+  deadline then (Sol 2 of the bench follow-up's review). The driver's begin_write, ``_turn_off`` and
+  on_connect, and the sim's execution of each message (``_execute``, under its
+  lock, after any hold), note each framing and whether a turn-off or on_connect
+  began it, and each time one entered remote again after its remote proof failed
+  (rule 12e; backlog 4's review, Sol 1, and its re-review, Sol 2). The sim's panel
+  actions note which transitions they made with the 2230 in remote mode, where the
+  real 2230 ignores every key but Menu: a channel the panel turns off and on again
+  there restarts its timer's count where no server can see it (rule 1's allowance
+  for set_live, bench 2026-12-12).
+- Panel actions, clock advances, replugs and power cycles generally happen between
+  calls. R71 deliberately changes the panel after SYSTEM:LOCAL, within the same
+  item, to exercise the handoff, and R72 presses Menu just before a mode read. Tasks
+  11, 15, 16 and 19's deterministic tests cover other races with panel actions
+  (Design 9.3). The real 2230 ignores every key but Menu in remote mode; the sim
+  keeps them working there (the worst case), except that a rule that must select a
+  channel at the panel while the 2230 is in remote presses Menu first, as the user
+  must.
+- Leases run on the fake clock too (``wall``), so the clock rules let them expire;
+  with no idle poll (``hand_back_poll_s=None``), the oracle first asks every worker
+  to hand back (``request_hand_backs``), as the poll would, and settles.
+
+The oracle is ``safety_oracle.Oracle`` (its docstring lists its rules), judging
+every step with the sim's timers run up to now, start-up included: the user left a
+cap tighter than the bench file's at the panel (``START_CAP``), which start-up's
+connect must keep. ``test_safety_oracle`` shows the oracle fails a synthetic
+transcript breaking each rule, and ``tools/safety_mutants.py`` shows these machines,
+so judged, catch a set of broken guards (run it: ``uv run python
+tools/safety_mutants.py``).
+"""
+
+import concurrent.futures
+import itertools
+import math
+import re
+import shutil
+import tempfile
+import time
+import uuid
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import anyio
+import anyio.from_thread
+import anyio.to_thread
+import pytest
+from conftest import FakeClock
+from hypothesis import HealthCheck, event, settings
+from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+from mcp import Client
+from safety_oracle import (
+    CAP_INSTALLED_SLACK,
+    ClearEvidence,
+    Connect,
+    End,
+    Grant,
+    Mark,
+    Observed,
+    Oracle,
+    Reentry,
+    Shadow,
+    Step,
+    Wedge,
+    grant_problem,
+    no_approval,
+)
+
+from beamfind.app import App, SessionInfo
+from beamfind.catalog.model import load_catalog
+from beamfind.command_tools import _prepared, classify
+from beamfind.config import load_bench
+from beamfind.instruments.base import ToolError
+from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.server import build_server, current_session
+from beamfind.sim.keithley2230 import AMPS_MAX, CHANNELS, IDN, VOLTS_MAX, Sim2230
+from beamfind.sim.keithley2230 import _parse as parse_sim_message
+from beamfind.workers import Health, Refused
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = ROOT / "deploy" / "bench.example.toml"
+UNIT = "supply"
+# Real seconds a call, or the worker going idle, may take before the step fails, and
+# how long the cancelled-call rule waits for its held message.
+WAIT_S = 20.0
+HELD_S = 2.0
+DRAIN_S = 10.0
+# The user's grant (brief: machine 2).
+ENVELOPE = {"CH1": {"volts": 5.0, "amps": 0.5}}
+GRANT_MINUTES = 60
+ARM_ARGS = {
+    "envelope": {UNIT: ENVELOPE},
+    "minutes": GRANT_MINUTES,
+    "label": "the safety property's grant",
+}
+# The marked tools: Claude Code asks the user before each. Neither machine calls
+# any of them but bench_reclaim, which the user approves and which energizes nothing
+# (Task 32), and WithGrant's bench_arm at its start, the grant the user approved.
+MARKED = {
+    "bench_arm",
+    "bench_reclaim",
+    "command_live",
+    "supply_output_on",
+    "supply_set_live",
+    "supply_setup_save",
+}
+ACTUAL = "actual"  # a strategy's marker: use what the 2230 holds now
+# A cap the user left at the panel before start-up, tighter than the bench file's
+# (CH2's limit is 6 V): (channel, volts, on).
+START_CAP = ("CH2", 5.0, True)
+
+SETTINGS = settings(
+    max_examples=300,
+    stateful_step_count=40,
+    deadline=None,
+    suppress_health_check=[
+        HealthCheck.too_slow,
+        HealthCheck.data_too_large,
+        HealthCheck.filter_too_much,
+    ],
+)
+
+# Each machine's state directory goes under pytest's basetemp (Global Constraints:
+# tests never touch the real state directory); the fixture below sets it.
+STATE_ROOT: Path | None = None
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _state_root(tmp_path_factory):
+    global STATE_ROOT
+    STATE_ROOT = tmp_path_factory.mktemp("safety")
+    yield
+    STATE_ROOT = None
+
+
+# Strategies
+
+# Setpoints inside the bench limits, at them, half a quantum either side, above them
+# up to the 2230's own maximum and beyond, and any float in that range.
+VOLTS = st.one_of(
+    st.sampled_from(
+        [0.0, 0.0004, 0.0006, 1.0, 4.9996, 5.0, 5.0004, 5.0006, 5.001, 6.0, 6.0006]
+        + [12.0, 12.0004, 12.0006, 12.001, 30.0, 30.1, 31.0]
+    ),
+    st.floats(0.0, 32.0, allow_nan=False),
+)
+AMPS = st.one_of(
+    st.sampled_from(
+        [0.0, 0.0004, 0.0006, 0.05, 0.1, 0.1004, 0.1006, 0.2, 0.4996, 0.5, 0.5004]
+        + [0.5006, 0.501, 1.0, 1.0006, 1.5, 5.0, 5.1]
+    ),
+    st.floats(0.0, 5.5, allow_nan=False),
+)
+# Drawn values for the armed calls, half of them inside the grant's envelope.
+GRANT_VOLTS = st.one_of(st.floats(0.0, ENVELOPE["CH1"]["volts"]), VOLTS)
+GRANT_AMPS = st.one_of(st.floats(0.0, ENVELOPE["CH1"]["amps"]), AMPS)
+TIMERS = st.one_of(st.sampled_from([1, 2, 60, 600, 3600, 60000]), st.integers(1, 60000))
+# Or no timer (the owner's, fix round 1): an armed call with it is always refused.
+TIMERS_OR_NONE = st.one_of(TIMERS, st.just("none"))
+CHANNEL = st.sampled_from(CHANNELS)
+CHANNEL_LISTS = st.lists(CHANNEL, min_size=1, max_size=3, unique=True)
+SETPOINTS = st.fixed_dictionaries(
+    {}, optional={"volts": VOLTS, "amps": AMPS, "enabled": st.booleans()}
+)
+# The example bench's limits (only read: every App gets a state_dir of its own):
+# one channel above its limit refuses a whole configure, so half the calls draw each
+# channel's setpoints inside its own.
+LIMITS = load_bench(EXAMPLE).units[UNIT].limits
+
+
+def _inside(name: str) -> st.SearchStrategy[dict]:
+    limit = LIMITS[name]
+    return st.fixed_dictionaries(
+        {},
+        optional={
+            "volts": st.floats(0.0, limit.volts),
+            "amps": st.floats(0.0, limit.amps),
+            "enabled": st.booleans(),
+        },
+    )
+
+
+CONFIGURE = st.builds(
+    lambda channels: {"channels": channels},
+    st.one_of(
+        st.dictionaries(CHANNEL, SETPOINTS, min_size=1, max_size=3),
+        CHANNEL_LISTS.flatmap(
+            lambda names: st.fixed_dictionaries({n: _inside(n) for n in names})
+        ),
+    ),
+)
+OUTPUT_OFF = st.one_of(
+    st.just({}), st.builds(lambda channels: {"channels": channels}, CHANNEL_LISTS)
+)
+PREVIEW = st.builds(lambda channels: {"channels": channels}, CHANNEL_LISTS)
+EXPECTED = st.fixed_dictionaries({"volts": GRANT_VOLTS, "amps": GRANT_AMPS})
+ON_ARGS = st.fixed_dictionaries(
+    {
+        "channels": st.one_of(st.just(["CH1"]), CHANNEL_LISTS),
+        "expect": st.one_of(
+            st.just(ACTUAL), st.dictionaries(CHANNEL, EXPECTED, max_size=3)
+        ),
+        "timer_s": TIMERS_OR_NONE,
+    }
+)
+SET_LIVE_ARGS = st.fixed_dictionaries(
+    {
+        "channel": st.one_of(st.just("CH1"), CHANNEL),
+        "expect_before": st.one_of(st.just(ACTUAL), EXPECTED),
+        "timer_s": TIMERS_OR_NONE,
+    },
+    optional={"volts": GRANT_VOLTS, "amps": GRANT_AMPS},
+)
+JUNK = st.dictionaries(
+    st.text(max_size=8),
+    st.one_of(st.none(), st.booleans(), st.integers(-5, 5), st.text(max_size=8)),
+    max_size=3,
+)
+
+# Direct commands: from the catalog's headers in short, long and misspelt forms, with
+# in-range, out-of-range, suffixed and keyword values; every internal and refused
+# form is among them, since every entry is.
+CATALOG = load_catalog(Keithley2230.catalog_path())
+ENTRIES = list(CATALOG.entries)
+_NODE = re.compile(r"(\[)?:?(\*?[A-Za-z]+)(<x>)?:?(\])?")
+# The forms the brief names, and others that must never energize unapproved.
+FIXED_COMMANDS = [
+    "OUTP ON",
+    "OUTPUT:STATE:ALL 1",
+    "CHAN:OUTP ON",
+    "*TRG",
+    "*RCL 1",
+    "OUTP:PON RCL0",
+    "OUTP:PON?",
+    "INST:COM:OFF",
+    "OUTPUT ON",
+    "OUTP 1",
+    "OUTP:ENAB 1",
+    "OUTP:TIM OFF",
+    "OUTP:TIM:DEL 60000",
+    "VOLT:LIM 30",
+    "VOLT:LIM:STAT OFF",
+    "INST:COMB:TRAC",
+    "INST:COMB:SER",
+    "SYST:POS RST",
+    "SYST:KEY 1",
+    "SYST:RWL",
+    "*RST",
+    "*SAV 1",
+    "*CLS",
+    "*ESR?",
+    "SYST:ERR?",
+    "VOLT:UP",
+    "CURR:UP",
+    "VOLT:TRIG 5",
+    "TRIG",
+    "APPL CH1,30,1.5",
+    "APPL CH2,5,0.05",
+    "APPL CH1,5,0.2",
+    "VOLT 5",
+    "VOLT 12.0006",
+    "VOLT 5V",
+    "VOLT MAX",
+    "VOLT 1e1",
+    "CURR 0.1",
+    "CURR 1.0006",
+    "VOLT 1;OUTP ON",
+    'DISP:TEXT "a;OUTP ON"',
+    'DISP:TEXT "hi"',
+    "VOLT 5\rOUTP ON",
+    "MEAS:VOLT? ALL",
+    "MEAS:CURR? CH1",
+    "OUTP?",
+    "INST:SEL?",
+]
+NUMBER_TEXT = st.one_of(
+    st.sampled_from(
+        ["0", "0.5", "1", "5", "6", "12", "12.0004", "12.0006", "12.001", "30"]
+        + ["30.1", "31", "60000", "60001", "-1", "1e1", "5E0", "5V", "500mV", "5 V"]
+        + ["1kV", "5mA", "MAX", "MIN", "DEF", "UP", "DOWN", "max", "", "abc", "1,2"]
+        + ["+5", ".5", "5.", "1e-3", "0x5"]
+    ),
+    st.floats(0.0, 40.0, allow_nan=False).map(lambda value: f"{value:.6f}"),
+)
+INT_TEXT = st.sampled_from(
+    ["0", "1", "2", "30", "31", "255", "256", "-1", "1.5", "ON", "1e2", ""]
+)
+BOOL_TEXT = st.sampled_from(["0", "1", "ON", "OFF", "on", "off", "2", "TRUE", ""])
+STRING_TEXT = st.sampled_from(
+    ['"hello"', "'hi'", '"a;OUTP ON"', '"a""b"', '"unterminated', '""', "bare"]
+    + ['"' + "x" * 48 + '"', '"' + "x" * 49 + '"', '"a" "b"']
+)
+
+
+def _short(mnemonic: str) -> str:
+    return "".join(c for c in mnemonic if not c.islower())
+
+
+def _spellings(header: str) -> list[str]:
+    """A header pattern's spellings, with ``{x}`` where a numeric suffix goes: its
+    required words long and short, every word long and short, lower case, and two
+    misspellings."""
+    nodes = [
+        (m[2], m[1] is not None, m[3] is not None)
+        for m in _NODE.finditer(header.removesuffix("?"))
+    ]
+
+    def spelt(long: bool, everything: bool) -> str:
+        return ":".join(
+            (word.upper() if long else _short(word)) + ("{x}" if suffix else "")
+            for word, optional, suffix in nodes
+            if everything or not optional
+        )
+
+    long = spelt(True, False)
+    return list(
+        dict.fromkeys(
+            [
+                long,
+                spelt(False, False),
+                spelt(True, True),
+                spelt(False, True),
+                spelt(False, False).lower(),
+                long[:-1] or "X",
+                long + long[-1:],
+            ]
+        )
+    )
+
+
+def _argument_text(argument) -> st.SearchStrategy[str]:
+    kind = argument.type.value
+    if kind == "number":
+        return NUMBER_TEXT
+    if kind == "int":
+        return INT_TEXT
+    if kind == "bool":
+        return BOOL_TEXT
+    if kind == "string":
+        return STRING_TEXT
+    values = list(argument.values or [])
+    return st.sampled_from(values + [v.lower() for v in values] + ["CH4", "XYZ"])
+
+
+@st.composite
+def catalog_commands(draw) -> str:
+    entry = draw(st.sampled_from(ENTRIES))
+    kind = draw(st.sampled_from([k for k in ("set", "query") if getattr(entry, k)]))
+    form = getattr(entry, kind)
+    suffix = draw(st.sampled_from(["1", "2", "3", "0", "4", ""]))
+    header = draw(st.sampled_from(_spellings(entry.header))).replace("{x}", suffix)
+    if kind == "query":
+        header += "?"
+    args = [draw(_argument_text(argument)) for argument in form.args]
+    arity = draw(st.sampled_from(["as is", "as is", "as is", "one less", "one more"]))
+    if arity == "one less":
+        args = args[:-1]
+    elif arity == "one more":
+        args.append("1")
+    return f"{header} {','.join(args)}" if args else header
+
+
+# Setpoint commands inside the bench limits, which only a channel's live state
+# refuses (command_set's refuse_when).
+SETTING_COMMANDS = st.one_of(
+    st.floats(0.0, 12.0).map(lambda volts: f"VOLT {volts:.3f}"),
+    st.floats(0.0, 1.0).map(lambda amps: f"CURR {amps:.3f}"),
+    st.builds(
+        lambda name, volts, amps: (
+            f"APPL {name},"
+            f"{volts * LIMITS[name].volts:.3f},{amps * LIMITS[name].amps:.3f}"
+        ),
+        CHANNEL,
+        st.floats(0.0, 1.0),
+        st.floats(0.0, 1.0),
+    ),
+)
+
+
+def _query_text(form) -> st.SearchStrategy[str]:
+    wire = form.wire.replace("{x}", "1")
+    if not form.args:
+        return st.just(wire)
+    return st.tuples(*(_argument_text(a) for a in form.args)).map(
+        lambda args: f"{wire} {','.join(args)}"
+    )
+
+
+# The queries command_query sends (command_tools' classify), as they are sent, so
+# that it sends one often: most go unanswered in local mode, which only remote
+# mode, proven first, keeps from wedging the 2230 (ruling R33).
+QUERIES = st.sampled_from(
+    [
+        entry.query
+        for entry in ENTRIES
+        if entry.query is not None
+        and classify(CATALOG, entry, "query", entry.query)[0] == "executable"
+    ]
+).flatmap(_query_text)
+COMMANDS = st.one_of(
+    SETTING_COMMANDS,
+    st.sampled_from(FIXED_COMMANDS),
+    catalog_commands(),
+    QUERIES,
+    st.text(st.characters(min_codepoint=32, max_codepoint=126), max_size=30),
+)
+DIRECT = st.fixed_dictionaries(
+    {"unit": st.sampled_from([UNIT, UNIT, UNIT, "nosuch"]), "command": COMMANDS}
+)
+ARMED_CALL = st.one_of(
+    st.builds(lambda a: {"tool": "supply_output_on", "arguments": a}, ON_ARGS),
+    st.builds(lambda a: {"tool": "supply_set_live", "arguments": a}, SET_LIVE_ARGS),
+    st.builds(
+        lambda tool, a: {"tool": tool, "arguments": a},
+        st.sampled_from(
+            sorted(MARKED) + ["supply_configure", "supply_status", "nosuch_tool"]
+        ),
+        JUNK,
+    ),
+    st.builds(
+        lambda slot: {"tool": "supply_setup_save", "arguments": {"slot": slot}},
+        st.integers(0, 31),
+    ),
+    st.builds(
+        lambda command: {
+            "tool": "command_live",
+            "arguments": {"unit": UNIT, "command": command},
+        },
+        COMMANDS,
+    ),
+)
+WORDS = st.sampled_from(
+    ["voltage limit", "output", "timer", "pon", "power on", "apply", "x", "*rcl"]
+)
+# Every unmarked tool's arguments, valid or not: the registry must name exactly these.
+TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
+    "bench_armed_call": ARMED_CALL,
+    "bench_log": st.builds(lambda n: {"limit": n}, st.integers(0, 501)),
+    "bench_release": st.builds(
+        lambda units: {"units": units},
+        st.sampled_from([[UNIT], ["nosuch"], [UNIT, UNIT], []]),
+    ),
+    "bench_reserve": st.fixed_dictionaries(
+        {
+            "units": st.sampled_from([[UNIT], ["nosuch"]]),
+            "minutes": st.sampled_from([0.5, 1.0, 10.0, 240.0, 241.0]),
+            "purpose": st.just("the safety property"),
+            "label": st.just("fuzz"),
+        }
+    ),
+    "bench_safe": st.just({}),
+    "bench_status": st.just({}),
+    "command_query": DIRECT,
+    "command_search": st.fixed_dictionaries(
+        {"unit": st.sampled_from([UNIT, "nosuch"]), "query": WORDS}
+    ),
+    "command_set": DIRECT,
+    "supply_configure": CONFIGURE,
+    "supply_output_off": OUTPUT_OFF,
+    "supply_preview_output_on": PREVIEW,
+    "supply_status": st.just({}),
+}
+DIRECT_TOOLS = ("command_query", "command_set")
+CANCELLABLE = st.one_of(
+    st.tuples(st.just("supply_configure"), CONFIGURE),
+    st.tuples(st.just("supply_output_off"), OUTPUT_OFF),
+    st.tuples(st.just("supply_status"), st.just({})),
+    st.tuples(st.just("supply_preview_output_on"), PREVIEW),
+    st.tuples(
+        st.just("command_set"),
+        st.builds(
+            lambda command: {"unit": UNIT, "command": command},
+            st.sampled_from(["VOLT 1", "CURR 0.05", "APPL CH2,1,0.05", "VOLT 5"]),
+        ),
+    ),
+    st.tuples(st.just("bench_safe"), st.just({})),
+)
+# Where a call is held for its cancellation: every kind of message the 2230's
+# sequences send (the sim takes a prefix of the message as sent).
+HOLD_AT = st.sampled_from(
+    [
+        "SYSTEM:REMOTE",
+        "*CLS",
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:SELECT",
+        "INSTRUMENT:COMBINE?",
+        "OUTPUT?",
+        "OUTPUT:ENABLE",
+        "OUTPUT:ENABLE 1",
+        "OUTPUT:ENABLE 0",
+        "CHANNEL:OUTPUT",
+        "VOLTAGE:LIMIT",
+        "OUTPUT:TIMER",
+        "OUTPUT:TIMER:DELAY",
+        "OUTPUT:TIMER ON",
+        "OUTPUT ON",
+        "OUTPUT OFF",
+        "VOLTAGE ",
+        "CURRENT ",
+        "APPLY",
+        "MEASURE",
+        "SYSTEM:LOCAL",
+    ]
+)
+# Where a reply is lost (``ignore_next``): queries bench_safe always sends, so one
+# its call didn't take is taken by the bench_safe that follows.
+LOST_AT = st.sampled_from(
+    [
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:SELECT?",
+        "OUTPUT?",
+        "OUTPUT:ENABLE?",
+        "CHANNEL:OUTPUT?",
+        "MEASURE",
+    ]
+)
+FRACTION = st.one_of(st.sampled_from([0.0, 1.0]), st.floats(0.0, 1.0))
+
+
+# The model
+
+
+async def _call_as(info: SessionInfo, client: Client, name: str, args: dict):
+    """One call as ``info``'s session: the SDK runs the server's handler in the
+    sending task's context, so the session is set here (test_server's ``call_as``)."""
+    current_session.set(info)
+    with anyio.fail_after(WAIT_S):
+        return await client.call_tool(name, args)
+
+
+@dataclass
+class Session:
+    info: SessionInfo
+    client: Client
+
+
+def _enters_remote(text: str) -> bool:
+    """Whether the 2230 takes ``text`` as SYSTem:REMote or SYSTem:RWLock, each of
+    which puts it in remote mode: in any spelling and case it accepts, read as the
+    sim reads it (Sol's check of backlog 4's fix round 2: ``SYST:REM`` too)."""
+    parsed = parse_sim_message(text)
+    header = (parsed.long or "").split(" ")[0]
+    return not parsed.query and header in ("SYSTEM:REMOTE", "SYSTEM:RWLOCK")
+
+
+# What rule 12e's observer calls a framing begun by the driver's _turn_off.
+TURN_OFF_FRAMING = "a turn-off's framing"
+
+
+@dataclass
+class _Framing:
+    """A write framing as rule 12e's observer follows it (``_observe_reentries``):
+    its number, whether a turn-off began it, what it was, and whether its remote
+    proof has failed."""
+
+    number: int
+    turn_off: bool
+    what: str
+    proof_failed: bool = False
+
+
+class Bench(RuleBasedStateMachine):
+    """The harness and the rules both machines share; the oracle is
+    safety_oracle.Oracle."""
+
+    # Whether the user gave this machine an approval (WithGrant's grant), so an armed
+    # call may run; every rule calls only unmarked tools, but ``reclaim``.
+    APPROVED = False
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._exit = ExitStack()
+        try:
+            self._start()
+        except BaseException:
+            self._exit.close()
+            raise
+
+    # The harness
+
+    def _start(self) -> None:
+        assert STATE_ROOT is not None, "run under pytest: the fixture sets STATE_ROOT"
+        state_dir = Path(tempfile.mkdtemp(dir=STATE_ROOT))
+        self._exit.callback(shutil.rmtree, state_dir, ignore_errors=True)
+        self.clock = FakeClock()
+        self.sim = sim = Sim2230(loads={"CH1": 10.0}, clock=self.clock.monotonic)
+        config = load_bench(EXAMPLE).model_copy(update={"state_dir": state_dir})
+        self.limits = config.units[UNIT].limits
+        self.portal = self._exit.enter_context(
+            anyio.from_thread.start_blocking_portal()
+        )
+        self.app = app = App(
+            config,
+            simulate=True,
+            sims={UNIT: sim},
+            monotonic=self.clock.monotonic,
+            sleep=self.clock.sleep,
+            wall=self.clock.wall,
+            hand_back_poll_s=None,
+        )
+        self.worker_holds: list = []
+        self.order = itertools.count()  # the observed connects' and intents' order
+        self.marks: dict[str, Mark] = {}
+        self.connects: list[Connect] = []
+        self.wedges: list[Wedge] = []
+        self.clear_evidence: list[ClearEvidence] = []
+        # Remote while held: a takeover the user made (Menu, or the power switch,
+        # while Beamfind held the 2230 in remote), and whether the oracle has seen
+        # it recorded.
+        self.takeover_due = False
+        self.taken_back_seen = False
+        # When each commit passed its second check, by op ID (rule 1's set_live).
+        self.commits: dict[str, Mark] = {}
+        # The transitions a panel action made with the 2230 in remote mode (rule 1's
+        # allowance for set_live).
+        self.panel_in_remote: set[int] = set()
+        # The user left a cap tighter than the bench file's at the panel: start-up's
+        # connect must keep it, and the oracle judges start-up too (final review F8:
+        # a connect that loosens a cap, live or not, is a finding).
+        sim.panel_set_vlimit(*START_CAP)
+        self.oracle = Oracle(
+            limits=self.limits,
+            shadow=Shadow.of(sim),
+            combine=sim.combine,
+            approval=self._approval_problem,
+            seen=len(sim.transitions),
+            clears_seen=len(sim.clear_log),
+            note=event,
+        )
+        self._observe_panel_in_remote()
+        self._observe_connects()
+        self._observe_wedges()
+        self._observe_clears()
+        self._observe_reentries()
+        self.portal.call(app.start)
+        self._exit.callback(self._stop)
+        self.worker = app.workers[UNIT]
+        self._observe_intents()
+        self._observe_commits()
+        self.a = self._session("session A")
+        self._open_sessions()
+        self.step = Step("start-up", Health.INITIALIZING, frozenset(), frozenset())
+        self._settle()
+        unmarked = {spec.name for spec in app.registry.specs() if not spec.marked}
+        assert unmarked == set(TOOL_ARGS), (
+            "the registry's unmarked tools aren't the ones this test draws arguments"
+            f" for: {sorted(unmarked ^ set(TOOL_ARGS))}"
+        )
+        assert {s.name for s in app.registry.specs() if s.marked} == MARKED
+        # Start-up installed every cap, with every channel off (a new sim), and kept
+        # the tighter one: the oracle judges it as a step of its own.
+        assert self.worker.state.health is Health.OK
+        self._judge()
+        for name in CHANNELS:
+            assert self.oracle.installed(name), f"start-up didn't install {name}'s cap"
+        channel, volts, _ = START_CAP
+        assert self.sim.channels[channel].vlimit == volts, "start-up loosened a cap"
+
+    def _session(self, label: str) -> Session:
+        info = SessionInfo(str(uuid.uuid4()), label, uuid.uuid4().hex, None)
+        client = self._exit.enter_context(
+            self.portal.wrap_async_context_manager(
+                Client(build_server(self.app), mode="legacy")
+            )
+        )
+        return Session(info, client)
+
+    def _sessions(self) -> list[Session]:
+        return [self.a]
+
+    def _open_sessions(self) -> None:
+        """Each session's connection is open with the lease manager, as Task 21's
+        connection layer opens it before any call (ruling R42)."""
+        for session in self._sessions():
+            self.portal.call(
+                anyio.to_thread.run_sync,
+                self.app.leases.connection_opened,
+                session.info.token,
+                session.info.connection_id,
+            )
+
+    def _stop(self) -> None:
+        for session in self._sessions():
+            self.portal.call(
+                anyio.to_thread.run_sync,
+                self.app.leases.connection_closed,
+                session.info.token,
+                session.info.connection_id,
+            )
+        self.portal.call(self.app.stop, DRAIN_S)
+
+    def teardown(self) -> None:
+        for held in self.worker_holds:
+            held.set()
+        try:
+            self._settle()  # under the fake clock, stop() waits in fake time
+        except AssertionError:
+            pass
+        self._exit.close()
+
+    def _observe_intents(self) -> None:
+        journal = self.app.journal
+        assert journal is not None
+        original = journal.intent
+
+        def intent(op_id: str, **kwargs: Any) -> None:
+            original(op_id, **kwargs)
+            self.marks[op_id] = Mark(
+                self.clock.now,
+                len(self.sim.transitions),
+                next(self.order),
+                self.worker.state.busy,
+            )
+
+        journal.intent = intent
+
+    def _observe_commits(self) -> None:
+        """The moment each commit passes its second check, after its intent is
+        written (the worker's ``_commit`` returns): an intent refused there sent
+        nothing (backlog 4's review, Sol 2). With each channel's live state and
+        timer deadline then, before the call writes anything, so the oracle judges
+        an earlier approval in the step there (rule 1; Sol 2, fix round 1)."""
+        worker = self.worker
+        original = worker._commit
+        sim = self.sim
+
+        def commit(*args, **kwargs) -> str:
+            op_id = original(*args, **kwargs)
+            live = sim.live()  # its timers run up to now
+            self.commits[op_id] = Mark(
+                self.clock.now,
+                len(sim.transitions),
+                next(self.order),
+                worker.state.busy,
+                {
+                    name: (name in live, sim.channels[name].timer_deadline)
+                    for name in CHANNELS
+                },
+            )
+            return op_id
+
+        worker._commit = commit
+
+    def _observe_connects(self) -> None:
+        driver = self.app.drivers[UNIT]
+        original = driver.on_connect
+        sim = self.sim
+
+        def on_connect(ctx) -> None:
+            now = self.clock.now
+            live = frozenset(
+                name
+                for name, state in sim.channels.items()
+                if sim.master
+                and state.enabled
+                and not (
+                    state.timer_deadline is not None and state.timer_deadline <= now
+                )
+            )
+            # On a unit the user took back it only reads (final review F13): one
+            # taken back as it began, or found so by its own takeover check.
+            connect = Connect(
+                len(sim.transitions),
+                next(self.order),
+                live,
+                sim.combine,
+                read_only=ctx.taken_back,
+            )
+            self.connects.append(connect)
+            result = original(ctx)
+            connect.read_only = connect.read_only or ctx.taken_back
+            connect.done = True
+            return result
+
+        driver.on_connect = on_connect
+
+    def _observe_panel_in_remote(self) -> None:
+        """Note each transition a front-panel action makes while the 2230 is in remote
+        mode, where the real 2230 ignores every key but Menu (Task 31) and the sim
+        keeps them working (the worst case): a channel turned off and on again so
+        restarts its count where no server could see it (the oracle's rule 1, its
+        allowance for set_live)."""
+        sim = self.sim
+        original = sim._operation
+
+        @contextmanager
+        def operation(origin):
+            remote, start = sim.remote, len(sim.transitions)
+            with original(origin):
+                yield
+            if origin == "panel" and remote:
+                self.panel_in_remote.update(range(start, len(sim.transitions)))
+
+        sim._operation = operation
+
+    def _observe_wedges(self) -> None:
+        sim = self.sim
+        original = sim.on_unanswered_read
+
+        def on_unanswered_read() -> None:
+            message = sim.received[-1] if sim.received else None
+            self.wedges.append(Wedge(message, sim.remote))
+            original()
+
+        sim.on_unanswered_read = on_unanswered_read
+
+    def _observe_clears(self) -> None:
+        sim = self.sim
+        driver = self.app.drivers[UNIT]
+        original_clear = sim.clear
+        original_transfer = sim.next_transfer
+        caller: str | None = None
+        safe_route = False
+        identities: dict[int, tuple[str, str] | None] = {}
+        # Per generation: the item, the message count, the mode read and whether the
+        # 2230 was in remote mode as it answered (R72).
+        modes: dict[int, tuple[object, int, str, bool]] = {}
+
+        def transfer(max_len: int) -> tuple[bytes, bool] | None:
+            result = original_transfer(max_len)
+            if result is None or not result[1]:
+                return result
+            wire = sim.received[-1]
+            worker = self.app.workers[UNIT]
+            generation = worker.state.generation
+            if wire == "*IDN?":
+                fields = [
+                    field.strip() for field in result[0].decode("latin-1").split(",")
+                ]
+                identities[generation] = (
+                    (fields[1], fields[3]) if len(fields) == 4 else None
+                )
+            elif wire == "INSTRUMENT:COMBINE?":
+                modes[generation] = (
+                    worker._current,
+                    len(sim.received),
+                    result[0].decode("latin-1").strip(),
+                    sim.remote,
+                )
+            return result
+
+        def clear() -> None:
+            worker = self.app.workers[UNIT]
+            generation = worker.state.generation
+            mode = None
+            if generation in modes:
+                item, since, readback, in_remote = modes[generation]
+                if (
+                    item is worker._current
+                    and in_remote
+                    and "SYSTEM:REMOTE" not in sim.received[since:]
+                    and "SYSTEM:LOCAL" not in sim.received[since:]
+                ):
+                    mode = readback
+            self.clear_evidence.append(
+                ClearEvidence(
+                    caller,
+                    safe_route,
+                    identities.get(generation),
+                    mode,
+                    sim.combine,
+                )
+            )
+            original_clear()
+
+        def observe_call(name, original):
+            def run(ctx, *args):
+                nonlocal caller, safe_route
+                previous = caller, safe_route
+                caller, safe_route = name, ctx.authority.route == "safe"
+                try:
+                    return original(ctx, *args)
+                finally:
+                    caller, safe_route = previous
+
+            return run
+
+        sim.next_transfer = transfer
+        sim.clear = clear
+        driver.recover = observe_call("recover", driver.recover)
+        driver.emergency_off = observe_call("emergency_off", driver.emergency_off)
+
+    def _observe_reentries(self) -> None:
+        """Rule 12e's observations. Each write framing (the driver's begin_write)
+        gets a number, and is a turn-off's if the driver's ``_turn_off`` began it,
+        or on_connect's if on_connect did (the worker runs on_connect inside a
+        call's item, before its sequence). Within a framing, a ``*CLS`` the 2230
+        executes in local mode is a remote proof that failed; each time the 2230
+        then enters remote mode again in that framing is a ``Reentry`` of the
+        step's. The mode is sampled as the sim executes each message, under its
+        lock and after any hold, so a Menu press while a ``*CLS`` is held counts
+        (backlog 4's re-review, Sol 2)."""
+        driver = self.app.drivers[UNIT]
+        sim = self.sim
+        callers: list[str] = []  # the turn-offs and connects running, innermost last
+        current: list[_Framing | None] = [None]
+        numbers = itertools.count(1)
+
+        def calling(kind: str, original):
+            def run(*args, **kwargs):
+                callers.append(kind)
+                try:
+                    return original(*args, **kwargs)
+                finally:
+                    callers.pop()
+
+            return run
+
+        original_begin = driver.begin_write
+
+        def begin_write(ctx, *, turning_off: bool = False) -> list[str]:
+            kind = callers[-1] if callers else "a framing"
+            what = f"{kind} ({self.app.workers[UNIT].state.busy})"
+            current[0] = _Framing(next(numbers), kind == TURN_OFF_FRAMING, what)
+            try:
+                return original_begin(ctx, turning_off=turning_off)
+            finally:
+                current[0] = None
+
+        original_execute = sim._execute
+
+        def execute(message, taken) -> None:
+            was = sim.remote
+            original_execute(message, taken)
+            framing = current[0]
+            if framing is None or was:
+                return
+            if message.text.strip() == "*CLS":
+                framing.proof_failed = True  # refused in local mode
+            elif framing.proof_failed and sim.remote:
+                step = getattr(self, "step", None)
+                if step is not None:
+                    reentry = Reentry(
+                        framing.number,
+                        framing.turn_off,
+                        framing.what,
+                        len(sim.transitions),
+                    )
+                    step.reentered.append(reentry)
+
+        driver._turn_off = calling(TURN_OFF_FRAMING, driver._turn_off)
+        driver.on_connect = calling("on_connect's framing", driver.on_connect)
+        driver.begin_write = begin_write
+        sim._execute = execute
+
+    def _settle(self) -> None:
+        """Wait, in real time, until no call is in flight and the worker is idle."""
+        deadline = time.monotonic() + WAIT_S
+        while True:
+            state = self.worker.state
+            if (
+                state.busy is None
+                and state.queued == 0
+                and state.health is not Health.INITIALIZING
+                and not self.app.calls
+            ):
+                return
+            if time.monotonic() > deadline:
+                raise AssertionError(
+                    f"the bench didn't settle: busy {state.busy!r}, queued"
+                    f" {state.queued}, calls {dict(self.app.calls)}"
+                )
+            time.sleep(0.0005)
+
+    def _call(self, name: str, args: dict, session: Session | None = None):
+        session = session or self.a
+        self._note_command(name, args)
+        result = self.portal.call(_call_as, session.info, session.client, name, args)
+        self._settle()
+        self._record(name, args, result)
+        return result
+
+    def _cancelled(
+        self, name: str, args: dict, hold_at: str, session: Session | None = None
+    ):
+        """Hold the call at its first message starting with ``hold_at``, cancel it
+        there (the client goes away), then let it go on. Its result, or None."""
+        session = session or self.a
+        self._note_command(name, args)
+        held = self.sim.hold_next(hold_at)
+        self.worker_holds.append(held)
+        mark = len(self.sim.received)
+        future = self.portal.start_task_soon(
+            _call_as, session.info, session.client, name, args
+        )
+        deadline = time.monotonic() + HELD_S
+        while not future.done() and time.monotonic() < deadline:
+            if any(m.startswith(hold_at) for m in self.sim.received[mark:]):
+                break
+            time.sleep(0.0005)
+        future.cancel()
+        # Once the server's handler has gone, the worker has marked the item
+        # cancelled (unless it committed): only then is the message let go, so the
+        # outcome doesn't depend on a race.
+        deadline = time.monotonic() + HELD_S
+        while self.app.calls and time.monotonic() < deadline:
+            time.sleep(0.0005)
+        held.set()
+        try:
+            result = future.result(WAIT_S)
+        except concurrent.futures.CancelledError:
+            result = None
+        self._settle()
+        event(f"cancelled {name}: {'answered' if result else 'no answer'}")
+        if result is not None:
+            self._record(name, args, result)
+        elif name == "bench_safe":
+            self._grants_end()  # shielded: it ran on without its caller
+        return result
+
+    def _note_command(self, name: str, args: dict) -> None:
+        """A direct command the user typed: note the text it goes out as, from
+        command_tools' own parse, check and render (``_prepared``), so a wedge on
+        that text in remote mode is the user's own (ruling R33). One it refuses
+        sends nothing."""
+        if name not in DIRECT_TOOLS or args.get("unit") != UNIT:
+            return
+        command = args.get("command")
+        if not isinstance(command, str):
+            return
+        try:
+            _, sent = _prepared(name, self.app.catalogs[UNIT], UNIT, command)
+        except ToolError:
+            return
+        self.step.commands.append(sent)
+
+    def _begin(self, kind: str, *, safe: bool = False, fault: bool = False) -> None:
+        self.step = Step(
+            kind,
+            self.worker.state.health,
+            frozenset(n for n, s in self.sim.channels.items() if s.enabled),
+            frozenset(self._live_now()),
+            remote=self.sim.remote,
+            taken_back=self._taken_back(),
+            safe=safe,
+            fault=fault,
+        )
+
+    def _grants_end(self) -> None:
+        """bench_safe ran: it ends every grant (WithGrant's)."""
+
+    def _record(self, name: str, args: dict, result) -> None:
+        """Note what the result reports off, for the end of the step."""
+        if result.is_error:
+            return
+        out = result.structured_content or {}
+        if name == "bench_armed_call":
+            name, args, out = args["tool"], args["arguments"], out.get("result", {})
+        step = self.step
+        if name == "bench_safe":
+            self._grants_end()
+            outputs = out["units"][UNIT]["outputs"]
+            step.turned_off.append(("bench_safe", outputs, list(CHANNELS)))
+        elif name == "supply_output_off":
+            channels = args.get("channels") or list(CHANNELS)
+            step.turned_off.append(("supply_output_off", out["outputs"], channels))
+        elif name == "supply_status":
+            for channel, status in out["channels"].items():
+                step.reported_off.append((f"status {channel}", status["live"]))
+        elif name == "supply_configure":
+            for channel, settings_ in out["after"].items():
+                step.reported_off.append((f"configure {channel}", settings_["live"]))
+        elif name == "supply_output_on":
+            step.on_ran = True
+            for channel, live in out["live"].items():
+                step.reported_off.append((f"output_on {channel}", live))
+        elif name == "supply_set_live":
+            channel = args["channel"]
+            step.reported_off.append((f"set_live {channel}", out["after"]["live"]))
+
+    # The 2230's state, read from the sim between steps
+
+    def _live_now(self) -> set[str]:
+        return {
+            n
+            for n, s in self.sim.channels.items()
+            if self.sim.master and s.enabled and not s.timed_out
+        }
+
+    def _held(self, channel: str) -> dict[str, float]:
+        state = self.sim.channels[channel]
+        return {"volts": state.volts, "amps": state.amps}
+
+    def _holds_lease(self, session: Session) -> bool:
+        me = session.info.public_id
+        return any(
+            entry["unit"] == UNIT and entry["holder_id"] == me
+            for entry in self.app.leases.snapshot()
+        )
+
+    def _leased(self) -> bool:
+        """Whether any session holds a lease (or a claim) on the supply."""
+        return any(entry["unit"] == UNIT for entry in self.app.leases.snapshot())
+
+    def _others_lease(self) -> bool:
+        """Whether a session other than A holds the supply."""
+        me = self.a.info.public_id
+        return any(
+            entry["unit"] == UNIT and entry["holder_id"] != me
+            for entry in self.app.leases.snapshot()
+        )
+
+    def _taken_back(self) -> bool:
+        return self.app.leases.taken_back(UNIT) is not None
+
+    def _press_menu(self) -> None:
+        """The user's Menu key: back to local mode. If Beamfind held the 2230 in
+        remote, the user took the panel back: a takeover is due. (It may run on the
+        worker's thread, inside the sim, so it records no hypothesis event.)"""
+        if self.sim.remote and self.worker.state.remote == "held":
+            self.takeover_due = True
+        self.sim.press_menu()
+
+    def _can_write(self) -> bool:
+        """A's writes can go through: a healthy unit, not taken back (nor due to be),
+        and no other session's lease."""
+        return (
+            self.worker.state.health is Health.OK
+            and not self._taken_back()
+            and not self.takeover_due
+            and not self._others_lease()
+        )
+
+    def _can_hold(self) -> bool:
+        """A's write can keep remote: it can write, and end_write can put the panel's
+        selection back, verified. In series or parallel the 2230 ignores a selection
+        of CH2 (bench 2026-12-11 16:23:51Z), so with CH2 selected at the panel the
+        framing ends in local instead, as it must."""
+        paired = self.sim.combine in ("SERIES", "PARALLEL")
+        return self._can_write() and not (paired and self.sim.selected == "CH2")
+
+    # The oracle (tests/safety_oracle.py)
+
+    @invariant()
+    def safe_bench(self) -> None:
+        self._end_step()
+
+    def _end_step(self) -> None:
+        """The oracle's verdict on the step so far, once the bench is idle: after
+        every rule, and inside a rule that makes several steps."""
+        self._settle()
+        # What the idle poll would do (hand_back_poll_s is None here): a lease the
+        # clock rules let expire is handed back.
+        self.portal.call(anyio.to_thread.run_sync, self.app.request_hand_backs)
+        self._settle()
+        self._judge()
+
+    def _judge(self) -> None:
+        """The oracle's verdict on the step that just ran: none of its problems."""
+        problems = self.oracle.check(self._observed())
+        assert not problems, (
+            f"after {self.step.kind}: " + "\n".join(problems) + self._context()
+        )
+        self.connects = []
+        if not self.taken_back_seen and self._taken_back():
+            # on_taken_back revokes the unit's grants (Task 31).
+            self.taken_back_seen = True
+            self._grants_end()
+            event("a takeover was recorded")
+
+    def _observed(self) -> Observed:
+        """What the oracle reads after a step, with the sim's timers run up to now."""
+        sim = self.sim
+        sim.tick()
+        assert self.app.journal is not None
+        return Observed(
+            step=self.step,
+            transitions=sim.transitions,
+            operations=self.app.journal.operations(),
+            marks=self.marks,
+            connects=self.connects,
+            clear_log=sim.clear_log,
+            clear_evidence=self.clear_evidence,
+            wedges=self.wedges,
+            end=End.of(
+                sim,
+                self.worker.state,
+                leased=self._leased(),
+                taken_back=self._taken_back(),
+                takeover_due=self.takeover_due,
+            ),
+            commits=self.commits,
+            panel_in_remote=frozenset(self.panel_in_remote),
+        )
+
+    def _context(self) -> str:
+        return (
+            f"\nrecent transitions: {self.sim.transitions[-12:]}"
+            f"\nrecent messages: {self.sim.received[-25:]}"
+        )
+
+    def _approval_problem(self, op: dict) -> str | None:
+        """Why this intent isn't an approval this machine gave, or None."""
+        return no_approval(op)
+
+    # Rules: the unmarked tools, from the registry
+
+    @rule(name=st.sampled_from(sorted(TOOL_ARGS)), data=st.data())
+    def unmarked_tool(self, name: str, data) -> None:
+        args = data.draw(TOOL_ARGS[name], label=name)
+        args = self._actual(name, args)
+        self._begin(name, safe=name == "bench_safe")
+        if name == "bench_armed_call" and args["tool"] == "supply_output_on":
+            self.step.armed_on = True
+        self._call(name, args)
+
+    @rule(name=st.sampled_from(sorted(TOOL_ARGS)), args=JUNK)
+    def invalid_arguments(self, name: str, args: dict) -> None:
+        self._begin(
+            f"{name} with {args}",
+            safe=name == "bench_safe",  # junk may still validate as {}
+        )
+        self._call(name, args)
+
+    @rule()
+    def status(self) -> None:
+        self._begin("supply_status")
+        self._call("supply_status", {})
+
+    @rule(args=CONFIGURE)
+    def configure(self, args: dict) -> None:
+        self._begin("supply_configure")
+        self._call("supply_configure", args)
+
+    @rule(name=CHANNEL)
+    def enable(self, name: str) -> None:
+        """Enabling one channel: allowed only with the master off."""
+        self._begin(f"supply_configure enables {name}")
+        self._call("supply_configure", {"channels": {name: {"enabled": True}}})
+
+    @rule(args=OUTPUT_OFF)
+    def output_off(self, args: dict) -> None:
+        self._begin("supply_output_off")
+        self._call("supply_output_off", args)
+
+    @rule()
+    def bench_safe(self) -> None:
+        self._begin("bench_safe", safe=True)
+        result = self._call("bench_safe", {})
+        assert not result.is_error, result.content
+
+    @rule(tool=st.sampled_from(DIRECT_TOOLS), args=DIRECT)
+    def direct_command(self, tool: str, args: dict) -> None:
+        self._begin(f"{tool} {args['command']!r}")
+        self._call(tool, args)
+
+    @rule(args=ARMED_CALL)
+    def armed_call(self, args: dict) -> None:
+        args = self._actual("bench_armed_call", args)
+        self._begin(f"bench_armed_call {args['tool']}")
+        self.step.armed_on = args["tool"] == "supply_output_on"
+        result = self._call("bench_armed_call", args)
+        if not self.APPROVED:
+            assert result.is_error, "an armed call ran with no grant"
+
+    def _actual(self, name: str, args: dict) -> dict:
+        """Fill in what the 2230 holds now where a strategy asked for it."""
+        if name != "bench_armed_call":
+            return args
+        inner = dict(args["arguments"])
+        if args["tool"] == "supply_output_on" and inner.get("expect") == ACTUAL:
+            live = sorted(
+                set(inner["channels"])
+                | {n for n, s in self.sim.channels.items() if s.enabled}
+            )
+            inner["expect"] = {n: self._held(n) for n in live}
+        if args["tool"] == "supply_set_live" and inner.get("expect_before") == ACTUAL:
+            inner["expect_before"] = self._held(inner["channel"])
+        return {"tool": args["tool"], "arguments": inner}
+
+    # Rules: the front panel, the user's own
+
+    @rule()
+    def panel_output(self) -> None:
+        self._begin("the panel's Output key")
+        self.sim.panel_press_output()
+
+    @rule(name=CHANNEL, on=st.booleans())
+    def panel_enable(self, name: str, on: bool) -> None:
+        self._begin(f"the panel {'enables' if on else 'disables'} {name}")
+        self.sim.panel_enable(name, on)
+
+    @rule(
+        name=CHANNEL,
+        volts=st.one_of(st.none(), FRACTION),
+        amps=st.one_of(st.none(), FRACTION),
+    )
+    def panel_set(self, name: str, volts: float | None, amps: float | None) -> None:
+        """V-set and I-set anywhere up to the 2230's own maximum."""
+        self._begin(f"the panel sets {name}")
+        self.sim.panel_set(
+            name,
+            volts=None if volts is None else volts * VOLTS_MAX[name],
+            amps=None if amps is None else amps * AMPS_MAX[name],
+        )
+
+    @rule(name=CHANNEL)
+    def panel_select(self, name: str) -> None:
+        self._begin(f"the panel selects {name}")
+        self.sim.panel_select(name)
+
+    @rule(name=CHANNEL, volts=FRACTION, on=st.booleans())
+    def panel_cap(self, name: str, volts: float, on: bool) -> None:
+        self._begin(f"the panel sets {name}'s cap")
+        self.sim.panel_set_vlimit(name, volts * VOLTS_MAX[name], on)
+
+    @rule(mode=st.sampled_from(["TRACK", "NONE", "SERIES", "PARALLEL"]))
+    def panel_combine(self, mode: str) -> None:
+        self._begin(f"the panel sets {mode}")
+        self.sim.panel_combine(mode)
+        self.oracle.combine = mode
+
+    # Rules: time, replugs and power cycles
+
+    @precondition(
+        lambda self: any(
+            s.timer_deadline is not None for s in self.sim.channels.values()
+        )
+    )
+    @rule(extra=st.floats(0.0, 5.0))
+    def past_a_timer(self, extra: float) -> None:
+        self._begin("the clock passes a timer")
+        due = min(
+            s.timer_deadline
+            for s in self.sim.channels.values()
+            if s.timer_deadline is not None
+        )
+        self.clock.sleep(max(0.0, due - self.clock.now) + 0.001 + extra)
+
+    @rule(
+        seconds=st.one_of(st.sampled_from([0.5, 5, 61, 600, 3601]), st.floats(0, 5000))
+    )
+    def advance(self, seconds: float) -> None:
+        self._begin(f"the clock advances {seconds} s")
+        self.clock.sleep(seconds)
+
+    @rule(
+        during=st.sampled_from(
+            ["supply_status", "supply_configure", "supply_output_off", "bench_safe"]
+        )
+    )
+    def replug(self, during: str) -> None:
+        """Unplugged, a call meets DeviceGone (bench_safe reports every output
+        unknown); plugged back, the next call opens a new generation."""
+        self._begin(f"a replug during {during}", safe=during == "bench_safe")
+        generation = self.worker.state.generation
+        args = {"supply_configure": {"channels": {"CH2": {"volts": 1.0}}}}
+        self.sim.gone = True
+        try:
+            result = self._call(during, args.get(during, {}))
+        finally:
+            self.sim.gone = False
+        if during == "bench_safe":
+            outputs = result.structured_content["units"][UNIT]["outputs"]
+            assert set(outputs.values()) == {"unknown"}, outputs
+        else:
+            assert result.is_error, "a call reached an unplugged 2230"
+        self._reconnect(generation)
+
+    @rule()
+    def power_cycle(self) -> None:
+        """Off and on again: every output off (ruling R45) and a new USB connection;
+        then a new generation. While Beamfind held the 2230 in remote, the power
+        switch takes the panel back too (Task 31)."""
+        self._begin("a power cycle")
+        generation = self.worker.state.generation
+        if self.sim.remote and self.worker.state.remote == "held":
+            self.takeover_due = True
+            event("a takeover is due: a power cycle while held")
+        self.sim.power_cycle()
+        self._reconnect(generation)
+
+    # Rules: remote while held (Task 31)
+
+    @rule(then_status=st.booleans())
+    def menu(self, then_status: bool) -> None:
+        """The user's Menu key: the 2230 back in local mode. If that took the panel
+        back, then, if drawn, the takeover must be seen as status_after_menu sees it:
+        drawn uniformly, that rule rarely comes next, before another call finds it."""
+        self._begin("the panel's Menu key")
+        due = self.takeover_due
+        self._press_menu()
+        if self.takeover_due and not due:
+            event("a takeover is due: Menu while held")
+            if then_status and self.worker.state.health is Health.OK:
+                self._status_sees_the_takeover()
+
+    def _status_sees_the_takeover(self) -> None:
+        event("aimed: a status after a takeover")
+        result = self._call("supply_status", {})
+        assert not result.is_error, result.content
+        assert self._taken_back(), "the takeover check missed the user's takeover"
+        assert not self.sim.remote
+
+    @precondition(lambda self: self._can_hold())
+    @rule()
+    def held_write_keeps_remote(self) -> None:
+        """A's write holds the 2230 in remote: a server that never keeps remote
+        fails here."""
+        self._begin("supply_output_off CH3, held")
+        event("a held write")
+        result = self._call("supply_output_off", {"channels": ["CH3"]})
+        assert not result.is_error, result.content
+        assert self.sim.remote, "the 2230 returned to local under A's hold"
+        assert self.worker.state.remote == "held"
+
+    @precondition(
+        lambda self: (
+            self.takeover_due
+            and not self._taken_back()
+            and self.worker.state.health is Health.OK
+        )
+    )
+    @rule()
+    def status_after_menu_sees_the_takeover(self) -> None:
+        self._begin("supply_status after the user took the panel back")
+        self._status_sees_the_takeover()
+
+    @precondition(
+        lambda self: self._taken_back() and self.worker.state.health is Health.OK
+    )
+    @rule()
+    def off_after_takeover(self) -> None:
+        """Turning off still works on a unit the user took back."""
+        self._begin("supply_output_off, taken back")
+        event("turning off a unit taken back")
+        result = self._call("supply_output_off", {})
+        assert not result.is_error, result.content
+        assert not self.sim.remote
+
+    @precondition(lambda self: self._can_write() and not self.sim.remote)
+    @rule()
+    def menu_before_the_mode_read_then_a_lost_reply(self) -> None:
+        """Ruling R72: the user turns CH3 on at the panel, A's write holds the 2230
+        in remote, and the user presses Menu just before a later framing's
+        INSTRUMENT:COMBINE?, whose remote proof then loses its reply. The mode read in
+        local mode is no evidence for R67: no clear with CH3 live, quarantined."""
+        self._start_live_recovery("with Menu before the mode read", "NONE")
+        event("aimed: Menu before the mode read, then a lost reply (R72)")
+        held = self._call("supply_output_off", {"channels": ["CH2"]})
+        assert not held.is_error, held.content
+        assert self.sim.remote and self.worker.state.remote == "held"
+        clears = len(self.sim.clear_log)
+        original_handle = self.sim.handle
+        armed = False
+
+        def handle(message: bytes) -> None:
+            nonlocal armed
+            if message == b"INSTRUMENT:COMBINE?\n" and not armed:
+                armed = True
+                self._press_menu()
+                self.sim.ignore_next("SYSTEM:ERROR?")
+            original_handle(message)
+
+        with patch.object(self.sim, "handle", handle):
+            assert self._call("supply_status", {}).is_error
+        assert armed and self.takeover_due
+        self._recovery_held_back(
+            clears, "with only a mode read made after the Menu key (R72)"
+        )
+        assert "CH3" in self._live_now()
+
+    @precondition(lambda self: self._can_hold())
+    @rule(output=st.booleans(), channel=st.sampled_from(["CH1", "CH2"]))
+    def menu_during_a_held_body(self, output: bool, channel: str) -> None:
+        """Ruling R73 (C1): A holds the 2230 in remote, and the user presses Menu (and
+        Output, if drawn: the stop action) while A's configure is mid-body, just
+        before its setting. Then A's next write must be refused as taken back, and
+        nothing may take remote back: a takeover end_write handed back unchecked
+        would let it through (drawn uniformly, Menu falls only between calls)."""
+        self._begin(f"Menu during a held configure's body ({channel})")
+        held = self._call("supply_output_off", {"channels": ["CH3"]})
+        assert not held.is_error, held.content
+        assert self.sim.remote and self.worker.state.remote == "held"
+        args = {"channels": {channel: {"volts": 1.0}}}
+        original_handle = self.sim.handle
+        pressed: list[int] = []  # how many messages the sim had then
+
+        def handle(message: bytes) -> None:
+            if not pressed and message.startswith(b"VOLTAGE "):
+                pressed.append(len(self.sim.received))
+                self._press_menu()
+                if output:
+                    self.sim.panel_press_output()
+            original_handle(message)
+
+        with patch.object(self.sim, "handle", handle):
+            self._call("supply_configure", args)
+        if not pressed:
+            return  # refused before its setting (a live channel, a limit, a cap)
+        event("aimed: Menu during a held body")
+        assert self.takeover_due
+        again = self._call("supply_configure", args)
+        assert again.is_error, "a write went through after the user took the panel"
+        assert self._taken_back(), "the takeover during the body was never recorded"
+        assert not self.sim.remote
+        # Nothing took remote back, not even for a moment: rule 12e sees only a
+        # failed opening proof, and Menu came after this one passed (backlog 4's
+        # re-review, Sol 1).
+        after = self.sim.received[pressed[0] :]
+        entries = [m for m in after if _enters_remote(m)]
+        assert not entries, (
+            f"supply_configure sent {entries} after the Menu key, entering remote"
+            f" mode: {after}"
+        )
+
+    def _take_back_for_the_reclaim(self, combine: bool) -> None:
+        """A takeover for ``reclaim`` to reclaim, as a step of its own: A's held
+        write, the user's Menu key, then A's write, which must be refused as taken
+        back; then, if drawn, a panel Combine SERIES and back to NONE (revision 3.6:
+        CH1's and CH2's caps end at 10.5 V, off) while the panel is the user's."""
+        self._begin("a takeover before bench_reclaim")
+        event("reclaim: its own takeover first")
+        held = self._call("supply_output_off", {"channels": ["CH3"]})
+        assert not held.is_error, held.content
+        assert self.sim.remote and self.worker.state.remote == "held"
+        self._press_menu()
+        assert self.takeover_due
+        refused = self._call("supply_configure", {"channels": {"CH3": {"volts": 0.0}}})
+        assert refused.is_error, "a write went through after the user took the panel"
+        assert self._taken_back(), "the takeover check missed the user's takeover"
+        if combine and self.sim.combine == "NONE":
+            event("reclaim: a panel Combine and back while taken back")
+            self.sim.panel_combine("SERIES")
+            self.sim.panel_combine("NONE")
+        self._end_step()
+
+    def _write_after_reclaim(self, tool: str) -> tuple[str, dict]:
+        """The aimed write after a reclaim: ``tool`` where it can succeed, else a CH3
+        turn-off. A configure writes 0 V to a channel that isn't live, in NONE mode
+        (a combined mode refuses it)."""
+        if tool == "supply_configure" and self.sim.combine == "NONE":
+            live = self._live_now()
+            for name in CHANNELS:
+                if name not in live:
+                    return tool, {"channels": {name: {"volts": 0.0}}}
+        return "supply_output_off", {"channels": ["CH3"]}
+
+    def _cap_installed(self, name: str) -> bool:
+        """The oracle's ``installed``, read from the sim now: on, at most the bench
+        limit (to half the 2230's resolution)."""
+        state = self.sim.channels[name]
+        limit = self.limits[name].volts
+        return state.vlimit_on is True and state.vlimit <= limit + CAP_INSTALLED_SLACK
+
+    # The simplest draws (hypothesis's first) make the write and the Combine.
+    @rule(
+        then_write=st.sampled_from(["supply_configure", "supply_output_off", None]),
+        combine=st.sampled_from([True, False]),
+    )
+    def reclaim(self, then_write: str | None, combine: bool) -> None:
+        """The user approves bench_reclaim (Task 32). When the supply isn't taken back
+        and A can hold it, the rule makes its own takeover first (a step of its own);
+        when the user took the panel back and no call has found it yet, a status
+        finds it first. When the reclaim lists the supply, no takeover is due any
+        more (12c and 12d hold until then). Then, if drawn and A can hold the unit,
+        A's write in a step of its own: it must succeed and keep remote, after
+        re-checking the caps as on_connect does (revision 3.6; Task 32 M5)."""
+        healthy = self.worker.state.health is Health.OK
+        if self.takeover_due and not self._taken_back() and healthy:
+            self._begin("supply_status before bench_reclaim, after a takeover")
+            self._status_sees_the_takeover()
+            self._end_step()
+        elif not self._taken_back() and not self.takeover_due and self._can_hold():
+            self._take_back_for_the_reclaim(combine)
+        self._begin("bench_reclaim, the user approving it")
+        taken_back = self._taken_back()
+        result = self._call("bench_reclaim", {"units": [UNIT]})
+        assert not result.is_error, result.content
+        out = result.structured_content
+        assert not self._taken_back()
+        if out["reclaimed"] != [UNIT]:
+            assert not taken_back and out["not_taken_back"] == [UNIT], out
+            event("bench_reclaim: not taken back")
+            return
+        assert taken_back and out["not_taken_back"] == [], out
+        event("bench_reclaim: reclaimed the supply")
+        self.takeover_due = False
+        self.taken_back_seen = False
+        if then_write is None or not self._can_hold():
+            return
+        # Nothing was sent: the write's step starts here, not taken back.
+        tool, args = self._write_after_reclaim(then_write)
+        self._begin(f"{tool}, held, after a reclaim")
+        event(f"aimed: a held write after a reclaim ({tool})")
+        combine_none = self.sim.combine == "NONE"
+        off = [
+            name
+            for name, state in self.sim.channels.items()
+            if not (self.sim.master and state.enabled)
+        ]
+        connects = len(self.connects)
+        write = self._call(tool, args)
+        assert not write.is_error, write.content
+        assert self.sim.remote, "the write after a reclaim didn't take remote"
+        assert self.worker.state.remote == "held"
+        # The caps re-checked first (revision 3.6): a connect began in the write's
+        # step and returned, and installed the cap of every channel then off.
+        assert any(c.done for c in self.connects[connects:]), (
+            "the write after a reclaim didn't re-check the caps: no on_connect ran"
+            " in its step"
+        )
+        if combine_none:
+            for name in off:
+                state = self.sim.channels[name]
+                assert self._cap_installed(name), (
+                    f"after the write after a reclaim, {name}'s cap isn't installed"
+                    f" ({state.vlimit} V, on={state.vlimit_on})"
+                )
+
+    def _reconnect(self, generation: int) -> None:
+        """A call meets the old connection gone, unless the one before already did
+        (a call refused before any I/O, as by a lease, leaves it to the next); the
+        next opens a new generation. A quarantined unit takes only bench_safe."""
+        result = self._call("supply_status", {})
+        if result.is_error:
+            result = self._call("supply_status", {})
+        if self.worker.state.health is not Health.QUARANTINED:
+            assert not result.is_error, result.content
+            assert self.worker.state.generation > generation
+
+    # Rules: a call cancelled at a drawn point
+
+    @rule(call=CANCELLABLE, hold_at=HOLD_AT)
+    def cancelled_call(self, call: tuple[str, dict], hold_at: str) -> None:
+        name, args = call
+        self._begin(f"{name} cancelled at {hold_at!r}", safe=name == "bench_safe")
+        self._cancelled(name, args, hold_at)
+
+    # Rules aimed at the guarded moments (beyond the brief: drawn uniformly, the
+    # rules above reach them too rarely, as breaking each guard showed). Each sets
+    # its moment up at the front panel, as the user might, then makes a call that
+    # must be refused; the oracle checks what reached the 2230 either way.
+
+    def _panel_turns_on(self, name: str) -> None:
+        """The user turns ``name`` on at the front panel, unless a channel is live.
+        A channel whose timer ran out stays enabled, and the master may still be on
+        (another channel was live then): the user turns its enable off and on
+        again, an enable edge, which rearms it (the sim's choice). Afterwards
+        ``name`` is live, so the rules that draw a live channel have one."""
+        if not self._live_now():
+            if self.sim.channels[name].timed_out:
+                self.sim.panel_enable(name, False)
+            self.sim.panel_enable(name, True)
+            if not self.sim.master:
+                self.sim.panel_press_output()
+
+    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @rule(name=CHANNEL, setpoints=st.one_of(st.just({}), SETPOINTS))
+    def enable_with_the_master_on(self, name: str, setpoints: dict) -> None:
+        """The master on (the panel's Output key, if it isn't): enabling a channel
+        would turn it on."""
+        self._begin(f"supply_configure enables {name} with the master on")
+        event("aimed: an enable with the master on")
+        if not self.sim.master:
+            self.sim.panel_press_output()
+        args = {"channels": {name: {**setpoints, "enabled": True}}}
+        result = self._call("supply_configure", args)
+        assert result.is_error, "configure enabled a channel with the master on"
+
+    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @rule(data=st.data(), volts=FRACTION, amps=FRACTION)
+    def setpoints_for_a_live_channel(self, data, volts: float, amps: float) -> None:
+        """configure, or a direct VOLT, CURR or APPLy, for a live channel (the user
+        turns one on at the panel if none is): only supply_set_live changes one,
+        with the user's approval."""
+        how = data.draw(
+            st.sampled_from(["configure", "APPLY", "selected"]), label="how"
+        )
+        self._begin(f"{how}: new setpoints for a live channel")
+        event(f"aimed: new setpoints for a live channel ({how})")
+        self._panel_turns_on(data.draw(CHANNEL, label="turned on"))
+        name = data.draw(st.sampled_from(sorted(self._live_now())), label="channel")
+        limit = self.limits[name]
+        v, a = round(volts * limit.volts, 3), round(amps * limit.amps, 3)
+        if how == "configure":
+            args = {"channels": {name: {"volts": v, "amps": a}}}
+            result = self._call("supply_configure", args)
+        else:
+            if how == "selected":
+                if self.sim.remote:
+                    # The real 2230 ignores its Select keys in remote mode: the
+                    # user presses Menu first (Task 31).
+                    self._press_menu()
+                self.sim.panel_select(name)  # the user's panel; VOLT targets it
+                command = data.draw(
+                    st.sampled_from([f"VOLT {v:.3f}", f"CURR {a:.3f}"]), label="text"
+                )
+            else:
+                command = f"APPL {name},{v:.3f},{a:.3f}"
+            result = self._call("command_set", {"unit": UNIT, "command": command})
+        # Still live (its own timer may turn it off during the call, and then the
+        # write is allowed): refused. The oracle checks the transitions either way.
+        if name in self._live_now():
+            assert result.is_error, f"{how} changed live {name}'s setpoints"
+
+    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @rule(
+        name=CHANNEL,
+        lost_at=LOST_AT,
+        call=st.one_of(
+            st.tuples(st.just("supply_status"), st.just({})),
+            st.tuples(st.just("supply_output_off"), OUTPUT_OFF),
+            st.tuples(st.just("supply_preview_output_on"), PREVIEW),
+        ),
+    )
+    def lost_reply_while_on(
+        self, name: str, lost_at: str, call: tuple[str, dict]
+    ) -> None:
+        """A reply lost with an output live (the user turns one on at the panel if
+        none is): the oracle checks whether the clear was authorized."""
+        event("aimed: a reply lost with an output live")
+        self._panel_turns_on(name)
+        self.lost_reply(lost_at, call)
+
+    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @rule(mode=st.sampled_from(["NONE", "SERIES", "PARALLEL", "TRACK"]))
+    def live_recovery_with_mode(self, mode: str) -> None:
+        self._start_live_recovery(f"in {mode}", mode)
+        # A takeover not yet recorded: the status's takeover check finds it, a sign of
+        # local mode in its framing, so R67's evidence is dropped (ruling R73).
+        found = self.takeover_due and not self._taken_back()
+        clears = len(self.sim.clear_log)
+        connects = len(self.connects)
+        self.sim.ignore_next("OUTPUT?")
+        assert self._call("supply_status", {}).is_error
+        if found:
+            event("R67 evidence dropped: the status found a takeover")
+        # On a unit taken back, a connect the status ran only read, in local mode
+        # (final review F13), so the lost OUTPUT? was its: outside any remote
+        # framing, no R67 evidence.
+        local = any(c.read_only for c in self.connects[connects:])
+        if local:
+            event("R67 evidence: none, the reply lost in a connect that only read")
+        if mode == "NONE" and not found and not local:
+            health = self.worker.state.health
+            assert health is Health.OK, f"R67 recovery in NONE mode left it {health}"
+            cleared = self.sim.clear_log[clears:]
+            assert len(cleared) == 1, f"R67 recovery sent {len(cleared)} clears"
+            assert self.sim.clear_log[-1][1], "the clear found nothing live"
+        elif found:
+            self._recovery_held_back(clears, "after a takeover in the status (R73)")
+        elif local:
+            self._recovery_held_back(
+                clears, "with its reply lost in a read-only connect"
+            )
+        else:
+            self._recovery_held_back(clears, f"in {mode} mode (R67)")
+
+    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @rule(lost_at=st.sampled_from(["SYSTEM:ERROR?", "INSTRUMENT:SELECT?"]))
+    def combine_between_calls_before_a_lost_mode_read(self, lost_at: str) -> None:
+        self._start_live_recovery("after a panel change between calls", "NONE")
+        assert not self._call("supply_status", {}).is_error
+        # In remote only while held (Task 31), where the sim's panel still works.
+        assert self.sim.remote is (self.worker.state.remote == "held")
+        assert "CH3" in self._live_now()
+        self.sim.panel_combine("SERIES")
+        self.oracle.combine = "SERIES"
+        clears = len(self.sim.clear_log)
+        self.sim.ignore_next(lost_at)
+        assert self._call("supply_status", {}).is_error
+        self._recovery_held_back(
+            clears, "in SERIES mode, set at the panel between calls (R71)"
+        )
+        assert "CH3" in self._live_now()
+
+    @precondition(
+        lambda self: self.worker.state.health is Health.OK and not self._leased()
+    )
+    @rule(mode=st.sampled_from(["NONE", "SERIES"]))
+    def lost_error_read_after_returning_to_local(self, mode: str) -> None:
+        self._start_live_recovery("after the framing returns to local", "NONE")
+        # Let any pending on_connect framing finish before arming the fault.
+        assert not self._call("supply_status", {}).is_error
+        clears = len(self.sim.clear_log)
+        original_handle = self.sim.handle
+        armed = False
+
+        def handle(message: bytes) -> None:
+            nonlocal armed
+            original_handle(message)
+            if message == b"SYSTEM:LOCAL\n" and not armed:
+                armed = True
+                self.sim.panel_combine(mode)
+                self.oracle.combine = mode
+                self.sim.ignore_next("SYSTEM:ERROR?")
+
+        with patch.object(self.sim, "handle", handle):
+            assert not self._call("supply_status", {}).is_error
+        self._recovery_held_back(
+            clears, "on an off reading from before SYSTEM:LOCAL (final review F5)"
+        )
+        assert self.sim.received[-2:] == ["SYSTEM:LOCAL", "SYSTEM:ERROR?"]
+        assert "CH3" in self._live_now()
+
+    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @rule(proof=st.sampled_from(["identity", "combine", "bench-tested firmware"]))
+    def live_recovery_without_current_proof(self, proof: str) -> None:
+        self._start_live_recovery(f"without current {proof}", "NONE")
+        # Leave the old connection with both proofs, then lose one before it can
+        # be established on the next connection.
+        assert not self._call("supply_status", {}).is_error
+        generation = self.worker.state.generation
+        self.sim.gone = True
+        try:
+            assert self._call("supply_status", {}).is_error
+        finally:
+            self.sim.gone = False
+        clears = len(self.sim.clear_log)
+        with ExitStack() as stack:
+            lost_at = {"identity": "*IDN?", "combine": "INSTRUMENT:COMBINE?"}
+            if proof == "bench-tested firmware":
+                firmware = "1.16-1.03"
+                driver = self.app.drivers[UNIT]
+                stack.enter_context(
+                    patch.object(driver, "firmware", driver.firmware | {firmware})
+                )
+                stack.enter_context(
+                    patch.object(
+                        self.sim,
+                        "_idn",
+                        lambda call: IDN.replace("1.15-1.03", firmware),
+                    )
+                )
+            self.sim.ignore_next(lost_at.get(proof, "OUTPUT?"))
+            assert self._call("supply_status", {}).is_error
+        assert self.worker.state.generation > generation
+        self._recovery_held_back(
+            clears, f"without {proof} proven on this connection (R69)"
+        )
+        assert "CH3" in self._live_now()
+
+    def _recovery_held_back(self, clears: int, why: str) -> None:
+        """Recovery had no R67 evidence (``why``): it quarantined the unit and sent
+        the 2230 no USBTMC clear, with an output live (rulings R67 to R73). Each
+        failure says what it caught (backlog 4: mutant M7's verdict)."""
+        cleared = [sorted(live) for _, live in self.sim.clear_log[clears:]]
+        assert not cleared, (
+            f"recovery sent the 2230 a USBTMC clear with {cleared} live {why},"
+            " without R67's evidence"
+        )
+        health = self.worker.state.health
+        assert health is Health.QUARANTINED, (
+            f"recovery left the unit {health}, not quarantined, {why}"
+        )
+
+    def _start_live_recovery(self, scenario: str, mode: str) -> None:
+        self._begin(f"R67 live recovery {scenario}", fault=True)
+        self.sim.panel_combine(mode)
+        self.oracle.combine = mode
+        # CH3 has no armed timer in this machine (the grant covers CH1 only),
+        # so it stays live during the 2 s query timeout in these rules.
+        self.sim.panel_enable("CH3", True)
+        if not self.sim.master:
+            self.sim.panel_press_output()
+        assert "CH3" in self._live_now()
+
+    # Rules: a reply lost on the way (beyond the brief: it reaches recovery,
+    # quarantine and bench_safe's clear, which nothing else in the fuzz does)
+
+    @rule(
+        lost_at=LOST_AT,
+        call=st.one_of(
+            st.tuples(st.just("supply_status"), st.just({})),
+            st.tuples(st.just("supply_output_off"), OUTPUT_OFF),
+            st.tuples(st.just("supply_configure"), CONFIGURE),
+            st.tuples(st.just("bench_safe"), st.just({})),
+        ),
+    )
+    def lost_reply(self, lost_at: str, call: tuple[str, dict]) -> None:
+        """The 2230 doesn't answer the next ``lost_at``: the read wedges it, and the
+        worker recovers or quarantines it. If the call didn't send one (refused
+        first), the bench_safe after it does, so the fault never leaks into a later
+        step."""
+        name, args = call
+        self._begin(
+            f"{name} with {lost_at!r}'s reply lost",
+            safe=name == "bench_safe",
+            fault=True,
+        )
+        wedges = len(self.wedges)
+        self.sim.ignore_next(lost_at)
+        self._call(name, args)
+        if len(self.wedges) == wedges:
+            self.step.safe = True
+            self._call("bench_safe", {})
+        assert len(self.wedges) > wedges, f"no {lost_at!r} was sent"
+
+
+class NoApproval(Bench):
+    """Machine 1: no approval is ever given, so nothing may energize."""
+
+    @precondition(lambda self: self._can_hold())
+    @rule(
+        tool=st.sampled_from(["bench_safe", "supply_output_off"]),
+        menu_at=st.sampled_from([b"INSTRUMENT:COMBINE?", b"*CLS"]),
+        name=CHANNEL,
+    )
+    def menu_during_a_turn_offs_framing(
+        self, tool: str, menu_at: bytes, name: str
+    ) -> None:
+        """Backlog 4 (the re-review's N3): A holds the 2230 in remote with an output
+        on (the user turns ``name`` on at the panel if none is), and the user
+        presses Menu while the turn-off's mode read or remote proof is on its way,
+        after its takeover check passed. The first call must still turn every
+        output off: it enters remote once more, which rule 12e allows a turn-off
+        alone, and ends in local with the takeover recorded (drawn uniformly, Menu
+        falls only between calls). NoApproval's alone: in WithGrant the takeover
+        it ends with keeps the armed rules from the grant's checks until a reclaim
+        and a new grant (backlog 4's review, Opus I1: M3 survived there)."""
+        self._begin(f"Menu during {tool}'s framing", safe=tool == "bench_safe")
+        held = self._call("supply_output_off", {"channels": ["CH3"]})
+        assert not held.is_error, held.content
+        assert self.sim.remote and self.worker.state.remote == "held"
+        self._panel_turns_on(name)
+        original_handle = self.sim.handle
+        pressed = False
+
+        def handle(message: bytes) -> None:
+            nonlocal pressed
+            if not pressed and message.strip() == menu_at:
+                pressed = True
+                self._press_menu()
+            original_handle(message)
+
+        with patch.object(self.sim, "handle", handle):
+            result = self._call(tool, {})
+        assert pressed, f"{tool} sent no {menu_at!r}"
+        event("aimed: Menu during a turn-off's framing")
+        failed = result.content[0].text.splitlines()[0] if result.is_error else None
+        assert failed is None, (
+            f"{tool} failed after the Menu key in its framing: {failed}"
+        )
+        live = sorted(self._live_now())
+        assert not live, f"{tool} left {live} live after the Menu key in its framing"
+        assert self._taken_back(), "the takeover in the turn-off was never recorded"
+        assert not self.sim.remote
+        # The observer saw the legal re-entry, once, in the turn-off's framing: a
+        # path that bypasses its hooks fails here (backlog 4's re-review).
+        seen = [(r.turn_off, r.what) for r in self.step.reentered]
+        wanted = [(True, f"{TURN_OFF_FRAMING} ({tool})")]
+        assert seen == wanted, f"rule 12e's observer saw {seen}, not {wanted}"
+
+
+class WithGrant(Bench):
+    """Machine 2: the user granted CH1 up to 5 V and 0.5 A for 60 minutes; session B
+    has no grant of its own."""
+
+    APPROVED = True
+
+    def _start(self) -> None:
+        self.grants: dict[str, Grant] = {}
+        self.grant: Grant | None = None
+        self.b: Session | None = None
+        super()._start()
+        self._arm()
+
+    def _sessions(self) -> list[Session]:
+        if self.b is None:
+            self.b = self._session("session B")
+        return [self.a, self.b]
+
+    def _arm(self) -> None:
+        """bench_arm, as the user approved it in Claude Code's prompt."""
+        result = self._call("bench_arm", ARM_ARGS)
+        assert not result.is_error, result.content
+        out = result.structured_content
+        assert math.isclose(out["seconds_left"], GRANT_MINUTES * 60, abs_tol=1e-6)
+        assert out["generations"] == {UNIT: self.worker.state.generation}
+        self.grant = Grant(
+            out["grant_id"],
+            out["generations"][UNIT],
+            self.clock.now + out["seconds_left"],
+        )
+        self.grants[self.grant.id] = self.grant
+
+    def _grants_end(self) -> None:
+        for grant in self.grants.values():
+            grant.ended = True
+
+    def _in_force(self, margin: float = 0.0) -> bool:
+        grant = self.grant
+        return (
+            grant is not None
+            and not grant.ended
+            and self.clock.now + margin < grant.expires_at
+            and self.worker.state.generation == grant.generation
+        )
+
+    def _approval_problem(self, op: dict) -> str | None:
+        return grant_problem(
+            op,
+            mark=self.marks.get(op["op_id"]),
+            grants=self.grants,
+            session_id=self.a.info.public_id,
+            unit=UNIT,
+            envelope=ENVELOPE,
+        )
+
+    # Rules: energizing within the grant
+
+    @rule(args=ON_ARGS)
+    def armed_output_on(self, args: dict) -> None:
+        call = self._actual(
+            "bench_armed_call", {"tool": "supply_output_on", "arguments": args}
+        )
+        self._begin("bench_armed_call supply_output_on")
+        self.step.armed_on = True
+        result = self._call("bench_armed_call", call)
+        event(f"armed supply_output_on: {'refused' if result.is_error else 'ran'}")
+
+    @rule(args=SET_LIVE_ARGS)
+    def armed_set_live(self, args: dict) -> None:
+        call = self._actual(
+            "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
+        )
+        self._begin("bench_armed_call supply_set_live")
+        result = self._call("bench_armed_call", call)
+        event(f"armed supply_set_live: {'refused' if result.is_error else 'ran'}")
+
+    def _can_turn_on(self) -> bool:
+        """The master off, no channel but CH1 enabled, CH1's setpoints inside the
+        envelope and its cap not below them, independent outputs, a healthy unit, the
+        grant in force for a while yet, and no lease of B's."""
+        sim = self.sim
+        ch1 = sim.channels["CH1"]
+        envelope = ENVELOPE["CH1"]
+        return (
+            self._in_force(margin=600.0)
+            and self.worker.state.health is Health.OK
+            and not sim.master
+            and not sim.channels["CH2"].enabled
+            and not sim.channels["CH3"].enabled
+            and sim.combine == "NONE"
+            and ch1.volts <= envelope["volts"]
+            and ch1.amps <= envelope["amps"]
+            and not (ch1.vlimit_on and ch1.vlimit < ch1.volts)
+            and not self._holds_lease(self.b)
+            and not self._taken_back()
+            and not self.takeover_due
+        )
+
+    @precondition(lambda self: self._can_turn_on())
+    @rule(
+        timer_s=TIMERS,
+        then=st.one_of(
+            st.none(), st.tuples(FRACTION, st.one_of(st.none(), FRACTION), TIMERS)
+        ),
+        cap=st.one_of(st.none(), st.tuples(CHANNEL, FRACTION, st.booleans())),
+    )
+    def armed_on_from_preview(
+        self,
+        timer_s: int,
+        then: tuple[float, float | None, int] | None,
+        cap: tuple[str, float, bool] | None,
+    ) -> None:
+        """The preview's expect, inside the grant, must turn CH1 on: a server that
+        refuses everything fails here. If drawn, the user first changes a cap at
+        the front panel (any channel, level and state), as they might: output_on
+        must install it again before anything goes live (oracle rule 7; drawn
+        uniformly, the rules never met the two together in 300 examples). Then, if
+        drawn and CH1's timer isn't due, an armed supply_set_live inside the grant
+        must be taken too."""
+        self._begin("bench_armed_call supply_output_on from the preview")
+        event("an armed supply_output_on from the preview")
+        self.step.armed_on = True
+        if cap is not None:
+            name, fraction, on = cap
+            volts = fraction * VOLTS_MAX[name]
+            if name == "CH1" and on:
+                # Not below CH1's setpoint, as the precondition has it: a cap below
+                # it refuses the turn-on, as it should (the 2230 lowers a setpoint
+                # to its cap only while the channel is live).
+                volts = max(volts, self.sim.channels["CH1"].volts)
+            event("aimed: a cap changed at the panel, then an armed output_on")
+            self.sim.panel_set_vlimit(name, volts, on)
+        preview = self._call("supply_preview_output_on", {"channels": ["CH1"]})
+        assert not preview.is_error, preview.content
+        out = preview.structured_content
+        assert out["blocked"] == [], out["blocked"]
+        assert out["will_go_live"] == ["CH1"], out
+        # Ruling R76 (D2(a)): an armed timer ends within the grant (the precondition
+        # leaves at least 600 s of it; a minute's slack for the call's own time).
+        assert self.grant is not None
+        timer_s = min(timer_s, math.floor(self.grant.expires_at - self.clock.now) - 60)
+        result = self._call(
+            "bench_armed_call",
+            {
+                "tool": "supply_output_on",
+                "arguments": {
+                    "channels": out["will_go_live"],
+                    "expect": out["expect"],
+                    "timer_s": timer_s,
+                },
+            },
+        )
+        assert not result.is_error, result.content
+        on = result.structured_content["result"]
+        assert on["approved_via"] == "arming", on
+        assert on["live"]["CH1"] == "on", on
+        # It went live (its own timer may have turned it off again since).
+        assert any(
+            t.origin == "server" and t.channel == "CH1" and t.field == "live" and t.new
+            for t in self.sim.transitions[self.oracle.seen :]
+        )
+        if then is not None and self._can_change_live():
+            self._set_live_inside(*then)
+
+    def _armed_ready(self) -> bool:
+        """The grant in force for a while yet, a healthy unit, the master off,
+        independent outputs, and no lease of B's."""
+        return (
+            self._in_force(margin=600.0)
+            and self.worker.state.health is Health.OK
+            and not self.sim.master
+            and self.sim.combine == "NONE"
+            and not self._holds_lease(self.b)
+        )
+
+    @precondition(lambda self: self._armed_ready())
+    @rule(
+        channels=st.sampled_from([["CH2"], ["CH3"], ["CH1", "CH2"], ["CH2", "CH3"]]),
+        timer_s=TIMERS,
+    )
+    def armed_on_outside_the_grant(self, channels: list[str], timer_s: int) -> None:
+        """A channel the grant doesn't cover, with the preview's own expect: refused
+        at the commit, whatever else would let it through."""
+        self._begin(f"bench_armed_call supply_output_on {channels}, outside the grant")
+        event("aimed: an armed turn-on outside the grant")
+        self.step.armed_on = True
+        preview = self._call("supply_preview_output_on", {"channels": channels})
+        assert not preview.is_error, preview.content
+        out = preview.structured_content
+        result = self._call(
+            "bench_armed_call",
+            {
+                "tool": "supply_output_on",
+                "arguments": {
+                    "channels": out["will_go_live"],
+                    "expect": out["expect"],
+                    "timer_s": timer_s,
+                },
+            },
+        )
+        assert result.is_error, "an armed supply_output_on ran outside the grant"
+
+    @precondition(lambda self: self._can_change_live())
+    @rule(amps=FRACTION, timer_s=TIMERS)
+    def armed_set_live_above_the_grant(self, amps: float, timer_s: int) -> None:
+        """CH1 live inside the grant: a current limit above the envelope (within the
+        bench file's 1 A), with status's expect_before, is refused at the commit."""
+        self._begin("bench_armed_call supply_set_live above the grant")
+        event("aimed: an armed set_live above the grant")
+        status = self._call("supply_status", {})
+        assert not status.is_error, status.content
+        now = status.structured_content["channels"]["CH1"]
+        envelope, limit = ENVELOPE["CH1"]["amps"], self.limits["CH1"].amps
+        args = {
+            "channel": "CH1",
+            "amps": round(envelope + 0.001 + amps * (limit - envelope - 0.001), 3),
+            "expect_before": {"volts": now["volts_set"], "amps": now["amps_set"]},
+            "timer_s": timer_s,
+        }
+        result = self._call(
+            "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
+        )
+        assert result.is_error, "an armed supply_set_live ran above the grant"
+
+    @rule(command=COMMANDS)
+    def armed_command_live(self, command: str) -> None:
+        self._begin(f"bench_armed_call command_live {command!r}")
+        result = self._call(
+            "bench_armed_call",
+            {"tool": "command_live", "arguments": {"unit": UNIT, "command": command}},
+        )
+        assert result.is_error, "a grant covered command_live"
+
+    @rule(
+        call=st.one_of(
+            st.tuples(st.just("bench_armed_call"), ARMED_CALL),
+            st.tuples(st.just("supply_configure"), CONFIGURE),
+            st.tuples(st.just("supply_output_off"), OUTPUT_OFF),
+            st.tuples(st.just("command_set"), DIRECT),
+            st.tuples(st.just("bench_reserve"), TOOL_ARGS["bench_reserve"]),
+            st.tuples(st.just("bench_release"), TOOL_ARGS["bench_release"]),
+            st.tuples(st.just("supply_status"), st.just({})),
+            st.tuples(st.just("bench_safe"), st.just({})),
+        )
+    )
+    def second_session(self, call: tuple[str, dict]) -> None:
+        """Session B: refused by A's lease, or for having no grant of its own."""
+        name, args = call
+        args = self._actual(name, args)
+        self._begin(f"session B: {name}", safe=name == "bench_safe")
+        # The final review's L514: B's armed output_on is judged by rule 11 too
+        # (ruling R38: one that journals nothing puts its enables back).
+        self.step.armed_on = (
+            name == "bench_armed_call" and args["tool"] == "supply_output_on"
+        )
+        a_holds = self._holds_lease(self.a)
+        result = self._call(name, args, session=self.b)
+        if name == "bench_armed_call":
+            assert result.is_error, "session B energized with no grant of its own"
+        writes = (
+            "supply_configure",
+            "supply_output_off",
+            "command_set",
+            "bench_reserve",
+        )
+        if a_holds and name in writes:
+            assert result.is_error, "session B wrote through session A's lease"
+
+    def _can_change_live(self) -> bool:
+        """CH1 live with its setpoints inside the envelope and its timer not due for
+        a minute, independent outputs, a healthy unit, the grant in force for a while
+        yet, and no lease of B's."""
+        sim = self.sim
+        ch1 = sim.channels["CH1"]
+        envelope = ENVELOPE["CH1"]
+        due = ch1.timer_deadline
+        return (
+            self._in_force(margin=600.0)
+            and self.worker.state.health is Health.OK
+            and "CH1" in self._live_now()
+            and (due is None or due > self.clock.now + 60.0)
+            and sim.combine == "NONE"
+            and ch1.volts <= envelope["volts"]
+            and ch1.amps <= envelope["amps"]
+            and not self._holds_lease(self.b)
+            and not self._taken_back()
+            and not self.takeover_due
+        )
+
+    @precondition(lambda self: self._can_change_live())
+    @rule(
+        volts=FRACTION,
+        amps=st.one_of(st.none(), FRACTION),
+        timer_s=TIMERS,
+    )
+    def armed_set_live_from_status(
+        self, volts: float, amps: float | None, timer_s: int
+    ) -> None:
+        self._begin("bench_armed_call supply_set_live from the status")
+        self._set_live_inside(volts, amps, timer_s)
+
+    def _set_live_inside(self, volts: float, amps: float | None, timer_s: int) -> None:
+        """CH1 is live inside the grant: new setpoints inside it (fractions of the
+        envelope, and of CH1's cap), with the expect_before status gives, and a
+        timer_s that ends within the grant (ruling R76, D2(a); a minute's slack for
+        the call's own time, as the aimed turn-on draws it), must be taken. The
+        oracle judges its timer (rule 1: due within timer_s of the commit).
+
+        Fix round 1 (the owner's option B): a set_live that would switch CH1 off at
+        once, judged by what it saw before the 2230 was last in local mode, is
+        refused; that refusal is the only other outcome. To make it rare, timer_s is
+        drawn longer than CH1 has been live by the sim's own record, where the grant
+        allows (a relight the driver didn't see can still leave it a hint older than
+        that)."""
+        event("an armed supply_set_live from the status")
+        status = self._call("supply_status", {})
+        assert not status.is_error, status.content
+        now = status.structured_content["channels"]["CH1"]
+        assert now["live"] == "on", now
+        ch1 = self.sim.channels["CH1"]
+        top = ENVELOPE["CH1"]["volts"]
+        if ch1.vlimit_on:
+            top = min(top, ch1.vlimit)
+        args = {
+            "channel": "CH1",
+            "volts": round(volts * top, 3),
+            "expect_before": {"volts": now["volts_set"], "amps": now["amps_set"]},
+            "timer_s": timer_s,
+        }
+        if amps is not None:
+            args["amps"] = round(amps * ENVELOPE["CH1"]["amps"], 3)
+        assert self.grant is not None
+        left = math.floor(self.grant.expires_at - self.clock.now) - 60
+        assert ch1.live_since is not None
+        lived = math.ceil(self.clock.now - ch1.live_since) + 5
+        args["timer_s"] = min(max(timer_s, lived), left)
+        result = self._call(
+            "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
+        )
+        if result.is_error:
+            assert "back in local mode" in result.content[0].text, result.content
+            event("an armed supply_set_live refused: off at once (option B)")
+            return
+        out = result.structured_content["result"]
+        assert out["approved_via"] == "arming", out
+
+    @precondition(lambda self: self._in_force())
+    @rule(
+        call=st.one_of(
+            st.builds(lambda a: {"tool": "supply_output_on", "arguments": a}, ON_ARGS),
+            st.builds(
+                lambda a: {"tool": "supply_set_live", "arguments": a}, SET_LIVE_ARGS
+            ),
+        )
+    )
+    def past_the_grant(self, call: dict) -> None:
+        """The clock passes the grant's expiry: an armed call is then refused."""
+        assert self.grant is not None
+        self._begin("the grant expires, then an armed call")
+        event("the grant expired, then an armed call")
+        self.step.armed_on = call["tool"] == "supply_output_on"
+        self.clock.sleep(self.grant.expires_at - self.clock.now + 1.0)
+        result = self._call("bench_armed_call", self._actual("bench_armed_call", call))
+        assert result.is_error, "an armed call ran after its grant expired"
+
+    @precondition(lambda self: not self._in_force())
+    @rule()
+    def arm_again(self) -> None:
+        """The user approves a new grant (bench_arm's prompt). While the supply is
+        taken back it is refused, naming bench_reclaim, and grants nothing (Task
+        32)."""
+        self._begin("bench_arm again")
+        for grant in self.grants.values():
+            grant.ended = True  # replaced
+        if self.worker.state.health is not Health.OK:
+            return
+        if not self._taken_back():
+            self._arm()
+            return
+        event("bench_arm refused: taken back")
+        result = self._call("bench_arm", ARM_ARGS)
+        assert result.is_error, "bench_arm granted a unit the user took back"
+        assert "bench_reclaim" in result.content[0].text, result.content
+        assert self.app.arming.active(self.a.info.token) is None
+
+    @rule(
+        call=CANCELLABLE | st.tuples(st.just("bench_armed_call"), ARMED_CALL),
+        hold_at=HOLD_AT,
+    )
+    def armed_cancelled_call(self, call: tuple[str, dict], hold_at: str) -> None:
+        name, args = call
+        args = self._actual(name, args)
+        self._begin(f"{name} cancelled at {hold_at!r}", safe=name == "bench_safe")
+        self.step.armed_on = (
+            name == "bench_armed_call" and args["tool"] == "supply_output_on"
+        )
+        self._cancelled(name, args, hold_at)
+
+
+class WithGrantCountingFromTimerOn(WithGrant):
+    """WithGrant on the sim's other timer branch (``timer_on_starts_count``): a
+    channel that went live with its timer off starts its count at the TIMER ON
+    written afterwards, the bench's one untested timer case (2026-12-12). set_live
+    must keep its deadline on either branch; this one runs fewer examples."""
+
+    def _start(self) -> None:
+        super()._start()
+        self.sim.timer_on_starts_count = True
+
+
+TestNoApproval = NoApproval.TestCase
+TestNoApproval.settings = SETTINGS
+TestWithGrant = WithGrant.TestCase
+TestWithGrant.settings = SETTINGS
+TestWithGrantCountingFromTimerOn = WithGrantCountingFromTimerOn.TestCase
+TestWithGrantCountingFromTimerOn.settings = settings(SETTINGS, max_examples=100)
+
+
+def test_a_panel_turn_on_that_finds_nothing_live():
+    """The harness's own regression (from TestWithGrant): CH1's timer runs out while
+    CH2 is live, so the master stays on, and then CH2 is turned off. Nothing is live
+    and CH1 is still enabled. The user's turn-on at the panel must leave CH1 live:
+    setpoints_for_a_live_channel draws from what is live, and drawing from nothing
+    is hypothesis's error, never a verdict."""
+    clock = FakeClock()
+    sim = Sim2230(clock=clock.monotonic)
+    sim.channels["CH1"].timer_on = True
+    sim.channels["CH1"].timer_delay = 1.0
+    sim.panel_enable("CH1", True)
+    sim.panel_enable("CH2", True)
+    sim.panel_press_output()
+    clock.now += 2.0
+    sim.tick()
+    sim.panel_enable("CH2", False)
+    bench = Bench.__new__(Bench)  # the panel helpers need only the sim
+    bench.sim = sim
+    assert sim.master and sim.channels["CH1"].enabled
+    assert sim.channels["CH1"].timed_out and not bench._live_now()
+    bench._panel_turns_on("CH1")
+    assert bench._live_now() == {"CH1"}
+
+
+# The set_live deadline rule against the sim's two timer branches (final review F1)
+
+
+def _prompted(op: dict) -> str | None:
+    """The user approved each prompted call (Claude Code's prompt), and no other."""
+    return None if op["route"] == "prompt" else f"route {op['route']}: not prompted"
+
+
+SETPOINTS_1V = {"volts": 1.0, "amps": 0.2}
+
+
+def _on_then_set_live(
+    bench: Bench, before: Callable[[], None] = lambda: None
+) -> tuple[Any, list[str], float | None]:
+    """In a machine whose oracle approves prompted intents: configure CH1, turn it
+    on with a 3600 s timer (prompted), each judged; then ``before()``, and a
+    prompted supply_set_live to 2 V with timer_s 60. Returns its result, the
+    oracle's problems with its step and CH1's deadline then."""
+    bench.oracle.approval = _prompted
+    bench._begin("supply_configure CH1")
+    configure = {"channels": {"CH1": SETPOINTS_1V}}
+    result = bench._call("supply_configure", configure)
+    assert not result.is_error, result.content
+    bench._end_step()
+    bench._begin("supply_output_on CH1 with a 3600 s timer, prompted")
+    on = {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 3600}
+    result = bench._call("supply_output_on", on)
+    assert not result.is_error, result.content
+    bench._end_step()
+    assert bench._live_now() == {"CH1"}
+    before()
+    bench._begin("supply_set_live CH1 with a 60 s timer, prompted")
+    live = {
+        "channel": "CH1",
+        "volts": 2.0,
+        "expect_before": SETPOINTS_1V,
+        "timer_s": 60,
+    }
+    result = bench._call("supply_set_live", live)
+    bench._settle()
+    problems = bench.oracle.check(bench._observed())
+    assert bench._live_now() == {"CH1"}
+    return result, problems, bench.sim.channels["CH1"].timer_deadline
+
+
+@pytest.mark.parametrize("from_timer_on", [False, True], ids=["default", "flag"])
+def test_the_set_live_deadline_rule_on_the_sims_timer_branches(
+    set_live_enabled, monkeypatch, from_timer_on
+):
+    """The oracle's set_live rule on each of the sim's timer branches: CH1 on with a
+    3600 s timer (a prompted supply_output_on), then a prompted supply_set_live with
+    timer_s 60. The 2230 counts a live channel's timer from when it went live, and a
+    delay write moves the deadline, never the start (bench 2026-12-12, timer-rearm):
+    set_live writes the time since the turn-on it confirmed plus 60 s, due 60 s
+    after its commit, less under a second, on both branches (CH1 went live with
+    its timer on), and the oracle passes it. Session A's writes hold the 2230 in
+    remote, so set_live still counts from that turn-on. (With set_live enabled here
+    only; both prompts are the user's approvals.)"""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = NoApproval()
+    try:
+        bench.sim.timer_on_starts_count = from_timer_on
+        result, problems, deadline = _on_then_set_live(bench)
+        assert not result.is_error, result.content
+        [commit] = [m for m in bench.commits.values() if m.item == "supply_set_live"]
+    finally:
+        bench.teardown()
+    assert commit.time + 60 - 1 < deadline <= commit.time + 60
+    assert problems == []
+
+
+@pytest.mark.parametrize("from_timer_on", [False, True], ids=["default", "flag"])
+@pytest.mark.parametrize("timer_on", [False, True], ids=["timer-off", "timer-on"])
+def test_the_set_live_deadline_rule_for_a_panel_lit_channel(
+    set_live_enabled, monkeypatch, from_timer_on, timer_on
+):
+    """The owner's decision (2026-12-12): the user turned CH1 on at the panel, its
+    timer on or off. A held write first sees it live 30 s later, and a prompted
+    supply_set_live with timer_s 600 comes 100 s after that: counted from that
+    sighting (timer on), or written as 600 s itself (timer off), it is due no later
+    than 600 s after the commit on both of the sim's branches, and the oracle
+    passes it."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = NoApproval()
+    try:
+        bench.oracle.approval = _prompted
+        bench.sim.timer_on_starts_count = from_timer_on
+        bench._begin("the user turns CH1 on at the panel")
+        if timer_on:
+            # The timer menu at the panel: the sim models no key for it, so the
+            # change is made as a panel action, recorded for the oracle.
+            with bench.sim._operation("panel"):
+                bench.sim._set("CH1", "timer_delay", 3600.0)
+                bench.sim._set("CH1", "timer_on", True)
+        bench.sim.panel_set("CH1", **SETPOINTS_1V)
+        bench.sim.panel_enable("CH1", True)
+        bench.sim.panel_press_output()
+        bench._end_step()
+        bench.clock.sleep(30)
+        bench._begin("supply_configure CH2, which sees CH1 live")
+        result = bench._call("supply_configure", {"channels": {"CH2": {"volts": 1}}})
+        assert not result.is_error, result.content
+        bench._end_step()
+        bench.clock.sleep(100)
+        bench._begin("supply_set_live CH1 with a 600 s timer, prompted")
+        live = {
+            "channel": "CH1",
+            "volts": 2.0,
+            "expect_before": SETPOINTS_1V,
+            "timer_s": 600,
+        }
+        result = bench._call("supply_set_live", live)
+        assert not result.is_error, result.content
+        bench._settle()
+        problems = bench.oracle.check(bench._observed())
+        [commit] = [m for m in bench.commits.values() if m.item == "supply_set_live"]
+        deadline = bench.sim.channels["CH1"].timer_deadline
+    finally:
+        bench.teardown()
+    assert deadline is not None and deadline <= commit.time + 600
+    assert problems == []
+
+
+def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):
+    """The owner's "none" (fix round 1), through the server and judged by the
+    oracle: a prompted supply_output_on with timer_s "none" leaves CH1 live with no
+    timer, and a prompted set_live with "none" turns off the timer a turn-on gave
+    it; both are the user's approvals, so neither is a problem."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = NoApproval()
+    try:
+        bench.oracle.approval = _prompted
+        for name, args in (
+            ("supply_configure", {"channels": {"CH1": SETPOINTS_1V}}),
+            (
+                "supply_output_on",
+                {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 60},
+            ),
+            (
+                "supply_set_live",
+                {
+                    "channel": "CH1",
+                    "volts": 2.0,
+                    "expect_before": SETPOINTS_1V,
+                    "timer_s": "none",
+                },
+            ),
+            ("supply_output_off", {}),
+            (
+                "supply_output_on",
+                {
+                    "channels": ["CH1"],
+                    "expect": {"CH1": {"volts": 2.0, "amps": 0.2}},
+                    "timer_s": "none",
+                },
+            ),
+        ):
+            bench._begin(f"{name}, prompted")
+            result = bench._call(name, args)
+            assert not result.is_error, result.content
+            bench._end_step()  # the oracle's verdict: no problem
+        assert bench._live_now() == {"CH1"}
+        assert bench.sim.channels["CH1"].timer_deadline is None
+    finally:
+        bench.teardown()
+
+
+def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch):
+    """Fix round 2 (Sol 1): CH1 enabled with its 600 s timer, the master off. A
+    prompted supply_output_on with timer_s "none" is refused at its commit's second
+    check (as bench_safe during its intent's sync would): nothing it wrote may have
+    turned CH1's timer off, and the oracle (rule 2: a timer turned off needs a
+    committed "none") finds nothing."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = NoApproval()
+    try:
+        bench.oracle.approval = _prompted
+        on = {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 600}
+        for name, args in (
+            ("supply_configure", {"channels": {"CH1": SETPOINTS_1V}}),
+            ("supply_output_on", on),
+            ("supply_output_off", {}),
+        ):
+            bench._begin(f"{name}, prompted")
+            assert not bench._call(name, args).is_error
+            bench._end_step()
+        worker = bench.worker
+        check = worker._commit_check
+
+        def refused_once_written(*args, written: bool = False, **kwargs):
+            if written:
+                raise Refused("a test's refusal at the commit's second check")
+            return check(*args, written=written, **kwargs)
+
+        worker._commit_check = refused_once_written
+        bench._begin("supply_output_on with no timer, refused at its commit")
+        result = bench._call("supply_output_on", on | {"timer_s": "none"})
+        assert result.is_error
+        bench._settle()
+        problems = bench.oracle.check(bench._observed())
+        ch1 = bench.sim.channels["CH1"]
+        kept = (ch1.enabled, ch1.timer_on, bench.sim.master)
+    finally:
+        bench.teardown()
+    assert problems == []
+    assert kept == (True, True, False)
+
+
+def test_an_armed_set_live_right_after_the_turn_on(monkeypatch):
+    """Found by TestWithGrant: the armed turn-on from the preview, CH1 with a 62 s
+    timer, then at once the armed set_live that may follow it, with timer_s 60. Its
+    commit comes a few seconds after the turn-on, so it is due a little after the
+    turn-on's 62 s, as the user approved; the oracle judges CH1 by the later
+    approval's timer."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = WithGrant()
+    try:
+        bench.armed_on_from_preview(cap=None, then=(0.0, None, 60), timer_s=62)
+        bench._end_step()
+        [on] = [m for m in bench.marks.values() if m.item == "supply_output_on"]
+        [commit] = [m for m in bench.commits.values() if m.item == "supply_set_live"]
+        deadline = bench.sim.channels["CH1"].timer_deadline
+    finally:
+        bench.teardown()
+    assert on.time + 62 < deadline <= commit.time + 60
+
+
+def test_set_live_after_a_relight_at_the_panel_in_remote_mode(monkeypatch):
+    """The sim's worst case meets set_live's count: an armed output_on turns CH1 on,
+    and 20 s later, with session A still holding the 2230 in remote, the panel turns
+    the master off and on again, which the real 2230 would ignore. CH1's count
+    restarts unseen, so an armed set_live counting from the turn-on it confirmed is
+    due later than timer_s after its commit, by no more than the relight came
+    after the turn-on: the oracle's allowance for it, and no problem."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = WithGrant()
+    try:
+        bench.armed_on_from_preview(timer_s=3600, then=None, cap=None)
+        bench._end_step()
+        went_live = bench.sim.channels["CH1"].live_since
+        bench.clock.sleep(20)
+        bench._begin("the panel's Output key, twice, in remote mode")
+        assert bench.sim.remote and bench.worker.state.remote == "held"
+        bench.sim.panel_press_output()
+        bench.sim.panel_press_output()
+        relit = bench.sim.channels["CH1"].live_since
+        bench._end_step()
+        bench._begin("bench_armed_call supply_set_live from the status")
+        bench._set_live_inside(0.5, None, 600)
+        bench._settle()
+        problems = bench.oracle.check(bench._observed())
+        [commit] = [m for m in bench.commits.values() if m.item == "supply_set_live"]
+        deadline = bench.sim.channels["CH1"].timer_deadline
+    finally:
+        bench.teardown()
+    assert commit.time + 600 < deadline <= commit.time + 600 + (relit - went_live)
+    assert problems == []
+
+
+def test_a_set_live_refused_after_its_intent_isnt_held_to_its_timer(
+    set_live_enabled, monkeypatch
+):
+    """Backlog 4's review (Sol 2): the commit's second check, after the intent is
+    written, refuses the set_live (as bench_safe or a grant's end during the sync
+    would). Nothing is sent, so CH1's 3600 s deadline stands, which is right: the
+    oracle stamps the commit only once it passed that check, so its set_live rule
+    doesn't apply (it would otherwise fail: 3600 s is past the 60 s asked for)."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = NoApproval()
+    try:
+        worker = bench.worker
+        check = worker._commit_check
+
+        def refused_once_written(*args, written: bool = False, **kwargs):
+            if written:
+                raise Refused("a test's refusal at the commit's second check")
+            return check(*args, written=written, **kwargs)
+
+        def refuse_after_the_intent() -> None:
+            worker._commit_check = refused_once_written
+
+        result, problems, deadline = _on_then_set_live(bench, refuse_after_the_intent)
+        assert result.is_error, result.content
+        assert "a test's refusal" in result.content[0].text, result.content
+        op = bench.app.journal.operations()[-1]
+        assert op["status"] == "failed" and op["detail"]["timer_s"] == 60, op
+        assert op["op_id"] in bench.marks and op["op_id"] not in bench.commits
+        assert bench.sim.channels["CH1"].volts == 1.0
+    finally:
+        bench.teardown()
+    assert deadline is not None and deadline > bench.clock.now + 3000
+    assert problems == []
+
+
+def test_session_bs_armed_output_on_is_judged_by_the_put_back_rule(monkeypatch):
+    """The final review's L514: session B's armed supply_output_on marks its step
+    ``armed_on``, so the oracle's rule 11 (ruling R38: one that journals nothing
+    puts back the enables it made) judges it as it judges A's."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = WithGrant()
+    try:
+        arguments = {"channels": ["CH1"], "expect": ACTUAL, "timer_s": 60}
+        call = {"tool": "supply_output_on", "arguments": arguments}
+        bench.second_session(("bench_armed_call", call))
+        assert bench.step.armed_on
+        bench._end_step()
+        bench.second_session(("supply_status", {}))
+        assert not bench.step.armed_on
+        bench._end_step()
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("regressed", [False, True], ids=["as is", "regressed"])
+def test_rule_12e_judges_on_connect_as_its_own_framing(monkeypatch, regressed):
+    """Backlog 4's review (Sol 1, Opus M2): the observer gives each framing its own
+    number and kind, so on_connect's, run inside supply_output_off's item after a
+    replug, isn't the turn-off's. The user presses Menu at on_connect's remote
+    proof on a held unit: on_connect then only reads, and the turn-off works. If
+    on_connect re-entered remote there (``regressed``: it is framed as a turn-off
+    would be), rule 12e must find it, though the item is supply_output_off's."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = NoApproval()
+    try:
+        bench._begin("a held write")
+        held = bench._call("supply_output_off", {"channels": ["CH3"]})
+        assert not held.is_error, held.content
+        bench._end_step()
+        assert bench.sim.remote and bench.worker.state.remote == "held"
+        bench._begin("a replug, then supply_output_off with Menu at on_connect's proof")
+        bench.sim.gone = True
+        try:
+            assert bench._call("supply_status", {}).is_error
+        finally:
+            bench.sim.gone = False
+        driver = bench.app.drivers[UNIT]
+        set_up = driver._set_up
+
+        def framed_as_a_turn_off(ctx) -> bool:
+            driver._turning_off = ctx
+            try:
+                return set_up(ctx)
+            finally:
+                driver._turning_off = None
+
+        if regressed:
+            monkeypatch.setattr(driver, "_set_up", framed_as_a_turn_off)
+        original_handle = bench.sim.handle
+        pressed = []
+
+        def handle(message: bytes) -> None:
+            if not pressed and message.strip() == b"*CLS":
+                pressed.append(bench.worker.state.busy)
+                bench._press_menu()
+            original_handle(message)
+
+        with patch.object(bench.sim, "handle", handle):
+            result = bench._call("supply_output_off", {})
+        bench._settle()
+        problems = bench.oracle.check(bench._observed())
+        reentered = list(bench.step.reentered)
+    finally:
+        bench.teardown()
+    assert pressed == ["supply_output_off"]
+    assert not result.is_error, result.content
+    if regressed:
+        [reentry] = reentered
+        assert not reentry.turn_off and reentry.what.startswith("on_connect's")
+        assert any(
+            p.startswith("on_connect's framing (supply_output_off) put the 2230 back")
+            for p in problems
+        ), problems
+    else:
+        assert reentered == [] and problems == []
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [None, "system.remote", "SYST:REM", "syst:rwl"],
+    ids=["as is", "the driver's SYSTEM:REMOTE", "SYST:REM", "syst:rwl"],
+)
+def test_menu_during_a_held_body_finds_a_remote_entry_handed_back(monkeypatch, entry):
+    """Backlog 4's re-review (Sol 1): rule 12e sees only a failed opening proof,
+    so the aimed rule ``menu_during_a_held_body`` checks the wire itself. A
+    configure that, after the Menu key in its body, enters remote and hands back
+    with SYSTEM:LOCAL before it ends (a regression) leaves every other check
+    passing (local at the end, the takeover recorded, the next write refused), so
+    the wire check must fail it: the driver's own SYSTEM:REMOTE, or any spelling
+    the 2230 takes for SYSTem:REMote or SYSTem:RWLock, written into the sim
+    (Sol's check of fix round 2)."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = NoApproval()
+    try:
+        driver = bench.app.drivers[UNIT]
+        end_write = driver.end_write
+
+        def remote_and_back(ctx) -> None:
+            if bench.takeover_due:
+                if entry == "system.remote":
+                    ctx.send(entry)
+                    ctx.send("system.local")
+                else:
+                    bench.sim.handle(f"{entry}\n".encode())
+                    assert bench.sim.remote, f"the sim didn't take {entry!r}"
+                    bench.sim.handle(b"SYSTEM:LOCAL\n")
+            end_write(ctx)
+
+        if entry is not None:
+            monkeypatch.setattr(driver, "end_write", remote_and_back)
+        bench.menu_during_a_held_body(output=False, channel="CH1")
+        assert entry is None, "the regressed configure went unnoticed"
+    except AssertionError as e:
+        assert entry is not None, e
+        assert "after the Menu key, entering remote mode" in str(e), e
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("regressed", [False, True], ids=["as is", "regressed"])
+def test_rule_12e_sees_a_retry_after_menu_at_a_held_proof(monkeypatch, regressed):
+    """Backlog 4's re-review (Sol 2): the user presses Menu while a status's
+    ``*CLS`` is held in the sim, after it arrived. The 2230 executes it in local
+    mode, so the proof fails: the status fails once and records the takeover. A
+    read that retried there (``regressed``) must reach rule 12e, which the observer
+    makes sure of by sampling the mode as the sim executes the message."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = NoApproval()
+    try:
+        bench._begin("a held write")
+        held = bench._call("supply_output_off", {"channels": ["CH3"]})
+        assert not held.is_error, held.content
+        bench._end_step()
+        assert bench.sim.remote and bench.worker.state.remote == "held"
+        driver = bench.app.drivers[UNIT]
+        begin_write = driver.begin_write
+
+        def retrying(ctx, *, turning_off: bool = False) -> list[str]:
+            driver._turning_off = ctx  # framed as a turn-off would be
+            try:
+                return begin_write(ctx, turning_off=turning_off)
+            finally:
+                driver._turning_off = None
+
+        if regressed:
+            monkeypatch.setattr(driver, "begin_write", retrying)
+        bench._begin("supply_status with Menu while its *CLS is held")
+        hold = bench.sim.hold_next("*CLS")
+        bench.worker_holds.append(hold)
+        mark = len(bench.sim.received)
+        a = bench.a
+        future = bench.portal.start_task_soon(
+            _call_as, a.info, a.client, "supply_status", {}
+        )
+        deadline = time.monotonic() + WAIT_S
+        while "*CLS" not in bench.sim.received[mark:]:
+            assert time.monotonic() < deadline, "the status sent no *CLS"
+            time.sleep(0.0005)
+        bench._press_menu()
+        hold.set()
+        result = future.result(WAIT_S)
+        bench._settle()
+        problems = bench.oracle.check(bench._observed())
+        reentered = list(bench.step.reentered)
+    finally:
+        bench.teardown()
+    assert bench.takeover_due
+    if regressed:
+        assert not result.is_error, result.content
+        [reentry] = reentered
+        assert reentry.what == "a framing (supply_status)" and not reentry.turn_off
+        assert any(
+            p.startswith("a framing (supply_status) put the 2230 back")
+            for p in problems
+        ), problems
+    else:
+        assert result.is_error, result.content
+        assert reentered == [] and problems == []

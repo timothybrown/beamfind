@@ -1,0 +1,1292 @@
+{
+  "model": "keithley2230",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "predicates": ["selected_channel_live", "named_channel_live"],
+  "entries": [
+    {
+      "id": "common.cls",
+      "header": "*CLS",
+      "page": "2-13",
+      "group": "Status",
+      "description": "Clears all event registers and queues, the error queue included. The worker sends it: it clears the status the worker reads.",
+      "pattern": "*CLS",
+      "set": {"wire": "*CLS", "effect": "CONFIGURE", "internal": "sent or read only by the worker"}
+    },
+    {
+      "id": "display.state",
+      "header": "DISPlay[:WINDow][:STATe]",
+      "page": "2-13",
+      "group": "Display",
+      "description": "Turns the front-panel display on or off, or reads whether it is on.",
+      "pattern": "DISPlay[:WINDow][:STATe]",
+      "set": {
+        "wire": "DISPLAY",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}]
+      },
+      "query": {
+        "wire": "DISPLAY?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "display.text",
+      "header": "DISPlay[:WINDow]:TEXT[:DATA]",
+      "page": "2-13",
+      "group": "Display",
+      "description": "Shows a quoted string of up to 48 characters on the display (p. 2-14), or reads it. The text replaces the whole display, readings included, until DISPLAY:TEXT:CLEAR (seen on the bench, 2026-12-10).",
+      "pattern": "DISPlay[:WINDow]:TEXT[:DATA]",
+      "set": {
+        "wire": "DISPLAY:TEXT",
+        "effect": "CONFIGURE",
+        "args": [{"name": "text", "type": "string", "max_len": 48}],
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      },
+      "query": {
+        "wire": "DISPLAY:TEXT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "display.text.clear",
+      "header": "DISPlay[:WINDow]:TEXT:CLEar",
+      "page": "2-14",
+      "group": "Display",
+      "description": "Clears the displayed string and returns the display to normal mode. No query form.",
+      "pattern": "DISPlay[:WINDow]:TEXT:CLEar",
+      "set": {
+        "wire": "DISPLAY:TEXT:CLEAR",
+        "effect": "CONFIGURE",
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "common.ese",
+      "header": "*ESE",
+      "page": "2-14",
+      "group": "Status",
+      "description": "Sets or reads the Event Status Enable Register, the 8-bit mask (0 to 255) of the Standard Event Status Register bits that set ESB in the status byte.",
+      "pattern": "*ESE",
+      "set": {
+        "wire": "*ESE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}]
+      },
+      "query": {
+        "wire": "*ESE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "common.esr",
+      "header": "*ESR?",
+      "page": "2-15",
+      "group": "Status",
+      "description": "Reads the Standard Event Status Register, and so clears it (NR1). Query only. The worker reads it: a read that clears isn't passive.",
+      "pattern": "*ESR",
+      "query": {
+        "wire": "*ESR?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "fetch.current",
+      "header": "FETCh[:SCALar]:CURRent[:DC]?",
+      "page": "2-15",
+      "group": "Measurement",
+      "description": "Reads the last measured output current in amperes (NR2) without a new measurement, for CH1, CH2, CH3 or ALL. Query only. The manual makes the channel optional; the catalog requires it, since without one the panel's selected channel is read (seen on the bench).",
+      "pattern": "FETCh[:SCALar]:CURRent[:DC]",
+      "query": {
+        "wire": "FETCH:CURRENT?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3", "ALL"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "fetch.voltage",
+      "header": "FETCh[:SCALar]:VOLTage[:DC]?",
+      "page": "2-16",
+      "group": "Measurement",
+      "description": "Reads the last measured output voltage in volts (NR2) without a new measurement, for CH1, CH2, CH3 or ALL. Query only. The channel is required, as for FETCh:CURRent?.",
+      "pattern": "FETCh[:SCALar]:VOLTage[:DC]",
+      "query": {
+        "wire": "FETCH:VOLTAGE?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3", "ALL"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "fetch.power",
+      "header": "FETCh[:SCALar]:POWer[:DC]?",
+      "page": "2-16",
+      "group": "Measurement",
+      "description": "Reads the output power in watts (NR2) calculated from the last measured voltage and current, for CH1, CH2, CH3 or ALL. Query only. The channel is required, as for FETCh:CURRent?.",
+      "pattern": "FETCh[:SCALar]:POWer[:DC]",
+      "query": {
+        "wire": "FETCH:POWER?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3", "ALL"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2-17",
+      "group": "Status",
+      "description": "Reads the identification: maker, model, serial number and firmware version. Query only.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "instrument.combine",
+      "header": "INSTrument:COMbine?",
+      "page": "2-17",
+      "group": "Channel",
+      "description": "Reads how CH1 and CH2 are combined: Series, Parallel or NONE. Query only. Its short form is INST:COM; INST:COMB, which the manual's own example spells, wedged the 2230 (seen on the bench).",
+      "pattern": "INSTrument:COMbine",
+      "query": {
+        "wire": "INSTRUMENT:COMBINE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "instrument.combine.off",
+      "header": "INSTrument:COMbine:OFF",
+      "page": "2-17",
+      "group": "Instrument",
+      "description": "Ends series, parallel or track mode and returns CH1 and CH2 to independent operation, which changes what a combined output delivers. No query form.",
+      "pattern": "INSTrument:COMbine:OFF",
+      "set": {
+        "wire": "INSTRUMENT:COMBINE:OFF",
+        "effect": "ENERGIZE",
+        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+      }
+    },
+    {
+      "id": "instrument.combine.parallel",
+      "header": "INSTrument:COMbine:PARAllel",
+      "page": "2-18",
+      "group": "Channel",
+      "description": "Puts CH1 and CH2, wired in parallel outside the supply, into parallel mode as one channel, CH1, of up to 3 A. No query form.",
+      "pattern": "INSTrument:COMbine:PARAllel",
+      "set": {
+        "wire": "INSTRUMENT:COMBINE:PARALLEL",
+        "effect": "ENERGIZE",
+        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+      }
+    },
+    {
+      "id": "instrument.combine.series",
+      "header": "INSTrument:COMbine:SERies",
+      "page": "2-18",
+      "group": "Channel",
+      "description": "Puts CH1 and CH2, wired in series outside the supply, into series mode as one channel, CH1, of up to 60 V. No query form.",
+      "pattern": "INSTrument:COMbine:SERies",
+      "set": {
+        "wire": "INSTRUMENT:COMBINE:SERIES",
+        "effect": "ENERGIZE",
+        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+      }
+    },
+    {
+      "id": "instrument.combine.track",
+      "header": "INSTrument:COMbine:TRACk",
+      "page": "2-19",
+      "group": "Channel",
+      "description": "Puts CH1 and CH2 in track mode: later voltage settings keep the CH1 to CH2 ratio set before it. No query form.",
+      "pattern": "INSTrument:COMbine:TRACk",
+      "set": {
+        "wire": "INSTRUMENT:COMBINE:TRACK",
+        "effect": "ENERGIZE",
+        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+      }
+    },
+    {
+      "id": "instrument.couple",
+      "header": "INSTrument:COUPle[:TRIGger]",
+      "page": "2-19",
+      "group": "Channel",
+      "description": "Sets or reads which channels respond to a trigger. The syntax line takes one of CH1, CH2 or CH3; the examples pass a list or ALL (p. 2-19, Appendix B).",
+      "pattern": "INSTrument:COUPle[:TRIGger]",
+      "set": {
+        "wire": "INSTRUMENT:COUPLE",
+        "effect": "ENERGIZE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "refused": "triggered levels aren't available in this version: a trigger applies staged values that the approval prompt can't show"
+      },
+      "query": {
+        "wire": "INSTRUMENT:COUPLE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "instrument.select",
+      "header": "INSTrument:SELect",
+      "page": "2-20",
+      "group": "Channel",
+      "description": "Selects the channel that later channel commands act on, or reads the selection. In local mode the 2230 ignores the selection (seen on the bench).",
+      "pattern": "INSTrument:SELect",
+      "set": {
+        "wire": "INSTRUMENT:SELECT",
+        "effect": "CONFIGURE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "the server restores the panel's selection after every sequence; APPLy, through command_set, names its channel"
+      },
+      "query": {
+        "wire": "INSTRUMENT:SELECT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "measure.current",
+      "header": "MEASure[:SCALar]:CURRent[:DC]?",
+      "page": "2-20",
+      "group": "Measurement",
+      "description": "Makes a new measurement and reads the output current in amperes (NR2), for CH1, CH2, CH3 or ALL (comma-separated). Query only. The manual makes the channel optional; the catalog requires it, since without one the panel's selected channel is read (seen on the bench). About 0.66 s a channel.",
+      "pattern": "MEASure[:SCALar]:CURRent[:DC]",
+      "query": {
+        "wire": "MEASURE:CURRENT?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3", "ALL"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "measure.power",
+      "header": "MEASure[:SCALar]:POWer[:DC]?",
+      "page": "2-20",
+      "group": "Measurement",
+      "description": "Makes a new measurement and reads the output power in watts (NR2), for CH1, CH2, CH3 or ALL. Query only. The channel is required, as for MEASure:CURRent?.",
+      "pattern": "MEASure[:SCALar]:POWer[:DC]",
+      "query": {
+        "wire": "MEASURE:POWER?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3", "ALL"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "measure.voltage",
+      "header": "MEASure[:SCALar][:VOLTage][:DC]?",
+      "page": "2-21",
+      "group": "Measurement",
+      "description": "Makes a new measurement and reads the output voltage in volts (NR2), for CH1, CH2, CH3 or ALL. Query only. The channel is required, as for MEASure:CURRent?; the wire keeps VOLTage, which the pattern makes optional.",
+      "pattern": "MEASure[:SCALar][:VOLTage][:DC]",
+      "query": {
+        "wire": "MEASURE:VOLTAGE?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3", "ALL"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "common.opc",
+      "header": "*OPC",
+      "page": "2-22",
+      "group": "Synchronization",
+      "description": "The set makes the supply set the OPC bit of the Standard Event Status Register when pending operations complete; the query returns 1 when they have.",
+      "pattern": "*OPC",
+      "set": {"wire": "*OPC", "effect": "CONFIGURE", "refused": "not classified"},
+      "query": {
+        "wire": "*OPC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "common.psc",
+      "header": "*PSC",
+      "page": "2-22",
+      "group": "Source",
+      "description": "Sets or reads the power-on status clear flag: 1 clears the Service Request Enable and Event Status Enable Registers at power-on, 0 keeps them through a power cycle. It touches no output.",
+      "pattern": "*PSC",
+      "set": {
+        "wire": "*PSC",
+        "effect": "CONFIGURE",
+        "args": [{"name": "flag", "type": "int", "min": 0, "max": 1}]
+      },
+      "query": {
+        "wire": "*PSC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "common.rcl",
+      "header": "*RCL",
+      "page": "2-23",
+      "group": "Save and Recall",
+      "description": "Restores the settings saved in setup memory 1 to 30 with *SAV. No query form.",
+      "pattern": "*RCL",
+      "set": {
+        "wire": "*RCL",
+        "effect": "ENERGIZE",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 30}],
+        "refused": "recall restores saved setpoints, limits and timers that the approval prompt can't show; not available in this version"
+      }
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "2-23",
+      "group": "Status",
+      "description": "Returns the settings to their defaults (Appendix C: among them the voltage limit to MAX with its state OFF, and the output timer OFF), keeping stored setups. No query form.",
+      "pattern": "*RST",
+      "set": {"wire": "*RST", "effect": "DESTRUCTIVE", "refused": "resets protections"}
+    },
+    {
+      "id": "common.sav",
+      "header": "*SAV",
+      "page": "2-24",
+      "group": "Status",
+      "description": "Saves the settings in setup memory 1 to 30, overwriting what was there. No query form.",
+      "pattern": "*SAV",
+      "set": {
+        "wire": "*SAV",
+        "effect": "DESTRUCTIVE",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 30}],
+        "internal": "use supply_setup_save"
+      }
+    },
+    {
+      "id": "source.apply",
+      "header": "[SOURce:]APPly",
+      "page": "2-25",
+      "group": "Source",
+      "description": "Selects a channel and sets its voltage and current setpoints in one command. No query form. The manual spells the node APPly, which would make APP its short form, but its examples spell APPLy (Appendix B) and APPL worked on the bench, so the pattern is APPLy. All three arguments are required: the second syntax line, APPly with a channel alone, isn't described.",
+      "pattern": "[SOURce:]APPLy",
+      "set": {
+        "wire": "APPLY",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
+          {"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true},
+          {"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 5, "safety": true}
+        ],
+        "refuse_when": {"named_channel_live": "that channel is on: use supply_set_live"}
+      }
+    },
+    {
+      "id": "channel.output",
+      "header": "[SOURce]:CHANnel:OUTPut:[STATe]",
+      "page": "2-25",
+      "group": "Source",
+      "description": "Turns the selected channel's output on or off, or reads it. The manual prints the colons outside the brackets; its examples (CHANNEL:OUTPUT OFF, CHAN:OUTP?) fit the pattern used here.",
+      "pattern": "[SOURce:]CHANnel:OUTPut[:STATe]",
+      "set": {
+        "wire": "CHANNEL:OUTPUT",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use supply_output_on, supply_output_off or supply_configure"
+      },
+      "query": {
+        "wire": "CHANNEL:OUTPUT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "source.current.down",
+      "header": "[SOURce:]CURRent[:LEVel]:DOWN[:IMMediate][:AMPLitude]",
+      "page": "2-26",
+      "group": "Source",
+      "description": "Lowers the selected channel's current setpoint by one step. No query form. On a live channel it changes what the output delivers.",
+      "pattern": "[SOURce:]CURRent[:LEVel]:DOWN[:IMMediate][:AMPLitude]",
+      "set": {
+        "wire": "CURRENT:DOWN",
+        "effect": "ENERGIZE",
+        "refused": "use VOLTage or CURRent with a value"
+      }
+    },
+    {
+      "id": "source.current",
+      "header": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "2-26",
+      "group": "Source",
+      "description": "Sets or reads the selected channel's current setpoint in amperes. The catalog takes plain amperes only: no MIN, MAX or unit suffixes.",
+      "pattern": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+      "set": {
+        "wire": "CURRENT",
+        "effect": "CONFIGURE",
+        "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 5, "safety": true}],
+        "refuse_when": {"selected_channel_live": "the selected channel is on: use supply_set_live"},
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      },
+      "query": {
+        "wire": "CURRENT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "source.current.step",
+      "header": "[SOURce:]CURRent[:LEVel][:IMMediate]:STEP[:INCRement]",
+      "page": "2-27",
+      "group": "Source",
+      "description": "Sets or reads the step that CURRent:UP and CURRent:DOWN use, in amperes.",
+      "pattern": "[SOURce:]CURRent[:LEVel][:IMMediate]:STEP[:INCRement]",
+      "set": {
+        "wire": "CURRENT:STEP",
+        "effect": "CONFIGURE",
+        "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 5}]
+      },
+      "query": {
+        "wire": "CURRENT:STEP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "source.current.triggered",
+      "header": "[SOURce:]CURRent:TRIGgered[:IMMediate]",
+      "page": "2-27",
+      "group": "Source",
+      "description": "Stages the selected channel's current, in amperes, for the next trigger, or reads the staged value.",
+      "pattern": "[SOURce:]CURRent:TRIGgered[:IMMediate]",
+      "set": {
+        "wire": "CURRENT:TRIGGERED",
+        "effect": "ENERGIZE",
+        "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 5, "safety": true}],
+        "refused": "triggered levels aren't available in this version: a trigger applies staged values that the approval prompt can't show"
+      },
+      "query": {
+        "wire": "CURRENT:TRIGGERED?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "source.current.up",
+      "header": "[SOURce:]CURRent[:LEVel]:UP[:IMMediate][:AMPLitude]",
+      "page": "2-28",
+      "group": "Source",
+      "description": "Raises the selected channel's current setpoint by one step. No query form. On a live channel it changes what the output delivers.",
+      "pattern": "[SOURce:]CURRent[:LEVel]:UP[:IMMediate][:AMPLitude]",
+      "set": {
+        "wire": "CURRENT:UP",
+        "effect": "ENERGIZE",
+        "refused": "use VOLTage or CURRent with a value"
+      }
+    },
+    {
+      "id": "output.enable",
+      "header": "[SOURce:]OUTPut:ENABle",
+      "page": "2-28",
+      "group": "Source",
+      "description": "Enables (1) or disables (0) the selected channel, as the panel's Channel Enable menu does, or reads it. The manual says the query reads Enabled or Disabled (p. 2-29); firmware 1.15-1.03 reads 1 or 0 (probe 2026-12-10). The manual gives only 0 and 1, so the argument is a number, not ON or OFF.",
+      "pattern": "[SOURce:]OUTPut:ENABle",
+      "set": {
+        "wire": "OUTPUT:ENABLE",
+        "effect": "ENERGIZE",
+        "args": [{"name": "enable", "type": "int", "min": 0, "max": 1}],
+        "internal": "use supply_output_on, supply_output_off or supply_configure"
+      },
+      "query": {
+        "wire": "OUTPUT:ENABLE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "output.parallel",
+      "header": "[SOURce:]OUTPut:PARallel[:STATe]",
+      "page": "2-29",
+      "group": "Source",
+      "description": "Turns the parallel state of CH1 and CH2 on or off, or reads it.",
+      "pattern": "[SOURce:]OUTPut:PARallel[:STATe]",
+      "set": {
+        "wire": "OUTPUT:PARALLEL",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+      },
+      "query": {
+        "wire": "OUTPUT:PARALLEL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "output.pon",
+      "header": "[SOURce:]OUTPut:PON[:STATe]",
+      "page": "2-29",
+      "group": "Source",
+      "description": "Sets or reads the output state at power-on: RST powers up with the output off, RCL0 with the output as it was when power was removed (p. 2-29). Firmware 1.15-1.03 doesn't implement it: every spelling tried got no reply and error 170 (probe 2026-12-10), so neither form is sent.",
+      "pattern": "[SOURce:]OUTPut:PON[:STATe]",
+      "set": {
+        "wire": "OUTPUT:PON",
+        "effect": "ENERGIZE",
+        "args": [{"name": "mode", "type": "enum", "values": ["RST", "RCL0"]}],
+        "refused": "not implemented on fw 1.15-1.03: OUTPUT:PON?, OUTP:PON? and SOURCE:OUTPUT:PON:STATE? get no reply and error 170 (probe 2026-12-10); the 2230-30-1 always powers up with its outputs off"
+      },
+      "query": {
+        "wire": "OUTPUT:PON?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "refused": "not implemented on fw 1.15-1.03: OUTPUT:PON?, OUTP:PON? and SOURCE:OUTPUT:PON:STATE? get no reply and error 170 (probe 2026-12-10); the 2230-30-1 always powers up with its outputs off"
+      }
+    },
+    {
+      "id": "output.series",
+      "header": "[SOURce:]OUTPut:SERies",
+      "page": "2-30",
+      "group": "Source",
+      "description": "Turns the series state of CH1 and CH2 on or off, or reads it.",
+      "pattern": "[SOURce:]OUTPut:SERies",
+      "set": {
+        "wire": "OUTPUT:SERIES",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+      },
+      "query": {
+        "wire": "OUTPUT:SERIES?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "output.state",
+      "header": "[SOURce:]OUTPut[:STATe][:ALL]",
+      "page": "2-30",
+      "group": "Source",
+      "description": "The master output switch: turns every enabled channel on or off, or reads it (1 or 0).",
+      "pattern": "[SOURce:]OUTPut[:STATe][:ALL]",
+      "set": {
+        "wire": "OUTPUT",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use supply_output_on, supply_output_off or supply_configure"
+      },
+      "query": {
+        "wire": "OUTPUT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "output.timer.delay",
+      "header": "[SOURce:]OUTPut:TIMer:DELay",
+      "page": "2-31",
+      "group": "Source",
+      "description": "Sets or reads the selected channel's output timer, 0.01 to 60000 s. On the bench, a channel whose timer was on when it went live turned off that long after it went live; rewriting the delay moved the deadline from that same start without restarting the count, and a delay shorter than the time already live turned the channel off at once (2026-12-11 and 2026-12-12). A channel that went live with its timer off and then had it turned on is untested. The server uses it as a dead-man timer.",
+      "pattern": "[SOURce:]OUTPut:TIMer:DELay",
+      "set": {
+        "wire": "OUTPUT:TIMER:DELAY",
+        "effect": "ENERGIZE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 0.01, "max": 60000, "safety": true}],
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "the server manages the voltage limits and the dead-man timer"
+      },
+      "query": {
+        "wire": "OUTPUT:TIMER:DELAY?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "output.timer",
+      "header": "[SOURce:]OUTPut:TIMer[:STATe]",
+      "page": "2-31",
+      "group": "Source",
+      "description": "Turns the selected channel's output timer on or off, or reads it. On the bench, a channel whose timer was on when it went live kept its count from that moment when the timer was turned off and on again, rather than starting a new one (2026-12-12). Turning it off removes the server's dead-man timer.",
+      "pattern": "[SOURce:]OUTPut:TIMer[:STATe]",
+      "set": {
+        "wire": "OUTPUT:TIMER",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "the server manages the voltage limits and the dead-man timer"
+      },
+      "query": {
+        "wire": "OUTPUT:TIMER?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "source.voltage.down",
+      "header": "[SOURce:]VOLTage[:LEVel]:DOWN[:IMMediate][:AMPLitude]",
+      "page": "2-32",
+      "group": "Source",
+      "description": "Lowers the selected channel's voltage setpoint by one step. No query form. On a live channel it changes what the output delivers.",
+      "pattern": "[SOURce:]VOLTage[:LEVel]:DOWN[:IMMediate][:AMPLitude]",
+      "set": {
+        "wire": "VOLTAGE:DOWN",
+        "effect": "ENERGIZE",
+        "refused": "use VOLTage or CURRent with a value"
+      }
+    },
+    {
+      "id": "source.voltage",
+      "header": "[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]",
+      "page": "2-32",
+      "group": "Source",
+      "description": "Sets or reads the selected channel's voltage setpoint in volts. The manual prints [IMMediate] without its colon; the pattern restores it. The catalog takes plain volts only: no MIN, MAX, UP, DOWN, DEF or unit suffixes.",
+      "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "set": {
+        "wire": "VOLTAGE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}],
+        "refuse_when": {"selected_channel_live": "the selected channel is on: use supply_set_live"},
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      },
+      "query": {
+        "wire": "VOLTAGE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "source.voltage.step",
+      "header": "[SOURce:]VOLTage[:LEVel][:IMMediate]:STEP[:INCRement]",
+      "page": "2-33",
+      "group": "Source",
+      "description": "Sets or reads the step that VOLTage:UP and VOLTage:DOWN use, in volts.",
+      "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate]:STEP[:INCRement]",
+      "set": {
+        "wire": "VOLTAGE:STEP",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30}]
+      },
+      "query": {
+        "wire": "VOLTAGE:STEP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "source.voltage.up",
+      "header": "[SOURce:]VOLTage[:LEVel]:UP[:IMMediate][:AMPLitude]",
+      "page": "2-34",
+      "group": "Source",
+      "description": "Raises the selected channel's voltage setpoint by one step. No query form. On a live channel it changes what the output delivers.",
+      "pattern": "[SOURce:]VOLTage[:LEVel]:UP[:IMMediate][:AMPLitude]",
+      "set": {
+        "wire": "VOLTAGE:UP",
+        "effect": "ENERGIZE",
+        "refused": "use VOLTage or CURRent with a value"
+      }
+    },
+    {
+      "id": "source.voltage.level.triggered",
+      "header": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement]",
+      "page": "2-34",
+      "group": "Trigger",
+      "description": "Stages a voltage for the trigger function, or reads it. Not in the group tables, and without an example; it reads as another spelling of [SOURce:]VOLTage:TRIGgered[:IMMediate] (p. 2-36), every spelling of which it also matches. So its query is the one that can be sent, with LEVel spelled out.",
+      "pattern": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement]",
+      "set": {
+        "wire": "VOLTAGE:LEVEL:TRIGGERED",
+        "effect": "ENERGIZE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}],
+        "refused": "triggered levels aren't available in this version: a trigger applies staged values that the approval prompt can't show"
+      },
+      "query": {
+        "wire": "VOLTAGE:LEVEL:TRIGGERED?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "voltage.limit",
+      "header": "[SOURce:]VOLTage:LIMit[:LEVel]",
+      "page": "2-35",
+      "group": "Source",
+      "description": "Sets or reads the selected channel's maximum programmable voltage (the panel's Max Voltage), in volts. The server installs it from the bench file; loosening it energizes.",
+      "pattern": "[SOURce:]VOLTage:LIMit[:LEVel]",
+      "set": {
+        "wire": "VOLTAGE:LIMIT",
+        "effect": "ENERGIZE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}],
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "the server manages the voltage limits and the dead-man timer"
+      },
+      "query": {
+        "wire": "VOLTAGE:LIMIT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "voltage.limit.state",
+      "header": "[SOURce:]VOLTage:LIMit:STATe",
+      "page": "2-35",
+      "group": "Source",
+      "description": "Turns the selected channel's maximum-voltage limit on or off, or reads it. Turning it off loosens a protection.",
+      "pattern": "[SOURce:]VOLTage:LIMit:STATe",
+      "set": {
+        "wire": "VOLTAGE:LIMIT:STATE",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "the server manages the voltage limits and the dead-man timer"
+      },
+      "query": {
+        "wire": "VOLTAGE:LIMIT:STATE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "source.voltage.triggered",
+      "header": "[SOURce:]VOLTage:TRIGgered[:IMMediate]",
+      "page": "2-36",
+      "group": "Source",
+      "description": "Stages the selected channel's voltage, in volts, for the next trigger, or reads the staged value. Every spelling of it also spells [SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement] (p. 2-34), so its query can't be told apart and is refused; that heading's query reads the level.",
+      "pattern": "[SOURce:]VOLTage:TRIGgered[:IMMediate]",
+      "set": {
+        "wire": "VOLTAGE:TRIGGERED",
+        "effect": "ENERGIZE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}],
+        "refused": "triggered levels aren't available in this version: a trigger applies staged values that the approval prompt can't show"
+      },
+      "query": {
+        "wire": "VOLTAGE:TRIGGERED?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "refused": "every spelling of this query also matches [SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement] (p. 2-34), which the manual describes as the same trigger level: ask VOLT:LEV:TRIG?"
+      }
+    },
+    {
+      "id": "common.sre",
+      "header": "*SRE",
+      "page": "2-37",
+      "group": "Status",
+      "description": "Sets or reads the Service Request Enable Register, an 8-bit mask (0 to 255).",
+      "pattern": "*SRE",
+      "set": {
+        "wire": "*SRE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}]
+      },
+      "query": {
+        "wire": "*SRE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "status.operation.enable",
+      "header": "STATus:OPERation:ENABle",
+      "page": "2-37",
+      "group": "Status",
+      "description": "Sets or reads the operation enable register, the 8-bit mask (0 to 255) of operation event bits that set OPER in the status byte.",
+      "pattern": "STATus:OPERation:ENABle",
+      "set": {
+        "wire": "STATUS:OPERATION:ENABLE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}]
+      },
+      "query": {
+        "wire": "STATUS:OPERATION:ENABLE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "status.operation.event",
+      "header": "STATus:OPERation[:EVENt]?",
+      "page": "2-38",
+      "group": "Status",
+      "description": "Reads the operation event register (NR1, 0 to 255), and so resets it. Query only. The wire keeps EVENt so that it reads as what it is.",
+      "pattern": "STATus:OPERation[:EVENt]",
+      "query": {
+        "wire": "STATUS:OPERATION:EVENT?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "status.operation.instrument.enable",
+      "header": "STATus:OPERation:INSTrument[:ENABle]?",
+      "page": "2-38",
+      "group": "Status",
+      "description": "Reads the operation instrument enable register (OIENR). Printed as query only with an optional ENABle, which makes the bare STAT:OPER:INST? ambiguous with STATus:OPERation:INSTrument[:EVENt]?: the pattern keeps the optional node, so the parser refuses the bare header, and the wire spells ENABLE. Table 2-5 also calls it a set, which the heading and syntax line don't give, so the set is refused.",
+      "pattern": "STATus:OPERation:INSTrument[:ENABle]",
+      "set": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:ENABLE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}],
+        "refused": "the manual prints this heading Query Only (p. 2-38), though Table 2-5 calls it a set too: the set form isn't established"
+      },
+      "query": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:ENABLE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "status.operation.instrument.event",
+      "header": "STATus:OPERation:INSTrument[:EVENt]?",
+      "page": "2-39",
+      "group": "Status",
+      "description": "Reads the operation instrument event register (NR1, 0 to 255), and so resets it. Query only. The wire must spell EVENt: without it the header would also match STATus:OPERation:INSTrument[:ENABle]?.",
+      "pattern": "STATus:OPERation:INSTrument[:EVENt]",
+      "query": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:EVENT?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "status.operation.instrument.isummary.condition",
+      "header": "STATus:OPERation:INSTrument:ISUMmary<x>:CONDition?",
+      "page": "2-39",
+      "group": "Status",
+      "description": "Reads channel <x>'s operation condition register (NR1; bit 3 output on, bit 1 constant current, bit 0 constant voltage, p. 3-5), where <x> is 1, 2 or 3. Query only.",
+      "pattern": "STATus:OPERation:INSTrument:ISUMmary<x>:CONDition",
+      "infixes": {"x": [1, 3]},
+      "query": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:ISUMMARY{x}:CONDITION?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "status.operation.instrument.isummary.enable",
+      "header": "STATus:OPERation:INSTrument:ISUmmary<x>:ENABle",
+      "page": "2-40",
+      "group": "Status",
+      "description": "Sets or reads channel <x>'s operation enable register, an 8-bit mask (0 to 255), where <x> is 1, 2 or 3. The manual prints ISUmmary; its examples spell ISUM, so the pattern is ISUMmary.",
+      "pattern": "STATus:OPERation:INSTrument:ISUMmary<x>:ENABle",
+      "infixes": {"x": [1, 3]},
+      "set": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:ISUMMARY{x}:ENABLE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}]
+      },
+      "query": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:ISUMMARY{x}:ENABLE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "status.operation.instrument.isummary.event",
+      "header": "STATus:OPERation:INSTrument:ISUmmary<x>[:EVENt]?",
+      "page": "2-40",
+      "group": "Status",
+      "description": "Reads channel <x>'s operation event register (NR1, 0 to 255), where <x> is 1, 2 or 3; reading an event register resets it. Query only. The manual prints ISUmmary; the pattern is ISUMmary.",
+      "pattern": "STATus:OPERation:INSTrument:ISUMmary<x>[:EVENt]",
+      "infixes": {"x": [1, 3]},
+      "query": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:ISUMMARY{x}:EVENT?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "status.questionable.enable",
+      "header": "STATus:QUEStionable:ENABle",
+      "page": "2-41",
+      "group": "Status",
+      "description": "Sets or reads the questionable enable register, the 8-bit mask (0 to 255) of questionable event bits that set QUES in the status byte.",
+      "pattern": "STATus:QUEStionable:ENABle",
+      "set": {
+        "wire": "STATUS:QUESTIONABLE:ENABLE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}]
+      },
+      "query": {
+        "wire": "STATUS:QUESTIONABLE:ENABLE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "status.questionable.event",
+      "header": "STATus:QUEStionable[:EVENt]?",
+      "page": "2-41",
+      "group": "Status",
+      "description": "Reads the questionable event register (NR1, 0 to 255), and so resets it. Query only.",
+      "pattern": "STATus:QUEStionable[:EVENt]",
+      "query": {
+        "wire": "STATUS:QUESTIONABLE:EVENT?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "status.questionable.instrument.enable",
+      "header": "STATus:QUEStionable:INSTrument:ENABle",
+      "page": "2-42",
+      "group": "Status",
+      "description": "Sets or reads the questionable instrument enable register, an 8-bit mask (0 to 255). The manual's description and examples on this page describe the event register; its syntax lines give this set and query.",
+      "pattern": "STATus:QUEStionable:INSTrument:ENABle",
+      "set": {
+        "wire": "STATUS:QUESTIONABLE:INSTRUMENT:ENABLE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}]
+      },
+      "query": {
+        "wire": "STATUS:QUESTIONABLE:INSTRUMENT:ENABLE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "status.questionable.instrument.event",
+      "header": "STATus:QUEStionable:INSTrument[:EVENt]?",
+      "page": "2-42",
+      "group": "Status",
+      "description": "Reads the questionable instrument event register (NR1, 0 to 255); reading an event register resets it. Query only.",
+      "pattern": "STATus:QUEStionable:INSTrument[:EVENt]",
+      "query": {
+        "wire": "STATUS:QUESTIONABLE:INSTRUMENT:EVENT?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "status.questionable.instrument.isummary.condition",
+      "header": "STATus:QUEStionable:INSTrument:ISUMmary<x>:CONDition?",
+      "page": "2-43",
+      "group": "Status",
+      "description": "Reads channel <x>'s questionable condition register (NR1, 0 to 255), where <x> is 1, 2 or 3. Query only.",
+      "pattern": "STATus:QUEStionable:INSTrument:ISUMmary<x>:CONDition",
+      "infixes": {"x": [1, 3]},
+      "query": {
+        "wire": "STATUS:QUESTIONABLE:INSTRUMENT:ISUMMARY{x}:CONDITION?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "status.questionable.instrument.isummary.enable",
+      "header": "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle7",
+      "page": "2-43",
+      "group": "Status",
+      "description": "Sets or reads channel <x>'s questionable enable register, an 8-bit mask (0 to 255), where <x> is 1, 2 or 3. The heading prints ENABle7; its syntax lines spell ENABle.",
+      "pattern": "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle",
+      "infixes": {"x": [1, 3]},
+      "set": {
+        "wire": "STATUS:QUESTIONABLE:INSTRUMENT:ISUMMARY{x}:ENABLE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}]
+      },
+      "query": {
+        "wire": "STATUS:QUESTIONABLE:INSTRUMENT:ISUMMARY{x}:ENABLE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "status.questionable.instrument.isummary.event",
+      "header": "STATus:QUESTionable:INSTrument:ISUMmary<x>:[EVENt]?",
+      "page": "2-44",
+      "group": "Status",
+      "description": "Reads channel <x>'s questionable event register (NR1, 0 to 255), where <x> is 1, 2 or 3; reading an event register resets it. Query only. The manual prints QUESTionable and :[EVENt]; the pattern is QUEStionable with [:EVENt], as everywhere else.",
+      "pattern": "STATus:QUEStionable:INSTrument:ISUMmary<x>[:EVENt]",
+      "infixes": {"x": [1, 3]},
+      "query": {
+        "wire": "STATUS:QUESTIONABLE:INSTRUMENT:ISUMMARY{x}:EVENT?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "common.stb",
+      "header": "*STB?",
+      "page": "2-44",
+      "group": "Status",
+      "description": "Reads the status byte (NR1) with the MSS bit, without clearing it. Query only.",
+      "pattern": "*STB",
+      "query": {
+        "wire": "*STB?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "SYSTem:ERRor?",
+      "page": "2-44",
+      "group": "System",
+      "description": "Reads, and so removes, the oldest entry in the error queue: a code and its text. Query only. The worker reads it.",
+      "pattern": "SYSTem:ERRor",
+      "query": {
+        "wire": "SYSTEM:ERROR?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "system.key",
+      "header": "SYSTem:KEY",
+      "page": "2-45",
+      "group": "System",
+      "description": "Presses a front-panel key by its code (KEY_ON is 22), or reads a key code.",
+      "pattern": "SYSTem:KEY",
+      "set": {
+        "wire": "SYSTEM:KEY",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "code", "type": "int"}],
+        "refused": "remote key presses and front-panel lockout are forbidden"
+      },
+      "query": {
+        "wire": "SYSTEM:KEY?",
+        "effect": "FORBIDDEN",
+        "reply": "line",
+        "max_bytes": 256,
+        "refused": "remote key presses and front-panel lockout are forbidden"
+      }
+    },
+    {
+      "id": "system.local",
+      "header": "SYSTem:LOCal",
+      "page": "2-46",
+      "group": "System",
+      "description": "Returns control to the front panel. No query form. Every write sequence ends with it.",
+      "pattern": "SYSTem:LOCal",
+      "set": {"wire": "SYSTEM:LOCAL", "effect": "CONFIGURE", "internal": "sent or read only by the worker"}
+    },
+    {
+      "id": "system.module",
+      "header": "SYSTem:MODUle?",
+      "page": "2-46",
+      "group": "System",
+      "description": "Reads the supply's module. Query only. The manual doesn't document the reply.",
+      "pattern": "SYSTem:MODUle",
+      "query": {
+        "wire": "SYSTEM:MODULE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "system.posetup",
+      "header": "SYSTem:POSetup",
+      "page": "2-47",
+      "group": "System",
+      "description": "Sets or reads the settings at power-on: RST the defaults, RCL0 the settings in effect when power was removed.",
+      "pattern": "SYSTem:POSetup",
+      "set": {
+        "wire": "SYSTEM:POSETUP",
+        "effect": "ENERGIZE",
+        "args": [{"name": "mode", "type": "enum", "values": ["RST", "RCL0"]}],
+        "refused": "SYSTem:POSetup is read and reported, never changed; the 2230-30-1 always powers up with its outputs off"
+      },
+      "query": {
+        "wire": "SYSTEM:POSETUP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "system.remote",
+      "header": "SYSTem:REMote",
+      "page": "2-47",
+      "group": "System",
+      "description": "Puts the supply in remote mode; in local mode it ignores every setting (seen on the bench). No query form. The server sends it when a write sequence starts, except on a supply it already holds in remote whose check shows it still there: sending it again could undo a Menu press made since the check.",
+      "pattern": "SYSTem:REMote",
+      "set": {"wire": "SYSTEM:REMOTE", "effect": "CONFIGURE", "internal": "sent or read only by the worker"}
+    },
+    {
+      "id": "system.rwlock",
+      "header": "SYSTem:RWLock",
+      "page": "2-48",
+      "group": "System",
+      "description": "Locks out the front panel while in remote mode. No query form.",
+      "pattern": "SYSTem:RWLock",
+      "set": {
+        "wire": "SYSTEM:RWLOCK",
+        "effect": "FORBIDDEN",
+        "refused": "remote key presses and front-panel lockout are forbidden"
+      }
+    },
+    {
+      "id": "system.version",
+      "header": "SYSTem:VERSion?",
+      "page": "2-48",
+      "group": "System",
+      "description": "Reads the SCPI version (NR2). Query only.",
+      "pattern": "SYSTem:VERSion",
+      "query": {
+        "wire": "SYSTEM:VERSION?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-10 fw 1.15-1.03"
+      }
+    },
+    {
+      "id": "common.trg",
+      "header": "*TRG",
+      "page": "2-48",
+      "group": "Trigger",
+      "description": "Generates a trigger event: the coupled channels take their staged levels. No query form.",
+      "pattern": "*TRG",
+      "set": {
+        "wire": "*TRG",
+        "effect": "ENERGIZE",
+        "refused": "triggered levels aren't available in this version: a trigger applies staged values that the approval prompt can't show"
+      }
+    },
+    {
+      "id": "trigger.immediate",
+      "header": "TRIGger[:IMMediate]",
+      "page": "2-49",
+      "group": "Trigger",
+      "description": "Forces an immediate trigger event: the coupled channels take their staged levels. No query form.",
+      "pattern": "TRIGger[:IMMediate]",
+      "set": {
+        "wire": "TRIGGER",
+        "effect": "ENERGIZE",
+        "refused": "triggered levels aren't available in this version: a trigger applies staged values that the approval prompt can't show"
+      }
+    },
+    {
+      "id": "common.tst",
+      "header": "*TST?",
+      "page": "2-49",
+      "group": "Diagnostic",
+      "description": "Runs a self-test and reads the result (NR1, 0 for no errors). Query only.",
+      "pattern": "*TST",
+      "query": {
+        "wire": "*TST?",
+        "effect": "DESTRUCTIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "refused": "starts a self-test"
+      }
+    },
+    {
+      "id": "common.wai",
+      "header": "*WAI",
+      "page": "2-50",
+      "group": "Synchronization",
+      "description": "Holds later commands and queries until pending commands are complete. No query form.",
+      "pattern": "*WAI",
+      "set": {"wire": "*WAI", "effect": "CONFIGURE", "refused": "not classified"}
+    }
+  ]
+}

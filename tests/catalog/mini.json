@@ -1,0 +1,138 @@
+{
+  "model": "mini",
+  "dialect": "scpi",
+  "predicates": ["selected_channel_live"],
+  "entries": [
+    {
+      "id": "source.voltage",
+      "header": "[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]",
+      "page": "2-40",
+      "group": "Source",
+      "description": "Sets or queries the selected channel's voltage setpoint.",
+      "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "set": {
+        "wire": "VOLTAGE",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}
+        ],
+        "refuse_when": {
+          "selected_channel_live": "the selected channel is on: use supply_set_live"
+        }
+      },
+      "query": {"wire": "VOLTAGE?", "effect": "PASSIVE", "reply": "line"}
+    },
+    {
+      "id": "instrument.combine",
+      "header": "INSTrument:COMbine",
+      "page": "2-16",
+      "group": "Instrument",
+      "description": "Queries how the channels are combined.",
+      "pattern": "INSTrument:COMbine",
+      "query": {"wire": "INSTRUMENT:COMBINE?", "effect": "PASSIVE", "reply": "line"}
+    },
+    {
+      "id": "output.state",
+      "header": "[SOURce:]OUTPut[:STATe][:ALL]",
+      "page": "2-30",
+      "group": "Output",
+      "description": "Turns the master output switch on or off.",
+      "pattern": "[SOURce:]OUTPut[:STATe][:ALL]",
+      "set": {
+        "wire": "OUTPUT",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use supply_output_on or supply_output_off"
+      }
+    },
+    {
+      "id": "system.key",
+      "header": "SYSTem:KEY",
+      "page": "2-47",
+      "group": "System",
+      "description": "Presses a front-panel key.",
+      "pattern": "SYSTem:KEY",
+      "refused": "remote key presses are forbidden"
+    },
+    {
+      "id": "display.text",
+      "header": "DISPlay[:WINDow]:TEXT[:DATA]",
+      "page": "2-14",
+      "group": "Display",
+      "description": "Shows a message on the display.",
+      "pattern": "DISPlay[:WINDow]:TEXT[:DATA]",
+      "set": {
+        "wire": "DISPLAY:TEXT",
+        "effect": "CONFIGURE",
+        "args": [{"name": "text", "type": "string", "max_len": 48}]
+      }
+    },
+    {
+      "id": "status.operation.instrument.enable",
+      "header": "STATus:OPERation:INSTrument:ENABle",
+      "page": "2-37",
+      "group": "Status",
+      "description": "Queries the operation instrument summary enable register.",
+      "pattern": "STATus:OPERation:INSTrument[:ENABle]",
+      "query": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:ENABLE?",
+        "effect": "PASSIVE",
+        "reply": "line"
+      }
+    },
+    {
+      "id": "status.operation.instrument.event",
+      "header": "STATus:OPERation:INSTrument[:EVENt]",
+      "page": "2-37",
+      "group": "Status",
+      "description": "Reads and clears the operation instrument summary event register.",
+      "pattern": "STATus:OPERation:INSTrument[:EVENt]",
+      "query": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:EVENT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "internal": "read by the worker; it clears the register"
+      }
+    },
+    {
+      "id": "status.isum.condition",
+      "header": "STATus:OPERation:INSTrument:ISUMmary<x>:CONDition",
+      "page": "2-38",
+      "group": "Status",
+      "description": "Queries a channel's operation condition register.",
+      "pattern": "STATus:OPERation:INSTrument:ISUMmary<x>:CONDition",
+      "infixes": {"x": [1, 3]},
+      "query": {
+        "wire": "STATUS:OPERATION:INSTRUMENT:ISUMMARY{x}:CONDITION?",
+        "effect": "PASSIVE",
+        "reply": "line"
+      }
+    },
+    {
+      "id": "voltage.triggered",
+      "header": "[SOURce:]VOLTage:TRIGgered[:IMMediate]",
+      "page": "2-41",
+      "group": "Source",
+      "description": "Sets the voltage applied at the next trigger.",
+      "pattern": "[SOURce:]VOLTage:TRIGgered[:IMMediate]",
+      "set": {
+        "wire": "VOLTAGE:TRIGGERED",
+        "effect": "ENERGIZE",
+        "refused": "triggered levels aren't available in plan 1"
+      }
+    },
+    {
+      "id": "voltage.level.triggered",
+      "header": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement]",
+      "page": "2-41",
+      "group": "Source",
+      "description": "Sets the voltage applied at the next trigger.",
+      "pattern": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement]",
+      "set": {
+        "wire": "VOLTAGE:LEVEL:TRIGGERED",
+        "effect": "ENERGIZE",
+        "refused": "triggered levels aren't available in plan 1"
+      }
+    }
+  ]
+}

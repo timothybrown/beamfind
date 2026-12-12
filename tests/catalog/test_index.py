@@ -1,0 +1,283 @@
+"""The 2230's command index: generated from the programmer manual, for command_search.
+
+The fixtures are synthetic text in the layout of ``pdftotext -layout`` output of the
+programmer manual (Keithley 2220S-907-01 Rev B): ``k2230_page.txt`` has the layout of
+pp. 2-35 to 2-36 (PDF pages 49-50) and ``k2230_groups.txt`` that of the command group
+tables, pp. 2-7 to 2-12 (PDF pages 21-26). They keep the manual's page structure,
+running heads, form feeds, field labels and columns, table heads, command headers,
+groups and page numbers; all their prose was written for the tests.
+"""
+
+import hashlib
+import importlib
+import json
+import sys
+from dataclasses import asdict
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from beamfind.catalog.index import IndexEntry, load_index, query_words, search
+from beamfind.config import ConfigError
+from tools.build_index import build_index, group_table_headers
+
+REPO = Path(__file__).resolve().parents[2]  # never the working directory
+CATALOGS = REPO / "catalogs"
+INDEX = CATALOGS / "keithley2230.index.json"
+HEADER_HASH = CATALOGS / "keithley2230.headers.sha256"
+REVIEW = CATALOGS / "keithley2230.index-review.json"
+FIXTURES = Path(__file__).with_name("fixtures")
+
+ENABLE7 = "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle7"
+NO_COLON = "[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]"
+
+
+def fixture(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def review() -> dict:
+    return json.loads(REVIEW.read_text(encoding="utf-8"))
+
+
+def headers(entries: list[IndexEntry]) -> list[str]:
+    return [e.header for e in entries]
+
+
+def test_tools_package_imports(tmp_path, monkeypatch):
+    # A directory named tools without __init__.py earlier on sys.path, as tests/tools/
+    # will be: the repository's regular package must still win.
+    (tmp_path / "tools").mkdir()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    for name in ("tools", "tools.build_index"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module("tools.build_index")
+    assert Path(module.__file__) == REPO / "tools" / "build_index.py"
+    # A regular package, not a namespace package merged with that directory.
+    assert sys.modules["tools"].__file__ == str(REPO / "tools" / "__init__.py")
+
+
+def test_build_index_parses_a_page():
+    entries = build_index(fixture("k2230_page.txt"))
+    assert headers(entries) == [
+        "[SOURce:]VOLTage:LIMit[:LEVel]",
+        "[SOURce:]VOLTage:LIMit:STATe",
+        "[SOURce:]VOLTage:TRIGgered[:IMMediate]",
+    ]
+    level, state, triggered = entries
+    # STATe's heading is on p. 2-35; its Group and Syntax run onto p. 2-36.
+    assert [level.page, state.page, triggered.page] == ["2-35", "2-35", "2-36"]
+    assert {e.group for e in entries} == {"Source"}
+    # Facts only: the manual's description of a command is never kept.
+    assert asdict(level) == {
+        "header": "[SOURce:]VOLTage:LIMit[:LEVel]",
+        "group": "Source",
+        "page": "2-35",
+    }
+    # The committed index is this parser's output.
+    committed = {e.header: e for e in load_index(INDEX)}
+    assert entries == [committed[e.header] for e in entries]
+
+
+def test_build_index_refuses_an_entry_without_a_group():
+    page = (
+        "Commands Listed in Alphabetical Order\n"
+        "*CLS (No Query Form)\n"
+        "                            Example text for a command with no group.\n"
+        "                  Syntax    *CLS\n"
+        "2-13          Series 2200 Programmer Manual\n"
+        "\f"
+    )
+    with pytest.raises(ValueError, match=r"\*CLS"):
+        build_index(page)
+
+
+def test_index_matches_recorded_header_hash():
+    index = headers(load_index(INDEX))
+    digest, count = HEADER_HASH.read_text(encoding="ascii").splitlines()
+    assert hashlib.sha256("\n".join(sorted(index)).encode()).hexdigest() == digest
+    # The count was checked by hand against the manual's alphabetical list.
+    assert len(index) == int(count) == review()["alphabetical"]
+
+
+def test_alphabetical_and_group_tables_agree():
+    rec = review()
+    fix = rec["corrections"]
+    printed = headers(load_index(INDEX))
+    groups = group_table_headers(fixture("k2230_groups.txt"))
+    # Hand-counted rows of Tables 2-5 to 2-14; three rows are printed twice.
+    assert len(groups) == 74
+    assert [groups[0], groups[-1]] == ["*CLS", "DISPlay[:WINDow]:TEXT:CLEar"]
+    assert groups.count("SYSTem:MODUle?") == 2
+    assert rec["group_tables"] == len(set(groups))
+    # Every correction is of a header one of the lists prints.
+    assert set(fix) <= set(printed) | set(groups)
+    alphabetical = {fix.get(h, h) for h in printed}
+    in_tables = {fix.get(h, h) for h in groups}
+    assert alphabetical - in_tables == set(rec["only_in_alphabetical"])
+    assert in_tables - alphabetical == set(rec["only_in_group_tables"])
+
+
+def test_review_record_is_consistent():
+    rec = review()
+    assert rec["error_rate"] == rec["extraction_errors"] / rec["alphabetical"]
+    assert date.fromisoformat(rec["checked"])
+
+
+def test_typos_kept_as_printed():
+    index = {e.header: e for e in load_index(INDEX)}
+    corrections = review()["corrections"]
+    assert ENABLE7 in index and ENABLE7 in corrections
+    assert index[ENABLE7].page == "2-43"
+    assert corrections[ENABLE7] == "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle"
+    assert NO_COLON in index and NO_COLON in corrections
+    assert index[NO_COLON].page == "2-32"
+
+
+def test_index_includes_couple():
+    assert "INSTrument:COUPle[:TRIGger]" in headers(load_index(INDEX))
+
+
+def test_search_ranks():
+    idx = load_index(INDEX)
+    assert search(idx, "voltage limit")[0].header.startswith("[SOURce:]VOLTage:LIMit")
+
+
+def test_search_counts_each_word_in_each_field():
+    idx = [
+        IndexEntry("B:VOLT", "Source", "2-1"),
+        IndexEntry("A:CURR", "Source", "2-1"),
+        IndexEntry("C:VOLTage", "Source", "2-2"),
+        IndexEntry("D:STATus", "Status", "2-3"),
+    ]
+    descriptions = {
+        "B:VOLT": "sets the level",
+        "A:CURR": "the voltage and current",
+        "C:VOLTage": "sets the voltage",
+        "D:STATus": "nothing to see",
+    }
+    # "volt" is in C's header and description; ties are ordered by header.
+    assert headers(search(idx, "VOLT", descriptions=descriptions)) == [
+        "C:VOLTage",
+        "A:CURR",
+        "B:VOLT",
+    ]
+    assert headers(search(idx, "volt", limit=1, descriptions=descriptions)) == [
+        "C:VOLTage"
+    ]
+    assert headers(search(idx, "status volt;", descriptions=descriptions)) == [
+        "C:VOLTage",
+        "D:STATus",  # header and group
+        "A:CURR",
+        "B:VOLT",
+    ]
+    assert search(idx, "", descriptions=descriptions) == []
+    assert search(idx, "frequency", descriptions=descriptions) == []
+
+
+def test_search_finds_a_word_only_in_a_catalog_description():
+    """The index holds only facts (header, group and page); the catalog's own
+    description of a command is the third field searched, when one is given."""
+    idx = [
+        IndexEntry("*CLS", "Status", "2-13"),
+        IndexEntry("*ESE", "Status", "2-14"),
+        IndexEntry("MEASure:FREQuency?", "Measure", "9-9"),  # not in the catalog
+    ]
+    descriptions = {
+        "*CLS": "Empties the example registers.",
+        "*ESE": "Sets the example mask.",
+    }
+    assert headers(search(idx, "registers", descriptions=descriptions)) == ["*CLS"]
+    assert headers(search(idx, "example", descriptions=descriptions)) == [
+        "*CLS",
+        "*ESE",
+    ]
+    # Without the catalog's descriptions, only headers and groups are searched.
+    assert search(idx, "registers") == []
+    assert headers(search(idx, "status")) == ["*CLS", "*ESE"]
+    # A header the catalog lacks is still found by its header and group.
+    assert headers(search(idx, "measure", descriptions=descriptions)) == [
+        "MEASure:FREQuency?"
+    ]
+
+
+def test_search_keeps_non_ascii_letters_and_skips_short_words():
+    """Ledger carry from Task 7, before command_search exposes it: "μV" was split at
+    the "μ" into "v", and a one-letter word matches nearly every entry. A word is a
+    run of letters and digits in any script; words shorter than MIN_WORD are left
+    out."""
+    idx = [
+        IndexEntry("VOLTage", "Source", "2-1"),
+        IndexEntry("CURRent", "Source", "2-2"),
+        IndexEntry("VOLTage:STEP", "Source", "2-3"),
+    ]
+    descriptions = {
+        "VOLTage": "sets the voltage in V",
+        "CURRent": "sets the current in A",
+        "VOLTage:STEP": "sets the example step, in μV",
+    }
+    assert query_words("μV a VOLT;volt 1 ISUM2") == ["μv", "volt", "isum2"]
+    assert query_words("v a 1 ;") == []
+    # "μV" is one word, found only where "μV" is written, not wherever "v" is.
+    assert headers(search(idx, "μV", descriptions=descriptions)) == ["VOLTage:STEP"]
+    assert search(idx, "v", descriptions=descriptions) == []
+    assert search(idx, "a", descriptions=descriptions) == []
+    assert headers(search(idx, "a curr", descriptions=descriptions)) == ["CURRent"]
+    # In the 2230's index and catalog, "v" was in nearly every entry.
+    full = load_index(INDEX)
+    assert search(full, "v", limit=100) == []
+
+
+MICRO_SIGN = "\N{MICRO SIGN}"  # U+00B5, which keyboards type (macOS Option-M)
+MU = "\N{GREEK SMALL LETTER MU}"  # U+03BC, which the manual's index has
+
+
+def test_search_folds_case_so_the_micro_sign_is_mu():
+    """Task 20's review: case folding, not lower-casing, on both sides, so the micro
+    sign typed finds the mu printed, and an index's micro sign is found by mu."""
+    assert query_words(MICRO_SIGN + "V") == [MU + "v"]
+    idx = [IndexEntry("VOLTage", "Source", "2-1")]
+    printed = {"VOLTage": f"in 1 {MU}V steps"}
+    assert headers(search(idx, MICRO_SIGN + "V", descriptions=printed)) == ["VOLTage"]
+    typed = {"VOLTage": f"in 1 {MICRO_SIGN}V steps"}
+    assert headers(search(idx, MU + "V", descriptions=typed)) == ["VOLTage"]
+    strasse = [IndexEntry("X", "G", "1")]
+    folds = {"X": "die Straße"}  # folds to "strasse"
+    assert headers(search(strasse, "STRASSE", descriptions=folds)) == ["X"]
+    # In a header too.
+    assert headers(search([IndexEntry("STRASSE", "G", "1")], "Straße")) == ["STRASSE"]
+
+
+GOOD_ENTRY = {"header": "*CLS", "group": "Status", "page": "2-13"}
+
+
+def entry_data(**changes) -> dict:
+    return GOOD_ENTRY | changes
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"entries": []},
+        [{k: v for k, v in GOOD_ENTRY.items() if k != "group"}],
+        [entry_data(effect="PASSIVE")],
+        [entry_data(summary="x")],
+        [entry_data(page=13)],
+        [entry_data(), entry_data(page="2-14")],
+    ],
+    ids=[
+        "not-a-list",
+        "missing-field",
+        "extra-field",
+        "summary-field",
+        "number-page",
+        "duplicate",
+    ],
+)
+def test_load_index_refuses_a_bad_file(tmp_path, data):
+    path = tmp_path / "bad.index.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="bad.index.json"):
+        load_index(path)

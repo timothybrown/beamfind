@@ -1,0 +1,1929 @@
+"""The Keithley 2230-30-1 triple supply, simulated (Design 15; plan Task 14).
+
+``Sim2230`` is the instrument every later 2230 test runs against: the driver's, the
+tools' and the safety property's. Its fidelity is a safety property, so it follows
+the bench where the bench has spoken (``docs/Instruments.md``, the 2230 section) and
+the programmer manual (Series 2200 Programming Technical Reference, 2220S-907-01
+Rev B) elsewhere. Its assumptions are in ``SIM_ASSUMPTIONS``, each saying whether the
+bench has settled it. Where it has to guess, it guesses the stricter way: it never
+accepts what the supply might refuse, and never protects what the supply might not.
+
+What it models:
+- **Recognition** from its own command table, written from the manual's syntax and
+  its capitals (the short form), not from the catalog's: a misspelt wire form in the
+  catalog then fails against it. An unrecognised header queues ``170, "Invalid
+  command"`` and gets no reply, so reading after it wedges the sim (``stalled``)
+  until a USBTMC clear, as the supply does. Every ``OUTPut:PON`` form is one of them
+  (ruling R26), and is also recorded in ``pon_received``.
+- **Local mode:** the catalog replies and local ``*CLS`` follow the 2026-12-11
+  16:17Z bench run. Applying -200 to other forms is an extrapolation.
+- **Outputs:** ``OUTPUT:ENABLE?`` reads the enable; ``CHANNEL:OUTPUT?`` reads
+  whether the master and enable are on and the channel has not timed out
+  (bench 2026-12-11 16:29Z and 17:50Z).
+- **Readings:** a resistive load per channel (``loads``, ohms; none is an open
+  circuit) with constant-current limiting, answered in ``%g`` form.
+- **Timers** per channel, run on ``clock``: a live channel's count runs from when it
+  went live, and while its timer is on its deadline is that moment plus the delay set
+  now, so a delay write or TIMER ON moves the deadline, never the start, and one
+  already passed turns the channel off at once (bench 2026-12-12, the four
+  timer-rearm runs). The sim also models **caps** (``VOLTage:LIMit``), setups
+  (``*SAV``, ``*RCL``), the error queue and delayed replies.
+- **Clears** leave the outputs as they were, and each is logged in ``clear_log`` with
+  the channels live then (bench 2026-12-11 16:45Z and 16:46Z).
+- **READ_STB fails with EIO,** as on the bench (ruling R32), so only a driver that
+  reads blind (StbMode.NONE) works against it. ``answers_read_stb=True`` makes a
+  device that answers it, with MAV set once a reply is ready, for tests that need one.
+- **Transitions:** every change to the master, an enable, a setpoint, a cap, a timer
+  setting or a channel's live state, with its origin: the ``server`` (a message), the
+  ``panel`` (a test's front-panel action), a ``timer`` or the ``power``.
+- **Test controls:** ``ignore_next``, ``garble_next``, ``error_on_next`` and
+  ``hold_next``; ``gone`` (unplugged); ``power_cycle()``; and the test-only
+  ``kill_after`` and ``stall_after`` for the cross-process tests.
+
+A control's prefix, like ``reply_delay_s``'s, matches a message that starts with it
+as sent, or with each header word in its long form (``VOLT 5`` matches ``VOLTAGE``).
+A message takes its controls when it arrives, so one set while it is held applies to
+the next matching message.
+
+Timers are evaluated whenever the sim is used: by ``handle``, the port's reads,
+``live``, ``measured``, ``tick`` and the panel actions. After advancing a
+fake clock, call ``tick()`` (or ``live()``) before reading ``transitions``.
+"""
+
+import errno
+import json
+import math
+import os
+import re
+import signal
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from beamfind.sim.kernel import SimDevice
+from beamfind.transports.usbtmc import MAV
+
+CHANNELS = ("CH1", "CH2", "CH3")
+# *IDN?'s third field for a sim given no serial, a placeholder: a simulated unit
+# takes its bench file's instrument_serial.
+SERIAL = "1234567"
+IDN = f"Keithley instruments, 2230-30-1, {SERIAL}, 1.15-1.03"  # Instruments, 2026-12-09
+VERSION = "1991.1"  # SYSTEM:VERSION? (probe, 2026-12-10)
+MODULE = "6300  , 1.03"  # SYSTEM:MODULE?, with its two spaces (probe, 2026-12-10)
+NO_TEXT = "No Text Data!"  # DISPLAY:TEXT? with no text set (probe, 2026-12-10)
+GARBLED = "?#!"
+
+# Each channel's range. A never-set cap reads 30.1 V on CH1 and CH2 and 6.1 V on CH3
+# (bench, 2026-12-10), taken as the most each can be set to; the currents are the
+# 2230-30-1's nameplate.
+VOLTS_MAX = {"CH1": 30.1, "CH2": 30.1, "CH3": 6.1}
+AMPS_MAX = {"CH1": 1.5, "CH2": 1.5, "CH3": 5.0}
+TIMER_MIN_S, TIMER_MAX_S = 0.01, 60000.0  # OUTPut:TIMer:DELay (p. 2-31)
+TEXT_MAX = 48  # DISPlay:TEXT (p. 2-14)
+SLOTS = range(1, 31)  # *SAV and *RCL (p. 2-23, 2-24)
+ERROR_QUEUE_SIZE = 32  # p. 3-9
+
+# How long a reply takes to become ready, per prefix: MEASure about 0.66 s on the
+# bench, FETCh 4 ms (Instruments).
+DEFAULT_REPLY_DELAY_S = {"MEASURE": 0.66}
+HOLD_LIMIT_S = 10.0  # the longest a hold_next waits for its release
+STALL_S = 60  # stall_after's real-time sleep
+
+# The default setup (p. C-1), restored by *RST and by a power cycle with POSetup RST.
+DEFAULT_VOLTS = 1.0
+DEFAULT_AMPS = 0.1
+DEFAULT_TIMER_S = 60.0
+
+# Standard Event Status Register bits (p. 3-4) and Status Byte bits (p. 3-3).
+OPC, QYE, DDE, EXE, CME, PON = 0x01, 0x04, 0x08, 0x10, 0x20, 0x80
+EAV, ESB, RQS = 0x04, 0x20, 0x40
+# Operation condition bits (p. 3-5): output on, constant current, constant voltage.
+COND_ON, COND_CC, COND_CV = 0x08, 0x02, 0x01
+
+COMBINE_MODES = ("NONE", "SERIES", "PARALLEL", "TRACK")
+PAIRED_MODE_REPLIES = {"SERIES": "Series", "PARALLEL": "Parallel"}
+
+NO_ERROR = '0, "No error"'
+INVALID = (170, "Invalid command")  # fw 1.15-1.03's text (bench, 2026-12-10)
+EXECUTION = (-200, "Execution error")  # bench run 1
+INTERRUPTED = (-410, "Query INTERRUPTED")  # bench, 2026-12-10
+OVERFLOW = (-350, "Queue overflow")  # the brief's text (p. 3-9)
+# The manual's texts (tables 3-10, 3-11); the firmware's weren't seen.
+BAD_SUFFIX = (114, "Numeric suffix is invalid value")
+WRONG_TYPE = (140, "Wrong type of parameter(s)")
+WRONG_COUNT = (150, "Wrong number of parameters")
+UNMATCHED_QUOTE = (160, "Unmatched quotation mark in parameters (single/double)")
+TOO_LONG = (191, "Too many char")
+CONFLICT = (-221, "Settings conflict")
+OUT_OF_RANGE = (-222, "Data out of range")
+
+SIM_ASSUMPTIONS: list[str] = [
+    (
+        "Local mode: the bench found 47 of 81 query forms answered, with"
+        " selected-channel queries reading the panel's channel. The other catalog"
+        " forms got no reply and queued -200. A read without a reply wedges the"
+        " transport. Local *CLS leaves earlier errors queued; the -200 the sim also"
+        " queues for it is its own assumption."
+        " Settled on the bench (2026-12-11 16:17Z)."
+    ),
+    (
+        "Other local forms: the sim extrapolates -200 to unrecognised queries and"
+        " to settings generally, with SYSTem:REMote and SYSTem:LOCal accepted."
+        " The bench also saw selection, setpoint and output writes refused in local."
+        " On 2026-12-09 *OPT? got no reply and left the error queue empty, with"
+        " its mode unrecorded. Not yet settled on the bench."
+    ),
+    (
+        "Every OUTPut:PON form, set or query, is unrecognised in remote: 170, no"
+        " reply and no change. The sim uses the same -200 for"
+        " local PON queries as for other unanswered local queries. The bench"
+        " excluded PON from the 2026-12-11 16:17Z matrix and has exercised only"
+        " its query forms in remote. Not yet settled on the bench."
+    ),
+    (
+        "CHANnel:OUTPut and OUTPut:ENABle both set the enable in the sim."
+        " The bench used only OUTPut:ENABle as a setting (bench 2026-12-11 17:50Z)."
+        " The driver does not send the CHANnel:OUTPut setting."
+        " Not yet settled on the bench."
+    ),
+    (
+        "A channel is live when the master and enable are on and its timer has"
+        " not expired since it went live. CHANnel:OUTPut? follows the live state."
+        " Settled on the bench (2026-12-11 16:29Z and 17:50Z)."
+    ),
+    (
+        "A disabled channel's timer does not start at master-on."
+        " Settled on the bench (2026-12-11 17:50Z)."
+    ),
+    (
+        "Live-edge timer start: the sim starts an armed timer when its channel"
+        " goes live. The panel enable about 7.9 s after master-on is inferred"
+        " from the 30 s timer's expiry near 38 s (bench 2026-12-11 17:50Z)."
+        " The run did not observe the enable time. Not yet settled on the bench."
+    ),
+    (
+        "Timer expiry: expiry leaves its enable set but switches"
+        " its live output off, and switches the master off if no output remains"
+        " live. Settled on the bench (2026-12-11 16:29Z and 17:50Z)."
+    ),
+    (
+        "Rearming after expiry: the sim lets a timed-out channel go live again on"
+        " a rising master edge, or on a rising enable edge with the master on;"
+        " the bench hasn't tested those edges, nor same-value OUTPut or OUTPut:ENABle"
+        " writes, which don't rearm it here. Setpoint writes don't relight it: the"
+        " same voltage, a current and a changed voltage each applied, with the"
+        " master on, and the channel stayed off (bench 2026-12-12 13:10:54Z,"
+        " relight). Extrapolated from that run: APPLy (VOLTage and CURRent with a"
+        " selection, p. 2-25) doesn't relight it either, nor does a timer write"
+        " (OUTPut:TIMer:DELay or OUTPut:TIMer) on it. Not yet settled on the bench."
+    ),
+    (
+        "The sim's panel Output key can turn the master on with all channels"
+        " disabled. Remote OUTPUT ON is ignored in that state (bench 2026-12-11"
+        " 16:37Z); the panel path was not tested. Not yet settled on the bench."
+    ),
+    (
+        "A live channel's timer counts from when the channel went live: while the"
+        " timer is on, its deadline is that moment plus the delay set now. A delay"
+        " write or TIMER ON recomputes the deadline and never restarts the count:"
+        " the same delay, a shorter one, a longer one, and TIMER OFF then ON all"
+        " kept the original start, and a delay shorter than the time already live"
+        " turned the channel off at once, as an expiry does (the four timer-rearm"
+        " runs, each on a channel whose timer was on when it went live; the sim"
+        " also turns it off at once for a delay equal to that time, untested);"
+        " a setpoint write alone didn't restart it either. Settled on the"
+        " bench (2026-12-11 16:29Z and 2026-12-12 12:57Z to 13:07Z)."
+    ),
+    (
+        "A channel that went live with its timer off, then had TIMER ON written: the"
+        " sim counts from when it went live, as the toggle run suggests;"
+        " timer_on_starts_count=True starts the count at that TIMER ON instead"
+        " (later toggles resume it). Not yet settled: the bench hasn't tried it."
+    ),
+    (
+        "A VOLTage (or APPLy) above an active cap is refused with -222: p. 2-35 says"
+        " the cap limits what can be programmed; the firmware's error wasn't seen. A"
+        " cap acts only while its state is on: one lowered or turned on below a live"
+        " channel's setpoint lowers that setpoint and the output. A"
+        " channel that isn't live keeps a setpoint above its cap, and turning it on"
+        " doesn't clamp it. The panel's V-set is held to an active cap. Not yet"
+        " settled on the bench."
+    ),
+    (
+        "Ranges: 0 to 30.1 V on CH1 and CH2 and 0 to 6.1 V on CH3 (what a never-set"
+        " cap reads, taken as each channel's maximum); 0 to 1.5 A, 1.5 A and 5 A (the"
+        " nameplate); a timer delay of 0.01 to 60000 s (p. 2-31), kept as sent."
+        " Setpoints are quantized first; outside a range, -222. Each channel has its"
+        " own STEP values. Not yet settled on the bench."
+    ),
+    (
+        "Only plain NRf numbers are taken: MIN, MAX, DEF, UP, DOWN and unit suffixes,"
+        " which the manual allows, are refused with 140, since the server never sends"
+        " them. Booleans are 0, 1, ON or OFF; OUTPut:ENABle"
+        " takes 0 or 1 (p. 2-29); a string is quoted, at most 48 characters, else"
+        " 191. Not yet settled on the bench."
+    ),
+    (
+        "Argument errors: a wrong count queues 150, a wrong type 140, an unmatched"
+        " quote 160, a value out of range -222 and a numeric suffix other than 1 to 3"
+        " 114 (the manual's codes and texts, tables 3-10 and 3-11: the firmware's 170"
+        " text differs from the manual's, so these may too), and the command has no"
+        " effect. A query with an argument error gives no reply, so the read wedges."
+        " Not yet settled on the bench."
+    ),
+    (
+        "Also unrecognised (170; a query wedges): a set form of a query-only header,"
+        " a query of a set-only one, a bare header that matches two commands"
+        " (STATus:OPERation:INSTrument?), a header without its numeric suffix, and a"
+        " chained message (';', p. 2-5), which the server never sends. Not yet"
+        " settled on the bench."
+    ),
+    (
+        "Not modelled, so answered as unrecognised (170; a query wedges): *TRG,"
+        " TRIGger, *TST?, SYSTem:KEY, INSTrument:COUPle's set and the triggered-level"
+        " sets, all refused by the catalog. INSTrument:COUPle? therefore reads NONE"
+        " and the triggered levels read 0, as found on the bench. Not yet settled"
+        " on the bench."
+    ),
+    (
+        "A reply queues behind an unread one (as ScriptedDevice"
+        " does), though the manual says each new message empties the output queue (p."
+        " 3-9). Not yet settled on the bench."
+    ),
+    (
+        "READ_STB fails with EIO and changes nothing. The bench saw it fail"
+        " once, after *IDN?, and that it always"
+        " fails is the assumption. answers_read_stb=True gives a device that answers"
+        " it, with MAV set once a reply is ready: more permissive than the supply,"
+        " for tests only. Not yet settled on the bench."
+    ),
+    (
+        'Status: the sim queues -350, "Queue overflow" as the 32nd entry. Page 3-9'
+        ' says the 32nd event becomes event code 350, "Queue Overflow"; table 3-12'
+        ' gives -350 as "Too many errors", the text the bench read when the queue'
+        " overflowed (2026-12-11 16:17Z). Errors set *ESR? bits by class (p. 3-4),"
+        " and *STB? has EAV, MAV, ESB and the summary bit (p. 3-3). The"
+        " operation and questionable event registers aren't latched, the questionable"
+        " conditions read 0, and the operation conditions are computed (on, CC, CV)."
+        " Not yet settled on the bench."
+    ),
+    (
+        "*SAV and *RCL store and restore setpoints, enables, caps and timer settings"
+        " (user manual p. 17 lists setpoints and protection settings; the enables are"
+        " assumed). Both are refused with -221 in a combined mode (user manual p. 9),"
+        " and *RCL of an empty slot with -200. *RST restores the default setup (p."
+        " C-1) and leaves the enables. A setup recalled on a live channel moves its"
+        " timer's deadline as a delay or TIMER ON write does, never its count's"
+        " start (extrapolated from the 2026-12-12 timer-rearm runs). Not yet settled"
+        " on the bench."
+    ),
+    (
+        "APPLy selects its channel (p. 2-25: it replaces INST, VOLT and CURR) and"
+        " takes exactly three arguments. Not yet settled on the bench."
+    ),
+    (
+        "Combined mode readbacks: INSTrument:COMbine? replies Series, Parallel or"
+        " NONE. In Series and Parallel, selecting CH2 is ignored without error,"
+        " MEASure:VOLTage? CH2 is silent without error and ALL repeats CH1's"
+        " voltage in the CH2 slot (the first run); MEASure:CURRent? CH1, CH3 and"
+        " ALL reply, ALL repeating CH1's current in the CH2 slot, without error"
+        " (the second). Both runs had the outputs off. Settled on the bench"
+        " (2026-12-11 16:23:51Z and 2026-12-12 13:14:40Z)."
+    ),
+    (
+        "Paired-mode extrapolations: MEASure:CURRent? CH2 is assumed silent"
+        " without error, like voltage: neither combined-reads run sent it. The sim"
+        " also assumes the observed readings behave the same with outputs on (both"
+        " runs had them off), that entering a paired mode moves a CH2 selection to"
+        " CH1, and that CH3 remains selectable. Not yet settled on the bench."
+    ),
+    (
+        "Leaving combined mode at the panel: on any transition to NONE, the sim"
+        " sets both CH1 and CH2 caps to 10.5 V and disables them, copies CH1 voltage"
+        " to CH2 and CH2 current to CH1, and enables CH2. The single bench run"
+        " went Series, Parallel, NONE (2026-12-11 16:23:51Z). Which step caused"
+        " each change is unknown. The sim does not model combined circuit"
+        " behavior. Not yet settled on the bench."
+    ),
+    (
+        "The front panel's actions work in remote mode too: the worst case, in which"
+        " the user can change anything at any time. At the bench (2026-12-11) the"
+        " real 2230's panel stayed locked in remote mode, the Output key included,"
+        " except for Menu, which returned it to local (press_menu); the sim keeps"
+        " every panel action working in remote"
+        " mode on purpose, as the worst case. SYSTem:RWLock in remote mode keeps it,"
+        " and the panel lock isn't modelled; in local mode it has no effect (p. 2-48)"
+        " and, like every setting there, queues -200. Not yet settled on the bench."
+    ),
+    (
+        "A replug keeps every setting, remote mode and a wedge; only queued replies"
+        " are lost, and a message held (hold_next) across it is applied as usual,"
+        " since the supply stayed powered with the bytes it had received. The bench"
+        " hasn't unplugged a powered supply; it has seen the USB connection drop and"
+        " the supply enumerate again at a power cycle (2026-12-11 16:50Z). A power"
+        " cycle: the outputs drop, and the settings are kept with SYSTem:POSetup"
+        " RCL0, as the Power-on output entry has it from the bench, or reset to the"
+        " default setup with RST (p. C-1), which the bench hasn't tried. The rest is"
+        " assumed: after it, remote off, CH1 selected, the error queue empty, *ESR?"
+        " PON, no display text, and *ESE and *SRE kept unless *PSC is 1 (p. 2-14); a"
+        " message held across a power cycle is lost. Not yet settled on the bench."
+    ),
+    (
+        "Power-on output: every output comes up off, the master with it, whatever"
+        " was on before. With RCL0, setpoints, caps, enables and timer arming"
+        " survive. output_recall=True is the test-only branch for a different"
+        " instrument; it restores the master without starting a timer. Settled on"
+        " the bench (2026-12-11 16:50Z)."
+    ),
+    (
+        "A new sim: every channel disabled, at 1 V and 0.1 A, with its timer off at"
+        " 60 s and its cap at the maximum and off (p. C-1); the master off, local"
+        " mode, CH1 selected; *ESE 60, *SRE 48 and *PSC 0, as found on the bench. The"
+        " factory default enables every channel (user manual p. 18) and the bench"
+        " found CH1 and CH2 enabled. Every channel off is the conservative start, and"
+        " the tool tests assume CH2 starts disabled (with CH2 enabled, every preview"
+        " would list it): tests enable what they need. Not yet settled on the bench."
+    ),
+    (
+        "Readings are exact, with no noise and no settling time: on purpose, the sim"
+        " reads an output that goes off as exactly 0 at once, and a channel without a"
+        " load draws nothing. The bench measured otherwise: with the outputs off,"
+        " each channel read under 1 mV, with about 0.1 to 0.3 mA of reading offset"
+        " (2026-12-10 and 2026-12-11); CH2 read 0.75 V for a moment after the master"
+        " went off, discharging into the scope (2026-12-10); and the first reading,"
+        " 1.1 s after a turn-on, had already settled (2026-12-11). FETCh reads the"
+        " same values as MEASure, at once (the bench saw 4 ms); MEASure's reply"
+        " takes 0.66 s, as on the bench (2026-12-09). Settled on the bench"
+        " (2026-12-09, 2026-12-10 and 2026-12-11)."
+    ),
+    (
+        "The USBTMC clear keeps the error queue and queues -410 when it drops a"
+        " queued reply (bench 2026-12-10). The 2026-12-11 16:17Z local-query run"
+        " retained errors across clears and observed overflow. The sim uses"
+        " the manual's queue capacity; the firmware's exact overflow handling"
+        " was not isolated. Not yet settled on the bench."
+    ),
+    (
+        "A USBTMC clear leaves live outputs, enables and readings unchanged (the"
+        " two live-clear runs, which didn't read the setpoints back: the sim keeps"
+        " them too), and preserves remote mode (REM stayed lit through those runs,"
+        " and a probe with the outputs off). Every clear logs the time and live"
+        " channels."
+        " Settled on the bench (2026-12-11 16:45Z, 16:46Z and 16:50Z)."
+    ),
+    (
+        "Single-quoted display text: the sim assumes single-quote delimiters are"
+        " accepted and behave like double quotes. Not yet settled on the bench."
+    ),
+]
+
+Origin = Literal["server", "panel", "timer", "power"]
+
+
+@dataclass(frozen=True)
+class Transition:
+    """One change, at ``t`` on the sim's clock. ``channel`` is None for the master."""
+
+    t: float
+    origin: Origin
+    channel: str | None
+    field: str
+    old: Any
+    new: Any
+
+
+@dataclass
+class ChannelState:
+    """One channel's settings, and its timer's state on the sim's clock:
+    ``live_since``, when it went live (None while it isn't); ``timer_start``, when its
+    count started (its live edge; with ``timer_on_starts_count``, the first TIMER ON
+    after a live edge with the timer off; None while no count runs); and
+    ``timer_deadline``, ``timer_start`` plus the delay set now while the timer is on,
+    or None."""
+
+    volts: float = DEFAULT_VOLTS
+    amps: float = DEFAULT_AMPS
+    enabled: bool = False
+    vlimit: float = 30.1
+    vlimit_on: bool = False
+    timer_on: bool = False
+    timer_delay: float = DEFAULT_TIMER_S
+    timer_deadline: float | None = None
+    live_since: float | None = None
+    timer_start: float | None = None
+    volts_step: float = 0.001  # VOLTAGE:STEP? and CURRENT:STEP? (probe, 2026-12-10)
+    amps_step: float = 0.001
+    timed_out: bool = False  # volatile; never part of a saved setup
+
+
+# The fields *SAV stores and *RCL restores, per channel.
+SETUP_FIELDS = ("volts", "amps", "enabled", "vlimit", "vlimit_on", "timer_on")
+SETUP_FIELDS += ("timer_delay",)
+
+
+class _Refused(Exception):
+    """The command fails with this error and has no effect (and no reply)."""
+
+    def __init__(self, error: tuple[int, str]) -> None:
+        super().__init__(error)
+        self.code, self.text = error
+
+
+# --- The command table ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Node:
+    mnemonic: str  # as the manual prints it: capitals are the short form
+    optional: bool
+    suffix: bool  # takes a numeric suffix (<x>)
+
+    @property
+    def long(self) -> str:
+        return self.mnemonic.upper()
+
+    def spells(self, word: str) -> bool:
+        word = word.upper()
+        return word == self.long or word == re.sub("[a-z]", "", self.mnemonic)
+
+
+_PATTERN = re.compile(
+    r"(\[[A-Z][A-Za-z]*:\])?[A-Z][A-Za-z]*(<x>)?"
+    r"(\[:[A-Z][A-Za-z]*\]|:[A-Z][A-Za-z]*(<x>)?)*"
+)
+_PATTERN_NODE = re.compile(r"\[:?([A-Za-z]+):?\]|([A-Za-z]+)(<x>)?")
+_SUFFIXED = re.compile(r"([A-Za-z]+)(\d{1,6})")
+
+
+def _nodes(pattern: str) -> tuple[_Node, ...]:
+    if not _PATTERN.fullmatch(pattern):
+        raise ValueError(f"not a pattern: {pattern!r}")
+    return tuple(
+        _Node(m[1] or m[2], m[1] is not None, m[3] is not None)
+        for m in _PATTERN_NODE.finditer(pattern)
+    )
+
+
+def _match(
+    nodes: tuple[_Node, ...], words: list[str]
+) -> tuple[list[str], int | None] | None:
+    """Each word's long form, and the numeric suffix, if ``words`` spell ``nodes``."""
+    if not nodes:
+        return ([], None) if not words else None
+    node, rest = nodes[0], nodes[1:]
+    if words:
+        word, suffix = words[0], None
+        if node.suffix:
+            m = _SUFFIXED.fullmatch(word)
+            spelt = m is not None and node.spells(m[1])
+            suffix = int(m[2]) if spelt else None
+        else:
+            spelt = node.spells(word)
+        if spelt and (tail := _match(rest, words[1:])) is not None:
+            long = node.long + ("" if suffix is None else str(suffix))
+            return [long, *tail[0]], suffix if suffix is not None else tail[1]
+    return _match(rest, words) if node.optional else None
+
+
+# A handler is a method name and any fixed arguments after the call.
+Handler = tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _Command:
+    pattern: str
+    set: Handler | None
+    query: Handler | None
+    local: bool = False  # a set that takes effect in local mode too
+
+    @property
+    def nodes(self) -> tuple[_Node, ...]:
+        return _nodes(self.pattern)
+
+
+def _c(
+    pattern: str,
+    on_set: str | Handler | None,
+    on_query: str | Handler | None,
+    local: bool = False,
+) -> _Command:
+    def handler(given: str | Handler | None) -> Handler | None:
+        return (given,) if isinstance(given, str) else given
+
+    return _Command(pattern, handler(on_set), handler(on_query), local)
+
+
+_COMMON = {
+    # p. 2-13 to 2-50. *TRG and *TST? aren't modelled (SIM_ASSUMPTIONS).
+    "*CLS": _c("*CLS", "_cls", None),
+    "*ESE": _c("*ESE", "_set_ese", "_ese"),
+    "*ESR": _c("*ESR", None, "_esr"),
+    "*IDN": _c("*IDN", None, "_idn"),
+    "*OPC": _c("*OPC", "_set_opc", "_opc"),
+    "*PSC": _c("*PSC", "_set_psc", "_psc"),
+    "*RCL": _c("*RCL", "_rcl", None),
+    "*RST": _c("*RST", "_rst", None),
+    "*SAV": _c("*SAV", "_sav", None),
+    "*SRE": _c("*SRE", "_set_sre", "_sre"),
+    "*STB": _c("*STB", None, "_stb_query"),
+    "*WAI": _c("*WAI", "_wai", None),
+}
+
+_OPER = "STATus:OPERation"
+_QUES = "STATus:QUEStionable"
+_TABLE = [
+    # Written from the manual's syntax lines, with its misprints corrected as the
+    # catalog's descriptions explain (p. 2-25 CHANnel:OUTPut, p. 2-32 [:IMMediate],
+    # p. 2-44 QUEStionable, APPLy). TRIGger, SYSTem:KEY and the trigger sets aren't
+    # modelled (SIM_ASSUMPTIONS).
+    _c("DISPlay[:WINDow][:STATe]", "_set_display", "_display"),
+    _c("DISPlay[:WINDow]:TEXT[:DATA]", "_set_text", "_text"),
+    _c("DISPlay[:WINDow]:TEXT:CLEar", "_clear_text", None),
+    _c("FETCh[:SCALar]:CURRent[:DC]", None, ("_reading", "amps")),
+    _c("FETCh[:SCALar]:VOLTage[:DC]", None, ("_reading", "volts")),
+    _c("FETCh[:SCALar]:POWer[:DC]", None, ("_reading", "watts")),
+    _c("MEASure[:SCALar]:CURRent[:DC]", None, ("_reading", "amps", True)),
+    _c("MEASure[:SCALar]:POWer[:DC]", None, ("_reading", "watts")),
+    _c("MEASure[:SCALar][:VOLTage][:DC]", None, ("_reading", "volts", True)),
+    _c("INSTrument:COMbine", None, "_combine"),
+    _c("INSTrument:COMbine:OFF", ("_set_combine", "NONE"), None),
+    _c("INSTrument:COMbine:PARAllel", ("_set_combine", "PARALLEL"), None),
+    _c("INSTrument:COMbine:SERies", ("_set_combine", "SERIES"), None),
+    _c("INSTrument:COMbine:TRACk", ("_set_combine", "TRACK"), None),
+    _c("INSTrument:COUPle[:TRIGger]", None, ("_constant", "NONE")),
+    _c("INSTrument:SELect", "_set_select", "_select"),
+    _c("[SOURce:]APPLy", "_apply", None),
+    _c("[SOURce:]CHANnel:OUTPut[:STATe]", "_set_channel_output", "_channel_output"),
+    _c("[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]", "_set_amps", "_amps"),
+    _c(
+        "[SOURce:]CURRent[:LEVel]:UP[:IMMediate][:AMPLitude]",
+        ("_step", "amps", 1),
+        None,
+    ),
+    _c(
+        "[SOURce:]CURRent[:LEVel]:DOWN[:IMMediate][:AMPLitude]",
+        ("_step", "amps", -1),
+        None,
+    ),
+    _c(
+        "[SOURce:]CURRent[:LEVel][:IMMediate]:STEP[:INCRement]",
+        ("_set_step", "amps"),
+        ("_get_step", "amps"),
+    ),
+    _c("[SOURce:]CURRent:TRIGgered[:IMMediate]", None, ("_constant", "0")),
+    _c("[SOURce:]OUTPut:ENABle", "_set_enable", "_enable"),
+    _c(
+        "[SOURce:]OUTPut:PARallel[:STATe]",
+        ("_set_mode", "PARALLEL"),
+        ("_mode", "PARALLEL"),
+    ),
+    _c("[SOURce:]OUTPut:SERies", ("_set_mode", "SERIES"), ("_mode", "SERIES")),
+    _c("[SOURce:]OUTPut[:STATe][:ALL]", "_set_master", "_master"),
+    _c("[SOURce:]OUTPut:TIMer:DELay", "_set_timer_delay", "_timer_delay"),
+    _c("[SOURce:]OUTPut:TIMer[:STATe]", "_set_timer", "_timer"),
+    _c("[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]", "_set_volts", "_volts"),
+    _c(
+        "[SOURce:]VOLTage[:LEVel]:UP[:IMMediate][:AMPLitude]",
+        ("_step", "volts", 1),
+        None,
+    ),
+    _c(
+        "[SOURce:]VOLTage[:LEVel]:DOWN[:IMMediate][:AMPLitude]",
+        ("_step", "volts", -1),
+        None,
+    ),
+    _c(
+        "[SOURce:]VOLTage[:LEVel][:IMMediate]:STEP[:INCRement]",
+        ("_set_step", "volts"),
+        ("_get_step", "volts"),
+    ),
+    # Also every spelling of [SOURce:]VOLTage:TRIGgered[:IMMediate] (p. 2-36).
+    _c(
+        "[SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement]",
+        None,
+        ("_constant", "0"),
+    ),
+    _c("[SOURce:]VOLTage:LIMit[:LEVel]", "_set_vlimit", "_vlimit"),
+    _c("[SOURce:]VOLTage:LIMit:STATe", "_set_vlimit_state", "_vlimit_state"),
+    _c(
+        f"{_OPER}:ENABle",
+        ("_set_register", "oper.enable"),
+        ("_register", "oper.enable"),
+    ),
+    _c(f"{_OPER}[:EVENt]", None, ("_event", "oper.event")),
+    # Printed query only (p. 2-38), though table 2-5 calls it a set too.
+    _c(f"{_OPER}:INSTrument[:ENABle]", None, ("_register", "oper.inst.enable")),
+    _c(f"{_OPER}:INSTrument[:EVENt]", None, ("_event", "oper.inst.event")),
+    _c(f"{_OPER}:INSTrument:ISUMmary<x>:CONDition", None, "_condition"),
+    _c(
+        f"{_OPER}:INSTrument:ISUMmary<x>:ENABle",
+        ("_set_register", "oper.isum{x}.enable"),
+        ("_register", "oper.isum{x}.enable"),
+    ),
+    _c(
+        f"{_OPER}:INSTrument:ISUMmary<x>[:EVENt]",
+        None,
+        ("_event", "oper.isum{x}.event"),
+    ),
+    _c(
+        f"{_QUES}:ENABle",
+        ("_set_register", "ques.enable"),
+        ("_register", "ques.enable"),
+    ),
+    _c(f"{_QUES}[:EVENt]", None, ("_event", "ques.event")),
+    _c(
+        f"{_QUES}:INSTrument:ENABle",
+        ("_set_register", "ques.inst.enable"),
+        ("_register", "ques.inst.enable"),
+    ),
+    _c(f"{_QUES}:INSTrument[:EVENt]", None, ("_event", "ques.inst.event")),
+    _c(f"{_QUES}:INSTrument:ISUMmary<x>:CONDition", None, ("_constant", "0")),
+    _c(
+        f"{_QUES}:INSTrument:ISUMmary<x>:ENABle",
+        ("_set_register", "ques.isum{x}.enable"),
+        ("_register", "ques.isum{x}.enable"),
+    ),
+    _c(
+        f"{_QUES}:INSTrument:ISUMmary<x>[:EVENt]",
+        None,
+        ("_event", "ques.isum{x}.event"),
+    ),
+    _c("SYSTem:ERRor", None, "_error"),
+    _c("SYSTem:LOCal", ("_set_remote", False), None, local=True),
+    _c("SYSTem:MODUle", None, ("_constant", MODULE)),
+    _c("SYSTem:POSetup", "_set_posetup", "_posetup"),
+    _c("SYSTem:REMote", ("_set_remote", True), None, local=True),
+    _c("SYSTem:RWLock", ("_set_remote", True), None),
+    _c("SYSTem:VERSion", None, ("_constant", VERSION)),
+]
+_TABLE_NODES = [(command, command.nodes) for command in _TABLE]
+# fw 1.15-1.03 doesn't implement it (ruling R26): every form is unrecognised.
+_PON_NODES = _nodes("[SOURce:]OUTPut:PON[:STATe]")
+
+# Bench 2026-12-11 16:17Z (R67): the 47 answering query wires, grouped by
+# command and, for FETCH/MEASURE, the four tested channel arguments.
+_BY_PATTERN = {command.pattern: command for command in _TABLE}
+_LOCAL_QUERIES = {_COMMON["*IDN"], _COMMON["*OPC"]} | {
+    _BY_PATTERN[pattern]
+    for pattern in (
+        "[SOURce:]CHANnel:OUTPut[:STATe]",
+        "[SOURce:]CURRent[:LEVel][:IMMediate]:STEP[:INCRement]",
+        "[SOURce:]CURRent:TRIGgered[:IMMediate]",
+        "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+        "INSTrument:COMbine",
+        "INSTrument:COUPle[:TRIGger]",
+        "INSTrument:SELect",
+        "[SOURce:]OUTPut:ENABle",
+        "[SOURce:]OUTPut:PARallel[:STATe]",
+        "[SOURce:]OUTPut:SERies",
+        "[SOURce:]OUTPut:TIMer:DELay",
+        "[SOURce:]OUTPut:TIMer[:STATe]",
+        "[SOURce:]OUTPut[:STATe][:ALL]",
+        "SYSTem:ERRor",
+        "SYSTem:MODUle",
+        "SYSTem:POSetup",
+        "SYSTem:VERSion",
+        "[SOURce:]VOLTage:LIMit:STATe",
+        "[SOURce:]VOLTage:LIMit[:LEVel]",
+        "[SOURce:]VOLTage[:LEVel][:IMMediate]:STEP[:INCRement]",
+        "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+    )
+}
+_LOCAL_READINGS = {
+    _BY_PATTERN[pattern]
+    for pattern in (
+        "FETCh[:SCALar]:CURRent[:DC]",
+        "FETCh[:SCALar]:VOLTage[:DC]",
+        "FETCh[:SCALar]:POWer[:DC]",
+        "MEASure[:SCALar]:CURRent[:DC]",
+        "MEASure[:SCALar][:VOLTage][:DC]",
+        "MEASure[:SCALar]:POWer[:DC]",
+    )
+}
+# Of the state file: 2 added the queued replies and clear_log; 3 each channel's
+# live_since and timer_start (a version 2 file is migrated: _from_version_2).
+STATE_VERSION = 3
+
+
+def _from_version_2(state: dict) -> dict:
+    """A version 2 state file (the previous release's, before the bench's timer
+    model) as version 3. A live channel's count starts at its last recorded live
+    edge, as version 2's own count did when its timer was on, and its deadline is
+    that plus its delay, as the model has it; a live channel with no recorded edge
+    gets no count (none it could vouch for, and the sim never protects what the
+    supply might not); a channel not live, none."""
+    state = dict(state)
+    master = state["master"]
+    edges: dict[str, float] = {}
+    for t in state["transitions"]:
+        if t["field"] == "live" and t["new"] and t["channel"] is not None:
+            edges[t["channel"]] = t["t"]
+    channels = {}
+    for ch, saved in state["channels"].items():
+        s = dict(saved)
+        live = master and s["enabled"] and not s["timed_out"]
+        start = edges.get(ch) if live else None
+        s["live_since"] = s["timer_start"] = start
+        s["timer_deadline"] = (
+            start + s["timer_delay"] if start is not None and s["timer_on"] else None
+        )
+        channels[ch] = s
+    state["channels"] = channels
+    state["version"] = STATE_VERSION
+    return state
+
+
+# --- Messages ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Message:
+    text: str  # as received, without its LF
+    empty: bool = False  # white space only: ignored (p. 2-2)
+    query: bool = False
+    command: _Command | None = None  # None: unrecognised
+    suffix: int | None = None
+    long: str | None = None  # the text with each header word in its long form
+    args: tuple[str, ...] = ()
+    unmatched_quote: bool = False
+    pon: bool = False  # an OUTPut:PON form (in any unit of a chained message)
+
+    def matches(self, prefix: str) -> bool:
+        return self.text.startswith(prefix) or (
+            self.long is not None and self.long.startswith(prefix)
+        )
+
+
+def _split(text: str, separator: str) -> tuple[list[str], bool]:
+    """``text`` split at ``separator`` outside quoted strings, in which a doubled
+    quote stands for one; and whether a quote is left open."""
+    parts: list[str] = []
+    current: list[str] = []
+    quote = None
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if quote is None and char == separator:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+            if quote is None and char in "\"'":
+                quote = char
+            elif char == quote:
+                if text[i + 1 : i + 2] == quote:
+                    current.append(quote)
+                    i += 1
+                else:
+                    quote = None
+        i += 1
+    parts.append("".join(current))
+    return parts, quote is not None
+
+
+def _header(unit: str) -> tuple[str, str]:
+    """A message unit's header and the text of its arguments."""
+    m = re.match(r"\s*(\S*)\s*(.*?)\s*$", unit, re.DOTALL)
+    assert m is not None
+    return m[1], m[2]
+
+
+def _recognise(header: str) -> tuple[_Command | None, int | None, str | None, bool]:
+    """The command ``header`` names (without its '?'), its suffix, its long
+    spelling, and whether it is an OUTPut:PON form."""
+    if header.startswith("*"):
+        command = _COMMON.get(header.upper())
+        return command, None, header.upper() if command else None, False
+    words = header.removeprefix(":").split(":")
+    if _match(_PON_NODES, words) is not None:
+        return None, None, None, True
+    found = [(c, m) for c, nodes in _TABLE_NODES if (m := _match(nodes, words))]
+    if len(found) != 1:  # unrecognised, or ambiguous
+        return None, None, None, False
+    command, (long_words, suffix) = found[0]
+    return command, suffix, ":".join(long_words), False
+
+
+def _parse(text: str) -> _Message:
+    units, _ = _split(text, ";")
+    if len(units) == 1 and not units[0].strip():
+        return _Message(text, empty=True)
+    pon = any(_recognise(_header(u)[0].removesuffix("?"))[3] for u in units)
+    if len(units) > 1:  # chained (p. 2-5): not taken
+        return _Message(text, pon=pon)
+    header, arg_text = _header(units[0])
+    query = header.endswith("?")
+    command, suffix, long, _ = _recognise(header.removesuffix("?"))
+    if command is None:
+        return _Message(text, query=query, pon=pon)
+    args, unmatched = _split(arg_text, ",") if arg_text else ([], False)
+    long_text = long + ("?" if query else "") + (" " + arg_text if arg_text else "")
+    return _Message(
+        text,
+        query=query,
+        command=command,
+        suffix=suffix,
+        long=long_text,
+        args=tuple(arg.strip() for arg in args),
+        unmatched_quote=unmatched,
+        pon=pon,
+    )
+
+
+# --- Arguments --------------------------------------------------------------------
+
+_NRF = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
+_NR1 = re.compile(r"[+-]?\d{1,9}")
+
+
+def _number(text: str) -> float:
+    if not _NRF.fullmatch(text):
+        raise _Refused(WRONG_TYPE)
+    value = float(text)
+    if not math.isfinite(value):
+        raise _Refused(OUT_OF_RANGE)
+    return value
+
+
+def _integer(text: str) -> int:
+    if not _NR1.fullmatch(text):
+        raise _Refused(WRONG_TYPE)
+    return int(text)
+
+
+def _boolean(text: str) -> bool:
+    match text.upper():
+        case "ON" | "1":
+            return True
+        case "OFF" | "0":
+            return False
+    raise _Refused(WRONG_TYPE)
+
+
+def _keyword(text: str, choices: tuple[str, ...]) -> str:
+    if text.upper() not in choices:
+        raise _Refused(WRONG_TYPE)
+    return text.upper()
+
+
+def _string(text: str) -> str:
+    if len(text) < 2 or text[0] not in "\"'" or text[-1] != text[0]:
+        raise _Refused(WRONG_TYPE)
+    quote, body = text[0], text[1:-1]
+    if quote in body.replace(quote * 2, ""):  # a second string after the first
+        raise _Refused(WRONG_TYPE)
+    # Bench 2026-12-11 16:21Z: doubled quotes appear verbatim on the display.
+    if len(body) > TEXT_MAX:
+        raise _Refused(TOO_LONG)
+    return body
+
+
+def _decimal(value: float) -> str:
+    """The shortest decimal, as setpoints read back ("5", "0.2"; bench 2026-12-10)."""
+    text = f"{value:.6f}".rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
+
+
+@dataclass(frozen=True)
+class _Call:
+    args: tuple[str, ...]
+    suffix: int | None
+
+    def none(self) -> None:
+        if self.args:
+            raise _Refused(WRONG_COUNT)
+
+    def one(self) -> str:
+        if len(self.args) != 1:
+            raise _Refused(WRONG_COUNT)
+        return self.args[0]
+
+
+@dataclass(frozen=True)
+class _Controls:
+    """The test controls a message took when it came: an ignore_next prefix, a
+    garble_next prefix and an error_on_next entry, each None if none matched."""
+
+    ignore: str | None
+    garble: str | None
+    error: tuple[str, int, str] | None
+
+
+# --- The simulator ----------------------------------------------------------------
+
+
+class Sim2230(SimDevice):
+    """A simulated Keithley 2230-30-1 (the module docstring says what it models).
+
+    - ``loads``: ohms per channel; a channel not named drives an open circuit.
+    - ``clock``: replies, timers and transitions are measured on it.
+    - ``reply_delay_s``: how long a reply takes to become ready, per prefix (module
+      docstring), added to the defaults (``MEASURE`` 0.66 s).
+    - ``state_file``: the state is loaded from it, if it exists, and written to it
+      after every change: every handled message, read, wedge, clear, replug, timer,
+      panel action and power cycle. It is the instrument's whole state, a wedge
+      (``stalled``) and queued replies included, so a restarted server finds the
+      supply as the last one left it.
+    - ``kill_after`` (test-only): after handling a message that starts with it, write
+      the state and send this process SIGKILL (Task 25).
+    - ``stall_after`` (test-only): after handling a message that starts with it, the
+      next ``handle`` first sleeps 60 s of real time (Task 22).
+    - ``timer_on_starts_count``: the other branch of the one untested timer case
+      (SIM_ASSUMPTIONS): a channel that went live with its timer off starts its count
+      at the TIMER ON written afterwards, not at its live edge.
+    - ``answers_read_stb``: answer READ_STB (``stb()``) instead of failing it with
+      EIO as the supply does (ruling R32); for tests of a device that answers it.
+    - ``serial``: the third field of its ``*IDN?`` reply (``SERIAL`` by default); a
+      simulated unit is given its bench file's ``instrument_serial``.
+
+    Its state is in plain attributes, which tests may set: ``remote``, ``selected``,
+    ``master``, ``output_recall`` (False: the 2230-30-1 has no Output Recall setting
+    and always powers up with its outputs off, the owner's statement of 2026-12-10,
+    ruling R45; True models the other branch for a test), ``posetup``, ``combine``,
+    ``errors``, ``setups``, ``setpoint_quantum``, ``channels``; and its record,
+    ``received``, ``pon_received``, ``transitions`` and ``clear_log`` (each USBTMC
+    clear, with the clock time and the channels live then; ``clears`` counts them).
+    """
+
+    def __init__(
+        self,
+        loads: dict[str, float] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        reply_delay_s: Mapping[str, float] = {},
+        state_file: Path | None = None,
+        kill_after: str | None = None,
+        stall_after: str | None = None,
+        timer_on_starts_count: bool = False,
+        answers_read_stb: bool = False,
+        serial: str = SERIAL,
+    ) -> None:
+        loads = dict(loads or {})
+        if unknown := loads.keys() - set(CHANNELS):
+            raise ValueError(f"no such channel: {', '.join(sorted(unknown))}")
+        self.loads = loads
+        self.clock = clock
+        self.reply_delay_s = DEFAULT_REPLY_DELAY_S | dict(reply_delay_s)
+        self.state_file = None if state_file is None else Path(state_file)
+        self.kill_after = kill_after
+        self.stall_after = stall_after
+        self.timer_on_starts_count = timer_on_starts_count
+        self.answers_read_stb = answers_read_stb
+        self.serial = serial
+
+        self.remote = False
+        self.selected = "CH1"
+        self.master = False
+        # The owner, 2026-12-10 (ruling R45): it always powers up with outputs off.
+        self.output_recall = False
+        self.posetup = "RCL0"  # SYSTEM:POSETUP? (probe, 2026-12-10)
+        self.combine = "NONE"
+        self.errors: list[str] = []
+        self.setups: dict[int, dict[str, dict[str, Any]]] = {}
+        self.setpoint_quantum = 0.001
+        self.channels = {ch: ChannelState(vlimit=VOLTS_MAX[ch]) for ch in CHANNELS}
+        self.received: list[str] = []
+        self.pon_received: list[str] = []
+        self.transitions: list[Transition] = []
+        self.clear_log: list[tuple[float, frozenset[str]]] = []
+        self.display_on = True
+        self.display_text: str | None = None
+        self.ese, self.sre, self.psc = 60, 48, 0  # as found (probe, 2026-12-10)
+        self.esr = PON
+        self.registers: dict[str, int] = {}
+        self.stalled = False
+        self.connection = 0
+
+        self._gone = False
+        self._replies: list[tuple[bytes, float]] = []  # (data, ready_at)
+        self._ignores: list[str] = []
+        self._garbles: list[str] = []
+        self._errors_next: list[tuple[str, int, str]] = []
+        self._holds: list[tuple[str, threading.Event]] = []
+        self._stall_next = False
+        self._power_cycles = 0  # this instance's, so a held message knows of one
+        self._lock = threading.RLock()
+        self._origin: Origin = "server"
+        self._t = 0.0
+        if self.state_file is not None and self.state_file.exists():
+            self._load(json.loads(self.state_file.read_text()))
+
+    # --- SimDevice ---------------------------------------------------------------
+
+    @property
+    def gone(self) -> bool:
+        return self._gone
+
+    @gone.setter
+    def gone(self, value: bool) -> None:
+        with self._lock:
+            if value and not self._gone:
+                self.connection += 1  # ruling R17: the replug is a new connection
+                self._replies = []
+            self._gone = value
+            self._save()
+
+    @property
+    def clears(self) -> int:
+        """How many USBTMC clears the sim has taken."""
+        return len(self.clear_log)
+
+    def handle(self, message: bytes) -> None:
+        if self._stall_next:
+            self._stall_next = False
+            time.sleep(STALL_S)
+        text = message.decode("latin-1").removesuffix("\n")
+        with self._lock:
+            self._tick()
+            self.received.append(text)
+            parsed = _parse(text)
+            if parsed.pon:
+                self.pon_received.append(text)
+            # The controls that apply to this message are those set before it came:
+            # one set while it is held applies to the next.
+            power_cycles = self._power_cycles
+            hold = self._take(self._holds, parsed)
+            taken = _Controls(
+                self._take(self._ignores, parsed),
+                self._take(self._garbles, parsed) if parsed.query else None,
+                self._take(self._errors_next, parsed),
+            )
+        if hold is not None:
+            hold[1].wait(HOLD_LIMIT_S)
+        with self._lock:
+            self._tick()
+            if self._power_cycles != power_cycles:
+                # A power cycle while it was held lost it (ruling R34(b)); the
+                # controls wait for the next message, and it neither stalls nor
+                # kills. A replug doesn't: the supply kept the bytes it had.
+                self._give_back(taken)
+                self._save()
+                return
+            if taken.ignore is None:
+                with self._acting("server"):
+                    self._execute(parsed, taken)
+                # A deadline the message moved into the past fires now (bench
+                # 2026-12-12 13:00:36Z: off at the change).
+                self._tick()
+            else:  # ignored: no effect, no error; the other controls wait
+                self._give_back(_Controls(None, taken.garble, taken.error))
+            self._save()
+            if self.stall_after is not None and parsed.matches(self.stall_after):
+                self._stall_next = True
+            kill = self.kill_after is not None and parsed.matches(self.kill_after)
+        if kill:
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
+        with self._lock:
+            self._tick()
+            if not self._ready():
+                return None
+            data, ready_at = self._replies[0]
+            if len(data) > max_len:
+                self._replies[0] = (data[max_len:], ready_at)
+                self._save()
+                return data[:max_len], False
+            del self._replies[0]
+            self._save()
+            return data, True
+
+    def reply_pending(self) -> bool:
+        with self._lock:
+            return bool(self._replies) and not self._ready()
+
+    def on_unanswered_read(self) -> None:
+        with self._lock:
+            self.stalled = True
+            self._save()
+
+    def clear(self) -> None:
+        """USBTMC INITIATE_CLEAR: logged in ``clear_log`` with the channels live then.
+        It preserves the outputs and remote mode (bench 2026-12-11 16:45Z,
+        16:46Z and 16:50Z)."""
+        with self._lock:
+            self._tick()
+            self.clear_log.append((self.clock(), frozenset(self._live())))
+            self.stalled = False
+            if self._replies:
+                self._replies = []
+                self._queue_error(INTERRUPTED)
+            self._save()
+
+    def stb(self) -> int:
+        """READ_STB: EIO, as fw 1.15-1.03 gives (bench, 2026-12-10), unless
+        ``answers_read_stb``; then the status byte, with MAV once a reply is ready."""
+        if not self.answers_read_stb:
+            raise OSError(errno.EIO, "READ_STB failed, as on the 2230 (EIO)")
+        with self._lock:
+            self._tick()
+            return self._status_byte()
+
+    # --- Reading the state -------------------------------------------------------
+
+    def tick(self) -> None:
+        """Run the timers up to now on the clock."""
+        with self._lock:
+            self._tick()
+
+    def live(self) -> set[str]:
+        """The channels whose outputs are on now."""
+        with self._lock:
+            self._tick()
+            return self._live()
+
+    def measured(self, channel: str) -> tuple[float, float]:
+        """``channel``'s output now, (volts, amps): its load with constant-current
+        limiting, or no load; (0, 0) while it is off."""
+        with self._lock:
+            self._tick()
+            return self._measure(self._channel_name(channel))
+
+    # --- The front panel ---------------------------------------------------------
+
+    def panel_press_output(self) -> None:
+        """The Output On/Off key: the master switch."""
+        with self._operation("panel"):
+            self._set(None, "master", not self.master)
+
+    def panel_set(
+        self, channel: str, volts: float | None = None, amps: float | None = None
+    ) -> None:
+        """V-set and I-set; the voltage is held to the cap while it is on."""
+        ch = self._channel_name(channel)
+        state = self.channels[ch]
+        if volts is not None:
+            volts = self._quantize(volts)
+            if not 0 <= volts <= VOLTS_MAX[ch]:
+                raise ValueError(f"{ch} takes 0 to {VOLTS_MAX[ch]} V, not {volts}")
+        if amps is not None:
+            amps = self._quantize(amps)
+            if not 0 <= amps <= AMPS_MAX[ch]:
+                raise ValueError(f"{ch} takes 0 to {AMPS_MAX[ch]} A, not {amps}")
+        with self._operation("panel"):
+            if volts is not None:
+                if state.vlimit_on:
+                    volts = min(volts, state.vlimit)
+                self._set(ch, "volts", volts)
+            if amps is not None:
+                self._set(ch, "amps", amps)
+
+    def panel_enable(self, channel: str, on: bool) -> None:
+        """Menu > Enable Channels."""
+        ch = self._channel_name(channel)
+        with self._operation("panel"):
+            self._set(ch, "enabled", bool(on))
+
+    def panel_select(self, channel: str) -> None:
+        """A channel's Select key."""
+        ch = self._channel_name(channel)
+        with self._operation("panel"):
+            self.selected = ch
+
+    def panel_set_vlimit(self, channel: str, volts: float, on: bool) -> None:
+        """Menu > Protection Settings > Max Volt Set."""
+        ch = self._channel_name(channel)
+        volts = self._quantize(volts)
+        if not 0 <= volts <= VOLTS_MAX[ch]:
+            raise ValueError(f"{ch}'s cap takes 0 to {VOLTS_MAX[ch]} V, not {volts}")
+        with self._operation("panel"):
+            self._set(ch, "vlimit", volts)
+            self._set(ch, "vlimit_on", bool(on))
+            self._hold_to_cap(ch)
+
+    def panel_combine(self, mode: str) -> None:
+        """Menu > Track CH1/CH2 or Combine CH1+CH2: NONE, SERIES, PARALLEL or TRACK."""
+        if mode not in COMBINE_MODES:
+            raise ValueError(
+                f"combine is one of {', '.join(COMBINE_MODES)}, not {mode!r}"
+            )
+        with self._operation("panel"):
+            was_combined = self.combine != "NONE"
+            self._set_combine_mode(mode)
+            if was_combined and mode == "NONE":
+                # Apply the changes observed after the complete panel sequence
+                # (bench 2026-12-11 16:23:51Z) on the exit edge (R69).
+                for ch in ("CH1", "CH2"):
+                    self._set(ch, "vlimit_on", False)
+                    self._set(ch, "vlimit", 10.5)
+                self._set("CH2", "volts", self.channels["CH1"].volts)
+                self._set("CH1", "amps", self.channels["CH2"].amps)
+                self._set("CH2", "enabled", True)
+
+    def press_menu(self) -> None:
+        """The Menu key. In remote mode it returns the 2230 to local and changes
+        nothing else (the owner's test, 2026-12-11: Menu brought REM back to local
+        control); the menus it opens aren't modelled. It adds no transition. In local
+        mode it changes nothing."""
+        with self._lock:
+            if not self.remote:
+                return
+            self.remote = False
+            self._save()
+
+    def power_cycle(self) -> None:
+        """Turn the supply off and on again: a new USB connection (ruling R17), every
+        output off and RCL0 settings preserved (bench 2026-12-11 16:50Z).
+        ``output_recall`` is a test-only branch in which the master comes back on.
+        ``gone`` is left alone."""
+        with self._lock:
+            self._tick()
+            was_on = self.master
+            self._power_cycles += 1
+            self.connection += 1
+            self._replies = []
+            self.stalled = False  # re-enumeration clears halts
+            with self._acting("power"):
+                self._set(None, "master", False)
+            with self._acting("power"):
+                for ch in CHANNELS:
+                    self._set(ch, "timed_out", False)
+                if self.posetup == "RST":
+                    self._default_setup()
+                self.remote = False
+                self.selected = "CH1"
+                self.errors = []
+                self.esr = PON
+                self.display_text = None
+                if self.psc:
+                    self.ese = self.sre = 0
+                if self.output_recall and was_on:
+                    self._set(None, "master", True)
+            self._save()
+
+    # --- Faults and test controls ------------------------------------------------
+
+    def ignore_next(self, prefix: str) -> None:
+        """Take the next matching message with no effect and no error; a query taken
+        so gets no reply, so the next read wedges."""
+        with self._lock:
+            self._ignores.append(prefix)
+
+    def garble_next(self, prefix: str) -> None:
+        """The next matching query answers ``?#!``."""
+        with self._lock:
+            self._garbles.append(prefix)
+
+    def error_on_next(self, prefix: str, code: int, text: str) -> None:
+        """After the next matching message, which still takes effect, queue the
+        error ``<code>, "<text>"``."""
+        with self._lock:
+            self._errors_next.append((prefix, code, text))
+
+    def hold_next(self, prefix: str) -> threading.Event:
+        """Handling the next matching message waits until the returned event is set,
+        for at most ``HOLD_LIMIT_S``, and then goes on. It is recorded in
+        ``received`` before it waits. Controls set while it waits apply to later
+        messages. A power cycle meanwhile loses the held message, which then neither
+        stalls nor kills; a replug doesn't, since the supply keeps the bytes it had
+        received (ruling R34(b))."""
+        event = threading.Event()
+        with self._lock:
+            self._holds.append((prefix, event))
+        return event
+
+    # --- Internals: time, changes and replies ------------------------------------
+
+    @contextmanager
+    def _operation(self, origin: Origin) -> Iterator[None]:
+        with self._lock:
+            self._tick()
+            with self._acting(origin):
+                yield
+            self._save()
+
+    @contextmanager
+    def _acting(self, origin: Origin, t: float | None = None) -> Iterator[None]:
+        """Changes made inside are ``origin``'s at ``t`` (now, by default). On the
+        way out, each channel whose live state changed gets a transition. A channel
+        that went off ends its count. One that went live starts it there (bench
+        2026-12-11 17:50Z; 2026-12-12 timer-rearm), whether or not its timer is on,
+        unless ``timer_on_starts_count`` and its timer is off. Hypothetical power-on
+        recall starts no count."""
+        self._origin = origin
+        self._t = self.clock() if t is None else t
+        before = self._live()
+        try:
+            yield
+        finally:
+            after = self._live()
+            for ch in CHANNELS:
+                if (ch in before) == (ch in after):
+                    continue
+                self.transitions.append(
+                    Transition(self._t, origin, ch, "live", ch in before, ch in after)
+                )
+                state = self.channels[ch]
+                if ch in after:
+                    state.live_since = self._t
+                    counts = state.timer_on or not self.timer_on_starts_count
+                    if counts and origin in ("server", "panel"):
+                        state.timer_start = self._t
+                    else:
+                        state.timer_start = None
+                else:
+                    state.live_since = state.timer_start = None
+                self._retime(ch)
+
+    def _set(self, channel: str | None, name: str, value: Any) -> None:
+        """Set a channel's field, or the master (``channel`` None), recording the
+        change, if it is one."""
+        target = self if channel is None else self.channels[channel]
+        old = getattr(target, name)
+        if old == value:
+            return
+        setattr(target, name, value)
+        # Rearming on a fresh master or enable edge is the unsettled choice.
+        if name == "master" and value:
+            for ch in CHANNELS:
+                self._set(ch, "timed_out", False)
+        elif name == "enabled":
+            self._set(channel, "timed_out", False)
+        self.transitions.append(
+            Transition(self._t, self._origin, channel, name, old, value)
+        )
+
+    def _retime(self, ch: str, timer_on_edge: bool = False) -> None:
+        """``ch``'s deadline from its count's start and the delay set now (bench
+        2026-12-12 timer-rearm): one already passed is now, so the next tick turns it
+        off at once, as an expiry. ``timer_on_edge``: its timer just turned on, which
+        starts a count that hasn't started (``timer_on_starts_count``, or after a
+        power-on recall)."""
+        state = self.channels[ch]
+        if ch not in self._live():
+            state.timer_deadline = None
+            return
+        if timer_on_edge and state.timer_start is None:
+            state.timer_start = self._t
+        if state.timer_on and state.timer_start is not None:
+            state.timer_deadline = max(state.timer_start + state.timer_delay, self._t)
+        else:
+            state.timer_deadline = None
+
+    def _tick(self) -> None:
+        now = self.clock()
+        fired = False
+        while due := [
+            (state.timer_deadline, ch)
+            for ch, state in self.channels.items()
+            if state.timer_deadline is not None and state.timer_deadline <= now
+        ]:
+            deadline, ch = min(due)
+            # Cleared whatever happens: a test may have turned the channel off behind
+            # the sim's back, and then no live transition would clear it.
+            self.channels[ch].timer_deadline = None
+            fired = True
+            if ch in self._live():
+                with self._acting("timer", t=deadline):
+                    # Bench 2026-12-11 16:29Z and 17:50Z: expiry preserves enables.
+                    self._set(ch, "timed_out", True)
+                    if not self._live():
+                        self._set(None, "master", False)
+        if fired:
+            self._save()
+
+    def _live(self) -> set[str]:
+        return {
+            ch
+            for ch, state in self.channels.items()
+            if self.master and state.enabled and not state.timed_out
+        }
+
+    def _measure(self, ch: str) -> tuple[float, float]:
+        if ch not in self._live():
+            return 0.0, 0.0
+        state = self.channels[ch]
+        load = self.loads.get(ch)
+        if load is None:
+            return state.volts, 0.0
+        if load <= 0:
+            return 0.0, state.amps
+        if state.volts / load <= state.amps:
+            return state.volts, state.volts / load
+        return state.amps * load, state.amps
+
+    def _hold_to_cap(self, ch: str) -> None:
+        """An active cap below a live channel's setpoint lowers the setpoint."""
+        state = self.channels[ch]
+        if state.vlimit_on and ch in self._live() and state.volts > state.vlimit:
+            self._set(ch, "volts", state.vlimit)
+
+    def _ready(self) -> bool:
+        return bool(self._replies) and self._replies[0][1] <= self.clock()
+
+    def _status_byte(self) -> int:
+        byte = (EAV if self.errors else 0) | (MAV if self._ready() else 0)
+        if self.esr & self.ese:
+            byte |= ESB
+        if byte & self.sre & ~RQS:
+            byte |= RQS
+        return byte
+
+    def _queue_error(self, error: tuple[int, str]) -> None:
+        code, text = error
+        if 100 <= code < 200:
+            self.esr |= CME
+        elif -300 < code <= -200:
+            self.esr |= EXE
+        elif -500 < code <= -400:
+            self.esr |= QYE
+        elif code:
+            self.esr |= DDE
+        if len(self.errors) < ERROR_QUEUE_SIZE - 1:
+            self.errors.append(f'{code}, "{text}"')
+        elif len(self.errors) == ERROR_QUEUE_SIZE - 1:
+            self.errors.append('{}, "{}"'.format(*OVERFLOW))
+
+    def _take(self, controls: list, message: _Message):
+        """Remove and return the first control whose prefix ``message`` matches."""
+        for i, control in enumerate(controls):
+            prefix = control if isinstance(control, str) else control[0]
+            if message.matches(prefix):
+                return controls.pop(i)
+        return None
+
+    def _execute(self, message: _Message, taken: _Controls) -> None:
+        reply = None
+        try:
+            reply = self._run(message)
+        except _Refused as refusal:
+            self._queue_error((refusal.code, refusal.text))
+        if reply is not None:
+            if taken.garble is not None:
+                reply = GARBLED
+            delays = [s for p, s in self.reply_delay_s.items() if message.matches(p)]
+            ready_at = self.clock() + max(delays, default=0.0)
+            self._replies.append(((reply + "\n").encode("latin-1"), ready_at))
+        elif taken.garble is not None:  # only a reply uses it up
+            self._garbles.insert(0, taken.garble)
+        if taken.error is not None:
+            self._queue_error(taken.error[1:])
+
+    def _give_back(self, taken: _Controls) -> None:
+        """Return controls taken for a message that was lost, for the next one."""
+        for controls, control in (
+            (self._ignores, taken.ignore),
+            (self._garbles, taken.garble),
+            (self._errors_next, taken.error),
+        ):
+            if control is not None:
+                controls.insert(0, control)
+
+    def _answers_in_local(self, message: _Message) -> bool:
+        """Whether this form answered in local (bench 2026-12-11 16:17Z)."""
+        if message.command in _LOCAL_READINGS:
+            targets = (*CHANNELS, "ALL")
+            return len(message.args) == 1 and message.args[0].upper() in targets
+        return message.command in _LOCAL_QUERIES and not message.args
+
+    def _run(self, message: _Message) -> str | None:
+        if message.empty:
+            return None
+        if message.query and not self.remote and not self._answers_in_local(message):
+            raise _Refused(EXECUTION)  # -200, no reply; the read wedges (R67)
+        command = message.command
+        handler = (
+            None
+            if command is None
+            else (command.query if message.query else command.set)
+        )
+        if handler is None:
+            raise _Refused(INVALID)
+        if message.suffix is not None and not 1 <= message.suffix <= len(CHANNELS):
+            raise _Refused(BAD_SUFFIX)
+        if not message.query and not self.remote and not command.local:
+            raise _Refused(EXECUTION)
+        if message.unmatched_quote:
+            raise _Refused(UNMATCHED_QUOTE)
+        method, *fixed = handler
+        return getattr(self, method)(_Call(message.args, message.suffix), *fixed)
+
+    # --- Internals: helpers for the handlers -------------------------------------
+
+    def _channel_name(self, channel: str) -> str:
+        if channel not in CHANNELS:
+            raise ValueError(f"no such channel: {channel!r}")
+        return channel
+
+    def _quantize(self, value: float) -> float:
+        q = self.setpoint_quantum
+        return round(round(value / q) * q, 9) + 0.0
+
+    def _sel(self) -> ChannelState:
+        return self.channels[self.selected]
+
+    def _checked(self, ch: str, quantity: str, value: float) -> float:
+        """A setpoint for ``ch``, quantized; -222 outside its range or above an
+        active cap."""
+        value = self._quantize(value)
+        state = self.channels[ch]
+        if quantity == "volts":
+            above_cap = state.vlimit_on and value > state.vlimit
+            if not 0 <= value <= VOLTS_MAX[ch] or above_cap:
+                raise _Refused(OUT_OF_RANGE)
+        elif not 0 <= value <= AMPS_MAX[ch]:
+            raise _Refused(OUT_OF_RANGE)
+        return value
+
+    def _target(self, text: str, allow_all: bool = False) -> str:
+        choices = CHANNELS + (("ALL",) if allow_all else ())
+        return _keyword(text, choices)
+
+    def _slot(self, call: _Call) -> int:
+        slot = _integer(call.one())
+        if slot not in SLOTS:
+            raise _Refused(OUT_OF_RANGE)
+        if self.combine != "NONE":
+            raise _Refused(CONFLICT)
+        return slot
+
+    def _default_setup(self) -> None:
+        self._set(None, "master", False)
+        for ch in self.channels:
+            self._set(ch, "volts", DEFAULT_VOLTS)
+            self._set(ch, "amps", DEFAULT_AMPS)
+            self._set(ch, "vlimit", VOLTS_MAX[ch])
+            self._set(ch, "vlimit_on", False)
+            self._set(ch, "timer_delay", DEFAULT_TIMER_S)
+            self._set(ch, "timer_on", False)
+
+    def _operation_condition(self, ch: str) -> int:
+        if ch not in self._live():
+            return 0
+        state = self.channels[ch]
+        load = self.loads.get(ch)
+        cc = load is not None and (load <= 0 or state.volts / load > state.amps)
+        return COND_ON | (COND_CC if cc else COND_CV)
+
+    # --- Handlers: common commands -----------------------------------------------
+
+    def _idn(self, call: _Call) -> str:
+        call.none()
+        maker, model, _, firmware = IDN.split(", ")
+        return f"{maker}, {model}, {self.serial}, {firmware}"
+
+    def _cls(self, call: _Call) -> None:
+        call.none()
+        self.errors = []
+        self.esr = 0
+        for name in self.registers:
+            if name.endswith(".event"):
+                self.registers[name] = 0
+
+    def _ese(self, call: _Call) -> str:
+        call.none()
+        return str(self.ese)
+
+    def _set_ese(self, call: _Call) -> None:
+        self.ese = self._mask(call)
+
+    def _esr(self, call: _Call) -> str:
+        call.none()
+        value, self.esr = self.esr, 0
+        return str(value)
+
+    def _opc(self, call: _Call) -> str:
+        call.none()
+        return "1"
+
+    def _set_opc(self, call: _Call) -> None:
+        call.none()
+        self.esr |= OPC
+
+    def _psc(self, call: _Call) -> str:
+        call.none()
+        return str(self.psc)
+
+    def _set_psc(self, call: _Call) -> None:
+        self.psc = 1 if _integer(call.one()) else 0
+
+    def _sre(self, call: _Call) -> str:
+        call.none()
+        return str(self.sre)
+
+    def _set_sre(self, call: _Call) -> None:
+        self.sre = self._mask(call)
+
+    def _stb_query(self, call: _Call) -> str:
+        call.none()
+        return str(self._status_byte())
+
+    def _wai(self, call: _Call) -> None:
+        call.none()
+
+    def _sav(self, call: _Call) -> None:
+        slot = self._slot(call)
+        self.setups[slot] = {
+            ch: {name: getattr(state, name) for name in SETUP_FIELDS}
+            for ch, state in self.channels.items()
+        }
+
+    def _rcl(self, call: _Call) -> None:
+        slot = self._slot(call)
+        if slot not in self.setups:
+            raise _Refused(EXECUTION)
+        for ch, saved in self.setups[slot].items():
+            was_on = self.channels[ch].timer_on
+            for name in SETUP_FIELDS:
+                self._set(ch, name, saved[name])
+            self._hold_to_cap(ch)
+            self._retime(ch, timer_on_edge=saved["timer_on"] and not was_on)
+
+    def _rst(self, call: _Call) -> None:
+        call.none()
+        self._default_setup()
+
+    def _mask(self, call: _Call) -> int:
+        value = _integer(call.one())
+        if not 0 <= value <= 255:
+            raise _Refused(OUT_OF_RANGE)
+        return value
+
+    # --- Handlers: display, readings and channels --------------------------------
+
+    def _display(self, call: _Call) -> str:
+        call.none()
+        return "1" if self.display_on else "0"
+
+    def _set_display(self, call: _Call) -> None:
+        self.display_on = _boolean(call.one())
+
+    def _text(self, call: _Call) -> str:
+        # Settled on the bench, so not an assumption: DISPlay:TEXT? reads the stored
+        # text, or No Text Data! when unset (probe 2026-12-10); in double-quoted
+        # strings semicolons and doubled quotes are kept verbatim (2026-12-11 16:21Z).
+        call.none()
+        return NO_TEXT if self.display_text is None else self.display_text
+
+    def _set_text(self, call: _Call) -> None:
+        self.display_text = _string(call.one())
+
+    def _clear_text(self, call: _Call) -> None:
+        call.none()
+        self.display_text = None
+
+    def _reading(
+        self, call: _Call, quantity: str, paired_measure: bool = False
+    ) -> str | None:
+        if len(call.args) > 1:
+            raise _Refused(WRONG_COUNT)
+        which = self._target(call.args[0], allow_all=True) if call.args else None
+        channels = CHANNELS if which == "ALL" else (which or self.selected,)
+        if paired_measure and self.combine in PAIRED_MODE_REPLIES:
+            # Bench 2026-12-11 16:23:51Z for voltage, 2026-12-12 13:14:40Z for current
+            # (ALL repeats CH1 in CH2's slot). CH2 current is an assumption.
+            if which == "CH2":
+                return None
+            if which == "ALL":
+                channels = ("CH1", "CH1", "CH3")
+        values = []
+        for ch in channels:
+            volts, amps = self._measure(ch)
+            values.append(
+                {"volts": volts, "amps": amps, "watts": volts * amps}[quantity]
+            )
+        return ", ".join(f"{value:g}" for value in values)
+
+    def _constant(self, call: _Call, reply: str) -> str:
+        call.none()
+        return reply
+
+    def _combine(self, call: _Call) -> str:
+        call.none()
+        return PAIRED_MODE_REPLIES.get(self.combine, self.combine)
+
+    def _set_combine(self, call: _Call, mode: str) -> None:
+        call.none()
+        self._set_combine_mode(mode)
+
+    def _set_combine_mode(self, mode: str) -> None:
+        self.combine = mode
+        if mode in PAIRED_MODE_REPLIES and self.selected == "CH2":
+            self.selected = "CH1"
+
+    def _mode(self, call: _Call, mode: str) -> str:
+        call.none()
+        return "1" if self.combine == mode else "0"
+
+    def _set_mode(self, call: _Call, mode: str) -> None:
+        if _boolean(call.one()):
+            self._set_combine_mode(mode)
+        elif self.combine == mode:
+            self._set_combine_mode("NONE")
+
+    def _select(self, call: _Call) -> str:
+        call.none()
+        return self.selected
+
+    def _set_select(self, call: _Call) -> None:
+        channel = self._target(call.one())
+        if channel == "CH2" and self.combine in PAIRED_MODE_REPLIES:
+            return  # bench 2026-12-11 16:23:51Z: ignored without a queued error
+        self.selected = channel
+
+    def _apply(self, call: _Call) -> None:
+        if len(call.args) != 3:
+            raise _Refused(WRONG_COUNT)
+        ch = self._target(call.args[0])
+        volts = self._checked(ch, "volts", _number(call.args[1]))
+        amps = self._checked(ch, "amps", _number(call.args[2]))
+        self.selected = ch
+        self._set(ch, "volts", volts)
+        self._set(ch, "amps", amps)
+
+    def _volts(self, call: _Call) -> str:
+        call.none()
+        return _decimal(self._sel().volts)
+
+    def _set_volts(self, call: _Call) -> None:
+        ch = self.selected
+        self._set(ch, "volts", self._checked(ch, "volts", _number(call.one())))
+
+    def _amps(self, call: _Call) -> str:
+        call.none()
+        return _decimal(self._sel().amps)
+
+    def _set_amps(self, call: _Call) -> None:
+        ch = self.selected
+        self._set(ch, "amps", self._checked(ch, "amps", _number(call.one())))
+
+    def _get_step(self, call: _Call, quantity: str) -> str:
+        call.none()
+        return _decimal(getattr(self._sel(), f"{quantity}_step"))
+
+    def _set_step(self, call: _Call, quantity: str) -> None:
+        step = self._quantize(_number(call.one()))
+        top = (VOLTS_MAX if quantity == "volts" else AMPS_MAX)[self.selected]
+        if not 0 <= step <= top:
+            raise _Refused(OUT_OF_RANGE)
+        setattr(self._sel(), f"{quantity}_step", step)
+
+    def _step(self, call: _Call, quantity: str, sign: int) -> None:
+        call.none()
+        state, ch = self._sel(), self.selected
+        target = getattr(state, quantity) + sign * getattr(state, f"{quantity}_step")
+        self._set(ch, quantity, self._checked(ch, quantity, target))
+
+    def _master(self, call: _Call) -> str:
+        call.none()
+        return "1" if self.master else "0"
+
+    def _set_master(self, call: _Call) -> None:
+        on = _boolean(call.one())
+        # Bench 2026-12-11 16:37Z (R64): OUTPUT ON is ignored with all enables off.
+        if on and not any(state.enabled for state in self.channels.values()):
+            return
+        self._set(None, "master", on)
+
+    def _enable(self, call: _Call) -> str:
+        call.none()
+        return "1" if self._sel().enabled else "0"
+
+    def _set_enable(self, call: _Call) -> None:
+        value = _integer(call.one())
+        if value not in (0, 1):
+            raise _Refused(OUT_OF_RANGE)
+        self._set(self.selected, "enabled", bool(value))
+
+    def _channel_output(self, call: _Call) -> str:
+        call.none()
+        return "1" if self.selected in self._live() else "0"
+
+    def _set_channel_output(self, call: _Call) -> None:
+        self._set(self.selected, "enabled", _boolean(call.one()))
+
+    def _timer(self, call: _Call) -> str:
+        call.none()
+        return "1" if self._sel().timer_on else "0"
+
+    def _set_timer(self, call: _Call) -> None:
+        on = _boolean(call.one())
+        ch = self.selected
+        was_on = self._sel().timer_on
+        self._set(ch, "timer_on", on)
+        self._retime(ch, timer_on_edge=on and not was_on)
+
+    def _timer_delay(self, call: _Call) -> str:
+        call.none()
+        return _decimal(self._sel().timer_delay)
+
+    def _set_timer_delay(self, call: _Call) -> None:
+        delay = _number(call.one())
+        if not TIMER_MIN_S <= delay <= TIMER_MAX_S:
+            raise _Refused(OUT_OF_RANGE)
+        ch = self.selected
+        self._set(ch, "timer_delay", round(delay, 6))
+        self._retime(ch)
+
+    def _vlimit(self, call: _Call) -> str:
+        call.none()
+        return _decimal(self._sel().vlimit)
+
+    def _set_vlimit(self, call: _Call) -> None:
+        volts = self._quantize(_number(call.one()))
+        if not 0 <= volts <= VOLTS_MAX[self.selected]:
+            raise _Refused(OUT_OF_RANGE)
+        self._set(self.selected, "vlimit", volts)
+        self._hold_to_cap(self.selected)
+
+    def _vlimit_state(self, call: _Call) -> str:
+        call.none()
+        return "1" if self._sel().vlimit_on else "0"
+
+    def _set_vlimit_state(self, call: _Call) -> None:
+        self._set(self.selected, "vlimit_on", _boolean(call.one()))
+        self._hold_to_cap(self.selected)
+
+    # --- Handlers: status and system ---------------------------------------------
+
+    def _register(self, call: _Call, name: str) -> str:
+        call.none()
+        return str(self.registers.get(name.format(x=call.suffix), 0))
+
+    def _set_register(self, call: _Call, name: str) -> None:
+        self.registers[name.format(x=call.suffix)] = self._mask(call)
+
+    def _event(self, call: _Call, name: str) -> str:
+        call.none()
+        key = name.format(x=call.suffix)
+        value = self.registers.get(key, 0)
+        self.registers[key] = 0  # reading an event register resets it
+        return str(value)
+
+    def _condition(self, call: _Call) -> str:
+        call.none()
+        return str(self._operation_condition(f"CH{call.suffix}"))
+
+    def _error(self, call: _Call) -> str:
+        call.none()
+        return self.errors.pop(0) if self.errors else NO_ERROR
+
+    def _posetup(self, call: _Call) -> str:
+        call.none()
+        return self.posetup
+
+    def _set_posetup(self, call: _Call) -> None:
+        self.posetup = _keyword(call.one(), ("RST", "RCL0"))
+
+    def _set_remote(self, call: _Call, remote: bool) -> None:
+        call.none()
+        self.remote = remote
+
+    # --- Persistence -------------------------------------------------------------
+
+    _SAVED = (
+        "remote", "selected", "master", "output_recall", "posetup", "combine",
+        "errors", "received", "pon_received", "display_on",
+        "display_text", "ese", "sre", "psc", "esr", "registers", "stalled",
+        "connection",
+    )  # fmt: skip
+
+    def _save(self) -> None:
+        if self.state_file is None:
+            return
+        state = {name: getattr(self, name) for name in self._SAVED}
+        state["version"] = STATE_VERSION
+        state["setups"] = {str(slot): setup for slot, setup in self.setups.items()}
+        state["channels"] = {ch: asdict(s) for ch, s in self.channels.items()}
+        state["transitions"] = [asdict(t) for t in self.transitions]
+        state["clear_log"] = [[t, sorted(live)] for t, live in self.clear_log]
+        state["replies"] = [[d.decode("latin-1"), at] for d, at in self._replies]
+        partial = self.state_file.with_name(self.state_file.name + ".partial")
+        partial.write_text(json.dumps(state))
+        os.replace(partial, self.state_file)
+
+    def _load(self, state: Any) -> None:
+        """The state a state file holds: this version's, or version 2's (the
+        previous release's), migrated (fix round 1, Sol 3). Anything else is
+        refused, naming the file and how to start afresh."""
+        fresh = (
+            "; remove it (or give --sim-state another directory) to start a fresh"
+            " simulated 2230"
+        )
+        version = state.get("version") if isinstance(state, dict) else None
+        if version not in (2, STATE_VERSION):
+            raise ValueError(
+                f"{self.state_file}: not a Sim2230 state file of version"
+                f" {STATE_VERSION} (or 2, which is migrated){fresh}"
+            )
+        try:
+            if version == 2:
+                state = _from_version_2(state)
+            for name in self._SAVED:
+                setattr(self, name, state[name])
+            self.setups = {int(slot): v for slot, v in state["setups"].items()}
+            self.channels = {
+                ch: ChannelState(**s) for ch, s in state["channels"].items()
+            }
+            self.transitions = [Transition(**t) for t in state["transitions"]]
+            self.clear_log = [(t, frozenset(live)) for t, live in state["clear_log"]]
+            self._replies = [(d.encode("latin-1"), at) for d, at in state["replies"]]
+        except (KeyError, TypeError, ValueError, AttributeError) as error:
+            raise ValueError(
+                f"{self.state_file}: an incomplete Sim2230 state file"
+                f" ({error!r}){fresh}"
+            ) from error

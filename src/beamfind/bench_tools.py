@@ -1,0 +1,1458 @@
+"""The bench tools (Design 7.2, 9.2, 9.3, 10; plan Task 19): what the whole bench
+offers, beside each unit's own tools.
+
+- **bench_status** (PASSIVE, loaded upfront) reads only cached state: each worker's
+  ``UnitState``, the lease and grant snapshots, and the journal, the last two in a
+  thread with a time limit. It never queues behind a worker, so it answers while a
+  unit is busy, and sends nothing to an instrument. Sessions appear by public ID and
+  label, never by token. A unit's outputs come from its last snapshot, whose
+  ``channels`` map gives each output's ``live`` state (the 2230's shape, Task 15):
+  ``on`` or ``off`` only as last read, ``unknown`` otherwise, so an output is never
+  shown off without a reading that says so. "Found on" is each output on with no
+  entry in the unit's ``turned_on_by``. Intents with no outcome are reported,
+  including those an earlier run left (read at start); nothing is replayed. Each
+  unit's ``remote`` is ``taken_back`` while the lease manager records a takeover
+  (``taken_back_snapshot``, read as the leases are), with the takeover's time;
+  otherwise it is the worker's record (Task 31), which a press of the local key
+  changes only at the unit's next call.
+- **bench_log** (PASSIVE): the newest audit records.
+- **bench_reserve** and **bench_release** (CONFIGURE) go through ``App.lease_call``,
+  off the event loop.
+- **bench_reclaim** (ENERGIZE, so the user approves each call in Claude Code's
+  prompt, and marked from its first release; Task 32) ends the takeovers the user
+  made at units' panels: it saves the change (``LeaseManager.reclaim``; nothing is
+  reclaimed if that fails), withdraws each unit's takeover notice (the worker's
+  ``reclaimed``, unless a takeover was recorded since it read the worker's count
+  before the save) and journals who approved it. It sends nothing to any
+  instrument, enters no remote mode and reserves nothing: the unit's next write
+  takes remote as any write does, and first runs on_connect's checks again (the
+  mark the takeover left on the worker).
+- **bench_safe** (CONFIGURE, never asks) turns every output-bearing unit off at once:
+  it ends every arming grant, starts a bench_safe on every such unit before
+  submitting to any (so every call submitted before it is refused at its commit),
+  then submits each unit's turn-off at SAFE priority on the ``safe`` route, past any
+  lease, quarantine or drain. The worker picks the sequence: ``make_safe`` on a
+  healthy unit, ``emergency_off`` (clear, identify, then off) on a quarantined or
+  wedged one (ruling R1), and reopens once within the item after a USB replug. The
+  waits are shielded, so a caller that goes away doesn't stop it, and each unit's
+  outcome is caught on its own: one unit's failure never hides another's report,
+  and an unreachable unit is reported with every output unknown and the fault's
+  report (Design 13). Nothing is reported off without a reading.
+- **bench_arm** (ENERGIZE, so the user approves it in Claude Code's prompt): any
+  call ends the session's earlier grant first, refused or not (ruling R41), one the
+  server's argument validation refuses included (its ``on_invalid``); then it reads
+  arming's revocation epochs, each unit's takeover epoch included, and then the
+  takeovers (a unit the user took back is refused until bench_reclaim), the
+  envelope is checked against the bench file, each unit is identified
+  (``ensure_identified``) and its generation recorded, and the grant is made,
+  unless a bench_safe, the session ending, a newer bench_arm from the same session
+  or a takeover of one of its units (even one reclaimed since) came while it
+  waited. Nothing awaits between the grant and the return. Its result carries the
+  grant's ID and expiry, never the grant or a token.
+- **bench_armed_call** (CONFIGURE) runs only a unit's typed ENERGIZE tool, on an
+  output-bearing unit, with the arming route and the session's own grant; the
+  binding check is at the tool's commit (``App.authorize``). Its targets, for the
+  lease check, are that tool's unit, from the registry.
+"""
+
+import copy
+import dataclasses
+import json
+import logging
+import math
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+
+import anyio
+import anyio.to_thread
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
+
+from beamfind.arming import (
+    MAX_MINUTES,
+    MIN_MINUTES,
+    NO_TIMER,
+    NO_TIMER_UNDER_GRANT,
+    Superseded,
+)
+from beamfind.config import ChannelLimit
+from beamfind.effects import Effect
+from beamfind.instruments.base import (
+    SUMMARY_MAX,
+    CallContext,
+    OutputState,
+    SafeReport,
+    ToolError,
+    ToolInput,
+    ToolResult,
+    ToolSpec,
+)
+from beamfind.journal import APPROVAL_ROUTES, Journal, JournalError
+from beamfind.leases import (
+    RESERVE_MAX_MINUTES,
+    RESERVE_MIN_MINUTES,
+    UNUSABLE_FILE,
+    UNUSABLE_FILE_CAUSE,
+    LeaseHeld,
+)
+from beamfind.transports.base import TransportError
+from beamfind.transports.discovery import DiscoveryError
+from beamfind.workers import (
+    NEXT_STEPS,
+    Authority,
+    Cancelled,
+    Health,
+    InstrumentWorker,
+    Priority,
+    Refused,
+    SequenceContext,
+    TransportFault,
+    UnitUnavailable,
+)
+
+if TYPE_CHECKING:
+    from beamfind.app import App, SessionInfo
+
+log = logging.getLogger(__name__)
+
+# Builder's numbers: bench_safe's sequence deadline on each unit (turning the 2230
+# off reads six MEASURE replies, about 4 s; emergency_off adds a clear and an
+# identity check); how long bench_status waits for the leases or the journal before
+# reporting them unanswered; how many operations it lists; bench_log's limits.
+SAFE_S = 30.0
+STATUS_READ_S = 2.0
+RECENT_OPERATIONS = 10
+LOG_DEFAULT = 50
+LOG_MAX = 500
+LABEL_MAX = 100
+PURPOSE_MAX = 200
+
+INTERNAL_ERROR = "internal error (see the service log)"
+NO_OUTPUTS = "the bench has no unit with outputs, so nothing was turned off or checked"
+# The failures whose text is the user's to read, as the server reports them.
+REPORTED = (
+    ToolError,
+    LeaseHeld,
+    UnitUnavailable,
+    Refused,
+    Cancelled,
+    TransportError,
+    DiscoveryError,
+)
+_FIELDS = (("volts", "V"), ("amps", "A"))
+# A unit's remote mode as bench_status shows it: the worker's record (Task 31), or
+# taken_back while the lease manager records a takeover.
+RemoteStatus = Literal["local", "held", "taken_back", "unknown"]
+_PRINTABLE = r"^[^\x00-\x1f\x7f]+$"
+
+
+def _text(most: int, what: str) -> Any:
+    """Text shown to other sessions: 1 to ``most`` characters, no control
+    characters, so it can't break a message it appears in."""
+    return Annotated[
+        str,
+        StringConstraints(min_length=1, max_length=most, pattern=_PRINTABLE),
+        Field(description=f"{what}: 1 to {most} characters, on one line"),
+    ]
+
+
+Label = _text(LABEL_MAX, "Who or what it is, as other sessions see it")
+Purpose = _text(PURPOSE_MAX, "Why, as other sessions are told")
+
+
+def _shown(value: object) -> str:
+    """A caller's text in a message: its repr, cut short."""
+    text = repr(value)
+    return text if len(text) <= 40 else f"{text[:37]}..."
+
+
+def _unique(units: list[str]) -> list[str]:
+    if len(set(units)) != len(units):
+        raise ValueError("name each unit once")
+    return units
+
+
+def _listed(names: list[str]) -> str:
+    """["a"] as "a", ["a", "b"] as "a and b", ["a", "b", "c"] as "a, b and c"."""
+    if len(names) <= 1:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _problems(error: ValidationError) -> str:
+    """Each problem as "field.path: message", without the values given."""
+    problems = []
+    for e in error.errors(include_url=False, include_input=False):
+        where = ".".join(str(part) for part in e["loc"])
+        message = e["msg"].removeprefix("Value error, ")
+        problems.append(f"{where}: {message}" if where else message)
+    return "; ".join(problems)
+
+
+def _summary(model: ToolResult, compact: Callable[[], dict]) -> str:
+    """The model's JSON if it fits in SUMMARY_MAX, else ``compact()``'s, which keeps
+    what must never be cut off; cut at SUMMARY_MAX only if even that doesn't fit."""
+    text = model.model_dump_json()
+    if len(text) <= SUMMARY_MAX:
+        return text
+    text = json.dumps(compact(), ensure_ascii=False, separators=(",", ":"))
+    if len(text) <= SUMMARY_MAX:
+        return text
+    return text[: SUMMARY_MAX - 1] + "…"
+
+
+def output_names(app: App, unit: str, snapshot: object = None) -> list[str]:
+    """A unit's outputs: the channels the bench file sets limits for (the 2230 must
+    name all three) and any its snapshot names."""
+    names = set(app.config.units[unit].limits)
+    channels = snapshot.get("channels") if isinstance(snapshot, dict) else None
+    if isinstance(channels, dict):
+        names |= {name for name in channels if isinstance(name, str)}
+    return sorted(names)
+
+
+# Models shared by the results
+
+
+class LeaseInfo(BaseModel):
+    unit: str
+    holder_id: str = Field(description="The holding session's public ID")
+    label: str
+    purpose: str
+    until_epoch: float | None = Field(
+        description="When the hold ends (Unix time); null while only a call holds it"
+    )
+    running: bool = Field(description="Whether the holder's call is running on it")
+
+
+class GrantInfo(BaseModel):
+    id: str
+    session_id: str = Field(description="The granted session's public ID")
+    label: str
+    envelope: dict[str, dict[str, ChannelLimit]]
+    seconds_left: float
+
+
+class Operation(BaseModel):
+    """An energizing or destructive operation from the journal."""
+
+    op_id: str
+    unit: str
+    effect: str
+    route: str = Field(description="How it was approved: prompt or arming")
+    label: str
+    session_id: str | None
+    grant_id: str | None
+    channels: list[str]
+    wall_time: float = Field(description="When its intent was journaled (Unix time)")
+    status: str = Field(description="done, failed, unknown, or pending (no outcome)")
+    outcome_wall_time: float | None
+
+
+class IncompleteOperation(Operation):
+    from_earlier_run: bool = Field(
+        description="Left by the service before its last start; never replayed"
+    )
+
+
+class UnitStatus(BaseModel):
+    name: str
+    driver: str
+    connected: bool
+    health: Health
+    health_reason: str | None
+    health_since: float | None = Field(description="Unix time")
+    generation: int = Field(description="The connection generation")
+    busy: str | None = Field(description="The call running on it now")
+    busy_since: float | None = Field(description="Unix time")
+    queued: int
+    snapshot: dict[str, Any] | None = Field(
+        description="The state its driver last read, as it read it"
+    )
+    observed_at: float | None = Field(description="When the snapshot was read")
+    outputs: dict[str, OutputState] = Field(
+        description="Each output as last read: on, off, or unknown"
+    )
+    found_on: list[str] = Field(
+        description="Outputs on that this service didn't turn on since it started"
+    )
+    no_timer: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Outputs on with their output timer read off (timer_s none, or the"
+            " panel's): they stay on until turned off"
+        ),
+    )
+    notices: list[str]
+    lease: LeaseInfo | None
+    remote: RemoteStatus = Field(
+        description=(
+            "Remote mode as last left or found: local, held (in remote while a"
+            " session holds it), taken_back (the user took the panel back) or"
+            " unknown (after a fault)"
+        )
+    )
+    remote_since: float | None = Field(description="Unix time")
+
+
+# Inputs and results
+
+
+class NoArgs(ToolInput):
+    pass
+
+
+class BenchStatus(ToolResult):
+    units: list[UnitStatus]
+    leases: list[LeaseInfo]
+    grants: list[GrantInfo]
+    incomplete: list[IncompleteOperation] = Field(
+        description="Intents with no outcome: their effect is unknown"
+    )
+    recent_operations: list[Operation] = Field(
+        description=f"The last {RECENT_OPERATIONS}, oldest first"
+    )
+    last_approvals: dict[str, Operation] = Field(
+        description="The newest operation of each approval route"
+    )
+    jobs: list[dict[str, Any]]
+    journal_diagnostics: list[str]
+    notices: list[str] = Field(description="The service's own problems")
+
+    def summary(self) -> str:
+        return _summary(
+            self,
+            lambda: {
+                "units": [
+                    {
+                        "name": u.name,
+                        "health": u.health,
+                        "connected": u.connected,
+                        "busy": u.busy,
+                        "queued": u.queued,
+                        "outputs": u.outputs,
+                        "no_timer": u.no_timer,
+                        "found_on": u.found_on,
+                        "notices": len(u.notices),
+                        "lease": None if u.lease is None else u.lease.holder_id,
+                        "remote": u.remote,
+                    }
+                    for u in self.units
+                ],
+                "leases": [
+                    {"unit": e.unit, "holder_id": e.holder_id, "label": e.label}
+                    for e in self.leases
+                ],
+                "grants": [
+                    {"id": g.id, "session_id": g.session_id, "label": g.label}
+                    for g in self.grants
+                ],
+                "incomplete": [op.op_id for op in self.incomplete],
+                "journal_diagnostics": len(self.journal_diagnostics),
+                "notices": len(self.notices),
+                "more": "the structured result has every field",
+            },
+        )
+
+
+class LogArgs(ToolInput):
+    limit: int = Field(
+        LOG_DEFAULT,
+        ge=1,
+        le=LOG_MAX,
+        strict=True,
+        description=f"How many records, 1 to {LOG_MAX}",
+    )
+
+
+class LogResult(ToolResult):
+    records: list[dict[str, Any]] = Field(description="Oldest first")
+
+
+class ReserveArgs(ToolInput):
+    units: list[str] = Field(min_length=1, description="The units to hold, each once")
+    minutes: float = Field(
+        ge=RESERVE_MIN_MINUTES,
+        le=RESERVE_MAX_MINUTES,
+        allow_inf_nan=False,
+        strict=True,
+        description=(
+            f"How long, {RESERVE_MIN_MINUTES:g} to {RESERVE_MAX_MINUTES:g} minutes"
+        ),
+    )
+    purpose: Purpose
+    label: Label
+
+    @field_validator("units")
+    @classmethod
+    def _each_once(cls, units: list[str]) -> list[str]:
+        return _unique(units)
+
+
+class ReserveResult(ToolResult):
+    units: list[str]
+    leases: list[LeaseInfo] = Field(description="Each unit's hold now")
+
+
+class ReleaseArgs(ToolInput):
+    units: list[str] = Field(min_length=1, description="The units to release")
+
+    @field_validator("units")
+    @classmethod
+    def _each_once(cls, units: list[str]) -> list[str]:
+        return _unique(units)
+
+
+class ReleaseResult(ToolResult):
+    released: list[str] = Field(description="The units this session's lease ended on")
+    leases: list[LeaseInfo] = Field(description="Holds still on those units")
+
+
+class ReclaimArgs(ToolInput):
+    units: list[str] = Field(
+        min_length=1,
+        description="The units whose panels the user took back, each once",
+    )
+
+    @field_validator("units")
+    @classmethod
+    def _each_once(cls, units: list[str]) -> list[str]:
+        return _unique(units)
+
+
+class ReclaimResult(ToolResult):
+    reclaimed: list[str] = Field(
+        description="The units whose takeover ended: their next write takes remote"
+    )
+    not_taken_back: list[str] = Field(
+        description="The units given that weren't taken back, left as they were"
+    )
+
+
+class BenchSafeResult(ToolResult):
+    all_off: bool = Field(
+        description=(
+            "True only if every output of every output-bearing unit read off; an"
+            " output that couldn't be checked is unknown, never off. False on a bench"
+            " with no output-bearing unit: nothing was read"
+        )
+    )
+    units: dict[str, SafeReport]
+
+    def summary(self) -> str:
+        return _summary(
+            self,
+            lambda: {
+                "all_off": self.all_off,
+                "outputs": {name: r.outputs for name, r in self.units.items()},
+                "more": "the structured result has every reading and error",
+            },
+        )
+
+
+class ArmArgs(ToolInput):
+    envelope: dict[str, dict[str, ChannelLimit]] = Field(
+        description=(
+            "What the grant covers: unit -> channel -> the most volts and amps an"
+            " energizing call may leave on it, each within the bench file's limits"
+        )
+    )
+    minutes: float = Field(
+        strict=True,
+        allow_inf_nan=False,
+        description=f"How long it lasts, {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes",
+    )
+    label: Label
+
+
+class ArmResult(ToolResult):
+    grant_id: str
+    label: str
+    envelope: dict[str, dict[str, ChannelLimit]]
+    generations: dict[str, int] = Field(
+        description="The connection generation each unit was identified on"
+    )
+    minutes: float
+    seconds_left: float
+    expires_at: float = Field(description="Unix time")
+
+
+class ArmedCallArgs(ToolInput):
+    tool: str = Field(
+        description=(
+            "A unit's energizing tool, such as supply_output_on, or supply_set_live"
+            " to change a live channel"
+        )
+    )
+    arguments: dict[str, Any] = Field(description="That tool's own arguments")
+
+
+class ArmedCallResult(ToolResult):
+    tool: str
+    grant_id: str
+    result: dict[str, Any] = Field(description="The tool's own result")
+
+
+# bench_status
+
+
+async def _read[T](fn: Callable[[], T], what: str, problems: list[str]) -> T | None:
+    """``fn()`` in a thread, for at most STATUS_READ_S; on a failure or a timeout,
+    a line in ``problems`` and None."""
+    with anyio.move_on_after(STATUS_READ_S):
+        try:
+            return await anyio.to_thread.run_sync(fn, abandon_on_cancel=True)
+        except (JournalError, OSError) as e:
+            problems.append(f"couldn't read {what}: {e}")
+            return None
+        except Exception:
+            log.exception("bench_status: couldn't read %s", what)
+            problems.append(f"couldn't read {what}: {INTERNAL_ERROR}")
+            return None
+    problems.append(f"{what} didn't answer within {STATUS_READ_S:g} s")
+    return None
+
+
+def _copied(snapshot: object) -> dict | None:
+    """A copy of a unit's snapshot, which the worker's thread may be storing: tried
+    again if it changed while being copied, else None (every output unknown)."""
+    if not isinstance(snapshot, dict):
+        return None
+    for _ in range(3):
+        try:
+            return copy.deepcopy(snapshot)
+        except RuntimeError:  # changed size while being copied
+            continue
+    return None
+
+
+def _outputs(app: App, unit: str, snapshot: dict | None) -> dict[str, OutputState]:
+    channels = snapshot.get("channels") if snapshot is not None else None
+    outputs: dict[str, OutputState] = {}
+    for name in output_names(app, unit, snapshot):
+        entry = channels.get(name) if isinstance(channels, dict) else None
+        live = entry.get("live") if isinstance(entry, dict) else None
+        outputs[name] = live if live in ("on", "off") else "unknown"
+    return outputs
+
+
+def _remote(
+    app: App, name: str, taken_back: dict[str, dict] | None
+) -> tuple[RemoteStatus, float | None]:
+    """The unit's remote mode and since when: ``taken_back`` while the lease manager
+    records a takeover on it (``taken_back`` None: it didn't answer), else the
+    worker's record. Read without the worker's lock, so the pair may be from either
+    side of a change the worker is making."""
+    record = None if taken_back is None else taken_back.get(name)
+    if record is not None:
+        since = record.get("since_epoch")
+        number = isinstance(since, (int, float)) and not isinstance(since, bool)
+        return "taken_back", float(since) if number else None
+    state = app.workers[name].state
+    return state.remote, state.remote_since
+
+
+def _timer_off(snapshot: object, channel: str) -> bool:
+    """Whether the snapshot read ``channel``'s output timer off (False, not None)."""
+    channels = snapshot.get("channels") if isinstance(snapshot, dict) else None
+    entry = channels.get(channel) if isinstance(channels, dict) else None
+    return isinstance(entry, dict) and entry.get("timer_on") is False
+
+
+def _unit_status(
+    app: App,
+    name: str,
+    leases: dict[str, LeaseInfo],
+    taken_back: dict[str, dict] | None,
+) -> UnitStatus:
+    """One unit, from its cached state alone."""
+    state = app.workers[name].state
+    remote, remote_since = _remote(app, name, taken_back)
+    driver = app.drivers[name]
+    snapshot = _copied(state.snapshot)
+    outputs = _outputs(app, name, snapshot) if driver.output_bearing else {}
+    turned_on_by = dict(state.turned_on_by)
+    observed = None if snapshot is None else snapshot.get("observed_at")
+    if not isinstance(observed, (int, float)) or isinstance(observed, bool):
+        observed = state.snapshot_at
+    return UnitStatus(
+        name=name,
+        driver=driver.model,
+        connected=state.connected,
+        health=state.health,
+        health_reason=state.health_reason,
+        health_since=state.health_since,
+        generation=state.generation,
+        busy=state.busy,
+        busy_since=state.busy_since,
+        queued=state.queued,
+        snapshot=snapshot,
+        observed_at=observed,
+        outputs=outputs,
+        found_on=[
+            channel
+            for channel, live in outputs.items()
+            if live == "on" and channel not in turned_on_by
+        ],
+        no_timer=[
+            channel
+            for channel, live in outputs.items()
+            if live == "on" and _timer_off(snapshot, channel)
+        ],
+        notices=list(state.notices),
+        lease=leases.get(name),
+        remote=remote,
+        remote_since=remote_since,
+    )
+
+
+def _lease_infos(entries: list[dict], problems: list[str]) -> list[LeaseInfo]:
+    infos = []
+    for entry in entries:
+        try:
+            infos.append(LeaseInfo.model_validate(entry))
+        except ValidationError:
+            problems.append(f"a lease on {_shown(entry.get('unit'))} couldn't be shown")
+    return infos
+
+
+def _operations(records: list[dict], problems: list[str]) -> list[Operation]:
+    shown = []
+    for record in records:
+        try:
+            shown.append(Operation.model_validate(record))
+        except ValidationError:
+            problems.append(
+                f"operation {_shown(record.get('op_id'))}'s record couldn't be shown"
+            )
+    return shown
+
+
+def _read_journal(journal: Journal) -> tuple[list[dict], list[str]]:
+    return journal.operations(), journal.diagnostics
+
+
+async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
+    app = call.app
+    assert app.leases is not None and app.journal is not None
+    notices = list(app.notices)
+    leases = _lease_infos(
+        await _read(app.leases.snapshot, "the leases", notices) or [], notices
+    )
+    by_unit = {lease.unit: lease for lease in leases}
+    taken_back = await _read(
+        app.leases.taken_back_snapshot, "the takeover records", notices
+    )
+    units = [
+        _unit_status(app, name, by_unit, taken_back) for name in sorted(app.workers)
+    ]
+    grants = [GrantInfo.model_validate(grant) for grant in app.arming.snapshot()]
+    diagnostics: list[str] = []
+    journal = app.journal
+    read = await _read(lambda: _read_journal(journal), "the journal", diagnostics)
+    earlier = {intent.get("op_id") for intent in app.incomplete}
+    if read is None:
+        # The intents read at start are still reported (brief: on start).
+        records = [
+            dict(intent, status="pending", outcome_wall_time=None)
+            for intent in app.incomplete
+        ]
+        operations = _operations(records, diagnostics)
+        recent: list[Operation] = []
+    else:
+        records, found = read
+        diagnostics[:0] = found
+        operations = _operations(records, diagnostics)
+        recent = operations[-RECENT_OPERATIONS:]
+    incomplete = [
+        IncompleteOperation(**op.model_dump(), from_earlier_run=op.op_id in earlier)
+        for op in operations
+        if op.status == "pending"
+    ]
+    approvals: dict[str, Operation] = {}
+    if read is not None:
+        for op in operations:
+            if op.route in APPROVAL_ROUTES:
+                approvals[op.route] = op  # oldest first, so the newest stays
+    return BenchStatus(
+        units=units,
+        leases=leases,
+        grants=grants,
+        incomplete=incomplete,
+        recent_operations=recent,
+        last_approvals=approvals,
+        jobs=[],
+        journal_diagnostics=diagnostics,
+        notices=notices,
+    )
+
+
+# bench_log
+
+
+async def _bench_log(call: CallContext, args: LogArgs) -> LogResult:
+    journal = call.app.journal
+    assert journal is not None
+    try:
+        records = await anyio.to_thread.run_sync(journal.recent_audit, args.limit)
+    except JournalError as e:
+        raise ToolError(
+            f"couldn't read the audit log: {e}",
+            next_step="check the state directory; bench_status shows the journal's"
+            " diagnostics",
+        ) from e
+    return LogResult(records=records)
+
+
+# bench_reserve and bench_release
+
+
+def _known(app: App, units: list[str]) -> None:
+    unknown = [unit for unit in units if unit not in app.config.units]
+    if unknown:
+        raise Refused(
+            f"{', '.join(_shown(u) for u in unknown)} isn't a unit in the bench file"
+            f" (its units are {', '.join(sorted(app.config.units)) or 'none'})"
+        )
+
+
+async def _bench_reserve(call: CallContext, args: ReserveArgs) -> ReserveResult:
+    app = call.app
+    assert app.leases is not None
+    units = list(args.units)
+    _known(app, units)
+    try:
+        await app.lease_call(
+            app.leases.reserve,
+            units,
+            call.session.token,
+            args.label,
+            args.minutes,
+            args.purpose,
+        )
+    except OSError as e:
+        raise ToolError(
+            f"the reservation couldn't be saved ({e.strerror or e}), so nothing was"
+            " reserved",
+            next_step="check the state directory's disk and permissions",
+        ) from e
+    entries = await app.lease_call(app.leases.snapshot)
+    return ReserveResult(
+        units=units,
+        leases=[LeaseInfo.model_validate(e) for e in entries if e["unit"] in units],
+    )
+
+
+async def _bench_release(call: CallContext, args: ReleaseArgs) -> ReleaseResult:
+    app = call.app
+    assert app.leases is not None
+    units = list(args.units)
+    _known(app, units)
+    me = call.session.public_id
+
+    def mine(entries: list[dict]) -> set[str]:
+        return {
+            e["unit"]
+            for e in entries
+            if e["holder_id"] == me and e["until_epoch"] is not None
+        }
+
+    before = await app.lease_call(app.leases.snapshot)
+    await app.lease_call(app.leases.release, units, call.session.token)
+    await anyio.to_thread.run_sync(app.request_hand_backs, units)
+    after = await app.lease_call(app.leases.snapshot)
+    return ReleaseResult(
+        released=sorted((mine(before) - mine(after)) & set(units)),
+        leases=[LeaseInfo.model_validate(e) for e in after if e["unit"] in units],
+    )
+
+
+# bench_reclaim
+
+
+def _withdraw_takeovers(
+    app: App,
+    cleared: list[str],
+    since: dict[str, object],
+    session: str,
+    seen: dict[str, int],
+) -> list[str]:
+    """For each unit reclaimed: its worker's ``reclaimed`` with the takeover count
+    read before the save (``seen``), which withdraws the notice unless a takeover
+    was recorded since (then ``_ended_by_the_save`` decides), then the audit event.
+    The reclaim is saved and stands whatever happens here: returns a note for each
+    step that failed, and for each notice kept."""
+    assert app.journal is not None
+    notes = []
+    for unit in cleared:
+        saved = f"the reclaim of {unit} is saved, but"
+        try:
+            worker = app.workers[unit]
+            if not worker.reclaimed(seen[unit]) and not _ended_by_the_save(
+                app, worker, unit
+            ):
+                notes.append(
+                    f"{saved} a takeover of {unit} was recorded while it was"
+                    " reclaimed, so that takeover's notice stands; bench_status shows"
+                    f" whether {unit} is taken back"
+                )
+        except Exception:
+            log.exception("bench_reclaim: %s's worker couldn't take the reclaim", unit)
+            notes.append(
+                f"{saved} its takeover notice wasn't withdrawn: {INTERNAL_ERROR}"
+            )
+        try:
+            app.journal.event(
+                "reclaimed", unit, {"since_epoch": since.get(unit)}, session=session
+            )
+        except JournalError as e:
+            notes.append(f"{saved} the audit log couldn't record it: {e}")
+        except Exception:
+            log.exception("bench_reclaim: couldn't journal the reclaim of %s", unit)
+            notes.append(f"{saved} the audit log couldn't record it: {INTERNAL_ERROR}")
+    return notes
+
+
+def _ended_by_the_save(app: App, worker: InstrumentWorker, unit: str) -> bool:
+    """A takeover was recorded after bench_reclaim read the count. If the leases
+    record none now, it came before the save, which ended it too: withdraw its
+    notice, and return True (backlog 1's review: a notice nothing could withdraw
+    said writes were refused). Otherwise the takeover stands, and so does its
+    notice. The count is read before the leases: a takeover records its lease
+    before its notice, so one recorded after this lease read moves the count, and
+    ``reclaimed`` then keeps its notice."""
+    assert app.leases is not None
+    count = worker.takeovers()
+    if app.leases.taken_back(unit) is not None:
+        return False
+    return worker.reclaimed(count)
+
+
+async def _bench_reclaim(call: CallContext, args: ReclaimArgs) -> ReclaimResult:
+    app = call.app
+    assert app.leases is not None
+    units = list(args.units)
+    _known(app, units)
+    leases = app.leases
+    # When each takeover began, for the audit event: read before the reclaim, which
+    # ends the record. A takeover keeps its first time, so a read just before is it.
+    before = await app.lease_call(leases.taken_back_snapshot)
+    # Each worker's takeover count, read before the save: a takeover recorded after
+    # it keeps its notice (``reclaimed``; backlog 1, final review F11).
+    seen = {unit: app.workers[unit].takeovers() for unit in units}
+    try:
+        cleared = await app.lease_call(leases.reclaim, units)
+    except OSError as e:
+        raise ToolError(
+            f"the reclaim couldn't be saved ({e.strerror or e}), so nothing was"
+            " reclaimed",
+            next_step="check the state directory's disk and permissions",
+        ) from e
+    since = {
+        unit: before[unit].get("since_epoch") for unit in cleared if unit in before
+    }
+    notes = []
+    if cleared:
+        with anyio.CancelScope(shield=True):  # the reclaim is saved: finish it
+            notes = await anyio.to_thread.run_sync(
+                _withdraw_takeovers, app, cleared, since, call.session.token, seen
+            )
+    return ReclaimResult(
+        reclaimed=cleared,
+        not_taken_back=[unit for unit in units if unit not in cleared],
+        notes=notes,
+    )
+
+
+# bench_safe
+
+
+def _safe_sequence(driver: Any) -> Callable[[SequenceContext], SafeReport]:
+    """bench_safe's sequence on one unit: emergency_off where the worker delegated
+    identity (a quarantined or wedged unit: clear, identify, then off), else
+    make_safe (ruling R1)."""
+
+    def turn_off(ctx: SequenceContext) -> SafeReport:
+        if ctx.identity_delegated:
+            return driver.emergency_off(ctx)
+        return driver.make_safe(ctx)
+
+    return turn_off
+
+
+def _completed(app: App, name: str, report: SafeReport) -> SafeReport:
+    """The driver's report, with every output the unit has: one it left out is
+    unknown."""
+    outputs = dict(report.outputs)
+    details = dict(report.details)
+    for channel in output_names(app, name):
+        if channel not in outputs:
+            outputs[channel] = "unknown"
+            details[channel] = "unknown: the driver's report didn't include it"
+    return report.model_copy(
+        update={"unit": name, "outputs": outputs, "details": details}
+    )
+
+
+def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
+    """A unit bench_safe couldn't turn off or check: every output unknown, with the
+    error, and for a transport fault its report (Design 13). ``error`` is None for an
+    unexpected failure, whose text isn't shown."""
+    snapshot = app.workers[name].state.snapshot
+    what = INTERNAL_ERROR if error is None else (str(error) or type(error).__name__)
+    first = what.splitlines()[0]
+    outputs: dict[str, OutputState] = {
+        channel: "unknown" for channel in output_names(app, name, snapshot)
+    }
+    details = {
+        channel: f"unknown: bench_safe couldn't turn {name} off or check it ({first})"
+        for channel in outputs
+    }
+    details["error"] = what
+    notes: list[str] = []
+    errors: list[str] = []
+    fault = getattr(error, "fault", None)
+    if isinstance(fault, TransportFault):
+        details["device node"] = fault.node or "unknown"
+        details["USB path"] = fault.usb_path or "unknown"
+        details["hub"] = fault.hub or "unknown"
+        details["command in flight"] = fault.command or "none"
+        details["recovery"] = fault.tried
+        details["kernel log"] = (
+            "\n".join(fault.kernel_lines) or "no lines about the device or its hub"
+        )
+        details["next step"] = fault.next_step
+    elif isinstance(error, ToolError) and error.next_step:
+        details["next step"] = error.next_step
+    else:
+        details["next step"] = NEXT_STEPS[app.workers[name].state.health]
+    if error is not None:
+        shown = set(fault.lines()) if isinstance(fault, TransportFault) else set()
+        notes = [str(n) for n in getattr(error, "__notes__", ()) if str(n) not in shown]
+    if isinstance(error, ToolError):
+        errors = list(error.errors)
+    return SafeReport(
+        unit=name, outputs=outputs, details=details, errors=errors, notes=notes
+    )
+
+
+async def _turn_off(app: App, name: str, authority: Authority) -> SafeReport:
+    """One unit's bench_safe; never raises but a cancellation."""
+    try:
+        report = await app.workers[name].submit(
+            _safe_sequence(app.drivers[name]),
+            label="bench_safe",
+            authority=authority,
+            writes=True,
+            deadline_s=SAFE_S,
+            priority=Priority.SAFE,
+            allow_unhealthy=True,
+        )
+    except REPORTED as e:
+        return _unreached(app, name, e)
+    except Exception:
+        log.exception("%s: bench_safe failed", name)
+        return _unreached(app, name, None)
+    if not isinstance(report, SafeReport):
+        log.error(
+            "%s: bench_safe's sequence returned a %s, not a SafeReport",
+            name,
+            type(report).__name__,
+        )
+        return _unreached(app, name, None)
+    return _completed(app, name, report)
+
+
+def _record_safe(
+    journal: Journal, session: str, reports: dict[str, SafeReport]
+) -> list[str]:
+    """One audit event per unit; returns what couldn't be recorded."""
+    problems = []
+    for name, report in reports.items():
+        try:
+            journal.event(
+                "safe",
+                name,
+                {
+                    "outputs": report.outputs,
+                    "all_off": _all_off(report),
+                    "errors": report.errors,
+                },
+                session=session,
+            )
+        except JournalError as e:
+            problems.append(f"the audit log couldn't record bench_safe on {name}: {e}")
+    return problems
+
+
+def _all_off(report: SafeReport) -> bool:
+    return bool(report.outputs) and all(
+        state == "off" for state in report.outputs.values()
+    )
+
+
+async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
+    app = call.app
+    assert app.journal is not None
+    notes: list[str] = []
+    try:
+        app.arming.revoke_all("bench_safe")
+    except Exception:
+        log.exception("bench_safe: couldn't end the arming grants")
+        notes.append(
+            f"the arming grants couldn't be ended: {INTERNAL_ERROR}; bench_status"
+            " shows any still in force"
+        )
+    authority = Authority(call.session.token, call.session.label, "safe")
+    names = [name for name in sorted(app.workers) if app.drivers[name].output_bearing]
+    # Every unit's epoch moves before any item is submitted, so a call submitted to
+    # any unit before bench_safe began is refused at its commit.
+    for name in names:
+        app.workers[name].begin_safe()
+    reports: dict[str, SafeReport] = {}
+
+    async def turn_off(name: str) -> None:
+        reports[name] = await _turn_off(app, name, authority)
+
+    journal = app.journal
+    with anyio.CancelScope(shield=True):  # turning off goes on if the caller leaves
+        async with anyio.create_task_group() as tg:
+            for name in names:
+                tg.start_soon(turn_off, name)
+        try:
+            notes += await anyio.to_thread.run_sync(
+                _record_safe, journal, call.session.token, reports
+            )
+        except Exception:
+            log.exception("bench_safe: couldn't record it in the audit log")
+            notes.append(f"the audit log couldn't record bench_safe: {INTERNAL_ERROR}")
+    units = {name: reports[name] for name in names}
+    if not units:
+        # Nothing was turned off or read, so nothing says "all off".
+        notes.append(NO_OUTPUTS)
+    return BenchSafeResult(
+        all_off=bool(units) and all(_all_off(report) for report in units.values()),
+        units=units,
+        notes=notes,
+    )
+
+
+# bench_arm
+
+
+def _envelope_problems(
+    app: App,
+    envelope: dict[str, dict[str, ChannelLimit]],
+    minutes: float,
+    taken_back: dict[str, dict],
+) -> list[str]:
+    """Everything in the request the bench file doesn't allow, and each unit in it
+    the user took back (``taken_back``, the lease manager's snapshot)."""
+    problems = []
+    if not (
+        isinstance(minutes, (int, float))
+        and not isinstance(minutes, bool)
+        and math.isfinite(minutes)
+        and MIN_MINUTES <= minutes <= MAX_MINUTES
+    ):
+        problems.append(
+            f"a grant lasts {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes, not {minutes!r}"
+        )
+    if not envelope:
+        problems.append("the envelope must name at least one unit")
+    for unit, channels in envelope.items():
+        config = app.config.units.get(unit)
+        if config is None:
+            problems.append(
+                f"{_shown(unit)} isn't a unit in the bench file (its units are"
+                f" {', '.join(sorted(app.config.units)) or 'none'})"
+            )
+            continue
+        if not app.drivers[unit].output_bearing:
+            problems.append(f"{unit} has no outputs to arm")
+            continue
+        if unit in taken_back:
+            problems.append(_taken_back_problem(unit, taken_back[unit]))
+        if not channels:
+            problems.append(f"name at least one channel of {unit}")
+            continue
+        for channel, limit in channels.items():
+            bench = config.limits.get(channel)
+            if bench is None:
+                problems.append(
+                    f"{unit} has no channel {_shown(channel)} (its channels are"
+                    f" {', '.join(sorted(config.limits))})"
+                )
+                continue
+            for field, symbol in _FIELDS:
+                wanted, most = getattr(limit, field), getattr(bench, field)
+                if not wanted <= most:
+                    problems.append(
+                        f"{unit} {channel}: {wanted:g} {symbol} is above the bench"
+                        f" file's limit of {most:g} {symbol}"
+                    )
+    return problems
+
+
+def _taken_back_problem(unit: str, record: dict) -> str:
+    """bench_arm's problem with a unit taken back, saying why from its takeover's
+    record: its panel, or the lease file set aside (final review F14)."""
+    if record.get("detail") == UNUSABLE_FILE:
+        why = f"it is treated as taken back, as {UNUSABLE_FILE_CAUSE}"
+    else:
+        why = "the user took its panel back"
+    return f"{unit}: {why}; bench_reclaim, which the user approves, comes first"
+
+
+ENDED = "this session's earlier grant, if it had one, has ended"
+
+
+def _arm_refused(app: App) -> Callable[[SessionInfo], str]:
+    """bench_arm's ``on_invalid``: the user approved the call in Claude Code's prompt
+    before the server's argument validation refused it, so it still ends the
+    session's earlier grant (ruling R41)."""
+
+    def end_the_earlier_grant(session: SessionInfo) -> str:
+        app.arming.revoke_session(session.token)
+        return f"Nothing was granted, and {ENDED}"
+
+    return end_the_earlier_grant
+
+
+async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
+    app = call.app
+    session = call.session
+    # Asking for a grant ends the one before, whatever happens next (ruling R41).
+    app.arming.revoke_session(session.token)
+    # Then, before any wait: the epochs the grant is made against, read before the
+    # takeover check. A bench_safe, the session ending or a newer bench_arm while
+    # this one identifies its units refuses it (Superseded), so a grant approved
+    # before an emergency stop never takes effect after it, and an older request
+    # never replaces a newer one. So does a takeover of one of its units recorded
+    # after this read, even one reclaimed since (backlog 1; final review F9): a
+    # takeover the check below misses moved its unit's epoch after this read.
+    since = app.arming.epochs(session.token)
+    assert app.leases is not None
+    taken_back = await app.lease_call(app.leases.taken_back_snapshot)
+    problems = _envelope_problems(app, args.envelope, args.minutes, taken_back)
+    if problems:
+        raise Refused(
+            f"bench_arm refused: {'; '.join(problems)}. Nothing was granted, and"
+            f" {ENDED}"
+        )
+    generations: dict[str, int] = {}
+    for unit in sorted(args.envelope):
+        try:
+            generations[unit] = await app.workers[unit].ensure_identified()
+        except Exception as e:
+            e.add_note(
+                f"bench_arm: {unit} wasn't identified, so nothing was granted; {ENDED}"
+            )
+            raise
+    try:
+        grant = app.arming.grant(
+            session.token,
+            args.label,
+            args.envelope,
+            args.minutes,
+            generations,
+            since=since,
+        )
+    except Superseded as e:
+        if e.taken_back:
+            # A takeover alone: the session's epoch hadn't moved since this request
+            # read it, just after its own revoke_session above, so no newer
+            # bench_arm of the session began (each starts with one) and none of its
+            # grants was made since. The earlier grant has ended (backlog 1's
+            # review, Opus Minor 2).
+            raise Refused(f"bench_arm refused: {e}, and {ENDED}") from e
+        # Not "the earlier grant has ended": a newer bench_arm's may stand.
+        raise Refused(f"bench_arm refused: {e}") from e
+    except (ValueError, TypeError) as e:
+        raise Refused(
+            f"bench_arm refused: {e}. Nothing was granted, and {ENDED}"
+        ) from e
+    # Nothing awaits from here to the return (final review F10): a cancellation
+    # can't land between the grant and the result that carries its ID. A takeover
+    # recorded after the grant ends it in on_taken_back.
+    left = grant.expires_monotonic - app.monotonic()
+    # Public fields only: the Grant itself holds the session's token.
+    return ArmResult(
+        grant_id=grant.id,
+        label=grant.label,
+        envelope=grant.envelope,
+        generations=dict(grant.generations),
+        minutes=args.minutes,
+        seconds_left=left,
+        expires_at=app.wall() + left,
+    )
+
+
+# bench_armed_call
+
+
+def _armable(app: App, spec: ToolSpec) -> bool:
+    """A unit's typed ENERGIZE tool, on an output-bearing unit: never a built-in
+    tool (command_live, bench_arm), a DESTRUCTIVE one, or one that doesn't
+    energize."""
+    if spec.unit is None or spec.effect is not Effect.ENERGIZE:
+        return False
+    driver = app.drivers.get(spec.unit)
+    return driver is not None and driver.output_bearing
+
+
+def _armed_spec(app: App, tool: str) -> ToolSpec:
+    spec = app.registry.get(tool) if isinstance(tool, str) else None
+    runs = (
+        _listed([s.name for s in app.registry.specs() if _armable(app, s)])
+        or "none on this bench"
+    )
+    if spec is None:
+        raise Refused(
+            f"there is no tool {_shown(tool)}; bench_armed_call runs only a unit's"
+            f" energizing tools: {runs}"
+        )
+    if spec.effect is Effect.DESTRUCTIVE:
+        raise Refused(
+            f"{spec.name} is DESTRUCTIVE: an arming grant never covers it; call it"
+            " directly, and the user approves it. bench_armed_call runs only a"
+            f" unit's energizing tools: {runs}"
+        )
+    if not _armable(app, spec):
+        raise Refused(
+            f"{spec.name} isn't a unit's energizing tool, so a grant doesn't cover it;"
+            f" call it directly. bench_armed_call runs only {runs}"
+        )
+    return spec
+
+
+def _armed_targets(app: App) -> Callable[[BaseModel], list[str]]:
+    """The unit bench_armed_call writes, for the server's lease check: its tool's
+    unit, from the registry, never from the arguments' text."""
+
+    def targets(args: BaseModel) -> list[str]:
+        tool = getattr(args, "tool", None)
+        spec = app.registry.get(tool) if isinstance(tool, str) else None
+        if spec is None or not _armable(app, spec):
+            return []
+        assert spec.unit is not None
+        return [spec.unit]
+
+    return targets
+
+
+async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCallResult:
+    app = call.app
+    spec = _armed_spec(app, args.tool)
+    try:
+        inner_args = spec.input_model.model_validate(args.arguments)
+    except ValidationError as e:
+        raise Refused(f"{spec.name}: invalid arguments: {_problems(e)}") from None
+    if getattr(inner_args, "timer_s", None) == NO_TIMER:
+        # Fix round 2 (Sol 1): before the tool runs, so nothing reaches the unit.
+        raise Refused(f"{spec.name}: {NO_TIMER_UNDER_GRANT}")
+    session = call.session
+    grant = app.arming.active(session.token)
+    if grant is None:
+        raise Refused(
+            "this session has no arming grant in force (none was asked for, or it"
+            " expired, was replaced or ended): bench_arm asks the user for one, or"
+            f" call {spec.name} directly and the user approves it"
+        )
+    if spec.unit not in grant.envelope:
+        raise Refused(
+            f"{spec.unit} isn't in this session's arming grant {grant.id}, which"
+            f" covers {_listed(sorted(grant.envelope))}"
+        )
+    # The server's Authority, so the epochs it recorded on receipt go with the call.
+    authority = dataclasses.replace(
+        call.authority,
+        session=session.token,
+        label=session.label,
+        route="arming",
+        grant_id=grant.id,
+    )
+    result = await spec.handler(
+        dataclasses.replace(call, authority=authority), inner_args
+    )
+    return ArmedCallResult(
+        tool=spec.name, grant_id=grant.id, result=result.model_dump(mode="json")
+    )
+
+
+# The specs
+
+
+def _nothing(args: BaseModel) -> list[str]:
+    return []
+
+
+def bench_tool_specs(app: App) -> list[ToolSpec]:
+    """The bench tools, for ``app``'s registry."""
+
+    def spec(
+        name: str,
+        title: str,
+        description: str,
+        handler: Callable,
+        input_model: type[BaseModel],
+        output_model: type[ToolResult],
+        effect: Effect,
+        *,
+        always_load: bool = False,
+        targets: Callable[[BaseModel], list[str]] = _nothing,
+        on_invalid: Callable[[SessionInfo], str] | None = None,
+    ) -> ToolSpec:
+        return ToolSpec(
+            name=name,
+            title=title,
+            description=description,
+            input_model=input_model,
+            output_model=output_model,
+            effect=effect,
+            read_only=effect is Effect.PASSIVE,
+            always_load=always_load,
+            handler=handler,
+            unit=None,
+            targets=targets,
+            on_invalid=on_invalid,
+        )
+
+    return [
+        spec(
+            "bench_status",
+            "Bench status",
+            "The whole bench from the service's cached state, without touching an"
+            " instrument, so it answers while a unit is busy. Each unit: connected,"
+            " health (ok, absent, initializing, quarantined, wedged) and why, the call"
+            " running and how many are queued, its last snapshot and when it was read,"
+            " each output on, off or unknown as last read, outputs found on that this"
+            " service didn't turn on, its notices and lease, and its remote mode as"
+            " last left or found: local; held (left in remote while a session holds"
+            " it); taken_back (the user took the panel back: writes are refused until"
+            " bench_reclaim); or unknown (after a fault). A press of the unit's local"
+            " key shows at its next call. Also every lease and"
+            " arming grant, unfinished operations (an intent with no outcome, also"
+            f" from before a restart; nothing is replayed), the last"
+            f" {RECENT_OPERATIONS} operations and the last approval of each kind."
+            " Sessions are shown by public ID and label.",
+            _bench_status,
+            NoArgs,
+            BenchStatus,
+            Effect.PASSIVE,
+            always_load=True,
+        ),
+        spec(
+            "bench_log",
+            "Audit log",
+            "The newest audit records, oldest first: every command sent to an"
+            " instrument with its session's public ID, reply and errors, and events"
+            " such as calls refused or cancelled before their point of no return,"
+            f" health changes and bench_safe. limit is 1 to {LOG_MAX}.",
+            _bench_log,
+            LogArgs,
+            LogResult,
+            Effect.PASSIVE,
+        ),
+        spec(
+            "bench_reserve",
+            "Reserve units",
+            "Hold units for this session, all or none, for 1 to 240 minutes, so no"
+            " other session can change them between your calls (reads stay open to"
+            " everyone). label names you to other sessions and purpose says why."
+            " Refused if another session holds any of them. Call it before"
+            " multi-step work; bench_release gives them back.",
+            _bench_reserve,
+            ReserveArgs,
+            ReserveResult,
+            Effect.CONFIGURE,
+        ),
+        spec(
+            "bench_release",
+            "Release units",
+            "End this session's leases on units: its reservations and the automatic"
+            " lease after its writes. Others' leases are left alone.",
+            _bench_release,
+            ReleaseArgs,
+            ReleaseResult,
+            Effect.CONFIGURE,
+        ),
+        spec(
+            "bench_reclaim",
+            "Reclaim units taken back",
+            "After the user takes a unit's panel back (its local key while a session"
+            " held it in remote), writes to it are refused and it can't be reserved;"
+            " this ends that, for units (each once). The user approves every call in"
+            " Claude Code's prompt: call it only when the user wants Beamfind to"
+            " have the unit again, not to get around the takeover. It sends nothing"
+            " to the instrument, enters no remote mode and reserves nothing: the"
+            " unit's next write takes remote, and first checks again the protections"
+            " the service installs on connecting (the caps), since the panel may have"
+            " changed them. Returns the units reclaimed and those that weren't taken"
+            " back.",
+            _bench_reclaim,
+            ReclaimArgs,
+            ReclaimResult,
+            Effect.ENERGIZE,
+        ),
+        spec(
+            "bench_safe",
+            "Turn every output off",
+            "Turn every output on the bench off at once, without asking. It jumps"
+            " every queue, goes past any lease, reaches quarantined and wedged units"
+            " (clearing them first; a unit that stops answering partway is cleared and"
+            " tried once more in the same call), and ends every arming grant. Each"
+            " unit is turned off and checked on its own, so one failing doesn't stop"
+            " the others;"
+            " calls made before it are refused at their point of no return. Reports"
+            " each output as off, on or unknown, with the readings behind it: unknown"
+            " is never reported as off. Use it whenever something looks wrong.",
+            _bench_safe,
+            NoArgs,
+            BenchSafeResult,
+            Effect.CONFIGURE,
+        ),
+        spec(
+            "bench_arm",
+            "Arm energizing calls",
+            "Ask the user once for an arming grant: for minutes (1 to 60), this"
+            " session's energizing calls through bench_armed_call need no prompt of"
+            " their own, as long as every value they leave on an output is within"
+            " envelope (unit -> channel -> the most volts and amps, each within the"
+            " bench file's limits), on the connection each unit has now, and each"
+            " call's output timer (timer_s) ends within the grant: at most the"
+            " seconds it has left. The user approves this call. A new bench_arm ends"
+            " this session's grant first, even if it is refused; bench_safe, a"
+            " covered unit reconnecting, the"
+            " session ending and a restart end it too. Returns the grant's ID and"
+            " expiry.",
+            _bench_arm,
+            ArmArgs,
+            ArmResult,
+            Effect.ENERGIZE,
+            on_invalid=_arm_refused(app),
+        ),
+        spec(
+            "bench_armed_call",
+            "Energize within the arming grant",
+            "Run a unit's energizing tool (such as supply_output_on, or"
+            " supply_set_live to change a live channel) inside this session's arming"
+            " grant, with no prompt of its own; arguments are that tool's own, and"
+            ' its timer_s must end within the grant ("none" is refused).'
+            " Refused without a grant in force, for a unit the grant doesn't cover,"
+            " and for any other kind of tool. At its point of no return the tool"
+            " checks every final value against the grant (the larger of the value"
+            " asked for and the value the instrument will hold) and refuses what isn't"
+            " covered. Returns the tool's own result, whose approved_via is arming.",
+            _bench_armed_call,
+            ArmedCallArgs,
+            ArmedCallResult,
+            Effect.CONFIGURE,
+            targets=_armed_targets(app),
+        ),
+    ]

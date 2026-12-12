@@ -1,0 +1,349 @@
+"""Direct commands in SCPI (Design 8): parse them against a catalog, and render forms.
+
+``parse`` is strict on purpose: a misspelt short form (``INST:COMB?``) once wedged the
+2230. It finds the entry and form a text names and checks its arguments; the callers
+apply ``internal`` and ``refuse_when`` (``refusal``). ``render`` writes what is sent.
+"""
+
+import difflib
+import math
+import re
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from beamfind.catalog.model import (
+    WIRE_INFIX,
+    ArgType,
+    Argument,
+    Catalog,
+    Entry,
+    Form,
+    match_pattern,
+    pattern_nodes,
+    short_form,
+)
+
+Kind = Literal["set", "query"]
+
+_PRINTABLE = re.compile(r"[ -~]*")
+_NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
+_INT = re.compile(r"[+-]?\d+")
+_STRING = re.compile(r'"((?:[^"]|"")*)"|\'((?:[^\']|\'\')*)\'')
+_BOOLS = {"ON": True, "1": True, "OFF": False, "0": False}
+# R48: A parser that splits at ';' before honouring quotes or resynchronizes
+# at the next ';' after a malformed string could run a second command, such as
+# OUTPUT ON through a tool that doesn't energize. The scope, AFG and DMM
+# parsers have not been tested. The 2230 on fw 1.15-1.03 keeps a quoted semicolon and
+# displays doubled quotes verbatim (bench 2026-12-11 16:21Z). A requested quote
+# would display as two. Allowing semicolons here would only gain display text
+# on this firmware, so both characters remain refused by the shared parser.
+_NOT_IN_STRINGS = ';"'
+_SUGGESTIONS = 3
+# Only this much of a header is compared for suggestions, so a huge text stays quick.
+_LIKENESS_CHARS = 100
+_SHOWN_CHARS = 60  # of the user's text in a refusal
+
+
+@dataclass
+class ParsedCommand:
+    entry: Entry
+    kind: Kind
+    form: Form
+    args: dict[str, Any]  # infix values and arguments, by name
+    text: str  # as given
+
+
+class CommandRefused(Exception):
+    def __init__(self, reason: str, suggestions: list[str] | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.suggestions = suggestions or []
+
+
+def quantize(value: float) -> float:
+    """Rounded to 6 decimals. Adding 0.0 turns a negative zero into zero."""
+    return round(value, 6) + 0.0
+
+
+def parse(catalog: Catalog, text: str) -> ParsedCommand:
+    """The entry and form ``text`` names, with its arguments checked; else CommandRefused."""
+    if not _PRINTABLE.fullmatch(text):
+        raise CommandRefused(
+            "use printable ASCII only: no CR, LF or other control characters"
+        )
+    body = text.strip(" ").removeprefix(":")
+    if not body:
+        raise CommandRefused("the command is empty")
+    if len(_split(body, ";")) > 1:
+        raise CommandRefused("one command per call: no ';'")
+    typed, _, arg_text = body.partition(" ")
+    kind: Kind = "query" if typed.endswith("?") else "set"
+    header = typed.removesuffix("?")
+
+    words = header.split(":")
+    matches = []
+    for entry in catalog.entries:
+        infixes = match_pattern(entry.pattern, words)
+        if infixes is not None:
+            matches.append((entry, infixes))
+    if not matches:
+        raise CommandRefused(
+            f"not recognized: {_shown(typed)}", _closest(catalog, header)
+        )
+    reasons = [_refused_reason(entry, kind) for entry, _ in matches]
+    if all(reason is not None for reason in reasons):
+        raise CommandRefused(
+            "; ".join(dict.fromkeys(reasons)), _closest(catalog, header)
+        )
+    if len(matches) > 1:
+        patterns = " and ".join(entry.pattern for entry, _ in matches)
+        raise CommandRefused(
+            f"ambiguous: {_shown(typed)} matches {patterns}; spell out the optional node that"
+            " tells them apart"
+        )
+
+    entry, infixes = matches[0]
+    form = getattr(entry, kind)
+    for name, value in infixes.items():
+        low, high = entry.infixes[name]
+        if not low <= value <= high:
+            raise CommandRefused(
+                f"{entry.pattern}: <{name}> is {value}; use {low} to {high}"
+            )
+    return ParsedCommand(
+        entry, kind, form, infixes | _arguments(typed, form, arg_text), text
+    )
+
+
+def render(form: Form, args: dict[str, Any]) -> str:
+    """The text to send: ``form.wire`` with its infixes filled, then the arguments.
+
+    It raises CommandRefused for a refused form or entry, an infix outside its entry's
+    range (or a form that belongs to no entry, whose ranges it can't know), an argument
+    the parser would refuse, limits included, and text that isn't printable ASCII. A
+    value of the wrong type raises TypeError; a missing, misplaced or unknown argument
+    raises ValueError. Trailing optional arguments may be left out. It doesn't apply
+    ``internal`` (the driver sends those forms) or ``refuse_when`` (``refusal``).
+    """
+    for reason in (form.refused, form.entry_refused):
+        if reason is not None:
+            raise CommandRefused(reason)
+    names = {arg.name for arg in form.args} | set(WIRE_INFIX.findall(form.wire))
+    if unknown := args.keys() - names:
+        raise ValueError(
+            f"{form.wire} has no argument or infix {', '.join(map(repr, sorted(unknown)))}"
+        )
+    wire = WIRE_INFIX.sub(lambda m: _infix_text(form, m[1], args.get(m[1])), form.wire)
+    given = [arg for arg in form.args if arg.name in args]
+    if given != form.args[: len(given)] or not all(
+        arg.optional for arg in form.args[len(given) :]
+    ):
+        raise ValueError(
+            f"{form.wire} takes {', '.join(arg.name for arg in form.args)}, in that order,"
+            f" leaving out only trailing optional ones; got {', '.join(args)}"
+        )
+    if given:
+        wire += " " + ",".join(_render_value(arg, args[arg.name]) for arg in given)
+    if not _PRINTABLE.fullmatch(wire):
+        raise CommandRefused(
+            "use printable ASCII only: no CR, LF or other control characters"
+        )
+    return wire
+
+
+def refusal(parsed: ParsedCommand, live: dict[str, bool | None]) -> str | None:
+    """Why the instrument's live state refuses this command now, or None.
+
+    Only False lets a command through. A predicate missing from ``live``, or None,
+    couldn't be established, so it refuses; any other non-bool is a TypeError.
+    """
+    for predicate, reason in parsed.form.refuse_when.items():
+        value = live.get(predicate)
+        if value is None:
+            return f"state unknown: {predicate}"
+        if not isinstance(value, bool):
+            raise TypeError(f"{predicate} must be True, False or None, not {value!r}")
+        if value:
+            return reason
+    return None
+
+
+def _split(text: str, separator: str) -> list[str]:
+    """Split on ``separator`` outside "…" and '…' strings."""
+    pieces = []
+    start = 0
+    quote = None
+    for i, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = None  # a doubled quote closes and reopens, which is the same
+        elif char in "\"'":
+            quote = char
+        elif char == separator:
+            pieces.append(text[start:i])
+            start = i + 1
+    pieces.append(text[start:])
+    return pieces
+
+
+def _refused_reason(entry: Entry, kind: Kind) -> str | None:
+    form = getattr(entry, kind)
+    if entry.refused is not None:
+        return entry.refused
+    if form is None:
+        return f"{entry.pattern} has no {kind} form"
+    return form.refused
+
+
+def _closest(catalog: Catalog, header: str) -> list[str]:
+    """The patterns most like ``header``, compared with each one's short and long forms."""
+    typed = header.upper()[:_LIKENESS_CHARS]
+
+    def likeness(entry: Entry) -> float:
+        nodes = pattern_nodes(entry.pattern)
+        short = ":".join(node.short for node in nodes if not node.optional)
+        long = ":".join(node.long for node in nodes)
+        return max(
+            difflib.SequenceMatcher(None, typed, form).ratio() for form in (short, long)
+        )
+
+    ranked = sorted(
+        catalog.entries, key=likeness, reverse=True
+    )  # ties keep catalog order
+    return list(dict.fromkeys(entry.pattern for entry in ranked))[:_SUGGESTIONS]
+
+
+def _arguments(typed: str, form: Form, text: str) -> dict[str, Any]:
+    pieces = [piece.strip(" ") for piece in _split(text, ",")] if text else []
+    required = sum(not arg.optional for arg in form.args)
+    if not required <= len(pieces) <= len(form.args):
+        expected = (
+            f"{required} to {len(form.args)}" if form.args[required:] else str(required)
+        )
+        noun = "argument" if expected == "1" else "arguments"
+        raise CommandRefused(
+            f"{_shown(typed)} takes {expected} {noun}, not {len(pieces)}"
+        )
+    return {arg.name: _value(arg, piece) for arg, piece in zip(form.args, pieces)}
+
+
+def _value(arg: Argument, text: str) -> Any:
+    """The value of one argument as written; CommandRefused if it isn't one."""
+    match arg.type:
+        case ArgType.NUMBER:
+            unit = f" in {arg.unit}" if arg.unit else ""
+            if not _NUMBER.fullmatch(text):
+                raise CommandRefused(
+                    f"{arg.name}: {_shown(text)!r} isn't a plain decimal number{unit}: no MAX, MIN,"
+                    " DEF, UP, DOWN, suffixes or exponents"
+                )
+            value = quantize(float(text))
+            if not math.isfinite(value):
+                raise CommandRefused(f"{arg.name}: {_shown(text)} is too large")
+            _check_range(arg, value)
+            return value
+        case ArgType.INT:
+            if not _INT.fullmatch(text):
+                raise CommandRefused(
+                    f"{arg.name}: {_shown(text)!r} isn't a whole number"
+                )
+            value = _int(text)
+            _check_range(arg, value)
+            return value
+        case ArgType.BOOL:
+            if text.upper() not in _BOOLS:
+                raise CommandRefused(
+                    f"{arg.name}: {_shown(text)!r} isn't ON, OFF, 1 or 0"
+                )
+            return _BOOLS[text.upper()]
+        case ArgType.ENUM | ArgType.CHANNEL:
+            for value in arg.values or []:
+                if text.upper() in (short_form(value), value.upper()):
+                    return value.upper()
+            raise CommandRefused(
+                f"{arg.name}: {_shown(text)!r} isn't one of {', '.join(arg.values or [])}"
+            )
+        case ArgType.STRING:
+            m = _STRING.fullmatch(text)
+            if m is None:
+                raise CommandRefused(
+                    f"{arg.name}: give one string in \"…\" or '…' (a ' inside '…' is"
+                    " doubled), and nothing after it"
+                )
+            value = (
+                m[1].replace('""', '"') if m[1] is not None else m[2].replace("''", "'")
+            )
+            for char in _NOT_IN_STRINGS:
+                if char in value:
+                    raise CommandRefused(
+                        f"{arg.name}: a string can't hold {char!r}: no bench test has"
+                        " shown that the instrument keeps it inside the string rather"
+                        " than ending the string or the command there"
+                    )
+            if arg.max_len is not None and len(value) > arg.max_len:
+                raise CommandRefused(
+                    f"{arg.name}: {len(value)} characters; at most {arg.max_len}"
+                )
+            return value
+
+
+def _check_range(arg: Argument, value: float) -> None:
+    unit = f" {arg.unit}" if arg.unit else ""
+    if arg.min is not None and value < arg.min:
+        raise CommandRefused(
+            f"{arg.name}: {_decimal(value)}{unit} is below the minimum, {_decimal(arg.min)}{unit}"
+        )
+    if arg.max is not None and value > arg.max:
+        raise CommandRefused(
+            f"{arg.name}: {_decimal(value)}{unit} is above the maximum, {_decimal(arg.max)}{unit}"
+        )
+
+
+def _int(digits: str) -> int:
+    try:
+        return int(digits)
+    except ValueError:  # longer than int() converts
+        raise CommandRefused(f"{_shown(digits)} has too many digits") from None
+
+
+def _shown(text: str) -> str:
+    """User text for a message: a long one is cut short."""
+    return text if len(text) <= _SHOWN_CHARS else text[:_SHOWN_CHARS] + "…"
+
+
+def _decimal(value: float) -> str:
+    """Quantized, in fixed decimal, with trailing zeros trimmed."""
+    return f"{quantize(value):.6f}".rstrip("0").rstrip(".")
+
+
+def _infix_text(form: Form, name: str, value: object) -> str:
+    if type(value) is not int:
+        raise TypeError(f"infix {name} needs an int, not {value!r}")
+    if form.infix_ranges is None:
+        raise CommandRefused(
+            f"{form.wire}: <{name}>'s range is unknown; render forms of a loaded catalog"
+        )
+    low, high = form.infix_ranges[name]
+    if not low <= value <= high:
+        raise CommandRefused(f"{form.wire}: <{name}> is {value}; use {low} to {high}")
+    return str(value)
+
+
+def _render_value(arg: Argument, value: object) -> str:
+    match arg.type:
+        case ArgType.NUMBER if isinstance(value, int | float) and not isinstance(
+            value, bool
+        ):
+            text = _decimal(value)
+        case ArgType.INT if type(value) is int:
+            text = str(value)
+        case ArgType.BOOL if isinstance(value, bool):
+            text = "ON" if value else "OFF"
+        case ArgType.ENUM | ArgType.CHANNEL if isinstance(value, str):
+            text = _value(arg, value)  # its long form, upper case
+        case ArgType.STRING if isinstance(value, str):
+            text = '"' + value.replace('"', '""') + '"'
+        case _:
+            raise TypeError(f"{arg.name} is {arg.type}, not {value!r}")
+    _value(arg, text)  # refuses what parse would refuse, limits included
+    return text

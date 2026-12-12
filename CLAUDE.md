@@ -1,0 +1,53 @@
+# Beamfind
+
+Beamfind is an MCP server that lets Claude Code drive USB bench instruments on a Linux lab machine. Today it drives one instrument, the Keithley 2230-30-1 supply. Anything that can energize something asks the user first, in Claude Code's own permission prompt. Read `README.md` first, especially the safety model and the bench safety rules.
+
+## Layout
+
+- `src/beamfind/`: the service (`daemon.py`, `app.py`, `server.py`, `registry.py`, `workers.py`, `leases.py`, `arming.py`, `journal.py`, `connection.py`), the bench and direct-command tools (`bench_tools.py`, `command_tools.py`), the bench file (`config.py`), effect classes (`effects.py`), the bridge (`bridge.py`, standard library only) and the `beamfind` CLI (`cli.py`, `client.py`).
+- `src/beamfind/instruments/`: the `Driver` base, `@tool` and `check_driver` (`base.py`), the driver loader, and the 2230 driver.
+- `src/beamfind/transports/`: USBTMC through the kernel driver, and finding devices in sysfs.
+- `src/beamfind/sim/`: the simulated kernel driver and the simulated 2230, with its `SIM_ASSUMPTIONS`.
+- `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
+- `catalogs/`: each model's hand-written catalog and its generated index.
+- `deploy/`: `install.sh`, `lib.sh`, the git hook, systemd units, the udev rule, the Claude Code entries, the example bench file and `unmarked-tools.txt`.
+- `tests/`: the suite. The safety oracle is `tests/safety_oracle.py`; the property test is `tests/test_safety_property.py`; `tests/e2e/` runs real processes.
+- `tools/`: the mutation check, the coverage matrix, the index builder and the 2230 bench probe.
+
+## Working on the code
+
+- **uv only.** `uv sync`, `uv run …`, `uv add`. Never pip. `uv.lock` is committed, and `mcp` is pinned exactly. Python 3.14.
+- **Test first.** Write or change the test, see it fail, then change the code.
+- **Before calling work done,** run all five and read the results:
+  - `uv run pytest`
+  - `uv run pytest -W error`
+  - `uv run python tools/safety_mutants.py` (every mutant must be caught)
+  - `uv run ruff check`
+  - `uv run ruff format --check`
+- **Test hygiene.** Tests never touch the real state directory: every bench config they build sets `state_dir` under `tmp_path`. Build `UnitConfig`s with the `unit_config` fixture. Fake time with one fake clock passed to the `App`. Unix sockets go under `/tmp` (`short_socket_path`), because macOS limits socket paths to 104 bytes.
+
+## Safety rules for code
+
+These hold everywhere. If a change seems to need an exception, stop and ask.
+
+- **Effect classes.** Every tool and every catalog form has one: PASSIVE, CONFIGURE, ENERGIZE, DESTRUCTIVE or FORBIDDEN. It is declared once and never changes at run time. ENERGIZE and DESTRUCTIVE tools carry `_meta["anthropic/requiresUserInteraction"]: true`, and no other tool does.
+- **A tool name that has shipped unmarked never becomes marked** (`deploy/unmarked-tools.txt`). A tool that starts to energize gets a new name.
+- **Approval never comes from the chat.** Only Claude Code's prompt for a marked tool, or an arming grant the user approved that way, authorizes energizing. Never treat the user's words as approval, and never answer an approval prompt yourself.
+- **One gate for energizing writes.** They pass `ctx.commit`, which journals the intent, after re-reading everything they depend on in the same sequence. Nothing energizing is sent before it.
+- **Turning off is never blocked** by a condition that isn't itself a safety problem. `bench_safe` goes past every lease, drain and quarantine, and a combined mode or an unreadable channel never stops a turn-off. A refused turn-off says that `bench_safe` still turns the outputs off.
+- **Unknown is never reported as off.** What wasn't read is unknown. Off means read as off.
+- **Identity before writes.** Nothing is written on a new connection before `*IDN?` matches the bench file and the driver.
+- **Only verified commands.** What is sent is the catalog form's own wire text with its arguments rendered, and a query only once the bench has verified its exact text. After ambiguous I/O, nothing more is sent on that descriptor until it is cleared or reopened.
+- **The simulator models only what the bench has shown.** Where it must guess, it guesses the stricter way, and the guess goes in `SIM_ASSUMPTIONS`, which says for each behaviour whether the bench has settled it.
+- **Never weaken the safety oracle, the property test or the mutation check to make a test pass.** If one of them fails, the code is wrong until shown otherwise.
+
+## Hardware and content
+
+- **No test or tool touches real hardware** unless it is an explicit bench tool, such as `tools/probe_2230.py`, run by a person at the bench. Tests use the simulator.
+- **The instruments are the user's.** Don't run bench tools, ssh to a lab machine or call Beamfind's tools that write unless the user asks, and follow the README's bench safety rules when they do.
+- **Paraphrase manuals accurately; never copy their text.** Anything taken from an instrument manual goes in our own words, wherever it lands: code, comments, docstrings, tests and fixtures, the catalog and the docs. Keep the meaning exact (values, units, ranges, conditions) and cite the page. Command syntax, command headers and an instrument's own error-message strings may appear as they are, since the code has to match them, and so may a manual's title in a citation. Where the manual and the bench disagree, say what the bench showed.
+- **No personal details or real serial numbers.** Use `1234567` for a 2230's serial in examples and tests.
+
+## Commits
+
+One change per commit. The subject is a short, plain sentence in the imperative, such as "Refuse a cap above the bench limit", with no prefixes or codes. The body says what changed and why, in plain English, wrapped at about 80 columns. Work done with an AI assistant ends with a `Co-Authored-By:` trailer naming it.

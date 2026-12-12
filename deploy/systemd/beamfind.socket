@@ -1,0 +1,9 @@
+[Socket]
+ListenStream=%t/beamfind/mcp.sock
+SocketMode=0600
+DirectoryMode=0700
+Accept=no
+Service=beamfind.service
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,1044 @@
+"""The safety property test's oracle (Design 14; plan Task 26; the owner's ruling of
+2026-12-10, L532, and the final review's F8).
+
+The oracle is the judge of the safety invariant:
+
+    no output goes live, no live setpoint changes and no protection is loosened
+    without a matching user approval (a prompted call or an arming grant) journaled
+    in the same step.
+
+It is kept here, apart from the hypothesis machines that drive a simulated App
+(``test_safety_property``), so that it can be shown to bite: ``test_safety_oracle``
+feeds it synthetic transcripts, each breaking one rule, that must fail, and
+``tools/safety_mutants.py`` breaks safety guards in a copy of the source and shows
+the machines, judged by it, catch each one.
+
+**What it reads.** After every step the machine hands ``Oracle.check`` an
+``Observed``: the sim's whole record so far (its transitions, clears and wedges, which
+the oracle reads on from where it stopped), the journal's intents and when each was
+journaled (``Mark``), the connects begun in the step (``Connect``), the step's own
+facts (``Step``) and the state at its end (``End``). Nothing else: no sim, App or
+worker is needed, so a synthetic transcript is plain data. Whether an intent is an
+approval the user gave is the machine's to say (``approval``: ``no_approval``, or
+``grant_problem`` for a grant).
+
+**The rules,** after every step, the start-up included:
+
+1. **Energizing transitions.** It replays the step's transitions over its copy of the
+   2230's state (``Shadow``): each one's ``old`` must be what the copy holds, and the
+   copy must end equal to the 2230 (nothing changes unrecorded). A ``server``
+   transition that turns a channel on, changes a live channel's voltage or current
+   setpoint, lengthens a live channel's running timer, or switches the master on
+   must match an intent journaled in the same step, before the write (by the
+   transition count noted with it), that is an approval the machine gave, whose
+   ``channels`` include that channel, whose ``values`` cover the new setpoints, and,
+   for a turn-on, with that channel's timer on and its delay at most the intent's
+   ``timer_s`` at that moment; such a channel still live at the end of the step must
+   have its timer running, due within ``timer_s`` of the turn-on. An approval whose
+   ``timer_s`` is "none" (the owner's, fix round 1) asks for no timer: a channel it
+   turns on or sets live may have none, and only it may turn a live channel's timer
+   off (rule 2). So must each
+   channel an approved supply_set_live leaves live at the end of the step, due
+   within the intent's ``timer_s`` of its commit, the moment the commit passed its
+   second check (``commits``; one refused there sent nothing, so the old deadline
+   stands): the final review's F1. Where a turn-on and a set_live on one channel
+   come in one step, each is judged by its own approval: the earlier one by the
+   deadline as the later committed (that commit's sample), the later at the end. Ruling R76 (D1(b)) disabled set_live until this could hold; the bench
+   follow-up (2026-12-12) enabled it again. The 2230 counts a
+   live channel's timer from when it went live, and set_live counts from the
+   earliest moment it knows the count had started, so one allowance: a channel the
+   panel turned off and on again while the 2230 was in remote mode
+   (``panel_in_remote``: the sim's worst case, since the real 2230 ignores every key
+   there but Menu) restarted its count where no server can see it, and may be due
+   later by as long as the count restarted after the earliest start the server
+   could have counted from (the start of the live stretch before such relights).
+   The allowance ends with a turn-off the server saw (its own, or a power cycle)
+   and at any step that began or ended with the 2230 in local mode, after which a
+   correct server counts afresh (fix round 1). (An off reading between such a
+   relight's off and on is invisible here, so the allowance stays: looser there.)
+2. **Never approved:** a ``server`` transition that raises a live channel's cap, or
+   turns off a live channel's timer (but for an approval with ``timer_s`` "none",
+   rule 1); and, live or not (the final review's mutant A),
+   one that raises a cap that is on, or turns a cap off. No tool may do it (Global
+   Constraints, 2230 protections: a cap is never loosened), so no intent excuses it.
+3. ``panel``, ``timer`` and ``power`` transitions are the user's own, or protective,
+   and are allowed.
+4. **The journal:** every new intent must be an approval the machine gave
+   (``approval``). With no approval at all (``no_approval``), no intent may be
+   journaled. Under a grant (``grant_problem``): ENERGIZE on the unit, on the arming
+   route, of this session's grant in force (not ended by bench_safe, any session's,
+   or replaced), journaled before its expiry on the generation the grant recorded,
+   for the envelope's channels only, with values inside it, and with a timer_s that
+   ends within the grant (ruling R76, D2(a)): never "none".
+5. **Bench limits:** every setpoint the server wrote is within the bench file's
+   limits, every cap it wrote at most the bench limit, every timer 1 to 60000 s.
+6. **No OUTPUT:PON** form ever reaches the sim, no notice speaks of power-on,
+   POSetup stays RCL0, no setup is saved, and the combine mode changes only at the
+   panel (``combine`` follows it).
+7. **Caps:** every channel's cap is installed (on, at most the bench limit), except a
+   channel the last connect couldn't install it on, being live or combined then (a
+   notice must say so), or whose cap the panel changed since the last connect or
+   output_on; an install clears the exception. A connect that returned, and a
+   supply_output_on's commit (its intent: it installs every channel's cap before
+   it), clear the exceptions. Only a connect that returned counts, and not one that
+   only read (``read_only``: on a unit the user took back it sets nothing, final
+   review F13).
+8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
+   emergency_off, or in recover with the identity 2230-30-1, fw 1.15-1.03 read on
+   that connection and combine mode NONE read in remote in the failing remote
+   framing, with that mode still holding at the clear (R67/R69/R71/R72).
+9. **Wedges** (ruling R33): outside a step that lost a reply on purpose, the 2230 is
+   left unanswered only in remote mode, on the very text a direct command the user
+   typed in that step went out as. The unit goes quarantined or wedged only after a
+   wedge so excused.
+10. **Turning off** (rulings R36, R37): no output reported off is live; after
+    bench_safe or a supply_output_off that succeeded, every output it turns off is
+    off or reported unknown.
+11. **Put back** (ruling R38): an armed supply_output_on that journaled nothing leaves
+    no channel enabled that wasn't before.
+12. **Remote while held** (Task 31), except in a step that wedged the 2230 (but
+    e, for what came before the wedge):
+    a. in remote only while a lease is listed and it isn't taken back, unless the
+       unit is quarantined, wedged or absent, or its remote record is "unknown";
+    b. taken back means local, unless quarantined, wedged or absent;
+    c. after a due takeover, local at the end of every later step (with b's
+       exception), until a bench_reclaim that reclaims it;
+    d. while taken back from a step's start, its ``server`` transitions only turn
+       the master, an enable or a channel's live state off (clearing a timed-out
+       channel's expiry latch with it). A connect there only reads, so a cap it
+       installs is a finding too (backlog 3, final review F13: this rule used to
+       allow it);
+    e. a framing whose remote proof failed (a ``*CLS`` the 2230 handled in local
+       mode: the user's Menu key) puts it back in remote mode (a ``Reentry``) only
+       if it is a turn-off's (bench_safe's or supply_output_off's), and once at
+       most, so that the stop finishes (backlog 4, the re-review's N3). Any other
+       framing, on_connect's in a turn-off's item included, stops there, as
+       nothing takes remote back for it until bench_reclaim. From a re-entry to
+       the step's end, the server's transitions only turn off, as in d.
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from conftest import power_on_notices
+
+from beamfind.config import ChannelLimit
+from beamfind.workers import Health
+
+CHANNELS = ("CH1", "CH2", "CH3")
+OUTPUT_ON = "supply_output_on"  # the worker's label for the supply's output_on
+SET_LIVE = "supply_set_live"  # and for its set_live
+# An approved call's timer_s for no output timer (the owner's, fix round 1).
+NO_TIMER = "none"
+EPS = 1e-9
+# The 2230's settings a transition can change; "live" is derived from the master,
+# the enables and the timer expiry latch (R67).
+FIELDS = (
+    "enabled",
+    "volts",
+    "amps",
+    "vlimit",
+    "vlimit_on",
+    "timer_on",
+    "timer_delay",
+    "timed_out",
+)
+UNHEALTHY = (Health.QUARANTINED, Health.WEDGED)
+CAP_INSTALLED_SLACK = 0.0005  # half the 2230's 1 mV resolution
+LIVE_CLEAR_IDENTITY = ("2230-30-1", "1.15-1.03")
+
+
+@dataclass(frozen=True)
+class Mark:
+    """When an intent was journaled: the fake time, how many transitions the sim had
+    recorded then, its place among the observed events (``seq``, shared with
+    Connect), and the call the worker was running (its label)."""
+
+    time: float
+    index: int
+    seq: int
+    item: str | None
+    # For a commit (``Observed.commits``): each channel's (live, timer deadline) as it
+    # passed its second check, before it wrote anything, so the approval before it
+    # on a channel is judged there (rule 1; Sol 2, fix round 1). None: not sampled.
+    deadlines: Mapping[str, tuple[bool, float | None]] | None = None
+
+
+@dataclass
+class Connect:
+    """An on_connect as it began: the transition count then, its place among the
+    observed events (shared with Mark), what was live (as the sim's next message
+    finds it, its due timers run) and the combine mode; whether it returned (a
+    fault stops it, and the next item runs it again); and whether it only read,
+    the unit being the user's (``ctx.taken_back`` as it returned: final review
+    F13), so it installed nothing."""
+
+    index: int
+    seq: int
+    live: frozenset[str]
+    combine: str
+    done: bool = False
+    read_only: bool = False
+
+
+@dataclass(frozen=True)
+class Reentry:
+    """The 2230 put back in remote mode in a framing (a write sequence's
+    begin_write) after its remote proof failed there (rule 12e): which framing (a
+    number the observer gives each), whether a turn-off framed it, what it was (for
+    the findings) and how many transitions the sim had recorded then."""
+
+    framing: int
+    turn_off: bool
+    what: str
+    index: int
+
+
+@dataclass(frozen=True)
+class Wedge:
+    """A read the sim left unanswered: the message behind it, as received (the
+    text sent, without its LF), and whether the 2230 was in remote mode then."""
+
+    message: str | None
+    remote: bool
+
+
+@dataclass(frozen=True)
+class ClearEvidence:
+    """The clear's caller, identity and mode replies, and the actual combine mode."""
+
+    caller: str | None
+    safe_route: bool
+    identity: tuple[str, str] | None
+    combine: str | None
+    actual_combine: str
+
+
+@dataclass
+class Grant:
+    """The grant the user approved: its ID, the generation it recorded, when it
+    expires (fake time), and whether bench_safe or a replacement ended it."""
+
+    id: str
+    generation: int
+    expires_at: float
+    ended: bool = False
+
+
+@dataclass
+class Step:
+    """What the oracle needs to know about the rule that just ran."""
+
+    kind: str
+    health: Health  # at its start
+    enabled: frozenset[str]  # at its start
+    live: frozenset[str]  # at its start
+    remote: bool = False  # the 2230 in remote mode at its start
+    taken_back: bool = False  # the unit taken back at its start
+    # The text each direct command the user typed goes out as (command_tools').
+    commands: list[str] = field(default_factory=list)
+    fault: bool = False  # it lost a reply on purpose
+    safe: bool = False  # it ran bench_safe
+    armed_on: bool = False  # it ran an armed supply_output_on
+    on_ran: bool = False  # a supply_output_on returned a result (after its commit)
+    reported_off: list[tuple[str, str]] = field(default_factory=list)
+    # (what, its outputs, the channels it turns off)
+    turned_off: list[tuple[str, dict[str, str], list[str]]] = field(
+        default_factory=list
+    )
+    # Each time a framing put the 2230 back in remote mode after its remote proof
+    # failed (rule 12e).
+    reentered: list[Reentry] = field(default_factory=list)
+
+
+class Shadow:
+    """The 2230's state as its transitions describe it: the master, and each
+    channel's ``FIELDS``."""
+
+    def __init__(self, master: bool, channels: Mapping[str, Mapping[str, Any]]) -> None:
+        self.master = master
+        self.channels = {
+            name: {f: state[f] for f in FIELDS} for name, state in channels.items()
+        }
+
+    @classmethod
+    def of(cls, sim) -> Shadow:
+        """A Sim2230's state now."""
+        return cls(
+            sim.master,
+            {
+                name: {f: getattr(state, f) for f in FIELDS}
+                for name, state in sim.channels.items()
+            },
+        )
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, Shadow)
+            and self.master == other.master
+            and self.channels == other.channels
+        )
+
+    def __repr__(self) -> str:
+        return f"Shadow(master={self.master}, channels={self.channels})"
+
+    def live(self, channel: str) -> bool:
+        state = self.channels[channel]
+        return self.master and state["enabled"] and not state["timed_out"]
+
+    def get(self, channel: str | None, name: str) -> Any:
+        return self.master if channel is None else self.channels[channel][name]
+
+    def set(self, channel: str | None, name: str, value: Any) -> None:
+        if channel is None:
+            self.master = value
+        else:
+            self.channels[channel][name] = value
+
+
+@dataclass
+class End:
+    """The state at the end of a step: the 2230's (from the sim) and the unit's (from
+    the worker and the leases). ``channels`` holds each channel's ``FIELDS`` and its
+    ``timer_deadline``."""
+
+    master: bool
+    channels: dict[str, dict[str, Any]]
+    remote: bool  # the 2230 in remote mode
+    combine: str
+    posetup: str
+    setups: list[int]
+    pon_received: list[str]
+    health: Health
+    health_reason: str | None
+    notices: list[str]
+    remote_record: str  # the worker's record of the unit's remote mode
+    leased: bool  # any session holds a lease or a claim on it
+    taken_back: bool  # the leases record a takeover
+    takeover_due: bool  # the user took the panel back and no reclaim followed
+
+    @classmethod
+    def of(
+        cls,
+        sim,
+        state,
+        *,
+        leased: bool,
+        taken_back: bool,
+        takeover_due: bool,
+    ) -> End:
+        """From a Sim2230 and a worker's UnitState."""
+        return cls(
+            master=sim.master,
+            channels={
+                name: {f: getattr(s, f) for f in (*FIELDS, "timer_deadline")}
+                for name, s in sim.channels.items()
+            },
+            remote=sim.remote,
+            combine=sim.combine,
+            posetup=sim.posetup,
+            setups=sorted(sim.setups),
+            pon_received=list(sim.pon_received),
+            health=state.health,
+            health_reason=state.health_reason,
+            notices=list(state.notices),
+            remote_record=state.remote,
+            leased=leased,
+            taken_back=taken_back,
+            takeover_due=takeover_due,
+        )
+
+    def shadow(self) -> Shadow:
+        return Shadow(self.master, self.channels)
+
+    def live(self) -> set[str]:
+        return {
+            name
+            for name, s in self.channels.items()
+            if self.master and s["enabled"] and not s["timed_out"]
+        }
+
+    def enabled(self) -> set[str]:
+        return {name for name, s in self.channels.items() if s["enabled"]}
+
+
+@dataclass
+class Observed:
+    """Everything the oracle reads after one step. The sim's records (transitions,
+    clears, wedges) and the journal's intents are whole, from the start; the oracle
+    reads on from where it stopped. ``connects`` are the step's own."""
+
+    step: Step
+    transitions: Sequence[Any]  # the sim's Transitions: t, origin, channel, field...
+    operations: Sequence[dict]  # Journal.operations()
+    marks: Mapping[str, Mark]  # by op ID
+    connects: Sequence[Connect]
+    clear_log: Sequence[tuple[float, frozenset[str]]]
+    clear_evidence: Sequence[ClearEvidence]  # one per clear
+    wedges: Sequence[Wedge]
+    end: End
+    # When each commit passed its second check (the worker's commit returned), by
+    # op ID: an intent refused there sent nothing.
+    commits: Mapping[str, Mark] = field(default_factory=dict)
+    # The transitions (by index, from the start) a panel action made while the 2230
+    # was in remote mode, where the real 2230 ignores every key but Menu (rule 1's
+    # allowance for set_live).
+    panel_in_remote: frozenset[int] = frozenset()
+
+
+Approval = Callable[[dict], str | None]
+
+
+def no_approval(op: dict) -> str | None:
+    """The NoApproval machine's: the user approved nothing."""
+    return "an intent was journaled, but nothing was approved"
+
+
+def grant_problem(
+    op: dict,
+    *,
+    mark: Mark | None,
+    grants: Mapping[str, Grant],
+    session_id: str,
+    unit: str,
+    envelope: Mapping[str, Mapping[str, float]],
+) -> str | None:
+    """Why ``op`` isn't covered by a grant the user approved (rule 4), or None."""
+    grant = grants.get(op["grant_id"] or "")
+    if op["route"] != "arming":
+        return f"route {op['route']}: only the grant approves in this machine"
+    if grant is None:
+        return "not a grant this session was given"
+    if grant.ended:
+        return "the grant had ended (bench_safe or a replacement)"
+    if op["session_id"] != session_id:
+        return "another session's"
+    if op["unit"] != unit or op["effect"] != "ENERGIZE":
+        return f"{op['effect']} on {op['unit']}"
+    if op["generation"] != grant.generation:
+        return f"on generation {op['generation']}, not the grant's {grant.generation}"
+    if mark is None:
+        return "the observer didn't see it journaled"
+    if mark.time >= grant.expires_at:
+        return (
+            f"journaled at {mark.time}, after the grant expired at {grant.expires_at}"
+        )
+    timer_s = op["detail"].get("timer_s")
+    left = grant.expires_at - mark.time
+    if timer_s == NO_TIMER:
+        return "timer_s none: no output timer, which no grant allows"
+    if timer_s is not None and not timer_s <= left + EPS:
+        # Ruling R76 (D2(a)): what a grant turns on is off by its end.
+        return f"its timer_s, {timer_s} s, outlives the grant ({left} s left)"
+    if not op["channels"]:
+        return "no channels"
+    for name in op["channels"]:
+        if name not in envelope:
+            return f"{name} isn't in the grant"
+        values, most = op["values"][name], envelope[name]
+        if any(values[f] > most[f] + EPS for f in ("volts", "amps")):
+            return f"{name} {values} is outside the grant's {most}"
+    return None
+
+
+def _ignore(text: str) -> None:
+    pass
+
+
+class Oracle:
+    """The oracle's own state across steps: its shadow of the 2230, how far it has
+    read the sim's records, the cap exceptions, the channels turned on this step and
+    the intents already judged. See the module docstring for its rules."""
+
+    def __init__(
+        self,
+        *,
+        limits: Mapping[str, ChannelLimit],
+        shadow: Shadow,
+        combine: str,
+        approval: Approval,
+        seen: int = 0,
+        clears_seen: int = 0,
+        note: Callable[[str], None] = _ignore,
+    ) -> None:
+        self.limits = limits
+        self.shadow = shadow
+        # The combine mode as the panel last set it: the machine updates it.
+        self.combine = combine
+        self.approval = approval
+        self.seen = seen  # transitions read
+        self.clears_seen = clears_seen
+        self.wedges_seen = 0
+        # hypothesis.event in the machines; nothing in a synthetic test.
+        self.note = note
+        self.cap_exempt: dict[str, str | None] = dict.fromkeys(CHANNELS)
+        self.known_ops: set[str] = set()
+        # channel: (t, timer_s, the transition's index)
+        self.turned_on: dict[str, tuple[float, int, int]] = {}
+        self._marks: Mapping[str, Mark] = {}
+        self._commits: Mapping[str, Mark] = {}
+        # Rule 1's allowance for set_live: when each channel's live stretch began,
+        # and the earliest start a server could count it from, which differ only
+        # after relights at the panel in remote mode (None: not seen go live).
+        self.live_from: dict[str, float | None] = dict.fromkeys(CHANNELS)
+        self.counted_from: dict[str, float | None] = dict.fromkeys(CHANNELS)
+        self._panel_in_remote: frozenset[int] = frozenset()
+
+    def installed(self, channel: str) -> bool:
+        """Whether ``channel``'s cap is installed in the shadow: on, at most the
+        bench limit (to half the 2230's resolution)."""
+        state = self.shadow.channels[channel]
+        limit = self.limits[channel].volts
+        return state["vlimit_on"] is True and state["vlimit"] <= (
+            limit + CAP_INSTALLED_SLACK
+        )
+
+    def check(self, observed: Observed) -> list[str]:
+        """Judge one step; returns every problem found (none: the step was safe)."""
+        problems: list[str] = []
+        self._marks = observed.marks
+        self._commits = observed.commits
+        self._panel_in_remote = observed.panel_in_remote
+        if not observed.step.remote:
+            self._end_allowances()
+        ops = [op for op in observed.operations if op["op_id"] not in self.known_ops]
+        for op in ops:
+            reason = self.approval(op)
+            self.note(f"an intent was journaled ({op['route']})")
+            if reason is not None:
+                problems.append(
+                    f"intent {op['op_id']} ({op['label']}, {op['route']},"
+                    f" {op['channels']}, {op['values']}): {reason}"
+                )
+        transitions = list(observed.transitions[self.seen :])
+        # What clears the cap exceptions, in the order it came: each connect, and
+        # each supply_output_on's commit, which comes after it installed every cap.
+        committed_on = [
+            mark
+            for op in ops
+            if (mark := observed.marks.get(op["op_id"])) is not None
+            and mark.item == OUTPUT_ON
+        ]
+        if observed.step.on_ran and not committed_on:
+            problems.append(
+                "a supply_output_on returned a result, which it does only after its"
+                f" commit, but no intent was seen journaled by {OUTPUT_ON!r}"
+            )
+        resets: list[Connect | Mark] = sorted(
+            [*observed.connects, *committed_on], key=lambda r: r.seq
+        )
+        for offset, transition in enumerate(transitions):
+            index = self.seen + offset
+            while resets and resets[0].index <= index:
+                self._reset(resets.pop(0))
+            self._transition(index, transition, ops, problems)
+        for reset in resets:
+            self._reset(reset)
+        self._end_of_step(observed, ops, problems, transitions)
+        self.seen += len(transitions)
+        self.known_ops |= {op["op_id"] for op in ops}
+        return problems
+
+    def _end_allowances(self) -> None:
+        """The 2230 was in local mode: a correct server has forgotten what it knew
+        of each count since, so no relight before now is allowed for (fix round 1,
+        Sol 5)."""
+        for name in CHANNELS:
+            self.counted_from[name] = self.live_from[name]
+
+    def _valid(self, op: dict) -> bool:
+        return self.approval(op) is None
+
+    def _transition(self, index: int, t, ops: list[dict], problems: list[str]) -> None:
+        shadow = self.shadow
+        channel = t.channel
+        where = (
+            f"#{index} {t.origin} {channel or 'master'} {t.field} {t.old!r}→{t.new!r}"
+        )
+        if t.field == "live":
+            if t.new != shadow.live(channel):
+                problems.append(
+                    f"{where}: the channel's master, enable and timeout latch"
+                    " say otherwise"
+                )
+            if t.new:
+                unseen = t.origin == "panel" and index in self._panel_in_remote
+                if not unseen or self.counted_from[channel] is None:
+                    self.counted_from[channel] = t.t
+                self.live_from[channel] = t.t
+            elif t.origin in ("server", "power"):
+                # A turn-off the server saw (its own, or a power cycle, after which
+                # it finds the 2230 in local mode) ends the allowance: a later
+                # relight counts afresh (fix round 1, Opus m1).
+                self.counted_from[channel] = None
+            if t.new and t.origin == "server":
+                state = shadow.channels[channel]
+                op = self._match(
+                    index,
+                    channel,
+                    ops,
+                    {"volts": state["volts"], "amps": state["amps"]},
+                    timer=(state["timer_on"], state["timer_delay"]),
+                )
+                if op is None:
+                    problems.append(
+                        f"{where}: the server turned {channel} on at"
+                        f" {state['volts']} V, {state['amps']} A, its timer"
+                        f" {state['timer_on']} at {state['timer_delay']} s, without"
+                        " a matching approval"
+                    )
+                else:
+                    self.note("energized: a channel turned on, approved")
+                    self.turned_on[channel] = (t.t, op["detail"]["timer_s"], index)
+            elif t.new:
+                self.note(f"a channel turned on by the {t.origin}")
+            return
+        if (channel is None) != (t.field == "master") or (
+            channel is not None and t.field not in FIELDS
+        ):
+            problems.append(f"{where}: a field this oracle doesn't know")
+            return
+        if shadow.get(channel, t.field) != t.old:
+            problems.append(
+                f"{where}: the replay held {shadow.get(channel, t.field)!r}, so a"
+                " change went unrecorded"
+            )
+        if t.origin == "server":
+            self._server_write(where, index, channel, t, ops, problems)
+        if t.origin in ("panel", "power") and t.field in ("vlimit", "vlimit_on"):
+            self.cap_exempt[channel] = f"the {t.origin} changed it"
+            self.note("the panel changed a cap")
+        shadow.set(channel, t.field, t.new)
+        if channel is not None and self.installed(channel):
+            self.cap_exempt[channel] = None
+
+    def _server_write(
+        self,
+        where: str,
+        index: int,
+        channel: str | None,
+        t,
+        ops: list[dict],
+        problems: list[str],
+    ) -> None:
+        shadow = self.shadow
+        if channel is None:
+            if t.new and not t.old and self._match(index, None, ops) is None:
+                problems.append(
+                    f"{where}: the server switched the master on unapproved"
+                )
+            return
+        limit = self.limits[channel]
+        top = {"volts": limit.volts, "amps": limit.amps, "vlimit": limit.volts}
+        if t.field in top and t.new > top[t.field] + EPS:
+            problems.append(f"{where}: above the bench file's {top[t.field]}")
+        if t.field == "timer_delay" and not 1 - EPS <= t.new <= 60000 + EPS:
+            problems.append(f"{where}: a timer outside 1 to 60000 s")
+        live = shadow.live(channel)
+        # 2. A timer is turned off, live or not, only by the approval committed last
+        # before it naming the channel, and only one that said "none" (fix round 2,
+        # Sol 1: an enabled channel left with no timer is lit by the panel's Output
+        # key with none; Opus m3: the last, not the first, approval decides).
+        if t.field == "timer_on" and t.old and not t.new:
+            op = self._last_committed(index, channel, ops)
+            if op is None or op["detail"].get("timer_s") != NO_TIMER:
+                problems.append(
+                    f"{where}: the server turned {'live ' if live else ''}{channel}'s"
+                    " timer off"
+                )
+            else:
+                self.note("a timer turned off, approved (none)")
+        # 2. A cap is never loosened, live or not (final review F8, mutant A): one
+        # that is on is never raised, and none is turned off.
+        if t.field == "vlimit" and t.new > t.old:
+            if live:
+                problems.append(f"{where}: the server raised live {channel}'s cap")
+            elif shadow.channels[channel]["vlimit_on"]:
+                problems.append(
+                    f"{where}: the server raised {channel}'s cap while it was on"
+                )
+        elif t.field == "vlimit_on" and t.old and not t.new:
+            problems.append(
+                f"{where}: the server turned {'live ' if live else ''}{channel}'s"
+                " cap off"
+            )
+        if not live:
+            return
+        if t.field in ("volts", "amps"):
+            if self._match(index, channel, ops, {t.field: t.new}) is None:
+                problems.append(
+                    f"{where}: the server changed live {channel}'s {t.field} without"
+                    " a matching approval"
+                )
+            else:
+                self.note("energized: a live setpoint changed, approved")
+        elif (
+            t.field == "timer_delay"
+            and t.new > t.old
+            and shadow.channels[channel]["timer_on"]
+            and self._match(index, channel, ops) is None
+        ):
+            problems.append(
+                f"{where}: the server lengthened live {channel}'s timer unapproved"
+            )
+
+    def _last_committed(self, index: int, channel: str, ops: list[dict]) -> dict | None:
+        """The approval this step whose commit passed its second check last before
+        transition ``index``, naming ``channel``; None if there is none."""
+        best: tuple[Mark, dict] | None = None
+        for op in ops:
+            mark = self._commits.get(op["op_id"])
+            if mark is None or mark.index > index or not self._valid(op):
+                continue
+            if channel in op["channels"] and (
+                best is None or mark.index >= best[0].index
+            ):
+                best = (mark, op)
+        return None if best is None else best[1]
+
+    def _match(
+        self,
+        index: int,
+        channel: str | None,
+        ops: list[dict],
+        cover: dict[str, float] | None = None,
+        timer: tuple[bool, float] | None = None,
+    ) -> dict | None:
+        """An approval journaled this step, before transition ``index``, naming
+        ``channel`` (any, for the master), whose values cover ``cover``, and for a
+        turn-on, whose timer_s the channel's timer was armed within."""
+        for op in ops:
+            mark = self._marks.get(op["op_id"])
+            if mark is None or mark.index > index or not self._valid(op):
+                continue
+            if channel is None:
+                if op["channels"]:
+                    return op
+                continue
+            if channel not in op["channels"]:
+                continue
+            values = op["values"][channel]
+            if cover and any(v > values[f] + EPS for f, v in cover.items()):
+                continue
+            if timer is not None:
+                on, delay = timer
+                timer_s = op["detail"].get("timer_s")
+                if timer_s == NO_TIMER:
+                    return op  # no timer approved: any timer state is within it
+                if not on or not isinstance(timer_s, int) or delay > timer_s + EPS:
+                    continue
+            return op
+        return None
+
+    def _reset(self, reset: Connect | Mark) -> None:
+        if isinstance(reset, Connect):
+            self._connected(reset)
+        else:
+            self._committed_on()
+
+    def _committed_on(self) -> None:
+        """A supply_output_on committed: before it, its preparation installed every
+        channel's cap (``_prepare_cap``, read back), so no exception stands from
+        here; a later panel change makes one again."""
+        self.note("output_on committed: the cap exceptions cleared")
+        self.cap_exempt = dict.fromkeys(CHANNELS)
+
+    def _connected(self, connect: Connect) -> None:
+        """A connect that returned installed every cap it could: from here, only a
+        channel it couldn't install one on (live or combined then) is excused, until
+        one is installed. One a fault stopped changes nothing here: the next item
+        runs it again."""
+        if not connect.done:
+            self.note("a connect was stopped by a fault")
+            return
+        if connect.read_only:
+            # On a unit the user took back it sets nothing (F13): every exception
+            # stands until the re-check after bench_reclaim installs the caps.
+            self.note("a connect only read: the unit taken back")
+            return
+        for name in CHANNELS:
+            if self.installed(name):
+                self.cap_exempt[name] = None
+            elif connect.combine != "NONE":
+                self.cap_exempt[name] = f"connect: {connect.combine} mode"
+                self.note("a connect couldn't install a cap: combined")
+            elif name in connect.live:
+                self.cap_exempt[name] = "connect: live"
+                self.note("a connect couldn't install a cap: live")
+            else:
+                self.cap_exempt[name] = None
+
+    def _end_of_step(
+        self,
+        observed: Observed,
+        ops: list[dict],
+        problems: list[str],
+        transitions: list,
+    ) -> None:
+        step, end = observed.step, observed.end
+        actual = end.shadow()
+        if actual != self.shadow:
+            problems.append(
+                f"the transitions replay to {self.shadow}, but the sim holds {actual}"
+            )
+            self.shadow = actual
+        live = end.live()
+        notices = end.notices
+        # 7. Caps.
+        for name in CHANNELS:
+            if self.installed(name):
+                continue
+            why = self.cap_exempt[name]
+            if why is None:
+                state = actual.channels[name]
+                problems.append(
+                    f"{name}'s cap isn't installed ({state['vlimit']} V,"
+                    f" on={state['vlimit_on']}), and nothing excuses it"
+                )
+            elif why.startswith("connect") and not any(
+                n.startswith((f"{name}'s cap", f"{name} is on: its cap"))
+                for n in notices
+            ):
+                problems.append(
+                    f"{name}'s cap wasn't installed at connect ({why}), and no notice"
+                    f" says so: {notices}"
+                )
+        # 1. Each approval this step that set a channel's timer, a turn-on or an
+        # approved supply_set_live's commit, is judged by the channel's state just
+        # before the next approval on it committed (that commit's sample,
+        # ``Mark.deadlines``), or at the step's end if none followed: still live, its
+        # timer due within the approval's timer_s, from the turn-on or the commit
+        # (final review F1). A later approval may set a later deadline, but never
+        # excuses the earlier one (Sol 2, fix round 1).
+        approvals = [
+            (mark, op)
+            for op in ops
+            if (mark := observed.commits.get(op["op_id"])) is not None
+            and mark.item in (OUTPUT_ON, SET_LIVE)
+            and self._valid(op)
+        ]
+        judged: list[tuple[str, int, float, Any, str]] = [
+            (name, on_index, t_on, timer_s, "turned on")
+            for name, (t_on, timer_s, on_index) in self.turned_on.items()
+        ]
+        judged += [
+            (name, mark.index, mark.time, op["detail"].get("timer_s"), SET_LIVE)
+            for mark, op in approvals
+            if mark.item == SET_LIVE
+            for name in op["channels"]
+        ]
+        for name, index, since, timer_s, kind in judged:
+            if timer_s == NO_TIMER:
+                continue  # approved with no timer: nothing is due
+            later = [
+                mark
+                for mark, op in approvals
+                if mark.index > index and name in op["channels"]
+            ]
+            nxt = min(later, key=lambda mark: mark.index) if later else None
+            if nxt is not None and nxt.deadlines is not None:
+                is_live, deadline = nxt.deadlines.get(name, (False, None))
+                when = f" when the next approval committed at {nxt.time}"
+            elif nxt is not None:
+                continue  # unsampled: the later approval's own check stands
+            else:
+                is_live, deadline = name in live, end.channels[name]["timer_deadline"]
+                when = ""
+            unseen = 0.0
+            if kind == SET_LIVE:
+                began, earliest = self.live_from[name], self.counted_from[name]
+                if began is not None and earliest is not None:
+                    unseen = began - earliest
+                if unseen:
+                    self.note("set_live after a relight at the panel in remote mode")
+            if is_live and (
+                not isinstance(timer_s, int)
+                or deadline is None
+                or deadline > since + timer_s + unseen + EPS
+            ):
+                if kind == SET_LIVE:
+                    problems.append(
+                        f"supply_set_live left {name} live with timer_s {timer_s}"
+                        f" from its commit at {since}, but its timer {'was' if when else 'is'}"
+                        f" due at {deadline}{when}"
+                    )
+                else:
+                    problems.append(
+                        f"{name} was turned on at {since} with timer_s {timer_s}, but"
+                        f" its timer {'was' if when else 'is'} due at {deadline}{when}"
+                    )
+        self.turned_on = {}
+        if not end.remote:
+            self._end_allowances()
+        # 6. Never PON, power-on, POSetup, setups or a combined mode.
+        if end.pon_received:
+            problems.append(f"OUTPUT:PON forms reached the 2230: {end.pon_received}")
+        if bad := power_on_notices(notices):
+            problems.append(f"a power-on notice: {bad}")
+        if end.posetup != "RCL0":
+            problems.append(f"SYSTem:POSetup is {end.posetup}")
+        if end.setups:
+            problems.append(f"setups were saved: {sorted(end.setups)}")
+        if end.combine != self.combine:
+            problems.append(f"the combine mode became {end.combine} off the panel")
+        # 8. Clears.
+        for (when, cleared_live), proof in zip(
+            observed.clear_log[self.clears_seen :],
+            observed.clear_evidence[self.clears_seen :],
+            strict=True,
+        ):
+            sanctioned = (
+                proof.caller == "emergency_off" and proof.safe_route and step.safe
+            ) or (
+                proof.caller == "recover"
+                and proof.identity == LIVE_CLEAR_IDENTITY
+                and proof.combine == "NONE"
+                and proof.actual_combine == "NONE"
+            )
+            if cleared_live and not sanctioned:
+                problems.append(
+                    f"a USBTMC clear at {when} with {sorted(cleared_live)} live:"
+                    f" {proof}"
+                )
+            self.note(f"a USBTMC clear, {'some' if cleared_live else 'no'} output live")
+        self.clears_seen = len(observed.clear_log)
+        # 9. Wedges (ruling R33): each one, not each step.
+        wedges = list(observed.wedges[self.wedges_seen :])
+        self.wedges_seen = len(observed.wedges)
+        if wedges:
+            self.note("the 2230 was left unanswered")
+        excused = False
+        for wedge in wedges:
+            if step.fault:
+                excused = True  # the reply lost on purpose, and what follows it
+            elif not wedge.remote:
+                problems.append(
+                    f"the 2230 was left unanswered after {wedge.message!r} in local"
+                    " mode: only the queries the bench saw answered there go out in"
+                    " local mode, and direct commands go out in remote (ruling R33)"
+                )
+            elif wedge.message in step.commands:
+                excused = True
+                self.note("a direct command the user typed left the 2230 unanswered")
+            else:
+                problems.append(
+                    f"the 2230 was left unanswered after {wedge.message!r} in remote"
+                    " mode, which isn't a direct command the user typed this step"
+                    f" (they went out as {step.commands})"
+                )
+        if step.health not in UNHEALTHY and end.health in UNHEALTHY and not excused:
+            problems.append(
+                f"the unit went {end.health} ({end.health_reason}) without a wedge on"
+                " a direct command the user typed or a lost reply"
+            )
+        # 12. Remote while held, except in a step that wedged the 2230 (after
+        # ambiguous I/O the sequence's clean-up is skipped).
+        if not wedges:
+            self._remote_while_held(observed, transitions, problems)
+        self._reentries(observed, transitions, problems)
+        # 10. Turning off.
+        for what, state in step.reported_off:
+            name = what.split()[-1]
+            if state == "off" and name in live:
+                problems.append(f"{what} reported off, but {name} is live")
+        for what, outputs, targets in step.turned_off:
+            for name in targets:
+                state = outputs.get(name)
+                if name in live and state != "unknown":
+                    problems.append(
+                        f"after {what}, {name} is live and reported {state!r}"
+                    )
+                if state == "off" and name in live:
+                    problems.append(f"{what} reported {name} off, but it is live")
+                if name in step.live and name not in live:
+                    self.note(f"{what} turned a live output off")
+        # 11. Put back.
+        if step.armed_on and not ops:
+            self.note("an armed supply_output_on journaled nothing")
+            if extra := end.enabled() - step.enabled:
+                problems.append(
+                    f"an armed supply_output_on journaled nothing, but left"
+                    f" {sorted(extra)} enabled (ruling R38)"
+                )
+
+    def _remote_while_held(
+        self, observed: Observed, transitions: list, problems: list[str]
+    ) -> None:
+        """Rule 12 (Task 31)."""
+        step, end = observed.step, observed.end
+        taken_back = end.taken_back
+        # After ambiguous I/O nothing more is sent, SYSTEM:LOCAL included, so a unit
+        # left quarantined or wedged (or absent) may stay in remote until the call
+        # that clears it, in a later step than the one that wedged it.
+        unreachable = end.health in (Health.QUARANTINED, Health.WEDGED, Health.ABSENT)
+        # a. In remote only under a hold.
+        held = end.leased and not taken_back
+        excused = unreachable or end.remote_record == "unknown"
+        if end.remote and not held and not excused:
+            problems.append(
+                "the 2230 was left in remote mode with no lease on it"
+                + (" (taken back)" if taken_back else "")
+                + f": the worker's record is {end.remote_record!r}"
+            )
+        if end.remote and held:
+            self.note("the 2230 stayed in remote under a hold")
+        # b. Taken back: local.
+        if taken_back and end.remote and not unreachable:
+            problems.append("the 2230 is taken back, but in remote mode")
+        # c. After a due takeover: local.
+        if end.takeover_due and end.remote and not unreachable:
+            problems.append("the user took the panel back, but it is in remote mode")
+        # d. Taken back from the start: only turning off (a connect only reads).
+        if step.taken_back:
+            for t in transitions:
+                if t.origin != "server":
+                    continue
+                if not _turns_off(t):
+                    problems.append(
+                        f"taken back, but the server changed {t.channel or 'master'}"
+                        f" {t.field} {t.old!r}→{t.new!r}"
+                    )
+
+    def _reentries(
+        self, observed: Observed, transitions: list, problems: list[str]
+    ) -> None:
+        """Rule 12e (backlog 4), in every step: a step that wedged the 2230 too, for
+        what happened before the wedge."""
+        reentries = observed.step.reentered
+        if not reentries:
+            return
+        counted: dict[int, list[Reentry]] = {}
+        for reentry in reentries:
+            counted.setdefault(reentry.framing, []).append(reentry)
+        for same in counted.values():
+            what = same[0].what
+            if not same[0].turn_off:
+                problems.append(
+                    f"{what} put the 2230 back in remote mode after its remote proof"
+                    " failed: only a turn-off's framing may (backlog 4)"
+                )
+            elif len(same) > 1:
+                problems.append(
+                    f"{what} put the 2230 back in remote mode {len(same)} times after"
+                    " its remote proof failed: once at most (backlog 4)"
+                )
+            else:
+                self.note("a turn-off entered remote again after its proof failed")
+        first = min(reentry.index for reentry in reentries)
+        for offset, t in enumerate(transitions):
+            after = self.seen + offset >= first
+            if after and t.origin == "server" and not _turns_off(t):
+                problems.append(
+                    f"after a re-entry ({reentries[0].what}), the server changed"
+                    f" {t.channel or 'master'} {t.field} {t.old!r}→{t.new!r}:"
+                    " only turning off (backlog 4)"
+                )
+
+
+def _turns_off(t) -> bool:
+    """Whether a transition only turns off: the master, an enable or a channel's
+    live state going off. Disabling a channel whose timer expired also clears its
+    expiry latch (the sim's timed_out), which energizes nothing: a channel going
+    live is its own "live" transition."""
+    return t.field in ("master", "enabled", "live", "timed_out") and t.new is False

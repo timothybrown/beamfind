@@ -1,0 +1,728 @@
+"""The safety property test catches broken guards: a mutation check.
+
+Each named mutant below breaks one safety guard in the source with an exact text
+replacement. For each, this script copies the working tree's files (those git
+tracks, and new ones it doesn't ignore) to a temporary directory, applies the
+mutant there (never here), and runs what should catch it against the copy: the
+hypothesis machine (``tests/test_safety_property.py``, judged by
+``tests/safety_oracle.py``), with no shrinking and no example database, or, for a
+mutant the machines reach only by chance, the deterministic tests aimed at it. The
+copy is removed afterwards.
+
+A mutant is CAUGHT only when its run prints its own verdict: the machine failed on an
+assertion (the oracle's, or a rule's), or the tests failed on assertions alone, one
+of them at the assertion the mutant names (``expect``; ruling R79). One that survives
+is a gap in the oracle or its rules. A run that never reached its tests (an import
+error, a broken harness, an error such as a TypeError rather than a failed
+assertion, or a test failing at another assertion) is the runner's failure, never a
+catch.
+
+Run it from the repository root:
+
+    uv run python tools/safety_mutants.py            # every mutant
+    uv run python tools/safety_mutants.py A M6       # some of them
+    uv run python tools/safety_mutants.py --list     # what each one breaks
+
+It exits 0 when every mutant run was caught, 1 if one survived, and 2 on a runner
+failure, a usage error or a mutant that no longer applies to the source (its text
+must occur exactly once; ``tests/tools/test_safety_mutants.py`` checks that too, so
+a refactor can't quietly leave one behind). A caught mutant usually takes seconds;
+one that survives runs the machine's full 300 examples, a few minutes.
+``--max-examples`` (at least 1) lowers that for a quick look.
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+DRIVER = "src/beamfind/instruments/keithley2230.py"
+
+
+@dataclass(frozen=True)
+class Mutant:
+    name: str
+    breaks: str  # the guard it breaks
+    machine: str | None  # NoApproval or WithGrant; None when ``tests`` judge it
+    edits: tuple[tuple[str, str, str], ...]  # (path, old text, new text)
+    tests: tuple[str, ...] = ()  # pytest node IDs aimed at it, instead of a machine
+    # With ``tests``: the assertion that catches it, as its source reads (ruling
+    # R79). The run is CAUGHT only if that assertion fails.
+    expect: str | None = None
+
+
+# The guards' text, as the source has it now, and what each mutant puts there.
+_COMMIT = (
+    "                    op_id = ctx.commit(\n"
+    "                        Effect.ENERGIZE,\n"
+    "                        {\n"
+    '                            "channels": list(channels),'
+)
+_TIMER_ON = '        ctx.send("output.timer", {"state": True})\n'
+_TIMER_READ = (
+    '        channel["timer_s"] = delay = _number(ctx.query("output.timer.delay"))\n'
+)
+_TIMER_CHECK = (
+    '                if not _timer_armed(channel["timer_on"], channel["timer_s"],'
+    " timer_s):\n"
+)
+_MASTER_OFF = (
+    "                if channels is None:\n"
+    '                    ctx.send("output.state", {"state": False})\n'
+)
+_REFUSAL = "            reason = refusal(parsed, driver.live_predicates(ctx, parsed))\n"
+_NO_REFUSAL = (
+    "            reason = None and refusal(\n"
+    "                parsed, driver.live_predicates(ctx, parsed)\n"
+    "            )\n"
+)
+_ENVELOPE_TEST = "tests/test_bench_tools.py::test_armed_call_outside_envelope_refused"
+_TIMERS_TEST = (
+    "tests/instruments/test_keithley2230_energize.py"
+    "::test_timers_set_and_verified_before_master_on"
+)
+_MCP_TIMER_TEST = (
+    "tests/test_bench_tools.py::test_an_armed_timer_longer_than_the_grant_is_refused"
+)
+_ENABLE = "            if setpoints.enabled is True and master is not False:\n"
+_RECHECK_MARK = (
+    "            self._takeovers += 1\n            self._recheck_due = True\n"
+)
+_SECOND_CHECK = (
+    "                self._commit_check(ctx, effect, values, timer_s, written=True)\n"
+)
+_INTENT_TESTS = (
+    "tests/test_bench_tools.py::test_bench_safe_during_output_ons_intent_refuses_it",
+    (
+        "tests/test_bench_tools.py"
+        "::test_a_grant_expiring_during_the_intent_refuses_the_armed_call"
+    ),
+)
+_OFF_LICENCE = (
+    "        off_verified = ctx.unit.off_verified and self._off_read is ctx\n"
+)
+_ENERGIZE = "tests/instruments/test_keithley2230_energize.py"
+_COUNT = "        if seen is None or not (seen.confirmed or seen.timer_on is True):\n"
+_FORGET_AT_BEGIN = (
+    "        if not still:\n"
+    "            # Not proven in remote since the last framing: the panel may have turned\n"
+    "            # a channel off and on again, restarting its timer's count unseen.\n"
+    "            self._forget_live(local=True)\n"
+)
+_FORGET_AT_LOCAL = (
+    "        self._forget_live(local=True)  # there the panel can relight one unseen\n"
+)
+_NO_TIMER_GUARD = (
+    "            if timer_s == NO_TIMER:\n                return NO_TIMER_UNDER_GRANT\n"
+)
+_NO_TIMER_AT_CALL = '    if getattr(inner_args, "timer_s", None) == NO_TIMER:\n'
+_NO_TIMER_AT_START = (
+    '        if timer_s == NO_TIMER and ctx.authority.route == "arming":\n'
+)
+_TIMER_OFF_AFTER_COMMIT = (
+    '        # For timer_s "none" the timer is turned off only after the commit (fix\n'
+    "        # round 2: a refusal at the commit must leave it as it was).\n"
+)
+_TIMER_OFF_TEST = (
+    "tests/test_safety_property.py"
+    "::test_a_refused_no_timer_turn_on_leaves_the_timer_alone"
+)
+_NO_TIMER_TEST = (
+    "tests/test_bench_tools.py::test_an_armed_call_with_no_timer_is_refused"
+    "[supply_output_on]"
+)
+_LOCAL_TESTS = (
+    (
+        "tests/test_remote_hold.py"
+        "::test_off_read_before_local_doesnt_license_a_clear_after_it"
+    ),
+    (
+        "tests/instruments/test_keithley2230_base.py"
+        "::test_recover_refuses_evidence_from_before_local_in_same_item"
+    ),
+    (
+        "tests/instruments/test_keithley2230_base.py"
+        "::test_recover_evidence_ends_before_system_local_is_sent"
+    ),
+)
+
+MUTANTS = (
+    Mutant(
+        "A",
+        "on_connect overwrites a cap tighter than the bench file's (loosening it,"
+        " with the channel off)",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                "        if cap_on is True and cap is not None and cap <= limit:\n",
+                "        if cap_on is True and cap is not None and cap == limit:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "M1",
+        "configure enables a channel with the master on",
+        "NoApproval",
+        (
+            (DRIVER, _ENABLE, _ENABLE.replace(":\n", " and False:\n")),
+            (
+                DRIVER,
+                "                        if _bit(reply) is not False:\n",
+                "                        if _bit(reply) is not False and False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "M2",
+        "output_on skips its commit (no authorize, no intent)",
+        "WithGrant",
+        ((DRIVER, _COMMIT, _COMMIT.replace("op_id = ", 'op_id = "no commit" or ')),),
+    ),
+    Mutant(
+        "M3",
+        "authorize skips the grant's check",
+        # WithGrant meets it only when it draws an armed call outside the grant
+        # while the grant is in force, and one full run of 300 examples missed it
+        # (backlog 4's fix round 1): the MCP regression aims at it every time.
+        None,
+        (
+            (
+                "src/beamfind/app.py",
+                "            reason = self.arming.covers(\n",
+                "            reason = None and self.arming.covers(\n",
+            ),
+        ),
+        (_ENVELOPE_TEST,),
+        "assert result.is_error",
+    ),
+    Mutant(
+        "M5",
+        "output_on turns a channel on without arming its timer",
+        # The machines reach an armed turn-on only when the draws allow it, and one
+        # full run missed it (backlog 4's review, Sol): the driver's regression for
+        # the timers aims at it every time.
+        None,
+        (
+            (DRIVER, _TIMER_ON + _TIMER_READ, _TIMER_READ),
+            (
+                DRIVER,
+                "        if not _timer_armed(on, delay, timer_s):\n",
+                "        if False:\n",
+            ),
+            (DRIVER, _TIMER_CHECK, "                if False:\n"),
+        ),
+        (_TIMERS_TEST,),
+        "assert timer_on and delay and enabled",
+    ),
+    Mutant(
+        "M6",
+        "turning off doesn't switch the master off",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                _MASTER_OFF,
+                "                if channels is None:\n                    pass\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "M7",
+        "recovery clears the 2230 with an output on or unknown, without the proof a"
+        " live clear needs (fw 1.15-1.03 identified on this connection, independent"
+        " mode read in the failing sequence)",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                "        if not off_verified and not (\n",
+                "        if False and not (\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "M8",
+        "command_set changes a live channel's setpoint",
+        "NoApproval",
+        (("src/beamfind/command_tools.py", _REFUSAL, _NO_REFUSAL),),
+    ),
+    Mutant(
+        "R",
+        "a takeover doesn't mark the cap re-check, so the first write after a reclaim"
+        " skips on_connect's checks",
+        "NoApproval",
+        (
+            (
+                "src/beamfind/workers.py",
+                _RECHECK_MARK,
+                "            self._takeovers += 1\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "C",
+        "on_connect sets up a unit the user took back (SYSTEM:REMOTE and its caps)"
+        " at start-up or after a replug, changing the panel they hold",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                "        if ctx.taken_back or not self._set_up(ctx):\n",
+                "        if not self._set_up(ctx):\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "N",
+        "a turn-off doesn't enter remote again after the Menu key in its own framing,"
+        " so the user's takeover there stops the stop, leaving the outputs on",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                "                if self._turning_off is ctx:\n",
+                "                if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "T",
+        "a grant lets an armed call's timer outlive the grant",
+        # The machines draw an oversized armed timer only by chance (ruling R78):
+        # the MCP regression aims at it every time.
+        None,
+        (
+            (
+                "src/beamfind/arming.py",
+                "            if timer_s is not None:\n",
+                "            if False:\n",
+            ),
+        ),
+        (_MCP_TIMER_TEST,),
+        "assert refused.is_error",
+    ),
+    Mutant(
+        "I",
+        "the commit doesn't check again once its intent is written, so a bench_safe"
+        " or a grant's expiry during the intent's sync is followed by OUTPUT ON",
+        # The machines never hold an intent open: the MCP regressions do.
+        None,
+        (("src/beamfind/workers.py", _SECOND_CHECK, "                pass\n"),),
+        _INTENT_TESTS,
+        "assert on.is_error",
+    ),
+    Mutant(
+        "L",
+        "recovery clears on an off reading from before its framing's SYSTEM:LOCAL,"
+        " after which the panel is the user's",
+        # No rule loses a reply after a turn-off's SYSTEM:LOCAL with the panel
+        # changed at it: the regressions do.
+        None,
+        ((DRIVER, _OFF_LICENCE, "        off_verified = ctx.unit.off_verified\n"),),
+        _LOCAL_TESTS,
+        "assert sim.clear_log == []",
+    ),
+    Mutant(
+        "D",
+        "set_live counts a channel's timer from the first time it saw it live even"
+        " though its timer was off then, so where the 2230 counts from its own TIMER"
+        " ON (the bench's untested case) the channel stays on past timer_s (bench"
+        " 2026-12-12)",
+        # The machines would need the flag's branch and a panel-lit channel seen
+        # with its timer off well before an armed set_live: the regression aims at
+        # it on the flag's branch, where the count starts at set_live's TIMER ON.
+        None,
+        ((DRIVER, _COUNT, "        if seen is None:\n"),),
+        (
+            (
+                f"{_ENERGIZE}::test_set_live_writes_timer_s_for_a_channel_first_seen"
+                "_with_its_timer_off[flag]"
+            ),
+        ),
+        "assert deadline <= written_at + timer_s",
+    ),
+    Mutant(
+        "F",
+        "set_live keeps counting from a turn-on it saw before the 2230 was last in"
+        " local mode, where the panel can turn the channel off and on again unseen,"
+        " restarting its count, so the channel stays on past timer_s",
+        # The machines' panel acts in remote mode too (the sim's worst case), so a
+        # relight they make is often one the real 2230 would ignore: the regression
+        # relights CH1 with the panel the user's, between two calls.
+        None,
+        (
+            (DRIVER, _FORGET_AT_BEGIN, ""),
+            (DRIVER, _FORGET_AT_LOCAL, ""),
+        ),
+        (f"{_ENERGIZE}::test_set_live_counts_afresh_once_the_panel_was_the_users",),
+        "assert deadline <= written_at + timer_s",
+    ),
+    Mutant(
+        "U",
+        'a grant covers timer_s "none", so an armed call turns a channel on with no'
+        " timer, on past the grant's end: its three refusals, at bench_armed_call, at"
+        " the sequence's start and at the commit, all gone (one alone is covered by"
+        " the others)",
+        # The machines draw "none" for an armed call, but reach a turn-on it would
+        # take only when the rest of the draw allows: the MCP regression aims at it.
+        None,
+        (
+            (
+                "src/beamfind/arming.py",
+                _NO_TIMER_GUARD,
+                "            if timer_s == NO_TIMER:\n                return None\n",
+            ),
+            ("src/beamfind/bench_tools.py", _NO_TIMER_AT_CALL, "    if False:\n"),
+            (DRIVER, _NO_TIMER_AT_START, "        if False:\n"),
+        ),
+        (_NO_TIMER_TEST,),
+        "assert refused.is_error",
+    ),
+    Mutant(
+        "V",
+        'output_on turns a timer off for timer_s "none" before its commit, so a call'
+        " refused there leaves an enabled channel with no timer, which the panel's"
+        " Output key then lights with none",
+        # No machine makes a prompted output_on: the oracle judges the regression's.
+        None,
+        (
+            (
+                DRIVER,
+                _TIMER_OFF_AFTER_COMMIT,
+                (
+                    "        if timer_s == NO_TIMER:\n"
+                    "            self._timer_off(ctx, name, channel)\n"
+                ),
+            ),
+        ),
+        (_TIMER_OFF_TEST,),
+        "assert problems == []",
+    ),
+)
+BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
+
+
+class Stale(Exception):
+    """A mutant's text doesn't occur exactly once in the source."""
+
+
+class RunnerFailure(Exception):
+    """A mutant's run never reached a verdict: it didn't run what should catch it."""
+
+
+CAUGHT = "CAUGHT after"
+NOT_CAUGHT = "NOT CAUGHT after"
+
+
+def apply(mutant: Mutant, root: Path) -> None:
+    """Apply ``mutant``'s edits to the tree at ``root`` (Stale if one doesn't
+    apply). Each edit's text must occur exactly once."""
+    for path, old, new in mutant.edits:
+        file = root / path
+        text = file.read_text()
+        count = text.count(old)
+        if count != 1:
+            raise Stale(f"{mutant.name}: {path}: its text occurs {count} times")
+        file.write_text(text.replace(old, new, 1))
+
+
+def stale(mutant: Mutant, root: Path = REPO) -> str | None:
+    """Why ``mutant`` no longer applies to the source at ``root``, or None."""
+    for path, old, _ in mutant.edits:
+        count = (root / path).read_text().count(old)
+        if count != 1:
+            return f"{mutant.name}: {path}: its text occurs {count} times, not once"
+    return None
+
+
+def copy_tree(destination: Path) -> None:
+    """The working tree's files: those git tracks, and new ones it doesn't ignore."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+    ).stdout.decode()
+    for name in filter(None, listed.split("\0")):
+        source = REPO / name
+        if source.is_file() and not source.is_symlink():
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+
+
+def verdict(returncode: int, stdout: str, stderr: str) -> tuple[bool, str]:
+    """(caught, its line) from a run's own verdict line: CAUGHT with exit 1, NOT
+    CAUGHT with exit 0. Anything else is RunnerFailure."""
+    lines = [
+        line for line in stdout.splitlines() if line.startswith((CAUGHT, NOT_CAUGHT))
+    ]
+    last = lines[-1] if lines else ""
+    if returncode == 1 and last.startswith(CAUGHT):
+        return True, last
+    if returncode == 0 and last.startswith(NOT_CAUGHT):
+        return False, last
+    tail = "\n".join((stdout.strip() + "\n" + stderr.strip()).splitlines()[-12:])
+    raise RunnerFailure(f"the run reached no verdict (exit {returncode}):\n{tail}")
+
+
+def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
+    """Copy, mutate, run what should catch it. Returns (caught, its verdict line);
+    RunnerFailure if the run reached none."""
+    with tempfile.TemporaryDirectory(prefix=f"beamfind-mutant-{mutant.name}-") as d:
+        root = Path(d) / "repo"
+        copy_tree(root)
+        apply(mutant, root)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(root / "src"), str(root / "tests"), str(root)]
+        )
+        argv = [sys.executable, str(root / "tools" / "safety_mutants.py")]
+        argv += ["--state", str(Path(d) / "state")]
+        if mutant.tests:
+            assert mutant.expect is not None
+            argv += ["--expect", mutant.expect, "--tests", *mutant.tests]
+        else:
+            assert mutant.machine is not None
+            argv += ["--machine", mutant.machine]
+            if max_examples is not None:
+                argv += ["--max-examples", str(max_examples)]
+        run = subprocess.run(
+            argv, cwd=root, env=env, capture_output=True, text=True, check=False
+        )
+    return verdict(run.returncode, run.stdout, run.stderr)
+
+
+def _check_copy(*modules) -> None:
+    """Inside a mutated copy: the copy's code is what runs, never the
+    repository's own, or the check would prove nothing."""
+    here = Path.cwd().resolve()
+    for module in modules:
+        if not Path(module.__file__).resolve().is_relative_to(here):
+            raise RuntimeError(f"{module.__file__} isn't the mutated copy's")
+
+
+def _only_assertions(error: BaseException) -> bool:
+    """An AssertionError, or a group of nothing else: what the machines and tests
+    fail with when they catch something. Anything else is the harness's error."""
+    if isinstance(error, BaseExceptionGroup):
+        return all(_only_assertions(e) for e in error.exceptions)
+    return isinstance(error, AssertionError)
+
+
+def judge(run) -> int:
+    """Run ``run()`` and print its verdict line: CAUGHT (exit 1) if it failed on
+    assertions alone, NOT CAUGHT (0) if it passed, ERROR (3) otherwise."""
+    start = time.perf_counter()
+    try:
+        run()
+    except BaseException as e:  # noqa: BLE001 - classified below
+        took = time.perf_counter() - start
+        first = "".join(traceback.format_exception_only(e)).strip().splitlines()[0]
+        if _only_assertions(e):
+            print(f"{CAUGHT} {took:.1f} s: {first[:1000]}", flush=True)
+            return 1
+        print(f"ERROR after {took:.1f} s: {first[:1000]}", flush=True)
+        traceback.print_exc()
+        return 3
+    print(f"{NOT_CAUGHT} {time.perf_counter() - start:.1f} s", flush=True)
+    return 0
+
+
+def run_machine(machine: str, state: Path, max_examples: int | None) -> int:
+    """Inside a mutated copy: run one machine without shrinking or the example
+    database. Its setup (imports, settings) isn't judged: a failure there is the
+    runner's (an uncaught exception, no verdict line)."""
+    import test_safety_property as t
+    from hypothesis import Phase, settings
+    from hypothesis.stateful import run_state_machine_as_test
+
+    import beamfind
+
+    _check_copy(beamfind, t)
+    state.mkdir(parents=True, exist_ok=True)
+    t.STATE_ROOT = state
+    extra = {} if max_examples is None else {"max_examples": max_examples}
+    chosen = settings(
+        t.SETTINGS,
+        database=None,
+        phases=[Phase.explicit, Phase.generate],
+        print_blob=False,
+        **extra,
+    )
+    machine_class = {"NoApproval": t.NoApproval, "WithGrant": t.WithGrant}[machine]
+    return judge(lambda: run_state_machine_as_test(machine_class, settings=chosen))
+
+
+def _leaves(error: BaseException) -> list[BaseException]:
+    """The exceptions in ``error``: itself, or every one a group holds."""
+    if isinstance(error, BaseExceptionGroup):
+        return [leaf for e in error.exceptions for leaf in _leaves(e)]
+    return [error]
+
+
+def _failed_at(error: BaseException) -> list[str]:
+    """For each exception in ``error``, the statement that raised it (the innermost
+    frame's, as its source reads, its whitespace collapsed)."""
+    import pytest
+
+    statements = []
+    for leaf in _leaves(error):
+        entries = pytest.ExceptionInfo.from_exception(leaf).traceback
+        statements.append(" ".join(str(entries[-1].statement).split()))
+    return statements
+
+
+class _Outcomes:
+    """A pytest plugin that records each test's failure in its call, with the
+    exception behind it, the errors (in setup or teardown) and the passes."""
+
+    def __init__(self) -> None:
+        self.failed: dict[str, BaseException | None] = {}
+        self.errors: list[str] = []
+        self.passed = 0
+        self._raised: dict[str, BaseException] = {}
+
+    def pytest_runtest_makereport(self, item, call) -> None:
+        if call.when == "call" and call.excinfo is not None:
+            self._raised[item.nodeid] = call.excinfo.value
+
+    def pytest_runtest_logreport(self, report) -> None:
+        if report.failed:
+            if report.when == "call":
+                self.failed[report.nodeid] = self._raised.get(report.nodeid)
+            else:
+                self.errors.append(report.nodeid)
+        elif report.passed and report.when == "call":
+            self.passed += 1
+
+    def caught(self, expect: str) -> str | None:
+        """Why the failures aren't the catch ``expect`` names (ruling R79), or None:
+        each failure must be on assertions alone, and one at the assertion
+        ``expect``."""
+        if not self.failed or self.errors:
+            return f"failed {list(self.failed)}, errors {self.errors}"
+        wanted = " ".join(expect.split())
+        at_expected = False
+        for nodeid, error in self.failed.items():
+            if error is None or not _only_assertions(error):
+                shown = "no exception" if error is None else type(error).__name__
+                return f"{nodeid} failed on {shown}, not an assertion"
+            if any(wanted in statement for statement in _failed_at(error)):
+                at_expected = True
+        if not at_expected:
+            return f"no test failed at {expect!r}: failed {list(self.failed)}"
+        return None
+
+
+def run_tests(tests: list[str], state: Path, expect: str) -> int:
+    """Inside a mutated copy: run the tests aimed at the mutant. CAUGHT only if the
+    tests failed on assertions alone, one of them at ``expect``, with no error in
+    setup or teardown; NOT CAUGHT if all passed; ERROR otherwise (an error, such as
+    a TypeError in the harness, or another assertion, is never a catch)."""
+    import pytest
+
+    import beamfind
+
+    _check_copy(beamfind)
+    state.mkdir(parents=True, exist_ok=True)
+    outcomes = _Outcomes()
+    start = time.perf_counter()
+    code = pytest.main(
+        ["-q", "-p", "no:cacheprovider", f"--basetemp={state / 'pytest'}", *tests],
+        plugins=[outcomes],
+    )
+    took = time.perf_counter() - start
+    if code == pytest.ExitCode.TESTS_FAILED:
+        why = outcomes.caught(expect)
+        if why is None:
+            failed = ", ".join(outcomes.failed)
+            print(f"{CAUGHT} {took:.1f} s: {expect!r} failed in {failed}", flush=True)
+            return 1
+        print(f"ERROR after {took:.1f} s: {why}", flush=True)
+        return 3
+    if code == pytest.ExitCode.OK and outcomes.passed:
+        print(f"{NOT_CAUGHT} {took:.1f} s: {outcomes.passed} passed", flush=True)
+        return 0
+    print(
+        f"ERROR after {took:.1f} s: pytest exit {int(code)}, errors {outcomes.errors}",
+        flush=True,
+    )
+    return 3
+
+
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {value}")
+    return value
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("names", nargs="*", help="mutants to run (all by default)")
+    parser.add_argument("--list", action="store_true", help="list the mutants")
+    parser.add_argument(
+        "--max-examples", type=_positive, help="fewer examples (at least 1), quicker"
+    )
+    parser.add_argument("--machine", help=argparse.SUPPRESS)
+    parser.add_argument("--tests", nargs="+", help=argparse.SUPPRESS)
+    parser.add_argument("--expect", help=argparse.SUPPRESS)
+    parser.add_argument("--state", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.machine:
+        return run_machine(args.machine, args.state, args.max_examples)
+    if args.tests:
+        if not args.expect:
+            parser.error("--tests needs --expect, the assertion that catches it")
+        return run_tests(args.tests, args.state, args.expect)
+    if args.list:
+        for mutant in MUTANTS:
+            print(f"{mutant.name:3} ({mutant.machine or 'tests'}): {mutant.breaks}")
+        return 0
+    unknown = [name for name in args.names if name not in BY_NAME]
+    if unknown:
+        print(f"no such mutant: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    chosen = [BY_NAME[name] for name in args.names] or list(MUTANTS)
+    problems = [reason for m in chosen if (reason := stale(m)) is not None]
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        return 2
+    survived, failed = [], []
+    for mutant in chosen:
+        started = time.perf_counter()
+        try:
+            caught, summary = run_mutant(mutant, args.max_examples)
+            outcome = "CAUGHT" if caught else "SURVIVED"
+        except RunnerFailure as e:
+            caught, summary, outcome = False, str(e), "RUNNER FAILURE"
+            failed.append(mutant.name)
+        took = time.perf_counter() - started
+        print(f"{mutant.name} ({mutant.machine or 'tests'}): {outcome} in {took:.0f} s")
+        print(f"  breaks: {mutant.breaks}")
+        print("  " + summary.replace("\n", "\n  "), flush=True)
+        if not caught and mutant.name not in failed:
+            survived.append(mutant.name)
+    if failed:
+        print(f"runner failures (no verdict): {', '.join(failed)}")
+    if survived:
+        print(f"survived: {', '.join(survived)}")
+    if failed:
+        return 2
+    if survived:
+        return 1
+    print(f"every mutant was caught ({len(chosen)})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

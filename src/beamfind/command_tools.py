@@ -1,0 +1,826 @@
+"""The direct-command tools (Design 7.2 and 8; plan Task 20): command_search,
+command_query, command_set and command_live.
+
+Claude can type any command here, so the unit's catalog decides what is sent: its
+entries and forms, their effect classes, refusals and live-state conditions are the
+policy. Every command sent is its form's own ``wire`` text with the arguments
+rendered (``catalog.scpi.render``), never the text as typed.
+
+- **command_search** (PASSIVE, loaded upfront) treats its query as words
+  (``catalog.index.search``): it parses nothing and sends nothing to any device. Its
+  hits come from the unit's command index (``driver.index_path()``: every command in
+  the manual, by header, group and page), matched on those and on the catalog's own
+  description of each command, and joined with the catalog by header for that
+  description and each form's status (``classify``): executable, with the tool that
+  sends it; internal (only the server sends it; the reason names the tool to use);
+  refused (never sent, and why); or unverified (a query the bench hasn't verified,
+  where the catalog requires it).
+- **command_query** (PASSIVE), **command_set** (CONFIGURE) and **command_live**
+  (ENERGIZE, so marked: the user approves each call in Claude Code's prompt) parse
+  the command with the very Catalog instance the unit's worker holds
+  (``App.catalogs``; the worker refuses a command parsed against another), and
+  refuse, before anything is sent (``check_form``): text the parser refuses, with its
+  reason and the closest commands; refused and internal forms, with their reasons; a
+  form of the wrong kind or effect class, naming the tool that sends it, if any; and
+  a query not verified on the bench where the catalog requires it. These are the
+  same rules ``classify`` reports, so search and the tools agree.
+- **Each runs as one sequence on the unit's worker, framed by the driver's write
+  hooks** (``Driver.write_sequence``): on the 2230 the command goes out in remote
+  mode, proven first, and the supply returns to local with the panel's channel
+  selection restored at the end (Task 15); without that it would ignore a setting in
+  local mode. command_query is framed as the driver's own reads are
+  (``turning_off=True``: it writes nothing but the selection, which it restores),
+  because the 2230 answers only a few queries in local mode and its catalog's
+  queries were verified in remote (ruling R33, provisionally under owner question
+  O1). Every framed 2230 sequence sends ``*CLS``, which clears its status event
+  registers and error queue (ruling R35); the tools' descriptions say so.
+- **command_set and command_live,** in order: the framing (``begin_write``: what it
+  finds from before the call becomes notes); a snapshot (``before``); the form's
+  live-state conditions, read now (``driver.live_predicates``) and judged by
+  ``refusal``, which refuses one it can't establish; the bench file's limits and the
+  instrument's own cap, read now (``driver.check_limits``: caps installed at connect
+  are never assumed); for command_live the commit, which journals the intent before
+  anything energizing is sent; ``driver.before_direct`` (the 2230 forgets the
+  selection it confirmed, which APPLy moves); the command; the instrument's errors;
+  a snapshot again (``after``); ``end_write``. Every check reads the instrument in
+  the same sequence, just before the send. command_live is never armed
+  (``bench_armed_call`` refuses it), so its commit has no envelope to check.
+- **Refusals are tool errors** that name the problem; nothing is sent. Only a driver
+  bug, such as a live-state value that isn't a bool (``refusal`` raises TypeError),
+  is an internal error, which says what it may have changed (ruling R44).
+- **No direct command blocks turning outputs off** (ruling R36): each is an ordinary
+  call, which supply_output_off and bench_safe jump ahead of in the queue.
+"""
+
+import json
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal
+
+import anyio
+import anyio.to_thread
+from pydantic import BaseModel, Field
+
+from beamfind.catalog.index import MIN_WORD, IndexEntry, load_index, query_words
+from beamfind.catalog.index import search as search_index
+from beamfind.catalog.model import Argument, Catalog, EffectName, Entry, Form
+from beamfind.catalog.scpi import (
+    CommandRefused,
+    Kind,
+    ParsedCommand,
+    parse,
+    refusal,
+    render,
+)
+from beamfind.config import UNIT_NAME, ConfigError
+from beamfind.effects import MARKED_EFFECTS, Effect
+from beamfind.instruments.base import (
+    SUMMARY_MAX,
+    CallContext,
+    Driver,
+    ToolError,
+    ToolInput,
+    ToolResult,
+    ToolSpec,
+)
+from beamfind.workers import Refused, SequenceContext
+
+if TYPE_CHECKING:
+    from beamfind.app import App
+
+log = logging.getLogger(__name__)
+
+# Builder's numbers: a direct command's sequence deadline (two 2230 snapshots of
+# about thirty queries each, the checks and the command, well within it; named apart
+# from the 2230 driver's own SEQUENCE_S); the longest command and search text taken;
+# how many hits a search gives at most; how much of a caller's text a message shows.
+DIRECT_SEQUENCE_S = 30.0
+COMMAND_MAX = 256
+QUERY_MAX = 200
+SEARCH_MAX = 10
+SHOWN_CHARS = 60
+
+DirectTool = Literal["command_query", "command_set", "command_live"]
+Status = Literal["executable", "internal", "refused", "unverified"]
+# Each direct-command tool, with the kind and effect class of the forms it sends.
+DIRECT_TOOLS: dict[DirectTool, tuple[Kind, Effect]] = {
+    "command_query": ("query", Effect.PASSIVE),
+    "command_set": ("set", Effect.CONFIGURE),
+    "command_live": ("set", Effect.ENERGIZE),
+}
+_SENDER: dict[tuple[Kind, Effect], DirectTool] = {
+    form: tool for tool, form in DIRECT_TOOLS.items()
+}
+
+NOTHING_SENT = "nothing was sent"
+SEARCH_FIRST = "command_search finds a command and shows how each of its forms is sent"
+
+
+# The rules: what command_search reports and what the tools refuse
+
+
+def _shown(text: object) -> str:
+    """A caller's text in a message: quoted, with any control character escaped, and
+    cut short."""
+    if not isinstance(text, str):
+        text = str(text)
+    cut = text[:SHOWN_CHARS]
+    return repr(cut) + ("…" if len(text) > SHOWN_CHARS else "")
+
+
+def _no_tool(kind: Kind, effect: Effect) -> str:
+    """That no direct-command tool sends a form of this kind and effect class, and
+    what may instead."""
+    if effect is Effect.FORBIDDEN:
+        return "nothing sends a FORBIDDEN form"
+    if kind == "query":
+        return (
+            "no direct-command tool sends it: a query that isn't PASSIVE changes the"
+            " instrument"
+        )
+    if effect is Effect.DESTRUCTIVE:
+        return (
+            "no direct-command tool sends it; a unit's typed tool, which the user"
+            " approves, may do it"
+        )
+    return "no direct-command tool sends it"
+
+
+def _unverified(catalog: Catalog, form: Form) -> str:
+    return (
+        f"{form.wire} isn't verified on the bench, and {catalog.model}'s catalog"
+        " sends only verified queries"
+    )
+
+
+def classify(
+    catalog: Catalog, entry: Entry, kind: Kind, form: Form
+) -> tuple[Status, str | None, DirectTool | None]:
+    """A form's status for command_search, why it isn't executable, and the
+    direct-command tool that sends it if it is."""
+    for reason in (entry.refused, form.refused):
+        if reason is not None:
+            return "refused", reason, None
+    if form.internal is not None:
+        return "internal", form.internal, None
+    tool = _SENDER.get((kind, form.effect))
+    if tool is None:
+        return (
+            "refused",
+            f"it is {form.effect.name}: {_no_tool(kind, form.effect)}",
+            None,
+        )
+    if (
+        kind == "query"
+        and catalog.queries_require_verification
+        and form.verified_on_bench is None
+    ):
+        return "unverified", _unverified(catalog, form), None
+    return "executable", None, tool
+
+
+def check_form(
+    tool: DirectTool, catalog: Catalog, parsed: ParsedCommand, unit: str | None = None
+) -> None:
+    """Refuse (ToolError) a parsed command that ``tool`` doesn't send: a refused or
+    internal form, one of the wrong kind or effect class (naming the tool that sends
+    it, if any), or an unverified query where the catalog requires verification."""
+    entry, kind, form = parsed.entry, parsed.kind, parsed.form
+
+    def refuse(reason: str) -> None:
+        raise ToolError(
+            f"{_shown(parsed.text)} wasn't sent: {reason}",
+            unit=unit,
+            next_step=f"{NOTHING_SENT}; {SEARCH_FIRST}",
+        )
+
+    for reason in (entry.refused, form.refused, form.internal):
+        if reason is not None:
+            refuse(reason)
+    want_kind, want_effect = DIRECT_TOOLS[tool]
+    sender = _SENDER.get((kind, form.effect))
+    if sender is None:
+        instead = _no_tool(kind, form.effect)
+    else:
+        instead = f"send it with {sender}"
+        if form.effect in MARKED_EFFECTS:
+            instead += ", which the user approves"
+    if kind != want_kind:
+        refuse(
+            f"it is a {kind} form, and {tool} sends only {want_kind} forms: {instead}"
+        )
+    if form.effect is not want_effect:
+        refuse(
+            f"it is {form.effect.name}, and {tool} sends only {want_effect.name}"
+            f" {want_kind} forms: {instead}"
+        )
+    if (
+        kind == "query"
+        and catalog.queries_require_verification
+        and form.verified_on_bench is None
+    ):
+        refuse(_unverified(catalog, form))
+
+
+def _prepared(
+    tool: DirectTool, catalog: Catalog, unit: str, text: str
+) -> tuple[ParsedCommand, str]:
+    """The command parsed with the unit's catalog and checked for ``tool``, and the
+    text that will be sent; ToolError (nothing sent) otherwise."""
+    try:
+        parsed = parse(catalog, text)
+    except CommandRefused as e:
+        closest = (
+            f"the closest commands: {', '.join(e.suggestions)}; "
+            if e.suggestions
+            else ""
+        )
+        raise ToolError(
+            f"{_shown(text)} wasn't sent: {e.reason}",
+            unit=unit,
+            next_step=f"{NOTHING_SENT}; {closest}{SEARCH_FIRST}",
+        ) from None
+    check_form(tool, catalog, parsed, unit)
+    try:
+        sent = render(parsed.form, parsed.args)
+    except CommandRefused as e:
+        raise ToolError(
+            f"{_shown(text)} wasn't sent: {e.reason}",
+            unit=unit,
+            next_step=NOTHING_SENT,
+        ) from None
+    return parsed, sent
+
+
+def _unit(app: App, name: str) -> str:
+    if name not in app.config.units or name not in app.workers:
+        raise Refused(
+            f"{_shown(name)} isn't a unit in the bench file (its units are"
+            f" {', '.join(sorted(app.config.units)) or 'none'})"
+        )
+    return name
+
+
+# Inputs and results
+
+# A unit name (Global Constraints), checked before the server's lease check sees it.
+UNIT_PATTERN = f"^{UNIT_NAME.pattern}$"
+UNIT_DESCRIPTION = "The unit, as bench_status names it, such as supply"
+
+
+class SearchArgs(ToolInput):
+    unit: str = Field(pattern=UNIT_PATTERN, description=UNIT_DESCRIPTION)
+    query: str = Field(
+        min_length=1,
+        max_length=QUERY_MAX,
+        description=(
+            "Words to look for in the command headers and groups of the manual's"
+            " index and in the catalog's descriptions, such as 'voltage limit';"
+            f" case is ignored, and words shorter than {MIN_WORD} letters or digits"
+            " are left out"
+        ),
+    )
+    limit: int = Field(
+        SEARCH_MAX,
+        ge=1,
+        le=SEARCH_MAX,
+        strict=True,
+        description=f"How many hits, 1 to {SEARCH_MAX}",
+    )
+
+
+class CommandArgs(ToolInput):
+    unit: str = Field(pattern=UNIT_PATTERN, description=UNIT_DESCRIPTION)
+    command: str = Field(
+        max_length=COMMAND_MAX,
+        description=(
+            "One command, as the catalog spells it (short or long form, such as"
+            " 'VOLT 5' or 'MEAS:VOLT? CH1'): printable ASCII, no ';', and no '\"'"
+            " inside a string"
+        ),
+    )
+
+
+class InfixRange(BaseModel):
+    min: int
+    max: int
+
+
+class FormHit(BaseModel):
+    kind: Literal["set", "query"]
+    wire: str = Field(
+        description=(
+            "What is sent, before its arguments: the canonical long form ({x} is an"
+            " infix's number)"
+        )
+    )
+    effect: EffectName
+    status: Status = Field(
+        description=(
+            "executable (tool sends it), internal (only the server sends it; reason"
+            " names the tool to use), refused (never sent; reason says why) or"
+            " unverified (a query the bench hasn't verified)"
+        )
+    )
+    reason: str | None = Field(description="Why it isn't executable")
+    tool: DirectTool | None = Field(
+        description="The direct-command tool that sends it, if it is executable"
+    )
+    args: list[Argument] = Field(
+        description=(
+            "Its arguments, in order; those marked safety take only plain decimal"
+            " numbers in base units, within min and max"
+        )
+    )
+    refused_while: list[str] = Field(
+        description="Why it is refused while each of its live-state conditions holds"
+    )
+    verified_on_bench: str | None
+
+
+class SearchHit(BaseModel):
+    header: str = Field(description="As the manual prints it")
+    page: str
+    group: str
+    description: str | None = Field(
+        description=(
+            "The catalog's own description of the command; null if the command isn't"
+            " in the catalog"
+        )
+    )
+    pattern: str | None = Field(
+        description=(
+            "The spelling the parser accepts: capitals are the short form, [...] may"
+            " be left out; null if the command isn't in the catalog"
+        )
+    )
+    infixes: dict[str, InfixRange] = Field(
+        description="Each <x> in the pattern: the numbers it takes"
+    )
+    refused: str | None = Field(
+        description="Why the whole command is refused, if it is"
+    )
+    forms: list[FormHit]
+
+
+class SearchResult(ToolResult):
+    unit: str
+    words: list[str] = Field(description="The words searched for")
+    hits: list[SearchHit] = Field(description="Best first")
+
+    def summary(self) -> str:
+        return _summary(
+            self,
+            lambda: {
+                "unit": self.unit,
+                "words": self.words,
+                "hits": [
+                    {
+                        "header": hit.header,
+                        "page": hit.page,
+                        "pattern": hit.pattern,
+                        "forms": [
+                            f"{form.kind} {form.wire}: {form.status}"
+                            + (f" ({form.tool})" if form.tool else "")
+                            for form in hit.forms
+                        ],
+                    }
+                    for hit in self.hits
+                ],
+                "notes": self.notes,
+                "more": "the structured result has each command's group and"
+                " description, and each form's effect, arguments and reason",
+            },
+        )
+
+
+class QueryResult(ToolResult):
+    unit: str
+    command: str = Field(description="The command as given")
+    sent: str = Field(description="What was sent: the catalog's own long form")
+    reply: str
+    errors: list[str] = Field(description="The instrument's errors after the command")
+
+
+class SetResult(ToolResult):
+    unit: str
+    command: str = Field(description="The command as given")
+    sent: str = Field(description="What was sent: the catalog's own long form")
+    reply: str | None = Field(description="null: a set form has no reply")
+    errors: list[str] = Field(description="The instrument's errors after the command")
+    before: dict[str, Any] | None = Field(
+        description="The unit's state just before the command, as its driver reads it"
+    )
+    after: dict[str, Any] | None = Field(
+        description="Its state just after; null if it couldn't be read (see notes)"
+    )
+
+    def _compact(self) -> dict[str, Any]:
+        return {
+            "unit": self.unit,
+            "sent": self.sent,
+            "errors": self.errors,
+            "changed": _changes(self.before, self.after),
+            "notes": self.notes,
+            "more": "the structured result has the whole state before and after",
+        }
+
+    def summary(self) -> str:
+        """What the command changed, rather than the two whole states, which the
+        structured result has."""
+        text = json.dumps(self._compact(), ensure_ascii=False, separators=(",", ":"))
+        if len(text) <= SUMMARY_MAX:
+            return text
+        return text[: SUMMARY_MAX - 1] + "…"
+
+
+class LiveResult(SetResult):
+    op_id: str = Field(description="The journal's ID for this operation")
+
+    def _compact(self) -> dict[str, Any]:
+        return {"op_id": self.op_id, **super()._compact()}
+
+
+def _summary(model: ToolResult, compact: Callable[[], dict]) -> str:
+    """The model's JSON if it fits in SUMMARY_MAX, else ``compact()``'s; cut at
+    SUMMARY_MAX only if even that doesn't fit."""
+    text = model.model_dump_json()
+    if len(text) <= SUMMARY_MAX:
+        return text
+    text = json.dumps(compact(), ensure_ascii=False, separators=(",", ":"))
+    if len(text) <= SUMMARY_MAX:
+        return text
+    return text[: SUMMARY_MAX - 1] + "…"
+
+
+def _flat(value: object, prefix: str = "") -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {prefix: value}
+    flat: dict[str, Any] = {}
+    for key, item in value.items():
+        flat |= _flat(item, f"{prefix}.{key}" if prefix else str(key))
+    return flat
+
+
+def _changes(before: dict | None, after: dict | None) -> dict[str, list]:
+    """Each field the command changed, by its dotted path: [before, after]."""
+    if before is None or after is None:
+        return {}
+    old, new = _flat(before), _flat(after)
+    return {
+        path: [old.get(path), new.get(path)]
+        for path in sorted(old.keys() | new.keys())
+        if path != "observed_at" and old.get(path) != new.get(path)
+    }
+
+
+# command_search
+
+
+def _hit(catalog: Catalog, entry: Entry | None, found: IndexEntry) -> SearchHit:
+    if entry is None:
+        return SearchHit(
+            header=found.header,
+            page=found.page,
+            group=found.group,
+            description=None,
+            pattern=None,
+            infixes={},
+            refused="it isn't in the catalog: a command missing from it is refused",
+            forms=[],
+        )
+    forms = []
+    for kind, form in (("set", entry.set), ("query", entry.query)):
+        if form is None:
+            continue
+        status, reason, tool = classify(catalog, entry, kind, form)
+        forms.append(
+            FormHit(
+                kind=kind,
+                wire=form.wire,
+                effect=form.effect,
+                status=status,
+                reason=reason,
+                tool=tool,
+                args=list(form.args),
+                refused_while=list(form.refuse_when.values()),
+                verified_on_bench=form.verified_on_bench,
+            )
+        )
+    return SearchHit(
+        header=found.header,
+        page=found.page,
+        group=found.group,
+        description=entry.description,
+        pattern=entry.pattern,
+        infixes={
+            name: InfixRange(min=low, max=high)
+            for name, (low, high) in entry.infixes.items()
+        },
+        refused=entry.refused,
+        forms=forms,
+    )
+
+
+async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
+    app = call.app
+    unit = _unit(app, args.unit)
+    catalog = app.catalogs[unit]
+    path = app.drivers[unit].index_path()
+    try:
+        index = await anyio.to_thread.run_sync(load_index, path)
+    except ConfigError:
+        log.exception("%s: couldn't read the command index", unit)
+        raise ToolError(
+            f"{unit}'s command index couldn't be read (see the service log)",
+            unit=unit,
+            next_step="the catalog still parses commands; check the release's catalogs",
+        ) from None
+    words = query_words(args.query)
+    notes = []
+    if not words:
+        notes.append(
+            f"no word of at least {MIN_WORD} letters or digits was given, so nothing"
+            " was searched for"
+        )
+    by_header = {entry.header: entry for entry in catalog.entries}
+    descriptions = {header: entry.description for header, entry in by_header.items()}
+    hits = [
+        _hit(catalog, by_header.get(found.header), found)
+        for found in search_index(index, args.query, args.limit, descriptions)
+    ]
+    return SearchResult(unit=unit, words=words, hits=hits, notes=notes)
+
+
+# The sequences
+
+
+def _found_notes(unit: str, found: list[str]) -> list[str]:
+    return [f"found in {unit}'s error queue before this call: {e}" for e in found]
+
+
+def _query_sequence(
+    driver: Driver, unit: str, parsed: ParsedCommand, sent: str
+) -> Callable[[SequenceContext], QueryResult]:
+    def sequence(ctx: SequenceContext) -> QueryResult:
+        # Framed as the driver's own reads: on the 2230 the query goes out only once
+        # remote is proven, and the panel is handed back as it was (ruling R33).
+        with driver.write_sequence(ctx, turning_off=True) as found:
+            reply = ctx.direct(parsed)
+            errors = driver.collect_errors(ctx)
+        assert reply is not None  # a query's
+        return QueryResult(
+            unit=unit,
+            command=parsed.text,
+            sent=sent,
+            reply=reply,
+            errors=errors,
+            notes=_found_notes(unit, found),
+        )
+
+    return sequence
+
+
+def _after(ctx: SequenceContext, driver: Driver, sent: str) -> dict | None:
+    """The snapshot after the command; a refusal to read it (ToolError) is a note,
+    since the command has gone."""
+    try:
+        return driver.snapshot(ctx)
+    except ToolError as e:
+        ctx.note(f"{sent} was sent, but the state after it couldn't be read: {e.what}")
+        return None
+
+
+def _set_sequence(
+    driver: Driver, unit: str, parsed: ParsedCommand, sent: str, *, live: bool
+) -> Callable[[SequenceContext], SetResult]:
+    def sequence(ctx: SequenceContext) -> SetResult:
+        op_id: str | None = None
+        with driver.write_sequence(ctx) as found:
+            before = driver.snapshot(ctx)
+            # The live state and the limits, read now, just before the send.
+            reason = refusal(parsed, driver.live_predicates(ctx, parsed))
+            if reason is not None:
+                raise ToolError(
+                    f"{_shown(parsed.text)} wasn't sent: {reason}",
+                    unit=unit,
+                    next_step=(
+                        f"{NOTHING_SENT}; {unit}'s status shows its state; bench_safe"
+                        " still turns the outputs off"
+                    ),
+                )
+            driver.check_limits(ctx, parsed)
+            if live:
+                # The point of no return: the intent is journaled before the send.
+                op_id = ctx.commit(Effect.ENERGIZE, {"command": parsed.text}, values={})
+            else:
+                ctx.check_cancelled()
+            driver.before_direct(ctx, parsed)
+            reply = ctx.direct(parsed)
+            errors = driver.collect_errors(ctx)
+            after = _after(ctx, driver, sent)
+            if live:
+                problems: dict[str, Any] = {}
+                if errors:
+                    problems["errors"] = errors
+                if after is None:
+                    problems["after"] = "the state after it couldn't be read"
+                if problems:
+                    ctx.set_outcome("unknown", problems)
+        fields = {
+            "unit": unit,
+            "command": parsed.text,
+            "sent": sent,
+            "reply": reply,
+            "errors": errors,
+            "before": before,
+            "after": after,
+            "notes": _found_notes(unit, found),
+        }
+        if live:
+            assert op_id is not None
+            return LiveResult(op_id=op_id, **fields)
+        return SetResult(**fields)
+
+    return sequence
+
+
+# The handlers
+
+
+async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
+    app = call.app
+    unit = _unit(app, args.unit)
+    parsed, sent = _prepared("command_query", app.catalogs[unit], unit, args.command)
+    return await app.workers[unit].submit(
+        _query_sequence(app.drivers[unit], unit, parsed, sent),
+        label="command_query",
+        authority=call.authority,
+        writes=False,
+        deadline_s=DIRECT_SEQUENCE_S,
+    )
+
+
+async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
+    app = call.app
+    unit = _unit(app, args.unit)
+    parsed, sent = _prepared("command_set", app.catalogs[unit], unit, args.command)
+    return await app.workers[unit].submit(
+        _set_sequence(app.drivers[unit], unit, parsed, sent, live=False),
+        label="command_set",
+        authority=call.authority,
+        writes=True,
+        deadline_s=DIRECT_SEQUENCE_S,
+    )
+
+
+async def _command_live(call: CallContext, args: CommandArgs) -> LiveResult:
+    app = call.app
+    unit = _unit(app, args.unit)
+    parsed, sent = _prepared("command_live", app.catalogs[unit], unit, args.command)
+    result = await app.workers[unit].submit(
+        _set_sequence(app.drivers[unit], unit, parsed, sent, live=True),
+        label="command_live",
+        authority=call.authority,
+        writes=True,
+        deadline_s=DIRECT_SEQUENCE_S,
+    )
+    assert isinstance(result, LiveResult)
+    return result
+
+
+# The specs
+
+
+def _nothing(args: BaseModel) -> list[str]:
+    return []
+
+
+def _named_unit(args: BaseModel) -> list[str]:
+    """The unit a writing direct command names, for the server's lease check; the
+    server names only configured units in what it reports (ruling R44)."""
+    unit = getattr(args, "unit", None)
+    return [unit] if isinstance(unit, str) else []
+
+
+_CLEARS = (
+    " On a Keithley 2230, like every supply tool that writes, it clears the"
+    " status event registers and error queue (*CLS); errors already queued are"
+    " reported as found before this call."
+)
+
+DESCRIPTIONS = {
+    "command_search": (
+        "Find a unit's commands by words (case ignored; words under"
+        f" {MIN_WORD} letters or digits are left out) in its programmer manual's index"
+        " of commands and in the catalog's descriptions of them. Nothing is parsed or"
+        " sent to the instrument. Each hit gives the command's header, page and group"
+        " in the manual, the catalog's own description (null if the command isn't in"
+        " the catalog), the spelling the parser accepts (pattern), and each form"
+        " (set or query): what is sent, its effect class, its arguments and its"
+        " status: executable, with the tool that sends it (command_query, command_set"
+        " or command_live); internal (only the server sends it; the reason names the"
+        " tool to use); refused (never sent, and why); or unverified (a query the"
+        " bench hasn't verified). Search before sending a direct command."
+    ),
+    "command_query": (
+        "Send one query from a unit's catalog and return its reply and the"
+        " instrument's errors; it changes no setting. Only executable PASSIVE query"
+        " forms (command_search shows each form's status), one per call, in printable"
+        " ASCII. On a Keithley 2230 the query goes out in remote mode: it briefly"
+        " enters remote and hands the panel back as it was, with its channel"
+        " selection, which clears the 2230's status event registers and error queue"
+        " (*CLS); errors already queued are reported as found before this call."
+    ),
+    "command_set": (
+        "Send one CONFIGURE command from a unit's catalog, such as 'VOLT 5',"
+        " 'APPL CH2,5,0.1' or 'DISP:TEXT \"hi\"': it changes a setting and never"
+        " energizes anything. Refused for forms of any other class (the reason names"
+        " the tool to use), while the channel it sets is on (supply_set_live changes a"
+        " live channel), and above the bench file's limits or the instrument's own"
+        " cap. Arguments that bear on safety take plain decimal numbers in base units"
+        " only (no MAX, suffixes or exponents); a string can't hold ';' or '\"'."
+        " Reports the state before and after, and the instrument's errors. On a"
+        " Keithley 2230, VOLTage and CURRent act on the panel's selected channel, and"
+        " APPLy names its channel; INSTrument:SELect is refused, since the panel's"
+        " selection is put back at the end of every call." + _CLEARS
+    ),
+    "command_live": (
+        "Send one ENERGIZE command from a unit's catalog; the user approves each"
+        " call. Only executable ENERGIZE forms: internal and refused ones are never"
+        " sent (on a Keithley 2230 every one is: outputs, caps and timers are the"
+        " supply tools'). Checked as command_set is, against the live state and the"
+        " limits read just before; then the operation is journaled, then sent."
+        " Reports the state before and after, the instrument's errors and the"
+        " operation's ID." + _CLEARS
+    ),
+}
+
+
+def command_tool_specs(app: App) -> list[ToolSpec]:
+    """The direct-command tools, for ``app``'s registry."""
+
+    def spec(
+        name: str,
+        title: str,
+        handler: Callable,
+        input_model: type[BaseModel],
+        output_model: type[ToolResult],
+        effect: Effect,
+        targets: Callable[[BaseModel], list[str]],
+        *,
+        always_load: bool = False,
+    ) -> ToolSpec:
+        return ToolSpec(
+            name=name,
+            title=title,
+            description=DESCRIPTIONS[name],
+            input_model=input_model,
+            output_model=output_model,
+            effect=effect,
+            read_only=effect is Effect.PASSIVE,
+            always_load=always_load,
+            handler=handler,
+            unit=None,
+            targets=targets,
+        )
+
+    return [
+        spec(
+            "command_search",
+            "Search a unit's commands",
+            _command_search,
+            SearchArgs,
+            SearchResult,
+            Effect.PASSIVE,
+            _nothing,
+            always_load=True,
+        ),
+        spec(
+            "command_query",
+            "Send a catalog query",
+            _command_query,
+            CommandArgs,
+            QueryResult,
+            Effect.PASSIVE,
+            _nothing,
+        ),
+        spec(
+            "command_set",
+            "Send a catalog setting",
+            _command_set,
+            CommandArgs,
+            SetResult,
+            Effect.CONFIGURE,
+            _named_unit,
+        ),
+        spec(
+            "command_live",
+            "Send an energizing catalog command",
+            _command_live,
+            CommandArgs,
+            LiveResult,
+            Effect.ENERGIZE,
+            _named_unit,
+        ),
+    ]

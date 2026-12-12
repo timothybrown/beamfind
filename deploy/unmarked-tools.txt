@@ -1,0 +1,13 @@
+bench_armed_call
+bench_log
+bench_release
+bench_reserve
+bench_safe
+bench_status
+command_query
+command_search
+command_set
+supply_configure
+supply_output_off
+supply_preview_output_on
+supply_status

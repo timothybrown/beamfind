@@ -1,0 +1,1001 @@
+"""The driver base class, the tool decorator and what tools return (Design 6, 7, 9.1
+and 13).
+
+A driver is one ``Driver`` subclass per instrument model. It declares its model, its
+identity and its catalog as class attributes, implements the hooks the worker and the
+tools call, and declares its tools with ``@tool``.
+
+- **Hooks** run on the worker's thread with a ``SequenceContext`` and return plain
+  values, never coroutines. The base versions fail closed: ``recover`` quarantines
+  with no I/O, ``live_predicates`` establishes nothing (which refuses),
+  ``check_limits`` refuses any argument that bears on safety, and an output-bearing
+  driver must implement its own turning off, snapshot, idle hook, error collection
+  and write framing.
+- **Tools** are ``async def`` methods declared with ``@tool``. The declaration is the
+  only place a tool's effect class comes from: its read-only hint, its mark (the
+  user approves each call in Claude Code's prompt) and the units it writes all follow
+  from the effect. ``tool_specs`` binds the declared function itself, so an override
+  that isn't declared, or a wrapper put around a declaration, fails the class's check
+  instead of running under another method's effect.
+- **Inputs refuse unknown keys.** A tool's input model, and every model in it,
+  subclasses ``ToolInput`` (``extra="forbid"``), so the arguments the user approves
+  in Claude Code's prompt are the ones the server acts on (Design 9.2).
+- **Write sequences** are framed by ``write_sequence``: ``begin_write``, the body,
+  then ``end_write`` inside ``ctx.cleanup()`` (ruling R27), however the body ends.
+- **Checks.** ``check_driver`` checks a driver class whole: its attributes, its hooks
+  and its tools, with the tools' models resolved. The loader runs it on every driver
+  before any is used, and every driver's construction runs it again.
+"""
+
+import inspect
+import math
+import re
+import time
+import typing
+from annotationlib import Format
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from types import FunctionType
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from beamfind.catalog.scpi import ParsedCommand
+from beamfind.config import RESERVED_UNIT_NAMES, UNIT_NAME, ConfigError, UnitConfig
+from beamfind.effects import MARKED_EFFECTS, Effect
+from beamfind.sim.kernel import SimDevice
+from beamfind.transports.base import AmbiguousIO, Transport
+from beamfind.transports.discovery import open_usbtmc
+from beamfind.transports.usbtmc import StbMode
+from beamfind.workers import Authority, Health, SequenceContext, UnitState
+
+if TYPE_CHECKING:
+    from beamfind.app import App, SessionInfo
+
+# The repository's, or a release's, catalogs/ folder (Design 14), found from this
+# file's own location, never from the working directory. Releases are installed
+# editable from their own directory (Task 27), so this is the release's own.
+CATALOG_DIR = Path(__file__).resolve().parents[3] / "catalogs"
+
+# The most characters of JSON a result's one-line summary carries.
+SUMMARY_MAX = 2000
+
+# Builder's numbers. A tool's own name, as declared, is lower-case words joined by
+# single underscores, at most MAX_TOOL_PART characters. Its full name is its prefix
+# (the unit's name, at most 16 characters, or bench, capture, command or job), "_",
+# and its own name: at most MAX_TOOL_NAME, so that Claude Code's name for it,
+# "mcp__beamfind__<name>", stays within 64 characters.
+TOOL_PART = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
+MAX_TOOL_PART = 32
+TOOL_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
+MAX_TOOL_NAME = 49
+# A driver's model: what a unit's ``driver`` names in the bench file.
+MODEL_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+USB_ID = re.compile(r"[0-9a-fA-F]{4}")
+CATALOG_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")
+
+# The catalog entry the base identify reads, in every catalog: IEEE 488.2's *IDN?.
+IDN_ENTRY = "common.idn"
+IDENTITY_NEXT_STEP = (
+    "check that the bench file's serials and driver name the instrument on this USB"
+    " port; new firmware needs the driver's catalog checked against it on the bench"
+    " first"
+)
+
+# Where @tool records its declaration on the function.
+_MARK = "__beamfind_tool__"
+_POSITIONAL = (
+    inspect.Parameter.POSITIONAL_ONLY,
+    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+)
+
+
+class ToolError(Exception):
+    """A tool's failure as the user is told it (Design 13): what happened and, where
+    known, the unit, the command, what was tried, the instrument's errors and the
+    next step. ``str()`` puts each part on its own line, leaving out those not given.
+    """
+
+    def __init__(
+        self,
+        what: str,
+        *,
+        unit: str | None = None,
+        command: str | None = None,
+        tried: str | None = None,
+        errors: Iterable[str] = (),
+        next_step: str | None = None,
+    ) -> None:
+        if isinstance(errors, str):
+            raise TypeError("errors is a list of error texts, not one string")
+        super().__init__(what)
+        self.what = what
+        self.unit = unit
+        self.command = command
+        self.tried = tried
+        self.errors: list[str] = list(errors)
+        self.next_step = next_step
+
+    def lines(self) -> list[str]:
+        lines = [self.what]
+        for label, value in (
+            ("unit", self.unit),
+            ("command", self.command),
+            ("tried", self.tried),
+        ):
+            if value is not None:
+                lines.append(f"{label}: {value}")
+        if self.errors:
+            lines.append("instrument errors:")
+            lines.extend(f"  {error}" for error in self.errors)
+        if self.next_step is not None:
+            lines.append(f"next step: {self.next_step}")
+        return lines
+
+    def __str__(self) -> str:
+        return "\n".join(self.lines())
+
+
+class ToolInput(BaseModel):
+    """A tool's input: every tool's input model, and every model nested in one,
+    subclasses it. It refuses unknown keys, so an argument the user approves in
+    Claude Code's prompt is never one the server ignores (Design 9.2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ToolResult(BaseModel):
+    """What a tool returns: every tool's output model subclasses it. The worker adds
+    its notes, such as the instrument's errors, to ``notes``."""
+
+    notes: list[str] = []
+
+    def summary(self) -> str:
+        """The one-line text sent beside the structured result: by default its JSON,
+        cut at SUMMARY_MAX characters, the last of them an ellipsis."""
+        text = self.model_dump_json()
+        if len(text) <= SUMMARY_MAX:
+            return text
+        return text[: SUMMARY_MAX - 1] + "…"
+
+
+OutputState = Literal["off", "on", "unknown"]
+
+
+class SafeReport(ToolResult):
+    """What turning a unit's outputs off found: each output off, on or unknown, the
+    readings behind that in ``details``, and the outputs it can't switch, such as the
+    AFG's Trigger Output."""
+
+    unit: str
+    outputs: dict[str, OutputState]
+    details: dict[str, str] = {}
+    cannot_switch: list[str] = []
+    errors: list[str] = []
+
+
+@dataclass(frozen=True)
+class CallContext:
+    """One tool call: its session, the App, how it was approved, and its progress
+    callback ``(progress, total, message)``, which does nothing when the client sent
+    no progress token."""
+
+    session: SessionInfo
+    app: App
+    authority: Authority
+    report_progress: Callable[[float, float | None, str | None], Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """A tool as the server registers it.
+
+    Frozen: a tool's effect is static. ``read_only`` must be ``effect is PASSIVE``,
+    and ``marked`` follows from the effect, so neither can disagree with it.
+    ``targets`` gives the units a call writes, so the server can check their leases.
+    ``on_invalid``, if set, runs when the server's argument validation refuses a call
+    (the handler never runs), with the caller's session, and returns a sentence the
+    error ends with: bench_arm's ends the session's earlier grant, since the user
+    approved the call in Claude Code's prompt before the server saw it (ruling R41).
+    """
+
+    name: str
+    title: str
+    description: str
+    input_model: type[BaseModel]
+    output_model: type[ToolResult]
+    effect: Effect
+    read_only: bool
+    always_load: bool
+    handler: Callable[[CallContext, BaseModel], Awaitable[ToolResult]]
+    unit: str | None
+    targets: Callable[[BaseModel], list[str]]
+    on_invalid: Callable[[SessionInfo], str] | None = None
+
+    def __post_init__(self) -> None:
+        name = self.name
+        if (
+            not isinstance(name, str)
+            or not TOOL_NAME.fullmatch(name)
+            or len(name) > MAX_TOOL_NAME
+        ):
+            raise ValueError(
+                f"the tool name {name!r} must be <prefix>_<tool>: lower-case words"
+                f" joined by single underscores, at most {MAX_TOOL_NAME} characters"
+            )
+        if self.unit is not None:
+            if not isinstance(self.unit, str):
+                raise TypeError(
+                    f"{name}: unit must be a unit's name, not {self.unit!r}"
+                )
+            if not UNIT_NAME.fullmatch(self.unit) or self.unit in RESERVED_UNIT_NAMES:
+                raise ValueError(f"{name}: {self.unit!r} isn't a unit's name")
+            if not name.startswith(f"{self.unit}_"):
+                raise ValueError(
+                    f"the tool name {name!r} doesn't start with its unit's {self.unit}_"
+                )
+        for field in ("title", "description"):
+            value = getattr(self, field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name}: {field} must be text, not {value!r}")
+        if not _is_subclass(self.input_model, BaseModel):
+            raise TypeError(
+                f"{name}: input_model must be a pydantic BaseModel, not"
+                f" {self.input_model!r}"
+            )
+        if not _is_subclass(self.output_model, ToolResult):
+            raise TypeError(
+                f"{name}: output_model must be a ToolResult, not {self.output_model!r}"
+            )
+        if not isinstance(self.effect, Effect):
+            raise TypeError(f"{name}: effect must be an Effect, not {self.effect!r}")
+        if self.effect is Effect.FORBIDDEN:
+            raise ValueError(f"{name}: a FORBIDDEN tool is never offered")
+        passive = self.effect is Effect.PASSIVE
+        if self.read_only is not passive:
+            raise ValueError(
+                f"{name}: read_only must be {passive}, since its effect is"
+                f" {self.effect.name}: only PASSIVE tools are read-only"
+            )
+        if type(self.always_load) is not bool:
+            raise TypeError(
+                f"{name}: always_load must be True or False, not {self.always_load!r}"
+            )
+        if not callable(self.handler) or not callable(self.targets):
+            raise TypeError(f"{name}: handler and targets must be callable")
+        if self.on_invalid is not None and not callable(self.on_invalid):
+            raise TypeError(f"{name}: on_invalid must be callable or None")
+
+    @property
+    def marked(self) -> bool:
+        """Whether the user approves each call in Claude Code's prompt,
+        ``_meta["anthropic/requiresUserInteraction"]`` (Design 9.2): ENERGIZE and
+        DESTRUCTIVE tools."""
+        return self.effect in MARKED_EFFECTS
+
+
+@dataclass(frozen=True)
+class _Declaration:
+    """What ``@tool`` recorded on ``fn``, the function it declared."""
+
+    name: str
+    title: str
+    description: str
+    effect: Effect
+    always_load: bool
+    fn: FunctionType
+
+
+@dataclass(frozen=True)
+class _Tool:
+    """A declared tool with its models resolved."""
+
+    declaration: _Declaration
+    input_model: type[BaseModel]
+    output_model: type[ToolResult]
+
+
+def tool[F: Callable[..., Awaitable[Any]]](
+    *, name: str, title: str, effect: Effect, always_load: bool = False
+) -> Callable[[F], F]:
+    """Declare a driver method as a tool:
+    ``async def x(self, call: CallContext, args: In) -> Out``.
+
+    ``name`` is the tool's own name; the unit's name and "_" go before it. The
+    description is the method's docstring. ``In`` (a pydantic model) and ``Out`` (a
+    ToolResult) are resolved with ``typing.get_type_hints`` when the driver is
+    checked, so postponed annotations work. ``effect`` is the tool's effect class, for
+    good: it is the only place the tool's effect comes from.
+    """
+    if (
+        not isinstance(name, str)
+        or not TOOL_PART.fullmatch(name)
+        or len(name) > MAX_TOOL_PART
+    ):
+        raise ValueError(
+            f"the tool name {name!r} must be lower-case words joined by single"
+            f" underscores, at most {MAX_TOOL_PART} characters"
+        )
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError(f"tool {name}: the title must be text, not {title!r}")
+    if not isinstance(effect, Effect):
+        raise TypeError(f"tool {name}: effect must be an Effect, not {effect!r}")
+    if effect is Effect.FORBIDDEN:
+        raise ValueError(f"tool {name}: a FORBIDDEN tool is never offered")
+    if type(always_load) is not bool:
+        raise TypeError(
+            f"tool {name}: always_load must be True or False, not {always_load!r}"
+        )
+
+    def declare(fn: F) -> F:
+        where = f"tool {name} ({getattr(fn, '__qualname__', repr(fn))})"
+        if not isinstance(fn, FunctionType) or not inspect.iscoroutinefunction(fn):
+            raise TypeError(f"{where}: @tool goes on an async def method")
+        if _MARK in vars(fn):
+            raise TypeError(f"{where}: declared twice")
+        parameters = inspect.signature(
+            fn, annotation_format=Format.FORWARDREF
+        ).parameters.values()
+        if len(parameters) != 3 or any(
+            p.kind not in _POSITIONAL or p.default is not p.empty for p in parameters
+        ):
+            raise TypeError(f"{where}: a tool method takes (self, call, args)")
+        description = inspect.cleandoc(fn.__doc__ or "")
+        if not description:
+            raise ValueError(
+                f"{where}: needs a docstring: it is the tool's description"
+            )
+        setattr(
+            fn,
+            _MARK,
+            _Declaration(name, title, description, effect, always_load, fn),
+        )
+        return fn
+
+    return declare
+
+
+class Driver:
+    """One instrument model's driver. See the module docstring.
+
+    Class attributes: ``model`` (what the bench file's ``driver`` names), the
+    ``*IDN?`` fields ``idn_maker`` (compared case-insensitively), ``idn_model`` and
+    ``firmware`` (every firmware the catalog was checked with), the USB ``vid`` and
+    ``pid``, ``catalog_file`` (in CATALOG_DIR), and with defaults ``stb_mode``,
+    ``output_bearing``, ``local_key`` (the front-panel key that returns the
+    instrument to local mode, or None for one with no remote mode), ``startup_wait_s``,
+    ``predicates`` (the live predicates ``live_predicates`` can establish) and
+    ``simulator``.
+
+    ``simulator(unit, state_file, kill_after, stall_after)`` builds the unit's
+    simulated device; ``kill_after`` and ``stall_after`` are test-only (Task 14). A
+    function assigned to it is stored as a staticmethod.
+    """
+
+    model: ClassVar[str]
+    idn_maker: ClassVar[str]
+    idn_model: ClassVar[str]
+    firmware: ClassVar[frozenset[str]]
+    vid: ClassVar[str]
+    pid: ClassVar[str]
+    catalog_file: ClassVar[str]
+    stb_mode: ClassVar[StbMode] = StbMode.NONE
+    output_bearing: ClassVar[bool] = False
+    local_key: ClassVar[str | None] = None
+    startup_wait_s: ClassVar[float] = 0.0
+    predicates: ClassVar[frozenset[str]] = frozenset()
+    simulator: ClassVar[
+        Callable[[UnitConfig, Path | None, str | None, str | None], SimDevice] | None
+    ] = None
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for method in _FRAMEWORK:
+            if method in vars(cls):
+                raise TypeError(_framework_override(cls.__qualname__, method))
+        simulator = vars(cls).get("simulator")
+        if simulator is not None and not isinstance(simulator, staticmethod):
+            if isinstance(simulator, classmethod) or not callable(simulator):
+                raise TypeError(
+                    f"{cls.__qualname__}.simulator must be a function (unit,"
+                    " state_file, kill_after, stall_after) -> SimDevice, or None, not"
+                    f" {simulator!r}"
+                )
+            cls.simulator = staticmethod(simulator)
+
+    def __init__(
+        self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
+    ) -> None:
+        """Check the driver class and the unit. ``sleep`` is every wait the driver
+        makes, such as settling; the App passes its own (Task 18)."""
+        check_driver(type(self))
+        if unit.driver != self.model:
+            raise ConfigError(
+                f"unit {unit.name} names the {unit.driver!r} driver, not {self.model!r}"
+            )
+        if not callable(sleep):
+            raise TypeError(f"sleep must be callable, not {sleep!r}")
+        self.validate_unit(unit)
+        self.unit = unit
+        self.sleep = sleep
+
+    @classmethod
+    def catalog_path(cls) -> Path:
+        return CATALOG_DIR / cls.catalog_file
+
+    @classmethod
+    def index_path(cls) -> Path:
+        """The command index ``command_search`` reads (Task 7), beside the catalog."""
+        catalog = cls.catalog_path()
+        return catalog.with_name(f"{catalog.stem}.index.json")
+
+    @classmethod
+    def open_transport(cls, unit: UnitConfig) -> Transport:
+        """The transport seam: find the instrument now, by VID:PID and USB serial, and
+        return a transport to it, unopened (Task 5)."""
+        return open_usbtmc(cls.vid, cls.pid, unit.usb_serial, cls.stb_mode)
+
+    # Hooks: they run on the worker's thread and return plain values.
+
+    def validate_unit(self, unit: UnitConfig) -> None:
+        """Refuse a unit this driver can't serve, such as limits for a channel it
+        lacks, with a ConfigError. The base accepts any."""
+
+    def begin_write(
+        self, ctx: SequenceContext, *, turning_off: bool = False
+    ) -> list[str]:
+        """Put the instrument where writes take effect, before a write sequence's
+        first read or write; return the problems found from before this call, such as
+        queued errors. Refuse (ToolError) if writes can't proceed; with
+        ``turning_off``, a sequence that only turns outputs off proceeds where it
+        would otherwise refuse. The base does nothing and finds nothing."""
+        return []
+
+    def end_write(self, ctx: SequenceContext) -> None:
+        """Undo what ``begin_write`` changed, such as returning to local, at a write
+        sequence's end, whether the sequence succeeded or not. ``write_sequence``
+        calls it inside ``ctx.cleanup()``, so a deadline overrun still gets it done
+        (ruling R27), and skips it once the transport is poisoned.
+
+        It also runs after a ``begin_write`` that refused or failed partway, so it
+        must cope with one that didn't finish: nothing sent yet, or remote entered
+        with nothing recorded (such as no selection to restore). ``begin_write``
+        clears its per-sequence record before its first I/O, so ``end_write`` never
+        acts on an earlier sequence's. The base does nothing."""
+
+    def hand_back(self, ctx: SequenceContext) -> None:
+        """Hand the front panel back (Design 5.2, remote while held): the worker's own
+        item runs it once nobody holds the unit, and at a clean stop. It returns the
+        instrument to local mode, recording it with ``ctx.record_remote``, and
+        reports a takeover it finds with ``ctx.report_takeover``. A driver with a
+        ``local_key`` must implement it. The base has no remote mode: it does
+        nothing."""
+
+    def identify(self, ctx: SequenceContext) -> None:
+        """Check that the instrument is the one the bench file names, from
+        ``*IDN?``: its maker (case-insensitively), model, serial and firmware. Nothing
+        is written to it before this passes (Design 5.2)."""
+        self._check_identity(ctx.query(IDN_ENTRY))
+
+    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        """Observe a successful catalog query, including direct queries. No I/O."""
+
+    def _check_identity(self, reply: str) -> tuple[str, str]:
+        """Validate an identity reply and return its model and firmware."""
+        unit = self.unit.name
+        fields = [field.strip() for field in reply.split(",")]
+        if len(fields) != 4:
+            raise ToolError(
+                f"{unit}'s *IDN? read {reply!r}, not the four fields maker, model,"
+                " serial and firmware",
+                unit=unit,
+                command="*IDN?",
+                next_step=IDENTITY_NEXT_STEP,
+            )
+        maker, model, serial, firmware = fields
+        wrong = []
+        if maker.casefold() != self.idn_maker.casefold():
+            wrong.append(f"maker: expected {self.idn_maker!r}, found {maker!r}")
+        if model != self.idn_model:
+            wrong.append(f"model: expected {self.idn_model!r}, found {model!r}")
+        if serial != self.unit.instrument_serial:
+            wrong.append(
+                f"serial: expected {self.unit.instrument_serial!r}, found {serial!r}"
+            )
+        if firmware not in self.firmware:
+            expected = " or ".join(repr(known) for known in sorted(self.firmware))
+            wrong.append(f"firmware: expected {expected}, found {firmware!r}")
+        if wrong:
+            raise ToolError(
+                f"{unit} isn't the instrument the bench file names: {'; '.join(wrong)}",
+                unit=unit,
+                command="*IDN?",
+                next_step=IDENTITY_NEXT_STEP,
+            )
+        return model, firmware
+
+    def on_connect(self, ctx: SequenceContext) -> None:
+        """A connection generation's protective set-up, once per generation (Task 12).
+        The base does nothing."""
+
+    def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
+        """After ambiguous I/O, the only I/O the worker allows; the answer is the
+        unit's health (Design 5.2). The base quarantines with no I/O at all: the
+        policy for an instrument whose recovery hasn't been tested on the bench."""
+        return Health.QUARANTINED
+
+    def make_safe(self, ctx: SequenceContext) -> SafeReport:
+        """Turn every output off and verify it, for bench_safe on a healthy unit."""
+        raise NotImplementedError(f"the {self.model} driver can't turn outputs off")
+
+    def emergency_off(self, ctx: SequenceContext) -> SafeReport:
+        """Clear, identify and turn every output off, for bench_safe on a quarantined
+        or wedged unit, with no on_connect first (ledger ruling R1)."""
+        raise NotImplementedError(f"the {self.model} driver can't turn outputs off")
+
+    def live_predicates(
+        self, ctx: SequenceContext, parsed: ParsedCommand
+    ) -> dict[str, bool]:
+        """The live-state predicates a direct command's refusal depends on, read
+        now. A predicate it can't establish is left out, which refuses (Task 6); the
+        base establishes none."""
+        return {}
+
+    def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Refuse (ToolError) a direct command whose values exceed the bench file's
+        limits. The base can't check any, so it refuses every argument that bears on
+        safety."""
+        safety = [arg.name for arg in parsed.form.args if arg.safety]
+        if safety:
+            raise ToolError(
+                f"{parsed.text!r} sets {', '.join(safety)}, which the {self.model}"
+                " driver doesn't check against the bench file's limits",
+                unit=self.unit.name,
+                command=parsed.text,
+                next_step="use the unit's typed tools",
+            )
+
+    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Just before a direct set form is sent, inside its write sequence (Task 20):
+        forget what the driver tracks that the command may change, so that
+        ``end_write`` doesn't rely on it if the sequence fails before reading it
+        again. It sends nothing. The base tracks nothing."""
+
+    def snapshot(self, ctx: SequenceContext) -> dict:
+        """The instrument's state as read now, JSON-able. It is also called inside an
+        open ``write_sequence`` (Task 20's direct commands take one before and after
+        their command): then it reads within that sequence's framing and leaves the
+        instrument as it found it, such as its channel selection, raising ToolError
+        if it can't. The base reads nothing."""
+        return {}
+
+    def collect_errors(self, ctx: SequenceContext) -> list[str]:
+        """Read the instrument's error queue; the worker runs it inside
+        ``ctx.cleanup()`` at the end of every sequence. The base reads nothing."""
+        return []
+
+    def busy_reasons(self, state: UnitState) -> list[str]:
+        """Why the unit isn't idle, from its cached state alone (Design 6), such as
+        "CH1 on". The base gives its health when it isn't OK."""
+        return [] if state.health is Health.OK else [f"health {state.health}"]
+
+    # Write sequences
+
+    @contextmanager
+    def write_sequence(
+        self, ctx: SequenceContext, *, turning_off: bool = False
+    ) -> Iterator[list[str]]:
+        """Frame a write sequence: ``begin_write``, then the body, then ``end_write``
+        inside ``ctx.cleanup()`` (ruling R27), so a deadline overrun still gets it
+        done. Yields what ``begin_write`` found from before the call. Both hooks run
+        inside ``ctx.framing()``: what they set doesn't count as the caller's write
+        (Task 31), so a call refused there leaves no automatic lease.
+
+        ``end_write`` runs however the body ends, and also after a ``begin_write``
+        that refused partway (it may have entered remote first), so ``end_write``
+        copes with a ``begin_write`` that didn't finish. It is skipped once the
+        transport is poisoned or closed. If the body is raising, a failing
+        ``end_write`` becomes a note on that error rather than replacing it.
+        """
+        try:
+            with ctx.framing():
+                found = self.begin_write(ctx, turning_off=turning_off)
+            yield found
+        except BaseException as error:
+            try:
+                _end_write_in_cleanup(self, ctx)
+            except Exception as failure:  # noqa: BLE001 - kept as a note on the error
+                error.add_note(
+                    f"{self.unit.name}'s end_write failed too:"
+                    f" {type(failure).__name__}: {failure}"
+                )
+            raise
+        _end_write_in_cleanup(self, ctx)
+
+    # Tools
+
+    def tool_specs(self, unit_name: str) -> list[ToolSpec]:
+        """This unit's tools, named ``<unit>_<tool>``, sorted by name. Each tool's
+        handler is its declared method, bound to this driver; it checks the argument
+        and the result are its models'. A PASSIVE tool writes no unit; any other
+        writes this one."""
+        if unit_name != self.unit.name:
+            raise ValueError(
+                f"the {self.model} driver for {self.unit.name} can't give tools for"
+                f" {unit_name}"
+            )
+        specs = []
+        for found in _tools(type(self)):
+            declared = found.declaration
+            passive = declared.effect is Effect.PASSIVE
+            specs.append(
+                ToolSpec(
+                    name=f"{unit_name}_{declared.name}",
+                    title=declared.title,
+                    description=declared.description,
+                    input_model=found.input_model,
+                    output_model=found.output_model,
+                    effect=declared.effect,
+                    read_only=passive,
+                    always_load=declared.always_load,
+                    handler=_bind(self, f"{unit_name}_{declared.name}", found),
+                    unit=unit_name,
+                    targets=_writes_nothing if passive else _writes(unit_name),
+                )
+            )
+        return specs
+
+
+def _end_write_in_cleanup(driver: Driver, ctx: SequenceContext) -> None:
+    """``end_write`` inside ``ctx.cleanup()``, unless the transport is poisoned or
+    closed. A module function, so no driver can override it."""
+    transport = ctx.transport
+    if transport is None or transport.poisoned:
+        return
+    with ctx.cleanup(), ctx.framing():
+        driver.end_write(ctx)
+
+
+def check_driver(cls: type) -> None:
+    """Check a driver class whole: its class attributes, hooks and tools, with each
+    tool's models resolved. Raises TypeError naming the first problem."""
+    if not (inspect.isclass(cls) and issubclass(cls, Driver)):
+        raise TypeError(f"{cls!r} isn't a Driver subclass")
+    name = cls.__qualname__
+    _check_attributes(cls, name)
+    for method in _FRAMEWORK:
+        if inspect.getattr_static(cls, method) is not vars(Driver)[method]:
+            raise TypeError(_framework_override(name, method))
+    _check_hooks(cls, name)
+    if (
+        cls.local_key is not None
+        and inspect.getattr_static(cls, "hand_back") is vars(Driver)["hand_back"]
+    ):
+        raise TypeError(
+            f"{name} has a local_key ({cls.local_key!r}), so it has a remote mode to"
+            " leave: it must implement hand_back"
+        )
+    if cls.output_bearing:
+        missing = [
+            hook
+            for hook in _OUTPUT_HOOKS
+            if inspect.getattr_static(cls, hook) is vars(Driver)[hook]
+        ]
+        if missing:
+            raise TypeError(
+                f"{name} is output-bearing, so it must implement {', '.join(missing)}:"
+                " the base versions would read as nothing on, no errors and nothing"
+                " to frame"
+            )
+    _tools(cls)
+
+
+# Driver's own methods, which a driver doesn't override: tools come only from @tool
+# declarations, and every write sequence is framed the one way.
+_FRAMEWORK = ("tool_specs", "write_sequence")
+
+
+def _framework_override(name: str, method: str) -> str:
+    return (
+        f"{name} overrides {method}, which drivers don't: tools are declared with"
+        " @tool, and writes are framed by begin_write and end_write"
+    )
+
+
+# What check_driver wants of each class attribute.
+def _idn_field(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and value == value.strip()
+        and "," not in value
+    )
+
+
+def _number(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+_IDN_FIELD = "an *IDN? field: text, with no commas or surrounding spaces"
+_ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
+    "model": (
+        (
+            "lower-case letters, digits and underscores, starting with a letter (at"
+            " most 32)"
+        ),
+        lambda v: isinstance(v, str) and MODEL_NAME.fullmatch(v) is not None,
+    ),
+    "idn_maker": (_IDN_FIELD, _idn_field),
+    "idn_model": (_IDN_FIELD, _idn_field),
+    "firmware": (
+        f"a non-empty frozenset, each {_IDN_FIELD}",
+        lambda v: isinstance(v, frozenset) and bool(v) and all(map(_idn_field, v)),
+    ),
+    "vid": (
+        "four hex digits",
+        lambda v: isinstance(v, str) and USB_ID.fullmatch(v) is not None,
+    ),
+    "pid": (
+        "four hex digits",
+        lambda v: isinstance(v, str) and USB_ID.fullmatch(v) is not None,
+    ),
+    "catalog_file": (
+        "a .json file's name, with no folder",
+        lambda v: isinstance(v, str) and CATALOG_FILE.fullmatch(v) is not None,
+    ),
+    "stb_mode": ("a StbMode", lambda v: isinstance(v, StbMode)),
+    "output_bearing": ("True or False", lambda v: type(v) is bool),
+    "local_key": (
+        "None or non-empty text",
+        lambda v: v is None or (isinstance(v, str) and bool(v.strip())),
+    ),
+    "startup_wait_s": ("a finite number of seconds, not negative", _number),
+    "predicates": (
+        "a frozenset of predicate names",
+        lambda v: isinstance(v, frozenset) and all(isinstance(p, str) and p for p in v),
+    ),
+}
+_MISSING = object()
+
+
+def _check_attributes(cls: type[Driver], name: str) -> None:
+    for attribute, (wanted, valid) in _ATTRIBUTES.items():
+        value = getattr(cls, attribute, _MISSING)
+        if value is _MISSING:
+            raise TypeError(f"{name}.{attribute} must be {wanted}; it is missing")
+        if not valid(value):
+            raise TypeError(f"{name}.{attribute} must be {wanted}, not {value!r}")
+    simulator = inspect.getattr_static(cls, "simulator")
+    if simulator is not None and not (
+        isinstance(simulator, staticmethod) and callable(simulator.__func__)
+    ):
+        raise TypeError(
+            f"{name}.simulator must be a staticmethod or None, not {simulator!r}"
+        )
+
+
+# Each hook, with the parameters after self its signature must take: positional,
+# then keyword.
+_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "validate_unit": (("unit",), ()),
+    "begin_write": (("ctx",), ("turning_off",)),
+    "end_write": (("ctx",), ()),
+    "hand_back": (("ctx",), ()),
+    "identify": (("ctx",), ()),
+    "observe_reply": (("ctx", "entry_id", "reply"), ()),
+    "on_connect": (("ctx",), ()),
+    "recover": (("ctx", "error"), ()),
+    "make_safe": (("ctx",), ()),
+    "emergency_off": (("ctx",), ()),
+    "live_predicates": (("ctx", "parsed"), ()),
+    "check_limits": (("ctx", "parsed"), ()),
+    "before_direct": (("ctx", "parsed"), ()),
+    "snapshot": (("ctx",), ()),
+    "collect_errors": (("ctx",), ()),
+    "busy_reasons": (("state",), ()),
+}
+# The hooks an output-bearing driver must implement itself: the base versions would
+# read as "nothing on", "no errors" and "nothing to frame".
+_OUTPUT_HOOKS = (
+    "make_safe",
+    "emergency_off",
+    "snapshot",
+    "busy_reasons",
+    "collect_errors",
+    "begin_write",
+    "end_write",
+)
+
+
+def _check_hooks(cls: type[Driver], name: str) -> None:
+    for hook, (positional, keywords) in _HOOKS.items():
+        value = inspect.getattr_static(cls, hook)
+        where = f"{name}.{hook}"
+        if not isinstance(value, FunctionType):
+            raise TypeError(f"{where} must be a plain method, not {value!r}")
+        if (
+            inspect.iscoroutinefunction(value)
+            or inspect.isasyncgenfunction(value)
+            or inspect.isgeneratorfunction(value)
+        ):
+            raise TypeError(
+                f"{where} runs on the worker's thread and returns a plain value: it"
+                " can't be async or a generator"
+            )
+        signature = inspect.signature(value, annotation_format=Format.FORWARDREF)
+        arguments = [None] * len(positional)
+        try:
+            # Callable with the positionals alone, so every keyword is optional, and
+            # with the keywords too.
+            signature.bind(None, *arguments)
+            signature.bind(None, *arguments, **dict.fromkeys(keywords))
+        except TypeError:
+            shape = ", ".join(
+                ("self", *positional, *(["*"] if keywords else []), *keywords)
+            )
+            raise TypeError(f"{where} must take ({shape}), not {signature}") from None
+
+
+def _declaration(value: object) -> _Declaration | None:
+    """The @tool declaration on a class attribute, also when a staticmethod, a
+    classmethod, a property or a wrapper hides it."""
+    for candidate in (
+        value,
+        getattr(value, "__func__", None),
+        getattr(value, "fget", None),
+        getattr(value, "__wrapped__", None),
+    ):
+        declaration = getattr(candidate, _MARK, None)
+        if isinstance(declaration, _Declaration):
+            return declaration
+    return None
+
+
+def _tools(cls: type[Driver]) -> list[_Tool]:
+    """The tools ``cls`` declares, sorted by name, with their models resolved.
+
+    Raises TypeError for an attribute that hides a declared tool without declaring
+    its own (an undeclared override), a declaration that isn't the plain function
+    in the class (wrapped, or in a staticmethod), and two tools with one name.
+    """
+    attributes = sorted(
+        {
+            attribute
+            for klass in cls.__mro__
+            for attribute, value in vars(klass).items()
+            if _declaration(value) is not None
+        }
+    )
+    found: dict[str, tuple[str, _Tool]] = {}
+    for attribute in attributes:
+        value = inspect.getattr_static(cls, attribute)
+        where = f"{cls.__qualname__}.{attribute}"
+        declaration = _declaration(value)
+        if declaration is None:
+            raise TypeError(f"{where} overrides a tool without declaring it with @tool")
+        if not isinstance(value, FunctionType):
+            raise TypeError(
+                f"{where}: a tool is a plain async def method, not"
+                f" {type(value).__name__}"
+            )
+        if declaration.fn is not value:
+            raise TypeError(f"{where} wraps its @tool declaration: put @tool outermost")
+        if declaration.name in found:
+            raise TypeError(
+                f"{found[declaration.name][0]} and {where} both declare the tool"
+                f" {declaration.name!r}"
+            )
+        found[declaration.name] = (where, _resolve(where, declaration))
+    return [found[name][1] for name in sorted(found)]
+
+
+def _resolve(where: str, declaration: _Declaration) -> _Tool:
+    """The tool's models, from its annotations resolved now."""
+    fn = declaration.fn
+    try:
+        hints = typing.get_type_hints(fn)
+    except Exception as e:
+        raise TypeError(
+            f"{where}: its annotations don't resolve: {type(e).__name__}: {e}"
+        ) from e
+    names = list(inspect.signature(fn, annotation_format=Format.FORWARDREF).parameters)
+    if len(names) != 3:
+        raise TypeError(f"{where}: a tool method takes (self, call, args)")
+    _, call, args = names
+    if hints.get(call) is not CallContext:
+        raise TypeError(
+            f"{where}: {call} must be annotated CallContext, not {hints.get(call)!r}"
+        )
+    input_model = hints.get(args)
+    if not _is_subclass(input_model, BaseModel):
+        raise TypeError(
+            f"{where}: {args} must be annotated with a pydantic BaseModel, not"
+            f" {input_model!r}"
+        )
+    output_model = hints.get("return")
+    if not _is_subclass(output_model, ToolResult):
+        raise TypeError(
+            f"{where} must return a ToolResult subclass, not {output_model!r}"
+        )
+    for kind, model in (("input", input_model), ("output", output_model)):
+        try:
+            schema = model.model_json_schema()
+        except Exception as e:  # such as a forward reference left over
+            raise TypeError(
+                f"{where}: its {kind} model {model.__name__} has no JSON schema:"
+                f" {type(e).__name__}: {e}"
+            ) from e
+        if schema.get("type") != "object":
+            raise TypeError(
+                f"{where}: its {kind} model {model.__name__} must have an object at"
+                f" its schema's root, not {schema.get('type')!r}"
+            )
+        if kind == "input":
+            loose = _accepts_unknown_keys(model, schema)
+            if loose:
+                raise TypeError(
+                    f"{where}: its input accepts unknown keys in {', '.join(loose)}:"
+                    " the arguments the user approves must be the ones the server"
+                    " acts on, so tool inputs subclass ToolInput (extra='forbid'),"
+                    " nested models included"
+                )
+    return _Tool(declaration, input_model, output_model)
+
+
+def _accepts_unknown_keys(model: type[BaseModel], schema: dict) -> list[str]:
+    """The objects in an input's JSON schema that don't refuse unknown keys: the
+    root and each model it defines (``$defs``). The root model's own configuration
+    must refuse them too, so validation agrees with the schema."""
+    loose = []
+    if (
+        schema.get("additionalProperties") is not False
+        or model.model_config.get("extra") != "forbid"
+    ):
+        loose.append(model.__name__)
+    for name, definition in schema.get("$defs", {}).items():
+        if (
+            definition.get("type") == "object"
+            and definition.get("additionalProperties") is not False
+        ):
+            loose.append(name)
+    return loose
+
+
+def _is_subclass(value: object, cls: type) -> bool:
+    return inspect.isclass(value) and issubclass(value, cls)
+
+
+def _bind(
+    driver: Driver, name: str, found: _Tool
+) -> Callable[[CallContext, BaseModel], Awaitable[ToolResult]]:
+    """The declared function bound to ``driver``, checking what goes in and out."""
+    method = found.declaration.fn.__get__(driver, type(driver))
+    input_model, output_model = found.input_model, found.output_model
+
+    async def handler(call: CallContext, args: BaseModel) -> ToolResult:
+        if not isinstance(args, input_model):
+            raise TypeError(
+                f"{name} takes {input_model.__name__}, not {type(args).__name__}"
+            )
+        result = await method(call, args)
+        if not isinstance(result, output_model):
+            raise TypeError(
+                f"{name} returned {type(result).__name__}, not {output_model.__name__}"
+            )
+        return result
+
+    handler.__qualname__ = handler.__name__ = name
+    return handler
+
+
+def _writes_nothing(args: BaseModel) -> list[str]:
+    return []
+
+
+def _writes(unit_name: str) -> Callable[[BaseModel], list[str]]:
+    def targets(args: BaseModel) -> list[str]:
+        return [unit_name]
+
+    return targets

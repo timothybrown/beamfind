@@ -1,0 +1,895 @@
+"""The service, ``beamfindd`` (Design 5.1 and 14): it builds the App, takes its
+socket, serves every connection, answers the control requests, and drains on
+SIGTERM.
+
+**The command line** (``main``):
+- ``--config PATH`` is the bench file (default ``~/.config/beamfind/bench.toml``).
+  A missing or bad one is a ``ConfigError``: its message is printed and the exit code
+  is 2; the daemon never falls back to the example. Drop-in drivers come from the
+  ``instruments`` folder beside it (Design 6; by default
+  ``~/.config/beamfind/instruments/``).
+- ``--check`` builds the App (drivers, catalogs and registry), which opens no device
+  and creates no file, prints the tool count and exits 0, from any working directory.
+- ``--print-permissions`` prints Claude Code's permission rules: every unmarked tool
+  allowed by name, ``mcp__beamfind__<name>`` (Design 7.1), never a wildcard.
+- ``--simulate`` runs every unit on its simulator; ``--sim-state DIR`` (with it only)
+  keeps the simulators' state there, so a simulated instrument outlives the process.
+  With ``--simulate`` the test-only variables ``BEAMFIND_TEST_KILL_AFTER`` and
+  ``BEAMFIND_TEST_STALL_AFTER`` reach the simulators; without it they're ignored.
+- ``--drain-s SECONDS`` (default 60) bounds a stop's wait for running sequences.
+
+**Exit codes:** 0, stopped with every committed sequence finished; 1, a unit's work
+didn't finish within the drain (``App.unfinished`` says what, and whether its outcome
+is journaled), or the socket failed while serving; 2, it couldn't start (a bad
+option or bench file, a broken driver, a bad activation, a socket in use, a state
+directory it can't use), with a message saying why and nothing left started.
+
+**The socket.**
+- *Activated* (``LISTEN_PID`` set; systemd's ``Accept=no`` socket): ``LISTEN_PID``
+  must be this process's ID, ``LISTEN_FDS`` must be ``"1"``, and fd 3 must be a
+  listening ``AF_UNIX`` stream socket (``SO_ACCEPTCONN``; on macOS, which doesn't
+  answer that for this family, bound and with no peer); otherwise it exits 2 naming
+  the problem, and never binds a socket of its own. It is checked first, before
+  anything else could open a descriptor. Then fd 3 is made close-on-exec and ``LISTEN_PID``,
+  ``LISTEN_FDS`` and ``LISTEN_FDNAMES`` leave the environment. The socket is systemd's:
+  never unlinked or shut down, only this process's descriptor closed at exit.
+- *Standalone*: ``--socket``, else the bench file's ``socket_path``, else exit 2. Its
+  folder is created with mode 0700 if missing, and it is bound under umask 0o177, so
+  it is 0600 from its first moment. A stale socket file (nothing listening) is
+  replaced; a live one, or a path that isn't a socket, is refused. It is unlinked at
+  exit, if it is still the one this process bound.
+
+**Start-up.** The App is built (and the bench file read) before a standalone socket is
+bound, so a bad bench file or driver binds nothing. ``app.start()`` queues each
+unit's initialization in its worker thread, so ``tools/list`` never waits for a
+device. A SIGTERM (or SIGINT) before the event loop takes signals is remembered: the
+daemon then exits 0 without starting.
+
+**Control requests** (Task 21's control line, one answer each):
+- ``{"op": "idle"}``: ``{"idle": true}``, or ``{"idle": false, "reasons": [...]}``.
+  It never sets ``draining``; ``beamfind status --idle`` uses it (Task 24).
+- ``{"op": "drain_if_idle"}``: the same check, through the same function; if idle it
+  sets ``app.draining`` in the same step on the event loop, so no call can begin
+  between the check and the drain (Task 24's ``restart``, then SIGTERM). Such a drain
+  is held only ``DRAIN_HOLD_S``: with no SIGTERM by then it clears itself, logged as
+  a warning, so a restart that failed after "idle" can't leave the service refusing
+  every call (ruling R51). Asking again starts the hold again.
+- ``{"op": "undrain"}``: ends a drain that drain_if_idle began, ``{"undrained":
+  true}``; ``{"undrained": false, "reason": ...}`` if there is none, or if SIGTERM's
+  drain has begun, which can't be undone (ruling R51). Task 24's ``restart`` asks for
+  it when the restart fails after "idle".
+- ``{"op": "version"}``: ``{"version": __version__, "release": <name>}``, the release
+  from the ``RELEASE`` file beside the catalogs (written by the deployment), or
+  ``"dev"`` in a working tree.
+
+**Idle** (Design 14: no jobs, leases, grants, outputs on or sequences in flight): no
+call in flight (``app.calls``), no lease or claim, no grant, no sequence queued or
+running, every unit ``OK`` or ``ABSENT`` (none initializing, quarantined or wedged),
+and no ``busy_reasons`` from any driver (the 2230's name an output on or unknown, and
+its health when it isn't OK). An intent a previous instance left without an outcome
+doesn't count: no later instance writes it, so it would keep the bench busy for good;
+``bench_status`` keeps reporting it, and an output it left on is a driver's reason.
+The check reads memory only and never waits: the lease manager's lock is tried
+without blocking (a thread may hold it saving the leases), again every ``POLL_S``,
+and after ``LEASES_WAIT_S`` the answer is not idle.
+
+**Stopping** (rulings R36 and R50). On SIGTERM or SIGINT, ``app.stop(drain_s)`` sets
+``draining``, so every new call but ``bench_safe`` is refused as the service
+restarting, and drains the workers, while ``serve`` keeps accepting and serving
+connections: a reconnecting bridge still reaches ``bench_safe``, and is refused
+anything else. A drain_if_idle hold ends there: this drain is for good. Once drained it waits up to ``REPLY_S`` for the calls still in flight
+to be answered, so a client hears how its call ended; only then is ``serve``
+cancelled, which closes every connection. A second signal while draining is logged
+and changes nothing.
+
+**Logs** go to stderr (the journal under systemd). No session token is ever logged:
+sessions appear by their public IDs.
+"""
+
+import argparse
+import errno
+import json
+import logging
+import math
+import os
+import signal
+import socket
+import stat
+import sys
+import time
+import traceback
+from collections.abc import MutableMapping
+from pathlib import Path
+from types import FrameType
+
+import anyio
+import anyio.abc
+import anyio.to_thread
+
+from beamfind import __version__
+from beamfind.app import App
+from beamfind.config import BenchConfig, ConfigError, load_bench
+from beamfind.connection import serve
+from beamfind.instruments.base import CATALOG_DIR
+from beamfind.server import SERVER_NAME, build_server
+from beamfind.workers import Health
+
+# Named, not __name__: run as ``python -m beamfind.daemon`` it is __main__.
+log = logging.getLogger("beamfind.daemon")
+
+PROG = "beamfindd"
+DEFAULT_CONFIG = Path("~/.config/beamfind/bench.toml")
+# Drop-in drivers' folder, beside the bench file (Design 6).
+DRIVERS_FOLDER = "instruments"
+# Builder's number (Global Constraints): the drain on stop.
+DRAIN_S = 60.0
+RELEASE_FILE = CATALOG_DIR.parent / "RELEASE"
+KILL_AFTER_ENV = "BEAMFIND_TEST_KILL_AFTER"
+STALL_AFTER_ENV = "BEAMFIND_TEST_STALL_AFTER"
+# systemd's first passed descriptor (SD_LISTEN_FDS_START), and its variables.
+LISTEN_FD = 3
+ACTIVATION_VARIABLES = ("LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES")
+SOCKET_UMASK = 0o177
+SOCKET_DIR_MODE = 0o700
+BACKLOG = 64
+
+EXIT_OK = 0
+EXIT_UNFINISHED = 1
+EXIT_START = 2
+
+# Builder's numbers. How long the idle check keeps trying the lease manager's lock
+# before it answers not idle; how often it tries, and how often the stop looks for
+# calls still in flight; how long, once drained, the calls in flight get to be
+# answered, and their replies to be written, before every connection is closed.
+LEASES_WAIT_S = 5.0
+POLL_S = 0.01
+REPLY_S = 2.0
+REPLY_WRITE_S = 0.1
+# Builder's number (ruling R51): how long a drain begun by drain_if_idle lasts
+# without a SIGTERM before it clears itself, so a restart that failed after "idle"
+# can't leave the service refusing every call. Read when each drain begins.
+DRAIN_HOLD_S = 120.0
+
+IDLE = "idle"
+DRAIN_IF_IDLE = "drain_if_idle"
+UNDRAIN = "undrain"
+VERSION = "version"
+OPS = (IDLE, DRAIN_IF_IDLE, UNDRAIN, VERSION)
+DEV_RELEASE = "dev"
+
+
+class StartError(Exception):
+    """The daemon can't start; the message says why."""
+
+
+# The command line
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run ``beamfindd`` (module docstring); the exit code."""
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.sim_state is not None and not args.simulate:
+        parser.error("--sim-state is for --simulate only")
+    if not (math.isfinite(args.drain_s) and args.drain_s >= 0):
+        parser.error("--drain-s must be a finite number of seconds, at least 0")
+    if args.check or args.print_permissions:
+        return _offline(args)
+
+    caught: list[int] = []
+    previous = _remember_signals(caught)
+    adopted: socket.socket | None = None
+    try:
+        try:
+            if "LISTEN_PID" in os.environ:
+                # First, before anything else could open a descriptor.
+                adopted = adopt_socket(os.environ)
+            config_path, config, app = _build(args)
+        except StartError as e:
+            return _cannot_start(str(e))
+        except _BuildFailed as e:
+            return _cannot_start(str(e), e.show_traceback)
+        if caught:
+            return EXIT_OK  # stopped before it started
+        owned: tuple[Path, int, int] | None = None
+        if adopted is not None:
+            listener, where = adopted, "systemd's socket"
+            if args.socket is not None:
+                print(
+                    f"{PROG}: --socket is ignored: systemd passed the socket",
+                    file=sys.stderr,
+                )
+        else:
+            try:
+                path = _socket_path(args.socket, config)
+                listener = bind_socket(path)
+            except StartError as e:
+                return _cannot_start(str(e))
+            try:
+                st = path.lstat()  # to remove it at exit only if it is still ours
+            except OSError as e:
+                listener.close()
+                return _cannot_start(
+                    f"{path}: the socket vanished as it was bound: {e}"
+                )
+            owned = (path, st.st_dev, st.st_ino)
+            where = str(path)
+        try:
+            _configure_logging()
+            release = read_release()
+            log.info(
+                "%s %s (release %s), bench file %s: %d unit(s), %d tools%s, on %s",
+                PROG,
+                __version__,
+                release,
+                config_path,
+                len(config.units),
+                len(app.registry.specs()),
+                ", simulated" if args.simulate else "",
+                where,
+            )
+            return anyio.run(_service, app, listener, args.drain_s, caught, release)
+        finally:
+            # Nothing stops the clean-up now.
+            for signum in previous:
+                signal.signal(signum, signal.SIG_IGN)
+            listener.close()  # this process's descriptor only: never a shutdown
+            if owned is not None:
+                _remove_socket(*owned)
+    finally:
+        if adopted is not None:
+            adopted.close()
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="The Beamfind service: it owns the bench instruments and serves"
+        " MCP on a Unix socket.",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_CONFIG,
+        help="the bench file (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="load the bench file, drivers and catalogs, print the tool count and"
+        " exit, opening nothing",
+    )
+    parser.add_argument(
+        "--print-permissions",
+        action="store_true",
+        help="print Claude Code's permission rules for every unmarked tool and exit",
+    )
+    parser.add_argument(
+        "--simulate", action="store_true", help="run every unit on its simulator"
+    )
+    parser.add_argument(
+        "--sim-state",
+        type=Path,
+        metavar="DIR",
+        help="with --simulate: keep the simulators' state in DIR",
+    )
+    parser.add_argument(
+        "--socket",
+        type=Path,
+        metavar="PATH",
+        help="without socket activation: listen at PATH (default: the bench file's"
+        " socket_path)",
+    )
+    parser.add_argument(
+        "--drain-s",
+        type=float,
+        default=DRAIN_S,
+        metavar="SECONDS",
+        help="on stopping, wait this long for running sequences (default: %(default)g)",
+    )
+    return parser
+
+
+def _offline(args: argparse.Namespace) -> int:
+    """--check and --print-permissions: build the App, which opens nothing."""
+    try:
+        config_path, config, app = _build(args)
+    except _BuildFailed as e:
+        return _cannot_start(str(e), e.show_traceback)
+    if args.print_permissions:
+        print(json.dumps(permissions(app), indent=2))
+    else:
+        units = ", ".join(sorted(config.units)) or "none"
+        print(
+            f"{len(app.registry.specs())} tools, {len(config.units)} unit(s) ({units}),"
+            f" from {config_path}"
+        )
+    return EXIT_OK
+
+
+class _BuildFailed(Exception):
+    def __init__(self, message: str, show_traceback: bool = False) -> None:
+        super().__init__(message)
+        self.show_traceback = show_traceback
+
+
+def _build(args: argparse.Namespace) -> tuple[Path, BenchConfig, App]:
+    """The bench file, read and checked, and the App built over it (no file is
+    created, no device opened). Raises _BuildFailed with the message to print."""
+    try:
+        config_path = _absolute(args.config)
+        config = load_bench(config_path)
+    except ConfigError as e:
+        raise _BuildFailed(str(e)) from e
+    kill_after = stall_after = None
+    if args.simulate:
+        kill_after = os.environ.get(KILL_AFTER_ENV) or None
+        stall_after = os.environ.get(STALL_AFTER_ENV) or None
+    else:
+        for name in (KILL_AFTER_ENV, STALL_AFTER_ENV):
+            if os.environ.get(name):
+                print(f"{PROG}: {name} is ignored without --simulate", file=sys.stderr)
+    try:
+        app = App(
+            config,
+            simulate=args.simulate,
+            sim_state_dir=None if args.sim_state is None else _absolute(args.sim_state),
+            sim_kill_after=kill_after,
+            sim_stall_after=stall_after,
+            drivers_dir=config_path.parent / DRIVERS_FOLDER,
+        )
+    except ConfigError as e:
+        raise _BuildFailed(f"can't start with {config_path}: {e}") from e
+    except Exception as e:
+        # A bug in a driver, say: loud, with its traceback.
+        raise _BuildFailed(
+            f"can't start with {config_path}: {type(e).__name__}: {e}",
+            show_traceback=True,
+        ) from e
+    return config_path, config, app
+
+
+def _absolute(path: Path) -> Path:
+    try:
+        return Path(path).expanduser().absolute()
+    except RuntimeError as e:  # ~user for an unknown user, or no home folder
+        raise ConfigError(f"{path}: can't expand it: {e}") from e
+
+
+def _cannot_start(message: str, show_traceback: bool = False) -> int:
+    print(f"{PROG}: {message}", file=sys.stderr)
+    if show_traceback:
+        traceback.print_exc(file=sys.stderr)
+    return EXIT_START
+
+
+def permissions(app: App) -> dict:
+    """Claude Code's permission rules allowing every unmarked tool by name. A marked
+    tool asks the user every time anyway; a wildcard would cover future ones."""
+    allow = [
+        f"mcp__{SERVER_NAME}__{spec.name}"
+        for spec in app.registry.specs()
+        if not spec.marked
+    ]
+    return {"permissions": {"allow": allow}}
+
+
+def read_release() -> str:
+    """The release's name: the ``RELEASE`` file beside the catalogs (the deployment
+    writes the commit there, Task 27), or ``"dev"`` without one (a working tree)."""
+    try:
+        text = RELEASE_FILE.read_text(encoding="utf-8", errors="replace").strip()
+    except FileNotFoundError:
+        return DEV_RELEASE
+    except OSError as e:
+        log.warning("can't read %s: %s", RELEASE_FILE, e)
+        return "unknown"
+    return text or "unknown"
+
+
+def _configure_logging() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        stream=sys.stderr,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+    # The SDK logs every request at INFO: too much for the journal.
+    logging.getLogger("mcp").setLevel(logging.WARNING)
+
+
+# Signals
+
+
+def _remember_signals(caught: list[int]) -> dict[int, object]:
+    """Until the event loop takes them, SIGTERM and SIGINT are remembered in
+    ``caught`` instead of ending the process; the previous handlers are returned."""
+
+    def remember(signum: int, frame: FrameType | None) -> None:
+        caught.append(signum)
+
+    return {
+        signum: signal.signal(signum, remember)
+        for signum in (signal.SIGTERM, signal.SIGINT)
+    }
+
+
+def _signal_name(signum: int) -> str:
+    try:
+        return signal.Signals(signum).name
+    except ValueError:
+        return f"signal {signum}"
+
+
+async def _watch_signals(signals, stop: anyio.Event) -> None:
+    async for signum in signals:
+        name = _signal_name(signum)
+        if stop.is_set():
+            log.warning("%s again: still draining; it ends within the drain time", name)
+        else:
+            log.info("%s: stopping", name)
+            stop.set()
+
+
+async def _service(
+    app: App, listener: socket.socket, drain_s: float, caught: list[int], release: str
+) -> int:
+    """The event loop's part: signals, then ``serve_until_stopped``."""
+    with anyio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as signals:
+        if caught:  # a signal came before this loop took them
+            log.info("%s before start-up: not starting", _signal_name(caught[0]))
+            return EXIT_OK
+        stop = anyio.Event()
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_watch_signals, signals, stop)
+            code = await serve_until_stopped(
+                app, listener, drain_s, stop, release=release
+            )
+            tg.cancel_scope.cancel()
+    return code
+
+
+# Serving
+
+
+async def serve_until_stopped(
+    app: App,
+    listener: socket.socket,
+    drain_s: float,
+    stop: anyio.Event,
+    *,
+    release: str | None = None,
+) -> int:
+    """Start ``app``, serve connections on ``listener`` until ``stop`` is set (the
+    daemon sets it on SIGTERM), then stop as the module docstring says. The exit
+    code. ``release`` is the version operation's (default: ``read_release()``)."""
+    if release is None:
+        release = await anyio.to_thread.run_sync(read_release)
+    try:
+        await app.start()
+    except Exception as e:
+        # start() has stopped every worker it started: nothing is left half-started.
+        reason = f"{type(e).__name__}: {e}"
+        log.exception("couldn't start: %s", reason)
+        return EXIT_START
+    server = build_server(app)
+    failed = finished = False
+
+    async def serving(control: Control) -> None:
+        nonlocal failed
+        try:
+            await serve(listener, app, server, control.answer)
+        except Exception:
+            log.exception("the socket failed: the service stops")
+            failed = True
+            stop.set()
+
+    async with anyio.create_task_group() as tg:
+        control = Control(app, release, stop, tg)
+        tg.start_soon(serving, control)
+        log.info("started: units initializing; serving connections")
+        await stop.wait()
+        control.stopping()  # a drain_if_idle hold ends: this drain is for good
+        with anyio.CancelScope(shield=True):
+            log.info(
+                "draining for up to %g s: new calls are refused, bench_safe still runs",
+                drain_s,
+            )
+            # serve goes on meanwhile (ruling R50): a reconnecting bridge still
+            # reaches bench_safe, and is told the service is restarting.
+            finished = await app.stop(drain_s)
+            await _answer_calls_in_flight(app)
+        tg.cancel_scope.cancel()  # closes every connection
+    if not finished:
+        log.error(
+            "stopped with work unfinished: %s",
+            "; ".join(f"{unit}: {why}" for unit, why in sorted(app.unfinished.items()))
+            or "a unit didn't finish (the service log has which)",
+        )
+        return EXIT_UNFINISHED
+    if failed:
+        log.error("stopped after the socket failed; every committed sequence finished")
+        return EXIT_UNFINISHED
+    log.info("stopped: every committed sequence finished")
+    return EXIT_OK
+
+
+async def _answer_calls_in_flight(app: App) -> None:
+    """Once drained, every call still in flight has been answered or refused by its
+    worker, or soon will be: give them up to ``REPLY_S`` to send their replies, so a
+    client hears how its call ended rather than a closed connection."""
+    with anyio.move_on_after(REPLY_S):
+        while app.calls:
+            await anyio.sleep(POLL_S)
+        await anyio.sleep(REPLY_WRITE_S)
+
+
+# Control requests
+
+
+class Control:
+    """The control requests (module docstring), for ``serve``. ``stop`` is the
+    SIGTERM drain's event, and the hold timer of a drain_if_idle drain runs in
+    ``task_group`` (serve_until_stopped's)."""
+
+    def __init__(
+        self,
+        app: App,
+        release: str,
+        stop: anyio.Event,
+        task_group: anyio.abc.TaskGroup,
+    ) -> None:
+        self._app = app
+        self._release = release
+        self._stop = stop
+        self._tg = task_group
+        # The hold of the drain drain_if_idle began, while it lasts (ruling R51).
+        self._hold: anyio.CancelScope | None = None
+
+    async def answer(self, request: dict) -> dict:
+        op = request.get("op") if set(request) == {"op"} else None
+        if op == IDLE:
+            return await idle_answer(self._app, drain=False)
+        if op == DRAIN_IF_IDLE:
+            answer = await idle_answer(self._app, drain=True)
+            # Nothing awaits between the check and here: a drain it began always
+            # has its hold, unless the service is already stopping for good.
+            if answer["idle"]:
+                if not self._stop.is_set():
+                    self._begin_hold()
+                log.info("drain_if_idle: the bench is idle; draining")
+            else:
+                log.info(
+                    "drain_if_idle: the bench isn't idle: %s",
+                    "; ".join(answer["reasons"]),
+                )
+            return answer
+        if op == UNDRAIN:
+            return self._undrain()
+        if op == VERSION:
+            return {"version": __version__, "release": self._release}
+        return {
+            "error": 'a control request is {"op": <op>}, where <op> is one of '
+            + ", ".join(OPS)
+        }
+
+    def stopping(self) -> None:
+        """SIGTERM's drain has begun: a drain_if_idle hold ends without clearing
+        anything, and undrain refuses from now on."""
+        self._end_hold()
+
+    def _undrain(self) -> dict:
+        """Clear the drain drain_if_idle began (ruling R51): Task 24's restart asks
+        for it when the restart fails after "idle". SIGTERM's drain can't be undone."""
+        if self._stop.is_set():
+            return {
+                "undrained": False,
+                "reason": "the service is stopping: its drain can't be undone",
+            }
+        if self._hold is None:
+            return {
+                "undrained": False,
+                "reason": "the service isn't draining for drain_if_idle",
+            }
+        self._end_hold()
+        self._app.draining = False
+        log.info(
+            "undrain: the drain drain_if_idle began is over; calls are taken again"
+        )
+        return {"undrained": True}
+
+    def _begin_hold(self) -> None:
+        """Start (or start again) the hold: after DRAIN_HOLD_S without a SIGTERM,
+        the drain clears itself."""
+        self._end_hold()
+        hold = anyio.CancelScope()
+        self._hold = hold
+        self._tg.start_soon(self._expire, hold, DRAIN_HOLD_S)
+
+    def _end_hold(self) -> None:
+        if self._hold is not None:
+            self._hold.cancel()
+            self._hold = None
+
+    async def _expire(self, hold: anyio.CancelScope, hold_s: float) -> None:
+        with hold:
+            await anyio.sleep(hold_s)
+            if self._hold is not hold or self._stop.is_set():
+                return  # ended, replaced, or the service is stopping for good
+            self._hold = None
+            self._app.draining = False
+            log.warning(
+                "the drain drain_if_idle began %g s ago had no SIGTERM after it, so it"
+                " ends: calls are taken again (did a restart fail?)",
+                hold_s,
+            )
+
+
+async def idle_answer(app: App, *, drain: bool) -> dict:
+    """The idle check (module docstring), shared by ``idle`` and ``drain_if_idle``:
+    ``{"idle": True}`` or ``{"idle": False, "reasons": [...]}``. With ``drain``, an
+    idle bench starts draining in the same step as the check."""
+    if app.leases is None:
+        return {"idle": False, "reasons": ["the service hasn't started"]}
+    deadline = anyio.current_time() + LEASES_WAIT_S
+    while True:
+        leases = app.leases.try_snapshot()
+        if leases is not None:
+            # From the lease read to setting draining nothing awaits: one step on
+            # the event loop, so no call can begin in between.
+            reasons = busy_reasons(app, leases)
+            if not reasons:
+                if drain:
+                    app.draining = True
+                return {"idle": True}
+            return {"idle": False, "reasons": reasons}
+        if anyio.current_time() >= deadline:
+            return {
+                "idle": False,
+                "reasons": [
+                    (
+                        f"the leases couldn't be read within {LEASES_WAIT_S:g} s (the"
+                        " lease file is being written); try again"
+                    )
+                ],
+            }
+        await anyio.sleep(POLL_S)
+
+
+def busy_reasons(app: App, leases: list[dict]) -> list[str]:
+    """Why the bench isn't idle, from memory alone (module docstring); empty when it
+    is. ``leases`` is the lease manager's snapshot. Each reason names the unit, call,
+    holder or grant it is about; holders by label and public ID, never a token."""
+    reasons: list[str] = []
+    for name, count in sorted(app.calls.items()):
+        reasons.append(
+            f"a {name} call is in progress"
+            if count == 1
+            else f"{count} {name} calls are in progress"
+        )
+    reasons.extend(_lease_reason(entry) for entry in leases)
+    for grant in app.arming.snapshot():
+        reasons.append(
+            f"arming grant {grant['id']} for {grant['label']} ({grant['session_id']}),"
+            f" {grant['seconds_left']:.0f} s left"
+        )
+    for name in sorted(app.workers):
+        reasons.extend(f"{name}: {reason}" for reason in _unit_reasons(app, name))
+    return list(dict.fromkeys(reasons))
+
+
+def _lease_reason(entry: dict) -> str:
+    holder = f"{entry['label']} ({entry['holder_id']})"
+    if entry.get("running"):
+        return f"{entry['unit']}: a call by {holder} holds it"
+    return (
+        f"{entry['unit']}: held by {holder} until"
+        f" {_clock_time(entry.get('until_epoch'))} ({entry['purpose']})"
+    )
+
+
+def _clock_time(epoch: object) -> str:
+    try:
+        return time.strftime("%H:%M:%S", time.localtime(epoch))  # type: ignore[arg-type]
+    except TypeError, ValueError, OverflowError, OSError:
+        return "an unknown time"
+
+
+def _unit_reasons(app: App, name: str) -> list[str]:
+    """One unit's reasons: a sequence queued or running, its health unless OK or
+    ABSENT, and its driver's ``busy_reasons``. A driver that can't say is busy."""
+    state = app.workers[name].state
+    reasons: list[str] = []
+    if state.busy is not None:
+        reasons.append(f"running {state.busy}")
+    if state.queued:
+        reasons.append(f"{state.queued} queued")
+    if state.health not in (Health.OK, Health.ABSENT):
+        reasons.append(f"health {state.health}")
+    try:
+        found = app.drivers[name].busy_reasons(state)
+        if not isinstance(found, list) or not all(isinstance(r, str) for r in found):
+            raise TypeError(
+                f"busy_reasons gave {type(found).__name__}, not a list[str]"
+            )
+    except Exception:
+        log.exception("%s: its driver couldn't say whether it is idle", name)
+        reasons.append(
+            "its driver couldn't say whether it is idle (see the service log)"
+        )
+    else:
+        reasons.extend(found)
+    return reasons
+
+
+# The socket
+
+
+def adopt_socket(
+    environ: MutableMapping[str, str], fd: int = LISTEN_FD
+) -> socket.socket:
+    """systemd's listening socket at ``fd``, checked as the module docstring says;
+    ``environ`` loses the activation variables. Raises StartError naming the
+    problem, leaving the descriptor as it was."""
+    pid = environ.get("LISTEN_PID")
+    if pid != str(os.getpid()):
+        raise StartError(
+            f"LISTEN_PID is {pid!r}, not this process's ID ({os.getpid()}): the"
+            " passed socket isn't this process's"
+        )
+    fds = environ.get("LISTEN_FDS")
+    if fds != "1":
+        raise StartError(
+            f"LISTEN_FDS is {fds!r}: {PROG} takes exactly one socket, so it must be '1'"
+        )
+    try:
+        mode = os.fstat(fd).st_mode
+    except OSError as e:
+        raise StartError(
+            f"fd {fd} isn't open ({e.strerror}): systemd passes the socket there"
+        ) from e
+    if not stat.S_ISSOCK(mode):
+        raise StartError(f"fd {fd} isn't a socket")
+    try:
+        sock = socket.socket(fileno=fd)
+    except OSError as e:
+        raise StartError(f"fd {fd} can't be used as a socket: {e.strerror or e}") from e
+    problem = _listening_problem(sock)
+    if problem is not None:
+        sock.detach()  # leave the descriptor as it was
+        raise StartError(f"fd {fd} {problem}")
+    os.set_inheritable(fd, False)
+    for name in ACTIVATION_VARIABLES:
+        environ.pop(name, None)
+    return sock
+
+
+def _listening_problem(sock: socket.socket) -> str | None:
+    """Why ``sock`` isn't a listening AF_UNIX stream socket, or None."""
+    if sock.family != socket.AF_UNIX:
+        return f"is a {getattr(sock.family, 'name', sock.family)} socket, not AF_UNIX"
+    if sock.type != socket.SOCK_STREAM:
+        return f"is a {getattr(sock.type, 'name', sock.type)} socket, not SOCK_STREAM"
+    try:
+        listening = bool(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+    except OSError as e:
+        if e.errno != errno.ENOPROTOOPT:
+            return f"can't be checked: {e.strerror or e}"
+        # macOS answers SO_ACCEPTCONN only for some families: there a listening
+        # socket is one that is bound and has no peer (Linux, where the service
+        # runs, always answers).
+        listening = _bound_without_peer(sock)
+    if not listening:
+        return "isn't listening: it is a connected or unbound socket"
+    return None
+
+
+def _bound_without_peer(sock: socket.socket) -> bool:
+    try:
+        if not sock.getsockname():
+            return False
+    except OSError:
+        return False
+    try:
+        sock.getpeername()
+    except OSError as e:
+        return e.errno == errno.ENOTCONN
+    return False
+
+
+def _socket_path(given: Path | None, config: BenchConfig) -> Path:
+    if given is not None:
+        try:
+            return _absolute(given)
+        except ConfigError as e:
+            raise StartError(str(e)) from e
+    if config.socket_path is not None:
+        return config.socket_path
+    raise StartError(
+        "no socket to listen on: give --socket PATH, or set socket_path in the bench"
+        " file (or start it through its systemd socket)"
+    )
+
+
+def bind_socket(path: Path) -> socket.socket:
+    """A listening socket at ``path`` (module docstring: standalone). Raises
+    StartError, binding nothing, for a live socket or something else at ``path``."""
+    path = Path(path)
+    try:
+        path.parent.mkdir(mode=SOCKET_DIR_MODE, parents=True, exist_ok=True)
+    except OSError as e:
+        raise StartError(
+            f"{path.parent}: can't create the socket's folder: {e.strerror or e}"
+        ) from e
+    _clear_stale(path)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    bound = False
+    try:
+        mask = os.umask(SOCKET_UMASK)
+        try:
+            sock.bind(str(path))
+            bound = True
+        finally:
+            os.umask(mask)
+        sock.listen(BACKLOG)
+    except OSError as e:
+        sock.close()
+        if bound:
+            path.unlink(missing_ok=True)
+        in_use = " (in use)" if e.errno == errno.EADDRINUSE else ""
+        raise StartError(
+            f"{path}: can't listen there{in_use}: {e.strerror or e}"
+        ) from e
+    return sock
+
+
+def _clear_stale(path: Path) -> None:
+    """Remove a socket file nothing listens on; refuse a live one, and anything that
+    isn't a socket."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise StartError(f"{path}: can't check it: {e.strerror or e}") from e
+    if not stat.S_ISSOCK(mode):
+        raise StartError(f"{path} exists and isn't a socket; {PROG} won't replace it")
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(1.0)
+    try:
+        probe.connect(str(path))
+    except ConnectionRefusedError:
+        pass  # nothing listening: a stale file, from a process that died
+    except OSError as e:
+        raise StartError(
+            f"{path}: can't tell whether another service listens there:"
+            f" {e.strerror or e}"
+        ) from e
+    else:
+        raise StartError(f"{path} is in use: another service is listening there")
+    finally:
+        probe.close()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        raise StartError(
+            f"{path}: can't remove the stale socket: {e.strerror or e}"
+        ) from e
+
+
+def _remove_socket(path: Path, device: int, inode: int) -> None:
+    """Unlink the socket this process bound, unless something else replaced it."""
+    try:
+        st = path.lstat()
+        if (st.st_dev, st.st_ino) == (device, inode):
+            path.unlink()
+    except OSError as e:
+        if e.errno != errno.ENOENT:
+            log.warning("couldn't remove %s: %s", path, e)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

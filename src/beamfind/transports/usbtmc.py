@@ -1,0 +1,376 @@
+"""USBTMC through the Linux kernel's ``usbtmc`` driver (Design 3.2, 5.2).
+
+What the driver does, from its source (7.2.15's ``drivers/usb/class/usbtmc.c``):
+- ``write()`` sends one message with EOM set.
+- Every ``read()`` sends a new REQUEST_DEV_DEP_MSG_IN and returns one device transfer,
+  of at most the size asked for. ``MSG_IN_ATTR`` then gives that transfer's EOM bit.
+- A late reply to an earlier request carries an old tag, and ``read()`` returns
+  nothing for it. So a zero-length read always means something went wrong.
+- ``READ_STB`` reads the status byte as it is at that moment.
+
+The transport reads each reply until EOM, polls the status byte for MAV first where
+the instrument supports it, and treats any I/O that fails partway as ambiguous.
+"""
+
+import errno
+import fcntl
+import math
+import os
+import signal
+import struct
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from enum import StrEnum, auto
+from pathlib import Path
+from typing import Literal, Protocol
+
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    DeadlineExceeded,
+    DeviceGone,
+    ReplyContract,
+    ReplyKind,
+    Transport,
+    TransportError,
+)
+
+# The ioctl numbers in linux/usb/tmc.h, built as Linux's generic _IOC does. They're
+# Linux's: the simulated test suite also runs on macOS, where nothing issues them.
+_IOC_NONE, _IOC_WRITE, _IOC_READ = 0, 1, 2
+_USBTMC_IOC_TYPE = 91
+
+
+def _ioc(direction: int, nr: int, size: int) -> int:
+    return (direction << 30) | (size << 16) | (_USBTMC_IOC_TYPE << 8) | nr
+
+
+SET_TIMEOUT = _ioc(_IOC_WRITE, 10, 4)  # __u32 milliseconds, per descriptor
+MSG_IN_ATTR = _ioc(_IOC_READ, 24, 1)  # __u8: the last transfer's attributes
+CLEAR = _ioc(_IOC_NONE, 2, 0)  # INITIATE_CLEAR, then the bulk-OUT halt is cleared
+CLEAR_OUT_HALT = _ioc(_IOC_NONE, 6, 0)
+CLEAR_IN_HALT = _ioc(_IOC_NONE, 7, 0)
+READ_STB = _ioc(_IOC_READ, 18, 1)  # __u8: the IEEE 488.2 status byte
+AUTO_ABORT = _ioc(_IOC_WRITE, 25, 1)  # __u8: abort the bulk transfer after an error
+
+# The kernel refuses a shorter timeout (USBTMC_MIN_TIMEOUT; SET_TIMEOUT gives EINVAL).
+MIN_TIMEOUT_MS = 100
+# Builder's number (Global Constraints): how often receive() polls for MAV.
+POLL_INTERVAL_S = 0.05
+
+EOM = 0x01  # bit 0 of MSG_IN_ATTR: this transfer ends the message
+MAV = 0x10  # bit 4 of the status byte: a reply is waiting
+
+# Errors that mean the device was unplugged or its node vanished. Python would raise
+# ESHUTDOWN as a BrokenPipeError, which must not pass for the 2230's EPIPE wedge.
+_GONE_ERRNOS = frozenset({errno.ENODEV, errno.ENOENT, errno.ESHUTDOWN})
+
+
+class KernelPort(Protocol):
+    """One open descriptor on the usbtmc driver, as user space sees it."""
+
+    def write(self, data: bytes) -> int:
+        """Send one message, with EOM. Returns the number of bytes written."""
+        ...
+
+    def read(self, size: int) -> bytes:
+        """One request: up to ``size`` bytes of one device transfer."""
+        ...
+
+    def transfer_attributes(self) -> int:
+        """The byte from ``MSG_IN_ATTR`` for the last transfer read; bit 0 is EOM."""
+        ...
+
+    def set_timeout(self, ms: int) -> None:
+        """Set the timeout of later calls. Raises ValueError below 100 ms."""
+        ...
+
+    def read_stb(self) -> int:
+        """The status byte now (``READ_STB``). Raises TimeoutError."""
+        ...
+
+    def clear(self) -> None:
+        """USBTMC INITIATE_CLEAR (``CLEAR``)."""
+        ...
+
+    def close(self) -> None: ...
+
+
+def _describe(error: OSError) -> str:
+    name = errno.errorcode.get(error.errno) if error.errno else None
+    text = error.strerror or str(error) or type(error).__name__
+    return f"{name}: {text}" if name else text
+
+
+@contextmanager
+def _signals_blocked() -> Iterator[None]:
+    """Block every signal in this thread for the duration.
+
+    The kernel waits interruptibly while it collects a transfer longer than its 4 KiB
+    buffer, and in READ_STB on a device with an interrupt endpoint. A signal there
+    makes the call fail with EINTR, and Python retries it, so a read would send a
+    second request in the middle of a transfer. Blocked here, a signal goes to another
+    thread, or waits until the call returns.
+    """
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+class FdKernelPort(KernelPort):
+    """A ``/dev/usbtmcN`` node, held under an advisory ``flock`` (Design 5.3).
+
+    ``ENODEV``, ``ENOENT`` and ``ESHUTDOWN`` raise DeviceGone; every other OSError
+    passes through as Python raises it (TimeoutError, BrokenPipeError, ...).
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        fd = self._call(os.open, self.path, os.O_RDWR | os.O_CLOEXEC)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise TransportError(
+                    f"{self.path} is in use by another process"
+                ) from None
+            # Off by default, but set explicitly: an abort is a class control
+            # request, like the clear that hung the scope, so none goes unasked.
+            self._call(fcntl.ioctl, fd, AUTO_ABORT, struct.pack("B", 0))
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd = fd
+
+    def write(self, data: bytes) -> int:
+        return self._call(os.write, self._fd, data)
+
+    def read(self, size: int) -> bytes:
+        with _signals_blocked():
+            return self._call(os.read, self._fd, size)
+
+    def transfer_attributes(self) -> int:
+        result = bytearray(1)
+        self._call(fcntl.ioctl, self._fd, MSG_IN_ATTR, result)
+        return result[0]
+
+    def set_timeout(self, ms: int) -> None:
+        if ms < MIN_TIMEOUT_MS:
+            raise ValueError(f"timeout {ms} ms is below the kernel's {MIN_TIMEOUT_MS}")
+        self._call(fcntl.ioctl, self._fd, SET_TIMEOUT, struct.pack("I", ms))
+
+    def read_stb(self) -> int:
+        result = bytearray(1)
+        with _signals_blocked():
+            self._call(fcntl.ioctl, self._fd, READ_STB, result)
+        return result[0]
+
+    def clear(self) -> None:
+        self._call(fcntl.ioctl, self._fd, CLEAR)
+
+    def close(self) -> None:
+        if self._fd >= 0:
+            fd, self._fd = self._fd, -1
+            os.close(fd)
+
+    def _call[T](self, function: Callable[..., T], *args) -> T:
+        try:
+            return function(*args)
+        except OSError as error:
+            if error.errno in _GONE_ERRNOS:
+                raise DeviceGone(f"{self.path}: {_describe(error)}") from error
+            raise
+
+
+class StbMode(StrEnum):
+    """How receive() waits for a reply; set per driver from the bench probe."""
+
+    NONE = auto()  # read at once, blocking until the reply comes or the timeout
+    POLL = auto()  # poll the status byte until MAV, then read
+
+
+def _timeout_ms(remaining_s: float) -> int:
+    return max(MIN_TIMEOUT_MS, math.ceil(remaining_s * 1000))
+
+
+class UsbtmcTransport(Transport):
+    """A Transport over a KernelPort that ``open_port`` opens afresh on each open().
+
+    After any AmbiguousIO the transport is poisoned: send, receive and read_stb
+    refuse without I/O until clear() succeeds or it is reopened.
+    """
+
+    def __init__(
+        self,
+        open_port: Callable[[], KernelPort],
+        stb_mode: StbMode,
+        usb_path: str | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        node: str | None = None,
+    ) -> None:
+        self.stb_mode = stb_mode
+        self.usb_path = usb_path
+        self.node = node
+        self.poisoned = False
+        self._open_port = open_port
+        self._clock = clock
+        self._sleep = sleep
+        self._port: KernelPort | None = None
+        self._command = ""  # the last command sent, named in errors
+        self._why = ""  # why it is poisoned
+
+    def open(self) -> None:
+        if self._port is not None:
+            raise TransportError("already open")
+        self._port = self._open_port()
+        self.poisoned = False
+        self._why = ""
+
+    def close(self) -> None:
+        port, self._port = self._port, None
+        if port is not None:
+            port.close()
+
+    def send(self, command: str, deadline: float) -> None:
+        port = self._usable()
+        try:
+            message = (command + "\n").encode("ascii")
+        except UnicodeEncodeError:
+            raise ValueError(f"command is not ASCII: {command!r}") from None
+        port.set_timeout(self._timeout_until(deadline))
+        self._command = command
+        try:
+            written = port.write(message)
+        except OSError as error:
+            raise self._ambiguous("write", _describe(error)) from error
+        if written != len(message):
+            detail = f"short write: {written} of {len(message)} bytes"
+            raise self._ambiguous("write", detail)
+
+    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
+        if contract.kind not in (ReplyKind.LINE, ReplyKind.BLOCK, ReplyKind.BINARY):
+            raise ValueError(f"no USBTMC reply to read for a {contract.kind} contract")
+        port = self._usable()
+        end = min(deadline, self._clock() + contract.deadline_s)
+        # A reply is owed from here on, so failing to read all of it is ambiguous.
+        if self._clock() >= end:
+            raise self._ambiguous("read", "deadline passed before the reply was read")
+        try:
+            if self.stb_mode is StbMode.POLL:
+                self._await_mav(port, end)
+            raw = self._read_message(port, contract.max_bytes, end)
+        except OSError as error:
+            raise self._ambiguous("read", _describe(error)) from error
+        return _unwrap(contract, raw)
+
+    def read_stb(self, deadline: float) -> int:
+        port = self._usable()
+        port.set_timeout(self._timeout_until(deadline))
+        try:
+            return port.read_stb()
+        except OSError as error:
+            raise self._ambiguous("read", f"status byte: {_describe(error)}") from error
+
+    def clear(self, deadline: float) -> None:
+        port = self._require_open()
+        if self._clock() >= deadline:
+            raise DeadlineExceeded("deadline passed before the clear; nothing was sent")
+        # The kernel's clear runs on its own 5 s control-request timeouts, not the
+        # descriptor's, so no timeout is set. Once it starts, a failure leaves the
+        # device's state unknown.
+        self.poisoned = True
+        self._why = "a clear did not finish"
+        try:
+            port.clear()
+        except OSError as error:
+            self._why = f"USBTMC clear failed: {_describe(error)}"
+            raise TransportError(self._why) from error
+        self.poisoned = False
+        self._why = ""
+
+    def _require_open(self) -> KernelPort:
+        if self._port is None:
+            raise TransportError("not open")
+        return self._port
+
+    def _usable(self) -> KernelPort:
+        port = self._require_open()
+        if self.poisoned:
+            raise TransportError(f"needs recovery: {self._why}")
+        return port
+
+    def _timeout_until(self, deadline: float) -> int:
+        remaining = deadline - self._clock()
+        if remaining <= 0:
+            raise DeadlineExceeded("deadline passed; nothing was sent")
+        return _timeout_ms(remaining)
+
+    def _ambiguous(self, phase: Literal["write", "read"], detail: str) -> AmbiguousIO:
+        error = AmbiguousIO(phase, self._command, detail)
+        self.poisoned = True
+        self._why = str(error)
+        return error
+
+    def _await_mav(self, port: KernelPort, end: float) -> None:
+        while True:
+            port.set_timeout(_timeout_ms(end - self._clock()))
+            if port.read_stb() & MAV:
+                return
+            self._sleep(POLL_INTERVAL_S)
+            if self._clock() >= end:
+                raise self._ambiguous("read", "no reply: MAV never set")
+
+    def _read_message(self, port: KernelPort, max_bytes: int, end: float) -> bytes:
+        data = bytearray()
+        while True:
+            remaining = end - self._clock()
+            if remaining <= 0:
+                detail = f"deadline passed after {len(data)} bytes, before EOM"
+                raise self._ambiguous("read", detail)
+            port.set_timeout(_timeout_ms(remaining))
+            # One more than the cap allows, so a reply that fits exactly is told
+            # apart from one that runs over.
+            chunk = port.read(max_bytes - len(data) + 1)
+            if not chunk:
+                detail = "zero-length read: an empty transfer, or a late reply"
+                raise self._ambiguous("read", detail)
+            data += chunk
+            if port.transfer_attributes() & EOM:
+                return bytes(data)
+            if len(data) > max_bytes:
+                detail = f"over {max_bytes} bytes with no end of message"
+                raise self._ambiguous("read", detail)
+
+
+def _unwrap(contract: ReplyContract, raw: bytes) -> bytes:
+    if len(raw) > contract.max_bytes:
+        raise ContractViolation(
+            f"reply of {len(raw)} bytes is over its {contract.max_bytes}-byte cap"
+        )
+    if contract.kind is ReplyKind.LINE:
+        return raw.removesuffix(b"\n")
+    if contract.kind is ReplyKind.BLOCK:
+        return _block_payload(raw)
+    return raw
+
+
+def _block_payload(raw: bytes) -> bytes:
+    """The payload of ``#<n><len><payload>``, with one optional LF after it."""
+    count = raw[1:2]
+    if raw[:1] != b"#" or not count.isdigit() or count == b"0":
+        raise ContractViolation(f"not a definite-length block: {raw[:16]!r}")
+    start = 2 + int(count)
+    length_field = raw[2:start]
+    if len(length_field) != int(count) or not length_field.isdigit():
+        raise ContractViolation(f"bad block header: {raw[:16]!r}")
+    length = int(length_field)
+    payload, rest = raw[start : start + length], raw[start + length :]
+    if len(payload) != length or rest not in (b"", b"\n"):
+        raise ContractViolation(
+            f"block header says {length} bytes; {len(raw) - start} follow it"
+        )
+    return payload

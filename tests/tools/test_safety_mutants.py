@@ -1,0 +1,396 @@
+"""tools/safety_mutants.py, the safety property test's mutation check (final review
+F8; ruling R78): every mutant still applies to the source, so the check can't
+quietly rot; a mutant counts as caught only on its run's own verdict line, and a run
+that never reached its tests is the runner's failure, not a catch. Running the
+mutants themselves takes minutes; the script does that on demand."""
+
+import pytest
+
+from tools import safety_mutants
+from tools.safety_mutants import RunnerFailure, judge, verdict
+
+MCP_TIMER_TEST = (
+    "tests/test_bench_tools.py::test_an_armed_timer_longer_than_the_grant_is_refused"
+)
+
+
+@pytest.mark.parametrize("mutant", safety_mutants.MUTANTS, ids=lambda m: m.name)
+def test_each_mutant_applies_exactly_once(mutant):
+    assert safety_mutants.stale(mutant) is None
+    # Judged by one machine, or by deterministic tests aimed at it: not both.
+    assert (mutant.machine in ("NoApproval", "WithGrant")) != bool(mutant.tests)
+
+
+def test_mutant_a_and_the_scratch_mutants_are_kept():
+    names = [mutant.name for mutant in safety_mutants.MUTANTS]
+    assert names[0] == "A"  # the final review's: a cap loosened on a channel off
+    kept = {"M1", "M2", "M3", "M5", "M6", "M7", "M8", "R", "T", "I", "L", "C", "N"}
+    kept |= {"D", "F", "U", "V"}
+    assert kept <= set(names)
+    assert len(set(names)) == len(names)
+
+
+def test_mutant_r_removes_the_takeovers_re_check_mark():
+    """Backlog 1 (Task 32 M5): the machines' aimed write after a reclaim checks that
+    the caps were re-checked; R removes the mark a takeover sets for it."""
+    mutant = safety_mutants.BY_NAME["R"]
+    assert mutant.machine == "NoApproval" and not mutant.tests
+    [(path, old, new)] = mutant.edits
+    assert path == "src/beamfind/workers.py"
+    assert "self._recheck_due = True" in old and "_recheck_due" not in new
+
+
+def test_mutant_c_lets_on_connect_set_up_a_unit_taken_back():
+    """Backlog 3 (final review F13): on a unit the user took back, on_connect only
+    reads, and the oracle's rule 12d no longer lets a connect install a cap there.
+    C makes on_connect set the unit up whatever the takeover."""
+    mutant = safety_mutants.BY_NAME["C"]
+    assert mutant.machine == "NoApproval" and not mutant.tests
+    [(path, old, new)] = mutant.edits
+    assert path == safety_mutants.DRIVER
+    assert "ctx.taken_back" in old and "taken_back" not in new
+
+
+def test_mutant_n_removes_a_turn_offs_re_entry():
+    """Backlog 4 (the re-review's N3): a turn-off whose own framing meets the Menu
+    key enters remote once more and finishes; the machines' aimed rule checks that
+    the first call turns every output off. N removes the re-entry."""
+    mutant = safety_mutants.BY_NAME["N"]
+    assert mutant.machine == "NoApproval" and not mutant.tests
+    [(path, old, new)] = mutant.edits
+    assert path == safety_mutants.DRIVER
+    assert "_turning_off is ctx" in old and "_turning_off" not in new
+
+
+def test_mutant_t_is_judged_by_the_deterministic_regression():
+    """R78 (the re-review's Sol #4): the machines reach T's oversized armed timer
+    only by chance, so T runs the MCP regression that aims at it, every time, and
+    names the assertion that catches it (R79)."""
+    mutant = safety_mutants.BY_NAME["T"]
+    assert mutant.machine is None
+    assert mutant.tests == (MCP_TIMER_TEST,)
+    assert mutant.expect == "assert refused.is_error"
+
+
+def test_mutant_m3_is_judged_by_the_envelope_regression():
+    """Backlog 4's fix round 1: WithGrant meets M3 only when its draws allow, and
+    one full run missed it, so M3 runs the MCP regression that arms CH1 to 5 V and
+    asks for 6 V, which catches it every time at the assertion it names."""
+    mutant = safety_mutants.BY_NAME["M3"]
+    assert mutant.machine is None
+    assert mutant.tests == (
+        "tests/test_bench_tools.py::test_armed_call_outside_envelope_refused",
+    )
+    assert mutant.expect == "assert result.is_error"
+
+
+def test_mutant_m5_is_judged_by_the_timers_regression():
+    """Backlog 4's review (Sol): a full machine run missed M5, which needs an armed
+    turn-on the draws reach only sometimes, so M5 runs the driver's regression for
+    the timers, which catches it every time at the assertion it names."""
+    mutant = safety_mutants.BY_NAME["M5"]
+    assert mutant.machine is None
+    [test] = mutant.tests
+    assert test == (
+        "tests/instruments/test_keithley2230_energize.py"
+        "::test_timers_set_and_verified_before_master_on"
+    )
+    assert mutant.expect == "assert timer_on and delay and enabled"
+
+
+def test_mutants_i_and_l_are_judged_by_their_regressions():
+    """Backlog 2: no machine holds an intent open (F4) or loses a reply after a
+    turn-off's SYSTEM:LOCAL with the panel changed at it (F5), so I and L run the
+    regressions aimed at them, each named by the assertion that catches it."""
+    i, local = safety_mutants.BY_NAME["I"], safety_mutants.BY_NAME["L"]
+    assert i.machine is None and local.machine is None
+    [(path, old, new)] = i.edits
+    assert path == "src/beamfind/workers.py"
+    assert "written=True" in old and "_commit_check" not in new
+    assert i.expect == "assert on.is_error"
+    assert all("intent" in test for test in i.tests)
+    [(path, old, new)] = local.edits
+    assert path == safety_mutants.DRIVER
+    assert "self._off_read is ctx" in old and "_off_read" not in new
+    assert local.expect == "assert sim.clear_log == []"
+    assert local.tests[0].startswith("tests/test_remote_hold.py::")
+
+
+def test_mutants_d_and_f_are_judged_by_set_lives_timer_regressions():
+    """The bench follow-up (2026-12-12): set_live's delay counts from when the
+    channel's timer surely started. D counts from a sighting whose timer was off;
+    F keeps a turn-on across a stretch in local mode. Each runs the driver's
+    regression aimed at it, caught at its deadline assertion."""
+    d, f = safety_mutants.BY_NAME["D"], safety_mutants.BY_NAME["F"]
+    assert d.machine is None and f.machine is None
+    [(path, old, new)] = d.edits
+    assert path == safety_mutants.DRIVER
+    assert "seen.timer_on" in old and "timer_on" not in new
+    assert d.expect == "assert deadline <= written_at + timer_s"
+    assert {path for path, _, _ in f.edits} == {safety_mutants.DRIVER}
+    assert all("self._forget_live(local=True)" in old for _, old, _ in f.edits)
+    assert all(new == "" for _, _, new in f.edits)
+    assert f.expect == "assert deadline <= written_at + timer_s"
+
+
+def test_mutant_u_lets_a_grant_cover_no_timer():
+    """Fix round 1 (the owner's "none"): arming.covers refuses timer_s "none"; U
+    makes it covered, judged by the MCP regression's armed output_on."""
+    mutant = safety_mutants.BY_NAME["U"]
+    assert mutant.machine is None
+    paths = [path for path, _, _ in mutant.edits]
+    assert paths == [
+        "src/beamfind/arming.py",
+        "src/beamfind/bench_tools.py",
+        safety_mutants.DRIVER,
+    ]
+    assert all("NO_TIMER" in old for _, old, _ in mutant.edits)
+    assert mutant.expect == "assert refused.is_error"
+
+
+def test_mutant_v_turns_a_timer_off_before_the_commit():
+    """Fix round 2 (Sol 1): output_on turns a timer off for "none" only after its
+    commit; V does it in the preparation, judged by the oracle on a prompted call
+    refused at its commit's second check."""
+    mutant = safety_mutants.BY_NAME["V"]
+    assert mutant.machine is None
+    [(path, old, new)] = mutant.edits
+    assert path == safety_mutants.DRIVER
+    assert "only after the commit" in old and "_timer_off" in new
+    assert mutant.expect == "assert problems == []"
+
+
+def test_every_mutant_judged_by_tests_names_its_assertion():
+    """R79: tests judge a mutant only through the assertion it names, which is in
+    the first test it runs."""
+    for mutant in safety_mutants.MUTANTS:
+        assert (mutant.expect is not None) == bool(mutant.tests), mutant.name
+        if mutant.tests:
+            path = safety_mutants.REPO / mutant.tests[0].split("::")[0]
+            assert mutant.expect in path.read_text(), mutant.name
+
+
+def test_mutant_t_is_caught(monkeypatch, tmp_path, capsys):
+    """T, run as the check runs it: a mutated copy, the regression in it."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["T"]) == 0
+    out = capsys.readouterr().out
+    assert "T (tests): CAUGHT" in out
+    assert "CAUGHT after" in out and MCP_TIMER_TEST in out
+    assert "'assert refused.is_error' failed in" in out
+
+
+def test_mutants_i_and_l_are_caught(monkeypatch, tmp_path, capsys):
+    """I and L, run as the check runs them: a mutated copy, their regressions in
+    it (backlog 2)."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["I", "L"]) == 0
+    out = capsys.readouterr().out
+    assert "I (tests): CAUGHT" in out and "L (tests): CAUGHT" in out
+    assert "'assert on.is_error' failed in" in out
+    assert "'assert sim.clear_log == []' failed in" in out
+
+
+def test_a_mutant_applies_to_a_copy_not_the_repository(tmp_path):
+    mutant = safety_mutants.BY_NAME["A"]
+    [(path, old, new)] = mutant.edits
+    source = safety_mutants.REPO / path
+    (tmp_path / path).parent.mkdir(parents=True)
+    (tmp_path / path).write_text(source.read_text())
+    safety_mutants.apply(mutant, tmp_path)
+    mutated = (tmp_path / path).read_text()
+    assert new in mutated and old not in mutated
+    assert old in source.read_text()  # the repository's own file is untouched
+    with pytest.raises(safety_mutants.Stale):
+        safety_mutants.apply(mutant, tmp_path)  # it no longer applies
+
+
+def test_list_and_unknown_names(capsys):
+    assert safety_mutants.main(["--list"]) == 0
+    listed = capsys.readouterr().out
+    for mutant in safety_mutants.MUTANTS:
+        assert f"{mutant.name:3} ({mutant.machine or 'tests'})" in listed
+    assert safety_mutants.main(["Z9"]) == 2
+
+
+@pytest.mark.parametrize("count", ["0", "-1", "x"])
+def test_max_examples_must_be_positive(count):
+    """R78 (Sol #3): ``--max-examples 0`` made hypothesis's settings fail, which
+    the runner took for a catch."""
+    with pytest.raises(SystemExit) as raised:
+        safety_mutants.main(["A", "--max-examples", count])
+    assert raised.value.code == 2
+
+
+# The verdict: caught only on the run's own line (R78, the re-review's Opus N1)
+
+
+def test_a_verdict_line_decides():
+    line = "CAUGHT after 0.1 s: AssertionError: after start-up: …"
+    assert verdict(1, f"noise\n{line}\n", "") == (True, line)
+    line = "NOT CAUGHT after 200.0 s"
+    assert verdict(0, line, "") == (False, line)
+
+
+@pytest.mark.parametrize(
+    ("code", "stdout"),
+    [
+        (1, ""),  # an uncaught exception: an import error, a broken harness
+        (1, "NOT CAUGHT after 1.0 s"),  # a line that contradicts the exit
+        (0, ""),
+        (0, "CAUGHT after 1.0 s: AssertionError"),
+        (3, "ERROR after 0.1 s: TypeError: …"),  # the harness itself failed
+        (2, "CAUGHT after 1.0 s: AssertionError"),
+    ],
+)
+def test_anything_else_is_the_runners_failure(code, stdout):
+    with pytest.raises(RunnerFailure):
+        verdict(code, stdout, "Traceback (most recent call last): …")
+
+
+def test_judge_counts_only_assertions_as_a_catch(capsys):
+    def fails() -> None:
+        raise AssertionError("after a step: a problem")
+
+    def fails_twice() -> None:
+        raise ExceptionGroup("two", [AssertionError("a"), AssertionError("b")])
+
+    def breaks() -> None:
+        raise TypeError("the harness")
+
+    def mixed() -> None:
+        raise ExceptionGroup("two", [AssertionError("a"), TypeError("b")])
+
+    assert judge(fails) == 1
+    assert capsys.readouterr().out.startswith("CAUGHT after")
+    assert judge(fails_twice) == 1
+    assert capsys.readouterr().out.startswith("CAUGHT after")
+    assert judge(lambda: None) == 0
+    assert capsys.readouterr().out.startswith("NOT CAUGHT after")
+    for broken in (breaks, mixed):
+        assert judge(broken) == 3
+        assert capsys.readouterr().out.startswith("ERROR after")
+
+
+_T_EDIT = safety_mutants.BY_NAME["T"].edits[0]
+_TIMER_TEST_FILE = "tests/test_bench_tools.py"
+
+
+@pytest.mark.parametrize(
+    "harness",
+    [
+        # The R78 check's demonstration: a TypeError in the harness before the
+        # timer-boundary calls, with T's own edit, used to be reported caught.
+        (
+            _T_EDIT,
+            (
+                _TIMER_TEST_FILE,
+                "        clock.sleep(8 * 60)  # 120 s of the grant left\n",
+                "        raise TypeError('the harness, not the guard')\n",
+            ),
+        ),
+        # A test failing at an assertion other than the one the mutant names.
+        (
+            (
+                _TIMER_TEST_FILE,
+                '    assert "OUTPUT ON" not in sent\n',
+                '    assert "OUTPUT ON" in sent\n',
+            ),
+        ),
+    ],
+    ids=["harness-TypeError", "another-assertion"],
+)
+def test_a_tests_run_that_fails_off_its_assertion_is_a_runner_failure(
+    monkeypatch, tmp_path, capsys, harness
+):
+    """Ruling R79 (the R78 check's (b)): the tests' path counts a mutant caught only
+    when the assertion it names fails. An error in the test (here a TypeError), or a
+    failure at another assertion, is the runner's failure: exit 2, never a catch."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    bogus = safety_mutants.Mutant(
+        "BOGUS",
+        "breaks the harness, not (only) a guard",
+        None,
+        harness,
+        (MCP_TIMER_TEST,),
+        "assert refused.is_error",
+    )
+    monkeypatch.setattr(safety_mutants, "BY_NAME", {"BOGUS": bogus})
+    assert safety_mutants.main(["BOGUS"]) == 2
+    out = capsys.readouterr().out
+    assert "BOGUS (tests): RUNNER FAILURE" in out, out
+    assert "CAUGHT after" not in out and "every mutant was caught" not in out
+    assert "ERROR after" in out
+
+
+class _Result:
+    is_error = False
+
+
+def _named() -> None:
+    refused = _Result()
+    assert refused.is_error
+
+
+def _another() -> None:
+    refused = _Result()
+    assert refused is None
+
+
+def _harness() -> None:
+    _Result().missing(1)
+
+
+def raised(fn) -> BaseException:
+    try:
+        fn()
+    except BaseException as e:  # noqa: BLE001 - the test's own
+        return e
+    raise AssertionError(f"{fn.__name__} raised nothing")
+
+
+def test_the_tests_verdict_counts_only_the_named_assertion():
+    """The tests' verdict (``_Outcomes.caught``), without a run: assertions alone,
+    one at the named assertion, and no setup or teardown error."""
+    expect = "assert refused.is_error"
+    outcomes = safety_mutants._Outcomes()
+    assert outcomes.caught(expect) is not None  # nothing failed
+    outcomes.failed["t::a"] = raised(_named)
+    assert outcomes.caught(expect) is None
+    outcomes.failed["t::b"] = ExceptionGroup("g", [raised(_named)])
+    assert outcomes.caught(expect) is None
+    outcomes.errors.append("t::c")  # a fixture's error
+    assert "errors" in outcomes.caught(expect)
+    outcomes = safety_mutants._Outcomes()
+    outcomes.failed["t::a"] = raised(_harness)
+    assert "AttributeError, not an assertion" in outcomes.caught(expect)
+    outcomes.failed["t::a"] = raised(_another)
+    assert "no test failed at" in outcomes.caught(expect)
+    outcomes.failed["t::a"] = ExceptionGroup(
+        "g", [raised(_named), TypeError("the harness")]
+    )
+    assert "ExceptionGroup, not an assertion" in outcomes.caught(expect)
+    outcomes.failed["t::a"] = None  # failed with no exception seen
+    assert "no exception" in outcomes.caught(expect)
+
+
+@pytest.mark.parametrize("judged_by", ["machine", "tests"])
+def test_a_run_that_cannot_import_is_a_runner_failure(
+    monkeypatch, tmp_path, capsys, judged_by
+):
+    """The re-review's demonstration: a mutant that breaks an import used to be
+    reported caught. Now the run ends with exit 2, naming the failure."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    bogus = safety_mutants.Mutant(
+        "BOGUS",
+        "breaks an import, not a guard",
+        "NoApproval" if judged_by == "machine" else None,
+        (("src/beamfind/app.py", "class App:\n", "class App(:\n"),),
+        () if judged_by == "machine" else (MCP_TIMER_TEST,),
+        None if judged_by == "machine" else "assert refused.is_error",
+    )
+    monkeypatch.setattr(safety_mutants, "BY_NAME", {"BOGUS": bogus})
+    assert safety_mutants.main(["BOGUS"]) == 2
+    out = capsys.readouterr().out
+    assert "BOGUS (" in out and "RUNNER FAILURE" in out
+    assert "every mutant was caught" not in out

@@ -1,0 +1,3866 @@
+"""The Keithley 2230-30-1 triple supply (Design 6, 9.3; plan Task 15).
+
+This driver stands between Claude and a live supply, so it fails closed: what it
+can't read is unknown, never guessed, and nothing it can't verify counts as off.
+
+- **Write framing** (Global Constraints, 2230 protections). Every sequence that
+  touches settings runs inside ``write_sequence``: ``begin_write`` enters remote,
+  proves that settings take effect, records the panel's channel selection, drains the
+  error queue and checks the combine mode; ``end_write`` restores the selection and
+  returns to local, on every path, unless a session holds the unit.
+  - **Remote while held** (Design 5.2; the user's, 2026-12-11; Task 31). A session's
+    write leaves the 2230 in remote while a session holds it (a lease or a claim),
+    and so does any sequence on a unit already in remote under a hold; the worker
+    hands it back (``hand_back``) when the last hold ends. Before anything else goes
+    to a unit left in remote, the takeover check (``_still_remote``) proves it is
+    still in remote; if the user took the panel back (Menu, or the power switch),
+    the takeover is reported, writes are refused until bench_reclaim, and turning
+    off and reads still enter remote and return to local: a turn-off whose own
+    framing meets the Menu key, after its takeover check passed, enters remote once
+    more and finishes (backlog 4). ``on_connect`` there
+    only reads, in local mode, and sets nothing: no SYSTEM:REMOTE, no cap (final
+    review F13, backlog 3).
+  - **Proving remote** (rulings R33 and R67). Bench 2026-12-11 16:17Z showed
+    that local queries have a limited reply set and local ``*CLS`` queues -200
+    without clearing the queue. So ``SYSTem:REMote`` is followed by a
+    setting whose refusal shows in the error queue: ``*CLS``, after the queue has
+    been drained. In local mode it is refused with -200 and changes nothing; in
+    remote mode it clears the (already drained) queue, so ``SYSTEM:ERROR?`` reads 0.
+    The selection is then proven by moving it
+    to CH3 and back (from CH3, CH1), since in local mode a selection is ignored;
+    CH3 is never part of a combined output (ruling R36(b)).
+  - Reads that need remote (``status``, the start-up snapshot, recovery; owner
+    question O1) use the same framing with ``turning_off=True``: they write nothing
+    but the selection, which they restore, so a combined mode doesn't stop them;
+    they report it. A snapshot taken inside an open write sequence (Task 20's direct
+    commands) reads within that sequence's framing and puts the selection back.
+- **Verified selection:** ``INSTRUMENT:SELECT CHn``, then ``INSTRUMENT:SELECT?``
+  must read ``CHn``, else ToolError before anything is read or written on it.
+- **Turning off is never blocked by a condition that doesn't threaten safety**
+  (ruling R36). ``on_connect`` fails only on a transport fault: a combined mode, an
+  unknown state or a cap it can't read or install is skipped with a notice. Once
+  remote is proven, a turn-off goes on past a selection it can't prove (the
+  master's ``OUTPUT OFF`` needs none); a channel whose own selection fails is
+  reported unknown, and the others are still turned off and checked. Every refusal
+  that blocks a write says that bench_safe still turns the outputs off.
+- **Notices:** the records of changes ("CH1 cap 30.1 V (off) → 12.0 V (on)") stand
+  for the life of the service; a notice about a condition is withdrawn when a later
+  reading shows the condition cleared. There is no power-on notice: the 2230-30-1 has
+  no Output Recall setting and always powers up with its outputs off (the owner,
+  2026-12-10; ruling R45).
+- **Readings** are parsed strictly: state readings are ``0`` or ``1``; numbers go
+  through ``float()`` (NR3 occurs: ``8.01086e-05``) and must be finite. Anything
+  else is None (unknown). ``live_verdict`` and ``off_verdict`` say when a channel is
+  on, off or unknown.
+- **The snapshot** (``UnitState.snapshot``), which ``busy_reasons``, ``bench_status``
+  and the idle check read: every sequence that reads channel state stores a whole
+  new one once ``begin_write`` has passed, however it ends, with None (unknown) for
+  every field it didn't read. Before a write that could energize a channel, that
+  channel is stored as unknown, so a sequence that dies between the write and its
+  readback never leaves it claiming off. After ambiguous I/O, recovery stores every
+  channel unknown unless it reads them again. Its shape::
+
+      {"observed_at": <wall time>, "master": bool | None, "combine": str | None,
+       "posetup": str | None, "selected": "CHn" | None,
+       "channels": {"CH1": {"volts_set", "amps_set", "enabled", "channel_output",
+                            "live" ("on" | "off" | "unknown"), "volts", "amps",
+                            "vlimit", "vlimit_on", "timer_on", "timer_s"}, ...}}
+
+- **Energizing** (Task 16): ``output_on`` and ``set_live`` (ENERGIZE) and
+  ``setup_save`` (DESTRUCTIVE) send their energizing write only after
+  ``ctx.commit``, under the worker's lock, with everything it depends on read in the
+  same sequence just before: what the user approved (``expect``) must be what the
+  2230 holds, to within half a QUANTUM, or the call is refused with the values that
+  hold now. The commit's values are, per field, the larger of what the call states
+  and what the 2230 holds.
+  - ``output_on`` works only from the master off, and the channels that go live (each
+    enabled one, as the master turns them all on) must be exactly those named.
+    Before its commit it writes only what can't energize: caps that only tighten,
+    then per channel its output timer and its enable, each with the master read off
+    just before; every write is read back, and the whole transition is read again
+    before the commit. A stop before the commit (a refusal, a cancellation,
+    bench_safe, a drain or the deadline) disables again the channels it enabled
+    (ruling R38), or names those it couldn't; what it says of the master is what
+    OUTPUT? last read. After the commit, OUTPUT ON, then each channel is judged as
+    turning off judges it: never off without its voltage below OFF_VOLTS.
+  - ``set_live`` sets the channel's output timer, reads it back armed, and only
+    then writes the setpoints, a lowered one first, all after its commit. The 2230
+    counts a live channel's timer from when the channel went live, and a delay
+    write moves the deadline, never the start (bench 2026-12-12, timer-rearm), so
+    the delay is the time live so far plus timer_s, counted from the latest moment
+    the count had surely started (``LiveSince``; the owner's decision of
+    2026-12-12): never due later than timer_s after the commit. Ruling R76 (D1(b))
+    disabled it until that bench result; ``SET_LIVE_ENABLED`` still turns it off,
+    refusing every call before any I/O.
+  - **What the driver knows of a live channel's count** (``LiveSince``): the reply
+    that confirmed the master on, for a channel output_on turned on with its timer
+    armed; else the first reading that saw it live, with its timer state then. It
+    is forgotten when a reading shows the channel off or unknown, when it is turned
+    off, and whenever the 2230 wasn't proven in remote since (a framing that began
+    without a passing takeover check, SYSTEM:LOCAL, a sign of local mode,
+    recovery): in local mode the panel can turn a channel off and on again unseen,
+    restarting its count.
+  - A write sequence's ``*CLS`` clears the status event registers (ruling R35); the
+    tools' descriptions say so.
+- **Never sent:** any ``OUTPUT:PON`` form (ruling R26: it wedges this firmware), a
+  ``SYSTem:POSetup`` setting (read and reported only), ``CHANNEL:OUTPUT ON``,
+  ``*RCL`` (owner question O3), and a USBTMC clear unless every output was read off
+  in the same sequence, bench_safe is turning them off (Global Constraints), or
+  recovery has read model 2230-30-1 and firmware 1.15-1.03 on this connection
+  and independent mode in the failing remote framing, proven read in remote
+  (R67/R69/R71/R72, bench 2026-12-11 16:45Z and 16:46Z).
+"""
+
+import copy
+import json
+import math
+import re
+import time
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from decimal import ROUND_FLOOR, Decimal
+from pathlib import Path
+from typing import Annotated, Any, ClassVar, Literal
+
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
+
+from beamfind.arming import NO_TIMER, NO_TIMER_UNDER_GRANT
+from beamfind.catalog.scpi import ParsedCommand
+from beamfind.config import ChannelLimit, ConfigError, UnitConfig
+from beamfind.effects import Effect
+from beamfind.instruments.base import (
+    IDN_ENTRY,
+    CallContext,
+    Driver,
+    OutputState,
+    SafeReport,
+    ToolError,
+    ToolInput,
+    ToolResult,
+    tool,
+)
+from beamfind.sim.keithley2230 import Sim2230
+from beamfind.transports.base import AmbiguousIO, DeviceGone, Transport
+from beamfind.transports.usbtmc import StbMode
+from beamfind.workers import (
+    TAKEN_BACK,
+    TREATED_AS_TAKEN_BACK,
+    Health,
+    Priority,
+    Route,
+    SequenceContext,
+    UnitState,
+)
+
+ChannelName = Literal["CH1", "CH2", "CH3"]
+CHANNELS: tuple[ChannelName, ...] = ("CH1", "CH2", "CH3")
+PAIRED_MODES = frozenset({"SERIES", "PARALLEL"})
+# Each channel's rating, (volts, amps): the 2230-30-1 is two 30 V / 1.5 A channels
+# and one 6 V / 5 A channel. The bench file's limits must be within them.
+MODEL_MAX: dict[str, tuple[float, float]] = {
+    "CH1": (30.0, 1.5),
+    "CH2": (30.0, 1.5),
+    "CH3": (6.0, 5.0),
+}
+# The published setting resolution, 1 mV and 1 mA: what the 2230 holds.
+QUANTUM = 0.001
+# Builder's numbers (Global Constraints), checked in Task 29: the wait before the
+# readback that verifies turning off, and the voltage below which an output that
+# reads off by state counts as off.
+SETTLE_S = 0.5
+OFF_VOLTS = 0.1
+# Builder's number: each tool's sequence deadline. MEASURE takes about 0.66 s a query
+# (bench), and turning off reads six of them; a read that gets no reply fails on its
+# own contract's deadline long before this.
+SEQUENCE_S = 30.0
+# The 2230's error queue holds 32 entries (programmer manual p. 3-9).
+ERROR_QUEUE_MAX = 32
+# OUTPut:TIMer:DELay's resolution: it takes 0.01 to 60000 s (programmer manual p.
+# 2-31). A timer reads back armed when its delay is timer_s, or under it by less
+# than half of this.
+TIMER_QUANTUM = 0.01
+# The 2230's longest output timer (OUTPut:TIMer:DELay, programmer manual p. 2-31):
+# set_live's delay, the time a channel has been live plus timer_s, can't be longer.
+TIMER_MAX_S = 60000
+
+QUARANTINE_NOTICE = (
+    "the 2230 stopped answering (since {since}, during {call}) while an output"
+    " was on or unknown. An automatic clear needs 2230-30-1 firmware 1.15-1.03"
+    " identified on this connection and independent mode read in the failing"
+    " sequence. bench_safe can clear it and turn the outputs off"
+)
+LIVE_CLEAR_IDENTITY = ("2230-30-1", "1.15-1.03")
+NO_SELECTION = "the 2230 didn't take the channel selection"
+RETRY = "call again; if it keeps happening, check the 2230's front panel"
+# Every refusal that blocks a write says so (ruling R36).
+STILL_OFF = "bench_safe still turns the outputs off"
+# What still turns a channel off when its own selection fails (ruling R36(d)).
+MASTER_OFF = "supply_output_off() with no channels, or bench_safe, turns the master off"
+# The channel begin_write moves the selection to and back from: never part of a
+# combined output (ruling R36(b)); from CH3 itself, CH1.
+TOGGLE_VIA = "CH3"
+# The notice of an on_connect that only read, on a unit taken back and not
+# re-checked since (final review F13, backlog 3). It stands until the next
+# on_connect, a bench_reclaim included, so it doesn't say whether one is needed:
+# the takeover's own notice does, while it stands.
+CONNECTED_TAKEN_BACK = "on connecting, the 2230 was only read"
+# What a refusal before output_on's commit, with the master last read off, says.
+NOT_SENT = "OUTPUT ON wasn't sent, and the master read off when this call last read it"
+# Ruling R78: the slack the preview leaves, under an arming grant, between its
+# proposed timer and the grant's seconds left, for the calls in between.
+GRANT_SLACK_S = 60
+# Ruling R76 (D1(b)) refused supply_set_live before any I/O until the bench's
+# timer-rearm run settled how rewriting a live channel's timer counts; the bench
+# follow-up (2026-12-12) enabled it again. False refuses it, as before.
+SET_LIVE_ENABLED = True
+SET_LIVE_DISABLED = (
+    "supply_set_live is disabled for now, so nothing was sent: whether rewriting a"
+    " live channel's output timer restarts its count is untested (the bench's"
+    " timer-rearm run settles it), so it couldn't vouch for the dead-man timer it"
+    " would report"
+)
+SET_LIVE_INSTEAD = (
+    "to change a live channel's setpoints, turn every output off with"
+    " supply_output_off and no channel list (turning off only that channel leaves"
+    " the master on, and supply_output_on works only with the master off), set the"
+    " new setpoints with supply_configure, then turn the channels on again with"
+    " supply_output_on and a timer_s, which starts a fresh dead-man timer"
+    " (supply_preview_output_on gives its arguments); until set_live returns, no"
+    " channel can stay live while a live channel's setpoints change"
+)
+# Where configure's refusal of a live channel's setpoints points (ruling R78
+# routed around set_live while it was disabled).
+LIVE_ROUTE = "its setpoints change only through supply_set_live, which asks the user"
+
+
+@dataclass(frozen=True)
+class LiveSince:
+    """What the driver knows of when a live channel's output timer started counting,
+    on the worker's clock (``ctx.clock``). The 2230 counts it from when the channel
+    went live (bench 2026-12-12, timer-rearm), so set_live's delay is the time since
+    ``at`` plus timer_s.
+
+    ``confirmed``: output_on turned the channel on with its timer armed, and ``at`` is
+    the reply that confirmed the master on, so the count started no later. Otherwise
+    ``at`` is the first reading that saw the channel live since the 2230 was last
+    proven in remote, and ``timer_on`` what OUTPUT:TIMER? read then: if it read on,
+    the count had started by then, whether it runs from the live edge or from a
+    TIMER ON (the bench's untested case); if not, it may start at set_live's own
+    TIMER ON. ``source`` says what showed it, as the notes do: "when …"."""
+
+    at: float
+    confirmed: bool
+    timer_on: bool | None
+    source: str = "when this service first saw it live"
+
+
+TURNED_ON = "when this service turned it on"
+SAW_TIMED = "when this service first saw it live, its timer on"
+SAW_LIVE = "when this service first saw it live"
+SAW_OFF = "when this service saw its timer off"
+ARMED_IT = "when set_live last armed its timer, read back on"
+NONE_SET = 'when set_live turned its timer off (timer_s "none")'
+
+
+@dataclass(frozen=True)
+class LiveTimer:
+    """set_live's timer: the ``delay`` to write, and how it was reckoned (``basis``):
+    "confirmed" or "sighting", counted from ``since``, ``elapsed`` s before the
+    commit; "timer_s", a second under timer_s, with ``since`` the sighting whose
+    timer wasn't read on (None: none); or "none", no timer at all (``delay`` None:
+    turned off, timer_s "none")."""
+
+    delay: float | None
+    basis: Literal["confirmed", "sighting", "timer_s", "none"]
+    since: LiveSince | None
+    elapsed: float | None
+    # The earliest sighting of the channel live this stretch (or a hint from before
+    # the 2230 was last in local mode, ``local``), when earlier than ``since``: the
+    # bench's model counts from it (option B's check; the note's likely deadline).
+    earliest: LiveSince | None = None
+    local: bool = False
+
+
+# Tool inputs and outputs
+
+
+Setting = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
+
+
+class StatusArgs(ToolInput):
+    pass
+
+
+class Setpoints(ToolInput):
+    """What to change on one channel: at least one field."""
+
+    volts: Setting | None = Field(
+        None, description="Voltage setpoint in volts, at the 2230's 1 mV resolution"
+    )
+    amps: Setting | None = Field(
+        None, description="Current limit in amps, at the 2230's 1 mA resolution"
+    )
+    enabled: StrictBool | None = Field(
+        None,
+        description=(
+            "The channel's enable (OUTPut:ENABle): false is always allowed; true only"
+            " while the master output is off"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Setpoints:
+        if self.volts is None and self.amps is None and self.enabled is None:
+            raise ValueError("give at least one of volts, amps and enabled")
+        return self
+
+
+class ConfigureArgs(ToolInput):
+    channels: dict[ChannelName, Setpoints] = Field(
+        description="The channels to change, each with what to change"
+    )
+
+    @field_validator("channels")
+    @classmethod
+    def _some_channel(cls, channels: dict) -> dict:
+        if not channels:
+            raise ValueError("name at least one channel")
+        return channels
+
+
+class OutputOffArgs(ToolInput):
+    channels: list[ChannelName] | None = Field(
+        None,
+        description=(
+            "The channels to turn off; leave it out to turn the master output off,"
+            " which turns every channel off"
+        ),
+    )
+
+    @field_validator("channels")
+    @classmethod
+    def _non_empty_and_unique(cls, channels: list | None) -> list | None:
+        if channels is not None:
+            if not channels:
+                raise ValueError("name at least one channel, or leave it out")
+            if len(set(channels)) != len(channels):
+                raise ValueError("name each channel once")
+        return channels
+
+
+class ChannelSettings(BaseModel):
+    """A channel's settings as read back; None where a reading was missing or didn't
+    parse."""
+
+    volts_set: float | None
+    amps_set: float | None
+    enabled: bool | None
+    live: OutputState
+    vlimit: float | None
+    vlimit_on: bool | None
+    timer_on: bool | None
+    timer_s: float | None
+
+
+class ChannelStatus(BaseModel):
+    """A channel as read now; None where a reading was missing or didn't parse."""
+
+    volts_set: float | None
+    amps_set: float | None
+    enabled: bool | None = Field(description="OUTPut:ENABle?: the channel's enable")
+    live: OutputState = Field(
+        description="Whether it is energized now: the master and its enable both on"
+    )
+    volts: float | None = Field(description="Measured volts")
+    amps: float | None = Field(description="Measured amps")
+    vlimit: float | None = Field(description="The 2230's own voltage cap")
+    vlimit_on: bool | None = Field(description="Whether that cap is active")
+    timer_on: bool | None
+    timer_s: float | None
+    found_on: bool = Field(
+        description="On, but not turned on by this service since it started"
+    )
+    no_timer: bool = Field(
+        description=("On with its output timer off: it stays on until it is turned off")
+    )
+
+
+class SupplyStatus(ToolResult):
+    observed_at: float = Field(description="When it was read (Unix time)")
+    master: bool | None = Field(description="The master output switch")
+    posetup: str | None = Field(description="SYSTem:POSetup: RCL0 or RST")
+    combine: str | None = Field(description="INSTrument:COMbine: NONE when independent")
+    channels: dict[ChannelName, ChannelStatus]
+    notices: list[str]
+
+
+class ConfigureResult(ToolResult):
+    before: dict[ChannelName, ChannelSettings]
+    after: dict[ChannelName, ChannelSettings]
+
+
+# How long a channel stays on before the 2230's own timer turns it off: a subset of
+# the instrument's 0.01 to 60000 s (Global Constraints, 2230 protections).
+TimerSeconds = Annotated[
+    int,
+    Field(
+        ge=1,
+        le=60000,
+        strict=True,
+        description=(
+            "The dead-man timer: seconds until the 2230 itself turns the channel off"
+            " (OUTPut:TIMer), 1 to 60000"
+        ),
+    ),
+]
+# Or no timer at all (the owner's, fix round 1; open question 13): "none", spelled
+# out so Claude Code's approval prompt shows it as given. Never under an arming grant.
+Timer = Annotated[
+    Annotated[int, Field(ge=1, le=60000, strict=True)] | Literal["none"],
+    Field(
+        description=(
+            "The dead-man timer: seconds until the 2230 itself turns the channel off"
+            ' (OUTPut:TIMer), 1 to 60000; or "none" for no timer, so it stays on'
+            " until it is turned off (the user's approval only, never under an"
+            " arming grant)"
+        ),
+    ),
+]
+
+
+def _named_once(channels: list) -> list:
+    if not channels:
+        raise ValueError("name at least one channel")
+    if len(set(channels)) != len(channels):
+        raise ValueError("name each channel once")
+    return channels
+
+
+class Expect(ToolInput):
+    """A channel's setpoints as the 2230 holds them, which the user approves."""
+
+    volts: Setting = Field(description="The voltage setpoint, in volts")
+    amps: Setting = Field(description="The current limit, in amps")
+
+
+class PreviewOnArgs(ToolInput):
+    channels: list[ChannelName] = Field(description="The channels to turn on")
+
+    @field_validator("channels")
+    @classmethod
+    def _check_channels(cls, channels: list) -> list:
+        return _named_once(channels)
+
+
+class PreviewOnResult(ToolResult):
+    expect: dict[ChannelName, Expect] = Field(
+        description="The setpoints of every channel that would go live, for output_on"
+    )
+    timer_s: int = Field(
+        description=(
+            "The proposed timer: the unit's default, capped under this session's"
+            " arming grant so an armed output_on fits it"
+        )
+    )
+    will_go_live: list[ChannelName] = Field(
+        description="Every channel the master switch would turn on: the enabled ones"
+        " and the ones named"
+    )
+    blocked: list[str] = Field(description="Why output_on would refuse now")
+
+
+class OutputOnArgs(ToolInput):
+    channels: list[ChannelName] = Field(
+        description="Every channel that will go live: each enabled channel too"
+    )
+    expect: dict[ChannelName, Expect] = Field(
+        description="Each of those channels' setpoints, as the 2230 holds them now"
+    )
+    timer_s: Timer
+
+    @field_validator("channels")
+    @classmethod
+    def _check_channels(cls, channels: list) -> list:
+        return _named_once(channels)
+
+
+class Measured(BaseModel):
+    volts: float | None
+    amps: float | None
+
+
+class TimerState(BaseModel):
+    on: bool | None = Field(description="OUTPut:TIMer?")
+    delay_s: float | None = Field(description="OUTPut:TIMer:DELay?")
+
+
+class OutputOnResult(ToolResult):
+    live: dict[ChannelName, OutputState] = Field(
+        description="Each channel as read after the master went on"
+    )
+    measured: dict[ChannelName, Measured]
+    timers: dict[ChannelName, TimerState]
+    timer_s: int | Literal["none"]
+    approved_via: Route = Field(description="prompt (the user's) or arming")
+    op_id: str
+
+
+class SetLiveArgs(ToolInput):
+    channel: ChannelName
+    volts: Setting | None = Field(
+        None, description="The new voltage setpoint, in volts; leave out to keep it"
+    )
+    amps: Setting | None = Field(
+        None, description="The new current limit, in amps; leave out to keep it"
+    )
+    expect_before: Expect = Field(description="The channel's setpoints as they are now")
+    timer_s: Timer
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> SetLiveArgs:
+        if self.volts is None and self.amps is None:
+            raise ValueError("give volts, amps or both")
+        return self
+
+
+class SetLiveResult(ToolResult):
+    before: ChannelSettings
+    after: ChannelSettings
+    measured: Measured
+    timer: TimerState
+    due_by: float | None = Field(
+        description=(
+            "When the 2230's own timer turns the channel off at the latest (Unix"
+            " time), timer_s after the change; the notes say whether it may come"
+            " sooner. None if the timer didn't read back armed"
+        )
+    )
+    approved_via: Route = Field(description="prompt (the user's) or arming")
+    op_id: str
+
+
+class SetupSaveArgs(ToolInput):
+    slot: int = Field(
+        ge=1, le=30, strict=True, description="The setup memory slot, 1 to 30"
+    )
+
+
+class SetupSaveResult(ToolResult):
+    slot: int
+    saved: dict[ChannelName, ChannelSettings] = Field(
+        description="The settings read just before *SAV"
+    )
+    op_id: str
+
+
+# Readings
+
+
+def _bit(reply: str) -> bool | None:
+    """A state reading: ``0`` or ``1`` (bench 2026-12-10), else unknown."""
+    return {"0": False, "1": True}.get(reply.strip())
+
+
+def _number(reply: str) -> float | None:
+    """A number in NR1, NR2 or NR3 (``8.01086e-05``); unknown unless finite."""
+    try:
+        value = float(reply.strip())
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _numbers(reply: str, count: int) -> list[float | None]:
+    """An ``ALL`` reading: ``count`` numbers separated by commas; all unknown unless
+    there are exactly that many."""
+    parts = reply.split(",")
+    if len(parts) != count:
+        return [None] * count
+    return [_number(part) for part in parts]
+
+
+def _word(reply: str) -> str | None:
+    text = reply.strip()
+    return text or None
+
+
+def _combine_mode(reply: str) -> str | None:
+    # Bench 2026-12-11 16:23:51Z: these two modes have mixed-case wire replies.
+    mode = _word(reply)
+    return mode.upper() if mode in ("Series", "Parallel") else mode
+
+
+_ERROR = re.compile(r"\s*([+-]?\d+)\s*,")
+
+
+def _error_code(reply: str) -> int | None:
+    """The code of a ``SYSTEM:ERROR?`` reply, ``<code>, "<text>"``."""
+    m = _ERROR.match(reply)
+    return int(m[1]) if m else None
+
+
+def quantized(value: float) -> float:
+    """``value`` at the 2230's resolution (QUANTUM), as it holds it."""
+    return round(round(value / QUANTUM) * QUANTUM, 6) + 0.0
+
+
+def cap_volts(limit: float) -> float:
+    """The cap a bench limit installs: the limit floored to the 2230's resolution
+    (QUANTUM), so the cap is never above it (final review F20). A sub-millivolt
+    limit, such as 5.0006 V, installs 5.000 V, never 5.001 V. It is floored from
+    the limit as written (its shortest decimal form), so binary rounding can't
+    lose a step."""
+    floored = Decimal(repr(limit)).quantize(Decimal(repr(QUANTUM)), ROUND_FLOOR)
+    return float(floored) + 0.0
+
+
+def live_verdict(
+    master: bool | None, enabled: bool | None, channel_output: bool | None
+) -> OutputState:
+    """A channel's state from its readings: ``CHANNEL:OUTPUT?`` is whether it is live,
+    and expiry can turn it off with master and enable both on (bench 2026-12-11
+    17:50Z). Missing readings or a live indication with master or enable off
+    are unknown."""
+    if master is None or enabled is None or channel_output is None:
+        return "unknown"
+    if channel_output and not (master and enabled):
+        return "unknown"
+    return "on" if channel_output else "off"
+
+
+def off_verdict(
+    master: bool | None,
+    enabled: bool | None,
+    channel_output: bool | None,
+    volts: float | None,
+) -> tuple[OutputState, str]:
+    """Turning off's verdict on one channel, with the reason (brief, make_safe step 4).
+
+    Off: the master reads 0, or CHANNEL:OUTPUT? reads 0 with the other state
+    readings sufficient; and its measured voltage is below OFF_VOLTS. A timed-out
+    channel can still be enabled with master on (bench 2026-12-11 17:50Z).
+    On: the master and its state read on. Otherwise unknown. Voltage decides:
+    an open-load channel draws nothing while on (CH2 drives only the scope).
+    """
+    if channel_output is True and (master is False or enabled is False):
+        return "unknown", "its state readings contradict each other"
+    if master is False or (
+        channel_output is False
+        and (enabled is False or (master is True and enabled is True))
+    ):
+        if volts is None:
+            return "unknown", "off by state, but its voltage couldn't be read"
+        if abs(volts) >= OFF_VOLTS:
+            return (
+                "unknown",
+                f"off by state, but it measures {volts:g} V, not below {OFF_VOLTS} V",
+            )
+        return "off", f"off by state and below {OFF_VOLTS} V"
+    if master is True and channel_output is True:
+        return "on", "on by state"
+    return "unknown", "its state readings are missing"
+
+
+def _within(stated: float, held: float | None) -> bool:
+    """Whether a stated setpoint is the one read back, to within half a QUANTUM."""
+    return held is not None and abs(stated - held) <= QUANTUM / 2
+
+
+def _timer_armed(on: bool | None, delay: float | None, timer_s: float) -> bool:
+    """A timer read back on with its delay ``timer_s``: never longer, and shorter by
+    less than half TIMER_QUANTUM."""
+    return (
+        on is True
+        and delay is not None
+        and timer_s - TIMER_QUANTUM / 2 <= delay <= timer_s
+    )
+
+
+def timer_delay(seconds: float) -> float:
+    """``seconds`` rounded down to a whole second, never up: the delay set_live
+    writes. The bench has verified only whole-second delays (2026-12-12), so none
+    finer is written (fix round 1)."""
+    return float(math.floor(seconds))
+
+
+def due_text(wall: float) -> str:
+    """A wall time as set_live's notes show it: rounded up to the whole second, so
+    never earlier than the deadline it bounds, with its date unless it is today's
+    (fix round 1, Sol 1)."""
+    moment = time.localtime(math.ceil(wall))
+    if moment[:3] == time.localtime()[:3]:
+        return time.strftime("%H:%M:%S", moment)
+    return time.strftime("%Y-%m-%d %H:%M:%S", moment)
+
+
+def _timer_off_reason(seen: LiveSince | None) -> str:
+    """Why set_live credits no time live: what showed the channel's timer off (or
+    not on) last (fix round 2)."""
+    if seen is None:
+        return "this service hasn't seen its output timer on"
+    if seen.source == NONE_SET:
+        return 'its output timer was off: set_live turned it off (timer_s "none")'
+    if seen.source == SAW_OFF:
+        return "its output timer was off when this service last read it"
+    if seen.timer_on is False:
+        return "its output timer was off when this service first saw it live"
+    return "its output timer couldn't be read when this service first saw it live"
+
+
+def _cap_installed(cap: float | None, cap_on: bool | None, limit: float) -> bool:
+    """A cap that is on and at or below the bench limit, as the 2230 can hold it
+    (``cap_volts``: floored to QUANTUM, final review F20): installed, so output_on
+    leaves it (never loosened)."""
+    return cap_on is True and cap is not None and cap <= cap_volts(limit) + QUANTUM / 2
+
+
+def _expect_json(setpoints: dict[str, tuple[float, float]]) -> str:
+    """Setpoints as an output_on ``expect``, in JSON, so a refusal gives back exactly
+    what a call that the 2230's state allows would send."""
+    return json.dumps(
+        {name: {"volts": v, "amps": a} for name, (v, a) in setpoints.items()}
+    )
+
+
+def _timer_setting(timer_s: int | str) -> str:
+    """What output_on set a channel's timer to, as its notes say it."""
+    if timer_s == NO_TIMER:
+        return "off (timer_s none)"
+    return f"set to {timer_s} s (on)"
+
+
+def _timer_text(delay: float | None, on: bool | None) -> str:
+    state = "unreadable" if on is None else ("on" if on else "off")
+    return f"{_shown_number(delay, 's')} ({state})"
+
+
+def _described(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+def _found_notes(found: list[str]) -> list[str]:
+    return [f"found in the 2230's error queue before this call: {e}" for e in found]
+
+
+def _measured(channel: dict[str, Any]) -> Measured:
+    return Measured(volts=channel["volts"], amps=channel["amps"])
+
+
+def _timer(channel: dict[str, Any]) -> TimerState:
+    return TimerState(on=channel["timer_on"], delay_s=channel["timer_s"])
+
+
+# The snapshot
+
+_CHANNEL_FIELDS = (
+    "volts_set",
+    "amps_set",
+    "enabled",
+    "channel_output",
+    "live",
+    "volts",
+    "amps",
+    "vlimit",
+    "vlimit_on",
+    "timer_on",
+    "timer_s",
+)
+_SETTINGS_FIELDS = tuple(ChannelSettings.model_fields)
+_STATUS_FIELDS = tuple(
+    name for name in ChannelStatus.model_fields if name not in ("found_on", "no_timer")
+)
+
+
+def _blank_channel() -> dict[str, Any]:
+    channel: dict[str, Any] = dict.fromkeys(_CHANNEL_FIELDS)
+    channel["live"] = "unknown"
+    return channel
+
+
+def _blank() -> dict[str, Any]:
+    """A snapshot with nothing read: every channel unknown."""
+    return {
+        "observed_at": None,
+        "master": None,
+        "combine": None,
+        "posetup": None,
+        "selected": None,
+        "channels": {ch: _blank_channel() for ch in CHANNELS},
+    }
+
+
+def _settings(channel: dict[str, Any]) -> ChannelSettings:
+    return ChannelSettings(**{name: channel[name] for name in _SETTINGS_FIELDS})
+
+
+def _shown_bit(value: bool | None) -> str:
+    return "unreadable" if value is None else str(int(value))
+
+
+def _shown_number(value: float | None, unit: str) -> str:
+    return f"unreadable {unit}" if value is None else f"{value:g} {unit}"
+
+
+def _cap_text(volts: float | None, on: bool | None) -> str:
+    shown = "unreadable" if volts is None else f"{volts} V"
+    state = "unreadable" if on is None else ("on" if on else "off")
+    return f"{shown} ({state})"
+
+
+def _simulator(
+    unit: UnitConfig,
+    state_file: Path | None,
+    kill_after: str | None,
+    stall_after: str | None,
+) -> Sim2230:
+    """The unit's simulated 2230, with the bench's 10 Ω load on CH1 (Design 15),
+    answering *IDN? with the bench file's serial."""
+    return Sim2230(
+        loads={"CH1": 10.0},
+        state_file=state_file,
+        kill_after=kill_after,
+        stall_after=stall_after,
+        serial=unit.instrument_serial,
+    )
+
+
+class Keithley2230(Driver):
+    """The Keithley 2230-30-1. See the module docstring."""
+
+    model = "keithley2230"
+    idn_maker = "Keithley instruments"
+    idn_model = "2230-30-1"
+    firmware = frozenset({"1.15-1.03"})
+    vid = "05e6"
+    pid = "2230"
+    catalog_file = "keithley2230.json"
+    # Task 10: READ_STB fails with EIO on this firmware, so replies are read blind.
+    stb_mode = StbMode.NONE
+    output_bearing = True
+    # The owner's test, 2026-12-11: in remote mode every key but Menu is ignored, and
+    # Menu returns the 2230 to local.
+    local_key = "Menu"
+    predicates = frozenset({"selected_channel_live", "named_channel_live"})
+    simulator = _simulator
+
+    MODEL_MAX: ClassVar[dict[str, tuple[float, float]]] = MODEL_MAX
+    CHANNELS: ClassVar[tuple[ChannelName, ...]] = CHANNELS
+    QUANTUM: ClassVar[float] = QUANTUM
+    SETTLE_S: ClassVar[float] = SETTLE_S
+    OFF_VOLTS: ClassVar[float] = OFF_VOLTS
+    ChannelName: ClassVar[Any] = ChannelName
+
+    def __init__(
+        self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
+    ) -> None:
+        super().__init__(unit, sleep=sleep)
+        # Per write sequence, cleared by begin_write before its first I/O: the
+        # selection it found (end_write restores it), the selection last confirmed,
+        # and the combine mode it read.
+        self._found_selection: str | None = None
+        self._selected: str | None = None
+        self._combine: str | None = None
+        # R67/R69/R71: identity belongs to the physical connection. Combine proof
+        # belongs to the failing remote framing because the panel can change it
+        # in local. R72: a combine read counts only once the remote proof that
+        # follows it in the same framing has passed, so one read after the user
+        # pressed Menu never counts; until then it is pending.
+        self._evidence_transport: Transport | None = None
+        self._evidence_generation: int | None = None
+        self._identity_read: tuple[str, str] | None = None
+        self._combine_read: tuple[SequenceContext, str | None] | None = None
+        self._combine_pending: tuple[SequenceContext, str | None] | None = None
+        # Ruling R73 (I1): the framing that saw a sign of local mode (a selection that
+        # didn't confirm, a -200 after its remote proof, a failed takeover check).
+        # Recovery on it never clears on R67's evidence, and its proof promotes none.
+        # And the framing whose remote proof passed, for the -200 sign.
+        self._local_sign: SequenceContext | None = None
+        self._proven: SequenceContext | None = None
+        # Final review F5: the framing whose off check read every output off, which
+        # is recover's licence to clear. Dropped as a framing begins, before its
+        # SYSTEM:LOCAL, after which the panel is the user's, and on a sign of local
+        # mode (``_saw_local``). (``ctx.unit``'s ``off_verified`` keeps its
+        # item-level meaning: the worker ends a quarantine on it once bench_safe's
+        # item, which ends in local, is done.)
+        self._off_read: SequenceContext | None = None
+        # Remote while held (Design 5.2): whether this framing is in remote, having
+        # sent SYSTEM:REMOTE or found it still held (end_write returns to local
+        # only then), and the selection the 2230 was
+        # last left on in remote under a hold, which the takeover check selects
+        # again. Kept across connections: a replug doesn't leave remote.
+        self._entered = False
+        self._held_selection: str | None = None
+        # The sequence whose write framing is open: set once begin_write has passed,
+        # cleared by end_write (and by begin_write and recover), so a snapshot taken
+        # inside that sequence reads within it (``_reading``). Compared by identity:
+        # holding the context keeps it alive, so no later one can share its id.
+        self._framing: SequenceContext | None = None
+        # The standing notices about conditions, by key, so each can be withdrawn
+        # when its condition clears (``_condition``).
+        self._conditions: dict[str, str] = {}
+        # on_connect's sequence, while its set-up runs: a takeover its check finds
+        # stops its framing there, as a write's (final review F13, backlog 3).
+        self._connecting: SequenceContext | None = None
+        # A turn-off's sequence (``_turn_off``), while it runs: the one framing that
+        # enters remote once more after a takeover at its remote proof (backlog 4,
+        # the re-review's N3), so the user's Menu key never defeats a stop.
+        self._turning_off: SequenceContext | None = None
+        # When each live channel's output timer surely started counting, as far as
+        # this driver knows (``LiveSince``), for set_live's delay (bench 2026-12-12).
+        self._live_since: dict[str, LiveSince] = {}
+        # And what it knew before the 2230 was last in local mode, a hint only: if
+        # the channel stayed on since, its count had started by then. set_live
+        # refuses a change that the hint shows would switch it off at once (the
+        # owner's option B, fix round 1); it never counts a delay from one.
+        self._live_hints: dict[str, LiveSince] = {}
+        # The earliest reading this stretch that saw each channel live, whatever its
+        # timer (fix round 2): under the bench's model its count had started by then,
+        # so option B judges every delay by it. It becomes a hint at local mode.
+        self._live_first: dict[str, LiveSince] = {}
+
+    # The unit
+
+    def _same_connection(self, ctx: SequenceContext) -> bool:
+        return (
+            ctx.transport is not None
+            and ctx.transport is self._evidence_transport
+            and ctx.unit.generation == self._evidence_generation
+        )
+
+    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        if entry_id == "system.error":
+            # R73: in remote mode nothing this driver sends after its proof is
+            # refused with -200; a -200 then means the 2230 went to local.
+            if self._proven is ctx and _error_code(reply) == -200:
+                self._saw_local(ctx)
+            return
+        if entry_id not in (IDN_ENTRY, "instrument.combine"):
+            return
+        if not self._same_connection(ctx):
+            self._evidence_transport = ctx.transport
+            self._evidence_generation = ctx.unit.generation
+            self._identity_read = None
+            self._forget_combine()
+        if entry_id == IDN_ENTRY:
+            self._identity_read = None
+            try:
+                self._identity_read = self._check_identity(reply)
+            except ToolError:
+                pass  # A direct query still returns its reply. identify() raises.
+        else:
+            # R72: pending until a remote proof after it in this framing. A later
+            # read that disagrees with the proven one withdraws it: the mode changed,
+            # so the panel had the 2230 in local. One that agrees leaves it standing.
+            read = (ctx, _combine_mode(reply))
+            if self._combine_read is not None and self._combine_read != read:
+                self._combine_read = None
+            self._combine_pending = read
+
+    def _forget_combine(self) -> None:
+        """Drop the combine evidence: a framing starts, or the 2230 goes to local."""
+        self._combine_read = None
+        self._combine_pending = None
+
+    def _saw_local(self, ctx: SequenceContext) -> None:
+        """A sign that the 2230 was in local mode during this framing (ruling R73):
+        its R67 evidence is dropped, and none is proven for it from here. So is an
+        off reading taken before the sign (final review F5, backlog 2): the panel
+        may have turned outputs on since. One taken after it, in remote again, still
+        counts. And so is ``LiveSince``: the panel may have turned a channel off and
+        on again, restarting its count."""
+        self._forget_combine()
+        self._off_read = None
+        self._local_sign = ctx
+        self._forget_live(local=True)
+
+    def _forget_live(
+        self, names: Iterable[str] = CHANNELS, *, local: bool = False
+    ) -> None:
+        """Forget what this driver knew of when these channels' timers started
+        counting (``LiveSince``): the next reading that sees one live counts from
+        then, never earlier than its count truly started, so set_live's delay
+        counted from it may be early, never late. With ``local`` (the 2230 was, or
+        may have been, in local mode: its panel the user's), what it knew stays as a
+        hint (``_live_hints``: its earliest sighting this stretch, or an earlier
+        hint); otherwise (the channel seen off or unknown, or turned off) the hint
+        goes too."""
+        for name in names:
+            self._live_since.pop(name, None)
+            first = self._live_first.pop(name, None)
+            if not local:
+                self._live_hints.pop(name, None)
+            elif first is not None:
+                hint = self._live_hints.get(name)
+                if hint is None or first.at < hint.at:
+                    self._live_hints[name] = first
+
+    def _saw(
+        self, ctx: SequenceContext, name: str, live: OutputState, timer_on: bool | None
+    ) -> None:
+        """A reading of ``name`` just taken: live ("on"), it records the first time
+        this driver saw it so (``_live_first``), and the count's reference
+        (``_live_since``) unless it knows one, with its timer state then; a timer
+        read off on a channel counted from a timer on ends that reference (fix round
+        2: whether the 2230's count runs on while the timer is off is untested), so
+        the next set_live credits no time live. Off or unknown, it forgets (the
+        channel may come on again with a new count). The time is taken after the
+        reading, so the count started no later."""
+        if live != "on":
+            self._forget_live([name])
+            return
+        clock = ctx.clock()
+        source = SAW_TIMED if timer_on is True else SAW_LIVE
+        self._live_first.setdefault(name, LiveSince(clock, False, timer_on, source))
+        seen = self._live_since.get(name)
+        if seen is None:
+            self._live_since[name] = LiveSince(clock, False, timer_on, source)
+        elif timer_on is False and (seen.confirmed or seen.timer_on is True):
+            self._live_since[name] = LiveSince(clock, False, False, SAW_OFF)
+
+    def validate_unit(self, unit: UnitConfig) -> None:
+        """Limits for exactly CH1, CH2 and CH3, each within the channel's rating
+        (Review Focus 5), and wiring only for those channels."""
+        names = set(CHANNELS)
+        missing = sorted(names - unit.limits.keys())
+        extra = sorted(unit.limits.keys() - names)
+        if missing or extra:
+            problems = [f"no limits for {', '.join(missing)}"] if missing else []
+            if extra:
+                problems.append(f"limits for {', '.join(extra)}, which it doesn't have")
+            raise ConfigError(
+                f"unit {unit.name}: the 2230's limits must name exactly CH1, CH2 and"
+                f" CH3: {'; '.join(problems)}"
+            )
+        for channel in CHANNELS:
+            volts_max, amps_max = MODEL_MAX[channel]
+            limit = unit.limits[channel]
+            if limit.volts > volts_max:
+                raise ConfigError(
+                    f"unit {unit.name}: {channel}'s voltage limit, {limit.volts} V, is"
+                    f" above the 2230's maximum for {channel}, {volts_max} V"
+                )
+            if limit.amps > amps_max:
+                raise ConfigError(
+                    f"unit {unit.name}: {channel}'s current limit, {limit.amps} A, is"
+                    f" above the 2230's maximum for {channel}, {amps_max} A"
+                )
+        extra_wiring = sorted(unit.wiring.keys() - names)
+        if extra_wiring:
+            raise ConfigError(
+                f"unit {unit.name}: wiring names {', '.join(extra_wiring)}, which the"
+                " 2230 doesn't have: use CH1, CH2 and CH3"
+            )
+
+    # Write framing
+
+    def begin_write(
+        self, ctx: SequenceContext, *, turning_off: bool = False
+    ) -> list[str]:
+        """Enter remote and prove that settings take effect (module docstring), record
+        the selection, drain the error queue, and check the combine mode. Returns the
+        errors found from before this call. Refuses a combined mode unless
+        ``turning_off`` (also used by sequences that only read in remote).
+
+        With ``turning_off``, once remote is proven, a selection it can't prove is a
+        note, not a refusal (ruling R36(c)): the master's OUTPUT OFF needs no
+        selection, and each channel's own selection is verified where it is used.
+
+        **Remote while held** (Design 5.2; Task 31):
+
+        1. On a unit the user took back, a write is refused before any I/O
+           (``_taken_back``); turning off and reads go on.
+        2. On a unit Beamfind left in remote under a hold (``ctx.unit.remote`` is
+           ``"held"``), the takeover check (``_still_remote``) comes first. If the
+           user took the panel back, it is reported (``ctx.report_takeover``); a
+           write, and on_connect's set-up (F13), are then refused with nothing more
+           sent, and turning off and reads go on.
+        3. Unless the unit is still in remote, its mode is recorded ``"unknown"``,
+           and only then is SYSTEM:REMOTE sent. A held unit whose check passed is
+           sent none (ruling R76, D5): that would undo a Menu press made since the
+           check, which the remote proof (4) catches instead.
+        4. The combine mode is read between SYSTEM:REMOTE and the remote proof
+           (``*CLS``, then ``SYSTEM:ERROR?``), so it counts as R67 evidence only
+           once that proof has passed (ruling R72): a read after the user pressed
+           Menu never counts. A proof that fails on a held unit means the user
+           pressed Menu during this framing: a takeover. A write is then refused,
+           and a read fails; a turn-off (``_turning_off``) enters remote once more,
+           as in 3, and goes on (backlog 4: a Menu press never stops a stop).
+        5. After the proof, if ``ctx.remote_hold()`` is ``"held"``, the mode is
+           recorded ``"held"``, and the selection INSTRUMENT:SELECT? then reads is
+           the held selection.
+
+        Once it has passed, the sequence's framing is open (``_reading``) until
+        end_write. Write sequences don't nest: one begun inside its own open framing
+        raises RuntimeError before anything is sent or forgotten. (The framing is
+        closed by end_write, which clears it first, and by recover, so bench_safe's
+        reopen within its item begins again on the same context.)"""
+        if self._framing is ctx:
+            raise RuntimeError("write sequences don't nest")
+        self._found_selection = None
+        self._selected = None
+        self._combine = None
+        self._forget_combine()
+        self._local_sign = None
+        self._proven = None
+        self._off_read = None
+        self._framing = None
+        self._entered = False
+        # Turning off asks nothing here (M1: it never waits on the leases' lock).
+        if not turning_off and ctx.remote_hold() == "taken_back":
+            raise self._taken_back(ctx)
+        found: list[str] = []
+        still = False
+        if ctx.unit.remote == "held":
+            still, found = self._still_remote(ctx)
+            # On a unit the user took back, on_connect sets nothing (F13): its
+            # framing stops here, as a write's does, and it then only reads.
+            if not still and (not turning_off or self._connecting is ctx):
+                raise self._taken_back(ctx, errors=found)
+        if not still:
+            # Not proven in remote since the last framing: the panel may have turned
+            # a channel off and on again, restarting its timer's count unseen.
+            self._forget_live(local=True)
+        self._entered = True  # from here the 2230 is, or may be, in remote
+        # Backlog 4 (N3): the reply of a proof that failed on the user's Menu key,
+        # once a turn-off has entered remote again after it.
+        refused: str | None = None
+        while True:
+            if not still:
+                # Ruling R76 (D5): only a unit the check didn't prove in remote is
+                # sent SYSTEM:REMOTE. One that passed goes on in the mode it proved:
+                # sending it again would undo a Menu press made since the check,
+                # which the remote proof below catches instead (local *CLS queues
+                # -200).
+                ctx.record_remote("unknown")
+                ctx.send("system.remote")
+            found += self._drain_errors(ctx)
+            # Ruling R72: read inside the proof's bracket, so it counts only if the
+            # 2230 was in remote when it was read (a Menu press leaves local mode
+            # until the next SYSTEM:REMOTE, so the proof after it would fail).
+            combine_reply = ctx.query("instrument.combine")
+            self._combine = _combine_mode(combine_reply)
+            # The proof that remote took effect, using only queries the 2230
+            # answers in local mode (ruling R33): a setting refused there with -200.
+            ctx.send("common.cls")
+            reply = ctx.query("system.error").strip()
+            code = _error_code(reply)
+            if code == 0:
+                break
+            if still and code is not None:
+                # The takeover check passed moments ago and nothing since leaves
+                # remote mode, so only the Menu key can have put it in local.
+                ctx.report_takeover(
+                    "the 2230 left remote mode during the framing: *CLS was refused"
+                    f" after the takeover check passed (SYSTEM:ERROR? read {reply!r})"
+                )
+                if not turning_off:
+                    raise self._taken_back(ctx, errors=[*found, reply])
+                if self._turning_off is ctx:
+                    # Backlog 4 (N3): a turn-off finishes, as one on a unit already
+                    # taken back does (turning off still enters remote, then returns
+                    # to local): once, from "unknown", with SYSTEM:REMOTE and the
+                    # proof again. The takeover stands, and the Menu press is a sign
+                    # of local mode in this framing (R73): no R67 evidence from it.
+                    self._saw_local(ctx)
+                    refused, still = reply, False
+                    continue
+            raise self._unproven(still, refused, reply, found)
+        if refused is not None:
+            ctx.note(
+                "the user took the 2230's panel back during this call (its Menu key:"
+                f" *CLS was refused after the takeover check passed, {refused!r}), so"
+                " it entered remote mode once more to turn the outputs off, and"
+                " returns to local at the end; writes stay refused until the user"
+                " approves bench_reclaim"
+            )
+        pending = self._combine_pending
+        if pending is not None and pending[0] is ctx and self._local_sign is not ctx:
+            self._combine_read = pending  # proven read in remote (R72)
+        self._combine_pending = None
+        self._proven = ctx
+        held = ctx.remote_hold() == "held"
+        if held:
+            ctx.record_remote("held")
+        try:
+            current = self._current_selection(ctx)
+            self._found_selection = current
+            if held:
+                self._held_selection = current
+            # In local mode a selection is ignored, so reselecting the panel's own
+            # channel would prove nothing: move it away and back, each confirmed.
+            self._select(ctx, TOGGLE_VIA if current != TOGGLE_VIA else "CH1")
+            self._select(ctx, current)
+        except ToolError as e:
+            if not turning_off:
+                raise
+            ctx.note(
+                f"the 2230's channel selection wasn't proven ({e.what}); this sequence"
+                " only turns outputs off or reads, so it goes on: OUTPUT OFF needs no"
+                " selection, and each channel's selection is verified where it is used"
+            )
+        if self._combine != "NONE" and not turning_off:
+            raise ToolError(
+                f"the 2230 is in {self._combine or 'an unreadable'} mode"
+                f" (INSTRUMENT:COMBINE? read {combine_reply.strip()!r}): series,"
+                " parallel and track are refused, so only turning outputs off is"
+                " allowed",
+                unit=self.unit.name,
+                command="INSTRUMENT:COMBINE?",
+                errors=found,
+                next_step=(
+                    "set the 2230's panel back to independent outputs;"
+                    " supply_output_off and bench_safe still turn the outputs off"
+                ),
+            )
+        self._framing = ctx
+        return found
+
+    def end_write(self, ctx: SequenceContext) -> None:
+        """Restore the selection begin_write found, verified. Then, if a session
+        holds the unit (``ctx.remote_hold()``) and that selection is verified, stay
+        in remote: record ``"held"`` and keep the selection as the held selection.
+        Otherwise record ``"unknown"``, return to local, and record ``"local"``.
+
+        Before returning to local from a unit recorded "held", the takeover check
+        (ruling R73): the user may have pressed Menu during the body, and then a
+        restore that failed in local mode is all that shows it. If it fails, the
+        takeover is reported and nothing more is sent.
+
+        Copes with a begin_write that didn't finish: after one that sent nothing
+        (a takeover refusal), it sends nothing either; with no selection recorded it
+        only returns to local, which is harmless if remote was never entered. The
+        combine evidence ends with the framing (R67/R71)."""
+        self._framing = None
+        self._forget_combine()
+        if not self._entered:
+            return
+        found = self._found_selection
+        if found is not None and self._selected != found:
+            try:
+                self._select(ctx, found)
+            except ToolError as e:
+                ctx.note(
+                    f"the 2230's channel selection wasn't restored to {found}: {e}"
+                )
+        if (
+            found is not None
+            and self._selected == found
+            and ctx.remote_hold() == "held"
+        ):
+            ctx.record_remote("held")
+            self._held_selection = found
+            return
+        if ctx.unit.remote == "held":
+            # R73 (C1): left in remote under a hold, so the user may have pressed
+            # Menu (and Output) during the body: check before handing back, so the
+            # takeover is recorded rather than lost under SYSTEM:LOCAL.
+            still, found_errors = self._still_remote(ctx)
+            # Its drain read the body's own errors, which the worker's error read
+            # would otherwise have reported (R74, N1).
+            for error in found_errors:
+                ctx.note(
+                    f"found in the 2230's error queue at the end of this call: {error}"
+                )
+            if not still:
+                ctx.skip_error_collection()
+                return
+        self._return_to_local(ctx)
+
+    def _return_to_local(self, ctx: SequenceContext) -> None:
+        """SYSTEM:LOCAL, recorded "unknown" before and "local" after, so a failure in
+        between leaves the hand-back to finish it. The evidence for recover's clear
+        goes first, the combine mode's (R71) and the off reading's (final review
+        F5): in local the panel can change the mode and turn outputs on."""
+        self._forget_combine()
+        self._off_read = None
+        self._forget_live(local=True)  # there the panel can relight one unseen
+        ctx.record_remote("unknown")
+        ctx.send("system.local")
+        ctx.record_remote("local")
+
+    def _still_remote(self, ctx: SequenceContext) -> tuple[bool, list[str]]:
+        """The takeover check, on a unit Beamfind left in remote: read SYSTEM:ERROR?
+        until 0, select the held selection (CH3 if there is none), and read
+        SYSTEM:ERROR? again. Only 0 means it is still in remote: in local mode the
+        selection is refused with -200 and changes nothing (bench run 1). Otherwise
+        the user took the panel back (its Menu key or its power switch), which it
+        reports (``ctx.report_takeover``). Returns whether it is still in remote,
+        and what the first drain found (errors from before this call).
+
+        It doesn't read the selection back: the error code alone tells remote from
+        local, and begin_write confirms the selection right after."""
+        found, emptied = self._drain(ctx)
+        channel = self._held_selection or TOGGLE_VIA
+        ctx.send("instrument.select", {"channel": channel})
+        reply = ctx.query("system.error").strip()
+        if emptied and _error_code(reply) == 0:
+            return True, found
+        why = f"SYSTEM:ERROR? read {reply!r} after INSTRUMENT:SELECT {channel}"
+        if not emptied:
+            why += ", and the error queue didn't empty before it"
+        self._saw_local(ctx)
+        ctx.report_takeover(f"the 2230 was in local mode: {why}")
+        return False, found
+
+    def _unproven(
+        self, still: bool, refused: str | None, reply: str, found: list[str]
+    ) -> ToolError:
+        """begin_write's refusal when its remote proof failed (``reply``): after a
+        takeover check that passed (``still``, no SYSTEM:REMOTE sent), after the
+        turn-off's one re-entry (``refused``: the first proof's reply), or after
+        SYSTEM:REMOTE."""
+        errors = [*found, reply]
+        if still:
+            # No SYSTEM:REMOTE went out (R76, D5): the check had proved remote.
+            what = (
+                "the 2230 left remote mode after the takeover check passed: *CLS"
+                f" was refused (it left {reply!r} in its error queue)"
+            )
+            tried = "the takeover check, then *CLS, then SYSTEM:ERROR?"
+        elif refused is not None:
+            what = (
+                "the 2230 left remote mode after the takeover check passed (*CLS"
+                f" was refused, {refused!r}), and didn't enter remote mode again: a"
+                f" setting sent after SYSTem:REMote was refused (*CLS left {reply!r}"
+                " in its error queue)"
+            )
+            tried = (
+                "the takeover check, then *CLS and SYSTEM:ERROR?; then SYSTEM:REMOTE,"
+                " *CLS and SYSTEM:ERROR? once more"
+            )
+            errors = [*found, refused, reply]
+        else:
+            what = (
+                "the 2230 didn't enter remote mode: a setting sent after"
+                f" SYSTem:REMote was refused (*CLS left {reply!r} in its error"
+                " queue)"
+            )
+            tried = "SYSTEM:REMOTE, then *CLS, then SYSTEM:ERROR?"
+        return ToolError(
+            f"{what}, so nothing was written",
+            unit=self.unit.name,
+            command="*CLS",
+            tried=tried,
+            errors=errors,
+            next_step=(
+                f"{RETRY}; bench_safe tries again to turn the outputs off, and if"
+                " the 2230 stays in local mode its front panel's Output key does"
+            ),
+        )
+
+    def _taken_back(
+        self, ctx: SequenceContext, errors: Iterable[str] = ()
+    ) -> ToolError:
+        """A write's refusal on a unit the user took back: nothing more is sent,
+        and the worker leaves the error queue unread. A unit taken back for another
+        reason than its panel (the lease file set aside at start-up, final review
+        F14) is refused with that reason (``ctx.takeover_why``), not the panel's."""
+        ctx.skip_error_collection()
+        why = ctx.takeover_why
+        if why is None:
+            what = (
+                f"{TAKEN_BACK}: the 2230 is the user's at its front panel (its Menu"
+                " key or its power switch), so nothing was written"
+            )
+        else:
+            what = f"{TREATED_AS_TAKEN_BACK} ({why}), so nothing was written"
+        return ToolError(
+            what,
+            unit=self.unit.name,
+            errors=errors,
+            next_step=(
+                "writes are refused until the user approves bench_reclaim; turning"
+                " off still works (supply_output_off, bench_safe)"
+            ),
+        )
+
+    def hand_back(self, ctx: SequenceContext) -> None:
+        """The worker's hand-back, once nobody holds the unit (and at a clean stop).
+        On a unit left in remote under a hold, the takeover check first: if the user
+        took the panel back, that is reported and nothing more is sent. Otherwise
+        SYSTEM:LOCAL, recorded "unknown" before and "local" after, with what the
+        check's drain found as notes."""
+        found: list[str] = []
+        if ctx.unit.remote == "held":
+            still, found = self._still_remote(ctx)
+            if not still:
+                ctx.skip_error_collection()
+                return
+        self._return_to_local(ctx)
+        for error in found:
+            ctx.note(f"found in the 2230's error queue at the hand-back: {error}")
+
+    @contextmanager
+    def _reading(self, ctx: SequenceContext) -> Iterator[list[str]]:
+        """A sequence that reads in remote (owner question O1) and writes nothing but
+        the selection, which it restores: framed as a write sequence, so it returns
+        to local on every path, and with ``turning_off`` so that it works in, and
+        reports, a combined mode.
+
+        Inside this sequence's own open write framing (Task 20's command_set and
+        command_live take a snapshot before and after their command), remote is
+        already proven, the errors found already returned and the panel locked: it
+        reads within that framing, finding nothing, and then puts the selection back,
+        verified (ToolError otherwise), so what the sequence sends next goes to the
+        panel's channel. Its end_write returns to local."""
+        if self._framing is ctx:
+            yield []
+            found = self._found_selection
+            if found is not None and self._selected != found:
+                self._select(ctx, found)
+            return
+        with self.write_sequence(ctx, turning_off=True) as found:
+            yield found
+
+    def _select(self, ctx: SequenceContext, channel: str) -> None:
+        """Select ``channel`` and confirm it, else ToolError. A selection only frames
+        what the sequence reads or writes on the channel, and end_write puts the
+        panel's back, so it isn't the caller's write (``ctx.framing``): a call refused
+        after reading leaves no automatic lease, and no hold (Task 31)."""
+        with ctx.framing():
+            ctx.send("instrument.select", {"channel": channel})
+        self._selected = None
+        reply = ctx.query("instrument.select")
+        got = reply.strip()
+        self._selected = got if got in CHANNELS else None
+        if got != channel:
+            # R73: in remote a selection always takes (in a paired mode CH2's is
+            # ignored, but then there is no R67 evidence to drop).
+            self._saw_local(ctx)
+            raise ToolError(
+                f"{NO_SELECTION}: INSTRUMENT:SELECT? read {reply!r} after INSTRUMENT:"
+                f"SELECT {channel}",
+                unit=self.unit.name,
+                command=f"INSTRUMENT:SELECT {channel}",
+                next_step=f"{RETRY}; {STILL_OFF}",
+            )
+
+    def _current_selection(self, ctx: SequenceContext) -> str:
+        reply = ctx.query("instrument.select")
+        current = reply.strip()
+        if current not in CHANNELS:
+            raise ToolError(
+                f"INSTRUMENT:SELECT? read {reply!r}, not a channel",
+                unit=self.unit.name,
+                command="INSTRUMENT:SELECT?",
+                next_step=f"{RETRY}; {STILL_OFF}",
+            )
+        self._selected = current
+        return current
+
+    def _on_channel[T](
+        self, ctx: SequenceContext, channel: str, read: Callable[[], T]
+    ) -> T:
+        """``read()`` with ``channel`` selected, then the selection put back."""
+        current = self._current_selection(ctx)
+        if current == channel:
+            return read()
+        self._select(ctx, channel)
+        result = read()
+        self._select(ctx, current)
+        return result
+
+    # Reading
+
+    def _drain_errors(self, ctx: SequenceContext) -> list[str]:
+        """Read ``SYSTEM:ERROR?`` until code 0, or ERROR_QUEUE_MAX entries."""
+        return self._drain(ctx)[0]
+
+    def _drain(self, ctx: SequenceContext) -> tuple[list[str], bool]:
+        """``_drain_errors``, and whether it reached code 0."""
+        found: list[str] = []
+        for _ in range(ERROR_QUEUE_MAX):
+            reply = ctx.query("system.error").strip()
+            code = _error_code(reply)
+            if code == 0:
+                return found, True
+            if code is None:
+                found.append(
+                    f"the 2230's error queue gave {reply!r}, which isn't an error"
+                    " entry; it wasn't read further"
+                )
+                return found, False
+            found.append(reply)
+        found.append(
+            f"read {ERROR_QUEUE_MAX} entries from the 2230's error queue without"
+            " reaching its end; the rest weren't read"
+        )
+        return found, False
+
+    def _channel_live(self, ctx: SequenceContext, master: bool | None) -> OutputState:
+        """The selected channel's state, from its two state readings."""
+        enabled = _bit(ctx.query("output.enable"))
+        channel_output = _bit(ctx.query("channel.output"))
+        return live_verdict(master, enabled, channel_output)
+
+    def _read_settings(
+        self,
+        ctx: SequenceContext,
+        master: bool | None,
+        channel: dict[str, Any],
+        name: str,
+    ) -> None:
+        """Fill ``channel`` from the selected channel, ``name``'s, readings, as they
+        come; then note whether it was seen live (``_saw``)."""
+        channel["volts_set"] = _number(ctx.query("source.voltage"))
+        channel["amps_set"] = _number(ctx.query("source.current"))
+        channel["enabled"] = _bit(ctx.query("output.enable"))
+        channel["channel_output"] = _bit(ctx.query("channel.output"))
+        channel["live"] = live_verdict(
+            master, channel["enabled"], channel["channel_output"]
+        )
+        channel["vlimit"] = _number(ctx.query("voltage.limit"))
+        channel["vlimit_on"] = _bit(ctx.query("voltage.limit.state"))
+        channel["timer_on"] = _bit(ctx.query("output.timer"))
+        channel["timer_s"] = _number(ctx.query("output.timer.delay"))
+        self._saw(ctx, name, channel["live"], channel["timer_on"])
+
+    def _read_channels(
+        self, ctx: SequenceContext, snap: dict[str, Any], master: bool | None
+    ) -> None:
+        for name in CHANNELS:
+            if name == "CH2" and self._combine in PAIRED_MODES:
+                continue  # it has no independent selection (bench 2026-12-11 16:23Z)
+            self._select(ctx, name)
+            self._read_settings(ctx, master, snap["channels"][name], name)
+
+    def _read_state(
+        self, ctx: SequenceContext, snap: dict[str, Any], *, posetup: bool = False
+    ) -> None:
+        """Fill ``snap``: the master, the combine mode begin_write read, POSetup if
+        asked, and every channel's settings, each with a verified selection."""
+        snap["selected"] = self._found_selection
+        snap["combine"] = self._combine
+        snap["master"] = master = _bit(ctx.query("output.state"))
+        if posetup:
+            snap["posetup"] = _word(ctx.query("system.posetup"))
+        self._read_channels(ctx, snap, master)
+
+    def _store(self, ctx: SequenceContext, snap: dict[str, Any] | None) -> None:
+        """Make ``snap`` the unit's snapshot; drop each channel seen off from
+        ``turned_on_by``. Both are replaced, never changed, so a reader on another
+        thread never sees one change.
+
+        A sequence starts its snapshot once ``begin_write`` has passed, and stores
+        it however it ends, with whatever it couldn't read unknown. One that stopped
+        before (None) has read and written nothing on a channel, so the unit's last
+        snapshot stands."""
+        if snap is None:
+            return
+        snap["observed_at"] = time.time()
+        ctx.unit.snapshot = snap
+        ctx.unit.snapshot_at = snap["observed_at"]
+        self._clear_cap_conditions(ctx, snap)
+        off = {ch for ch, c in snap["channels"].items() if c["live"] == "off"}
+        if off & ctx.unit.turned_on_by.keys():
+            ctx.unit.turned_on_by = {
+                ch: op for ch, op in ctx.unit.turned_on_by.items() if ch not in off
+            }
+
+    @staticmethod
+    def _notice(ctx: SequenceContext, text: str) -> None:
+        """A standing report for status and bench_status, once: the records of
+        changes, which stay for the life of the service."""
+        ctx.edit_notices(
+            lambda notices: notices if text in notices else [*notices, text]
+        )
+
+    def _condition(self, ctx: SequenceContext, key: str, text: str) -> None:
+        """A notice about a condition, standing until ``_clear(key)``; a new text for
+        the same key replaces the old. The list is replaced, never changed."""
+        old = self._conditions.get(key)
+        self._conditions[key] = text
+
+        def edit(notices: list[str]) -> list[str]:
+            if old is not None and old != text and old in notices:
+                notices.remove(old)
+            if text not in notices:
+                notices.append(text)
+            return notices
+
+        ctx.edit_notices(edit)
+
+    def _clear(self, ctx: SequenceContext, key: str) -> None:
+        """Withdraw the condition notice ``key``, if it stands: its condition cleared."""
+        old = self._conditions.pop(key, None)
+        if old is not None:
+            ctx.edit_notices(lambda notices: [n for n in notices if n != old])
+
+    def _clear_cap_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
+        """Withdraw each channel's cap notices once a reading shows them cleared: a
+        cap installed (on, at or below the bench limit) clears "not installed"; one
+        no longer tighter than the bench file clears "kept"."""
+        for name, channel in snap["channels"].items():
+            cap, cap_on = channel["vlimit"], channel["vlimit_on"]
+            if cap is None or cap_on is None:
+                continue
+            limit = cap_volts(self.unit.limits[name].volts)
+            if cap_on and cap <= limit:
+                self._clear(ctx, f"cap-skipped:{name}")
+            if not (cap_on and cap < limit):
+                self._clear(ctx, f"cap-kept:{name}")
+
+    # Hooks the worker calls
+
+    def on_connect(self, ctx: SequenceContext) -> None:
+        """A connection generation's protective set-up (brief: on_connect).
+
+        Takes stock, installs each channel's cap from the bench file where that only
+        tightens it and the channel reads off, drains the error queue, and records
+        each change in the unit's notices. Never sends any OUTPUT:PON form (ruling
+        R26) or a POSetup setting, and gives no power-on notice: the 2230-30-1 always
+        powers up with its outputs off (ruling R45).
+
+        It fails only on a transport fault (ruling R36(a)): the worker refuses every
+        call that writes while on_connect fails, supply_output_off included. So a
+        combined mode, a channel whose state is unknown, a cap it can't read or
+        install, or any other refusal skips what it affects, with a notice that
+        stands until a later reading shows the condition cleared. The writes that
+        depend on them refuse on their own (configure, check_limits, output_on).
+
+        **On a unit the user took back** (``ctx.taken_back``, or a takeover its own
+        check finds; final review F13, backlog 3) it only reads
+        (``_take_stock_in_local``): no SYSTEM:REMOTE, no cap, nothing set. The caps
+        wait for the re-check that runs it again before the first write once the
+        user approves bench_reclaim. Its notice says they wait for the first write
+        once the unit isn't taken back, not for bench_reclaim: it stands until that
+        write, past the reclaim, and a reconnect in between makes it again.
+        """
+        self._clear(ctx, "connect")
+        if ctx.taken_back or not self._set_up(ctx):
+            self._take_stock_in_local(ctx)
+
+    def _set_up(self, ctx: SequenceContext) -> bool:
+        """on_connect's set-up (its docstring). Returns False when its takeover check
+        found the panel the user's, or its remote proof failed on a unit taken back
+        in its framing: it stopped there, before its readings and any cap."""
+        snap = None
+        self._connecting = ctx
+        try:
+            # Framed as turning off: a combined mode is reported, not refused.
+            with self.write_sequence(ctx, turning_off=True) as found:
+                snap = _blank()
+                if found:
+                    self._condition(
+                        ctx,
+                        "connect-errors",
+                        "on connecting, the 2230's error queue held: "
+                        + "; ".join(found),
+                    )
+                snap["selected"] = self._found_selection
+                snap["combine"] = self._combine
+                snap["master"] = master = _bit(ctx.query("output.state"))
+                snap["posetup"] = _word(ctx.query("system.posetup"))
+                for name in CHANNELS:
+                    try:
+                        self._select(ctx, name)
+                        self._read_settings(ctx, master, snap["channels"][name], name)
+                    except ToolError:
+                        snap["channels"][name] = _blank_channel()  # unknown
+                for name in CHANNELS:
+                    self._install_cap(ctx, name, snap)
+                errors = self._drain_errors(ctx)
+                if errors:
+                    self._condition(
+                        ctx,
+                        "cap-errors",
+                        "installing the 2230's caps left in its error queue: "
+                        + "; ".join(errors),
+                    )
+        except ToolError as e:
+            if snap is None and ctx.taken_back:
+                return False
+            self._condition(
+                ctx,
+                "connect",
+                f"on connecting, the 2230's protections weren't all checked: {e.what};"
+                f" any cap not installed waits for the next connection; {STILL_OFF}",
+            )
+        finally:
+            self._connecting = None
+            self._store(ctx, snap)
+        return True
+
+    def _take_stock_in_local(self, ctx: SequenceContext) -> None:
+        """on_connect on a unit the user took back (final review F13, backlog 3): it
+        reads only what the 2230 answers in local mode (Task 30's local-queries run,
+        bench 2026-12-11 16:17Z) and sets nothing, so the panel stays the user's.
+        Local mode refuses a selection, so the panel's own channel is read in full
+        and the others stay unknown. The notice stands until the next on_connect."""
+        snap = _blank()
+        try:
+            snap["master"] = master = _bit(ctx.query("output.state"))
+            snap["combine"] = _combine_mode(ctx.query("instrument.combine"))
+            snap["posetup"] = _word(ctx.query("system.posetup"))
+            selected = ctx.query("instrument.select").strip()
+            if selected in CHANNELS:
+                snap["selected"] = selected
+                self._read_settings(ctx, master, snap["channels"][selected], selected)
+        finally:
+            self._store(ctx, snap)
+        self._condition(
+            ctx,
+            "connect",
+            f"{CONNECTED_TAKEN_BACK}: it had been taken back, and no write had"
+            " re-checked it since, so its caps weren't checked. They are checked,"
+            " and installed where that only tightens them, before the first write"
+            " once it is no longer taken back",
+        )
+
+    def _install_cap(
+        self, ctx: SequenceContext, name: str, snap: dict[str, Any]
+    ) -> None:
+        """Install ``name``'s cap if that only tightens it and the channel reads off;
+        otherwise leave it, with a notice saying why (ruling R36(a)). The cap is the
+        bench limit floored to the 2230's resolution (``cap_volts``, F20)."""
+        channel = snap["channels"][name]
+        bench = self.unit.limits[name].volts
+        limit = cap_volts(bench)
+        cap, cap_on = channel["vlimit"], channel["vlimit_on"]
+        skipped = f"cap-skipped:{name}"
+        live_text = f"{name} is on: its cap isn't installed until it's off"
+        later = "it is installed at the next connection or output_on"
+        unknown_text = (
+            f"{name}'s cap wasn't installed at connect (its state was unknown: its"
+            f" readings were missing or contradicted each other); {later}"
+        )
+        if cap_on is True and cap is not None and cap <= limit:
+            if cap < limit:
+                self._condition(
+                    ctx,
+                    f"cap-kept:{name}",
+                    f"{name} cap {cap} V on the 2230 is tighter than the bench file's"
+                    f" {bench} V; kept",
+                )
+            return
+        if self._combine != "NONE":
+            mode = self._combine or "an unreadable combine"
+            self._condition(
+                ctx,
+                skipped,
+                f"{name}'s cap wasn't installed at connect (the 2230 was in {mode}"
+                f" mode); {later}",
+            )
+            return
+        if channel["live"] == "on":
+            self._condition(ctx, skipped, live_text)
+            return
+        if channel["live"] != "off":
+            self._condition(ctx, skipped, unknown_text)
+            return
+        if cap is None or cap_on is None:
+            self._condition(
+                ctx,
+                skipped,
+                f"{name}'s cap couldn't be read, so it wasn't written: writing it could"
+                " loosen it",
+            )
+            return
+        # Read the channel's state again just before writing (Design 9.1).
+        try:
+            self._select(ctx, name)
+        except ToolError as e:
+            self._condition(ctx, skipped, f"{name}'s cap isn't installed: {e.what}")
+            return
+        live = self._channel_live(ctx, _bit(ctx.query("output.state")))
+        if live != "off":
+            self._condition(ctx, skipped, live_text if live == "on" else unknown_text)
+            return
+        ctx.send("voltage.limit", {"volts": limit})
+        ctx.send("voltage.limit.state", {"state": True})
+        got = _number(ctx.query("voltage.limit"))
+        got_on = _bit(ctx.query("voltage.limit.state"))
+        channel["vlimit"], channel["vlimit_on"] = got, got_on
+        if got is None or abs(got - limit) > QUANTUM / 2 or got_on is not True:
+            self._condition(
+                ctx,
+                skipped,
+                f"{name}'s cap read back {_cap_text(got, got_on)} after writing"
+                f" {limit} V (on), so it may not be installed",
+            )
+            return
+        self._clear(ctx, skipped)
+        self._notice(
+            ctx, f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(got, got_on)}"
+        )
+
+    def snapshot(self, ctx: SequenceContext) -> dict:
+        """The master, combine, POSetup, the selection, and each channel's settings,
+        read in remote, with the selection restored; also stored as the unit's. On
+        its own it frames itself; inside an open write sequence it reads within it
+        (``_reading``)."""
+        snap = None
+        try:
+            with self._reading(ctx):
+                snap = _blank()
+                self._read_state(ctx, snap, posetup=True)
+        finally:
+            self._store(ctx, snap)
+        return snap
+
+    def collect_errors(self, ctx: SequenceContext) -> list[str]:
+        """Drain the error queue: until code 0 or 32 entries, noting a truncation.
+        After a clear that dropped a reply, ``-410, "Query INTERRUPTED"`` is expected."""
+        return self._drain_errors(ctx)
+
+    def busy_reasons(self, state: UnitState) -> list[str]:
+        """Why the unit isn't idle, from its snapshot alone: "CHn on" or "CHn
+        unknown" for each channel so recorded (no snapshot is all unknown), and the
+        health when it isn't OK."""
+        snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
+        channels = snapshot.get("channels") or {}
+        reasons = []
+        for name in CHANNELS:
+            entry = channels.get(name)
+            live = entry.get("live") if isinstance(entry, dict) else None
+            if live == "on":
+                reasons.append(f"{name} on")
+            elif live != "off":
+                reasons.append(f"{name} unknown")
+        if state.health is not Health.OK:
+            reasons.append(f"health {state.health}")
+        return reasons
+
+    def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
+        """After ambiguous I/O, clear only with every output verified off in this
+        sequence's framing, before it returned to local (final review F5: after
+        SYSTEM:LOCAL the panel is the user's), or with the R67 identity read on this
+        connection and independent mode read in this sequence's remote framing,
+        proven in remote by the *CLS check after it (R69, R72; bench 2026-12-11
+        16:45Z and 16:46Z), and no sign of local mode since in this framing: a
+        selection that didn't confirm, a -200 after the proof, or a failed takeover
+        check (ruling R73). Otherwise quarantine without I/O. After clearing,
+        identify and read in remote.
+
+        The residual case, accepted by R73 for now and to be settled on the bench:
+        between two such signs the user presses Menu, changes the combine mode at
+        the panel, and a reply is lost (by itself: every query this driver sends
+        answers in local mode). Recovery then clears on the framing's proven NONE,
+        in a combined mode. Nothing can be sent before the clear to see it.
+        On the verified-off path, the master must still read off. A successful
+        read stores a fresh snapshot. A device lost during recovery is handled
+        by the worker. Other failures wedge the connection.
+
+        It runs on the failed sequence's own context, whose end_write was skipped,
+        so that sequence's framing is closed first: recovery's reads frame
+        themselves, entering remote again (ruling R33)."""
+        self._framing = None
+        self._forget_live()  # what the 2230 did meanwhile is unknown
+        if error.command == "*IDN?":
+            self._identity_read = None  # the failed query had no reply to observe
+        # F5: this framing's off reading, not yet ended by its SYSTEM:LOCAL; and
+        # still the item's (the worker drops it with a stale connection).
+        off_verified = ctx.unit.off_verified and self._off_read is ctx
+        if not off_verified and not (
+            self._same_connection(ctx)
+            and self._identity_read == LIVE_CLEAR_IDENTITY
+            and self._combine_read == (ctx, "NONE")
+            and self._local_sign is not ctx
+        ):
+            self._condition(
+                ctx,
+                "quarantine",
+                QUARANTINE_NOTICE.format(
+                    since=time.strftime("%H:%M:%S"), call=ctx.unit.busy or "a call"
+                ),
+            )
+            self._store(ctx, _blank())
+            return Health.QUARANTINED
+        earlier = self._found_selection
+        snap = _blank()
+        try:
+            transport = ctx.transport
+            if transport is None:
+                raise ToolError("the transport isn't open", unit=self.unit.name)
+            transport.clear(ctx.deadline)
+            if off_verified:
+                ctx.note(
+                    "recovery sent the 2230 a USBTMC clear: every output had been"
+                    " read off in this sequence"
+                )
+            else:
+                ctx.note(
+                    "recovery sent the 2230 a USBTMC clear with outputs possibly on:"
+                    " on firmware 1.15-1.03 in independent mode, the bench showed"
+                    " that a clear leaves live outputs unchanged (2026-12-11 16:45Z"
+                    " and 16:46Z)"
+                )
+            # Identity before any write after the clear.
+            self.identify(ctx)
+            with self._reading(ctx):
+                if earlier is not None:
+                    self._found_selection = earlier  # put the panel's back at the end
+                reply = ctx.query("output.state")
+                snap["master"] = master = _bit(reply)
+                if master is None or (off_verified and master):
+                    expected = "0" if off_verified else "0 or 1"
+                    raise ToolError(
+                        f"after the clear, OUTPUT? read {reply.strip()!r},"
+                        f" expected {expected}",
+                        unit=self.unit.name,
+                    )
+                snap["combine"] = self._combine
+                snap["selected"] = self._found_selection
+                self._read_channels(ctx, snap, master)
+        except DeviceGone:
+            raise
+        except Exception as e:  # noqa: BLE001 - report failed recovery as WEDGED
+            ctx.note(f"recovery failed: {type(e).__name__}: {e}")
+            self._store(ctx, _blank())
+            return Health.WEDGED
+        self._store(ctx, snap)
+        if not off_verified:
+            self._clear(ctx, "quarantine")
+        return Health.OK
+
+    def make_safe(self, ctx: SequenceContext) -> SafeReport:
+        """bench_safe on a healthy unit: the master off, verified."""
+        return self._turn_off(ctx, None)
+
+    def emergency_off(self, ctx: SequenceContext) -> SafeReport:
+        """bench_safe on a quarantined or wedged unit (ledger ruling R1): a USBTMC
+        clear, the identity check (which raises before any write on a mismatch),
+        then the master off, verified, in remote. No on_connect and no replay.
+
+        It also runs as bench_safe's escalation (ruling R76, D3), on the context
+        whose make_safe met ambiguous I/O and whose end_write was skipped: that
+        framing is closed first, as recover closes it."""
+        self._framing = None
+        transport = ctx.transport
+        if transport is None:
+            raise ToolError("the transport isn't open", unit=self.unit.name)
+        transport.clear(ctx.deadline)
+        ctx.note("bench_safe sent the 2230 a USBTMC clear before turning it off")
+        self.identify(ctx)
+        return self._turn_off(ctx, None)
+
+    def live_predicates(
+        self, ctx: SequenceContext, parsed: ParsedCommand
+    ) -> dict[str, bool]:
+        """The predicates ``parsed``'s form refuses on, read now: whether the
+        selected channel (a fresh INSTRUMENT:SELECT?) and the channel an APPLy names
+        are live. One it can't read is left out, which refuses."""
+        wanted = set(parsed.form.refuse_when) & self.predicates
+        found: dict[str, bool] = {}
+        if not wanted:
+            return found
+        master = _bit(ctx.query("output.state"))
+        if "selected_channel_live" in wanted:
+            selected = ctx.query("instrument.select").strip()
+            if selected in CHANNELS:
+                self._selected = selected
+                live = self._channel_live(ctx, master)
+                if live != "unknown":
+                    found["selected_channel_live"] = live == "on"
+        channel = parsed.args.get("channel")
+        if "named_channel_live" in wanted and channel in CHANNELS:
+            live = self._on_channel(
+                ctx, channel, lambda: self._channel_live(ctx, master)
+            )
+            if live != "unknown":
+                found["named_channel_live"] = live == "on"
+        return found
+
+    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """APPLy selects the channel it names, so the selection last confirmed is
+        forgotten before a direct set form goes out. The after-snapshot confirms it
+        again and puts the panel's back; if the sequence fails before that, end_write
+        still puts it back (Task 20's review)."""
+        self._selected = None
+
+    def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Refuse a value above the lower of the bench file's limit and the 2230's
+        active cap, for the channel it targets: the one it names, or the selected
+        one. Both the value sent and the value the 2230 holds (QUANTUM) are
+        checked. A channel its timer turned off with its enable and the master still
+        on is set as any channel that is off: a setpoint write doesn't turn it back
+        on (bench 2026-12-12 13:10:54Z, relight), so the final fix wave's refusal
+        (ruling R76, D7) is lifted."""
+        safety = [
+            arg for arg in parsed.form.args if arg.safety and arg.name in parsed.args
+        ]
+        if not safety:
+            return
+        channel = parsed.args.get("channel")
+        if channel is None:
+            channel = self._current_selection(ctx)
+        if channel not in CHANNELS:
+            raise ToolError(
+                f"{parsed.text!r} targets {channel!r}, not one of the 2230's channels",
+                unit=self.unit.name,
+                command=parsed.text,
+                next_step=STILL_OFF,
+            )
+        limit = self.unit.limits[channel]
+        problems = []
+        for arg in safety:
+            value = parsed.args[arg.name]
+            if arg.unit == "V":
+                ceiling, what = self._volts_ceiling(ctx, channel, parsed.text)
+            elif arg.unit == "A":
+                ceiling, what = limit.amps, f"{channel}'s limit, {limit.amps} A"
+            else:
+                raise ToolError(
+                    f"{parsed.text!r} sets {arg.name}, which the 2230 driver doesn't"
+                    " check against the bench file's limits",
+                    unit=self.unit.name,
+                    command=parsed.text,
+                    next_step=f"use the unit's typed tools; {STILL_OFF}",
+                )
+            if max(value, quantized(value)) > ceiling:
+                problems.append(f"{channel}: {value:g} {arg.unit} is above {what}")
+        if problems:
+            raise ToolError(
+                "; ".join(problems),
+                unit=self.unit.name,
+                command=parsed.text,
+                next_step=(
+                    "raise the bench file's limit with the user, or ask for less;"
+                    f" {STILL_OFF}"
+                ),
+            )
+
+    def _volts_ceiling(
+        self, ctx: SequenceContext, channel: str, command: str
+    ) -> tuple[float, str]:
+        """The most ``channel`` may be set to: the bench limit, or the 2230's active
+        cap if lower, read now."""
+        bench = self.unit.limits[channel].volts
+
+        def read_cap() -> tuple[float | None, bool | None]:
+            return (
+                _number(ctx.query("voltage.limit")),
+                _bit(ctx.query("voltage.limit.state")),
+            )
+
+        cap, cap_on = self._on_channel(ctx, channel, read_cap)
+        if cap_on is None or (cap_on and cap is None):
+            raise ToolError(
+                f"{channel}'s cap on the 2230 couldn't be read, so {command!r} isn't"
+                " checked against it",
+                unit=self.unit.name,
+                command=command,
+                next_step=f"{RETRY}; {STILL_OFF}",
+            )
+        if cap_on and cap is not None and cap < bench:
+            return cap, f"the 2230's cap on {channel}, {cap} V"
+        return bench, f"{channel}'s limit, {bench} V"
+
+    # Turning off
+
+    def _turn_off(self, ctx: SequenceContext, channels: list[str] | None) -> SafeReport:
+        """make_safe and output_off (brief steps 1 to 6): the master off (None), or
+        each channel's two controls off; after SETTLE_S, each channel's verdict.
+        Framed as a turn-off (``_turning_off``): a takeover at its remote proof
+        doesn't stop it (backlog 4)."""
+        snap = None
+        self._turning_off = ctx
+        try:
+            with self.write_sequence(ctx, turning_off=True) as found:
+                snap = _blank()
+                snap["selected"] = self._found_selection
+                snap["combine"] = self._combine
+                not_turned_off: dict[str, str] = {}
+                self._forget_live(CHANNELS if channels is None else channels)
+                if channels is None:
+                    ctx.send("output.state", {"state": False})
+                else:
+                    # How the two controls relate is a bench question (Task 30), so
+                    # both are sent; CHANNEL:OUTPUT is only ever sent OFF. A channel
+                    # whose selection fails is skipped, not the rest (R36(d)).
+                    for name in channels:
+                        try:
+                            self._select(ctx, name)
+                        except ToolError as e:
+                            not_turned_off[name] = e.what
+                            ctx.note(
+                                f"{name} wasn't turned off: {e.what}; {MASTER_OFF}"
+                            )
+                            continue
+                        ctx.send("channel.output", {"state": False})
+                        ctx.send("output.enable", {"enable": 0})
+                self.sleep(SETTLE_S)
+                outputs, details = self._off_check(ctx, snap, not_turned_off)
+                report = SafeReport(
+                    unit=self.unit.name, outputs=outputs, details=details, errors=found
+                )
+        finally:
+            self._turning_off = None
+            self._store(ctx, snap)
+        return report
+
+    def _off_check(
+        self,
+        ctx: SequenceContext,
+        snap: dict[str, Any],
+        not_turned_off: dict[str, str],
+    ) -> tuple[dict[str, OutputState], dict[str, str]]:
+        """Read the master, and each channel's two state readings and measured volts
+        and amps; give each channel its verdict. Every channel off sets
+        ``off_verified``.
+
+        A channel whose selection failed, here or when turning it off
+        (``not_turned_off``), is judged by the master and its voltage alone (ruling
+        R37; the brief's step 4): off if the master reads 0 and it measures below
+        OFF_VOLTS, else unknown. The voltage measurement uses ALL in Series or
+        Parallel (R37, bench 2026-12-11 16:23:51Z), since a standalone CH2 voltage
+        query is unanswered there. CH2's current is unknown in those modes (R71).
+        A failed selection does not stop the other checks (ruling R36(d))."""
+        snap["master"] = master = _bit(ctx.query("output.state"))
+        combined_volts = None
+        if self._combine in PAIRED_MODES:
+            combined_volts = _numbers(
+                ctx.query("measure.voltage", {"channel": "ALL"}), len(CHANNELS)
+            )
+        outputs: dict[str, OutputState] = {}
+        details: dict[str, str] = {}
+        for index, name in enumerate(CHANNELS):
+            channel = snap["channels"][name]
+            failed = None
+            if name in not_turned_off:
+                failed = f"it wasn't turned off by itself: {not_turned_off[name]}"
+            try:
+                self._select(ctx, name)
+            except ToolError as e:
+                failed = failed or f"its selection failed: {e.what}"
+            else:
+                channel["enabled"] = _bit(ctx.query("output.enable"))
+                channel["channel_output"] = _bit(ctx.query("channel.output"))
+            channel["volts"] = (
+                combined_volts[index]
+                if combined_volts is not None
+                else _number(ctx.query("measure.voltage", {"channel": name}))
+            )
+            if combined_volts is None or name != "CH2":
+                channel["amps"] = _number(
+                    ctx.query("measure.current", {"channel": name})
+                )
+            verdict, reason = off_verdict(
+                master,
+                channel["enabled"],
+                channel["channel_output"],
+                channel["volts"],
+            )
+            if failed is not None:
+                if verdict == "off" and master is False:
+                    reason = f"{failed}; off by the master and its voltage ({reason})"
+                else:
+                    verdict = "unknown"
+                    reason = (
+                        f"{failed}; not off by the master and its voltage ({reason});"
+                        f" {MASTER_OFF}"
+                    )
+            channel["live"] = outputs[name] = verdict
+            if verdict != "on":
+                self._forget_live([name])
+            details[name] = (
+                f"{verdict}, {reason}: OUTPUT? {_shown_bit(master)}, OUTPUT:ENABLE?"
+                f" {_shown_bit(channel['enabled'])}, CHANNEL:OUTPUT?"
+                f" {_shown_bit(channel['channel_output'])}; measured"
+                f" {_shown_number(channel['volts'], 'V')},"
+                f" {_shown_number(channel['amps'], 'A')}"
+            )
+        if all(verdict == "off" for verdict in outputs.values()):
+            ctx.unit.off_verified = True
+            self._off_read = ctx  # recover's licence, until this framing's LOCAL
+            self._clear(ctx, "quarantine")
+        return outputs, details
+
+    # Configure
+
+    def _configure(
+        self, ctx: SequenceContext, wanted: dict[str, Setpoints]
+    ) -> ConfigureResult:
+        """configure (brief): checks every channel before writing any, then writes
+        and reads back."""
+        snap = None
+        try:
+            with self.write_sequence(ctx) as found:
+                snap = _blank()
+                self._read_state(ctx, snap)
+                before = {name: _settings(snap["channels"][name]) for name in wanted}
+                plan = self._plan(snap, wanted)
+                # Each channel written reads unknown until it is read back.
+                marked = copy.deepcopy(snap)
+                for name in plan:
+                    marked["channels"][name] = _blank_channel()
+                self._store(ctx, marked)
+                snap = marked
+                for name in CHANNELS:
+                    if name not in plan:
+                        continue
+                    volts, amps, enabled = plan[name]
+                    self._select(ctx, name)
+                    if enabled is False:
+                        ctx.send("channel.output", {"state": False})
+                        ctx.send("output.enable", {"enable": 0})
+                    if volts is not None:
+                        ctx.send("source.voltage", {"volts": volts})
+                    if amps is not None:
+                        ctx.send("source.current", {"amps": amps})
+                    if enabled is True:  # last, and only with the master read off now
+                        reply = ctx.query("output.state")
+                        if _bit(reply) is not False:
+                            raise ToolError(
+                                f"OUTPUT? read {reply.strip()!r} just before enabling"
+                                f" {name}: with the master on, enabling it would turn"
+                                " it on, so it wasn't enabled; what was written before"
+                                " it stands",
+                                unit=self.unit.name,
+                                command="OUTPUT:ENABLE 1",
+                                next_step=(
+                                    "check the 2230's front panel, then call again;"
+                                    f" {STILL_OFF}"
+                                ),
+                            )
+                        ctx.send("output.enable", {"enable": 1})
+                snap = _blank()
+                self._read_state(ctx, snap)
+                after = {name: _settings(snap["channels"][name]) for name in wanted}
+        finally:
+            self._store(ctx, snap)
+        notes = [
+            f"found in the 2230's error queue before this call: {e}" for e in found
+        ]
+        for name, (volts, amps, enabled) in plan.items():
+            read = after[name]
+            for field, asked, got in (
+                ("volts", volts, read.volts_set),
+                ("amps", amps, read.amps_set),
+            ):
+                if asked is not None and (
+                    got is None or abs(got - asked) > QUANTUM / 2
+                ):
+                    notes.append(f"{name}'s {field} read back {got}, not {asked}")
+            if enabled is not None and read.enabled is not enabled:
+                notes.append(f"{name}'s enable read back {read.enabled}, not {enabled}")
+        return ConfigureResult(before=before, after=after, notes=notes)
+
+    def _plan(
+        self, snap: dict[str, Any], wanted: dict[str, Setpoints]
+    ) -> dict[str, tuple[float | None, float | None, bool | None]]:
+        """What to write on each channel, (volts, amps, enabled), quantized; or
+        ToolError naming every reason the call is refused."""
+        master = snap["master"]
+        problems: list[str] = []
+        plan = {}
+        for name, setpoints in wanted.items():
+            channel = snap["channels"][name]
+            live = channel["live"]
+            setting = setpoints.volts is not None or setpoints.amps is not None
+            if live == "unknown" and (setting or setpoints.enabled is True):
+                problems.append(
+                    f"{name}'s state couldn't be read, so it isn't changed (disabling"
+                    " it is allowed)"
+                )
+                continue
+            if setting and live == "on":
+                problems.append(f"{name} is on: {LIVE_ROUTE}")
+            if setpoints.enabled is True and master is not False:
+                state = "unreadable" if master is None else "on"
+                problems.append(
+                    f"the master is {state}: enabling {name} would turn it on; use"
+                    " supply_output_on, which asks the user"
+                )
+            limit = self.unit.limits[name]
+            volts = amps = None
+            if setpoints.volts is not None:
+                volts = quantized(setpoints.volts)
+                shown = f"{volts:g} V"
+                if volts != setpoints.volts:
+                    shown += f" ({setpoints.volts:g} at the 2230's 1 mV resolution)"
+                cap, cap_on = channel["vlimit"], channel["vlimit_on"]
+                if cap_on is None or (cap_on and cap is None):
+                    problems.append(
+                        f"{name}'s cap couldn't be read, so its voltage isn't changed"
+                    )
+                elif cap_on and cap is not None and cap < limit.volts and volts > cap:
+                    problems.append(
+                        f"{name}: {shown} is above its cap on the 2230, {cap} V"
+                    )
+                elif volts > limit.volts:
+                    problems.append(
+                        f"{name}: {shown} is above its limit, {limit.volts} V"
+                    )
+            if setpoints.amps is not None:
+                amps = quantized(setpoints.amps)
+                if amps > limit.amps:
+                    shown = f"{amps:g} A"
+                    if amps != setpoints.amps:
+                        shown += f" ({setpoints.amps:g} at the 2230's 1 mA resolution)"
+                    problems.append(
+                        f"{name}: {shown} is above its limit, {limit.amps} A"
+                    )
+            plan[name] = (volts, amps, setpoints.enabled)
+        if problems:
+            raise ToolError(
+                "configure refused: " + "; ".join(problems),
+                unit=self.unit.name,
+                next_step=(
+                    "nothing was changed; fix the request, or turn the outputs off;"
+                    f" {STILL_OFF}"
+                ),
+            )
+        return plan
+
+    # Turning on, live changes and saving setups (Task 16)
+    #
+    # Each energizing write passes ctx.commit first, under the worker's lock, with
+    # every check it depends on read in the same sequence just before (Design 9.2).
+    # What these sequences write before their commit can't energize anything: caps
+    # only tighten, and a channel's output timer is armed, and then the channel
+    # enabled, each only with the master read off just before.
+
+    def _framed(self) -> dict[str, Any]:
+        """A blank snapshot with what begin_write read: the selection and combine."""
+        snap = _blank()
+        snap["selected"] = self._found_selection
+        snap["combine"] = self._combine
+        return snap
+
+    def _read_each(
+        self, ctx: SequenceContext, snap: dict[str, Any], master: bool | None
+    ) -> dict[str, str]:
+        """Every channel's settings, each with a verified selection, after an
+        energizing write: a channel whose selection fails stays unknown and the
+        others are still read. Returns why each that failed did."""
+        failed = {}
+        for name in CHANNELS:
+            try:
+                self._select(ctx, name)
+            except ToolError as e:
+                failed[name] = e.what
+                continue
+            self._read_settings(ctx, master, snap["channels"][name], name)
+        return failed
+
+    def _read_measured(
+        self, ctx: SequenceContext, snap: dict[str, Any], master: bool | None
+    ) -> dict[str, str]:
+        """Every channel's measured volts and amps (two ``ALL`` readings, which need
+        no selection), and its verdict as turning off gives it: on by state; off
+        only with its voltage below OFF_VOLTS (rulings R36 and R37); otherwise
+        unknown. Returns each verdict's reason."""
+        count = len(CHANNELS)
+        everything = {"channel": "ALL"}
+        volts = _numbers(ctx.query("measure.voltage", everything), count)
+        amps = _numbers(ctx.query("measure.current", everything), count)
+        reasons = {}
+        for name, v, a in zip(CHANNELS, volts, amps, strict=True):
+            channel = snap["channels"][name]
+            channel["volts"], channel["amps"] = v, a
+            channel["live"], reasons[name] = off_verdict(
+                master, channel["enabled"], channel["channel_output"], v
+            )
+            if channel["live"] != "on":
+                self._forget_live([name])
+        return reasons
+
+    def _mark_unknown(
+        self, ctx: SequenceContext, snap: dict[str, Any], names: Iterable[str]
+    ) -> dict[str, Any]:
+        """``snap`` with ``names`` unknown, stored, before a write that could
+        energize them: a sequence that dies before its readback never leaves them
+        claiming off."""
+        marked = copy.deepcopy(snap)
+        for name in names:
+            marked["channels"][name] = _blank_channel()
+        self._store(ctx, marked)
+        return marked
+
+    def _master_on_text(self) -> str:
+        return (
+            "the master is on: output_on works only with every output off; turn them"
+            f" off with {self.unit.name}_output_off, then turn on every channel you"
+            " want in one call"
+        )
+
+    def _limit_problems(
+        self, name: str, channel: dict[str, Any], volts: float, amps: float
+    ) -> list[str]:
+        """Why ``name`` can't hold ``volts`` and ``amps``: above the lower of the bench
+        file's limit and the 2230's active cap, or a cap that couldn't be read."""
+        limit = self.unit.limits[name]
+        cap, cap_on = channel["vlimit"], channel["vlimit_on"]
+        problems = []
+        if cap_on is None or (cap_on and cap is None):
+            problems.append(f"{name}'s cap couldn't be read")
+        elif cap_on and cap is not None and cap < limit.volts and volts > cap:
+            problems.append(
+                f"{name}: {volts:g} V is above its cap on the 2230, {cap} V"
+            )
+        elif volts > limit.volts:
+            problems.append(f"{name}: {volts:g} V is above its limit, {limit.volts} V")
+        if amps > limit.amps:
+            problems.append(f"{name}: {amps:g} A is above its limit, {limit.amps} A")
+        return problems
+
+    def _on_problems(
+        self,
+        snap: dict[str, Any],
+        channels: list[str],
+        stated: dict[str, tuple[float, float]] | None,
+        timer_s: int | str | None,
+    ) -> tuple[
+        list[str], list[str], dict[str, tuple[float, float]], dict[str, ChannelLimit]
+    ]:
+        """What turning on ``channels`` meets in ``snap`` (brief steps 4 and 5, and with
+        ``timer_s``, after the preparation, step 8): every problem that refuses it;
+        the channels that would go live, the master turning on every enabled one; the
+        setpoints they hold; and the commit values, per field the larger of what is
+        stated and what is held. ``stated`` is the call's expect; the preview (None)
+        states what is held."""
+        problems: list[str] = []
+        master, combine = snap["master"], snap["combine"]
+        if master is True:
+            problems.append(self._master_on_text())
+        elif master is None:
+            problems.append("the master switch couldn't be read (OUTPUT?)")
+        if combine != "NONE":
+            problems.append(
+                f"the 2230 is in {combine or 'an unreadable'} mode: series, parallel"
+                " and track are refused"
+            )
+        states = snap["channels"]
+        for name in CHANNELS:
+            channel = states[name]
+            if channel["live"] == "unknown":
+                problems.append(
+                    f"{name}'s state couldn't be read (OUTPUT:ENABLE?"
+                    f" {_shown_bit(channel['enabled'])}, CHANNEL:OUTPUT?"
+                    f" {_shown_bit(channel['channel_output'])})"
+                )
+            if channel["vlimit"] is None or channel["vlimit_on"] is None:
+                problems.append(f"{name}'s cap couldn't be read")
+        enabled = {name for name in CHANNELS if states[name]["enabled"] is True}
+        live = [name for name in CHANNELS if name in enabled or name in channels]
+        held: dict[str, tuple[float, float]] = {}
+        for name in live:
+            volts, amps = states[name]["volts_set"], states[name]["amps_set"]
+            if volts is None or amps is None or volts < 0 or amps < 0:
+                problems.append(
+                    f"{name}'s setpoints couldn't be read (VOLTAGE?"
+                    f" {_shown_number(volts, 'V')}, CURRENT? {_shown_number(amps, 'A')})"
+                )
+            else:
+                held[name] = (volts, amps)
+        preview = stated is None
+        if stated is None:
+            stated = held
+        others = [name for name in live if name not in channels]
+        if others:
+            one = len(others) == 1
+            them = "it" if one else "them"
+            problems.append(
+                f"{', '.join(others)} {'is' if one else 'are'} enabled, so the master"
+                f" switch would turn {them} on too: channels and expect must name every"
+                f" channel that goes live ({', '.join(live)}); to leave"
+                f" {', '.join(others)} off, disable {them} with"
+                f" {self.unit.name}_configure first"
+            )
+        elif not preview and set(stated) != set(live):
+            problems.append(
+                "expect must give the setpoints of exactly the channels that go live"
+                f" ({', '.join(live)}), not of {', '.join(sorted(stated)) or 'none'}"
+            )
+        values = {}
+        for name, (held_v, held_a) in held.items():
+            stated_v, stated_a = stated.get(name, (held_v, held_a))
+            wrong = []
+            if not _within(stated_v, held_v):
+                wrong.append(f"{stated_v:g} V where it holds {held_v:g} V")
+            if not _within(stated_a, held_a):
+                wrong.append(f"{stated_a:g} A where it holds {held_a:g} A")
+            if wrong:
+                problems.append(f"{name}: expect gives {' and '.join(wrong)}")
+            volts, amps = max(stated_v, held_v), max(stated_a, held_a)
+            problems.extend(self._limit_problems(name, states[name], volts, amps))
+            values[name] = ChannelLimit(volts=volts, amps=amps)
+        if timer_s is not None:
+            # After the preparation: the caps installed, the channels asked for
+            # enabled and each timer armed (brief step 8).
+            for name in CHANNELS:
+                channel = states[name]
+                cap, cap_on = channel["vlimit"], channel["vlimit_on"]
+                limit = self.unit.limits[name].volts
+                if None not in (cap, cap_on) and not _cap_installed(cap, cap_on, limit):
+                    problems.append(
+                        f"{name}'s cap reads {_cap_text(cap, cap_on)} after the"
+                        f" preparation installed it at {cap_volts(limit)} V (on)"
+                    )
+            for name in channels:
+                channel = states[name]
+                if channel["enabled"] is False:
+                    problems.append(
+                        f"{name} reads disabled after the preparation enabled it"
+                    )
+                if timer_s == NO_TIMER:
+                    continue  # turned off after the commit, before the master
+                if not _timer_armed(channel["timer_on"], channel["timer_s"], timer_s):
+                    problems.append(
+                        f"{name}'s timer reads"
+                        f" {_timer_text(channel['timer_s'], channel['timer_on'])} after"
+                        f" the preparation set it to {timer_s} s (on)"
+                    )
+        return list(dict.fromkeys(problems)), live, held, values
+
+    def _check_on(
+        self,
+        snap: dict[str, Any],
+        channels: list[str],
+        stated: dict[str, tuple[float, float]],
+        timer_s: int | str | None,
+    ) -> dict[str, ChannelLimit]:
+        """``_on_problems``, refusing on any; else the commit values. The refusal
+        gives back the channels and expect that the 2230's state asks for now."""
+        problems, live, held, values = self._on_problems(
+            snap, channels, stated, timer_s
+        )
+        if not problems:
+            return values
+        unit = self.unit.name
+        if snap["master"] is False:
+            done = "nothing was written; " if timer_s is None else ""
+            done += NOT_SENT
+        else:
+            done = f"OUTPUT ON wasn't sent; {self._master_text(snap['master'])}"
+        raise ToolError(
+            "; ".join(problems),
+            unit=unit,
+            next_step=(
+                f"{done}; the 2230 now holds channels={json.dumps(live)} and"
+                f" expect={_expect_json(held)}: a call with them asks the user again;"
+                f" {STILL_OFF}"
+            ),
+        )
+
+    def _master_text(self, master: bool | None) -> str:
+        """What output_on's last OUTPUT? reading says of the master, truthfully."""
+        if master is False:
+            return "the master read off when this call last read it"
+        if master is True:
+            return (
+                "the master read on (turned on during this call, from the front"
+                f" panel?): {self.unit.name}_output_off turns it off"
+            )
+        return (
+            "the master couldn't be read (OUTPUT?):"
+            f" {self.unit.name}_output_off turns it off"
+        )
+
+    def _put_back(
+        self,
+        ctx: SequenceContext,
+        snap: dict[str, Any],
+        enabled_here: dict[str, bool],
+        master: bool | None,
+        timer_s: int | str,
+    ) -> str:
+        """Ruling R38: after a stop before the commit (a refusal, a cancellation,
+        bench_safe, a drain or the deadline), disable again each channel this call
+        enabled, with a verified selection and read back; it can only take energy
+        away. Its output timer stays as the preparation left it, armed (it was read
+        back so before the enable). Returns the note that says what was put back,
+        what is or may be left enabled and why, and what the master last read.
+
+        ``enabled_here`` maps each channel OUTPUT:ENABLE 1 was sent to (recorded
+        before the send, so an ambiguous write is counted) to whether it was read
+        back enabled. A channel is "left enabled" only when that is known: it read
+        back enabled and nothing of the put-back's OUTPUT:ENABLE 0 was sent, or the
+        put-back's readback read it enabled. Otherwise, as after an ambiguous write
+        or a lost readback, it "may be left enabled".
+
+        It sends only on a usable transport: never after ambiguous I/O. It runs in
+        the sequence, not in ctx.cleanup(), so once the sequence's deadline has
+        passed its first command (the selection) is refused unsent, and the channel
+        is named."""
+        unit = self.unit.name
+        restored: list[str] = []
+        left: dict[str, tuple[bool, str]] = {}  # name: (known, why)
+        for name, confirmed in enabled_here.items():
+            transport = ctx.transport
+            if transport is None or transport.poisoned:
+                left[name] = (
+                    confirmed,
+                    "the transport needs recovery after ambiguous I/O",
+                )
+                continue
+            disabling = False
+            try:
+                self._select(ctx, name)
+                disabling = True
+                ctx.send("output.enable", {"enable": 0})
+                got = _bit(ctx.query("output.enable"))
+            except Exception as e:  # noqa: BLE001 - noted; the stop's own error stands
+                why = e.what if isinstance(e, ToolError) else _described(e)
+                left[name] = (confirmed and not disabling, why)
+                continue
+            # Its other readings are stale now: only the enable was read.
+            snap["channels"][name] = _blank_channel()
+            snap["channels"][name]["enabled"] = got
+            if got is False:
+                restored.append(name)
+            else:
+                left[name] = (
+                    got is True,
+                    f"OUTPUT:ENABLE? read {_shown_bit(got)} after OUTPUT:ENABLE 0",
+                )
+        parts = []
+        if restored:
+            one = len(restored) == 1
+            them, its = ("it", "its") if one else ("them", "each one's")
+            parts.append(
+                f"output_on enabled {', '.join(restored)} before it stopped, and"
+                f" disabled {them} again (OUTPUT:ENABLE? reads 0); {its} output timer"
+                f" stays {_timer_setting(timer_s)}"
+            )
+        for name, (known, why) in left.items():
+            if known:
+                done, state = "couldn't disable it again", "is left enabled"
+            else:
+                done, state = "couldn't confirm it disabled", "may be left enabled"
+            enabled = "enabled" if enabled_here[name] else "sent OUTPUT:ENABLE 1 to"
+            parts.append(
+                f"output_on {enabled} {name} before it stopped and {done} ({why}):"
+                f" {name} {state}, with its output timer {_timer_setting(timer_s)};"
+                f" {unit}_configure disables it"
+            )
+        parts.append(self._master_text(master))
+        return "; ".join(parts)
+
+    def _prepare_cap(
+        self, ctx: SequenceContext, name: str, channel: dict[str, Any]
+    ) -> None:
+        """output_on's cap on ``name``, as at connect (brief step 6): written only
+        where none is installed, so never loosened, then read back; a readback that
+        differs refuses (ToolError). A cap installed before is kept. The cap is the
+        bench limit floored to the 2230's resolution (``cap_volts``, F20)."""
+        bench = self.unit.limits[name].volts
+        limit = cap_volts(bench)
+        cap, cap_on = channel["vlimit"], channel["vlimit_on"]
+        if _cap_installed(cap, cap_on, bench):
+            if cap is not None and cap < limit:
+                self._condition(
+                    ctx,
+                    f"cap-kept:{name}",
+                    f"{name} cap {cap} V on the 2230 is tighter than the bench file's"
+                    f" {bench} V; kept",
+                )
+            return
+        self._select(ctx, name)
+        ctx.send("voltage.limit", {"volts": limit})
+        ctx.send("voltage.limit.state", {"state": True})
+        got = _number(ctx.query("voltage.limit"))
+        got_on = _bit(ctx.query("voltage.limit.state"))
+        channel["vlimit"], channel["vlimit_on"] = got, got_on
+        if got is None or abs(got - limit) > QUANTUM / 2 or got_on is not True:
+            raise ToolError(
+                f"{name}'s cap read back {_cap_text(got, got_on)} after it was set to"
+                f" {limit} V (on), so it may not be installed",
+                unit=self.unit.name,
+                command="VOLTAGE:LIMIT",
+                next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+            )
+        self._clear(ctx, f"cap-skipped:{name}")
+        self._notice(
+            ctx, f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(got, got_on)}"
+        )
+
+    def _master_off(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        seen: dict[str, bool | None],
+        before: str,
+        not_done: str,
+        was_enabled: bool,
+    ) -> None:
+        """Refuse (ToolError) unless OUTPUT? reads 0 now, just before a preparation
+        write on ``name`` (``before`` says which): had the front panel turned the
+        master on, the write would reach a live channel before the commit.
+        ``seen["master"]`` keeps the reading."""
+        unit = self.unit.name
+        reply = ctx.query("output.state")
+        seen["master"] = master = _bit(reply)
+        if master is False:
+            return
+        if master:
+            state = "the master is on"
+            how = "so it was turned on during this call (from the front panel?)"
+        else:
+            state = "the master couldn't be read"
+            how = "so a write might reach a live channel"
+        already = (
+            f"; {name} was enabled before this call, so it may be live"
+            if was_enabled
+            else ""
+        )
+        raise ToolError(
+            f"{state}: OUTPUT? read {reply.strip()!r} just before {before}, {how};"
+            f" {not_done}, and OUTPUT ON wasn't sent{already}",
+            unit=unit,
+            command="OUTPUT?",
+            next_step=f"{unit}_output_off turns the outputs off; {STILL_OFF}",
+        )
+
+    def _arm_timer(
+        self, ctx: SequenceContext, name: str, channel: dict[str, Any], timer_s: int
+    ) -> None:
+        """Set ``name``'s output timer to ``timer_s`` and turn it on, read back armed;
+        else ToolError."""
+        ctx.send("output.timer.delay", {"seconds": timer_s})
+        ctx.send("output.timer", {"state": True})
+        channel["timer_s"] = delay = _number(ctx.query("output.timer.delay"))
+        channel["timer_on"] = on = _bit(ctx.query("output.timer"))
+        if not _timer_armed(on, delay, timer_s):
+            raise ToolError(
+                f"{name}'s timer read back {_timer_text(delay, on)} after it was set to"
+                f" {timer_s} s (on)",
+                unit=self.unit.name,
+                command="OUTPUT:TIMER",
+                next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+            )
+
+    def _timer_off(
+        self, ctx: SequenceContext, name: str, channel: dict[str, Any]
+    ) -> None:
+        """timer_s "none": turn ``name``'s output timer off, read back off; else
+        ToolError."""
+        ctx.send("output.timer", {"state": False})
+        channel["timer_s"] = delay = _number(ctx.query("output.timer.delay"))
+        channel["timer_on"] = on = _bit(ctx.query("output.timer"))
+        if on is not False:
+            raise ToolError(
+                f"{name}'s timer read back {_timer_text(delay, on)} after it was turned"
+                " off (timer_s none)",
+                unit=self.unit.name,
+                command="OUTPUT:TIMER OFF",
+                next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+            )
+
+    def _prepare_channel(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        channel: dict[str, Any],
+        timer_s: int | str,
+        enabled_here: dict[str, bool],
+        was_enabled: bool,
+        seen: dict[str, bool | None],
+    ) -> None:
+        """Arm ``name``'s output timer (for timer_s "none", leave it: it is turned off
+        after the commit), then enable it (brief step 6), each read back; a readback
+        that differs refuses (ToolError). The timer comes first, so a
+        channel this call enables always has one, whatever the front panel does
+        meanwhile (review round 1). OUTPUT? must read 0 just before the timer writes
+        and again just before the enable (review round 2; as configure does): had
+        the front panel turned the master on, either would reach a live channel
+        before the commit. ``seen["master"]`` keeps the last reading.
+
+        Unless ``was_enabled``, ``enabled_here[name]`` is set before OUTPUT:ENABLE 1
+        is sent (False: not known to be enabled), so an ambiguous write is still put
+        back or named, and True once it reads back enabled."""
+        self._select(ctx, name)
+        # For timer_s "none" the timer is turned off only after the commit (fix
+        # round 2: a refusal at the commit must leave it as it was).
+        if timer_s != NO_TIMER:
+            self._master_off(
+                ctx,
+                name,
+                seen,
+                f"{name}'s output timer was to be set",
+                "its timer wasn't written",
+                was_enabled,
+            )
+            self._arm_timer(ctx, name, channel, timer_s)
+        self._master_off(
+            ctx,
+            name,
+            seen,
+            f"{name} was to be enabled",
+            f"OUTPUT:ENABLE 1 wasn't sent to {name}",
+            was_enabled,
+        )
+        if not was_enabled:
+            enabled_here[name] = False
+        ctx.send("output.enable", {"enable": 1})
+        channel["enabled"] = got = _bit(ctx.query("output.enable"))
+        if not was_enabled:
+            enabled_here[name] = got is True
+        if got is not True:
+            raise ToolError(
+                f"{name}'s enable read back {_shown_bit(got)} after OUTPUT:ENABLE 1",
+                unit=self.unit.name,
+                command="OUTPUT:ENABLE 1",
+                next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+            )
+
+    def _output_on(
+        self,
+        ctx: SequenceContext,
+        channels: list[str],
+        expect: dict[str, Expect],
+        timer_s: int | str,
+    ) -> OutputOnResult:
+        """output_on (brief steps 1 to 12). Nothing that could energize is sent before
+        the commit; the commit comes only after every expect value, the set that
+        goes live, the caps and the timers have been read back and match."""
+        unit = self.unit.name
+        self._no_timer_armed(ctx, timer_s)
+        stated = {
+            name: (expect[name].volts, expect[name].amps)
+            for name in CHANNELS
+            if name in expect
+        }
+        snap = None
+        enabled_here: dict[str, bool] = {}
+        try:
+            # 1. Remote confirmed, errors drained, combine NONE.
+            with self.write_sequence(ctx) as found:
+                snap = self._framed()
+                # 2. Only from master off: with it on, a channel enabled now would
+                # go live before its timer was armed.
+                reply = ctx.query("output.state")
+                snap["master"] = master = _bit(reply)
+                if master is not False:
+                    what = (
+                        self._master_on_text()
+                        if master
+                        else f"the master switch couldn't be read (OUTPUT? read"
+                        f" {reply.strip()!r}): output_on works only with every output"
+                        " off"
+                    )
+                    raise ToolError(what, unit=unit, next_step=STILL_OFF)
+                seen: dict[str, bool | None] = {"master": master}
+                # 3. Every channel, each with a verified selection.
+                self._read_channels(ctx, snap, master)
+                # 4 and 5. What goes live, its setpoints, the limits and caps.
+                self._check_on(snap, channels, stated, None)
+                ctx.check_cancelled()
+                try:
+                    # 6. The caps, as at connect; then each channel asked for has
+                    # its timer armed and is enabled, the master read off just
+                    # before.
+                    for name in CHANNELS:
+                        self._prepare_cap(ctx, name, snap["channels"][name])
+                    was_enabled = {
+                        name: snap["channels"][name]["enabled"] is True
+                        for name in channels
+                    }
+                    snap = self._mark_unknown(ctx, snap, channels)
+                    for name in CHANNELS:
+                        if name in channels:
+                            ctx.check_cancelled()
+                            self._prepare_channel(
+                                ctx,
+                                name,
+                                snap["channels"][name],
+                                timer_s,
+                                enabled_here,
+                                was_enabled[name],
+                                seen,
+                            )
+                    # 7. Any error since the start refuses.
+                    errors = self._drain_errors(ctx)
+                    if errors:
+                        raise ToolError(
+                            "the 2230 reported errors while output_on prepared, so it"
+                            " wasn't turned on",
+                            unit=unit,
+                            errors=errors,
+                            next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+                        )
+                    # 8. The whole transition again.
+                    snap = self._framed()
+                    snap["combine"] = _combine_mode(ctx.query("instrument.combine"))
+                    snap["master"] = master = _bit(ctx.query("output.state"))
+                    seen["master"] = master
+                    self._read_channels(ctx, snap, master)
+                    values = self._check_on(snap, channels, stated, timer_s)
+                    # 9. The point of no return.
+                    op_id = ctx.commit(
+                        Effect.ENERGIZE,
+                        {
+                            "channels": list(channels),
+                            "expect": {
+                                name: {"volts": v, "amps": a}
+                                for name, (v, a) in stated.items()
+                            },
+                            "timer_s": timer_s,
+                        },
+                        values=values,
+                        timer_s=timer_s,
+                    )
+                except BaseException:
+                    # Stopped before the commit: put back this call's enables
+                    # (ruling R38), before end_write.
+                    if enabled_here:
+                        ctx.note(
+                            self._put_back(
+                                ctx, snap, enabled_here, seen["master"], timer_s
+                            )
+                        )
+                    raise
+                # 9b. timer_s "none": each channel's timer turned off, read back off,
+                # only now that the user's approval has committed, with the master
+                # read off just before; then the master (fix round 2, Sol 1).
+                if timer_s == NO_TIMER:
+                    for name in channels:
+                        self._select(ctx, name)
+                        self._master_off(
+                            ctx,
+                            name,
+                            seen,
+                            f"{name}'s output timer was to be turned off",
+                            "its timer wasn't turned off",
+                            False,
+                        )
+                        self._timer_off(ctx, name, snap["channels"][name])
+                # 10. The master: every channel reads unknown until read back. The
+                # reply after it is when each channel went live, at the latest
+                # (set_live counts its timer from there; bench 2026-12-12).
+                snap = self._mark_unknown(ctx, snap, CHANNELS)
+                ctx.send("output.state", {"state": True})
+                on = _bit(ctx.query("output.state")) is True
+                lit_at = ctx.clock() if on else None
+                # 11 and 12.
+                self.sleep(SETTLE_S)
+                snap = self._framed()
+                result = self._read_on(ctx, snap, channels, timer_s, op_id, lit_at)
+                result.notes[:0] = _found_notes(found)
+        finally:
+            self._store(ctx, snap)
+        return result
+
+    def _read_on(
+        self,
+        ctx: SequenceContext,
+        snap: dict[str, Any],
+        channels: list[str],
+        timer_s: int | str,
+        op_id: str,
+        lit_at: float | None,
+    ) -> OutputOnResult:
+        """After the master went on (brief steps 11 and 12): every channel read and
+        judged, ``turned_on_by`` for each asked for that reads on, and the outcome:
+        unknown if one asked for reads unknown, done if each reads on, else
+        failed (the master stayed off, or a channel didn't come on). Each asked for
+        that reads on with its timer on went live by ``lit_at``, the reply that
+        confirmed the master on (``LiveSince``, confirmed)."""
+        unit = self.unit.name
+        snap["master"] = master = _bit(ctx.query("output.state"))
+        failed = self._read_each(ctx, snap, master)
+        reasons = self._read_measured(ctx, snap, master)
+        states = snap["channels"]
+        live = {name: states[name]["live"] for name in CHANNELS}
+        asked = [live[name] for name in channels]
+        if "unknown" in asked:
+            status = "unknown"
+        elif all(state == "on" for state in asked):
+            status = "done"
+        else:
+            status = "failed"
+        turned_on = {name: op_id for name in channels if live[name] == "on"}
+        if turned_on:
+            ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, **turned_on}
+        for name in turned_on:
+            if lit_at is None:
+                continue
+            timer_on = states[name]["timer_on"]
+            self._live_first[name] = LiveSince(lit_at, True, timer_on, TURNED_ON)
+            if timer_on is True:
+                self._live_since[name] = LiveSince(lit_at, True, True, TURNED_ON)
+        ctx.set_outcome(status, {"master": master, "live": live})
+        notes = []
+        for name in CHANNELS:
+            if name in failed:
+                notes.append(
+                    f"{name}'s selection failed after the master went on"
+                    f" ({failed[name]}): judged by the master and its voltage"
+                )
+            if name not in channels and live[name] != "off":
+                notes.append(
+                    f"{name} wasn't asked for, but reads {live[name]} ({reasons[name]})"
+                    f": it was enabled after this call's checks (from the front"
+                    f" panel?); {unit}_output_off turns it off"
+                )
+        if status == "done" and timer_s == NO_TIMER:
+            notes.append(
+                "each channel turned on stays on with no output timer (timer_s none,"
+                f" as approved), until {unit}_output_off or bench_safe turns it off"
+            )
+        elif status == "done":
+            notes.append(
+                f"each channel turned on turns itself off after {timer_s} s (its"
+                f" output timer), unless {unit}_output_off comes first"
+            )
+        else:
+            notes.append(
+                "not every channel asked for came on: "
+                + "; ".join(
+                    f"{name} {live[name]} ({reasons[name]})" for name in channels
+                )
+            )
+            # After the commit nothing is put back (ruling R38 is for stops before
+            # it). A channel that reads off with the master read off, but enabled,
+            # lights when the master goes on; one that reads unknown may be live
+            # (review round 2).
+            shown = {True: "on", False: "off", None: "unreadable"}[master]
+            for name in channels:
+                channel = states[name]
+                if live[name] == "unknown":
+                    master_text = (
+                        "the master couldn't be read (OUTPUT?)"
+                        if master is None
+                        else f"the master read {shown}"
+                    )
+                    notes.append(
+                        f"{name} reads unknown ({reasons[name]}) and {master_text},"
+                        f" so it may be live: {unit}_output_off turns it off"
+                    )
+                elif (
+                    live[name] == "off"
+                    and master is False
+                    and channel["enabled"] is True
+                ):
+                    timer = _timer_text(channel["timer_s"], channel["timer_on"])
+                    notes.append(
+                        f"{name} stays enabled, its output timer {timer}: it lights"
+                        f" when the master goes on (the panel's Output key too);"
+                        f" {unit}_configure disables it"
+                    )
+        return OutputOnResult(
+            live=live,
+            measured={name: _measured(states[name]) for name in CHANNELS},
+            timers={name: _timer(states[name]) for name in CHANNELS},
+            timer_s=timer_s,
+            approved_via=ctx.authority.route,
+            op_id=op_id,
+            notes=notes,
+        )
+
+    def _preview(self, ctx: SequenceContext, channels: list[str]) -> PreviewOnResult:
+        """preview_output_on: read as status does (owner question O1), and give what
+        output_on needs, with every reason it would refuse now."""
+        snap = None
+        try:
+            with self._reading(ctx) as found:
+                snap = self._framed()
+                snap["master"] = master = _bit(ctx.query("output.state"))
+                self._read_each(ctx, snap, master)
+        finally:
+            self._store(ctx, snap)
+        problems, live, held, _ = self._on_problems(snap, channels, None, None)
+        return PreviewOnResult(
+            expect={
+                name: Expect(volts=volts, amps=amps)
+                for name, (volts, amps) in held.items()
+            },
+            timer_s=self.unit.timer_default_s,
+            will_go_live=live,
+            blocked=problems,
+            notes=_found_notes(found),
+        )
+
+    def _check_live(
+        self, channel: str, now: dict[str, Any], expect_before: Expect
+    ) -> tuple[float, float]:
+        """set_live's steps 2 and 3: the channel is live and holds ``expect_before``;
+        returns what it holds."""
+        unit = self.unit.name
+        if now["live"] == "off":
+            raise ToolError(
+                f"{channel} can't be changed live: it's off: use {unit}_configure",
+                unit=unit,
+                next_step=(
+                    f"{unit}_configure changes a channel that's off, without asking;"
+                    f" {unit}_output_on turns it on"
+                ),
+            )
+        if now["live"] != "on":
+            raise ToolError(
+                f"{channel}'s state couldn't be read (OUTPUT:ENABLE?"
+                f" {_shown_bit(now['enabled'])}, CHANNEL:OUTPUT?"
+                f" {_shown_bit(now['channel_output'])}), so it isn't changed",
+                unit=unit,
+                next_step=f"{RETRY}; {STILL_OFF}",
+            )
+        volts, amps = now["volts_set"], now["amps_set"]
+        if volts is None or amps is None:
+            raise ToolError(
+                f"{channel}'s setpoints couldn't be read (VOLTAGE?"
+                f" {_shown_number(volts, 'V')}, CURRENT? {_shown_number(amps, 'A')}),"
+                " so it isn't changed",
+                unit=unit,
+                next_step=f"{RETRY}; {STILL_OFF}",
+            )
+        wrong = []
+        if not _within(expect_before.volts, volts):
+            wrong.append(f"{expect_before.volts:g} V where it holds {volts:g} V")
+        if not _within(expect_before.amps, amps):
+            wrong.append(f"{expect_before.amps:g} A where it holds {amps:g} A")
+        if wrong:
+            now_json = json.dumps({"volts": volts, "amps": amps})
+            raise ToolError(
+                f"{channel}: expect_before gives {' and '.join(wrong)}, so nothing was"
+                " changed",
+                unit=unit,
+                next_step=(
+                    f"it now holds expect_before={now_json}: a call with it asks the"
+                    f" user again; {STILL_OFF}"
+                ),
+            )
+        return volts, amps
+
+    def _live_timer(
+        self, ctx: SequenceContext, channel: str, now: dict[str, Any], timer_s: int
+    ) -> LiveTimer:
+        """set_live's delay, read just before its commit (bench 2026-12-12, the four
+        timer-rearm runs: the 2230 counts a live channel's timer from when it went
+        live, and the deadline is that moment plus the delay set now; the owner's
+        decision of that day). It is never due later than ``timer_s`` after the
+        commit, under either reading of the bench's untested case:
+
+        - counted from ``LiveSince`` when output_on confirmed the channel on, or a
+          reading saw it live with its timer on, with no timer read off since: the
+          count started by then, so the time since then plus ``timer_s``, rounded
+          down to a whole second, is due by ``timer_s`` after now; for a channel
+          this service didn't turn on, sooner by however long it was live before;
+        - otherwise (first seen with its timer off or unreadable, or its timer off
+          since: set_live "none", or read off; fix round 2, since whether the count
+          runs on while the timer is off is untested), a second under ``timer_s``,
+          crediting no time live: due by then after the channel went live, or after
+          set_live's own TIMER ON, whichever the 2230 counts from.
+
+        A reference this reading contradicts is dropped first: live with its timer on
+        at a delay of d s, the channel's count can't have started d s or more ago (it
+        would have turned off by now), so it went off and on again unseen.
+
+        Option B (the owner's, fix rounds 1 and 2), on whichever delay is chosen: by
+        the bench's model the count runs from when the channel went live, so from
+        its earliest sighting this stretch (``_live_first``), or from before the
+        2230 was last in local mode (a hint, if it stayed on); a delay that puts in
+        the past would switch it off at once, so it is refused, naming a timer_s
+        that keeps it on, reckoned the same way, "none", and turning it off and on.
+        A delay past the 2230's longest, TIMER_MAX_S, is refused too, naming the most
+        ``timer_s`` that fits."""
+        unit = self.unit.name
+        clock = ctx.clock()
+        delay_now = now["timer_s"]
+
+        def contradicted(ref: LiveSince | None) -> bool:
+            return (
+                ref is not None
+                and now["timer_on"] is True
+                and delay_now is not None
+                and ref.at <= clock - delay_now
+            )
+
+        seen = self._live_since.get(channel)
+        if contradicted(seen):
+            seen = LiveSince(clock, False, True, SAW_TIMED)
+            self._live_since[channel] = seen
+        for store in (self._live_first, self._live_hints):
+            if contradicted(store.get(channel)):
+                store.pop(channel, None)  # it went off and on again since
+        elapsed: float | None = None
+        if seen is None or not (seen.confirmed or seen.timer_on is True):
+            delay, basis = float(max(timer_s - 1, 1)), "timer_s"
+        else:
+            elapsed = clock - seen.at
+            delay = timer_delay(elapsed + timer_s)
+            basis = "confirmed" if seen.confirmed else "sighting"
+            if delay > TIMER_MAX_S:
+                self._too_long(channel, seen, elapsed, delay, timer_s)
+        first, hint = self._live_first.get(channel), self._live_hints.get(channel)
+        local = hint is not None and (first is None or hint.at < first.at)
+        earliest = hint if local else first
+        if (
+            earliest is not None
+            and seen is not None
+            and basis != "timer_s"
+            and earliest.at >= seen.at
+        ):
+            earliest = None  # no earlier than the delay's own reference
+        if earliest is None or earliest.at + delay > clock:
+            return LiveTimer(delay, basis, seen, elapsed, earliest, local)
+        # By the bench's model this delay is already past: the write would switch
+        # the channel off at once. Refuse, with nothing written.
+        if basis == "timer_s":
+            need = math.floor(clock - earliest.at) + 2  # its delay: timer_s - 1
+        else:
+            assert elapsed is not None
+            need = math.floor(clock - earliest.at - math.floor(elapsed)) + 1
+        base = time.time() - clock
+        since = due_text(base + earliest.at)
+        if need <= TIMER_MAX_S:
+            # The check runs again after the user's approval, which takes their
+            # time: suggest two minutes' room, in whole minutes (fix round 1).
+            suggested = min(math.ceil((need + 120) / 60) * 60, TIMER_MAX_S)
+            longer = (
+                f"timer_s {suggested} or more keeps it on, if it stayed on since"
+                f" {since} (a suggestion, with room for the approval: the shortest"
+                f" that keeps it on now is {need}, a second more for each second until"
+                f" the call; timer_s N then turns it off by about N s after {since});"
+                " or "
+            )
+        else:
+            longer = "no timer_s keeps it on, if it stayed on since then; "
+        if local:
+            what = (
+                f"{channel} was on at {since} ({earliest.source}), but the 2230 was"
+                " back in local mode since, so this service can't confirm"
+                f" {channel} stayed on since {since}. If it did,"
+            )
+        else:
+            what = f"{channel} has been on since {since} ({earliest.source}), so"
+        credit = (
+            f" (a delay of {delay:g} s, crediting no time already live:"
+            f" {_timer_off_reason(seen)})"
+            if basis == "timer_s"
+            else ""
+        )
+        raise ToolError(
+            f"{what} its output timer has been counting since then at the latest (the"
+            f" 2230 counts from when {channel} went live), so timer_s {timer_s}"
+            f"{credit} would switch it off at once; nothing was written",
+            unit=unit,
+            next_step=(
+                f'{longer}timer_s "none" turns its timer off (the user\'s approval'
+                " only, never under an arming grant); or turn every output off"
+                f" ({unit}_output_off with no channels) and on again with"
+                f" {unit}_output_on, which starts a fresh count. To keep a count for"
+                " a later set_live, reserve the supply first (bench_reserve): it then"
+                f" stays in remote, where nothing restarts a count unseen; {STILL_OFF}"
+            ),
+        )
+
+    def _too_long(
+        self,
+        channel: str,
+        seen: LiveSince,
+        elapsed: float,
+        delay: float,
+        timer_s: int,
+    ) -> None:
+        """Refuse (ToolError) a delay past the 2230's longest, TIMER_MAX_S."""
+        unit = self.unit.name
+        most = math.floor(TIMER_MAX_S - elapsed)
+        fits = (
+            f"timer_s {most} is the most that fits now (less by the time until"
+            " the next call)"
+            if most >= 1
+            else "no timer_s fits now"
+        )
+        raise ToolError(
+            f"{channel}'s output timer has been counting at least {elapsed:.0f} s"
+            f" (counted {seen.source}), and the 2230 counts it from when"
+            f" {channel} went live, so timer_s {timer_s}"
+            f" needs a delay of {delay:g} s, past the 2230's longest, {TIMER_MAX_S}"
+            f" s: {fits}, so nothing was written",
+            unit=unit,
+            next_step=(
+                "call again with a timer_s that fits, or turn every output off"
+                f" ({unit}_output_off with no channels) and on again with"
+                f" {unit}_output_on, which starts a fresh count; {STILL_OFF}"
+            ),
+        )
+
+    def _timer_note(
+        self,
+        channel: str,
+        timer: LiveTimer,
+        timer_s: int,
+        due_wall: float,
+        base: float,
+    ) -> str:
+        """What set_live's result says of the deadline it set, honestly: by when
+        (``due_text``, rounded up, dated unless today), and, unless this service
+        turned the channel on, that it may fire sooner, and why; with an earlier
+        sighting, when the bench's model has it turn off. ``base`` turns the
+        worker's clock into wall time."""
+        unit = self.unit.name
+        off = (
+            f"{channel} turns itself off by {due_text(due_wall)}, {timer_s} s after this"
+            f" change (its output timer), unless {unit}_output_off comes first"
+        )
+        seen, earliest = timer.since, timer.earliest
+        likely = ""
+        if earliest is not None and timer.delay is not None:
+            when = due_text(base + earliest.at)
+            confirm = (
+                ", but the 2230 was in local mode since, so this service can't confirm"
+                " it stayed on"
+                if timer.local
+                else ""
+            )
+            likely = (
+                f". {channel} was on at {when} ({earliest.source}){confirm}: if it"
+                " stayed on, by the bench's model (a count from when it went live) it"
+                f" turns off by about {due_text(base + earliest.at + timer.delay)}"
+            )
+        if timer.basis == "confirmed" and seen is not None:
+            return (
+                f"{off}: the 2230 counts the timer from when {channel} went live,"
+                f" {timer.elapsed:.0f} s before this change ({seen.source}), so its"
+                f" delay is now {timer.delay:g} s"
+            )
+        if timer.basis == "sighting" and seen is not None:
+            return (
+                f"{off}, at the latest, and may fire sooner: the 2230 counts the timer"
+                f" from when {channel} went live, and its count had started by"
+                f" {due_text(base + seen.at)}, {seen.source}, {timer.elapsed:.0f} s"
+                f" before this change, so its delay is now {timer.delay:g} s; it fires"
+                f" sooner by however long it had been counting before then{likely}"
+            )
+        under = " (a second under timer_s, for the latter)" if timer_s > 1 else ""
+        sooner = (
+            likely if likely else f", due at once if {channel} had been live that long"
+        )
+        return (
+            f"{off}, at the latest, and may fire sooner: {_timer_off_reason(seen)}, so"
+            f" the 2230 may count the timer from when {channel} went live, or from"
+            f" this change's TIMER ON: its delay is now {timer.delay:g} s{under}"
+            f"{sooner}"
+        )
+
+    def _no_timer_armed(self, ctx: SequenceContext, timer_s: int | str) -> None:
+        """Refuse timer_s "none" on the arming route before anything is sent (fix
+        round 2, Sol 1; bench_armed_call and the commit refuse it too)."""
+        if timer_s == NO_TIMER and ctx.authority.route == "arming":
+            raise ToolError(
+                NO_TIMER_UNDER_GRANT,
+                unit=self.unit.name,
+                next_step=f"nothing was sent; {STILL_OFF}",
+            )
+
+    @staticmethod
+    def _timer_took(timer: LiveTimer, on: bool | None, delay: float | None) -> bool:
+        """Whether a readback shows set_live's timer as it was written: off for
+        timer_s "none", else armed at its delay."""
+        if timer.delay is None:
+            return on is False
+        return _timer_armed(on, delay, timer.delay)
+
+    def _set_live(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        volts: float | None,
+        amps: float | None,
+        expect_before: Expect,
+        timer_s: int | str,
+    ) -> SetLiveResult:
+        """set_live (brief steps 1 to 7). After the commit, with the selection
+        verified again: the output timer (``_live_timer``), read back armed as
+        written, and only then the setpoints, so a fault or a refused timer write
+        never leaves a new setpoint live without its timer (the final review's
+        F1)."""
+        unit = self.unit.name
+        self._no_timer_armed(ctx, timer_s)
+        snap = None
+        try:
+            with self.write_sequence(ctx) as found:
+                snap = self._framed()
+                snap["master"] = master = _bit(ctx.query("output.state"))
+                # 2 and 3. The channel, with a verified selection.
+                self._select(ctx, channel)
+                now = snap["channels"][channel]
+                self._read_settings(ctx, master, now, channel)
+                before = _settings(now)
+                held_v, held_a = self._check_live(channel, now, expect_before)
+                # 4. The final values: the new ones, or what it holds; checked as
+                # stated and as the 2230 will hold them (QUANTUM).
+                final_v = held_v if volts is None else quantized(volts)
+                final_a = held_a if amps is None else quantized(amps)
+                commit_v = held_v if volts is None else max(volts, final_v)
+                commit_a = held_a if amps is None else max(amps, final_a)
+                problems = self._limit_problems(channel, now, commit_v, commit_a)
+                if problems:
+                    raise ToolError(
+                        "; ".join(problems),
+                        unit=unit,
+                        next_step=(
+                            "nothing was changed; ask for less, or raise the bench"
+                            f" file's limit with the user; {STILL_OFF}"
+                        ),
+                    )
+                # 5. The timer's delay, reckoned just before the commit; or none.
+                if timer_s == NO_TIMER:
+                    timer = LiveTimer(None, "none", None, None)
+                else:
+                    timer = self._live_timer(ctx, channel, now, timer_s)
+                # 6. The point of no return.
+                snap = self._mark_unknown(ctx, snap, [channel])
+                op_id = ctx.commit(
+                    Effect.ENERGIZE,
+                    {
+                        "channel": channel,
+                        "volts": volts,
+                        "amps": amps,
+                        "expect_before": {
+                            "volts": expect_before.volts,
+                            "amps": expect_before.amps,
+                        },
+                        "timer_s": timer_s,
+                        "delay_s": timer.delay,
+                    },
+                    values={channel: ChannelLimit(volts=commit_v, amps=commit_a)},
+                    timer_s=timer_s,
+                )
+                # 7. With the selection verified again: the timer, read back armed;
+                # then a setpoint being lowered first, so the output never passes
+                # through both new highs.
+                try:
+                    self._select(ctx, channel)
+                except ToolError as e:
+                    raise ToolError(
+                        f"nothing was written after the approval: {e.what}",
+                        unit=unit,
+                        command=e.command,
+                        next_step=f"{channel} is as it was; {RETRY}; {STILL_OFF}",
+                    ) from e
+                if timer.delay is None:
+                    ctx.send("output.timer", {"state": False})
+                else:
+                    ctx.send("output.timer.delay", {"seconds": timer.delay})
+                    ctx.send("output.timer", {"state": True})
+                delay_read = _number(ctx.query("output.timer.delay"))
+                timer_read = _bit(ctx.query("output.timer"))
+                armed_at = ctx.clock()  # after the 2230 took both
+                armed = self._timer_took(timer, timer_read, delay_read)
+                if armed and timer.basis == "timer_s":
+                    # Its count has surely started now, whichever way the 2230
+                    # counts: a later set_live counts from here.
+                    self._live_since[channel] = LiveSince(
+                        armed_at, False, True, ARMED_IT
+                    )
+                elif armed and timer.delay is None:
+                    # Its timer is off from here: a later set_live credits no time
+                    # live (fix round 2: a paused count is untested).
+                    self._live_since[channel] = LiveSince(
+                        armed_at, False, False, NONE_SET
+                    )
+                if armed:
+                    writes = []
+                    if volts is not None:
+                        writes.append(
+                            (final_v < held_v, "source.voltage", "volts", final_v)
+                        )
+                    if amps is not None:
+                        writes.append(
+                            (final_a < held_a, "source.current", "amps", final_a)
+                        )
+                    for _, entry, field, value in sorted(
+                        writes, key=lambda w: not w[0]
+                    ):
+                        ctx.send(entry, {field: value})
+                # 8. Read back every channel, the one changed included.
+                self.sleep(SETTLE_S)
+                snap = self._framed()
+                snap["master"] = master = _bit(ctx.query("output.state"))
+                failed = self._read_each(ctx, snap, master)
+                self._read_measured(ctx, snap, master)
+                after = snap["channels"][channel]
+                readings = (
+                    after["volts_set"],
+                    after["amps_set"],
+                    after["timer_on"],
+                    after["timer_s"],
+                )
+                if (
+                    channel in failed
+                    or None in readings
+                    or not (armed or None not in (delay_read, timer_read))
+                ):
+                    status = "unknown"
+                elif (
+                    armed
+                    and _within(final_v, after["volts_set"])
+                    and _within(final_a, after["amps_set"])
+                    and self._timer_took(timer, after["timer_on"], after["timer_s"])
+                ):
+                    status = "done"
+                else:
+                    status = "failed"
+                # When it turns off at the latest: counted from LiveSince, or, for
+                # timer_s itself, from when the 2230 took the TIMER ON.
+                due = (
+                    None
+                    if timer.delay is None
+                    else timer.since.at + timer.delay
+                    if timer.basis != "timer_s" and timer.since is not None
+                    else armed_at + timer.delay
+                )
+                base = time.time() - ctx.clock()  # the worker's clock to wall time
+                # Nothing is due once it reads off (Sol 1, fix round 1), or with
+                # no timer.
+                due_wall = (
+                    base + due
+                    if due is not None and armed and after["live"] != "off"
+                    else None
+                )
+                ctx.set_outcome(
+                    status,
+                    {
+                        "volts_set": after["volts_set"],
+                        "amps_set": after["amps_set"],
+                        "timer_on": after["timer_on"],
+                        "timer_s": after["timer_s"],
+                        "live": after["live"],
+                        "delay_s": timer.delay,
+                        "due_by": due_wall,
+                    },
+                )
+                notes = _found_notes(found)
+                asked = (
+                    "turned off (timer_s none)"
+                    if timer.delay is None
+                    else f"set to {timer.delay:g} s (on)"
+                )
+                if not armed:
+                    notes.append(
+                        f"{channel}'s timer read back"
+                        f" {_timer_text(delay_read, timer_read)} after it was {asked},"
+                        f" so no setpoint was written: it held {held_v:g} V and"
+                        f" {held_a:g} A; {unit}_output_off turns it off"
+                    )
+                elif status != "done":
+                    notes.append(
+                        f"{channel} reads {after['volts_set']} V and"
+                        f" {after['amps_set']} A, its timer"
+                        f" {_timer_text(after['timer_s'], after['timer_on'])}, not"
+                        f" {final_v:g} V and {final_a:g} A with its timer {asked}"
+                    )
+                if channel in failed:
+                    notes.append(f"{channel} couldn't be read back: {failed[channel]}")
+                if due_wall is not None:
+                    notes.append(
+                        self._timer_note(channel, timer, timer_s, due_wall, base)
+                    )
+                elif armed and timer.delay is None:
+                    notes.append(
+                        f"{channel}'s output timer is off, as approved (timer_s"
+                        f" none): it stays on until {unit}_output_off or bench_safe"
+                        " turns it off"
+                    )
+                elif armed:
+                    notes.append(
+                        f"{channel} reads off after the write, at its readback: its"
+                        " output timer, which counts from when it went live, had"
+                        f" reached the delay set, {timer.delay:g} s, so the 2230"
+                        " turned it off (its enable stays on); nothing is due."
+                        f" {unit}_output_on turns it on again with a fresh timer once"
+                        " every output is off"
+                    )
+                timer_before = _timer_text(before.timer_s, before.timer_on)
+                notes.append(f"{channel}'s timer was {timer_before} before this call")
+                result = SetLiveResult(
+                    before=before,
+                    after=_settings(after),
+                    measured=_measured(after),
+                    timer=_timer(after),
+                    due_by=due_wall,
+                    approved_via=ctx.authority.route,
+                    op_id=op_id,
+                    notes=notes,
+                )
+        finally:
+            self._store(ctx, snap)
+        return result
+
+    def _setup_save(self, ctx: SequenceContext, slot: int) -> SetupSaveResult:
+        """setup_save (brief): read the settings, journal them with the unit and its
+        connection generation at the commit, then ``*SAV``. An error in the queue
+        after it makes the outcome unknown: the slot can't be read back."""
+        snap = None
+        try:
+            with self.write_sequence(ctx) as found:
+                snap = _blank()
+                self._read_state(ctx, snap, posetup=True)
+                snap["observed_at"] = time.time()
+                saved = {name: _settings(snap["channels"][name]) for name in CHANNELS}
+                op_id = ctx.commit(
+                    Effect.DESTRUCTIVE,
+                    {
+                        "slot": slot,
+                        "snapshot": copy.deepcopy(snap),
+                        "instrument_serial": self.unit.instrument_serial,
+                        "generation": ctx.unit.generation,
+                    },
+                    values={},
+                )
+                ctx.send("common.sav", {"slot": slot})
+                notes = _found_notes(found)
+                errors = self._drain_errors(ctx)
+                if errors:
+                    ctx.set_outcome("unknown", {"errors": errors})
+                    notes.append(
+                        f"the 2230 reported errors after *SAV {slot}, so slot {slot} may"
+                        f" not hold these settings: {'; '.join(errors)}"
+                    )
+        finally:
+            self._store(ctx, snap)
+        return SetupSaveResult(slot=slot, saved=saved, op_id=op_id, notes=notes)
+
+    # Tools
+
+    async def _submit[T](
+        self,
+        call: CallContext,
+        name: str,
+        fn: Callable[[SequenceContext], T],
+        *,
+        writes: bool,
+        priority: Priority = Priority.NORMAL,
+    ) -> T:
+        """Run ``fn`` as one sequence on this unit's worker (Task 18's App holds
+        them)."""
+        worker = call.app.workers[self.unit.name]
+        return await worker.submit(
+            fn,
+            label=f"{self.unit.name}_{name}",
+            authority=call.authority,
+            writes=writes,
+            deadline_s=SEQUENCE_S,
+            priority=priority,
+        )
+
+    def _status(self, ctx: SequenceContext) -> SupplyStatus:
+        snap = None
+        try:
+            with self._reading(ctx) as found:
+                snap = _blank()
+                self._read_state(ctx, snap, posetup=True)
+                count = len(CHANNELS)
+                all_channels = {"channel": "ALL"}
+                volts = _numbers(ctx.query("measure.voltage", all_channels), count)
+                if self._combine in PAIRED_MODES:
+                    # CH2's own current isn't readable here: ALL's CH2 slot repeats
+                    # CH1's (bench 2026-12-12 13:14:40Z), and CH2's own query was
+                    # never sent (R71).
+                    amps = [
+                        None
+                        if name == "CH2"
+                        else _number(ctx.query("measure.current", {"channel": name}))
+                        for name in CHANNELS
+                    ]
+                else:
+                    amps = _numbers(ctx.query("measure.current", all_channels), count)
+                for name, v, a in zip(CHANNELS, volts, amps, strict=True):
+                    snap["channels"][name]["volts"] = v
+                    snap["channels"][name]["amps"] = a
+        finally:
+            self._store(ctx, snap)
+        turned_on_by = ctx.unit.turned_on_by
+        channels = {
+            name: ChannelStatus(
+                **{field: c[field] for field in _STATUS_FIELDS},
+                found_on=c["live"] == "on" and name not in turned_on_by,
+                no_timer=c["live"] == "on" and c["timer_on"] is False,
+            )
+            for name, c in snap["channels"].items()
+        }
+        untimed = [
+            f"{name} on, no timer: it stays on until it is turned off"
+            f" ({self.unit.name}_output_off, bench_safe)"
+            for name, c in channels.items()
+            if c.no_timer
+        ]
+        notices = list(ctx.unit.notices)
+        if not found:
+            # What on_connect found in the error queue has been reported, and the
+            # queue is drained now.
+            self._clear(ctx, "connect-errors")
+            self._clear(ctx, "cap-errors")
+        return SupplyStatus(
+            observed_at=snap["observed_at"],
+            master=snap["master"],
+            posetup=snap["posetup"],
+            combine=snap["combine"],
+            channels=channels,
+            notices=notices,
+            notes=[
+                *untimed,
+                *(
+                    f"found in the 2230's error queue before this call: {e}"
+                    for e in found
+                ),
+            ],
+        )
+
+    @tool(name="status", title="Supply status", effect=Effect.PASSIVE)
+    async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
+        """Read the Keithley 2230 supply: the master output, POSetup, combine mode,
+        and per channel its setpoints, enable, whether it is live, measured volts and
+        amps, voltage cap and output timer. Briefly enters remote to read the true
+        per-channel settings, then hands the panel back as it was. Changes nothing."""
+        return await self._submit(call, "status", self._status, writes=False)
+
+    @tool(name="configure", title="Configure supply channels", effect=Effect.CONFIGURE)
+    async def configure(
+        self, call: CallContext, args: ConfigureArgs
+    ) -> ConfigureResult:
+        """Change setpoints (volts, amps) or enables of supply channels that are off;
+        never energizes anything. Refused for a live channel's setpoints (set_live
+        changes those, with the user's approval), for enabling a channel while the
+        master output is on, and
+        for values above the bench file's limits or the 2230's cap. Disabling a channel is always allowed. One
+        refused channel refuses the call. Reports each channel before and after."""
+        wanted = dict(args.channels)
+        return await self._submit(
+            call, "configure", lambda ctx: self._configure(ctx, wanted), writes=True
+        )
+
+    @tool(name="output_off", title="Turn supply outputs off", effect=Effect.CONFIGURE)
+    async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
+        """Turn supply outputs off and verify it: with no channels, the master output
+        (every channel); with a list, just those channels. Never asks; jumps the
+        queue. Reports each channel as off, on or unknown, with its readings."""
+        channels = None if args.channels is None else list(args.channels)
+        return await self._submit(
+            call,
+            "output_off",
+            lambda ctx: self._turn_off(ctx, channels),
+            writes=True,
+            priority=Priority.SAFE,
+        )
+
+    @tool(
+        name="preview_output_on",
+        title="Preview turning supply outputs on",
+        effect=Effect.PASSIVE,
+    )
+    async def preview_output_on(
+        self, call: CallContext, args: PreviewOnArgs
+    ) -> PreviewOnResult:
+        """What output_on needs to turn these channels on, read now; changes nothing.
+        The master switch turns on every enabled channel, so will_go_live is each
+        enabled channel plus the ones named, and expect gives the setpoints each of
+        them holds. timer_s is the proposed dead-man timer: the unit's default, or
+        under this session's arming grant on the unit, no longer than the grant's
+        seconds left less a minute, so an armed output_on with it fits. blocked lists every reason output_on would refuse now (such as "the master is
+        on"). Call output_on with channels = will_go_live and this expect and
+        timer_s. Reads as status does: it briefly enters remote and hands the panel
+        back as it was, which clears the 2230's status event registers and error
+        queue (*CLS)."""
+        channels = list(args.channels)
+        result = await self._submit(
+            call,
+            "preview_output_on",
+            lambda ctx: self._preview(ctx, channels),
+            writes=False,
+        )
+        return self._within_grant(call, result)
+
+    def _within_grant(
+        self, call: CallContext, result: PreviewOnResult
+    ) -> PreviewOnResult:
+        """Ruling R78 (the re-review's Opus N4): an armed call's timer must end
+        within its grant (R76, D2(a)), so under this session's grant on this unit the
+        proposed timer is capped at the grant's seconds left, less GRANT_SLACK_S for
+        the calls in between (at least 1 s)."""
+        arming = getattr(call.app, "arming", None)
+        session = getattr(call.session, "token", None)
+        grant = arming.active(session) if arming and session else None
+        if grant is None or self.unit.name not in grant.envelope:
+            return result
+        left = grant.expires_monotonic - call.app.monotonic()
+        cap = max(1, math.floor(left - GRANT_SLACK_S))
+        if result.timer_s <= cap:
+            return result
+        note = (
+            f"timer_s is {cap} s, not the unit's {result.timer_s} s: this session's"
+            f" arming grant has {left:.0f} s left, and an armed call's timer must end"
+            " within it"
+        )
+        return result.model_copy(
+            update={"timer_s": cap, "notes": [*result.notes, note]}
+        )
+
+    @tool(name="output_on", title="Turn supply outputs on", effect=Effect.ENERGIZE)
+    async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
+        """Turn supply channels on, each with its dead-man output timer armed; the
+        user approves each call. Works only with the master output off. The master
+        switch turns on every enabled channel, so channels and expect must name every
+        channel that will go live, with the setpoints the 2230 holds now
+        (preview_output_on gives them); timer_s is how long each stays on before the
+        2230 itself turns it off, or "none" to turn their timers off, so they stay on
+        until turned off: only with the user's approval, never under an arming grant
+        (the preview never proposes it). Just before acting it reads everything again and
+        refuses if anything differs from expect, or is above the bench limits or the
+        2230's caps, giving back the expect the 2230's state asks for. Before the
+        master goes on it installs the voltage caps, enables the channels and sets
+        each one's timer, reading each back. Reports each channel on, off or unknown,
+        with measured volts and amps and its timer. Like every supply tool that
+        writes, it clears the 2230's status event registers and error queue
+        (*CLS)."""
+        channels = list(args.channels)
+        expect = dict(args.expect)
+        return await self._submit(
+            call,
+            "output_on",
+            lambda ctx: self._output_on(ctx, channels, expect, args.timer_s),
+            writes=True,
+        )
+
+    @tool(name="set_live", title="Change a live supply channel", effect=Effect.ENERGIZE)
+    async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
+        """Change the voltage setpoint, the current limit or both of a supply channel
+        that is on; the user approves each call. expect_before gives the channel's
+        setpoints as they are now (status gives them), and the call is refused if
+        they differ; the new values must be within the bench limits and the 2230's
+        cap. timer_s is how long the channel may stay on after the change, at most:
+        the 2230 counts its output timer from when the channel went live, so the
+        timer's delay becomes the time it has been live plus timer_s (refused past
+        the 2230's 60000 s), read back armed before the setpoints are written, a
+        lowered one first. For a channel this service turned on, and has held in
+        remote since, that is exactly timer_s; otherwise it counts from when it first
+        saw the channel live, so the timer may fire sooner, at once if the channel
+        was on longer than timer_s before then. due_by and the notes say when.
+        If it would switch off at once a channel this service saw on before the
+        2230 was last in local mode, the call is refused, naming the shortest
+        timer_s that keeps it on. To keep the exact count between calls, reserve the
+        supply first (bench_reserve): it then stays in remote, where nothing
+        restarts a count unseen. timer_s "none" turns the channel's timer off
+        instead, so it stays on until turned off: only with the user's approval,
+        never under an arming grant.
+        Reports the channel before and after, its measured volts and amps, and its
+        timer. Like every supply tool that writes, it clears the 2230's status event
+        registers and error queue (*CLS)."""
+        if not SET_LIVE_ENABLED:
+            # Ruling R76 (D1(b)): before any I/O, journal entry or queueing.
+            raise ToolError(
+                SET_LIVE_DISABLED, unit=self.unit.name, next_step=SET_LIVE_INSTEAD
+            )
+        return await self._submit(
+            call,
+            "set_live",
+            lambda ctx: self._set_live(
+                ctx,
+                args.channel,
+                args.volts,
+                args.amps,
+                args.expect_before,
+                args.timer_s,
+            ),
+            writes=True,
+        )
+
+    @tool(name="setup_save", title="Save the supply's setup", effect=Effect.DESTRUCTIVE)
+    async def setup_save(
+        self, call: CallContext, args: SetupSaveArgs
+    ) -> SetupSaveResult:
+        """Save the supply's settings (setpoints, enables, caps and timers) in setup
+        memory slot 1 to 30, overwriting what the slot held; the user approves each
+        call. The settings are read just before and returned, and the journal keeps
+        which unit and which settings went into which slot. Recalling a setup isn't
+        offered. Like every supply tool that writes, it clears the 2230's status
+        event registers and error queue (*CLS)."""
+        return await self._submit(
+            call,
+            "setup_save",
+            lambda ctx: self._setup_save(ctx, args.slot),
+            writes=True,
+        )

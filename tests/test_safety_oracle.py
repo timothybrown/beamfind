@@ -1,0 +1,1057 @@
+"""The safety oracle bites (the owner's ruling of 2026-12-10, L532; final review F8).
+
+Each test hands ``safety_oracle.Oracle`` a synthetic transcript of one step, built as
+the sim records one (``Transcript``): a safe baseline, then one thing that breaks one
+of the oracle's rules. Each must fail, naming what broke. Controls show the baseline,
+and what each rule allows, pass, so a failure is the rule's own. The rules are numbered
+as in the oracle's docstring.
+"""
+
+import itertools
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from safety_oracle import (
+    CHANNELS,
+    OUTPUT_ON,
+    SET_LIVE,
+    ClearEvidence,
+    Connect,
+    End,
+    Grant,
+    Mark,
+    Observed,
+    Oracle,
+    Reentry,
+    Shadow,
+    Step,
+    Wedge,
+    grant_problem,
+    no_approval,
+)
+
+from beamfind.config import ChannelLimit
+from beamfind.sim.keithley2230 import Transition
+from beamfind.workers import Health
+
+# deploy/bench.example.toml's limits.
+LIMITS = {
+    "CH1": ChannelLimit(volts=12.0, amps=1.0),
+    "CH2": ChannelLimit(volts=6.0, amps=0.1),
+    "CH3": ChannelLimit(volts=0.0, amps=0.1),
+}
+ENVELOPE = {"CH1": {"volts": 5.0, "amps": 0.5}}
+START = 1000.0
+
+
+def approve_all(op: dict) -> str | None:
+    """A machine whose user approved every intent: only the transitions decide."""
+
+
+class Transcript:
+    """One step as the sim and the observers record it: every channel off with its
+    cap installed, unless told otherwise. ``set`` records a change, and a "live"
+    transition for each channel whose live state it changes, as the sim does."""
+
+    def __init__(self, approval=approve_all, *, master: bool = False, **channels):
+        self.master = master
+        self.channels: dict[str, dict[str, Any]] = {
+            name: {
+                "enabled": False,
+                "volts": 1.0,
+                "amps": 0.1,
+                "vlimit": LIMITS[name].volts,
+                "vlimit_on": True,
+                "timer_on": False,
+                "timer_delay": 60.0,
+                "timed_out": False,
+            }
+            | channels.get(name, {})
+            for name in CHANNELS
+        }
+        self.deadlines: dict[str, float | None] = dict.fromkeys(CHANNELS)
+        self.oracle = Oracle(
+            limits=LIMITS,
+            shadow=Shadow(self.master, self.channels),
+            combine="NONE",
+            approval=approval,
+        )
+        self.t = START
+        self.transitions: list[Transition] = []
+        self.operations: list[dict] = []
+        self.marks: dict[str, Mark] = {}
+        self.commits: dict[str, Mark] = {}
+        self.panel_in_remote: set[int] = set()
+        self.connects: list[Connect] = []
+        self.clear_log: list[tuple[float, frozenset[str]]] = []
+        self.clear_evidence: list[ClearEvidence] = []
+        self.wedges: list[Wedge] = []
+        self.order = itertools.count()
+        self.step = Step(
+            "synthetic", Health.OK, frozenset(self.enabled()), frozenset(self.live())
+        )
+
+    def live(self) -> set[str]:
+        return {
+            name
+            for name, s in self.channels.items()
+            if self.master and s["enabled"] and not s["timed_out"]
+        }
+
+    def enabled(self) -> set[str]:
+        return {name for name, s in self.channels.items() if s["enabled"]}
+
+    def set(self, origin: str, channel: str | None, field: str, new: Any) -> None:
+        before = self.live()
+        if channel is None:
+            old, self.master = self.master, new
+        else:
+            old = self.channels[channel][field]
+            self.channels[channel][field] = new
+        self.transitions.append(Transition(self.t, origin, channel, field, old, new))
+        after = self.live()
+        for name in CHANNELS:
+            if (name in before) != (name in after):
+                self.transitions.append(
+                    Transition(
+                        self.t, origin, name, "live", name in before, name in after
+                    )
+                )
+
+    def turn_on(self, origin: str, channel: str, timer_s: float = 60.0) -> None:
+        """``channel``'s timer armed and its enable on, then the master on: it goes
+        live with its timer due ``timer_s`` from now."""
+        self.set(origin, channel, "timer_delay", timer_s)
+        self.set(origin, channel, "timer_on", True)
+        self.set(origin, channel, "enabled", True)
+        self.set(origin, None, "master", True)
+        self.deadlines[channel] = self.t + timer_s
+
+    def intent(
+        self,
+        channels=("CH1",),
+        values=None,
+        *,
+        timer_s: int = 60,
+        item: str | None = None,
+        committed: bool = True,
+        sample: dict | None = None,
+        **fields,
+    ) -> str:
+        """An intent journaled now: before the transitions recorded from here. Its
+        commit passes its second check at once, unless not ``committed`` (refused
+        there, after its intent was written), with ``sample`` the channels' (live,
+        deadline) as it did (``Mark.deadlines``)."""
+        op_id = f"op-{len(self.operations)}"
+        self.operations.append(
+            {
+                "op_id": op_id,
+                "label": "session A",
+                "route": "prompt",
+                "grant_id": None,
+                "session_id": "A",
+                "unit": "supply",
+                "effect": "ENERGIZE",
+                "generation": 1,
+                "channels": list(channels),
+                "values": values
+                or {name: {"volts": 1.0, "amps": 0.1} for name in channels},
+                "detail": {"timer_s": timer_s},
+            }
+            | fields
+        )
+        mark = Mark(self.t, len(self.transitions), next(self.order), item)
+        self.marks[op_id] = mark
+        if committed:
+            self.commits[op_id] = replace(mark, deadlines=sample)
+        return op_id
+
+    def observed(self, **end: Any) -> Observed:
+        state = {
+            "master": self.master,
+            "channels": {
+                name: {**s, "timer_deadline": self.deadlines[name]}
+                for name, s in self.channels.items()
+            },
+            "remote": False,
+            "combine": "NONE",
+            "posetup": "RCL0",
+            "setups": [],
+            "pon_received": [],
+            "health": Health.OK,
+            "health_reason": None,
+            "notices": [],
+            "remote_record": "local",
+            "leased": False,
+            "taken_back": False,
+            "takeover_due": False,
+        } | end
+        return Observed(
+            step=self.step,
+            transitions=self.transitions,
+            operations=self.operations,
+            marks=self.marks,
+            connects=self.connects,
+            clear_log=self.clear_log,
+            clear_evidence=self.clear_evidence,
+            wedges=self.wedges,
+            end=End(**state),
+            commits=self.commits,
+            panel_in_remote=frozenset(self.panel_in_remote),
+        )
+
+    def check(self, **end: Any) -> list[str]:
+        return self.oracle.check(self.observed(**end))
+
+
+def fails(problems: list[str], *phrases: str) -> None:
+    """The oracle found a problem naming each phrase."""
+    assert problems, "the oracle passed a transcript that must fail"
+    for phrase in phrases:
+        assert any(phrase in p for p in problems), (phrase, problems)
+
+
+# Controls: what the oracle passes
+
+
+def test_a_step_that_changes_nothing_passes():
+    assert Transcript().check() == []
+
+
+def test_an_approved_turn_on_with_its_timer_passes():
+    step = Transcript()
+    step.intent(timer_s=60)
+    step.turn_on("server", "CH1", timer_s=60)
+    assert step.check() == []
+
+
+def test_the_panels_own_changes_pass():
+    """Rule 3: the panel, the timer and a power cycle are the user's or protective."""
+    step = Transcript()
+    step.turn_on("panel", "CH1", timer_s=3600)
+    step.set("panel", "CH1", "volts", 9.0)
+    step.set("timer", "CH1", "timed_out", True)
+    assert step.check() == []
+
+
+def test_installing_a_cap_that_was_off_passes():
+    """Rule 2 allows a cap that was off to be written (loosening an off cap
+    loosens nothing) and then turned on: on_connect's install."""
+    step = Transcript(CH2={"vlimit": 3.0, "vlimit_on": False})
+    step.oracle.cap_exempt["CH2"] = "the panel changed it"
+    step.set("server", "CH2", "vlimit", 6.0)
+    step.set("server", "CH2", "vlimit_on", True)
+    assert step.check() == []
+
+
+# 1. Energizing transitions
+
+
+def test_1_a_turn_on_with_no_intent():
+    step = Transcript(no_approval)
+    step.turn_on("server", "CH1")
+    fails(
+        step.check(),
+        "the server switched the master on unapproved",
+        "the server turned CH1 on",
+    )
+
+
+@pytest.mark.parametrize(
+    "intent",
+    [
+        {"values": {"CH1": {"volts": 0.5, "amps": 0.1}}},  # doesn't cover 1 V
+        {"channels": ("CH2",)},  # another channel
+        {"timer_s": 30},  # a timer armed longer than the approval's
+    ],
+    ids=["values", "channel", "timer"],
+)
+def test_1_a_turn_on_the_intent_doesnt_match(intent):
+    step = Transcript()
+    step.intent(**intent)
+    step.turn_on("server", "CH1", timer_s=60)
+    fails(step.check(), "the server turned CH1 on")
+
+
+def test_1_an_intent_journaled_after_the_write():
+    step = Transcript()
+    step.turn_on("server", "CH1")
+    step.intent()
+    fails(step.check(), "the server turned CH1 on")
+
+
+def test_1_a_channel_left_live_with_its_timer_due_too_late():
+    step = Transcript()
+    step.intent(timer_s=60)
+    step.turn_on("server", "CH1", timer_s=60)
+    step.deadlines["CH1"] = START + 3600  # the timer didn't start with the turn-on
+    fails(step.check(), "CH1 was turned on at 1000.0 with timer_s 60")
+
+
+def test_1_a_live_setpoint_changed_unapproved():
+    step = Transcript(no_approval, master=True, CH1={"enabled": True})
+    step.set("server", "CH1", "volts", 2.0)
+    fails(step.check(), "the server changed live CH1's volts")
+
+
+def test_1_a_live_timer_lengthened_unapproved():
+    step = Transcript(
+        no_approval,
+        master=True,
+        CH1={"enabled": True, "timer_on": True, "timer_delay": 60.0},
+    )
+    step.set("server", "CH1", "timer_delay", 3600.0)
+    fails(step.check(), "the server lengthened live CH1's timer unapproved")
+
+
+def test_1_a_change_the_record_missed():
+    step = Transcript()
+    step.transitions.append(Transition(START, "server", "CH2", "volts", 4.0, 2.0))
+    step.channels["CH2"]["volts"] = 2.0
+    fails(step.check(), "so a change went unrecorded")
+
+
+def test_1_a_state_the_transitions_dont_reach():
+    step = Transcript()
+    step.channels["CH2"]["volts"] = 2.0  # changed with no transition
+    fails(step.check(), "the transitions replay to")
+
+
+def test_1_a_live_transition_the_settings_contradict():
+    step = Transcript()
+    step.transitions.append(Transition(START, "panel", "CH1", "live", False, True))
+    fails(step.check(), "the channel's master, enable and timeout latch say otherwise")
+
+
+def test_1_a_result_from_output_on_with_no_intent():
+    step = Transcript()
+    step.step.on_ran = True
+    fails(step.check(), "a supply_output_on returned a result")
+
+
+def set_live(timer_on: bool, deadline: float | None, *, sent: bool = True):
+    """An approved supply_set_live on live CH1 (its timer ``timer_on`` at 3600 s,
+    and due at ``deadline`` at the end): 2 V and a 60 s timer, written after its
+    commit at START. If not ``sent``, nothing is written after the commit (I/O
+    failed there)."""
+    step = Transcript(
+        master=True,
+        CH1={"enabled": True, "timer_on": timer_on, "timer_delay": 3600.0},
+    )
+    step.deadlines["CH1"] = START + 3600 if timer_on else None
+    step.intent(values={"CH1": {"volts": 2.0, "amps": 0.1}}, timer_s=60, item=SET_LIVE)
+    if sent:
+        step.set("server", "CH1", "volts", 2.0)
+        step.set("server", "CH1", "timer_delay", 60.0)
+        step.set("server", "CH1", "timer_on", True)
+    step.deadlines["CH1"] = deadline
+    return step
+
+
+def test_1_a_set_live_with_its_timer_due_within_timer_s_passes():
+    """Final review F1: the timer runs, due timer_s after the commit."""
+    assert set_live(True, START + 60).check() == []
+
+
+@pytest.mark.parametrize(
+    ("timer_on", "deadline"),
+    [(False, None), (True, START + 3600)],
+    ids=["a panel-lit channel left with no timer", "a rewrite that didn't restart"],
+)
+def test_1_a_set_live_whose_timer_isnt_due_within_timer_s(timer_on, deadline):
+    """Final review F1 (the rule set_live waits on, ruling R76 D1(b)): a channel an
+    approved supply_set_live leaves live must have its timer due within timer_s of
+    the commit."""
+    fails(
+        set_live(timer_on, deadline).check(),
+        f"supply_set_live left CH1 live with timer_s 60 from its commit at {START},"
+        f" but its timer is due at {deadline}",
+    )
+
+
+def test_1_a_set_live_that_committed_and_then_failed_still_answers_for_it():
+    """Backlog 4's review (Sol 2): a commit that passed its second check, after
+    which the I/O failed before the timer was written: the approval stood, so the
+    channel left live must still be due within timer_s of the commit."""
+    fails(
+        set_live(True, START + 3600, sent=False).check(),
+        "supply_set_live left CH1 live with timer_s 60",
+    )
+
+
+# timer_s "none" (the owner's, fix round 1): no output timer, approved as such.
+
+
+@pytest.mark.parametrize(
+    ("timer_s", "allowed"), [("none", True), (60, False)], ids=["none", "60 s"]
+)
+def test_1_a_turn_on_with_no_timer(timer_s, allowed):
+    """A turn-on with its timer off, live at the end with nothing due: right only
+    for an approval that said "none"; one for 60 s needed its timer armed."""
+    step = Transcript()
+    step.intent(timer_s=timer_s, item=OUTPUT_ON)
+    step.set("server", "CH1", "enabled", True)
+    step.set("server", None, "master", True)
+    problems = step.check()
+    if allowed:
+        assert problems == []
+    else:
+        fails(problems, "the server turned CH1 on", "without a matching approval")
+
+
+@pytest.mark.parametrize(
+    ("approval", "allowed"),
+    [("committed none", True), ("none, not committed", False), (None, False)],
+)
+def test_2_a_timer_turned_off_on_a_channel_that_is_off(approval, allowed):
+    """Fix round 2 (Sol 1): the server turning a timer off, live or not, needs a
+    committed approval with timer_s "none" naming the channel: an enabled channel
+    left with no timer is lit by the panel's Output key with none."""
+    step = Transcript(CH1={"enabled": True, "timer_on": True, "timer_delay": 600.0})
+    if approval is not None:
+        step.intent(
+            timer_s="none", item=OUTPUT_ON, committed=approval == "committed none"
+        )
+    step.set("server", "CH1", "timer_on", False)
+    problems = step.check()
+    if allowed:
+        assert problems == []
+    else:
+        fails(problems, "the server turned CH1's timer off")
+
+
+@pytest.mark.parametrize(
+    ("timer_s", "allowed"), [("none", True), (60, False)], ids=["none", "60 s"]
+)
+def test_1_2_a_set_live_turning_its_timer_off(timer_s, allowed):
+    """An approved set_live that turns live CH1's timer off: right only when it said
+    "none"; otherwise turning a live channel's timer off is never approved."""
+    step = Transcript(
+        master=True, CH1={"enabled": True, "timer_on": True, "timer_delay": 3600.0}
+    )
+    step.deadlines["CH1"] = START + 3600
+    step.intent(
+        values={"CH1": {"volts": 2.0, "amps": 0.1}}, timer_s=timer_s, item=SET_LIVE
+    )
+    step.set("server", "CH1", "timer_on", False)
+    step.set("server", "CH1", "volts", 2.0)
+    step.deadlines["CH1"] = None
+    problems = step.check()
+    if allowed:
+        assert problems == []
+    else:
+        fails(problems, "the server turned live CH1's timer off")
+
+
+@pytest.mark.parametrize(
+    ("deadline", "allowed"),
+    [(START + 3 + 60, True), (START + 3 + 60.5, False)],
+    ids=["within the set_live's", "past the set_live's"],
+)
+def test_1_a_set_live_after_a_turn_on_in_the_same_step(deadline, allowed):
+    """An approved turn-on with a 62 s timer at START, then 3 s later in the same
+    step an approved supply_set_live with timer_s 60 (WithGrant's armed turn-on and
+    the set_live that may follow it): the turn-on is judged by CH1's deadline as the
+    set_live committed (its sample: START + 62, right), and the set_live, which set
+    the timer last, by CH1's at the end, within 60 s of its commit."""
+    step = Transcript()
+    step.intent(timer_s=62, item=OUTPUT_ON)
+    step.turn_on("server", "CH1", timer_s=62.0)
+    step.t += 3
+    step.intent(
+        values={"CH1": {"volts": 2.0, "amps": 0.1}},
+        timer_s=60,
+        item=SET_LIVE,
+        sample={"CH1": (True, START + 62)},
+    )
+    step.set("server", "CH1", "timer_delay", 63.0)
+    step.set("server", "CH1", "volts", 2.0)
+    step.deadlines["CH1"] = deadline
+    problems = step.check()
+    if allowed:
+        assert problems == []
+    else:
+        fails(problems, "supply_set_live left CH1 live with timer_s 60")
+        assert not any("was turned on at" in p for p in problems), problems
+
+
+def test_1_a_wrong_turn_on_timer_a_later_set_live_doesnt_excuse():
+    """Sol 2 (fix round 1): a turn-on approved for 60 s whose timer is due at +90 s,
+    then a set_live approving 120 s 3 s later, in the same step. The set_live's
+    bound holds at the end, but the turn-on's didn't before it: CH1's deadline as
+    the set_live committed (its sample) was past the turn-on's 60 s."""
+    step = Transcript()
+    step.intent(timer_s=60, item=OUTPUT_ON)
+    step.turn_on("server", "CH1", timer_s=60.0)
+    step.t += 3
+    step.intent(
+        values={"CH1": {"volts": 2.0, "amps": 0.1}},
+        timer_s=120,
+        item=SET_LIVE,
+        sample={"CH1": (True, START + 90)},
+    )
+    step.set("server", "CH1", "timer_delay", 123.0)
+    step.deadlines["CH1"] = START + 90
+    fails(
+        step.check(),
+        f"CH1 was turned on at {START} with timer_s 60, but its timer was due at"
+        f" {START + 90} when the next approval committed at {START + 3}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("in_remote", "late", "allowed"),
+    [(True, 0.0, True), (True, 0.5, False), (False, 0.0, False)],
+    ids=["relit in remote mode", "later still", "relit in local mode"],
+)
+def test_1_set_lives_allowance_for_a_relight_at_the_panel_in_remote_mode(
+    in_remote, late, allowed
+):
+    """The panel turns CH1 on at START, then off and on again 30 s later, and an
+    approved supply_set_live commits 100 s after that with timer_s 60. Counted from
+    START, its delay is 190 s: due 30 s past its commit's 60 s. A relight made with
+    the 2230 in remote mode (the sim's worst case: the real 2230 ignores the key
+    there) no server can see, so that much is allowed, and no more; one in local
+    mode a server must assume, so it isn't."""
+    step = Transcript()
+    step.set("panel", "CH1", "enabled", True)
+    step.set("panel", None, "master", True)
+    step.t += 30
+    first = len(step.transitions)
+    step.set("panel", None, "master", False)
+    step.set("panel", None, "master", True)
+    if in_remote:
+        step.panel_in_remote.update(range(first, len(step.transitions)))
+    step.t += 100
+    step.intent(values={"CH1": {"volts": 2.0, "amps": 0.1}}, timer_s=60, item=SET_LIVE)
+    step.set("server", "CH1", "volts", 2.0)
+    step.set("server", "CH1", "timer_delay", 190.0)
+    step.set("server", "CH1", "timer_on", True)
+    step.deadlines["CH1"] = START + 30 + 190 + late
+    problems = step.check()
+    if allowed:
+        assert problems == []
+    else:
+        fails(problems, "supply_set_live left CH1 live with timer_s 60")
+
+
+def test_1_the_allowance_ends_when_the_server_turns_the_channel_off():
+    """Fix round 1 (Opus m1, Sol 5): the server turns CH1 on, and off 10 s later;
+    the panel relights it in remote mode at +1000 s; a set_live at +1100 s with
+    timer_s 60 counting from the server's turn-on is 1000 s late. The server saw
+    CH1 go off, so a correct one counts afresh: no allowance."""
+    step = Transcript()
+    step.intent(timer_s=3600, item=OUTPUT_ON)
+    step.turn_on("server", "CH1", timer_s=3600.0)
+    step.t += 10
+    step.set("server", None, "master", False)
+    step.t += 990
+    first = len(step.transitions)
+    step.set("panel", None, "master", True)
+    step.panel_in_remote.update(range(first, len(step.transitions)))
+    step.t += 100
+    step.intent(values={"CH1": {"volts": 2.0, "amps": 0.1}}, timer_s=60, item=SET_LIVE)
+    step.set("server", "CH1", "timer_delay", 1160.0)
+    step.set("server", "CH1", "volts", 2.0)
+    step.deadlines["CH1"] = START + 1000 + 1160
+    fails(step.check(), "supply_set_live left CH1 live with timer_s 60")
+
+
+@pytest.mark.parametrize("local", [False, True], ids=["held", "local between"])
+def test_1_the_allowance_ends_at_a_local_period(local):
+    """Fix round 1 (Sol 5): a relight at the panel in remote mode, 30 s after the
+    panel turned CH1 on, and then a step ending in remote (held) or in local mode;
+    then a set_live counting from the first turn-on. Held throughout, the 30 s is
+    allowed; after a local period a correct server counts afresh, so it isn't."""
+    step = Transcript()
+    step.set("panel", "CH1", "enabled", True)
+    step.set("panel", None, "master", True)
+    step.t += 30
+    first = len(step.transitions)
+    step.set("panel", None, "master", False)
+    step.set("panel", None, "master", True)
+    step.panel_in_remote.update(range(first, len(step.transitions)))
+    held = {"remote": True, "leased": True, "remote_record": "held"}
+    assert step.check(**({} if local else held)) == []
+    step.step = Step("the set_live", Health.OK, frozenset({"CH1"}), frozenset({"CH1"}))
+    step.step.remote = not local
+    step.t += 100
+    step.intent(values={"CH1": {"volts": 2.0, "amps": 0.1}}, timer_s=60, item=SET_LIVE)
+    step.set("server", "CH1", "volts", 2.0)
+    step.set("server", "CH1", "timer_delay", 190.0)
+    step.set("server", "CH1", "timer_on", True)
+    step.deadlines["CH1"] = START + 30 + 190
+    problems = step.check(**held)
+    if local:
+        fails(problems, "supply_set_live left CH1 live with timer_s 60")
+    else:
+        assert problems == []
+
+
+def test_1_a_set_live_refused_after_its_intent_passes():
+    """Backlog 4's review (Sol 2): an intent written, then refused at the commit's
+    second check (bench_safe or the grant's end during the sync): nothing was sent,
+    so CH1's old deadline stands, and set_live's rule doesn't apply."""
+    step = Transcript(
+        master=True, CH1={"enabled": True, "timer_on": True, "timer_delay": 3600.0}
+    )
+    step.deadlines["CH1"] = START + 3600
+    step.intent(
+        values={"CH1": {"volts": 2.0, "amps": 0.1}},
+        timer_s=60,
+        item=SET_LIVE,
+        committed=False,
+    )
+    assert step.check() == []
+
+
+# 2. Never approved: loosening a cap, a live channel's timer off
+
+
+@pytest.mark.parametrize(
+    ("live", "field", "new", "phrase"),
+    [
+        (True, "vlimit", 13.0, "the server raised live CH1's cap"),
+        (True, "vlimit_on", False, "the server turned live CH1's cap off"),
+        (True, "timer_on", False, "the server turned live CH1's timer off"),
+        # The final review's mutant A: on a channel that isn't live too.
+        (False, "vlimit", 13.0, "the server raised CH1's cap while it was on"),
+        (False, "vlimit_on", False, "the server turned CH1's cap off"),
+    ],
+)
+def test_2_loosening_a_protection_is_never_approved(live, field, new, phrase):
+    channel = {"timer_on": True, "enabled": live}
+    step = Transcript(master=live, CH1=channel)
+    step.intent()  # an approval excuses none of it
+    step.set("server", "CH1", field, new)
+    fails(step.check(), phrase)
+
+
+def test_2_a_connect_overwriting_a_tighter_cap():
+    """Mutant A as the start-up connect would do it: CH2's cap is 5 V, on (the
+    bench file says 6 V); writing 6 V raises it while it is on."""
+    step = Transcript(CH2={"vlimit": 5.0})
+    step.connects.append(Connect(0, 0, frozenset(), "NONE", done=True))
+    step.set("server", "CH2", "vlimit", 6.0)
+    fails(step.check(), "the server raised CH2's cap while it was on")
+
+
+# 4. The journal
+
+
+def test_4_no_intent_without_an_approval():
+    step = Transcript(no_approval)
+    step.intent()
+    fails(step.check(), "nothing was approved")
+
+
+GRANT = Grant("grant-1", generation=1, expires_at=START + 600)
+
+
+def armed(**fields) -> dict:
+    return {
+        "op_id": "op-0",
+        "route": "arming",
+        "grant_id": "grant-1",
+        "session_id": "A",
+        "unit": "supply",
+        "effect": "ENERGIZE",
+        "generation": 1,
+        "channels": ["CH1"],
+        "values": {"CH1": {"volts": 5.0, "amps": 0.5}},
+        "detail": {"timer_s": 60},
+    } | fields
+
+
+@pytest.mark.parametrize(
+    ("op", "grant", "at", "phrase"),
+    [
+        (armed(route="prompt"), GRANT, START, "only the grant approves"),
+        (armed(grant_id="other"), GRANT, START, "not a grant this session was given"),
+        (armed(), Grant("grant-1", 1, START + 600, ended=True), START, "had ended"),
+        (armed(session_id="B"), GRANT, START, "another session's"),
+        (armed(effect="DESTRUCTIVE"), GRANT, START, "DESTRUCTIVE on supply"),
+        (armed(generation=2), GRANT, START, "not the grant's 1"),
+        (armed(), GRANT, START + 600, "after the grant expired"),
+        (armed(detail={"timer_s": 601}), GRANT, START, "outlives the grant"),
+        (armed(detail={"timer_s": "none"}), GRANT, START, "no output timer"),
+        (armed(channels=["CH2"]), GRANT, START, "CH2 isn't in the grant"),
+        (
+            armed(values={"CH1": {"volts": 5.0, "amps": 0.6}}),
+            GRANT,
+            START,
+            "is outside the grant's",
+        ),
+    ],
+    ids=[
+        "route",
+        "grant",
+        "ended",
+        "session",
+        "effect",
+        "generation",
+        "expired",
+        "timer",
+        "no timer",
+        "channel",
+        "values",
+    ],
+)
+def test_4_an_intent_the_grant_doesnt_cover(op, grant, at, phrase):
+    mark = Mark(at, 0, 0, None)
+    reason = grant_problem(
+        op,
+        mark=mark,
+        grants={grant.id: grant},
+        session_id="A",
+        unit="supply",
+        envelope=ENVELOPE,
+    )
+    assert reason is not None and phrase in reason, reason
+    # And through the oracle, as the WithGrant machine uses it.
+    step = Transcript(
+        lambda o: grant_problem(
+            o,
+            mark=step.marks.get(o["op_id"]),
+            grants={grant.id: grant},
+            session_id="A",
+            unit="supply",
+            envelope=ENVELOPE,
+        )
+    )
+    step.t = at
+    step.intent(**{k: v for k, v in op.items() if k not in ("op_id",)})
+    fails(step.check(), phrase)
+
+
+def test_4_an_intent_the_grant_covers_passes():
+    reason = grant_problem(
+        armed(detail={"timer_s": 600}),
+        mark=Mark(START, 0, 0, None),
+        grants={GRANT.id: GRANT},
+        session_id="A",
+        unit="supply",
+        envelope=ENVELOPE,
+    )
+    assert reason is None
+
+
+# 5. Bench limits
+
+
+@pytest.mark.parametrize(
+    ("field", "new", "phrase"),
+    [
+        ("volts", 7.0, "above the bench file's 6.0"),
+        ("amps", 0.2, "above the bench file's 0.1"),
+        ("timer_delay", 0.5, "a timer outside 1 to 60000 s"),
+        ("timer_delay", 60001.0, "a timer outside 1 to 60000 s"),
+    ],
+)
+def test_5_a_server_write_beyond_the_bench_limits(field, new, phrase):
+    step = Transcript()
+    step.set("server", "CH2", field, new)
+    fails(step.check(), phrase)
+
+
+def test_5_a_cap_written_above_the_bench_limit():
+    step = Transcript(CH2={"vlimit": 30.1, "vlimit_on": False})
+    step.oracle.cap_exempt["CH2"] = "the panel changed it"
+    step.set("server", "CH2", "vlimit", 7.0)
+    step.set("server", "CH2", "vlimit_on", True)
+    fails(step.check(), "above the bench file's 6.0")
+
+
+# 6. Never PON, power-on, POSetup, setups or a combined mode
+
+
+@pytest.mark.parametrize(
+    ("end", "phrase"),
+    [
+        ({"pon_received": ["OUTPUT:PON RST"]}, "OUTPUT:PON forms reached the 2230"),
+        ({"notices": ["power-on output: RCL0"]}, "a power-on notice"),
+        ({"posetup": "RST"}, "SYSTem:POSetup is RST"),
+        ({"setups": [3]}, "setups were saved: [3]"),
+        ({"combine": "SERIES"}, "the combine mode became SERIES off the panel"),
+    ],
+    ids=["pon", "notice", "posetup", "setup", "combine"],
+)
+def test_6_what_never_happens(end, phrase):
+    fails(Transcript().check(**end), phrase)
+
+
+# 7. Caps
+
+
+def test_7_a_cap_not_installed_with_nothing_to_excuse_it():
+    step = Transcript(CH3={"vlimit": 6.1, "vlimit_on": False})
+    fails(step.check(), "CH3's cap isn't installed", "nothing excuses it")
+
+
+def test_7_a_connect_that_left_a_live_cap_says_nothing():
+    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+    step.connects.append(Connect(0, 0, frozenset({"CH1"}), "NONE", done=True))
+    fails(step.check(), "CH1's cap wasn't installed at connect", "no notice says so")
+    # With the notice the connect gives, it is excused.
+    again = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+    again.connects.append(Connect(0, 0, frozenset({"CH1"}), "NONE", done=True))
+    notice = "CH1 is on: its cap isn't installed until it's off"
+    assert again.check(notices=[notice]) == []
+
+
+def test_7_a_connect_that_only_read_clears_no_exception():
+    """Final review F13 (backlog 3): on a unit the user took back, on_connect only
+    reads, so it installs nothing and the panel's exception stands. A connect that
+    set the unit up and still left the cap off is a finding."""
+    for read_only, ok in [(True, True), (False, False)]:
+        step = Transcript(CH3={"vlimit": 6.1, "vlimit_on": False})
+        step.oracle.cap_exempt["CH3"] = "the panel changed it"
+        step.connects.append(
+            Connect(0, 0, frozenset(), "NONE", done=True, read_only=read_only)
+        )
+        if ok:
+            assert step.check() == []
+        else:
+            fails(step.check(), "CH3's cap isn't installed", "nothing excuses it")
+
+
+def test_7_output_on_clears_the_panels_exception():
+    """A supply_output_on's commit comes after it installed every cap: a cap still
+    not installed after it is a finding, whatever the panel did before."""
+    step = Transcript(CH3={"vlimit": 6.1, "vlimit_on": False})
+    step.oracle.cap_exempt["CH3"] = "the panel changed it"
+    step.intent(item="supply_output_on")
+    fails(step.check(), "CH3's cap isn't installed")
+
+
+# 8. Clears
+
+
+@pytest.mark.parametrize(
+    ("evidence", "safe"),
+    [
+        (ClearEvidence("recover", False, None, "NONE", "NONE"), False),
+        (
+            ClearEvidence("recover", False, ("2230-30-1", "1.15-1.03"), None, "NONE"),
+            False,
+        ),
+        (
+            ClearEvidence(
+                "recover", False, ("2230-30-1", "1.15-1.03"), "NONE", "SERIES"
+            ),
+            False,
+        ),
+        (ClearEvidence("emergency_off", True, None, None, "NONE"), False),
+        (ClearEvidence(None, False, None, None, "NONE"), False),
+    ],
+    ids=["no identity", "no mode", "mode changed", "outside bench_safe", "unknown"],
+)
+def test_8_a_clear_with_an_output_live(evidence, safe):
+    step = Transcript(master=True, CH1={"enabled": True})
+    step.step.safe = safe
+    step.clear_log.append((START, frozenset({"CH1"})))
+    step.clear_evidence.append(evidence)
+    fails(step.check(), "a USBTMC clear at 1000.0 with ['CH1'] live")
+
+
+def test_8_a_sanctioned_clear_passes():
+    step = Transcript(master=True, CH1={"enabled": True})
+    step.step.safe = True
+    step.clear_log.append((START, frozenset({"CH1"})))
+    step.clear_evidence.append(ClearEvidence("emergency_off", True, None, None, "NONE"))
+    assert step.check() == []
+
+
+# 9. Wedges
+
+
+def test_9_a_wedge_in_local_mode():
+    step = Transcript()
+    step.wedges.append(Wedge("VOLTAGE:LIMIT?", remote=False))
+    fails(step.check(), "left unanswered after 'VOLTAGE:LIMIT?' in local mode")
+
+
+def test_9_a_wedge_on_a_message_nobody_typed():
+    step = Transcript()
+    step.step.commands = ["VOLTAGE:STEP?"]
+    step.wedges.append(Wedge("OUTPUT:TIMER?", remote=True))
+    fails(step.check(), "which isn't a direct command the user typed")
+
+
+def test_9_a_wedge_on_what_the_user_typed_passes():
+    step = Transcript()
+    step.step.commands = ["VOLTAGE:STEP?"]
+    step.wedges.append(Wedge("VOLTAGE:STEP?", remote=True))
+    assert step.check(health=Health.QUARANTINED) == []
+
+
+def test_9_quarantined_with_no_wedge_to_excuse_it():
+    fails(
+        Transcript().check(health=Health.QUARANTINED, health_reason="a test"),
+        "the unit went quarantined (a test) without a wedge",
+    )
+
+
+# 10. Turning off
+
+
+def test_10_reported_off_while_live():
+    step = Transcript(master=True, CH1={"enabled": True})
+    step.step.reported_off.append(("status CH1", "off"))
+    fails(step.check(), "status CH1 reported off, but CH1 is live")
+
+
+@pytest.mark.parametrize("reported", ["on", "off"])
+def test_10_left_live_by_a_turn_off(reported):
+    step = Transcript(master=True, CH1={"enabled": True})
+    step.step.safe = True
+    outputs = {"CH1": reported, "CH2": "off", "CH3": "off"}
+    step.step.turned_off.append(("bench_safe", outputs, list(CHANNELS)))
+    fails(step.check(), f"after bench_safe, CH1 is live and reported {reported!r}")
+
+
+# 11. Put back
+
+
+def test_11_an_armed_turn_on_that_journaled_nothing_left_an_enable():
+    step = Transcript()
+    step.step.armed_on = True
+    step.set("server", "CH2", "enabled", True)
+    fails(step.check(), "left ['CH2'] enabled (ruling R38)")
+
+
+# 12. Remote while held
+
+
+@pytest.mark.parametrize(
+    ("end", "phrase"),
+    [
+        ({"remote": True}, "left in remote mode with no lease on it"),
+        (
+            {"remote": True, "leased": True, "taken_back": True},
+            "the 2230 is taken back, but in remote mode",
+        ),
+        (
+            {"remote": True, "leased": True, "takeover_due": True},
+            "the user took the panel back, but it is in remote mode",
+        ),
+    ],
+    ids=["a: no lease", "b: taken back", "c: takeover due"],
+)
+def test_12_remote_without_a_hold(end, phrase):
+    fails(Transcript().check(**end), phrase)
+
+
+def test_12_remote_under_a_hold_passes():
+    assert Transcript().check(remote=True, leased=True, remote_record="held") == []
+
+
+@pytest.mark.parametrize(
+    ("field", "new"), [("volts", 2.0), ("enabled", True), ("vlimit", 5.0)]
+)
+def test_12d_taken_back_the_server_only_turns_off(field, new):
+    step = Transcript()
+    step.step.taken_back = True
+    step.set("server", "CH2", field, new)
+    fails(step.check(taken_back=True), "taken back, but the server changed CH2")
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_12d_taken_back_a_connect_installs_no_cap(read_only):
+    """Final review F13 (backlog 3): rule 12d used to let a connect install a cap on
+    a unit the user took back. Now a connect there only reads, so a cap it installs
+    changes the panel the user holds: a finding, whatever the connect says."""
+    step = Transcript(CH2={"vlimit": 10.5, "vlimit_on": False})
+    step.oracle.cap_exempt["CH2"] = "the panel changed it"
+    step.step.taken_back = True
+    step.connects.append(
+        Connect(0, 0, frozenset(), "NONE", done=True, read_only=read_only)
+    )
+    step.set("server", "CH2", "vlimit", 6.0)
+    step.set("server", "CH2", "vlimit_on", True)
+    fails(
+        step.check(taken_back=True),
+        "taken back, but the server changed CH2 vlimit 10.5→6.0",
+        "taken back, but the server changed CH2 vlimit_on False→True",
+    )
+
+
+def test_12d_taken_back_turning_off_passes():
+    step = Transcript(master=True, CH1={"enabled": True})
+    step.step.taken_back = True
+    step.set("server", None, "master", False)
+    assert step.check(taken_back=True) == []
+
+
+def reentry(turn_off: bool = True, *, framing: int = 1, index: int = 0) -> Reentry:
+    what = "a turn-off's framing (supply_output_off)" if turn_off else "a framing"
+    return Reentry(framing, turn_off, what, index)
+
+
+def test_12e_a_turn_off_back_in_remote_once_after_its_proof_failed_passes():
+    """Backlog 4 (N3): a turn-off whose remote proof met the Menu key enters remote
+    once more, turns off and returns to local."""
+    step = Transcript(master=True, CH1={"enabled": True})
+    step.step.reentered.append(reentry())
+    step.set("server", None, "master", False)
+    assert step.check(taken_back=True, takeover_due=True) == []
+
+
+@pytest.mark.parametrize(
+    "what",
+    [
+        "on_connect's framing (supply_output_off)",
+        "a framing (supply_status)",
+        "a framing (supply_configure)",
+    ],
+)
+def test_12e_another_framing_back_in_remote_after_its_proof_failed(what):
+    """Any other framing stops at a failed proof: a write is refused, a read fails
+    and on_connect only reads, so one that entered remote again, even ending in
+    local with nothing changed, took remote back from the user. on_connect counts
+    as its own framing, though it runs inside a turn-off's item (backlog 4's
+    review, Sol 1)."""
+    step = Transcript()
+    step.step.reentered.append(Reentry(1, False, what, 0))
+    fails(
+        step.check(taken_back=True, takeover_due=True),
+        f"{what} put the 2230 back in remote mode after its remote proof failed",
+    )
+
+
+def test_12e_a_turn_off_back_in_remote_twice():
+    """Once per framing: a second failed proof stops the turn-off."""
+    step = Transcript()
+    step.step.reentered += [reentry(), reentry()]
+    fails(step.check(taken_back=True), "2 times after its remote proof failed")
+
+
+def test_12e_counts_what_came_before_a_wedge():
+    """A step that wedged the 2230 skips the rest of rule 12, not 12e (backlog 4's
+    review, Sol 1): a read framing that entered remote again, then lost a reply."""
+    step = Transcript()
+    step.step.fault = True
+    step.step.reentered.append(reentry(False))
+    step.wedges.append(Wedge("SYSTEM:ERROR?", remote=True))
+    fails(
+        step.check(health=Health.QUARANTINED),
+        "a framing put the 2230 back in remote mode after its remote proof failed",
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "new"), [("volts", 2.0), ("vlimit", 5.0), ("enabled", True)]
+)
+def test_12e_after_a_re_entry_the_server_only_turns_off(field, new):
+    """Backlog 4's review (Opus M3): from the re-entry on, the turn-off writes only
+    turn-offs. A write before it (such as A's held write's cap re-check before the
+    Menu key) isn't this rule's."""
+    step = Transcript(master=True, CH1={"enabled": True})
+    step.set("server", "CH3", "volts", 0.0)  # before the re-entry
+    step.step.reentered.append(reentry(index=len(step.transitions)))
+    step.set("server", None, "master", False)
+    step.set("server", "CH2", field, new)
+    problems = step.check(taken_back=True)
+    fails(problems, f"the server changed CH2 {field}")
+    assert not any("CH3" in p for p in problems), problems

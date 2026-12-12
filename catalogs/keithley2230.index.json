@@ -1,0 +1,377 @@
+[
+  {
+    "header": "*CLS",
+    "group": "Status",
+    "page": "2-13"
+  },
+  {
+    "header": "DISPlay[:WINDow][:STATe]",
+    "group": "Display",
+    "page": "2-13"
+  },
+  {
+    "header": "DISPlay[:WINDow]:TEXT[:DATA]",
+    "group": "Display",
+    "page": "2-13"
+  },
+  {
+    "header": "DISPlay[:WINDow]:TEXT:CLEar",
+    "group": "Display",
+    "page": "2-14"
+  },
+  {
+    "header": "*ESE",
+    "group": "Status",
+    "page": "2-14"
+  },
+  {
+    "header": "*ESR?",
+    "group": "Status",
+    "page": "2-15"
+  },
+  {
+    "header": "FETCh[:SCALar]:CURRent[:DC]?",
+    "group": "Measurement",
+    "page": "2-15"
+  },
+  {
+    "header": "FETCh[:SCALar]:VOLTage[:DC]?",
+    "group": "Measurement",
+    "page": "2-16"
+  },
+  {
+    "header": "FETCh[:SCALar]:POWer[:DC]?",
+    "group": "Measurement",
+    "page": "2-16"
+  },
+  {
+    "header": "*IDN?",
+    "group": "Status",
+    "page": "2-17"
+  },
+  {
+    "header": "INSTrument:COMbine?",
+    "group": "Channel",
+    "page": "2-17"
+  },
+  {
+    "header": "INSTrument:COMbine:OFF",
+    "group": "Instrument",
+    "page": "2-17"
+  },
+  {
+    "header": "INSTrument:COMbine:PARAllel",
+    "group": "Channel",
+    "page": "2-18"
+  },
+  {
+    "header": "INSTrument:COMbine:SERies",
+    "group": "Channel",
+    "page": "2-18"
+  },
+  {
+    "header": "INSTrument:COMbine:TRACk",
+    "group": "Channel",
+    "page": "2-19"
+  },
+  {
+    "header": "INSTrument:COUPle[:TRIGger]",
+    "group": "Channel",
+    "page": "2-19"
+  },
+  {
+    "header": "INSTrument:SELect",
+    "group": "Channel",
+    "page": "2-20"
+  },
+  {
+    "header": "MEASure[:SCALar]:CURRent[:DC]?",
+    "group": "Measurement",
+    "page": "2-20"
+  },
+  {
+    "header": "MEASure[:SCALar]:POWer[:DC]?",
+    "group": "Measurement",
+    "page": "2-20"
+  },
+  {
+    "header": "MEASure[:SCALar][:VOLTage][:DC]?",
+    "group": "Measurement",
+    "page": "2-21"
+  },
+  {
+    "header": "*OPC",
+    "group": "Synchronization",
+    "page": "2-22"
+  },
+  {
+    "header": "*PSC",
+    "group": "Source",
+    "page": "2-22"
+  },
+  {
+    "header": "*RCL",
+    "group": "Save and Recall",
+    "page": "2-23"
+  },
+  {
+    "header": "*RST",
+    "group": "Status",
+    "page": "2-23"
+  },
+  {
+    "header": "*SAV",
+    "group": "Status",
+    "page": "2-24"
+  },
+  {
+    "header": "[SOURce:]APPly",
+    "group": "Source",
+    "page": "2-25"
+  },
+  {
+    "header": "[SOURce]:CHANnel:OUTPut:[STATe]",
+    "group": "Source",
+    "page": "2-25"
+  },
+  {
+    "header": "[SOURce:]CURRent[:LEVel]:DOWN[:IMMediate][:AMPLitude]",
+    "group": "Source",
+    "page": "2-26"
+  },
+  {
+    "header": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Source",
+    "page": "2-26"
+  },
+  {
+    "header": "[SOURce:]CURRent[:LEVel][:IMMediate]:STEP[:INCRement]",
+    "group": "Source",
+    "page": "2-27"
+  },
+  {
+    "header": "[SOURce:]CURRent:TRIGgered[:IMMediate]",
+    "group": "Source",
+    "page": "2-27"
+  },
+  {
+    "header": "[SOURce:]CURRent[:LEVel]:UP[:IMMediate][:AMPLitude]",
+    "group": "Source",
+    "page": "2-28"
+  },
+  {
+    "header": "[SOURce:]OUTPut:ENABle",
+    "group": "Source",
+    "page": "2-28"
+  },
+  {
+    "header": "[SOURce:]OUTPut:PARallel[:STATe]",
+    "group": "Source",
+    "page": "2-29"
+  },
+  {
+    "header": "[SOURce:]OUTPut:PON[:STATe]",
+    "group": "Source",
+    "page": "2-29"
+  },
+  {
+    "header": "[SOURce:]OUTPut:SERies",
+    "group": "Source",
+    "page": "2-30"
+  },
+  {
+    "header": "[SOURce:]OUTPut[:STATe][:ALL]",
+    "group": "Source",
+    "page": "2-30"
+  },
+  {
+    "header": "[SOURce:]OUTPut:TIMer:DELay",
+    "group": "Source",
+    "page": "2-31"
+  },
+  {
+    "header": "[SOURce:]OUTPut:TIMer[:STATe]",
+    "group": "Source",
+    "page": "2-31"
+  },
+  {
+    "header": "[SOURce:]VOLTage[:LEVel]:DOWN[:IMMediate][:AMPLitude]",
+    "group": "Source",
+    "page": "2-32"
+  },
+  {
+    "header": "[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]",
+    "group": "Source",
+    "page": "2-32"
+  },
+  {
+    "header": "[SOURce:]VOLTage[:LEVel][:IMMediate]:STEP[:INCRement]",
+    "group": "Source",
+    "page": "2-33"
+  },
+  {
+    "header": "[SOURce:]VOLTage[:LEVel]:UP[:IMMediate][:AMPLitude]",
+    "group": "Source",
+    "page": "2-34"
+  },
+  {
+    "header": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:IMMediate][:INCRement]",
+    "group": "Trigger",
+    "page": "2-34"
+  },
+  {
+    "header": "[SOURce:]VOLTage:LIMit[:LEVel]",
+    "group": "Source",
+    "page": "2-35"
+  },
+  {
+    "header": "[SOURce:]VOLTage:LIMit:STATe",
+    "group": "Source",
+    "page": "2-35"
+  },
+  {
+    "header": "[SOURce:]VOLTage:TRIGgered[:IMMediate]",
+    "group": "Source",
+    "page": "2-36"
+  },
+  {
+    "header": "*SRE",
+    "group": "Status",
+    "page": "2-37"
+  },
+  {
+    "header": "STATus:OPERation:ENABle",
+    "group": "Status",
+    "page": "2-37"
+  },
+  {
+    "header": "STATus:OPERation[:EVENt]?",
+    "group": "Status",
+    "page": "2-38"
+  },
+  {
+    "header": "STATus:OPERation:INSTrument[:ENABle]?",
+    "group": "Status",
+    "page": "2-38"
+  },
+  {
+    "header": "STATus:OPERation:INSTrument[:EVENt]?",
+    "group": "Status",
+    "page": "2-39"
+  },
+  {
+    "header": "STATus:OPERation:INSTrument:ISUMmary<x>:CONDition?",
+    "group": "Status",
+    "page": "2-39"
+  },
+  {
+    "header": "STATus:OPERation:INSTrument:ISUmmary<x>:ENABle",
+    "group": "Status",
+    "page": "2-40"
+  },
+  {
+    "header": "STATus:OPERation:INSTrument:ISUmmary<x>[:EVENt]?",
+    "group": "Status",
+    "page": "2-40"
+  },
+  {
+    "header": "STATus:QUEStionable:ENABle",
+    "group": "Status",
+    "page": "2-41"
+  },
+  {
+    "header": "STATus:QUEStionable[:EVENt]?",
+    "group": "Status",
+    "page": "2-41"
+  },
+  {
+    "header": "STATus:QUEStionable:INSTrument:ENABle",
+    "group": "Status",
+    "page": "2-42"
+  },
+  {
+    "header": "STATus:QUEStionable:INSTrument[:EVENt]?",
+    "group": "Status",
+    "page": "2-42"
+  },
+  {
+    "header": "STATus:QUEStionable:INSTrument:ISUMmary<x>:CONDition?",
+    "group": "Status",
+    "page": "2-43"
+  },
+  {
+    "header": "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle7",
+    "group": "Status",
+    "page": "2-43"
+  },
+  {
+    "header": "STATus:QUESTionable:INSTrument:ISUMmary<x>:[EVENt]?",
+    "group": "Status",
+    "page": "2-44"
+  },
+  {
+    "header": "*STB?",
+    "group": "Status",
+    "page": "2-44"
+  },
+  {
+    "header": "SYSTem:ERRor?",
+    "group": "System",
+    "page": "2-44"
+  },
+  {
+    "header": "SYSTem:KEY",
+    "group": "System",
+    "page": "2-45"
+  },
+  {
+    "header": "SYSTem:LOCal",
+    "group": "System",
+    "page": "2-46"
+  },
+  {
+    "header": "SYSTem:MODUle?",
+    "group": "System",
+    "page": "2-46"
+  },
+  {
+    "header": "SYSTem:POSetup",
+    "group": "System",
+    "page": "2-47"
+  },
+  {
+    "header": "SYSTem:REMote",
+    "group": "System",
+    "page": "2-47"
+  },
+  {
+    "header": "SYSTem:RWLock",
+    "group": "System",
+    "page": "2-48"
+  },
+  {
+    "header": "SYSTem:VERSion?",
+    "group": "System",
+    "page": "2-48"
+  },
+  {
+    "header": "*TRG",
+    "group": "Trigger",
+    "page": "2-48"
+  },
+  {
+    "header": "TRIGger[:IMMediate]",
+    "group": "Trigger",
+    "page": "2-49"
+  },
+  {
+    "header": "*TST?",
+    "group": "Diagnostic",
+    "page": "2-49"
+  },
+  {
+    "header": "*WAI",
+    "group": "Synchronization",
+    "page": "2-50"
+  }
+]

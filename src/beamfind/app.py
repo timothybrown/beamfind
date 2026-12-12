@@ -1,0 +1,576 @@
+"""The App (Design 5): the process-wide objects every connection shares.
+
+It holds the bench file, the drivers and their catalogs, the tool registry, the
+journal, the leases, arming and one worker per unit. Connections come and go; the
+App is built once, before the first is accepted (Design 5.1).
+
+- **Construction** (which ``beamfindd --check`` also runs) loads the drivers, builds
+  one per unit, loads each catalog and fills the registry. It opens no device and
+  creates or writes no file, so a check never changes anything. A driver that can't
+  load, a unit naming a driver that doesn't exist, a catalog naming a live-state
+  predicate its driver can't establish, or two tools with one name raise
+  ``ConfigError``: the service doesn't start.
+- **Drivers** are the package's, the entry points', and the drop-in files in
+  ``drivers_dir`` (Design 6). The daemon passes the ``instruments`` folder beside
+  the bench file, by default ``~/.config/beamfind/instruments/`` (Task 22);
+  with None there are no drop-ins.
+- **start()** creates the state directory, the journal and the lease manager, reads
+  the journal's incomplete intents (for bench_status), builds and starts the workers,
+  freezes the registry and queues each worker's initialization. It never waits for a
+  device, so the tool list answers while units initialize.
+- **stop()** sets ``draining`` first, so no new call starts, drains every worker at
+  once, then waits for them together. ``unfinished`` then names each unit whose work
+  didn't finish, with why, in words that say whether anything was journaled.
+- **Calls in flight.** ``calls`` counts, by tool name, the calls the server has let
+  past its draining check and not yet answered (Task 22). The server counts a call
+  in the same step on the event loop as the check, so the daemon's idle check sees
+  every call that could still reach a worker. Only the event loop changes it.
+- **Time.** ``monotonic`` and ``sleep`` reach every part that waits or measures time:
+  the workers, the drivers, arming, and in simulate mode each transport and simulated
+  port. A test's fake clock is then the only clock (Global Constraints). Leases run
+  on ``wall``, the wall clock, because they persist across restarts.
+- **Simulate mode** gives each unit one simulated device for the life of the App, so
+  its state survives reopening, and opens a fresh transport and port around it on
+  every open, as a replug would. Simulators are refused without simulate mode: a test
+  that forgot it must not open the real instruments.
+- **The worker's gate** (Global Constraints, Task 11): ``admit`` claims the unit's
+  lease as an item leaves the queue, ``authorize`` checks an energizing commit's
+  final values, ``finished`` ends the claim, and ``on_generation`` ends the grants on
+  a replaced connection. ``authorize`` runs under the worker's item lock, so it is
+  synchronous and in memory: it never waits on the event loop.
+- **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
+  its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
+  session has a lease (grace included) or a claim on it, else ``"free"``. A worker
+  hands its unit back once it is free: after each item, every ``hand_back_poll_s``
+  while idle, and when ``request_hand_backs`` asks (bench_release does).
+  ``on_taken_back`` records a takeover: it ends the unit's leases and grants, and
+  journals it. A lease file set aside at start-up (it couldn't be read or used) may
+  have held a takeover, now lost, so every unit in the bench file is taken back as
+  if its panel had been (final review F14, backlog 3), with a notice saying why:
+  writes need bench_reclaim.
+"""
+
+import logging
+import math
+import time
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import anyio
+import anyio.to_thread
+
+from beamfind.arming import Arming
+from beamfind.bench_tools import bench_tool_specs
+from beamfind.catalog.model import Catalog, load_catalog
+from beamfind.command_tools import command_tool_specs
+from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
+from beamfind.effects import Effect
+from beamfind.instruments.base import Driver
+from beamfind.instruments.loader import load_drivers
+from beamfind.journal import Journal, JournalError, public_id
+from beamfind.leases import UNUSABLE_FILE, LeaseManager
+from beamfind.registry import Registry
+from beamfind.sim.kernel import SimDevice, SimKernelPort
+from beamfind.transports.base import Transport
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
+from beamfind.workers import (
+    HAND_BACK_POLL_S,
+    TAKEN_BACK,
+    Authority,
+    Hold,
+    InstrumentWorker,
+    Refused,
+)
+
+log = logging.getLogger(__name__)
+
+# The routes whose commits authorize checks; "none" and "safe" never commit.
+_APPROVED_ROUTES = ("prompt", "arming")
+_FIELDS = (("volts", "V"), ("amps", "A"))
+
+
+@dataclass(frozen=True)
+class SessionInfo:
+    """Who is calling: the session's token (the bridge's or the CLI's, never shown,
+    so it is left out of the repr), its label, this connection's ID and the peer's
+    uid where the platform gives it."""
+
+    token: str = field(repr=False)
+    label: str
+    connection_id: str
+    peer_uid: int | None
+
+    @property
+    def public_id(self) -> str:
+        """The ID shown in place of the token (Task 3)."""
+        return public_id(self.token)
+
+
+class App:
+    """See the module docstring."""
+
+    def __init__(
+        self,
+        config: BenchConfig,
+        *,
+        simulate: bool = False,
+        sims: dict[str, SimDevice] | None = None,
+        sim_state_dir: Path | None = None,
+        sim_kill_after: str | None = None,
+        sim_stall_after: str | None = None,
+        drivers_dir: Path | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        hand_back_poll_s: float | None = HAND_BACK_POLL_S,
+    ) -> None:
+        if not simulate and (
+            sims is not None
+            or sim_state_dir is not None
+            or sim_kill_after is not None
+            or sim_stall_after is not None
+        ):
+            raise ValueError(
+                "simulators are for simulate mode only: without simulate=True the App"
+                " opens the real instruments"
+            )
+        for name, value in (("sleep", sleep), ("monotonic", monotonic), ("wall", wall)):
+            if not callable(value):
+                raise TypeError(f"{name} must be callable, not {value!r}")
+        given = dict(sims or {})
+        unknown = sorted(given.keys() - config.units.keys())
+        if unknown:
+            raise ValueError(
+                f"simulators given for {', '.join(unknown)}, which the bench file"
+                " doesn't name"
+            )
+
+        self.config = config
+        self.simulate = simulate
+        self.sleep = sleep
+        self.monotonic = monotonic
+        self.wall = wall
+        # Set first by stop(), or by the daemon's drain_if_idle, so the server
+        # refuses new calls (Task 22).
+        self.draining = False
+        # The calls past the server's draining check, by tool name (module
+        # docstring); and after stop(), each unit that didn't finish, with why.
+        self.calls: Counter[str] = Counter()
+        self.unfinished: dict[str, str] = {}
+        self.registry = Registry()
+        self.arming = Arming(monotonic)
+        # Made by start().
+        self.workers: dict[str, InstrumentWorker] = {}
+        self.journal: Journal | None = None
+        self.leases: LeaseManager | None = None
+        # The journal's intents with no outcome, read at start (bench_status).
+        self.incomplete: list[dict] = []
+        # Problems found starting, for bench_status.
+        self.notices: list[str] = []
+        self.drivers: dict[str, Driver] = {}
+        # Each unit's catalog: the instance its worker uses, which direct commands
+        # are parsed with too (Task 20).
+        self.catalogs: dict[str, Catalog] = {}
+        self.sims: dict[str, SimDevice] = {}
+        self._sim_state_dir = None if sim_state_dir is None else Path(sim_state_dir)
+        self._started = False
+        self._hand_back_poll_s = hand_back_poll_s
+
+        classes = load_drivers(None if drivers_dir is None else Path(drivers_dir))
+        catalogs: dict[type[Driver], Catalog] = {}
+        for name, unit in config.units.items():
+            cls = classes.get(unit.driver)
+            if cls is None:
+                raise ConfigError(
+                    f"unit {name}: there is no driver for {unit.driver!r}; the drivers"
+                    f" are {', '.join(sorted(classes)) or 'none'}"
+                )
+            driver = cls(unit, sleep=sleep)
+            catalog = catalogs.get(cls)
+            if catalog is None:
+                catalog = load_catalog(cls.catalog_path())
+                _check_predicates(cls, catalog)
+                catalogs[cls] = catalog
+            self.drivers[name] = driver
+            self.catalogs[name] = catalog
+            for spec in driver.tool_specs(name):
+                self.registry.add(spec)
+            if simulate:
+                sim = given.get(name)
+                if sim is None:
+                    sim = self._simulator(driver, unit, sim_kill_after, sim_stall_after)
+                self.sims[name] = sim
+        for spec in [*bench_tool_specs(self), *command_tool_specs(self)]:
+            self.registry.add(spec)
+
+    def _simulator(
+        self,
+        driver: Driver,
+        unit: UnitConfig,
+        kill_after: str | None,
+        stall_after: str | None,
+    ) -> SimDevice:
+        """The unit's simulated device, built once (it reads a state file that
+        exists, but writes nothing until it is used)."""
+        build = type(driver).simulator
+        if build is None:
+            raise ConfigError(
+                f"unit {unit.name}: the {driver.model} driver has no simulator, so it"
+                " can't run simulated"
+            )
+        state_file = (
+            None
+            if self._sim_state_dir is None
+            else self._sim_state_dir / f"{unit.name}.json"
+        )
+        return build(unit, state_file, kill_after, stall_after)
+
+    # Starting and stopping
+
+    async def start(self) -> None:
+        """See the module docstring. Raises RuntimeError if called twice."""
+        if self._started:
+            raise RuntimeError("the App has already started")
+        self._started = True
+        await anyio.to_thread.run_sync(self._open_state)
+        self.workers = {
+            name: self._worker(name, unit) for name, unit in self.config.units.items()
+        }
+        try:
+            assert self.leases is not None
+            # A takeover from before this start keeps its notice (Task 31), saying
+            # why if the lease file couldn't be read (F14).
+            for name, record in self.leases.taken_back_snapshot().items():
+                if name in self.workers:
+                    why = UNUSABLE_FILE if record["detail"] == UNUSABLE_FILE else None
+                    self.workers[name].mark_taken_back(record["since_epoch"], why=why)
+            for worker in self.workers.values():
+                worker.start()
+            self.registry.freeze()
+            for worker in self.workers.values():
+                worker.initialize()
+        except BaseException:
+            # Nothing is left half-started: every worker started is stopped again.
+            with anyio.CancelScope(shield=True):
+                await self.stop(0.0)
+            raise
+
+    def _open_state(self) -> None:
+        """The state directory, the journal, the leases and the incomplete intents;
+        file I/O, so start() runs it on a thread."""
+        state_dir = self.config.state_dir
+        state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self._sim_state_dir is not None:
+            self._sim_state_dir.mkdir(parents=True, exist_ok=True)
+        self.journal = Journal(state_dir)
+        self.leases = LeaseManager(state_dir, clock=self.wall)
+        if self.leases.set_aside is not None:
+            # Final review F14 (backlog 3): a takeover the file held may be lost, so
+            # every unit is taken back, recorded as at a takeover.
+            log.error(
+                "the lease file was set aside (%s): every unit is taken back until"
+                " the user approves bench_reclaim",
+                self.leases.set_aside,
+            )
+            for name in self.config.units:
+                self.on_taken_back(name, UNUSABLE_FILE)
+        try:
+            self.incomplete = self.journal.incomplete()
+        except JournalError as e:
+            # Starting anyway keeps bench_safe available; the workers wait their
+            # start-up time when they can't read it either (Task 12).
+            message = f"couldn't read the journal's incomplete intents at start: {e}"
+            log.error("%s", message)
+            self.notices.append(message)
+
+    async def stop(self, drain_s: float) -> bool:
+        """Set ``draining``, drain every worker, then wait up to ``drain_s`` for them
+        all together. True only if none left a committed item or a bench_safe item
+        running. Each unit whose worker didn't finish is named in the service log and
+        in ``unfinished``, with the worker's own words for why (``unfinished`` on the
+        worker): a committed sequence still running, whose outcome is journaled as
+        unknown (or couldn't be); a bench_safe still running; an item it couldn't
+        check, for which nothing is journaled; or a failure stopping it."""
+        if (
+            not isinstance(drain_s, (int, float))
+            or isinstance(drain_s, bool)
+            or not math.isfinite(drain_s)
+            or drain_s < 0
+        ):
+            raise ValueError(
+                f"the drain time is a finite number of seconds, not {drain_s!r}"
+            )
+        self.draining = True
+        self.unfinished = {}
+        workers = list(self.workers.values())
+        for worker in workers:  # every unit refuses new calls before any waiting
+            worker.drain()
+        finished: dict[str, bool] = {}
+
+        async def stop_one(worker: InstrumentWorker) -> None:
+            name = worker.unit.name
+            try:
+                finished[name] = await worker.stop(drain_s)
+            except Exception:
+                log.exception("%s: couldn't stop the worker", name)
+                finished[name] = False
+                self.unfinished[name] = (
+                    "its worker couldn't be stopped (the service log has why)"
+                )
+                return
+            if not finished[name]:
+                why = worker.unfinished or "its worker didn't say why"
+                self.unfinished[name] = why
+                log.error(
+                    "%s: the worker didn't finish within the %s s drain: %s",
+                    name,
+                    drain_s,
+                    why,
+                )
+
+        async with anyio.create_task_group() as tg:
+            for worker in workers:
+                tg.start_soon(stop_one, worker)
+        return all(finished.get(worker.unit.name, False) for worker in workers)
+
+    def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
+        driver = self.drivers[name]
+        if self.simulate:
+            opener = _sim_opener(
+                self.sims[name], type(driver).stb_mode, self.monotonic, self.sleep
+            )
+        else:
+            opener = _device_opener(driver, unit)
+        assert self.journal is not None
+        return InstrumentWorker(
+            unit,
+            driver,
+            opener,
+            self.catalogs[name],
+            self.journal,
+            admit=self.admit,
+            authorize=self.authorize,
+            finished=self.finished,
+            on_generation=self.on_generation,
+            clock=self.monotonic,
+            sleep=self.sleep,
+            hold=self.hold,
+            on_taken_back=self.on_taken_back,
+            hand_back_poll_s=self._hand_back_poll_s,
+            try_hold=self.try_hold,
+        )
+
+    def hold(self, unit: str) -> Hold:
+        """Who holds the unit (module docstring): ``"taken_back"``, ``"held"`` or
+        ``"free"``; ``"free"`` before start(). It may wait on the lease lock."""
+        leases = self.leases
+        if leases is None:
+            return "free"
+        if leases.taken_back(unit) is not None:
+            return "taken_back"
+        return "held" if leases.is_held(unit) else "free"
+
+    def try_hold(self, unit: str, timeout: float = 0.0) -> Hold | None:
+        """``hold`` waiting at most ``timeout`` seconds: None if another thread holds
+        the leases' lock (saving them, say) for longer. The worker's own lookups and
+        bench_safe's ask this, so they never wait on the leases (rulings R73, R74)."""
+        leases = self.leases
+        if leases is None:
+            return "free"
+        state = leases.try_hold(unit, timeout)
+        if state is None:
+            return None
+        taken_back, held = state
+        return "taken_back" if taken_back else "held" if held else "free"
+
+    def on_taken_back(self, unit: str, detail: str) -> list[dict]:
+        """The user took ``unit``'s panel back: end every lease on it (its claims are
+        kept), end its arming grants and refuse every request for one already begun
+        (its takeover epoch), and journal it. Returns each lease that ended,
+        as ``{"holder_id", "label", "purpose"}``, never with a token. It never
+        raises: a failure is logged, and the takeover still stands on the unit."""
+        ended: list[dict] = []
+        try:
+            if self.leases is not None:
+                ended = self.leases.take_back(unit, detail)
+        except Exception:
+            log.exception("%s: couldn't record the takeover in the leases", unit)
+        try:
+            # Its takeover epoch moves too: a bench_arm begun before this is refused,
+            # even if the unit is reclaimed before its grant (backlog 1).
+            self.arming.revoke_unit(unit, reason=TAKEN_BACK, taken_back=True)
+        except Exception:
+            log.exception("%s: couldn't end the arming grants on the takeover", unit)
+        try:
+            if self.journal is not None:
+                self.journal.event(
+                    "taken_back", unit, {"detail": detail, "ended": ended}
+                )
+        except JournalError as e:
+            log.error("%s: the audit log couldn't record the takeover: %s", unit, e)
+        except Exception:
+            log.exception("%s: couldn't journal the takeover", unit)
+        return ended
+
+    def request_hand_backs(self, units: list[str] | None = None) -> None:
+        """Ask each worker (or those of ``units``) to hand its unit back if nobody
+        holds it. It asks the leases, so call it off the event loop."""
+        names = list(self.workers) if units is None else units
+        for name in dict.fromkeys(names):
+            worker = self.workers.get(name)
+            if worker is None:
+                continue
+            try:
+                worker.request_hand_back()
+            except Exception:
+                log.exception("%s: couldn't ask for the hand-back", name)
+
+    # The worker's callbacks; they run on its thread.
+
+    def admit(self, authority: Authority, unit: str) -> None:
+        """As a writing item leaves the queue: bench_safe's pass; any other claims
+        the unit's lease, or is refused (LeaseHeld, or Refused for a session the
+        lease manager can't name)."""
+        if authority.route == "safe":
+            return
+        assert self.leases is not None
+        try:
+            self.leases.claim(unit, authority.session, authority.label)
+        except ValueError as e:
+            raise Refused(str(e)) from e
+
+    def authorize(
+        self,
+        authority: Authority,
+        unit: str,
+        generation: int,
+        effect: Effect,
+        values: dict[str, ChannelLimit],
+        *,
+        timer_s: float | str | None = None,
+    ) -> None:
+        """At an energizing commit, under the item's lock: refuse (Refused) unless
+        the call was approved (Claude Code's prompt or an arming grant), every final
+        value is within the unit's bench limits, and an armed call's grant covers
+        them on this connection generation, with its output timer (``timer_s``)
+        ending within the grant (ruling R76, D2(a)). In memory only."""
+        route = authority.route
+        if route == "none":
+            raise Refused(
+                f"a {effect.name} action wasn't approved: the tool isn't marked, so it"
+                " can't energize (a bug in its driver)"
+            )
+        if route not in _APPROVED_ROUTES:
+            raise Refused(f"a call on the {route!r} route never commits")
+        unit_config = self.config.units.get(unit)
+        if unit_config is None:
+            raise Refused(f"{unit} isn't in the bench file")
+        for channel, value in sorted(values.items()):
+            limit = unit_config.limits.get(channel)
+            if limit is None:
+                raise Refused(
+                    f"{unit} {channel} has no limits in the bench file, so nothing"
+                    " energizing is sent to it"
+                )
+            for name, symbol in _FIELDS:
+                stated = getattr(value, name, None)
+                most = getattr(limit, name)
+                if (
+                    not isinstance(stated, (int, float))
+                    or isinstance(stated, bool)
+                    or not math.isfinite(stated)
+                    or stated < 0
+                ):
+                    raise Refused(
+                        f"{unit} {channel}: {stated!r} {symbol} isn't a finite value of"
+                        " at least 0"
+                    )
+                if not stated <= most:
+                    raise Refused(
+                        f"{unit} {channel}: {stated:g} {symbol} is above the bench"
+                        f" file's limit of {most:g} {symbol}"
+                    )
+        if route == "arming":
+            if effect is not Effect.ENERGIZE:
+                # A grant covers energizing actions only: never a destructive one,
+                # whatever tool asks (bench_armed_call refuses those first).
+                raise Refused(
+                    f"an arming grant covers ENERGIZE actions only, not {effect.name}"
+                )
+            reason = self.arming.covers(
+                authority.grant_id,
+                authority.session,
+                unit,
+                generation,
+                values,
+                timer_s=timer_s,
+            )
+            if reason is not None:
+                raise Refused(f"the arming grant doesn't cover this call: {reason}")
+
+    def finished(self, authority: Authority, unit: str, wrote: bool) -> None:
+        """When an admitted item ends: end its claim; one that wrote leaves the
+        automatic lease."""
+        if authority.route == "safe":
+            return
+        assert self.leases is not None
+        self.leases.unclaim(unit, authority.session, authority.label, wrote)
+
+    def on_generation(self, unit: str, generation: int) -> None:
+        """A new connection to ``unit``: end the grants covering it, and refuse a
+        grant later recorded on an older one."""
+        self.arming.revoke_unit(unit, generation)
+
+    # For the server and the tools
+
+    async def lease_call[T](self, method: Callable[..., T], *args: object) -> T:
+        """Run a LeaseManager method off the event loop: those that save sync a file,
+        and any may wait for another thread's sync. Its ValueError, for a bad or
+        unknown session or bad arguments, becomes Refused with its text."""
+        try:
+            return await anyio.to_thread.run_sync(method, *args)
+        except ValueError as e:
+            raise Refused(str(e)) from e
+
+
+def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
+    """A catalog's refuse_when predicates must be ones its driver can establish."""
+    missing = sorted(set(catalog.predicates) - cls.predicates)
+    if missing:
+        raise ConfigError(
+            f"{cls.catalog_path()}: its predicates {', '.join(missing)} aren't ones the"
+            f" {cls.model} driver can establish"
+            f" ({', '.join(sorted(cls.predicates)) or 'none'})"
+        )
+
+
+def _sim_opener(
+    sim: SimDevice,
+    stb_mode: StbMode,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> Callable[[], Transport]:
+    """A fresh transport and simulated port around the unit's one simulator on every
+    open. The simulator is this function's argument, so each unit's opener keeps its
+    own (no loop variable for a lambda to capture late)."""
+
+    def open_transport() -> Transport:
+        return UsbtmcTransport(
+            lambda: SimKernelPort(sim, clock=clock, sleep=sleep),
+            stb_mode,
+            clock=clock,
+            sleep=sleep,
+        )
+
+    return open_transport
+
+
+def _device_opener(driver: Driver, unit: UnitConfig) -> Callable[[], Transport]:
+    """Find the instrument now, on every open (a replugged device has a new node)."""
+
+    def open_transport() -> Transport:
+        return driver.open_transport(unit)
+
+    return open_transport

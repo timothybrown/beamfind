@@ -1,0 +1,253 @@
+Command Groups
+                                  This is synthetic text for a test fixture. It stands in for the introduction
+                                  to a manual's command groups, and keeps only the layout: a running head, an
+                                  indented paragraph, the group tables with their captions, and a footer with
+                                  the page number. (Example cross-reference: page 2-13.)
+                                  The rows below keep each command header as the manual prints it, because the
+                                  tests compare them with the index. Every description beside a header is new
+                                  text written for the fixture, and none of it is meant to be accurate about the
+                                  instrument.
+                                  Captions and section titles name the groups as the index does. The line
+                                  widths and blank lines follow the original pages, so the parser meets the same
+                                  shapes. (Example cross-reference: page 2-13.)
+
+
+Status Commands
+                                  Example section text for the status group. These rows stand for commands that
+                                  read and reset status.
+                                  A second paragraph would normally follow here; this one is filler, and it is
+                                  long enough to wrap over three lines of the fixture so the shape of the page
+                                  matches the original one.
+
+Table 2-5: Status commands
+Command                                                   Description
+*CLS                                                      Empties the example event registers.
+*ESE                                                      Example enable mask: set or read.
+*ESR?                                                     Reads the example event status.
+*IDN?                                                     Reads the example identity string.
+*RST                                                      Puts the example settings back to their defaults.
+*PSC                                                      Example power-on clear flag: set or read.
+*SRE                                                      Example request mask: set or read.
+*STB?                                                     Reads the example status byte.
+STATus:QUEStionable:INSTrument[:EVENt]?                   Reads an example event register.
+STATus:QUEStionable:INSTrument:ENABle                     Example enable register: set or read. This row wraps
+                                                          onto three more lines to keep the shape of a long
+                                                          description in the table, with filler words that
+                                                          say nothing more.
+STATus:QUESTionable:INSTrument:ISUMmary<x>:[EVENt]?       Reads an example summary register; <x> picks
+                                                          channel 1, 2 or 3.
+STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle         Example summary enable register; <x> picks
+                                                          channel 1, 2 or 3. More filler follows so that this
+                                                          row wraps over four lines in all, as a long row
+                                                          does in the original table.
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                                                         2-7
+Command Groups
+
+
+
+Table 2-5: Status commands (cont.)
+Command                                                   Description
+STATus:QUEStionable:INSTrument:ISUMmary<x>:CONDition?     Reads an example condition register; <x> picks
+                                                          channel 1, 2 or 3. This row, too, is filler that
+                                                          wraps over four lines so that the table keeps
+                                                          its shape.
+STATus:QUEStionable:ENABle                                Example enable register for the whole group.
+                                                          Filler text follows here, three lines of it, to
+                                                          keep the wrapped shape of the row as it was in
+                                                          the original table.
+STATus:QUEStionable[:EVENt]?                              Reads an example event register for the group.
+STATus:OPERation:INSTrument[:ENABle]?                     Example operation enable register: set or read.
+                                                          Filler text follows, so the row wraps over four
+                                                          lines; it adds nothing to what the first line
+                                                          says.
+STATus:OPERation:INSTrument[:EVENt]?                      Reads an example operation event register.
+STATus:OPERation:INSTrument[:EVENt]?                      Reads the example operation event register a
+                                                          second way (printed twice).
+STATus:OPERation:INSTrument[:ENABle]?                     Reads the example operation enable register a
+                                                          second way (printed twice).
+STATus:OPERation:INSTrument:ISUmmary<x>[:EVENt]?          Reads an example channel event register; <x>
+                                                          picks channel 1, 2 or 3.
+STATus:OPERation:INSTrument:ISUmmary<x>:ENABle            Example channel enable register; <x> picks
+                                                          channel 1, 2 or 3. The rest of this row is filler
+                                                          that wraps onto four lines to keep the original
+                                                          shape.
+STATus:OPERation:INSTrument:ISUMmary<x>:CONDition?        Reads an example channel condition register;
+                                                          <x> picks channel 1, 2 or 3. Filler follows it
+                                                          over two more lines and says nothing more about
+                                                          the command.
+
+
+
+Save and Recall Commands
+                                 Example section text for the save and recall group, written for the test fixture.
+                                 It wraps onto a second line that is a little longer than the first one, as before.
+
+Table 2-6: Save and recall commands
+Header                                                    Description
+*SAV                                                      Stores the example settings in a memory slot
+*RCL                                                      Brings back example settings from a memory slot
+
+
+
+
+2-8                              Synthetic Fixture in the Layout of a Programmer Manual
+                                                                                                       Command Groups
+
+
+
+System Commands
+Table 2-7: System commands
+Header                                                    Description
+SYSTem:POSetup                                            Example power-on choice: set or read
+SYSTem:MODUle?                                            Reads the example module name
+SYSTem:VERSion?                                           Reads the example SCPI version
+SYSTem:MODUle?                                            Reads the example error queue (under this header)
+SYSTem:KEY                                                Example key press: set or read
+SYSTem:REMote                                             Example remote state: set or read
+SYSTem:RWLock                                             Example remote state with the panel locked
+SYSTem:LOCal                                              Hands the example panel back
+
+
+
+Diagnostic Commands
+                                 Example section text for the diagnostic group. It runs to three lines so that the
+                                 paragraph keeps its shape, and it describes nothing real about any instrument or
+                                 test. (Example cross-reference: page 3-10.)
+
+Table 2-8: Diagnostic commands
+Header                                                    Description
+*TST?                                                     Runs an example self-test and reads its outcome
+
+
+
+Synchronization Commands
+Table 2-9: Synchronization commands
+Header                                                    Description
+*OPC                                                      Example completion flag: set or read
+*WAI                                                      Holds example commands until earlier ones finish
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                                            2-9
+Command Groups
+
+
+
+Trigger Commands
+                                  Example section text for the trigger group, on a single line.
+
+Table 2-10: Trigger commands
+Header                                                   Description
+TRIGger[:IMMediate]                                      Fires an example trigger at once.
+*TRG                                                     Fires an example trigger.
+[SOURce:]VOLTage:TRIGgered[:IMMediate]                   Example trigger level for voltage: set or read.
+[SOURce:]CURRent:TRIGgered[:IMMediate]                   Example trigger level for current: set or read.
+INSTrument:COUPle[:TRIGger]                              Example choice of channels that follow a trigger: set or read.
+
+
+
+
+2-10                             Synthetic Fixture in the Layout of a Programmer Manual
+                                                                                                            Command Groups
+
+
+
+Measurement Commands
+                                   Example section text for the measurement group. It is filler, eight lines long,
+                                   so that the paragraph has the same shape as the one it replaces. The words name
+                                   no real behaviour of any instrument: they are here to be skipped by the parser,
+                                   which reads only the tables. A test that read this text would be reading text
+                                   written for the fixture, and nothing else. The paragraph goes on for a few more
+                                   lines in the same way, saying the same thing in other words, until it reaches
+                                   the last of its eight lines, which is short, as the last line of a paragraph
+                                   is.
+
+Table 2-11: Measurement commands
+Command                                                   Description
+MEASure[:SCALar][:VOLTage][:DC]?                          Takes an example reading of the output voltage
+MEASure[:SCALar]:POWer[:DC]?                              Takes an example reading of the output power
+MEASure[:SCALar]:CURRent[:DC]?                            Takes an example reading of the output current
+FETCh[:SCALar]:CURRent[:DC]?                              Reads the last example current reading again
+FETCh[:SCALar]:POWer[:DC]?                                Reads the last example power reading again
+FETCh[:SCALar]:VOLTage[:DC]?                              Reads the last example voltage reading again
+
+
+
+Source Commands
+                                   Example section text for the source group, written for the test fixture. It runs
+                                   onto a second line and then a third, which is shorter than the other two, as in the
+                                   original.
+
+Table 2-12: Source commands
+Command                                                   Description
+[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]          Example current setpoint: set or read.
+[SOURce:]CURRent[:LEVel]:UP[:IMMediate][:AMPLitude]       Raises the example current by one step.
+[SOURce:]CURRent[:LEVel]:DOWN[:IMMediate][:AMPLitude]     Lowers the example current by one step.
+[SOURce:]CURRent[:LEVel][:IMMediate]:STEP[:INCRement]     Example current step size: set or read.
+[SOURce:]OUTPut:TIMer[:STATe]                             Example output timer, on or off: set or read.
+[SOURce:]OUTPut[:STATe][:ALL]                             Example master output switch: set or read.
+[SOURce:]OUTPut:TIMer:DELay                               Example output timer length: set or read.
+[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]           Example voltage setpoint: set or read.
+[SOURce:]VOLTage[:LEVel]:UP[:IMMediate][:AMPLitude]       Raises the example voltage by one step.
+[SOURce:]VOLTage[:LEVel]:DOWN[:IMMediate][:AMPLitude]     Lowers the example voltage by one step.
+[SOURce:]VOLTage[:LEVel][:IMMediate]:STEP[:INCRement]     Example voltage step size: set or read.
+[SOURce:]VOLTage:LIMit:STATe                              Example voltage cap, on or off: set or read.
+[SOURce:]VOLTage:LIMit[:LEVel]                            Example voltage cap level: set or read.
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                                                   2-11
+Command Groups
+
+
+
+Table 2-12: Source commands (cont.)
+Command                                                   Description
+[SOURce:]OUTPut:ENABle                                    Example channel enable: set or read.
+[SOURce]:CHANnel:OUTPut:[STATe]                           Example channel output state: set or read.
+[SOURce:]APPly                                            Example setpoints for voltage and current, with a
+                                                          channel, in one command.
+[SOURce:]OUTPut:PARallel[:STATe]                          Example parallel pairing of CH1 and CH2.
+[SOURce:]OUTPut:SERies                                    Example series pairing of CH1 and CH2.
+[SOURce:]OUTPut:PON[:STATe]                               Example power-on output choice. A second line of filler
+                                                          follows to keep the row's shape.
+
+
+
+Channel Combination Commands
+                                   Example section text for the channel combination group, written for the fixture.
+                                   It ends on this second line.
+
+Table 2-13: Channel combination commands
+Command                                                    Description
+INSTrument:SELect                                          Example channel choice: set or read.
+INSTrument:COMbine:SERies                                  Example series pairing.
+INSTrument:COMbine:PARAllel                                Example parallel pairing.
+INSTrument:COMbine:TRACk                                   Example tracking pairing.
+INSTrument:COMbine:OFF                                     Ends any example pairing.
+INSTrument:COMbine?                                        Reads the example pairing.
+
+
+
+Display Commands
+                                   Example section text for the display group, written for the test fixture, and
+                                   wrapped.
+
+Table 2-14: Display commands
+Header                                                     Description
+DISPlay[:WINDow][:STATe]                                   Example display state: set or read.
+DISPlay[:WINDow]:TEXT[:DATA]                               Example display message: set or read.
+DISPlay[:WINDow]:TEXT:CLEar                                Clears the example display message and goes back to
+                                                           the usual screen.
+
+
+
+
+2-12                               Synthetic Fixture in the Layout of a Programmer Manual
+

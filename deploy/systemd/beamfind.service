@@ -1,0 +1,8 @@
+[Unit]
+Requires=beamfind.socket
+
+[Service]
+ExecStart=%h/.local/share/beamfind/current/.venv/bin/beamfindd --config %h/.config/beamfind/bench.toml
+Restart=on-failure
+TimeoutStopSec=90
+KillMode=mixed

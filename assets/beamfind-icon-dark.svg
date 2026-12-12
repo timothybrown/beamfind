@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Beamfind symbol</title>
+  <rect x="3.5" y="5.5" width="57" height="53" rx="10" fill="none" stroke="#B6CDB9" stroke-width="2.7"/>
+  <g fill="none" stroke="#B6CDB9">
+    <path d="M12 11v42 M22 11v42 M42 11v42 M52 11v42 M9 12h46 M9 22h46 M9 42h46 M9 52h46" stroke-width="1" opacity=".23"/>
+    <path d="M32 11v42 M9 32h46" stroke-width="1" opacity=".55"/>
+  </g>
+  <path d="M12 33h3c4.5 0 5.25-11 11-11S32.75 42 38.5 42S45 32 50.5 32" fill="none" stroke="#42ED3A" stroke-width="3.4" stroke-linecap="round"/>
+  <circle cx="50.5" cy="32" r="3.7" fill="#42ED3A"/>
+</svg>
