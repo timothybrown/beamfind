@@ -1137,7 +1137,9 @@ def test_stale_ready_after_stop_in_ready(scope):
     # Bench 2026-12-13 13:06Z: a Single stopped in READY reads STATE 0, TRIG:STATE?
     # READY and NUMACq 0. Bench 13:30Z: the next RUN then showed the stale READY,
     # then ARMED, then the real READY ([0.085, READY], [0.231, ARMED], [1.581,
-    # READY] at 0.1 s/div). The sim's stale READY lasts its 1.4 s.
+    # READY] at 0.1 s/div), the RUN coming straight after the STOP. The sim's stale
+    # READY lasts its 1.4 s; it shows only if the RUN comes within the 0.3 s the
+    # sim shows the last state once stopped, else the stale state is SAV.
     setup(scope, tdiv="0.1")
     start = run(scope)
     assert row_at(scope, start, 2.1) == ("1", "READY", "0")
@@ -1147,12 +1149,19 @@ def test_stale_ready_after_stop_in_ready(scope):
     assert row_at(scope, start, 0.05) == ("1", "READY", "0")
     assert row_at(scope, start, 1.41) == ("1", "ARMED", "0")
     assert row_at(scope, start, 2.01) == ("1", "READY", "0")
+    scope.send("ACQuire:STATE STOP")
+    stop = scope.clock.monotonic()
+    assert row_at(scope, stop, 0.31)[:2] == ("0", "SAV")
+    start = run(scope)
+    assert row_at(scope, start, 0.05)[:2] == ("1", "SAV")
 
 
 def test_trigger_state_reads_sav_a_moment_after_a_stop(scope):
-    # Bench 2026-12-13 16:18Z: [0.802, 0, TRIG, 1], [0.939, 0, SAV, 1] and [2.297,
-    # 0, TRIG, 0], [2.361, 0, SAV, 1]: the last state shows briefly once stopped.
-    # The sim shows it for 0.3 s.
+    # Bench 2026-12-13: after a remote STOP in READY, READY read within about 70 ms
+    # (13:06Z, 13:30Z); after a panel Run/Stop stop, SAV at once (16:20Z); after a
+    # Single's end the last state showed for 0.06 to 0.27 s ([0.802, 0, TRIG, 1],
+    # [0.939, 0, SAV, 1], 16:18Z). The sim shows the last state for 0.3 s after any
+    # stop, the longest of these.
     setup(scope, tdiv="0.1")
     start = run(scope)
     scope.clock.sleep(2.1)
@@ -1829,7 +1838,9 @@ SETTLED_BY = {
     "A new sim:": None,
     "The panel lock:": None,
     "Counting:": "2026-12-13 12:52Z, 13:29Z, 13:30Z and 16:18Z",
-    "Trigger states:": "2026-12-13 12:52Z, 12:55Z, 13:29Z, 13:30Z and 16:18Z",
+    "Trigger states:": (
+        "2026-12-13 12:52Z, 12:55Z, 13:06Z, 13:29Z, 13:30Z, 16:18Z and 16:20Z"
+    ),
     "Auto and roll:": "2026-12-13 12:55Z",
     "Forces:": "2026-12-13 13:06Z and 13:29Z",
     "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z",

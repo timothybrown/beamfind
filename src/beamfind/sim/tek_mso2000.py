@@ -134,7 +134,7 @@ COUNT_LAG_S = 0.67  # NUMACq counts an acquisition this long after it ends
 FORCE_LAG_S = 0.27  # a force in READY triggers this long after it
 ROLL_S = 0.66  # a roll run's first screen takes ROLL_DIVS divisions and this
 REARM_S = 0.06  # a run's next acquisition re-arms in this and PRE_DIVS divisions
-LINGER_S = 0.3  # once stopped, TRIGger:STATE? shows the last state this long
+LINGER_S = 0.3  # after any stop, TRIGger:STATE? shows the last state this long
 AUTO_WAIT_S = 0.1  # running in Auto, READY waits this long before triggering itself
 PRE_DIVS = POST_DIVS = 5  # the trigger point is mid-record (HORizontal:POSition 50)
 ROLL_DIVS = 10  # a roll Single takes a screen
@@ -422,12 +422,15 @@ SIM_ASSUMPTIONS: list[str] = [
         " READY once it waits (1.0 to 2.5 s after the RUN at 1 ms to 0.2 s a"
         " division), and TRIG once triggered. For up to about 1.4 s after a RUN,"
         " TRIGger:STATE? can still show the previous acquisition's state, a READY"
-        " included after a Single stopped in READY; once stopped it can show the"
-        " last state for a moment before SAV. In an Average Single TRIG shows from"
-        " the first trigger to the end, while the scope re-arms or waits for the"
-        " next force ([0.665, TRIG] to [1.875, 0, TRIG] in Average 16; TRIG at"
-        " every read between four forces). Settled on the bench (2026-12-13 12:52Z,"
-        " 12:55Z, 13:29Z, 13:30Z and 16:18Z)."
+        " included after a Single stopped in READY. Once stopped: after a Single"
+        " ended, its last state (TRIG, or READY after a quick force) showed for"
+        " 0.06 to 0.27 s before SAV; after a remote STOP in READY, READY read within"
+        " about 70 ms of it; after a stop from the panel's Run/Stop in READY, SAV"
+        " read at once. In an Average Single TRIG shows from the first trigger to"
+        " the end, while the scope re-arms or waits for the next force ([0.665,"
+        " TRIG] to [1.875, 0, TRIG] in Average 16; TRIG at every read between four"
+        " forces). Settled on the bench (2026-12-13 12:52Z, 12:55Z, 13:06Z, 13:29Z,"
+        " 13:30Z, 16:18Z and 16:20Z)."
     ),
     (
         "Auto and roll: a Single in Auto at 1 ms a division with nothing to trigger"
@@ -476,11 +479,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " 0.05 to 1.0 s, 13:29Z), and counts an acquisition 0.67 s after it ends"
         " (still 0 at 0.16 s, 1 by 0.67 s, a forced Sample Single at 13:29Z)."
         " TRIGger:STATE? shows the previous state for 1.4 s after a RUN (ARMED"
-        " first at 1.249 to 1.416 s, 13:30Z), and the last for 0.3 s after a stop"
-        " (the bench: 0.06 to 0.27 s). The pre-trigger fill takes 5 divisions and"
-        " 1.5 s (READY at 2.399 and 2.508 s at 0.2 s a division and up to 1.899 s"
-        " at 0.1 s, 13:30Z; the line-triggered Singles at 1 ms a division ended"
-        " sooner, in 0.6 to 0.95 s), the post-trigger fill 5 divisions. A force in"
+        " first at 1.249 to 1.416 s, 13:30Z), and the last for 0.3 s after any stop,"
+        " a Single's end, a STOP or a panel press alike (the bench's longest, 0.27 s,"
+        " followed an end; its stops showed less), so a stale READY at the next RUN"
+        " shows only if the RUN comes within those 0.3 s. The pre-trigger fill"
+        " takes 5 divisions and 1.5 s (READY at 2.399 and 2.508 s at 0.2 s a"
+        " division and up to 1.899 s at 0.1 s, 13:30Z; the line-triggered Singles"
+        " at 1 ms a division ended sooner, in 0.6 to 0.95 s), the post-trigger fill"
+        " 5 divisions. A force in"
         " READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
         " at 1 ms a division a forced Single ended within 0.15 s). A roll Single"
         " takes 10 divisions and 0.66 s (1.06 s at 40 ms a division; the bench's"
