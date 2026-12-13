@@ -24,14 +24,17 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
 - **Opening and identity** (Design 5.2). An item that finds the transport closed opens
   a new one (``open_transport()``, then ``.open()``; a closed one is never reused).
   Each open is a new connection generation, announced to ``on_generation``. Then
-  ``driver.identify`` runs, and until it has passed nothing but PASSIVE queries goes
-  out on that connection. What it accepted is the connection's one identity record,
-  ``UnitState.identity``, which every later ``*IDN?`` reply on the connection
-  replaces (``driver.check_identity``). An ``*IDN?`` read that doesn't end in an
-  accepted reply (refused, unusable, oversized, no reply, past its deadline) drops
-  the record and leaves the connection unidentified, so nothing more is written on
-  it until a fresh reply is accepted; a refused reply is the query's error. A new
-  connection starts with none.
+  ``driver.identify`` runs. Only PASSIVE queries go out on a connection until an
+  ``*IDN?`` reply on it is accepted (``driver.check_identity``): that reply is the
+  connection's one identity record, ``UnitState.identity``, which every later
+  ``*IDN?`` reply replaces. In the worker's own identify the gate opens only once
+  identify's return has been checked against that record; elsewhere (a recheck, or
+  a driver's emergency_off identifying in its own sequence) the accepted reply
+  opens it. An ``*IDN?`` read that fails once sent (refused, unusable, oversized,
+  no reply) drops the record and leaves the connection unidentified, so nothing
+  more is written on it until a fresh reply is accepted; a refused reply is the
+  query's error. One whose deadline passed before it was sent changes nothing. A
+  new connection starts with no record.
   ``driver.on_connect`` runs once per generation, before the
   first item that isn't a bench_safe item. A bench_safe item on a quarantined or
   wedged unit runs neither: its driver's ``emergency_off`` clears the device and
@@ -625,10 +628,15 @@ class SequenceContext:
         return None
 
     def _read(self, entry_id: str, text: str, form: Form) -> str:
-        """Send a query and read its reply. An ``*IDN?`` read that fails, however it
-        fails, leaves the connection unidentified: there is no reply to accept."""
+        """Send a query and read its reply. An ``*IDN?`` read that fails once sent,
+        however it fails, leaves the connection unidentified: there is no reply to
+        accept. One whose deadline passed before it was sent (DeadlineExceeded:
+        nothing went out) leaves the identity as it was, so clean-up can still
+        return the instrument to local."""
         try:
             reply = self._transact(text, form)
+        except DeadlineExceeded:
+            raise
         except BaseException:
             if entry_id == IDN_ENTRY:
                 self._worker._unidentify()
@@ -639,7 +647,7 @@ class SequenceContext:
     def _query_reply(self, entry_id: str, reply: bytes) -> str:
         text = reply.decode("latin-1")
         if entry_id == IDN_ENTRY:
-            self._worker._observe_identity(text)
+            self._worker._observe_identity(self, text)
         self._worker._driver.observe_reply(self, entry_id, text)
         return text
 
@@ -744,9 +752,11 @@ class SequenceContext:
             )
 
     def _check_identity(self, form: Form, kind: Literal["set", "query"]) -> None:
-        """Until an ``*IDN?`` reply has been accepted on this connection (the
-        identity record), only PASSIVE queries go out: nothing that changes the
-        instrument (Design 5.2). That holds on every route: a bench_safe item whose
+        """Until the connection is identified, only PASSIVE queries go out: nothing
+        that changes the instrument (Design 5.2). Identified means an ``*IDN?``
+        reply accepted on this connection (the identity record), and in the
+        worker's own identify, identify's return confirmed against it
+        (``_confirm_identity``). That holds on every route: a bench_safe item whose
         identity is delegated goes to the driver's emergency_off, which identifies
         the device before its first write."""
         if self._worker._identified and self.unit.identity is not None:
@@ -1923,14 +1933,16 @@ class InstrumentWorker:
     def _generation(self, ctx: SequenceContext) -> int:
         return self.state.generation
 
-    def _observe_identity(self, reply: str) -> None:
+    def _observe_identity(self, ctx: SequenceContext, reply: str) -> None:
         """An ``*IDN?`` reply on the open connection, from any query: the driver's
         identify, a direct query, recovery's or emergency_off's. Accepted, it
-        replaces the identity record and identifies the connection: the only way
-        either is set. Refused (any failure of the check counts), the connection is
-        unidentified (``_unidentify``) and the refusal is raised, so the call fails
-        with it, naming the fields that failed, rather than with what that leaves
-        refused."""
+        replaces the identity record, the only way the record is set, and
+        identifies the connection, except in the worker's own identify (the
+        ``identify`` stage), where ``_confirm_identity`` does that once it has
+        checked identify's return. Refused (any failure of the check counts), the
+        connection is unidentified (``_unidentify``) and the refusal is raised, so
+        the call fails with it, naming the fields that failed, rather than with
+        what that leaves refused."""
         try:
             identity = self._driver.check_identity(reply)
         except Exception as e:
@@ -1945,15 +1957,18 @@ class InstrumentWorker:
             self._unidentify()
             raise
         self.state.identity = identity
-        self._identified = True
+        if ctx._stage != "identify":
+            self._identified = True
 
     def _confirm_identity(self, identity: Identity | None) -> None:
-        """After the driver's identify: the connection counts as identified only if
-        the latest ``*IDN?`` reply on it was accepted (the record, which only
-        ``_observe_identity`` sets) and identify returned that same identity.
-        Anything else is refused, with nothing written."""
+        """After the driver's identify: the connection is identified, and the write
+        gate opens, only if the latest ``*IDN?`` reply on it was accepted (the
+        record, which only ``_observe_identity`` sets) and identify returned that
+        same identity. Until then nothing but PASSIVE queries went out, identify's
+        own included. Anything else is refused, with nothing written."""
         record = self.state.identity
-        if self._identified and record is not None and identity == record:
+        if record is not None and identity == record:
+            self._identified = True
             return
         self._unidentify()
         latest = "wasn't accepted" if record is None else f"names {record!r}"
@@ -2534,10 +2549,12 @@ class InstrumentWorker:
         """Read the instrument's error queue once, unless the transport is poisoned or
         the device has gone. Returns what stopped the read, if anything.
 
-        After a bench_safe sequence that the worker didn't identify for (on a
-        quarantined or wedged unit), only one that returned normally has passed its
-        own identity check; after a failed one the queue isn't read, since the
-        device's identity is unknown and reading it removes entries."""
+        The read passes the write gate like any other: reading the queue removes
+        entries, so a form that isn't PASSIVE (the 2230's) is refused, and the
+        refusal returned, unless the connection is identified (an ``*IDN?`` reply
+        accepted on it). After a failed bench_safe sequence that the worker didn't
+        identify for (on a quarantined or wedged unit), the queue isn't read at all:
+        the device's identity may be unknown."""
         transport = self._transport
         if transport is None or transport.poisoned or ctx._gone is not None:
             return None

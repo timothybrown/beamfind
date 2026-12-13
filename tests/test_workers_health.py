@@ -558,23 +558,52 @@ async def test_an_oversized_identity_reply_unidentifies_the_connection(make_rig)
     assert state.identity.serial == "1234567"
 
 
-async def test_an_identity_query_past_its_deadline_unidentifies_the_connection(
-    make_rig,
-):
+async def test_an_identity_query_past_its_deadline_keeps_the_identity(make_rig):
+    # The deadline passed before the *IDN? was sent: nothing went out, so the
+    # identity stands, and the call's clean-up still returns the unit to local.
     rig = make_rig()
     await rig.initialize()
+    identity = rig.worker.state.identity
 
     def late(ctx):
-        rig.clock.now = ctx.deadline  # the deadline has passed: nothing is sent
-        ctx.query("common.idn")
+        rig.clock.now = ctx.deadline
+        try:
+            ctx.query("common.idn")
+        finally:
+            with ctx.cleanup():
+                ctx.send("system.local")
 
     mark = len(rig.device.received)
     with pytest.raises(DeadlineExceeded):
         await rig.run(late)
-    assert rig.device.received[mark:] == []
-    assert rig.worker.state.identity is None
+    assert rig.device.received[mark:] == [b"SYSTEM:LOCAL\n"]
+    assert rig.worker.state.identity is identity
     await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
-    assert rig.device.received[mark:] == [b"*IDN?\n", b"VOLTAGE 1\n"]
+    assert rig.device.received[mark:] == [b"SYSTEM:LOCAL\n", b"VOLTAGE 1\n"]
+
+
+async def test_an_identity_reply_past_the_deadline_unidentifies_the_connection(
+    make_rig,
+):
+    # Sent in time, but its reply comes after the deadline: a failure after the
+    # send, so the connection is unidentified.
+    rig = make_rig()
+    await rig.initialize()
+    rig.device.script[b"*IDN?\n"] = [(IDN, True, 5.0)]  # ready 5 s after it's asked
+
+    def late_reply(ctx):
+        rig.clock.now = ctx.deadline - 1.0
+        ctx.query("common.idn")
+
+    mark = len(rig.device.received)
+    with pytest.raises(AmbiguousIO):
+        await rig.run(late_reply)
+    assert rig.device.received[mark:] == [b"*IDN?\n"]
+    assert rig.worker.state.identity is None
+    # Recovered (the fake's recover clears it), the next item identifies first.
+    rig.device.script[b"*IDN?\n"] = [(IDN, True)]
+    await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
+    assert rig.device.received[mark:] == [b"*IDN?\n", b"*IDN?\n", b"VOLTAGE 1\n"]
 
 
 class HandsBackTheFirst(FakeDriver):

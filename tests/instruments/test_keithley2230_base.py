@@ -15,6 +15,7 @@ import errno
 import math
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,7 @@ from beamfind.workers import (
     Health,
     InstrumentWorker,
     Priority,
+    Refused,
     UnitState,
 )
 
@@ -2019,6 +2021,32 @@ async def test_recover_refuses_live_clear_in_combined_mode(make_rig, mode):
     assert rig.state.health is Health.QUARANTINED
     assert rig.sim.clear_log == []
     assert rig.sim.received[-1] == "OUTPUT?"
+
+
+async def test_identify_writes_nothing_before_its_identity_is_confirmed(
+    make_rig, monkeypatch
+):
+    # The worker's own identify: an accepted *IDN? doesn't open the write gate until
+    # identify's return has been checked against it.
+    rig = make_rig()
+    refused = []
+
+    def identify(ctx):
+        accepted = rig.driver.check_identity(ctx.query("common.idn"))
+        try:
+            ctx.send("system.remote")
+        except Refused as e:
+            refused.append(e)
+        return replace(accepted, firmware="9.99-9.99")  # not what the reply read
+
+    monkeypatch.setattr(rig.driver, "identify", identify)
+    mark = len(rig.sim.received)
+    with pytest.raises(Refused, match="identity wasn't confirmed"):
+        await rig.call("status")
+    assert len(refused) == 1
+    assert rig.sent_since(mark) == ["*IDN?"]
+    assert rig.sim.remote is False
+    assert rig.state.identity is None
 
 
 async def test_identity_strips_a_space_before_the_line_end(make_rig, monkeypatch):
