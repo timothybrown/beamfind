@@ -343,6 +343,38 @@ def test_raw_text_must_be_printable_ascii(text):
         render(form, {"text": text})
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["*RST;*IDN?", "SET?", ':CH1:LAB "a";*IDN?', "*RST;:ACQ:STATE?", "?", "*IDN ?"],
+)
+def test_raw_text_holds_no_query(text):
+    """A query inside a learn string would leave a reply nobody reads (the hazard
+    that hung the scope on the bench) and an *IDN? the driver never observes: a '?'
+    outside double quotes is refused (fix round 1)."""
+    form = catalog_of(raw_entry()).entry("setup.restore").set
+    with pytest.raises(CommandRefused, match="can't hold a query"):
+        render(form, {"text": text})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [':CH1:LAB "what?"', ':CH1:LAB "say ""hi?"" now"', ':CH1:LAB "a?";:CH2:LAB "?"'],
+)
+def test_raw_text_may_quote_a_question_mark(text):
+    """A label in double quotes may hold '?', its quotes doubled or not."""
+    form = catalog_of(raw_entry()).entry("setup.restore").set
+    assert render(form, {"text": text}) == text
+
+
+@pytest.mark.parametrize("text", [':CH1:LAB "a?', ':CH1:LAB "a', ':CH1:LAB "a""'])
+def test_raw_text_ends_its_quotes(text):
+    """Text that ends inside a quoted string is refused: what follows its open
+    quote can't be told apart from a label."""
+    form = catalog_of(raw_entry()).entry("setup.restore").set
+    with pytest.raises(CommandRefused, match="ends inside a quoted string"):
+        render(form, {"text": text})
+
+
 def test_raw_text_checks():
     form = (
         catalog_of(raw_entry(args=[TEXT_ARG | {"max_len": 8}]))

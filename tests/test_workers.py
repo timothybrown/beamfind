@@ -2056,6 +2056,16 @@ async def test_raw_form_refuses_control_characters(make_bench, text):
     assert bench.transport.sent == []
 
 
+@pytest.mark.parametrize("text", ["*RST;*IDN?", ':CH1:LAB "a";SET?'])
+async def test_raw_form_refuses_a_query(make_bench, text):
+    """A learn string holding a query (a '?' outside quotes) is refused before any
+    I/O: its reply would go unread, and an *IDN? there unobserved (fix round 1)."""
+    bench = make_bench(catalog=answer_catalog())
+    with pytest.raises(Refused, match="can't hold a query"):
+        await bench.run(lambda ctx: ctx.send("setup.restore", {"text": text}))
+    assert bench.transport.sent == []
+
+
 async def test_send_refuses_a_request_form(make_bench):
     """send never sends a form that answers, whose reply would be left unread: only
     request does, and reads it."""

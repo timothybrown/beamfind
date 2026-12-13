@@ -10,7 +10,8 @@ seven significant digits and sent in NR3 (``4.000000E-09``). Either way the limi
 checked on the rounded value, the one sent, so parse and render agree.
 
 A raw form (the scope's learn string) renders as its text itself, after its own
-checks: printable ASCII, not blank, within its length; ``;`` and ``"`` are allowed.
+checks: printable ASCII, not blank, within its length, with no query in it (no ``?``
+outside double quotes) and no quoted string left open; ``;`` and ``"`` are allowed.
 """
 
 import difflib
@@ -174,7 +175,9 @@ def _raw_text(form: Form, args: dict[str, Any]) -> str:
     printable ASCII (no CR, LF or other control character, nothing above 0x7E), not
     blank, and within ``max_len``. Unlike an ordinary string it may hold ``;`` and
     ``"``: it is a learn string the driver has checked, not a quoted value, and the
-    transport sends it as one message."""
+    transport sends it as one message. It holds no query: a ``?`` outside double
+    quotes is refused, since nothing would read its reply (and an ``*IDN?`` there
+    would go unobserved), and so is text that ends inside a quoted string."""
     if args.keys() != {RAW_ARGUMENT}:
         given = ", ".join(map(repr, args)) or "nothing"
         raise ValueError(
@@ -190,6 +193,17 @@ def _raw_text(form: Form, args: dict[str, Any]) -> str:
         )
     if not text.strip(" "):
         raise CommandRefused(f"{arg.name}: the text is empty")
+    quoted = False  # a doubled quote closes and reopens, which is the same
+    for char in text:
+        if char == '"':
+            quoted = not quoted
+        elif char == "?" and not quoted:
+            raise CommandRefused(
+                f"{arg.name}: a learn string can't hold a query (a '?' outside"
+                " quotes): nothing would read its reply"
+            )
+    if quoted:
+        raise CommandRefused(f"{arg.name}: the text ends inside a quoted string")
     if arg.max_len is not None and len(text) > arg.max_len:
         raise CommandRefused(
             f"{arg.name}: {len(text)} characters; at most {arg.max_len}"
