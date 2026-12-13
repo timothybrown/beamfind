@@ -117,3 +117,14 @@ def test_malformed_values_refused(value):
 def test_values_that_share_a_form_refused():
     with pytest.raises(ValidationError, match="share the form COMP_YT"):
         Argument(name="m", type="enum", values=["COMPosite_YT", "COMP_YT"])
+
+
+def test_nr3_is_written_out_only_when_set():
+    """Plan 2 Task 1's review (Sol): an argument without nr3 serializes as it did
+    before nr3 existed, so the 2230's search results keep their size."""
+    plain = Argument(name="v", type="number", min=0, max=5)
+    assert "nr3" not in plain.model_dump() and "nr3" not in plain.model_dump_json()
+    marked = Argument(name="v", type="number", nr3=True)
+    assert marked.model_dump()["nr3"] is True
+    for arg in (plain, marked):
+        assert Argument.model_validate_json(arg.model_dump_json()) == arg

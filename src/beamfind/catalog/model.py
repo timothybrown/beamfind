@@ -188,8 +188,9 @@ class Argument(_Model):
     safety: bool = False
     # Written in NR3 (4.000000E-09) and parsed with exponents allowed, for a number
     # too small for six decimals, such as a scope's seconds per division. Only for a
-    # number that doesn't bear on safety.
-    nr3: bool = False
+    # number that doesn't bear on safety. Serialized only when set, so an argument
+    # without it reads as it did before it existed (command_search's size budget).
+    nr3: bool = Field(default=False, exclude_if=lambda nr3: not nr3)
     optional: bool = False
     max_len: int | None = None
 

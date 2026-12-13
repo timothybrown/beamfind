@@ -575,6 +575,22 @@ async def test_command_search_finds_the_micro_sign_as_mu(fake_app):
     assert [h["header"] for h in micro.structured_content["hits"]] == ["[SOURce:]BOOSt"]
 
 
+async def test_command_search_lists_the_2230s_arguments_as_before(app):
+    """Plan 2 Task 1's review (Sol): an argument's nr3 is left out unless it is set,
+    so the 2230's results don't grow. Writing "nr3": false took this search past
+    SUMMARY_MAX, to the compact form, which leaves the arguments out."""
+    result = await call(
+        app, "command_search", {"unit": "supply", "query": "parallel", "limit": 3}
+    )
+    assert not result.is_error, text(result)
+    summary = json.loads(text(result))
+    assert "more" not in summary  # the compact form's pointer to the structured result
+    forms = [form for hit in summary["hits"] for form in hit["forms"]]
+    assert any(form["args"] for form in forms)
+    assert "nr3" not in text(result)
+    assert "nr3" not in json.dumps(result.structured_content)
+
+
 async def test_command_search_limit(app):
     result = await call(
         app, "command_search", {"unit": "supply", "query": "voltage", "limit": 3}
