@@ -595,6 +595,14 @@ def test_hardcopy_start_answers_a_bare_png_and_a_newline(scope):
     assert scope.events() == ("0", NO_EVENTS)
 
 
+@pytest.mark.parametrize("query", ["HARDCopy:INKSaver?", "SAVe:IMAGe:FILEFormat?"])
+def test_screenshot_settings_answer_at_once(scope, query):
+    # Only HARDCopy START waits for the picture; its settings answer as other
+    # queries do (bench 2026-12-13 13:33Z: 14 to 52 ms).
+    scope.send(query)
+    assert scope.sim.next_transfer(65536) is not None
+
+
 @pytest.mark.parametrize("fmt", ["BMP", "TIFf"])
 def test_hardcopy_in_bmp_or_tiff_is_not_modelled(scope, fmt):
     scope.send(f"SAVe:IMAGe:FILEFormat {fmt}")
