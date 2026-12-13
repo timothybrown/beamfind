@@ -510,6 +510,18 @@ def test_a_restore_into_running_takes_the_setup_it_restores(scope):
     assert kinds(scope.sim, "run")[-1].detail["restart"] is True
 
 
+def test_a_held_run_doesnt_outlive_a_message_that_fails(scope):
+    # A restore's RUN waits for the end of its message. When the sim can't finish
+    # the message (here a headed SET?, which it doesn't model), the RUN is never
+    # applied, and the next message doesn't apply it either.
+    with pytest.raises(SimNotModelled):
+        scope.send("*RST;:ACQuire:STATE RUN;:HEADer 1;SET?")
+    assert not scope.sim.running
+    scope.send("HEADer OFF")
+    assert not scope.sim.running
+    assert not kinds(scope.sim, "run")
+
+
 def test_a_restore_cancels_a_zeroing_still_to_come(scope):
     # Bench 2026-12-13 13:30Z: CH1's V/div was changed 0.08 s before the restore was
     # sent, and NUMACq still read 1 after it.

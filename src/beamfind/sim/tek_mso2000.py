@@ -1571,9 +1571,10 @@ class SimMSO2000(SimDevice):
             self._counts = [c for c in self._counts if c[1] != 0]
         try:
             replies, delay, rate, applied = self._run_units(units)
-        finally:
+            state = self._restore_state
+        finally:  # what the message held back goes with it, whatever happened
             self._in_restore = False
-        state, self._restore_state = self._restore_state, None
+            self._restore_state = None
         if state is not None:  # a learn string's run state, now its setup is in
             if state:
                 self._begin_run(self._actor)
