@@ -1,11 +1,16 @@
-"""The 2230's command index: generated from the programmer manual, for command_search.
+"""The command indexes of the 2230 and the Tek MSO2000 scope: generated from each
+programmer manual, for command_search.
 
 The fixtures are synthetic text in the layout of ``pdftotext -layout`` output of the
-programmer manual (Keithley 2220S-907-01 Rev B): ``k2230_page.txt`` has the layout of
-pp. 2-35 to 2-36 (PDF pages 49-50) and ``k2230_groups.txt`` that of the command group
-tables, pp. 2-7 to 2-12 (PDF pages 21-26). They keep the manual's page structure,
-running heads, form feeds, field labels and columns, table heads, command headers,
-groups and page numbers; all their prose was written for the tests.
+programmer manuals. For the 2230's (Keithley 2220S-907-01 Rev B), ``k2230_page.txt`` has
+the layout of pp. 2-35 to 2-36 (PDF pages 49-50) and ``k2230_groups.txt`` that of the
+command group tables, pp. 2-7 to 2-12 (PDF pages 21-26). For the scope's (Tektronix
+077-0738-00), ``tek_page.txt`` has the layout of pp. 2-221, 2-325, 2-338, 2-339 and
+2-353, and ``tek_groups.txt`` that of the group tables on pp. 2-14, 2-15, 2-18 and 2-35;
+each page holds a few of the entries or rows the manual prints there. The fixtures keep
+the manual's page structure, running heads, form feeds, field labels and columns, table
+heads, command headers, groups and page numbers; all their prose was written for the
+tests.
 """
 
 import hashlib
@@ -20,25 +25,32 @@ import pytest
 
 from beamfind.catalog.index import IndexEntry, load_index, query_words, search
 from beamfind.config import ConfigError
-from tools.build_index import build_index, group_table_headers
+from tools.build_index import TEK2000, build_index, group_table_headers
 
 REPO = Path(__file__).resolve().parents[2]  # never the working directory
 CATALOGS = REPO / "catalogs"
-INDEX = CATALOGS / "keithley2230.index.json"
-HEADER_HASH = CATALOGS / "keithley2230.headers.sha256"
-REVIEW = CATALOGS / "keithley2230.index-review.json"
+K2230 = "keithley2230"
+TEK = "tek_mso2000"
+INDEXED = [K2230, TEK]  # every model with a command index
 FIXTURES = Path(__file__).with_name("fixtures")
 
 ENABLE7 = "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle7"
 NO_COLON = "[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]"
+# The headers the scope's typed tools use, until the catalog (Task 10) lists them.
+TYPED_TOOLS_HEADERS = ["ACQuire:STATE", "WAVFrm?", "HARDCopy", "SET?", "TRIGger:STATE?"]
 
 
 def fixture(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
 
 
-def review() -> dict:
-    return json.loads(REVIEW.read_text(encoding="utf-8"))
+def index_entries(model: str) -> list[IndexEntry]:
+    return load_index(CATALOGS / f"{model}.index.json")
+
+
+def review(model: str) -> dict:
+    path = CATALOGS / f"{model}.index-review.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def headers(entries: list[IndexEntry]) -> list[str]:
@@ -77,7 +89,7 @@ def test_build_index_parses_a_page():
         "page": "2-35",
     }
     # The committed index is this parser's output.
-    committed = {e.header: e for e in load_index(INDEX)}
+    committed = {e.header: e for e in index_entries(K2230)}
     assert entries == [committed[e.header] for e in entries]
 
 
@@ -94,18 +106,81 @@ def test_build_index_refuses_an_entry_without_a_group():
         build_index(page)
 
 
-def test_index_matches_recorded_header_hash():
-    index = headers(load_index(INDEX))
-    digest, count = HEADER_HASH.read_text(encoding="ascii").splitlines()
+def test_tek_layout_parses_synthetic_page():
+    entries = build_index(fixture("tek_page.txt"), TEK2000)
+    assert [(e.header, e.group, e.page) for e in entries] == [
+        ("PASSWord", "Miscellaneous", "2-221"),  # "(No Query Form)", with no space
+        ("PICTBridge:DATEPrint", "PictBridge", "2-221"),
+        ("TRIGger:A:LOGIc:THReshold:(CH<x>|D<x>)", "Trigger", "2-325"),
+        ("TRIGger:A:LOWerthreshold:CH<x>", "Trigger", "2-325"),
+        ("TRIGger:A:SETHold:THReshold:D<x>", "MSO", "2-338"),
+        # "(Query Only)". The heading is on p. 2-338; its Group runs onto p. 2-339.
+        ("TRIGger:A{:TRANsition|:RISEFall}?", "Trigger", "2-338"),
+        ("TRIGger:A{:TRANsition|:RISEFall}:DELTatime", "Trigger", "2-339"),
+        ("WFMInpre?", "Waveform Transfer", "2-353"),
+        ("WFMInpre:BIT_Nr", "Waveform Transfer", "2-353"),
+    ]
+    # The committed index is this parser's output.
+    committed = {e.header: e for e in index_entries(TEK)}
+    assert entries == [committed[e.header] for e in entries]
+
+
+def test_tek_layout_reads_conditions_as_a_field():
+    """A Conditions field before the Group field is no description."""
+    page = (
+        "Commands Listed in Alphabetical Order\n"
+        "BUS:B<x>:LIN:BITRate\n"
+        "              Conditions   Example condition text.\n"
+        "                  Group    Bus\n"
+        "2-77             Synthetic Fixture in the Layout of a Programmer Manual\n"
+        "\f"
+    )
+    with pytest.raises(ValueError, match=r"LIN:BITRate \(p\. 2-77\): no description"):
+        build_index(page, TEK2000)
+
+
+def test_tek_group_tables_parse_synthetic_tables():
+    groups = group_table_headers(fixture("tek_groups.txt"))
+    assert groups == [
+        "BUS:B<x>:SPI{:CLOCK|:SCLK}:SOUrce",
+        "BUS:B<x>:SPI:DATA{:IN|:MISO}:POLARity",
+        "BUS:B<x>:SPI:DATA{:OUT|:MOSI}:POLARity",  # cut after a colon
+        "BUS:B<x>:SPI:DATA{:OUT|:MOSI}:SOUrce",
+        "SEARCH:SEARCH<x>:TRIGger:A:BUS?",
+        "SEARCH:SEARCH<x>:TRIGger:A:BUS:B<x>:LIN:CONDition",
+        "SEARCH:SEARCH<x>:TRIGger:A:BUS:B<x>:LIN:DATa:HIVALue",
+        "TRIGger:A:BUS:B<x>:LIN:CONDition",
+        "TRIGger:A:BUS:B<x>:RS232C:RX:DATa:SIZe",
+        "CURSor:XY:RECTangular:Y:DELta?",
+        "CURSor:XY:RECTangular:Y:POSITION<x>>",
+        "CURSor:XY:RECTangular:Y:UNIts?",
+        "SEARCH:SEARCH<x>:TRIGger:A:EDGE:SOUrce",
+        "SEARCH:SEARCH<x>:TRIGger:A:LEVel",
+        "SEARCH:SEARCH<x>:TRIGger:A:LEVel:MATH",
+    ]
+    # With the review's corrections, every header these rows print is in the index.
+    fix = review(TEK)["corrections"]
+    assert {fix.get(h, h) for h in groups} <= set(headers(index_entries(TEK)))
+
+
+def test_tek_index_has_the_typed_tools_headers():
+    assert set(TYPED_TOOLS_HEADERS) <= set(headers(index_entries(TEK)))
+
+
+@pytest.mark.parametrize("model", INDEXED)
+def test_index_files_match_hash(model):
+    index = headers(index_entries(model))
+    hash_file = CATALOGS / f"{model}.headers.sha256"
+    digest, count = hash_file.read_text(encoding="ascii").splitlines()
     assert hashlib.sha256("\n".join(sorted(index)).encode()).hexdigest() == digest
-    # The count was checked by hand against the manual's alphabetical list.
-    assert len(index) == int(count) == review()["alphabetical"]
+    # The count was checked against the manual (the review file's notes say how).
+    assert len(index) == int(count) == review(model)["alphabetical"]
 
 
 def test_alphabetical_and_group_tables_agree():
-    rec = review()
+    rec = review(K2230)
     fix = rec["corrections"]
-    printed = headers(load_index(INDEX))
+    printed = headers(index_entries(K2230))
     groups = group_table_headers(fixture("k2230_groups.txt"))
     # Hand-counted rows of Tables 2-5 to 2-14; three rows are printed twice.
     assert len(groups) == 74
@@ -120,15 +195,24 @@ def test_alphabetical_and_group_tables_agree():
     assert in_tables - alphabetical == set(rec["only_in_group_tables"])
 
 
-def test_review_record_is_consistent():
-    rec = review()
+@pytest.mark.parametrize("model", INDEXED)
+def test_review_record_is_consistent(model):
+    rec = review(model)
     assert rec["error_rate"] == rec["extraction_errors"] / rec["alphabetical"]
     assert date.fromisoformat(rec["checked"])
+    fix = rec["corrections"]
+    alphabetical = {fix.get(h, h) for h in headers(index_entries(model))}
+    assert set(rec["only_in_alphabetical"]) <= alphabetical
+    assert not set(rec["only_in_group_tables"]) & alphabetical
+    # The tables' headers: the alphabetical list's, less those only it has, plus
+    # those only the tables have.
+    only_a, only_g = rec["only_in_alphabetical"], rec["only_in_group_tables"]
+    assert rec["group_tables"] == len(alphabetical) - len(only_a) + len(only_g)
 
 
 def test_typos_kept_as_printed():
-    index = {e.header: e for e in load_index(INDEX)}
-    corrections = review()["corrections"]
+    index = {e.header: e for e in index_entries(K2230)}
+    corrections = review(K2230)["corrections"]
     assert ENABLE7 in index and ENABLE7 in corrections
     assert index[ENABLE7].page == "2-43"
     assert corrections[ENABLE7] == "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle"
@@ -137,11 +221,11 @@ def test_typos_kept_as_printed():
 
 
 def test_index_includes_couple():
-    assert "INSTrument:COUPle[:TRIGger]" in headers(load_index(INDEX))
+    assert "INSTrument:COUPle[:TRIGger]" in headers(index_entries(K2230))
 
 
 def test_search_ranks():
-    idx = load_index(INDEX)
+    idx = index_entries(K2230)
     assert search(idx, "voltage limit")[0].header.startswith("[SOURce:]VOLTage:LIMit")
 
 
@@ -226,7 +310,7 @@ def test_search_keeps_non_ascii_letters_and_skips_short_words():
     assert search(idx, "a", descriptions=descriptions) == []
     assert headers(search(idx, "a curr", descriptions=descriptions)) == ["CURRent"]
     # In the 2230's index and catalog, "v" was in nearly every entry.
-    full = load_index(INDEX)
+    full = index_entries(K2230)
     assert search(full, "v", limit=100) == []
 
 

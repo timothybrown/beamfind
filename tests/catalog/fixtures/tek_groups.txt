@@ -1,0 +1,76 @@
+Command Groups
+
+
+
+                          Table 2-15: Bus Commands (cont.)
+                          Commands                                Description
+                          BUS:B<x>:SPI{:CLOCK|:SCLK}:SOUrce       Example row text for a fixture table.
+                          BUS:B<x>:SPI:DATA{:IN|:MISO}:POLARity   Example row text that wraps onto a
+                                                                  second line, as long rows do.
+                          BUS:B<x>:SPI:DATA{:OUT|:MOSI}:          Example row whose header is cut after
+                          POLARity                                a colon and goes on below it.
+                          BUS:B<x>:SPI:DATA{:OUT|:MOSI}:SOUrce    Example row text.
+
+
+
+
+2-14             Synthetic Fixture in the Layout of a Programmer Manual
+                                                                                               Command Groups
+
+
+
+                           Table 2-15: Bus Commands (cont.)
+                           Commands                               Description
+                           SEARCH:SEARCH<x>:TRIGger:A:BUS?        Example row text.
+                           SEARCH:SEARCH<x>:TRIGger:A:BUS:        Example row whose header and description
+                           B<x>:LIN:CONDition                     both wrap onto the next line.
+                           SEARCH:SEARCH<x>:TRIGger:A:BUS:        Example row text.
+                           B<x>:LIN:DATa:HIVALue
+                           TRIGger:A:BUS:B<x>:LIN:CONDition       Example row text.
+                           TRIGger:A:BUS:B<x>:RS232C:RX:DATa:     Example row text, which wraps onto
+                           SIZe                                   the next line with its header.
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                            2-15
+Command Groups
+
+
+
+                          Table 2-17: Cursor Commands (cont.)
+                          Command                                 Description
+                          CURSor:XY:RECTangular:Y:DELta?          Example row text.
+                          CURSor:XY:RECTangular:Y:POSITION<x>>    Example row for a header the table
+                                                                  prints with one closing bracket too
+                                                                  many.
+                          CURSor:XY:RECTangular:Y:UNIts?          Example row text.
+
+
+
+Display Command Group
+                          Example section text for a group. The parser reads no rows here,
+                          because this paragraph is not in a table: it comes after a blank line
+                          and before the next table head.
+
+
+
+
+2-18             Synthetic Fixture in the Layout of a Programmer Manual
+                                                                                               Command Groups
+
+
+
+      Search Commands (cont.)
+                            Command                             Description
+                            SEARCH:SEARCH<x>:TRIGger:A:EDGE:    Example row for a table caption with no
+                            SOUrce                              table number.
+                            SEARCH:SEARCH<x>:TRIGger:A:LEVel    Example row text.
+                            SEARCH:SEARCH<x>:TRIGger:A:LEVel:   Example row for a header the table prints
+                            MATH                                without the index's optional suffix.
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                            2-35
+
