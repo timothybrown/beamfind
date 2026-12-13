@@ -638,10 +638,13 @@ class Driver:
             return f"maker: expected {expected} for model {model!r}, found {maker!r}"
         return f"model {model!r} isn't one this driver lists"
 
-    def parse_firmware(self, field: str) -> str | None:
+    @classmethod
+    def parse_firmware(cls, field: str) -> str | None:
         """The firmware version in ``*IDN?``'s fourth field, as ``bench_checked``
         lists it, or None if the field doesn't read as one, which refuses the
-        identity. The base: the field, stripped; None if that's empty."""
+        identity. The base: the field, stripped; None if that's empty. A classmethod,
+        so it runs on the driver class with no instance, and reads only class
+        attributes."""
         return field.strip() or None
 
     def row_problem(self, row: ModelRow) -> str | None:
@@ -650,19 +653,21 @@ class Driver:
         base finds none."""
         return None
 
-    def untested(self, identity: Identity) -> str | None:
+    @classmethod
+    def untested(cls, identity: Identity) -> str | None:
         """The untested notice for an accepted identity (``untested_notice``, from
         the class's ``family_label``, ``checked_text`` and ``untested_sentence``), or
         None if the driver was checked on a bench with its model and firmware. The
         worker keeps it standing while that identity is the connection's, and puts
-        it in the connection's first result. No I/O."""
+        it in the connection's first result. A classmethod, so it runs on the driver
+        class with no instance, and reads only class attributes. No I/O."""
         if identity.bench_checked:
             return None
         return untested_notice(
-            family=self.family_label,
-            checked=self.checked_text,
+            family=cls.family_label,
+            checked=cls.checked_text,
             identity=identity,
-            sentence=self.untested_sentence,
+            sentence=cls.untested_sentence,
         )
 
     def connection_notes(self, identity: Identity) -> list[str]:
@@ -1021,8 +1026,8 @@ def _check_checked_text(cls: type[Driver], name: str) -> None:
         )
 
 
-# Each hook, with the parameters after self its signature must take: positional,
-# then keyword.
+# Each hook, with the parameters after self (or cls) its signature must take:
+# positional, then keyword.
 _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "validate_unit": (("unit",), ()),
     "begin_write": (("ctx",), ("turning_off",)),
@@ -1046,6 +1051,10 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "collect_errors": (("ctx",), ()),
     "busy_reasons": (("state",), ()),
 }
+# The hooks that are classmethods, so they can run on the driver class with no
+# instance (the setup assistant builds the untested notice for a device that isn't a
+# unit yet). Every other hook is a plain method.
+_CLASS_HOOKS = frozenset({"parse_firmware", "untested"})
 # The hooks an output-bearing driver must implement itself: the base versions would
 # read as "nothing on", "no errors" and "nothing to frame".
 _OUTPUT_HOOKS = (
@@ -1063,6 +1072,16 @@ def _check_hooks(cls: type[Driver], name: str) -> None:
     for hook, (positional, keywords) in _HOOKS.items():
         value = inspect.getattr_static(cls, hook)
         where = f"{name}.{hook}"
+        if hook in _CLASS_HOOKS:
+            if not isinstance(value, classmethod):
+                raise TypeError(
+                    f"{where} must be a classmethod, so it runs on the driver class"
+                    f" with no instance, not {value!r}"
+                )
+            value = value.__func__
+            first = "cls"
+        else:
+            first = "self"
         if not isinstance(value, FunctionType):
             raise TypeError(f"{where} must be a plain method, not {value!r}")
         if (
@@ -1083,7 +1102,7 @@ def _check_hooks(cls: type[Driver], name: str) -> None:
             signature.bind(None, *arguments, **dict.fromkeys(keywords))
         except TypeError:
             shape = ", ".join(
-                ("self", *positional, *(["*"] if keywords else []), *keywords)
+                (first, *positional, *(["*"] if keywords else []), *keywords)
             )
             raise TypeError(f"{where} must take ({shape}), not {signature}") from None
 

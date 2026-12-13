@@ -625,7 +625,8 @@ def test_identity_refuses_unparsable_firmware_and_row_problems(unit_config):
         make_fam(unit_config).check_identity("Acme, PSU-1, 1234567,  ")
 
     class Picky(Fam):
-        def parse_firmware(self, field: str) -> str | None:
+        @classmethod
+        def parse_firmware(cls, field: str) -> str | None:
             version = field.removeprefix("FV:")
             return version if version != field and version else None
 
@@ -1465,6 +1466,8 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         ("snapshot", "snapshot = staticmethod(lambda ctx: {})"),
         ("collect_errors", "collect_errors = []"),
         ("untested", "def untested(self): return None"),
+        ("untested", "def untested(self, identity): return None"),
+        ("parse_firmware", "def parse_firmware(self, field): return field"),
         ("connection_notes", "async def connection_notes(self, identity): return []"),
     ],
     ids=[
@@ -1475,6 +1478,8 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         "staticmethod",
         "not callable",
         "untested without the identity",
+        "untested as an instance method",
+        "parse_firmware as an instance method",
         "async connection_notes",
     ],
 )
@@ -1484,6 +1489,40 @@ def test_hooks_are_plain_methods_with_the_base_signature(hook, body):
     bad = type("Bad", (Psu,), {"model": "bad", hook: namespace[hook]})
     with pytest.raises(TypeError, match=hook):
         check_driver(bad)
+
+
+def test_the_class_hooks_are_classmethods_and_run_without_an_instance():
+    identity = Identity(ROWS[1], "1234567", "9.9")
+    assert Fam.untested(identity) == ACME_UNTESTED
+    assert Fam.untested(Identity(ROWS[0], "1234567", "2.0")) is None
+    assert Fam.parse_firmware(" 2.0 ") == "2.0"
+    assert Fam.parse_firmware("  ") is None
+
+    class Picky(Fam):
+        @classmethod
+        def parse_firmware(cls, field: str) -> str | None:
+            return field.removeprefix("FV:") or None
+
+        @classmethod
+        def untested(cls, identity: Identity) -> str | None:
+            return f"untested {identity.firmware}"
+
+    check_driver(Picky)
+    assert Picky.parse_firmware("FV:2.0") == "2.0"
+    assert Picky.untested(identity) == "untested 9.9"
+    # A class hook must also be a classmethod that takes the base's parameters.
+    for body in (
+        "@classmethod\ndef untested(cls): return None",
+        "@classmethod\ndef parse_firmware(cls): return None",
+        "@classmethod\nasync def untested(cls, identity): return None",
+        "@staticmethod\ndef untested(identity): return None",
+    ):
+        namespace = {}
+        exec(body, namespace)  # noqa: S102 - test fixtures
+        [hook] = [name for name in ("untested", "parse_firmware") if name in namespace]
+        bad = type("Bad", (Psu,), {"model": "bad", hook: namespace[hook]})
+        with pytest.raises(TypeError, match=hook):
+            check_driver(bad)
 
 
 def test_tool_spec_derives_read_only_and_mark():
@@ -1693,6 +1732,11 @@ def test_entry_point_drivers_load_and_cannot_shadow(monkeypatch, tmp_path):
 # The worker's driver double keeps to the base
 
 
+def _after_self(function):
+    names = list(inspect.signature(function).parameters)
+    return names[1:] if names[:1] in (["self"], ["cls"]) else names
+
+
 def test_fake_driver_conforms_to_the_base():
     called = set(re.findall(r"_driver\.(\w+)", WORKERS.read_text()))
     assert called, "the worker calls no hooks?"
@@ -1700,9 +1744,9 @@ def test_fake_driver_conforms_to_the_base():
         assert hasattr(Driver, name), f"the worker calls {name}, which Driver lacks"
         fake = getattr(FakeDriver, name, None)
         if callable(fake):
-            assert list(inspect.signature(fake).parameters) == list(
-                inspect.signature(getattr(Driver, name)).parameters
-            ), name
+            # A classmethod on the Driver comes bound (no cls); the fake keeps its
+            # instance state, so compare what follows self or cls.
+            assert _after_self(fake) == _after_self(getattr(Driver, name)), name
 
 
 def test_local_key_requires_hand_back(unit_config):
