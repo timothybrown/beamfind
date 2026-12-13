@@ -131,6 +131,7 @@ ZERO_LAG_S = 1.0  # and this long after a setting change, stopped or running
 STALE_S = 1.4  # TRIGger:STATE? shows the previous state this long after a RUN
 FILL_S = 1.5  # the pre-trigger fill takes PRE_DIVS divisions and this
 COUNT_LAG_S = 0.67  # NUMACq counts an acquisition this long after it ends
+LATE_COUNT_S = 0.17  # or by this long after a RUN, before the RUN zeroes it
 FORCE_LAG_S = 0.27  # a force in READY triggers this long after it
 ROLL_S = 0.66  # a roll run's first screen takes ROLL_DIVS divisions and this
 REARM_S = 0.06  # a run's next acquisition re-arms in this and PRE_DIVS divisions
@@ -477,17 +478,19 @@ SIM_ASSUMPTIONS: list[str] = [
         " after a RUN or a panel press (as late as 0.41 to 0.46 s, 13:30Z) and"
         " 1.0 s after a setting change, stopped or restarting a run (anywhere from"
         " 0.05 to 1.0 s, 13:29Z), and counts an acquisition 0.67 s after it ends"
-        " (still 0 at 0.16 s, 1 by 0.67 s, a forced Sample Single at 13:29Z)."
-        " TRIGger:STATE? shows the previous state for 1.4 s after a RUN (ARMED"
-        " first at 1.249 to 1.416 s, 13:30Z), and the last for 0.3 s after any stop,"
-        " a Single's end, a STOP or a panel press alike (the bench's longest, 0.27 s,"
-        " followed an end; its stops showed less), so a stale READY at the next RUN"
+        " (still 0 at 0.16 s, 1 by 0.67 s, a forced Sample Single at 13:29Z);"
+        " a count still to come when a RUN arrives lands at most 0.17 s after the"
+        " RUN, before its zeroing (the bench's landed between 0.115 and 0.179 s"
+        " after a RUN sent within about 70 ms of the end, 13:30Z). TRIGger:STATE?"
+        " shows the previous state for 1.4 s after a RUN (ARMED first at 1.249 to"
+        " 1.416 s, 13:30Z), and the last for 0.3 s after any stop, a Single's end,"
+        " a STOP or a panel press alike (the bench's longest, 0.27 s, followed an"
+        " end; its stops showed less), so a stale READY at the next RUN"
         " shows only if the RUN comes within those 0.3 s. The pre-trigger fill"
         " takes 5 divisions and 1.5 s (READY at 2.399 and 2.508 s at 0.2 s a"
         " division and up to 1.899 s at 0.1 s, 13:30Z; the line-triggered Singles"
         " at 1 ms a division ended sooner, in 0.6 to 0.95 s), the post-trigger fill"
-        " 5 divisions. A force in"
-        " READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
+        " 5 divisions. A force in READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
         " at 1 ms a division a forced Single ended within 0.15 s). A roll Single"
         " takes 10 divisions and 0.66 s (1.06 s at 40 ms a division; the bench's"
         " 1.055 s, 12:55Z). A run's further acquisitions re-arm in 0.06 s and 5"
@@ -516,9 +519,10 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Stops and runs: any stop during an acquisition, in any state, leaves a new"
         " incomplete record whose codes are all -128 (the bench stopped only in"
-        " READY, and the report kept only the first codes); a RUN's or a change's"
-        " zeroing drops a count still to come only if it is due after the zeroing,"
-        " and a restore drops only a zeroing still to come; running, each"
+        " READY, and the report kept only the first codes); a run starting brings a"
+        " count still to come forward so it lands before the run's zeroing, a"
+        " zeroing drops only a zeroing still to come after it, and a restore drops"
+        " only a zeroing still to come; running, each"
         " acquisition is counted, but a roll run's count stays at 1 (the bench read"
         " 1 while rolling); between any run's acquisitions TRIGger:STATE? shows"
         " TRIG, or AUTO after one the scope triggered itself, continuous runs"
@@ -829,9 +833,9 @@ class SimMSO2000(SimDevice):
       time.
     - The timings, each defaulting to the module constant of its name in capitals
       (SIM_ASSUMPTIONS): ``transfer_bps`` (WAVFrm?'s rate), ``reset_lag_s``,
-      ``zero_lag_s``, ``stale_s``, ``fill_s``, ``count_lag_s``, ``force_lag_s``,
-      ``roll_s``, ``rearm_s``, ``linger_s`` and ``auto_wait_s``; they stay
-      attributes a test may change.
+      ``zero_lag_s``, ``stale_s``, ``fill_s``, ``count_lag_s``, ``late_count_s``,
+      ``force_lag_s``, ``roll_s``, ``rearm_s``, ``linger_s`` and ``auto_wait_s``;
+      they stay attributes a test may change.
     - ``seed``: the codes' noise comes from it, so the same seed and the same steps
       give the same codes.
     - ``signals``: what is on the inputs to begin with (nothing but the line).
@@ -872,6 +876,7 @@ class SimMSO2000(SimDevice):
         stale_s: float = STALE_S,
         fill_s: float = FILL_S,
         count_lag_s: float = COUNT_LAG_S,
+        late_count_s: float = LATE_COUNT_S,
         force_lag_s: float = FORCE_LAG_S,
         roll_s: float = ROLL_S,
         rearm_s: float = REARM_S,
@@ -901,6 +906,7 @@ class SimMSO2000(SimDevice):
         self.stale_s = stale_s
         self.fill_s = fill_s
         self.count_lag_s = count_lag_s
+        self.late_count_s = late_count_s
         self.force_lag_s = force_lag_s
         self.roll_s = roll_s
         self.rearm_s = rearm_s
@@ -1380,6 +1386,10 @@ class SimMSO2000(SimDevice):
             origin, now, self._shown(now), phase, end, acq_start=now, roll=roll
         )
         lag = self.reset_lag_s if lag is None else lag
+        # A count still to come lands soon after the RUN, before its zeroing
+        # (bench 13:30Z: 1 at 0.179 s, 0 at 0.458 s, the RUN within 70 ms of the end).
+        soon = now + self.late_count_s
+        self._counts = [(min(t, soon), v) if v else (t, v) for t, v in self._counts]
         self._count_at(now + lag, 0, supersede=True)
         single = self.stop_after == "SEQ"
         self._log("run", origin=origin, single=single, restart=restart)

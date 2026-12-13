@@ -1064,27 +1064,26 @@ def test_single_reset_then_count_lag(scope):
     assert record.channels == frozenset({"CH1", "CH4"})
 
 
-def test_a_late_count_lands_after_the_next_run_before_its_zeroing(scope):
+@pytest.mark.parametrize("gap", [0.001, 0.02, 0.05, 0.07, 0.4])
+def test_a_late_count_lands_after_the_next_run_before_its_zeroing(gap):
     # Bench 2026-12-13 13:30Z, line-triggered Singles at 0.1 s/div: one ended
-    # reading count 0, the next RUN came 1 ms later, and that run read [0.115, 1,
-    # SAV, 0], [0.179, 1, SAV, 1], [0.458, 1, SAV, 0]: the late count landed after
-    # the RUN, then the RUN's zeroing took it to 0. In the sim the count lands 0.67 s
-    # after the end and the RUN's zeroing 0.46 s after the RUN, so a RUN 0.4 s after
-    # the end shows the same shape; a count due after the zeroing never lands.
-    setup(scope, source="LINE")
+    # reading count 0, the script saw it within a poll (20 to 70 ms) and sent the
+    # next RUN 1 ms later, and that run read [0.115, 1, SAV, 0], [0.179, 1, SAV, 1],
+    # [0.458, 1, SAV, 0]: the late count landed after the RUN, then the RUN's
+    # zeroing took it to 0. The sim lands a count still to come at most 0.17 s
+    # after a RUN, however soon after the end the RUN comes, and zeroes 0.46 s
+    # after it. (TRIG:STATE? isn't compared: the sim's stale state is the TRIG it
+    # still shows within 0.3 s of the end.)
+    scope = Scope()
+    setup(scope, tdiv="0.1", source="LINE")
     start = run(scope)
-    end = next_line_edge(start + 1.505) + 5e-3
-    rerun = end + 0.4
-    assert row_at(scope, rerun, 0.0) == ("0", "SAV", "0")
+    end = next_line_edge(start + 0.5 + 1.5) + 0.5
+    assert row_at(scope, end, gap)[::2] == ("0", "0")
     rerun = run(scope)
-    assert row_at(scope, rerun, 0.115) == ("1", "SAV", "0")
-    assert row_at(scope, rerun, 0.28) == ("1", "SAV", "1")
-    assert row_at(scope, rerun, 0.47) == ("1", "SAV", "0")
-    # A RUN 0.1 s after the end: the count would land after the RUN's zeroing.
-    end = next_line_edge(rerun + 1.505) + 5e-3
-    assert row_at(scope, end, 0.1)[::2] == ("0", "0")
-    rerun = run(scope)
-    assert [row_at(scope, rerun, t)[2] for t in (0.3, 0.6, 1.0)] == ["0", "0", "0"]
+    assert row_at(scope, rerun, 0.115)[::2] == ("1", "0")
+    assert row_at(scope, rerun, 0.179)[::2] == ("1", "1")
+    assert row_at(scope, rerun, 0.47)[::2] == ("1", "0")
+    assert row_at(scope, rerun, 1.0)[::2] == ("1", "0")
 
 
 def test_an_average_single_counts_each_acquisition(scope):
