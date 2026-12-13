@@ -108,19 +108,24 @@ CATALOG_PATH = Path(__file__).resolve().parents[1] / "catalogs" / "keithley2230.
 DEFAULT_CONFIG = Path("~/.config/beamfind/bench.toml")
 DRIVER = Keithley2230.model
 
-# The 2230-30-1: its USB IDs, and the fields of *IDN? that are the same on every one.
-VID, PID = "05e6", "2230"
+# The 2230-30-1: its USB IDs, from the driver's table, and the fields of *IDN? that
+# are the same on every one.
+VID, PIDS = Keithley2230.vid, Keithley2230.pids()
 MAKER, MODEL = "Keithley instruments", "2230-30-1"
 IDN_FIELDS = ("maker", "model", "serial", "firmware")
-# The firmware the 2230 driver accepts: *IDN? must name one of these by default.
-DEFAULT_FIRMWARE: frozenset[str] = Keithley2230.firmware
+# The firmware the driver's table says the bench checked: *IDN? must name one of
+# these by default.
+DEFAULT_FIRMWARE: frozenset[str] = frozenset().union(
+    *(row.bench_checked for row in Keithley2230.models)
+)
 CHANNELS = ("CH1", "CH2", "CH3")
 
 
 @dataclass(frozen=True)
 class Identity:
     """The 2230 a run may talk to: the USB device with ``usb_serial``, whose ``*IDN?``
-    reads MAKER, MODEL, ``serial`` and one of ``firmware``, field for field."""
+    reads a maker and model the driver's table lists (MAKER and MODEL; the maker in
+    any case), ``serial`` and one of ``firmware``."""
 
     usb_serial: str
     serial: str
@@ -1246,15 +1251,17 @@ def _value_read(argument: Argument, reply: str) -> Any:
 
 
 def _identity(reply: str, wanted: Identity) -> dict[str, Any]:
-    """The fields of an ``*IDN?`` reply, and whether each is exactly what ``wanted``
-    says: the maker, the model, the serial and one of its firmware versions."""
+    """The fields of an ``*IDN?`` reply, and whether they are what ``wanted`` says:
+    a maker and model the driver's table lists (``Keithley2230.row_for``), the
+    serial, and one of its firmware versions."""
     fields = [part.strip() for part in reply.split(",")]
     identity: dict[str, Any] = {"reply": reply}
+    row = None
     if len(fields) == len(IDN_FIELDS):
         identity |= dict(zip(IDN_FIELDS, fields))
+        row = Keithley2230.row_for(identity["maker"], identity["model"])
     identity["matches"] = (
-        identity.get("maker") == MAKER
-        and identity.get("model") == MODEL
+        row is not None
         and identity.get("serial") == wanted.serial
         and identity.get("firmware") in wanted.firmware
     )
@@ -1495,15 +1502,15 @@ def main(argv: list[str] | None = None) -> int:
     started = datetime.now(UTC)
     path = args.report or Path(f"probe-2230-{started:%Y%m%dT%H%M%SZ}.json")
     try:
-        node = find_usbtmc(VID, PID, usb_serial)
+        node = find_usbtmc(VID, PIDS, usb_serial)
         if node is None:
             _say(
-                f"probe: unit {unit.name}'s 2230 ({VID}:{PID}, serial {usb_serial})"
-                " was not found"
+                f"probe: unit {unit.name}'s 2230 ({VID}:{'/'.join(PIDS)}, serial"
+                f" {usb_serial}) was not found"
             )
             return 1
         caps = interface_caps(node)
-        transport = open_usbtmc(VID, PID, usb_serial, StbMode.NONE)
+        transport = open_usbtmc(VID, PIDS, usb_serial, StbMode.NONE)
         if transport.usb_path != node.usb_path:
             _say("probe: the 2230 re-enumerated while it was found")
             return 1

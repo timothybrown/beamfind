@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from beamfind.config import UnitConfig
+from beamfind.instruments.base import Identity, ModelRow, ToolError
 from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
@@ -240,7 +241,14 @@ class FakeDriver:
     - ``collect_errors`` returns ``errors``; with ``error_query`` (a catalog entry ID)
       it first reads that query through the context, so its command is audited, and
       adds a reply that doesn't start with ``0``.
-    - ``identify`` reads ``idn_query`` through the context, if given.
+    - ``models`` is its one row, the model the scripted 2230 of the worker's tests
+      answers as. ``check_identity`` accepts a reply naming that row's maker
+      (case-insensitively) and model and the serial ``serial``, on any firmware, and
+      raises ToolError otherwise.
+    - ``identify`` reads ``idn_query`` through the context, if given, and returns
+      ``check_identity``'s answer to it; with no ``idn_query``, or with an
+      ``identify`` hook, it returns the row's identity on its bench-checked
+      firmware, whatever the hook returns.
     - ``snapshot`` returns ``{"source": "fake"}``.
     - ``recover`` records the error in ``recovered``; by default it clears the
       transport and returns ``Health.OK``.
@@ -257,6 +265,12 @@ class FakeDriver:
     """
 
     local_key = "Local"
+    models = (
+        ModelRow(
+            "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
+        ),
+    )
+    serial = "1234567"  # make_unit_config's instrument_serial
 
     def __init__(
         self,
@@ -285,12 +299,28 @@ class FakeDriver:
                 found.append(reply)
         return found
 
-    def identify(self, ctx) -> None:
+    def identify(self, ctx) -> Identity:
         self.calls.append("identify")
-        if self.idn_query is not None:
-            ctx.query(self.idn_query)
+        reply = None if self.idn_query is None else ctx.query(self.idn_query)
         if "identify" in self.hooks:
             self.hooks["identify"](ctx)
+        elif reply is not None:
+            return self.check_identity(reply)
+        [row] = self.models
+        return Identity(row, self.serial, min(row.bench_checked))
+
+    def check_identity(self, reply: str) -> Identity:
+        [row] = self.models
+        fields = [field.strip() for field in reply.split(",")]
+        if len(fields) != 4 or (fields[0].casefold(), fields[1], fields[2]) != (
+            row.idn_maker.casefold(),
+            row.idn_model,
+            self.serial,
+        ):
+            raise ToolError(
+                f"the fake driver refuses the identity {reply!r}", command="*IDN?"
+            )
+        return Identity(row, fields[2], fields[3])
 
     def on_connect(self, ctx) -> None:
         self.calls.append("on_connect")

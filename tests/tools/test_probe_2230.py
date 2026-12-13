@@ -32,14 +32,14 @@ REPO = Path(__file__).resolve().parents[2]
 CATALOG = REPO / "catalogs" / "keithley2230.json"
 EXAMPLE = REPO / "deploy" / "bench.example.toml"
 
-# The example bench file's 2230, on the firmware the driver accepts.
+# The example bench file's 2230, on the firmware the driver's table says the bench
+# checked.
 UNIT = load_bench(EXAMPLE).units["supply"]
 USB_SERIAL, SERIAL = UNIT.usb_serial, UNIT.instrument_serial
-FIRMWARE = min(Keithley2230.firmware)
+CHECKED = frozenset().union(*(row.bench_checked for row in Keithley2230.models))
+FIRMWARE = min(CHECKED)
 IDN = f"Keithley instruments, 2230-30-1, {SERIAL}, {FIRMWARE}"
-IDENTITY = probe.Identity(
-    usb_serial=USB_SERIAL, serial=SERIAL, firmware=Keithley2230.firmware
-)
+IDENTITY = probe.Identity(usb_serial=USB_SERIAL, serial=SERIAL, firmware=CHECKED)
 # A serial one digit away from it.
 NEAR_SERIAL = SERIAL[:-1] + chr(ord(SERIAL[-1]) ^ 1)
 CAPS = {
@@ -505,6 +505,15 @@ def test_wrong_identity_stops(plan, idn):
     assert dev.sent() == ["*IDN?"]
 
 
+def test_identity_finds_the_model_in_the_drivers_table(plan):
+    """The maker compares case-insensitively, as the driver's identity check does."""
+    idn = IDN.replace("Keithley instruments", "KEITHLEY INSTRUMENTS")
+    transport, _dev, clock = rig(idn=idn)
+    report, _ = run(transport, clock, plan[:1])
+    assert report["identity"]["matches"] is True
+    assert report["complete"]
+
+
 def test_identity_accepts_any_firmware_it_is_given(plan):
     """With more than one firmware, *IDN? may name any of them, and no other."""
     either = probe.Identity(
@@ -522,7 +531,7 @@ def test_identity_accepts_any_firmware_it_is_given(plan):
 
 
 def test_default_firmware_is_the_drivers():
-    assert probe.DEFAULT_FIRMWARE == Keithley2230.firmware
+    assert probe.DEFAULT_FIRMWARE == CHECKED == frozenset({"1.15-1.03"})
 
 
 def test_unanswered_precondition_stops_without_clearing(plan):
@@ -1091,12 +1100,12 @@ def test_main_runs_and_prints_the_report(monkeypatch, capsys, tmp_path):
     node = DeviceNode(Path("/dev/usbtmc1"), "1-8.4", "05e6", "2230", USB_SERIAL)
     calls = []
 
-    def find(vid, pid, serial):
-        calls.append(("find", vid, pid, serial))
+    def find(vid, pids, serial):
+        calls.append(("find", vid, pids, serial))
         return node
 
-    def opener(vid, pid, serial, stb_mode):
-        calls.append(("open", vid, pid, serial, stb_mode))
+    def opener(vid, pids, serial, stb_mode):
+        calls.append(("open", vid, pids, serial, stb_mode))
         return UsbtmcTransport(
             lambda: SimKernelPort(dev), stb_mode, usb_path=node.usb_path
         )
@@ -1113,7 +1122,8 @@ def test_main_runs_and_prints_the_report(monkeypatch, capsys, tmp_path):
     assert report["identity"]["serial"] == SERIAL
     assert report["capabilities"] == CAPS
     assert report["complete"]
-    assert ("open", "05e6", "2230", USB_SERIAL, StbMode.NONE) in calls
+    assert ("find", "05e6", ("2230",), USB_SERIAL) in calls
+    assert ("open", "05e6", ("2230",), USB_SERIAL, StbMode.NONE) in calls
     assert err  # progress, one JSON line per record
     for line in err.splitlines():
         json.loads(line)
@@ -1154,7 +1164,7 @@ def test_main_probes_the_unit_named(monkeypatch, capsys, tmp_path):
     path = tmp_path / "probe.json"
     argv = ["--config", str(config), "--unit", "spare", "--report", str(path)]
     assert probe.main(argv) == 0
-    assert found == [("05e6", "2230", NEAR_SERIAL)]
+    assert found == [("05e6", ("2230",), NEAR_SERIAL)]
     report = json.loads(capsys.readouterr().out)
     assert report["complete"]
     assert report["identity"]["serial"] == NEAR_SERIAL
@@ -1509,7 +1519,7 @@ def simulated_bench(monkeypatch):
     monkeypatch.setattr(
         probe,
         "open_usbtmc",
-        lambda vid, pid, serial, mode: UsbtmcTransport(
+        lambda vid, pids, serial, mode: UsbtmcTransport(
             lambda: SimKernelPort(dev), mode, usb_path=NODE.usb_path
         ),
     )

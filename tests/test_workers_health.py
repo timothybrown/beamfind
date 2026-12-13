@@ -21,8 +21,10 @@ import pytest
 from conftest import FakeClock, FakeDriver, ScriptedDevice
 
 from beamfind.catalog.model import Catalog
+from beamfind.catalog.scpi import parse
 from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import Effect
+from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal, public_id
 from beamfind.kernlog import MAX_LINES, kernel_lines
 from beamfind.sim.kernel import SimKernelPort
@@ -452,6 +454,76 @@ async def test_a_write_before_identity_is_refused(make_rig):
     with pytest.raises(Refused, match="identity"):
         await rig.run(lambda ctx: None)
     assert rig.device.received == [b"*IDN?\n"]
+
+
+async def test_identity_is_kept_for_its_connection(make_rig):
+    seen = []  # the identity record as each new connection opens
+
+    def opened(unit, generation):
+        seen.append(rig.worker.state.identity)
+
+    rig = make_rig(on_generation=opened)
+    state = rig.worker.state
+    assert state.identity is None
+    await rig.run(lambda ctx: None)
+    assert state.identity.row is rig.driver.models[0]
+    assert state.identity.serial == "1234567"
+    rig.device.gone = True  # a replug: the old descriptor stays dead
+    rig.device.gone = False
+    with pytest.raises(DeviceGone):
+        await rig.run(query("source.voltage"))
+    assert state.identity is None and not state.connected
+    await rig.run(lambda ctx: None)
+    assert state.generation == 2
+    assert state.identity.row is rig.driver.models[0]
+    assert seen == [None, None]  # each before its connection's identify
+
+
+async def test_a_refused_identity_recheck_unidentifies_the_connection(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    state = rig.worker.state
+    assert state.identity is not None
+    idn = parse(rig.worker._catalog, "*IDN?")
+    other = IDN.replace(b"1234567", b"7654321")
+    rig.device.script[b"*IDN?\n"] = [(other, True)]
+    replies = []
+
+    def recheck_then_write(ctx):
+        replies.append(ctx.direct(idn))  # a direct query still gets its reply
+        ctx.send("source.voltage", {"volts": 1})
+
+    received = len(rig.device.received)
+    with pytest.raises(Refused, match="identity"):
+        await rig.run(recheck_then_write)
+    assert replies == [other.decode().rstrip("\n")]
+    assert state.identity is None
+    assert rig.device.received[received:] == [b"*IDN?\n"]
+    # The next write identifies again before sending anything.
+    with pytest.raises(ToolError, match="7654321"):
+        await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
+    assert rig.device.received[received:] == [b"*IDN?\n", b"*IDN?\n"]
+    assert state.identity is None
+    rig.device.script[b"*IDN?\n"] = [(IDN, True)]
+    await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
+    assert rig.device.received[-2:] == [b"*IDN?\n", b"VOLTAGE 1\n"]
+    assert state.identity.serial == "1234567"
+
+
+async def test_an_identity_query_with_no_reply_drops_the_record(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    state = rig.worker.state
+    assert state.identity is not None
+    rig.device.script[b"*IDN?\n"] = []  # no reply: the read stalls the device
+    rig.driver.hooks["recover"] = lambda ctx, error: (
+        seen.append(ctx.unit.identity) or Health.QUARANTINED
+    )
+    seen = []
+    with pytest.raises(AmbiguousIO):
+        await rig.run(query("common.idn"))
+    assert seen == [None]  # recovery found no identity to rely on
+    assert state.identity is None
 
 
 async def test_open_from_a_later_submit_runs_on_connect(make_rig):

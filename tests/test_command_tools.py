@@ -38,7 +38,7 @@ from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse
 from beamfind.command_tools import classify
 from beamfind.config import BenchConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import Driver, ToolError
+from beamfind.instruments.base import Driver, ModelRow, ToolError
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.server import build_server
 from beamfind.sim.keithley2230 import Sim2230
@@ -221,11 +221,8 @@ class FakeMini(Driver):
     nth snapshot from then on raises ToolError."""
 
     model = "fake"
-    idn_maker = "Fake"
-    idn_model = "Mini"
-    firmware = frozenset({"1.0"})
+    models = (ModelRow("Fake", "Mini", "5678", True, frozenset({"1.0"})),)
     vid = "1234"
-    pid = "5678"
     catalog_file = "fake.json"
     predicates = frozenset({"selected_channel_live"})
     folder: ClassVar[Path] = TESTS  # set to the test's own folder

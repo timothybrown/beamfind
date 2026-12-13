@@ -38,6 +38,7 @@ from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.instruments.base import (
     CallContext,
     Driver,
+    ModelRow,
     ToolError,
     ToolInput,
     ToolResult,
@@ -1500,11 +1501,12 @@ class Loady(Driver):
     """A driver whose status tool asks to be loaded upfront."""
 
     model = "loady"
-    idn_maker = "Keithley instruments"
-    idn_model = "2230-30-1"
-    firmware = frozenset({"1.15-1.03"})
+    models = (
+        ModelRow(
+            "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
+        ),
+    )
     vid = "05e6"
-    pid = "2230"
     catalog_file = "keithley2230.json"
     predicates = Keithley2230.predicates
 

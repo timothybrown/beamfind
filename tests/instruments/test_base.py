@@ -13,6 +13,7 @@ import re
 import sys
 import time
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,8 +28,11 @@ from beamfind.effects import Effect
 from beamfind.instruments import base, loader
 from beamfind.instruments.base import (
     CATALOG_DIR,
+    IDENTITY_NEXT_STEP,
     CallContext,
     Driver,
+    Identity,
+    ModelRow,
     SafeReport,
     ToolError,
     ToolInput,
@@ -46,6 +50,9 @@ from beamfind.workers import Authority, Health, InstrumentWorker, UnitState
 pytestmark = pytest.mark.anyio
 
 IDN = "Keithley instruments, 2230-30-1, 1234567, 1.15-1.03"
+PSU_ROW = ModelRow(
+    "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
+)
 WORKERS = Path(__file__).parents[2] / "src" / "beamfind" / "workers.py"
 
 
@@ -65,11 +72,8 @@ class Psu(Driver):
     """A driver for these tests, with a tool of each effect but FORBIDDEN."""
 
     model = "testpsu"
-    idn_maker = "Keithley instruments"
-    idn_model = "2230-30-1"
-    firmware = frozenset({"1.15-1.03"})
+    models = (PSU_ROW,)
     vid = "05e6"
-    pid = "2230"
     catalog_file = "keithley2230.json"
 
     @tool(name="status", title="Status", effect=Effect.PASSIVE)
@@ -212,6 +216,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
     Driver,
+    ModelRow,
     ToolInput,
     ToolResult,
     tool,
@@ -228,11 +233,8 @@ class Done(ToolResult):
 
 class CLASS(Driver):
     model = "MODEL"
-    idn_maker = "Maker"
-    idn_model = "Model"
-    firmware = frozenset({"1.0"})
+    models = (ModelRow("Maker", "Model", "abcd", True, frozenset({"1.0"})),)
     vid = "1234"
-    pid = "abcd"
     catalog_file = "keithley2230.json"
 
     @tool(name="read", title="Read", effect=Effect.PASSIVE)
@@ -433,45 +435,57 @@ def test_safe_report():
 
 
 @pytest.mark.parametrize(
-    ("reply", "expected", "found"),
+    ("reply", "named"),
     [
         (
             "Tektronix, 2230-30-1, 1234567, 1.15-1.03",
-            "Keithley instruments",
-            "Tektronix",
+            ("maker", "'Keithley instruments'", "'Tektronix'"),
         ),
         (
             "Keithley instruments, 2231A-30-3, 1234567, 1.15-1.03",
-            "2230-30-1",
-            "2231A-30-3",
+            ("model", "'2231A-30-3'", "isn't one this driver lists"),
         ),
-        ("Keithley instruments, 2230-30-1, 7654321, 1.15-1.03", "1234567", "7654321"),
         (
-            "Keithley instruments, 2230-30-1, 1234567, 1.16-1.03",
-            "1.15-1.03",
-            "1.16-1.03",
+            "Keithley instruments, 2230-30-1, 7654321, 1.15-1.03",
+            ("serial", "'1234567'", "'7654321'"),
         ),
+        ("Keithley instruments, 2230-30-1, 1234567, ", ("firmware", "''")),
     ],
     ids=["maker", "model", "serial", "firmware"],
 )
-def test_identify_checks_all_four_fields(reply, expected, found, unit_config):
+def test_identify_checks_all_four_fields(reply, named, unit_config):
     ctx = Recording({"common.idn": reply})
     with pytest.raises(ToolError) as caught:
         make_psu(unit_config).identify(ctx)
     text = str(caught.value)
-    assert repr(expected) in text
-    assert repr(found) in text
+    for part in named:
+        assert part in text
     assert caught.value.unit == "supply"
+    assert caught.value.command == "*IDN?"
+    assert caught.value.next_step == IDENTITY_NEXT_STEP
     assert ctx.calls == [("query", "common.idn")]
 
 
 def test_identify_accepts_the_instrument(unit_config):
     driver = make_psu(unit_config)
-    driver.identify(Recording({"common.idn": IDN}))
+    identity = driver.identify(Recording({"common.idn": IDN}))
+    assert identity == Identity(PSU_ROW, "1234567", "1.15-1.03")
+    assert identity.bench_checked
     # The maker compares case-insensitively; spaces around each field don't count.
-    driver.identify(
-        Recording({"common.idn": "KEITHLEY INSTRUMENTS,2230-30-1,1234567,1.15-1.03"})
+    assert (
+        driver.identify(
+            Recording(
+                {"common.idn": "KEITHLEY INSTRUMENTS,2230-30-1,1234567,1.15-1.03"}
+            )
+        )
+        == identity
     )
+    # Any firmware is accepted, and kept: only the bench-checked one says so.
+    other = driver.identify(
+        Recording({"common.idn": IDN.replace("1.15-1.03", "1.16-1.04")})
+    )
+    assert other == Identity(PSU_ROW, "1234567", "1.16-1.04")
+    assert not other.bench_checked
 
 
 @pytest.mark.parametrize(
@@ -515,6 +529,128 @@ async def test_base_driver_identifies_under_the_worker(
         assert await worker.stop(5.0)
     assert transport.sent == ["*IDN?"]  # identity first; nothing else is sent
     assert worker.state.health is health
+
+
+# The model table: a made-up family, so the mechanism isn't shaped to one driver
+
+ROWS = (
+    ModelRow("Acme", "PSU-1", "1234", True, frozenset({"2.0"})),
+    ModelRow("ACME", "PSU-1G", "1234", False, frozenset()),
+    ModelRow("Acme", "PSU-S", None, False, frozenset()),
+)
+
+
+class Fam(Psu):
+    model = "testfam"
+    models = ROWS
+    vid = "abcd"
+
+
+def make_fam(unit_config, cls: type[Fam] = Fam) -> Fam:
+    return cls(unit_config(driver="testfam"))
+
+
+def test_row_for_folds_the_maker_and_matches_the_model_exactly():
+    assert Fam.row_for("acme", "PSU-1") is ROWS[0]
+    assert Fam.row_for("Acme", "PSU-1G") is ROWS[1]
+    assert Fam.row_for("Acme", "psu-1") is None
+    assert Fam.row_for("Acme", "PSU-2") is None
+    assert Fam.row_for("Acme Corp", "PSU-1") is None
+
+
+def test_rows_for_pid_and_pids():
+    assert Fam.rows_for_pid("1234") == ROWS[:2]
+    assert Fam.rows_for_pid("5678") == ()
+    assert Fam.pids() == ("1234",)
+
+    class Hex(Fam):
+        models = (
+            ModelRow("Acme", "PSU-H", "ABCD", True, frozenset()),
+            ModelRow("Acme", "PSU-HG", "abcd", True, frozenset()),
+            ModelRow("Acme", "PSU-J", "1234", True, frozenset()),
+        )
+
+    # Compared lower-case; deduplicated, in table order.
+    assert Hex.rows_for_pid("aBcD") == Hex.models[:2]
+    assert Hex.pids() == ("abcd", "1234")
+
+
+def test_identity_accepts_any_firmware_and_keeps_the_row(unit_config):
+    identity = make_fam(unit_config).check_identity("Acme, PSU-1G, 1234567, 9.9")
+    assert identity == Identity(ROWS[1], "1234567", "9.9")
+    assert not identity.bench_checked
+    checked = make_fam(unit_config).check_identity("acme,PSU-1,1234567,2.0")
+    assert checked == Identity(ROWS[0], "1234567", "2.0")
+    assert checked.bench_checked
+
+
+def test_identity_strips_each_field(unit_config):
+    # A line reply loses only its LF on the way here, so a reply that ends with a
+    # space before the LF (as the MSO2024B's *IDN? does) arrives with the space.
+    fam = make_fam(unit_config)
+    expected = Identity(ROWS[0], "1234567", "2.0")
+    assert fam.check_identity("Acme, PSU-1, 1234567, 2.0 ") == expected
+    assert fam.check_identity("Acme, PSU-1, 1234567, 2.0 \n") == expected
+    assert fam.check_identity(" Acme ,\tPSU-1 ,  1234567 ,2.0") == expected
+
+
+def test_identity_names_an_unlisted_model(unit_config):  # Review Focus 1
+    ctx = Recording({"common.idn": "Acme, PSU-1A, 1234567, 2.0"})
+    with pytest.raises(
+        ToolError, match=r"model.*'PSU-1A'.*isn't one this driver lists"
+    ) as caught:
+        make_fam(unit_config).identify(ctx)
+    assert caught.value.command == "*IDN?"
+    assert caught.value.next_step == IDENTITY_NEXT_STEP
+    assert ctx.calls == [("query", "common.idn")]  # nothing written
+
+
+def test_identity_refuses_unparsable_firmware_and_row_problems(unit_config):
+    # The base: the field stripped, refused when empty.
+    assert make_fam(unit_config).parse_firmware(" 2.0 ") == "2.0"
+    assert make_fam(unit_config).parse_firmware("  ") is None
+    with pytest.raises(ToolError, match="firmware"):
+        make_fam(unit_config).check_identity("Acme, PSU-1, 1234567,  ")
+
+    class Picky(Fam):
+        def parse_firmware(self, field: str) -> str | None:
+            version = field.removeprefix("FV:")
+            return version if version != field and version else None
+
+        def row_problem(self, row: ModelRow) -> str | None:
+            if row.name_seen:
+                return None
+            return f"layout: the bench file can't serve a {row.idn_model}"
+
+    picky = make_fam(unit_config, Picky)
+    assert picky.check_identity("Acme, PSU-1, 1234567, FV:2.0") == Identity(
+        ROWS[0], "1234567", "2.0"
+    )
+    with pytest.raises(ToolError, match=r"firmware.*'2\.0'"):
+        picky.check_identity("Acme, PSU-1, 1234567, 2.0")
+    with pytest.raises(ToolError, match="can't serve a PSU-1G"):
+        picky.check_identity("Acme, PSU-1G, 1234567, FV:2.0")
+    # Every field that failed is named, in one refusal.
+    with pytest.raises(ToolError) as caught:
+        picky.check_identity("Acme, PSU-1G, 7654321, 2.0")
+    text = str(caught.value)
+    assert "'7654321'" in text
+    assert "firmware" in text
+    assert "can't serve a PSU-1G" in text
+
+
+def test_a_table_may_have_no_bench_checked_row_or_usb_ids():
+    class Unchecked(Psu):
+        models = (replace(PSU_ROW, bench_checked=frozenset()),)
+
+    check_driver(Unchecked)
+
+    class OverSerial(Psu):
+        models = (replace(PSU_ROW, pid=None),)
+        vid = None
+
+    check_driver(OverSerial)
+    assert OverSerial.pids() == ()
 
 
 def test_base_write_hooks_are_no_ops(unit_config):
@@ -717,7 +853,21 @@ def test_open_transport_finds_the_instrument(monkeypatch, unit_config):
     )
     unit = unit_config(driver="testpsu", usb_serial="X1")
     assert Psu.open_transport(unit) == "transport"
-    assert opened == [("05e6", "2230", "X1", StbMode.NONE)]
+    assert opened == [("05e6", ("2230",), "X1", StbMode.NONE)]
+
+    class Several(Psu):
+        models = (PSU_ROW, replace(PSU_ROW, idn_model="2220-30-1", pid="2220"))
+
+    assert Several.open_transport(unit) == "transport"
+    assert opened[-1] == ("05e6", ("2230", "2220"), "X1", StbMode.NONE)
+
+    class OverSerial(Psu):
+        models = (replace(PSU_ROW, pid=None),)
+        vid = None
+
+    with pytest.raises(NotImplementedError, match="no USB IDs"):
+        OverSerial.open_transport(unit)
+    assert len(opened) == 2
 
 
 # Catalog paths
@@ -996,12 +1146,21 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
     [
         ("model", "Bad Model"),
         ("model", ""),
-        ("idn_maker", ""),
-        ("idn_model", " 2230"),
-        ("firmware", {"1.15-1.03"}),
-        ("firmware", frozenset()),
+        ("models", ()),
+        ("models", [PSU_ROW]),
+        ("models", (("Keithley instruments", "2230-30-1", "2230", True, frozenset()),)),
+        ("models", (PSU_ROW, replace(PSU_ROW, idn_maker="KEITHLEY INSTRUMENTS"))),
+        ("models", (replace(PSU_ROW, idn_maker=""),)),
+        ("models", (replace(PSU_ROW, idn_model=" 2230"),)),
+        ("models", (replace(PSU_ROW, idn_model="2230,30"),)),
+        ("models", (replace(PSU_ROW, pid="22301"),)),
+        ("models", (replace(PSU_ROW, pid="223g"),)),
+        ("models", (replace(PSU_ROW, pid=2230),)),
+        ("models", (replace(PSU_ROW, name_seen=1),)),
+        ("models", (replace(PSU_ROW, bench_checked={"1.15-1.03"}),)),
+        ("models", (replace(PSU_ROW, bench_checked=frozenset({" 1.15"})),)),
         ("vid", "05e"),
-        ("pid", "22301"),
+        ("vid", None),  # a row has a pid
         ("catalog_file", "../keithley2230.json"),
         ("catalog_file", "/etc/keithley2230.json"),
         ("catalog_file", "keithley2230.toml"),
@@ -1020,13 +1179,12 @@ def test_class_attributes_are_checked(attribute, value):
 
 
 def test_missing_class_attribute_is_named():
-    attributes = {
-        name: getattr(Psu, name)
-        for name in ("model", "idn_maker", "idn_model", "firmware", "vid")
-    }
-    without_pid = type("NoPid", (Driver,), {**attributes, "catalog_file": "x.json"})
-    with pytest.raises(TypeError, match="pid"):
-        check_driver(without_pid)
+    attributes = {name: getattr(Psu, name) for name in ("model", "vid")}
+    without_models = type(
+        "NoModels", (Driver,), {**attributes, "catalog_file": "x.json"}
+    )
+    with pytest.raises(TypeError, match="models"):
+        check_driver(without_models)
     with pytest.raises(TypeError, match="model"):
         check_driver(Driver)
 

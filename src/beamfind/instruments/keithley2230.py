@@ -130,9 +130,9 @@ from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
-    IDN_ENTRY,
     CallContext,
     Driver,
+    ModelRow,
     OutputState,
     SafeReport,
     ToolError,
@@ -141,7 +141,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.transports.base import AmbiguousIO, DeviceGone, Transport
+from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
     TAKEN_BACK,
@@ -829,11 +829,12 @@ class Keithley2230(Driver):
     """The Keithley 2230-30-1. See the module docstring."""
 
     model = "keithley2230"
-    idn_maker = "Keithley instruments"
-    idn_model = "2230-30-1"
-    firmware = frozenset({"1.15-1.03"})
+    models = (
+        ModelRow(
+            "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
+        ),
+    )
     vid = "05e6"
-    pid = "2230"
     catalog_file = "keithley2230.json"
     # Task 10: READ_STB fails with EIO on this firmware, so replies are read blind.
     stb_mode = StbMode.NONE
@@ -861,14 +862,12 @@ class Keithley2230(Driver):
         self._found_selection: str | None = None
         self._selected: str | None = None
         self._combine: str | None = None
-        # R67/R69/R71: identity belongs to the physical connection. Combine proof
-        # belongs to the failing remote framing because the panel can change it
-        # in local. R72: a combine read counts only once the remote proof that
-        # follows it in the same framing has passed, so one read after the user
-        # pressed Menu never counts; until then it is pending.
-        self._evidence_transport: Transport | None = None
-        self._evidence_generation: int | None = None
-        self._identity_read: tuple[str, str] | None = None
+        # R67/R69/R71: identity belongs to the physical connection: it is the
+        # worker's record (``ctx.unit.identity``). Combine proof belongs to the
+        # failing remote framing because the panel can change it in local. R72: a
+        # combine read counts only once the remote proof that follows it in the
+        # same framing has passed, so one read after the user pressed Menu never
+        # counts; until then it is pending.
         self._combine_read: tuple[SequenceContext, str | None] | None = None
         self._combine_pending: tuple[SequenceContext, str | None] | None = None
         # Ruling R73 (I1): the framing that saw a sign of local mode (a selection that
@@ -921,13 +920,6 @@ class Keithley2230(Driver):
 
     # The unit
 
-    def _same_connection(self, ctx: SequenceContext) -> bool:
-        return (
-            ctx.transport is not None
-            and ctx.transport is self._evidence_transport
-            and ctx.unit.generation == self._evidence_generation
-        )
-
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         if entry_id == "system.error":
             # R73: in remote mode nothing this driver sends after its proof is
@@ -935,27 +927,15 @@ class Keithley2230(Driver):
             if self._proven is ctx and _error_code(reply) == -200:
                 self._saw_local(ctx)
             return
-        if entry_id not in (IDN_ENTRY, "instrument.combine"):
+        if entry_id != "instrument.combine":
             return
-        if not self._same_connection(ctx):
-            self._evidence_transport = ctx.transport
-            self._evidence_generation = ctx.unit.generation
-            self._identity_read = None
-            self._forget_combine()
-        if entry_id == IDN_ENTRY:
-            self._identity_read = None
-            try:
-                self._identity_read = self._check_identity(reply)
-            except ToolError:
-                pass  # A direct query still returns its reply. identify() raises.
-        else:
-            # R72: pending until a remote proof after it in this framing. A later
-            # read that disagrees with the proven one withdraws it: the mode changed,
-            # so the panel had the 2230 in local. One that agrees leaves it standing.
-            read = (ctx, _combine_mode(reply))
-            if self._combine_read is not None and self._combine_read != read:
-                self._combine_read = None
-            self._combine_pending = read
+        # R72: pending until a remote proof after it in this framing. A later read
+        # that disagrees with the proven one withdraws it: the mode changed, so the
+        # panel had the 2230 in local. One that agrees leaves it standing.
+        read = (ctx, _combine_mode(reply))
+        if self._combine_read is not None and self._combine_read != read:
+            self._combine_read = None
+        self._combine_pending = read
 
     def _forget_combine(self) -> None:
         """Drop the combine evidence: a framing starts, or the 2230 goes to local."""
@@ -1847,14 +1827,15 @@ class Keithley2230(Driver):
         themselves, entering remote again (ruling R33)."""
         self._framing = None
         self._forget_live()  # what the 2230 did meanwhile is unknown
-        if error.command == "*IDN?":
-            self._identity_read = None  # the failed query had no reply to observe
         # F5: this framing's off reading, not yet ended by its SYSTEM:LOCAL; and
         # still the item's (the worker drops it with a stale connection).
         off_verified = ctx.unit.off_verified and self._off_read is ctx
+        # R67: the identity accepted on this connection, the worker's record (None
+        # after an *IDN? that was refused or got no reply).
+        identity = ctx.unit.identity
         if not off_verified and not (
-            self._same_connection(ctx)
-            and self._identity_read == LIVE_CLEAR_IDENTITY
+            identity is not None
+            and (identity.row.idn_model, identity.firmware) == LIVE_CLEAR_IDENTITY
             and self._combine_read == (ctx, "NONE")
             and self._local_sign is not ctx
         ):

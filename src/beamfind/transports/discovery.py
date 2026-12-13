@@ -2,7 +2,8 @@
 
 Device numbers change when devices re-enumerate, so an instrument is found by its
 USB VID:PID and serial number every time it is opened, never by a remembered
-``/dev/usbtmcN``. The kernel lays sysfs out like this, for the 2230 on hub port 4::
+``/dev/usbtmcN``. A driver may serve several product IDs, so one search covers them
+all. The kernel lays sysfs out like this, for the 2230 on hub port 4::
 
     class/usbmisc/usbtmc1                  -> a link to the class device below
     devices/.../usb1/1-8/1-8.4/            the USB device: idVendor, idProduct, serial
@@ -18,6 +19,7 @@ hub.
 """
 
 import errno
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,17 +47,21 @@ class DiscoveryError(Exception):
 
 def find_usbtmc(
     vid: str,
-    pid: str,
+    pids: Iterable[str],
     usb_serial: str | None,
     sysfs_root: Path = Path("/sys"),
     dev_root: Path = Path("/dev"),
 ) -> DeviceNode | None:
-    """The usbtmc node of the one device with this VID:PID and serial number.
+    """The usbtmc node of the one device with this VID, any of these PIDs, and this
+    serial number.
 
     IDs compare case-insensitively, the serial exactly; ``usb_serial=None`` matches
-    any serial. Returns None if nothing matches; raises DiscoveryError if more does.
+    any serial. Returns None if nothing matches; raises DiscoveryError if more does,
+    across all the PIDs (the same serial under two of them is ambiguous too).
     """
-    wanted_vid, wanted_pid = vid.strip().lower(), pid.strip().lower()
+    pids = _pid_tuple(pids)
+    wanted_vid = vid.strip().lower()
+    wanted_pids = {pid.strip().lower() for pid in pids}
     matches = []
     for entry in sorted((sysfs_root / "class" / "usbmisc").glob("usbtmc*")):
         usb_device = (entry / "device").resolve().parent
@@ -63,7 +69,7 @@ def find_usbtmc(
         found_pid = _read_attribute(usb_device / "idProduct")
         if found_vid is None or found_vid.lower() != wanted_vid:
             continue
-        if found_pid is None or found_pid.lower() != wanted_pid:
+        if found_pid is None or found_pid.lower() not in wanted_pids:
             continue
         found_serial = _read_attribute(usb_device / "serial")
         if usb_serial is not None and found_serial != usb_serial.strip():
@@ -79,10 +85,25 @@ def find_usbtmc(
     if len(matches) > 1:
         found = ", ".join(f"{m.path} at {m.usb_path}" for m in matches)
         raise DiscoveryError(
-            f"{len(matches)} USBTMC devices match {vid}:{pid} serial {usb_serial!r}: "
-            f"{found}"
+            f"{len(matches)} USBTMC devices match {_ids(vid, pids)} serial"
+            f" {usb_serial!r}: {found}"
         )
     return matches[0] if matches else None
+
+
+def _pid_tuple(pids: Iterable[str]) -> tuple[str, ...]:
+    """``pids`` as a tuple; a single string is refused, since it would iterate as its
+    characters."""
+    if isinstance(pids, str):
+        raise TypeError(
+            f"pids is a collection of product IDs, not one string: {pids!r}"
+        )
+    return tuple(pids)
+
+
+def _ids(vid: str, pids: tuple[str, ...]) -> str:
+    """``05e6:2230``, or ``05e6:2230/2220`` for several product IDs."""
+    return f"{vid}:{'/'.join(pids)}"
 
 
 def interface_caps(node: DeviceNode, sysfs_root: Path = Path("/sys")) -> dict:
@@ -118,16 +139,20 @@ def interface_caps(node: DeviceNode, sysfs_root: Path = Path("/sys")) -> dict:
 
 
 def open_usbtmc(
-    vid: str, pid: str, usb_serial: str, stb_mode: StbMode
+    vid: str, pids: tuple[str, ...], usb_serial: str, stb_mode: StbMode
 ) -> UsbtmcTransport:
-    """Find the instrument now and return an unopened transport to it.
+    """Find the instrument now, under any of ``pids``, and return an unopened
+    transport to it, which keeps the device found (``device``).
 
     Its ``open()`` opens the node found here. Call this afresh for every open, so
     a re-enumerated device is found on its new node; never reopen a closed one.
     """
-    node = find_usbtmc(vid, pid, usb_serial)
+    pids = _pid_tuple(pids)
+    node = find_usbtmc(vid, pids, usb_serial)
     if node is None:
-        raise DeviceGone(f"no USBTMC device {vid}:{pid} with serial {usb_serial!r}")
+        raise DeviceGone(
+            f"no USBTMC device {_ids(vid, pids)} with serial {usb_serial!r}"
+        )
 
     def open_port() -> KernelPort:
         try:
@@ -144,7 +169,7 @@ def open_usbtmc(
             ) from error
 
     return UsbtmcTransport(
-        open_port, stb_mode, usb_path=node.usb_path, node=str(node.path)
+        open_port, stb_mode, usb_path=node.usb_path, node=str(node.path), device=node
     )
 
 

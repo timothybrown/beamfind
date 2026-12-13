@@ -1905,11 +1905,9 @@ class Bench(RuleBasedStateMachine):
         with ExitStack() as stack:
             lost_at = {"identity": "*IDN?", "combine": "INSTRUMENT:COMBINE?"}
             if proof == "bench-tested firmware":
+                # Identity accepts any firmware; the live clear's evidence names
+                # the one the bench checked.
                 firmware = "1.16-1.03"
-                driver = self.app.drivers[UNIT]
-                stack.enter_context(
-                    patch.object(driver, "firmware", driver.firmware | {firmware})
-                )
                 stack.enter_context(
                     patch.object(
                         self.sim,

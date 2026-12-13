@@ -27,7 +27,13 @@ from beamfind.catalog.scpi import parse
 from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments import keithley2230 as k2230
-from beamfind.instruments.base import CallContext, SafeReport, ToolError
+from beamfind.instruments.base import (
+    CallContext,
+    Identity,
+    ModelRow,
+    SafeReport,
+    ToolError,
+)
 from beamfind.instruments.keithley2230 import (
     ChannelSettings,
     Keithley2230,
@@ -294,9 +300,13 @@ def selection_at_each(messages: list[str], start: str) -> list[tuple[str, str]]:
 def test_driver_declaration():
     d = Keithley2230
     assert d.model == "keithley2230"
-    assert (d.idn_maker, d.idn_model) == ("Keithley instruments", "2230-30-1")
-    assert d.firmware == frozenset({"1.15-1.03"})
-    assert (d.vid, d.pid) == ("05e6", "2230")
+    assert d.models == (
+        ModelRow(
+            "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
+        ),
+    )
+    assert d.vid == "05e6"
+    assert d.pids() == ("2230",)
     assert d.catalog_file == "keithley2230.json"
     assert d.output_bearing is True
     assert d.predicates == frozenset({"selected_channel_live", "named_channel_live"})
@@ -2009,12 +2019,33 @@ async def test_recover_refuses_live_clear_in_combined_mode(make_rig, mode):
     assert rig.sim.received[-1] == "OUTPUT?"
 
 
+async def test_identity_strips_a_space_before_the_line_end(make_rig, monkeypatch):
+    # The transport takes only the LF off a line reply, so the driver gets the
+    # space (the audit log records the reply as it got it); each field is stripped.
+    monkeypatch.setattr(sim2230, "IDN", sim2230.IDN + " ")
+    rig = make_rig()
+    await rig.initialize()
+    replies = [
+        record["reply"]
+        for record in rig.journal.recent_audit(10_000)
+        if record.get("command") == "*IDN?"
+    ]
+    assert replies and all(reply.endswith(", 1.15-1.03 ") for reply in replies)
+    [row] = Keithley2230.models
+    assert rig.state.health is Health.OK
+    assert rig.state.identity == Identity(row, "1234567", "1.15-1.03")
+    assert rig.state.identity.bench_checked
+
+
 async def test_recover_refuses_live_clear_on_other_firmware(make_rig, monkeypatch):
     firmware = "1.16-1.03"
     monkeypatch.setattr(sim2230, "IDN", sim2230.IDN.replace("1.15-1.03", firmware))
     rig = make_rig()
-    rig.driver.firmware |= {firmware}  # a recognized firmware, without R67 evidence
     await rig.initialize()
+    # Identity accepts any firmware; the live clear's evidence names 1.15-1.03.
+    [row] = Keithley2230.models
+    assert rig.state.identity == Identity(row, "1234567", firmware)
+    assert not rig.state.identity.bench_checked
     panel_on(rig.sim, "CH1")
     rig.sim.ignore_next("OUTPUT?")
     with pytest.raises(AmbiguousIO):

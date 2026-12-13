@@ -1,9 +1,10 @@
 """The driver base class, the tool decorator and what tools return (Design 6, 7, 9.1
 and 13).
 
-A driver is one ``Driver`` subclass per instrument model. It declares its model, its
-identity and its catalog as class attributes, implements the hooks the worker and the
-tools call, and declares its tools with ``@tool``.
+A driver is one ``Driver`` subclass per instrument family. It declares its model,
+the table of instrument models it serves (``models``: one ``ModelRow`` each) and its
+catalog as class attributes, implements the hooks the worker and the tools call, and
+declares its tools with ``@tool``.
 
 - **Hooks** run on the worker's thread with a ``SequenceContext`` and return plain
   values, never coroutines. The base versions fail closed: ``recover`` quarantines
@@ -49,7 +50,7 @@ from beamfind.sim.kernel import SimDevice
 from beamfind.transports.base import AmbiguousIO, Transport
 from beamfind.transports.discovery import open_usbtmc
 from beamfind.transports.usbtmc import StbMode
-from beamfind.workers import Authority, Health, SequenceContext, UnitState
+from beamfind.workers import IDN_ENTRY, Authority, Health, SequenceContext, UnitState
 
 if TYPE_CHECKING:
     from beamfind.app import App, SessionInfo
@@ -76,12 +77,11 @@ MODEL_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 USB_ID = re.compile(r"[0-9a-fA-F]{4}")
 CATALOG_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")
 
-# The catalog entry the base identify reads, in every catalog: IEEE 488.2's *IDN?.
-IDN_ENTRY = "common.idn"
+# What an identity refusal gives as the next step. (The base identify reads
+# IDN_ENTRY, IEEE 488.2's *IDN?, in every catalog.)
 IDENTITY_NEXT_STEP = (
     "check that the bench file's serials and driver name the instrument on this USB"
-    " port; new firmware needs the driver's catalog checked against it on the bench"
-    " first"
+    " port; a model the driver doesn't list is refused"
 )
 
 # Where @tool records its declaration on the function.
@@ -174,6 +174,40 @@ class SafeReport(ToolResult):
     details: dict[str, str] = {}
     cannot_switch: list[str] = []
     errors: list[str] = []
+
+
+@dataclass(frozen=True)
+class ModelRow:
+    """One instrument model a driver serves, as ``*IDN?`` names it.
+
+    ``idn_maker`` and ``idn_model`` are ``*IDN?``'s first two fields (the maker is
+    compared case-insensitively); ``pid`` is its USB product ID, or None for an
+    instrument reached through a USB-serial cable, whose USB ID is the cable's;
+    ``name_seen`` says the name was seen on a real unit, not inferred from the
+    manual; ``bench_checked`` holds the firmware versions, as ``parse_firmware``
+    gives them, the driver was checked with on a bench (empty for none). A family
+    subclasses it for its own data, such as a supply's channels."""
+
+    idn_maker: str
+    idn_model: str
+    pid: str | None
+    name_seen: bool
+    bench_checked: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Identity:
+    """An identity ``check_identity`` accepted: the table's row for it, the serial
+    and the firmware it read."""
+
+    row: ModelRow
+    serial: str
+    firmware: str
+
+    @property
+    def bench_checked(self) -> bool:
+        """Whether the driver was checked on a bench with this model and firmware."""
+        return self.firmware in self.row.bench_checked
 
 
 @dataclass(frozen=True)
@@ -358,16 +392,16 @@ def tool[F: Callable[..., Awaitable[Any]]](
 
 
 class Driver:
-    """One instrument model's driver. See the module docstring.
+    """One instrument family's driver. See the module docstring.
 
-    Class attributes: ``model`` (what the bench file's ``driver`` names), the
-    ``*IDN?`` fields ``idn_maker`` (compared case-insensitively), ``idn_model`` and
-    ``firmware`` (every firmware the catalog was checked with), the USB ``vid`` and
-    ``pid``, ``catalog_file`` (in CATALOG_DIR), and with defaults ``stb_mode``,
-    ``output_bearing``, ``local_key`` (the front-panel key that returns the
-    instrument to local mode, or None for one with no remote mode), ``startup_wait_s``,
-    ``predicates`` (the live predicates ``live_predicates`` can establish) and
-    ``simulator``.
+    Class attributes: ``model`` (what the bench file's ``driver`` names), ``models``
+    (the instrument models it serves, one ``ModelRow`` each, no two with the same
+    maker, compared case-insensitively, and model), the USB ``vid`` (None when no
+    row has a product ID), ``catalog_file`` (in CATALOG_DIR), and with defaults
+    ``stb_mode``, ``output_bearing``, ``local_key`` (the front-panel key that
+    returns the instrument to local mode, or None for one with no remote mode),
+    ``startup_wait_s``, ``predicates`` (the live predicates ``live_predicates`` can
+    establish) and ``simulator``.
 
     ``simulator(unit, state_file, kill_after, stall_after)`` builds the unit's
     simulated device; ``kill_after`` and ``stall_after`` are test-only (Task 14). A
@@ -375,11 +409,8 @@ class Driver:
     """
 
     model: ClassVar[str]
-    idn_maker: ClassVar[str]
-    idn_model: ClassVar[str]
-    firmware: ClassVar[frozenset[str]]
-    vid: ClassVar[str]
-    pid: ClassVar[str]
+    models: ClassVar[tuple[ModelRow, ...]]
+    vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
     stb_mode: ClassVar[StbMode] = StbMode.NONE
     output_bearing: ClassVar[bool] = False
@@ -432,10 +463,44 @@ class Driver:
         return catalog.with_name(f"{catalog.stem}.index.json")
 
     @classmethod
+    def row_for(cls, maker: str, model: str) -> ModelRow | None:
+        """The row for an ``*IDN?`` maker (compared case-insensitively) and model
+        (exactly), or None. ``check_driver`` keeps that pair unique."""
+        rows = [
+            row
+            for row in cls.models
+            if row.idn_maker.casefold() == maker.casefold() and row.idn_model == model
+        ]
+        return rows[0] if len(rows) == 1 else None
+
+    @classmethod
+    def rows_for_pid(cls, pid: str) -> tuple[ModelRow, ...]:
+        """The rows that could answer on a USB product ID (compared lower-case), in
+        table order."""
+        wanted = pid.lower()
+        return tuple(
+            row
+            for row in cls.models
+            if row.pid is not None and row.pid.lower() == wanted
+        )
+
+    @classmethod
+    def pids(cls) -> tuple[str, ...]:
+        """The table's USB product IDs, lower-case, each once, in table order."""
+        return tuple(
+            dict.fromkeys(row.pid.lower() for row in cls.models if row.pid is not None)
+        )
+
+    @classmethod
     def open_transport(cls, unit: UnitConfig) -> Transport:
-        """The transport seam: find the instrument now, by VID:PID and USB serial, and
-        return a transport to it, unopened (Task 5)."""
-        return open_usbtmc(cls.vid, cls.pid, unit.usb_serial, cls.stb_mode)
+        """The transport seam: find the instrument now, by its USB vendor ID, any of
+        the table's product IDs and its USB serial, and return a transport to it,
+        unopened (Task 5). A family reached another way overrides it."""
+        if cls.vid is None:
+            raise NotImplementedError(
+                f"the {cls.model} driver lists no USB IDs: it opens its own transport"
+            )
+        return open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
 
     # Hooks: they run on the worker's thread and return plain values.
 
@@ -473,17 +538,19 @@ class Driver:
         ``local_key`` must implement it. The base has no remote mode: it does
         nothing."""
 
-    def identify(self, ctx: SequenceContext) -> None:
+    def identify(self, ctx: SequenceContext) -> Identity:
         """Check that the instrument is the one the bench file names, from
-        ``*IDN?``: its maker (case-insensitively), model, serial and firmware. Nothing
-        is written to it before this passes (Design 5.2)."""
-        self._check_identity(ctx.query(IDN_ENTRY))
+        ``*IDN?`` (``check_identity``), and return its identity. Nothing is written
+        to it before this passes (Design 5.2)."""
+        return self.check_identity(ctx.query(IDN_ENTRY))
 
-    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
-        """Observe a successful catalog query, including direct queries. No I/O."""
-
-    def _check_identity(self, reply: str) -> tuple[str, str]:
-        """Validate an identity reply and return its model and firmware."""
+    def check_identity(self, reply: str) -> Identity:
+        """The identity an ``*IDN?`` reply names, if it is this unit's: four fields,
+        each stripped; a row of the table for its maker (case-insensitively) and
+        model; the bench file's serial; firmware ``parse_firmware`` can read, any
+        version; and no ``row_problem``. Otherwise ToolError, naming every field
+        that failed. The worker checks every ``*IDN?`` reply on a connection with
+        it, so it does no I/O."""
         unit = self.unit.name
         fields = [field.strip() for field in reply.split(",")]
         if len(fields) != 4:
@@ -494,19 +561,21 @@ class Driver:
                 command="*IDN?",
                 next_step=IDENTITY_NEXT_STEP,
             )
-        maker, model, serial, firmware = fields
+        maker, model, serial, field = fields
         wrong = []
-        if maker.casefold() != self.idn_maker.casefold():
-            wrong.append(f"maker: expected {self.idn_maker!r}, found {maker!r}")
-        if model != self.idn_model:
-            wrong.append(f"model: expected {self.idn_model!r}, found {model!r}")
+        row = self.row_for(maker, model)
+        if row is None:
+            wrong.append(self._unlisted(maker, model))
         if serial != self.unit.instrument_serial:
             wrong.append(
                 f"serial: expected {self.unit.instrument_serial!r}, found {serial!r}"
             )
-        if firmware not in self.firmware:
-            expected = " or ".join(repr(known) for known in sorted(self.firmware))
-            wrong.append(f"firmware: expected {expected}, found {firmware!r}")
+        firmware = self.parse_firmware(field)
+        if not firmware:
+            wrong.append(f"firmware: {field!r} doesn't read as a firmware version")
+        problem = None if row is None else self.row_problem(row)
+        if problem is not None:
+            wrong.append(problem)
         if wrong:
             raise ToolError(
                 f"{unit} isn't the instrument the bench file names: {'; '.join(wrong)}",
@@ -514,7 +583,32 @@ class Driver:
                 command="*IDN?",
                 next_step=IDENTITY_NEXT_STEP,
             )
-        return model, firmware
+        return Identity(row, serial, firmware)
+
+    def _unlisted(self, maker: str, model: str) -> str:
+        """Why no row fits: the model under another maker, or not listed at all."""
+        makers = sorted(
+            {row.idn_maker for row in self.models if row.idn_model == model}
+        )
+        if makers:
+            expected = " or ".join(repr(known) for known in makers)
+            return f"maker: expected {expected} for model {model!r}, found {maker!r}"
+        return f"model {model!r} isn't one this driver lists"
+
+    def parse_firmware(self, field: str) -> str | None:
+        """The firmware version in ``*IDN?``'s fourth field, as ``bench_checked``
+        lists it, or None if the field doesn't read as one, which refuses the
+        identity. The base: the field, stripped; None if that's empty."""
+        return field.strip() or None
+
+    def row_problem(self, row: ModelRow) -> str | None:
+        """Why this unit can't be the row's model, such as a channel layout the bench
+        file doesn't give it, or None. Its text joins the identity's refusal. The
+        base finds none."""
+        return None
+
+    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        """Observe a successful catalog query, including direct queries. No I/O."""
 
     def on_connect(self, ctx: SequenceContext) -> None:
         """A connection generation's protective set-up, once per generation (Task 12).
@@ -718,6 +812,21 @@ def _number(value: object) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
+def _model_row(row: object) -> bool:
+    return (
+        isinstance(row, ModelRow)
+        and _idn_field(row.idn_maker)
+        and _idn_field(row.idn_model)
+        and (
+            row.pid is None
+            or (isinstance(row.pid, str) and USB_ID.fullmatch(row.pid) is not None)
+        )
+        and type(row.name_seen) is bool
+        and isinstance(row.bench_checked, frozenset)
+        and all(map(_idn_field, row.bench_checked))
+    )
+
+
 _IDN_FIELD = "an *IDN? field: text, with no commas or surrounding spaces"
 _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "model": (
@@ -727,19 +836,17 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         ),
         lambda v: isinstance(v, str) and MODEL_NAME.fullmatch(v) is not None,
     ),
-    "idn_maker": (_IDN_FIELD, _idn_field),
-    "idn_model": (_IDN_FIELD, _idn_field),
-    "firmware": (
-        f"a non-empty frozenset, each {_IDN_FIELD}",
-        lambda v: isinstance(v, frozenset) and bool(v) and all(map(_idn_field, v)),
+    "models": (
+        (
+            "a non-empty tuple of ModelRow, each with idn_maker and idn_model"
+            f" {_IDN_FIELD}, pid four hex digits or None, name_seen True or False,"
+            f" and bench_checked a frozenset, each {_IDN_FIELD}"
+        ),
+        lambda v: isinstance(v, tuple) and bool(v) and all(map(_model_row, v)),
     ),
     "vid": (
-        "four hex digits",
-        lambda v: isinstance(v, str) and USB_ID.fullmatch(v) is not None,
-    ),
-    "pid": (
-        "four hex digits",
-        lambda v: isinstance(v, str) and USB_ID.fullmatch(v) is not None,
+        "four hex digits, or None when no row has a pid",
+        lambda v: v is None or (isinstance(v, str) and USB_ID.fullmatch(v) is not None),
     ),
     "catalog_file": (
         "a .json file's name, with no folder",
@@ -767,12 +874,35 @@ def _check_attributes(cls: type[Driver], name: str) -> None:
             raise TypeError(f"{name}.{attribute} must be {wanted}; it is missing")
         if not valid(value):
             raise TypeError(f"{name}.{attribute} must be {wanted}, not {value!r}")
+    _check_models(cls, name)
     simulator = inspect.getattr_static(cls, "simulator")
     if simulator is not None and not (
         isinstance(simulator, staticmethod) and callable(simulator.__func__)
     ):
         raise TypeError(
             f"{name}.simulator must be a staticmethod or None, not {simulator!r}"
+        )
+
+
+def _check_models(cls: type[Driver], name: str) -> None:
+    """The table, once each row is well formed: each (maker, compared
+    case-insensitively, and model) at most once, as ``row_for`` finds them, and a
+    ``vid`` whenever a row has a pid."""
+    seen: dict[tuple[str, str], ModelRow] = {}
+    for row in cls.models:
+        key = (row.idn_maker.casefold(), row.idn_model)
+        if key in seen:
+            raise TypeError(
+                f"{name}.models lists maker {row.idn_maker!r} and model"
+                f" {row.idn_model!r} twice ({seen[key]!r} and {row!r}): *IDN? couldn't"
+                " tell them apart"
+            )
+        seen[key] = row
+    pids = cls.pids()
+    if cls.vid is None and pids:
+        raise TypeError(
+            f"{name}.vid must be four hex digits, since rows have the product IDs"
+            f" {', '.join(pids)}; it is None"
         )
 
 
@@ -784,6 +914,9 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "end_write": (("ctx",), ()),
     "hand_back": (("ctx",), ()),
     "identify": (("ctx",), ()),
+    "check_identity": (("reply",), ()),
+    "parse_firmware": (("field",), ()),
+    "row_problem": (("row",), ()),
     "observe_reply": (("ctx", "entry_id", "reply"), ()),
     "on_connect": (("ctx",), ()),
     "recover": (("ctx", "error"), ()),

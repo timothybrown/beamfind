@@ -25,7 +25,12 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   a new one (``open_transport()``, then ``.open()``; a closed one is never reused).
   Each open is a new connection generation, announced to ``on_generation``. Then
   ``driver.identify`` runs, and until it has passed nothing but PASSIVE queries goes
-  out on that connection. ``driver.on_connect`` runs once per generation, before the
+  out on that connection. What it accepted is the connection's one identity record,
+  ``UnitState.identity``, which every later ``*IDN?`` reply on the connection
+  replaces (``driver.check_identity``): one it refuses drops the record and leaves
+  the connection unidentified, so nothing more is written on it until an item
+  identifies it again, and one with no reply drops the record. A new connection
+  starts with none. ``driver.on_connect`` runs once per generation, before the
   first item that isn't a bench_safe item. A bench_safe item on a quarantined or
   wedged unit runs neither: its driver's ``emergency_off`` clears the device and
   identifies it before writing (ledger ruling R1), so turning off comes first. A
@@ -99,7 +104,7 @@ from beamfind.transports.base import (
 from beamfind.transports.discovery import hub_path
 
 if TYPE_CHECKING:
-    from beamfind.instruments.base import Driver
+    from beamfind.instruments.base import Driver, Identity
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +114,9 @@ RemoteMode = Literal["local", "held", "unknown"]
 Status = Literal["done", "failed", "unknown"]
 STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 
+# The catalog entry for IEEE 488.2's *IDN?, in every catalog: the worker keeps the
+# identity record from its replies (``UnitState.identity``).
+IDN_ENTRY = "common.idn"
 RESTARTING = "the service is restarting"
 STOPPED_DURING_CALL = "the service stopped during the call"
 CALLER_GONE = "the caller went away"
@@ -217,6 +225,9 @@ class UnitState:
     name: str
     connected: bool = False
     generation: int = 0
+    # The identity the driver accepted on this connection, from its latest *IDN?
+    # reply; None until one passes, and from a refused reply or one that didn't come.
+    identity: Identity | None = None
     health: Health = Health.ABSENT
     health_reason: str | None = None
     health_since: float | None = None  # wall time
@@ -572,9 +583,7 @@ class SequenceContext:
         self._check_cleanup(form)
         self._check_identity(form, "query")
         self._check_verified(form)
-        reply = self._transact(self._render(form, args), form)
-        assert reply is not None
-        return self._query_reply(entry_id, reply)
+        return self._read(entry_id, self._render(form, args), form)
 
     def direct(self, parsed: ParsedCommand) -> str | None:
         """Send a parsed direct command; return its reply, or None for a set.
@@ -608,11 +617,27 @@ class SequenceContext:
                 " call's commit"
             )
         text = self._render(form, parsed.args)
-        reply = self._transact(text, form if parsed.kind == "query" else None)
-        return None if reply is None else self._query_reply(entry.id, reply)
+        if parsed.kind == "query":
+            return self._read(entry.id, text, form)
+        self._transact(text, None)
+        return None
+
+    def _read(self, entry_id: str, text: str, form: Form) -> str:
+        """Send a query and read its reply. An ``*IDN?`` that gets none drops the
+        identity record: there is nothing to keep."""
+        try:
+            reply = self._transact(text, form)
+        except BaseException:
+            if entry_id == IDN_ENTRY:
+                self.unit.identity = None
+            raise
+        assert reply is not None
+        return self._query_reply(entry_id, reply)
 
     def _query_reply(self, entry_id: str, reply: bytes) -> str:
         text = reply.decode("latin-1")
+        if entry_id == IDN_ENTRY:
+            self._worker._observe_identity(text)
         self._worker._driver.observe_reply(self, entry_id, text)
         return text
 
@@ -1719,7 +1744,8 @@ class InstrumentWorker:
             if not self._identified:
                 ctx._stage = "identify"
                 with ctx._as_worker():
-                    self._driver.identify(ctx)
+                    identity = self._driver.identify(ctx)
+                self.state.identity = identity
                 self._identified = True
                 # Identified: OK, from ABSENT, from WEDGED (this call's reopen
                 # attempt), and from whatever an item racing start-up left. Start-up
@@ -1813,6 +1839,7 @@ class InstrumentWorker:
             raise
         self._transport = transport
         self._identified = self._on_connect_done = False
+        self.state.identity = None
         with self._lock:
             self.state.generation += 1
             generation = self.state.generation
@@ -1892,9 +1919,32 @@ class InstrumentWorker:
     def _generation(self, ctx: SequenceContext) -> int:
         return self.state.generation
 
+    def _observe_identity(self, reply: str) -> None:
+        """An ``*IDN?`` reply on the open connection, from any query: the driver's
+        identify, a direct query, recovery's or emergency_off's. Accepted, it
+        replaces the identity record. Refused (any failure of the check counts), the
+        record goes and the connection counts as unidentified, so nothing more is
+        written on it until an item identifies it again."""
+        try:
+            identity = self._driver.check_identity(reply)
+        except Exception as e:  # noqa: BLE001 - any failure refuses the identity
+            self.state.identity = None
+            if self._identified:  # an identify that fails reports itself
+                log.warning(
+                    "%s: *IDN? read %r, which its identity check refuses (%s): the"
+                    " connection is unidentified until it passes again",
+                    self.unit.name,
+                    reply,
+                    _describe(e),
+                )
+            self._identified = False
+            return
+        self.state.identity = identity
+
     def _close(self) -> None:
         transport, self._transport = self._transport, None
         self._identified = self._on_connect_done = False
+        self.state.identity = None
         self.state.connected = False
         self._withdraw_connect_notice()
         if transport is not None:
