@@ -43,6 +43,16 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   within its own deadline, to that emergency route (ruling R76, D3, amending R1):
   the ordinary recovery is skipped and the unit quarantined, and a verified off
   ends the quarantine.
+- **The untested notice and the connection's notes.** Whenever an identity is
+  accepted and the write gate opens, wherever that happens, the driver's untested
+  notice for it (``untested``: a model and firmware it wasn't checked with on a
+  bench) stands among the unit's notices, in place of any other, and goes when the
+  record does. The generation's first accepted identity also queues that notice and
+  the driver's ``connection_notes`` in ``UnitState.connection_notes``. They go
+  first in the first result delivered to a caller who will read them (a result
+  with notes, or an error reported with its notes), or to bench_status
+  (``take_connection_notes``), once; a cancelled call, the worker's own items and
+  anything else leave them pending, and they're dropped with their connection.
 - **Health.** Start-up is INITIALIZING; a unit that's identified is OK; one that's
   gone, or can't be opened or identified, is ABSENT, and the next call opens it again.
   After ambiguous I/O the sequence stops, and the only further I/O is
@@ -98,6 +108,7 @@ from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.journal import Journal, JournalError
 from beamfind.kernlog import JOURNALCTL_TIMEOUT_S, kernel_lines
+from beamfind.leases import LeaseHeld
 from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
@@ -106,7 +117,7 @@ from beamfind.transports.base import (
     Transport,
     TransportError,
 )
-from beamfind.transports.discovery import hub_path
+from beamfind.transports.discovery import DiscoveryError, hub_path
 
 if TYPE_CHECKING:
     from beamfind.instruments.base import Driver, Identity
@@ -136,6 +147,9 @@ TAKEN_BACK = "the user took the panel back"
 TREATED_AS_TAKEN_BACK = "treated as taken back"
 # The beginnings of a takeover's notice: one stands at a time.
 _TAKEOVER_NOTICES = (TAKEN_BACK, TREATED_AS_TAKEN_BACK)
+# How the untested notice begins (``Driver.untested``): one stands at a time, for the
+# identity accepted on the connection.
+UNTESTED = "Not yet checked on a bench:"
 # Builder's number: how often an idle worker asks whether a unit it left in remote is
 # still held.
 HAND_BACK_POLL_S = 5.0
@@ -250,6 +264,10 @@ class UnitState:
     turned_on_by: dict[str, str] = field(default_factory=dict)
     # Connect-time changes and other reports for status and bench_status.
     notices: list[str] = field(default_factory=list)
+    # Notes for the first result delivered on this connection, such as the untested
+    # notice: queued as its first identity is accepted, taken by the first caller
+    # who will read them (``take_connection_notes``), dropped with the connection.
+    connection_notes: list[str] = field(default_factory=list)
     safe_epoch: int = 0
     # Whether the driver left the unit in remote under a session's hold ("held"),
     # returned it to local ("local"), or may have left it in remote ("unknown"); only
@@ -939,9 +957,11 @@ class InstrumentWorker:
         self._hand_back_poll_s = hand_back_poll_s
         self._transport: Transport | None = None
         # The open connection: whether identify has passed on it, and whether
-        # on_connect has run. The worker thread alone changes them.
+        # on_connect has run; and the generation whose notes for its first result
+        # were queued (``_accepted``). The worker thread alone changes them.
         self._identified = False
         self._on_connect_done = False
+        self._notes_queued: int | None = None
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -1185,6 +1205,14 @@ class InstrumentWorker:
             ]
             self._takeover_why = None
             return True
+
+    def take_connection_notes(self) -> list[str]:
+        """The notes pending for the connection's first delivered result, which this
+        clears, so each is delivered once: bench_status, which reads cached state
+        without an item, takes them as the worker's own delivery does."""
+        with self._lock:
+            notes, self.state.connection_notes = self.state.connection_notes, []
+        return notes
 
     def _lookup_hold(self, *, block: bool) -> Hold | None:
         """``hold`` for this unit; without ``block``, ``try_hold`` (if given), which
@@ -1852,11 +1880,12 @@ class InstrumentWorker:
                 log.warning("%s: closing a failed open: %s", self.unit.name, e)
             raise
         self._transport = transport
-        self._identified = self._on_connect_done = False
-        self.state.identity = None
+        self._unidentify()
+        self._on_connect_done = False
         with self._lock:
             self.state.generation += 1
             generation = self.state.generation
+            self.state.connection_notes = []
         state = self.state
         state.connected = True
         # A new connection drops what was cached about the last one (Design 5.2).
@@ -1959,6 +1988,7 @@ class InstrumentWorker:
         self.state.identity = identity
         if ctx._stage != "identify":
             self._identified = True
+            self._accepted(identity)
 
     def _confirm_identity(self, identity: Identity | None) -> None:
         """After the driver's identify: the connection is identified, and the write
@@ -1969,6 +1999,7 @@ class InstrumentWorker:
         record = self.state.identity
         if record is not None and identity == record:
             self._identified = True
+            self._accepted(record)
             return
         self._unidentify()
         latest = "wasn't accepted" if record is None else f"names {record!r}"
@@ -1978,17 +2009,51 @@ class InstrumentWorker:
             f" {latest}; nothing was written"
         )
 
+    def _accepted(self, identity: Identity) -> None:
+        """The connection is identified as ``identity``: the record is set and the
+        write gate open, wherever that happened (the worker's identify, a re-check,
+        recovery's, a delegated emergency_off). The driver's untested notice for it
+        stands, in place of any other. On the generation's first accepted identity
+        only, that notice and the driver's notes for the connection are queued for
+        its first delivered result (``_deliver``, ``take_connection_notes``): one
+        accepted again on the same connection queues nothing."""
+        notice = self._driver.untested(identity)
+        self._stand_untested(notice)
+        generation = self.state.generation
+        if self._notes_queued == generation:
+            return
+        self._notes_queued = generation
+        notes = [] if notice is None else [notice]
+        notes += self._driver.connection_notes(identity)
+        with self._lock:
+            self.state.connection_notes = notes
+
+    def _stand_untested(self, notice: str | None) -> None:
+        """Make ``notice`` the unit's one standing untested notice, or with None,
+        withdraw it. The list is replaced, not changed, and only if it changes."""
+        with self._lock:
+            notices = self.state.notices
+            kept = [n for n in notices if not n.startswith(UNTESTED) or n == notice]
+            if notice is not None and notice not in kept:
+                kept.append(notice)
+            if kept != notices:
+                self.state.notices = kept
+
     def _unidentify(self) -> None:
-        """No accepted identity on this connection: the record goes, and nothing more
-        is written on it until a fresh ``*IDN?`` reply is accepted."""
+        """No accepted identity on this connection: the record goes, with its
+        untested notice, and nothing more is written on it until a fresh ``*IDN?``
+        reply is accepted."""
         self.state.identity = None
         self._identified = False
+        self._stand_untested(None)
 
     def _close(self) -> None:
         transport, self._transport = self._transport, None
-        self._identified = self._on_connect_done = False
-        self.state.identity = None
+        self._unidentify()
+        self._on_connect_done = False
         self.state.connected = False
+        with self._lock:
+            self.state.connection_notes = []
         self._withdraw_connect_notice()
         if transport is not None:
             try:
@@ -2583,7 +2648,26 @@ class InstrumentWorker:
         notes: list[str],
         cancelled: bool,
     ) -> None:
-        """Attach the notes and hand the result or error to the caller."""
+        """Attach the notes and hand the result or error to the caller.
+
+        The notes pending for the connection's first result go first, and only to a
+        caller who will read them: an item with a caller, not cancelled, whose
+        result has a ``notes`` list or whose error the caller is shown with its notes
+        (``_reported``). Otherwise they stay pending for the next."""
+        if (
+            item.future is not None
+            and not cancelled
+            and (
+                isinstance(getattr(result, "notes", None), list)
+                if error is None
+                else _reported(error)
+            )
+        ):
+            pending = self.take_connection_notes()
+            if error is None:
+                result.notes[:0] = pending
+            else:
+                notes = [*pending, *notes]
         if notes:
             if cancelled:
                 log.info(
@@ -2775,3 +2859,26 @@ def _attach(error: BaseException, fault: TransportFault) -> None:
         error.fault = fault  # type: ignore[attr-defined]
     except AttributeError:
         pass
+
+
+def _reported_errors() -> tuple[type[Exception], ...]:
+    """The failures the caller is shown as they are, with their notes: the server's
+    (and bench_safe's) ``REPORTED``. Any other is an internal error to the caller,
+    its text and notes kept for the service log."""
+    # Imported here: the driver base imports this module.
+    from beamfind.instruments.base import ToolError
+
+    return (
+        ToolError,
+        LeaseHeld,
+        UnitUnavailable,
+        Refused,
+        Cancelled,
+        TransportError,
+        DiscoveryError,
+    )
+
+
+def _reported(error: BaseException) -> bool:
+    """Whether the caller is shown ``error`` with its notes (``_reported_errors``)."""
+    return isinstance(error, _reported_errors())

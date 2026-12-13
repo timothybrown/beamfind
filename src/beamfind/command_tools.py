@@ -372,6 +372,7 @@ class SearchResult(ToolResult):
         return _summary(
             self,
             lambda: {
+                "notes": self.notes,
                 "unit": self.unit,
                 "words": self.words,
                 "hits": [
@@ -387,7 +388,6 @@ class SearchResult(ToolResult):
                     }
                     for hit in self.hits
                 ],
-                "notes": self.notes,
                 "more": "the structured result has each command's group and"
                 " description, and each form's effect, arguments and reason",
             },
@@ -416,12 +416,14 @@ class SetResult(ToolResult):
     )
 
     def _compact(self) -> dict[str, Any]:
+        """What the summary shows, notes first: a cut at SUMMARY_MAX reaches them
+        only if they alone are too long."""
         return {
+            "notes": self.notes,
             "unit": self.unit,
             "sent": self.sent,
             "errors": self.errors,
             "changed": _changes(self.before, self.after),
-            "notes": self.notes,
             "more": "the structured result has the whole state before and after",
         }
 
@@ -438,7 +440,8 @@ class LiveResult(SetResult):
     op_id: str = Field(description="The journal's ID for this operation")
 
     def _compact(self) -> dict[str, Any]:
-        return {"op_id": self.op_id, **super()._compact()}
+        compact = super()._compact()
+        return {"notes": compact.pop("notes"), "op_id": self.op_id, **compact}
 
 
 def _summary(model: ToolResult, compact: Callable[[], dict]) -> str:

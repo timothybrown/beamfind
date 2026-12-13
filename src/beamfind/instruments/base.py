@@ -50,7 +50,14 @@ from beamfind.sim.kernel import SimDevice
 from beamfind.transports.base import AmbiguousIO, Transport
 from beamfind.transports.discovery import open_usbtmc
 from beamfind.transports.usbtmc import StbMode
-from beamfind.workers import IDN_ENTRY, Authority, Health, SequenceContext, UnitState
+from beamfind.workers import (
+    IDN_ENTRY,
+    UNTESTED,
+    Authority,
+    Health,
+    SequenceContext,
+    UnitState,
+)
 
 if TYPE_CHECKING:
     from beamfind.app import App, SessionInfo
@@ -208,6 +215,26 @@ class Identity:
     def bench_checked(self) -> bool:
         """Whether the driver was checked on a bench with this model and firmware."""
         return self.firmware in self.row.bench_checked
+
+
+def untested_notice(
+    *, family: str, checked: str | None, identity: Identity, sentence: str
+) -> str:
+    """The notice for a unit whose model and firmware the driver wasn't checked with
+    on a bench, one frame for every family: ``family`` is the family's label,
+    ``checked`` what the driver was checked with (None for nothing yet), then the
+    unit's model and firmware, the driver's own ``sentence``, and where to report."""
+    so_far = (
+        "hasn't been checked on any unit yet"
+        if checked is None
+        else f"has been checked only with {checked}"
+    )
+    return (
+        f"{UNTESTED} Beamfind's {family} driver {so_far}; this unit is a"
+        f" {identity.row.idn_model} on firmware {identity.firmware}. {sentence} If it"
+        " works, or if you hit a bug, please say so at"
+        " github.com/timothybrown/beamfind/issues."
+    )
 
 
 @dataclass(frozen=True)
@@ -397,7 +424,11 @@ class Driver:
     Class attributes: ``model`` (what the bench file's ``driver`` names), ``models``
     (the instrument models it serves, one ``ModelRow`` each, no two with the same
     maker, compared case-insensitively, and model), the USB ``vid`` (None when no
-    row has a product ID), ``catalog_file`` (in CATALOG_DIR), and with defaults
+    row has a product ID), ``catalog_file`` (in CATALOG_DIR), the untested notice's
+    parts (``untested``): ``family_label``, ``checked_text`` (the bench-checked
+    models and firmware in words, such as "a 2230-30-1 on firmware 1.15-1.03",
+    naming each one, or None when no row has any; written by hand, since its
+    article can't be derived) and ``untested_sentence``; and with defaults
     ``stb_mode``, ``output_bearing``, ``local_key`` (the front-panel key that
     returns the instrument to local mode, or None for one with no remote mode),
     ``startup_wait_s``, ``predicates`` (the live predicates ``live_predicates`` can
@@ -412,6 +443,9 @@ class Driver:
     models: ClassVar[tuple[ModelRow, ...]]
     vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
+    family_label: ClassVar[str]
+    checked_text: ClassVar[str | None]
+    untested_sentence: ClassVar[str]
     stb_mode: ClassVar[StbMode] = StbMode.NONE
     output_bearing: ClassVar[bool] = False
     local_key: ClassVar[str | None] = None
@@ -606,6 +640,27 @@ class Driver:
         file doesn't give it, or None. Its text joins the identity's refusal. The
         base finds none."""
         return None
+
+    def untested(self, identity: Identity) -> str | None:
+        """The untested notice for an accepted identity (``untested_notice``, from
+        the class's ``family_label``, ``checked_text`` and ``untested_sentence``), or
+        None if the driver was checked on a bench with its model and firmware. The
+        worker keeps it standing while that identity is the connection's, and puts
+        it in the connection's first result. No I/O."""
+        if identity.bench_checked:
+            return None
+        return untested_notice(
+            family=self.family_label,
+            checked=self.checked_text,
+            identity=identity,
+            sentence=self.untested_sentence,
+        )
+
+    def connection_notes(self, identity: Identity) -> list[str]:
+        """Notes for the first result delivered on each connection, after the
+        untested notice, once the connection's first identity is accepted. No I/O.
+        The base has none."""
+        return []
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         """Observe a successful catalog query, including direct queries. No I/O."""
@@ -812,6 +867,10 @@ def _number(value: object) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
+def _words(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _model_row(row: object) -> bool:
     return (
         isinstance(row, ModelRow)
@@ -851,6 +910,21 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "catalog_file": (
         "a .json file's name, with no folder",
         lambda v: isinstance(v, str) and CATALOG_FILE.fullmatch(v) is not None,
+    ),
+    "family_label": (
+        "non-empty text: the family's name in the untested notice",
+        _words,
+    ),
+    "checked_text": (
+        (
+            "None or non-empty text: what the driver was checked with on a bench, in"
+            " the untested notice"
+        ),
+        lambda v: v is None or _words(v),
+    ),
+    "untested_sentence": (
+        "non-empty text: the driver's own sentence in the untested notice",
+        _words,
     ),
     "stb_mode": ("a StbMode", lambda v: isinstance(v, StbMode)),
     "output_bearing": ("True or False", lambda v: type(v) is bool),
@@ -904,6 +978,38 @@ def _check_models(cls: type[Driver], name: str) -> None:
             f"{name}.vid must be four hex digits, since rows have the product IDs"
             f" {', '.join(pids)}; it is None"
         )
+    _check_checked_text(cls, name)
+
+
+def _check_checked_text(cls: type[Driver], name: str) -> None:
+    """``checked_text`` against the table: None exactly when no row has a
+    bench-checked firmware, and otherwise naming each bench-checked row's model and
+    each of that row's firmware."""
+    named = [
+        part
+        for row in cls.models
+        if row.bench_checked
+        for part in (row.idn_model, *sorted(row.bench_checked))
+    ]
+    text = cls.checked_text
+    if text is None:
+        if named:
+            raise TypeError(
+                f"{name}.checked_text is None, but rows have bench-checked firmware:"
+                f" it must name {', '.join(map(repr, named))}"
+            )
+        return
+    if not named:
+        raise TypeError(
+            f"{name}.checked_text is {text!r}, but no row has a bench-checked"
+            " firmware: it must be None"
+        )
+    missing = [part for part in named if part not in text]
+    if missing:
+        raise TypeError(
+            f"{name}.checked_text, {text!r}, must name every bench-checked model and"
+            f" firmware: it leaves out {', '.join(map(repr, missing))}"
+        )
 
 
 # Each hook, with the parameters after self its signature must take: positional,
@@ -917,6 +1023,8 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "check_identity": (("reply",), ()),
     "parse_firmware": (("field",), ()),
     "row_problem": (("row",), ()),
+    "untested": (("identity",), ()),
+    "connection_notes": (("identity",), ()),
     "observe_reply": (("ctx", "entry_id", "reply"), ()),
     "on_connect": (("ctx",), ()),
     "recover": (("ctx", "error"), ()),

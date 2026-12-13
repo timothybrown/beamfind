@@ -328,6 +328,7 @@ class BenchStatus(ToolResult):
         return _summary(
             self,
             lambda: {
+                "notes": self.notes,
                 "units": [
                     {
                         "name": u.name,
@@ -338,7 +339,7 @@ class BenchStatus(ToolResult):
                         "outputs": u.outputs,
                         "no_timer": u.no_timer,
                         "found_on": u.found_on,
-                        "notices": len(u.notices),
+                        "notices": u.notices,
                         "lease": None if u.lease is None else u.lease.holder_id,
                         "remote": u.remote,
                     }
@@ -448,6 +449,16 @@ class BenchSafeResult(ToolResult):
         return _summary(
             self,
             lambda: {
+                # Each unit's notes too, labelled with the unit: the first result on
+                # a connection carries its one-time notes in its unit's report.
+                "notes": [
+                    *self.notes,
+                    *(
+                        f"{name}: {note}"
+                        for name, report in self.units.items()
+                        for note in report.notes
+                    ),
+                ],
                 "all_off": self.all_off,
                 "outputs": {name: r.outputs for name, r in self.units.items()},
                 "more": "the structured result has every reading and error",
@@ -679,7 +690,15 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         for op in operations:
             if op.route in APPROVAL_ROUTES:
                 approvals[op.route] = op  # oldest first, so the newest stays
+    # Each unit's notes for its connection's first result, if no result has carried
+    # them yet: taken last, with no I/O, so nothing between loses them.
+    notes = [
+        f"{name}: {note}"
+        for name in sorted(app.workers)
+        for note in app.workers[name].take_connection_notes()
+    ]
     return BenchStatus(
+        notes=notes,
         units=units,
         leases=leases,
         grants=grants,

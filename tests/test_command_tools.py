@@ -38,7 +38,7 @@ from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse
 from beamfind.command_tools import classify
 from beamfind.config import BenchConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import Driver, ModelRow, ToolError
+from beamfind.instruments.base import SUMMARY_MAX, Driver, ModelRow, ToolError
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.server import build_server
 from beamfind.sim.keithley2230 import Sim2230
@@ -224,6 +224,9 @@ class FakeMini(Driver):
     models = (ModelRow("Fake", "Mini", "5678", True, frozenset({"1.0"})),)
     vid = "1234"
     catalog_file = "fake.json"
+    family_label = "fake"
+    checked_text = "a Mini on firmware 1.0"
+    untested_sentence = "It should work."
     predicates = frozenset({"selected_channel_live"})
     folder: ClassVar[Path] = TESTS  # set to the test's own folder
 
@@ -1029,6 +1032,45 @@ async def test_command_set_reports_before_and_after(app):
     assert summary["changed"]["channels.CH1.volts_set"] == [1.0, 5.0]
     tools = await listed(app)
     jsonschema.validate(content, tools["command_set"].output_schema)
+
+
+def test_compact_summaries_put_notes_first():
+    """A summary too long even in its compact form is cut at SUMMARY_MAX, and the
+    notes, which can be a connection's one-time notes, come first, so the cut
+    reaches them only if they alone are too long."""
+    notes = ["a connection's first note", "and its second"]
+    start = json.dumps({"notes": notes}, separators=(",", ":"))[:-1]
+    fields = {
+        "unit": "supply",
+        "command": "VOLT 5",
+        "sent": "VOLTAGE 5",
+        "reply": None,
+        "errors": [],
+        "before": {f"field{n}": 0 for n in range(300)},
+        "after": {f"field{n}": 1 for n in range(300)},
+        "notes": notes,
+    }
+    hit = command_tools.SearchHit(
+        header="VOLTage",
+        page="2-1",
+        group="Source",
+        description=None,
+        pattern="VOLTage",
+        infixes={},
+        refused=None,
+        forms=[],
+    )
+    results = [
+        command_tools.SetResult(**fields),
+        command_tools.LiveResult(op_id="op-1", **fields),
+        command_tools.SearchResult(
+            unit="supply", words=["voltage"], hits=[hit] * 100, notes=notes
+        ),
+    ]
+    for result in results:
+        summary = result.summary()
+        assert len(summary) == SUMMARY_MAX  # cut, even in its compact form
+        assert summary.startswith(start), summary[:100]
 
 
 async def test_command_set_reports_the_instruments_errors(app):

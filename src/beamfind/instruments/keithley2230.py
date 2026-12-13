@@ -836,6 +836,9 @@ class Keithley2230(Driver):
     )
     vid = "05e6"
     catalog_file = "keithley2230.json"
+    family_label = "Keithley 2220/2230"
+    checked_text = "a 2230-30-1 on firmware 1.15-1.03"
+    untested_sentence = "It should work, but watch the first outputs you turn on."
     # Task 10: READ_STB fails with EIO on this firmware, so replies are read blind.
     stb_mode = StbMode.NONE
     output_bearing = True

@@ -1,10 +1,10 @@
 import errno
 import functools
 import os
-import shutil
 from pathlib import Path
 
 import pytest
+from conftest import BULK, FakeSysfs
 
 from beamfind.transports import discovery
 from beamfind.transports.base import DeviceGone, TransportError
@@ -20,83 +20,7 @@ from beamfind.transports.discovery import (
 )
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 
-BULK = (("81", "in", "Bulk"), ("02", "out", "Bulk"))
 BULK_AND_INTERRUPT = BULK + (("83", "in", "Interrupt"),)
-
-
-class FakeSysfs:
-    """A sysfs tree under ``tmp_path``, laid out as the kernel lays it out.
-
-    Each USB device sits below its hub (``usb3/3-2/3-2.2``), its interface below it
-    (``3-2.2:1.0``), and the usbtmc class device below that. ``class/usbmisc/usbtmcN``
-    and its ``device`` are relative links, as the kernel makes them.
-    """
-
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self.dev = root.parent / "dev"
-        (root / "class" / "usbmisc").mkdir(parents=True)
-
-    def add(
-        self,
-        minor: int,
-        usb_path: str,
-        vid: str = "05e6",
-        pid: str = "2230",
-        serial: str | None = "1234567",
-        product: str | None = "2230-30-1",
-        caps: tuple[str, str] = ("4", "0"),
-        endpoints=BULK,
-    ) -> None:
-        usb_dev = self._usb_dir(usb_path)
-        usb_dev.mkdir(parents=True)
-        attrs = {
-            "idVendor": vid,
-            "idProduct": pid,
-            "serial": serial,
-            "product": product,
-        }
-        for name, value in attrs.items():
-            if value is not None:
-                (usb_dev / name).write_text(value + "\n")
-        interface = usb_dev / f"{usb_path}:1.0"
-        interface.mkdir()
-        (interface / "usb488_interface_capabilities").write_text(caps[0] + "\n")
-        (interface / "usb488_device_capabilities").write_text(caps[1] + "\n")
-        for address, direction, kind in endpoints:
-            endpoint = interface / f"ep_{address}"
-            endpoint.mkdir()
-            (endpoint / "direction").write_text(direction + "\n")
-            (endpoint / "type").write_text(kind + "\n")
-        name = f"usbtmc{minor}"
-        class_device = interface / "usbmisc" / name
-        class_device.mkdir(parents=True)
-        (class_device / "device").symlink_to(f"../../../{usb_path}:1.0")
-        entry = self.root / "class" / "usbmisc" / name
-        entry.symlink_to(os.path.relpath(class_device, entry.parent))
-
-    def remove(self, minor: int, usb_path: str) -> None:
-        """Unplug: the class link and the device's directory go."""
-        (self.root / "class" / "usbmisc" / f"usbtmc{minor}").unlink()
-        shutil.rmtree(self._usb_dir(usb_path))
-
-    def _usb_dir(self, usb_path: str) -> Path:
-        bus, ports = usb_path.split("-")
-        first, *rest = ports.split(".")
-        path = self.root / "devices" / "pci0000:00" / "0000:00:14.0" / f"usb{bus}"
-        name = f"{bus}-{first}"
-        path /= name
-        for port in rest:
-            name += f".{port}"
-            path /= name
-        return path
-
-    def find(
-        self, vid: str, pids: tuple[str, ...], usb_serial: str | None
-    ) -> DeviceNode | None:
-        return find_usbtmc(
-            vid, pids, usb_serial, sysfs_root=self.root, dev_root=self.dev
-        )
 
 
 @pytest.fixture

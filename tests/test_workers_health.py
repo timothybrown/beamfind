@@ -21,11 +21,12 @@ from pathlib import Path
 import pytest
 from conftest import FakeClock, FakeDriver, ScriptedDevice
 
+from beamfind import bench_tools, server, workers
 from beamfind.catalog.model import Catalog
 from beamfind.catalog.scpi import parse
 from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import ToolError
+from beamfind.instruments.base import Identity, ToolError
 from beamfind.journal import Journal, public_id
 from beamfind.kernlog import MAX_LINES, kernel_lines
 from beamfind.sim.kernel import SimKernelPort
@@ -1797,6 +1798,218 @@ async def test_the_start_up_item_logs_its_failure(make_rig, caplog):
         # Logged as the item is handed over, just after the worker stops being busy.
         await wait_until(lambda: "start-up failed: DeviceGone" in caplog.text)
     assert "next step:" in caplog.text  # the fault report, from the error's notes
+
+
+# The untested notice and the notes for a connection's first result
+
+# The scripted 2230 on firmware the bench didn't check, and the fake driver's
+# untested notice for it.
+UNCHECKED = IDN.replace(b"1.15-1.03", b"1.16-1.04")
+UNTESTED = FakeDriver().untested(Identity(FakeDriver.models[0], "1234567", "1.16-1.04"))
+
+
+def note(generation: int) -> str:
+    """The driver's note for a connection, naming its generation."""
+    return f"a note for connection {generation}"
+
+
+def unchecked_rig(make_rig) -> Rig:
+    """A rig whose 2230 answers ``*IDN?`` on firmware the bench didn't check, and
+    whose driver has a note for each connection (``note``)."""
+    rig = make_rig()
+    rig.device.script[b"*IDN?\n"] = [(UNCHECKED, True)]
+    rig.driver.hooks["connection_notes"] = lambda identity: [
+        note(rig.worker.state.generation)
+    ]
+    return rig
+
+
+def fails(error: Exception):
+    """A sequence that raises ``error``."""
+
+    def sequence(ctx):
+        raise error
+
+    return sequence
+
+
+async def test_untested_notice_stands_for_its_connection(make_rig):
+    rig = unchecked_rig(make_rig)
+    assert UNTESTED is not None and UNTESTED.startswith("Not yet checked on a bench:")
+    await rig.initialize()
+    state = rig.worker.state
+    assert state.notices == [UNTESTED]
+    await rig.run(lambda ctx: Noted())
+    assert state.notices == [UNTESTED]  # it stands: it isn't a one-time note
+    # A replug, to a unit on the firmware the bench checked.
+    rig.device.script[b"*IDN?\n"] = [(IDN, True)]
+    rig.device.gone = True
+    rig.device.gone = False
+    with pytest.raises(DeviceGone):
+        await rig.run(query("source.voltage"))
+    assert state.notices == []  # gone with its connection's identity
+    await rig.run(lambda ctx: None)
+    assert state.generation == 2 and state.identity.bench_checked
+    assert state.notices == []
+
+
+async def test_connection_notes_reach_the_first_delivered_result_once(make_rig):
+    rig = unchecked_rig(make_rig)
+    await rig.initialize()  # start-up identifies, with no caller to hand them to
+    state = rig.worker.state
+    assert state.connection_notes == [UNTESTED, note(1)]
+
+    def noted(ctx):
+        ctx.note("the call's own note")
+        return Noted("first", ["the result's own note"])
+
+    first = await rig.run(noted)
+    assert first.notes == [
+        UNTESTED,
+        note(1),
+        "the result's own note",
+        "the call's own note",
+    ]
+    assert state.connection_notes == []
+    assert (await rig.run(lambda ctx: Noted("second"))).notes == []
+    assert state.notices == [UNTESTED]  # the notice still stands
+
+
+async def test_a_cancelled_call_leaves_connection_notes_pending(make_rig):
+    rig = unchecked_rig(make_rig)
+    await rig.initialize()
+    reached, release = threading.Event(), threading.Event()
+
+    def blocking(ctx):
+        reached.set()
+        assert release.wait(WAIT_S)
+        return Noted("its caller went away")
+
+    running = asyncio.create_task(rig.run(blocking))
+    await wait_for(reached)
+    queued = asyncio.create_task(rig.run(lambda ctx: Noted("never runs")))
+    await wait_until(lambda: rig.worker.state.queued == 1)
+    # One cancelled while queued, which never runs, and one cancelled while it
+    # runs, whose result nobody receives.
+    for task in (queued, running):
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    release.set()
+    result = await rig.run(lambda ctx: Noted("next"))
+    assert result.notes == [UNTESTED, note(1)]
+
+
+async def test_connection_notes_reach_a_reported_error(make_rig):
+    rig = unchecked_rig(make_rig)
+    await rig.initialize()
+    # A result with no notes, and an unexpected error, which the caller is told
+    # only as an internal error, would lose them: they stay pending.
+    assert await rig.run(lambda ctx: "no notes") == "no notes"
+    with pytest.raises(ValueError) as unexpected:
+        await rig.run(fails(ValueError("a bug")))
+    assert getattr(unexpected.value, "__notes__", []) == []
+    with pytest.raises(ToolError) as reported:
+        await rig.run(fails(ToolError("refused")))
+    assert reported.value.__notes__ == [UNTESTED, note(1)]
+    assert (await rig.run(lambda ctx: Noted())).notes == []
+
+
+def test_connection_notes_go_to_the_errors_the_server_reports():
+    """The worker hands them to an error only if the caller is shown its notes."""
+    reported = set(workers._reported_errors())
+    assert reported == set(server.REPORTED) == set(bench_tools.REPORTED)
+
+
+async def test_connection_notes_are_dropped_with_their_connection(make_rig):
+    rig = unchecked_rig(make_rig)
+    await rig.initialize()
+    state = rig.worker.state
+    assert state.connection_notes == [UNTESTED, note(1)]
+    rig.device.gone = True  # a replug: the old descriptor stays dead
+    rig.device.gone = False
+    with pytest.raises(DeviceGone) as gone:
+        await rig.run(query("source.voltage"))
+    # Dropped as the connection closed, before the error was handed over.
+    assert UNTESTED not in gone.value.__notes__
+    assert note(1) not in gone.value.__notes__
+    assert state.connection_notes == []
+    result = await rig.run(lambda ctx: Noted())
+    assert state.generation == 2
+    assert result.notes == [UNTESTED, note(2)]
+
+
+async def test_take_connection_notes_takes_them_once(make_rig):
+    """bench_status takes them without an item."""
+    rig = unchecked_rig(make_rig)
+    await rig.initialize()
+    assert rig.worker.take_connection_notes() == [UNTESTED, note(1)]
+    assert rig.worker.take_connection_notes() == []
+    assert (await rig.run(lambda ctx: Noted())).notes == []
+
+
+async def test_a_bench_safe_first_call_delivers_them(make_rig):
+    rig = unchecked_rig(make_rig)
+    await rig.initialize()
+    assert (await rig.run(lambda ctx: Noted())).notes == [UNTESTED, note(1)]
+    await rig.quarantine()
+    assert rig.worker.state.notices == []  # the quarantine closed the connection
+    rig.device.gone = True  # unplugged and plugged back in
+    rig.device.gone = False
+    calls = len(rig.driver.calls)
+
+    def emergency_off(ctx):
+        writing_emergency_off(verified=True)(ctx)  # it identifies before writing
+        return Noted("off")
+
+    result = await rig.safe(emergency_off)
+    assert result.notes == [UNTESTED, note(2)]
+    assert "on_connect" not in rig.driver.calls[calls:]
+    state = rig.worker.state
+    assert state.generation == 2 and state.health is Health.OK
+    assert state.notices == [UNTESTED]
+
+
+async def test_a_reclaim_in_the_same_generation_queues_nothing_again(make_rig):
+    rig = unchecked_rig(make_rig)
+    await rig.initialize()
+    assert (await rig.run(lambda ctx: Noted())).notes == [UNTESTED, note(1)]
+    await rig.run(lambda ctx: ctx.report_takeover("found local"))
+    assert rig.worker.reclaimed(rig.worker.takeovers())
+    # The first write after the reclaim runs on_connect again, which here reads
+    # *IDN? afresh, and its sequence checks the identity again: the same
+    # connection, so nothing is queued again.
+    rig.driver.hooks["on_connect"] = lambda ctx: ctx.query("common.idn")
+    calls = len(rig.driver.calls)
+    result = await rig.run(
+        lambda ctx: Noted(ctx.query("common.idn")), authority=PROMPT, writes=True
+    )
+    assert rig.driver.calls[calls:].count("on_connect") == 1
+    assert result.notes == []
+    state = rig.worker.state
+    assert state.generation == 1 and state.connection_notes == []
+    assert state.notices == [UNTESTED]
+
+
+async def test_a_lost_identity_withdraws_the_untested_notice(make_rig):
+    rig = unchecked_rig(make_rig)
+    await rig.initialize()
+    state = rig.worker.state
+    assert (await rig.run(lambda ctx: Noted())).notes == [UNTESTED, note(1)]
+    # A re-check whose *IDN? names another serial: the record drops, and the
+    # notice with it.
+    other = UNCHECKED.replace(b"1234567", b"7654321")
+    rig.device.script[b"*IDN?\n"] = [(other, True)]
+    with pytest.raises(ToolError, match="7654321"):
+        await rig.run(query("common.idn"))
+    assert state.identity is None and state.notices == []
+    # Identified again on the same connection, the notice stands again; the
+    # connection's notes went once, and aren't queued again.
+    rig.device.script[b"*IDN?\n"] = [(UNCHECKED, True)]
+    result = await rig.run(lambda ctx: Noted())
+    assert state.generation == 1 and state.identity is not None
+    assert state.notices == [UNTESTED]
+    assert result.notes == []
 
 
 # Kernel log lines

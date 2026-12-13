@@ -43,6 +43,7 @@ from beamfind.instruments.base import SUMMARY_MAX, SafeReport
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal, JournalError, public_id
 from beamfind.server import INSTRUCTIONS, build_server
+from beamfind.sim import keithley2230 as sim2230
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import NEXT_STEPS, Authority, Health, Refused
 
@@ -1617,6 +1618,128 @@ async def test_bench_status_gives_no_power_on_notice(app, session):
     notices = unit_status(status)["notices"]
     assert any(" cap " in n for n in notices), notices  # on_connect has run
     assert power_on_notices(notices) == []
+
+
+# The untested notice and the notes for a connection's first result
+
+# Stand-ins for a driver's notes for each connection, each about as long as a real
+# one (the Output Recall note's length). Two, so the first results below are too
+# long for their full summaries with room to spare.
+STAND_INS = [
+    (
+        "A stand-in for the driver's first note for each connection, about as long"
+        " as a real one: something the user should know once per connection, such as"
+        " a setting Beamfind can't read, which isn't a standing notice."
+    ),
+    (
+        "A stand-in for its second note for each connection, as long as the first: a"
+        " driver may have several things to say once per connection, and each of"
+        " them reaches the first result whole, in the order the driver gives them."
+    ),
+]
+UNTESTED_2230 = (
+    "Not yet checked on a bench: Beamfind's Keithley 2220/2230 driver has been"
+    " checked only with a 2230-30-1 on firmware 1.15-1.03; this unit is a 2230-30-1"
+    " on firmware 1.16-1.04. It should work, but watch the first outputs you turn"
+    " on. If it works, or if you hit a bug, please say so at"
+    " github.com/timothybrown/beamfind/issues."
+)
+FIRST_NOTES = [f"supply: {note}" for note in [UNTESTED_2230, *STAND_INS]]
+
+
+def unchecked_firmware(monkeypatch) -> None:
+    """Every simulated 2230 a 2230-30-1 on firmware the bench didn't check, and the
+    driver with the stand-in notes for each connection."""
+    monkeypatch.setattr(sim2230, "IDN", sim2230.IDN.replace("1.15-1.03", "1.16-1.04"))
+    monkeypatch.setattr(
+        Keithley2230, "connection_notes", lambda self, identity: list(STAND_INS)
+    )
+
+
+@pytest.fixture
+async def unchecked(example_config, session, clock, monkeypatch):
+    """The example bench on ``unchecked_firmware``, started, so start-up has
+    identified its supply and the connection's notes wait for the first result."""
+    unchecked_firmware(monkeypatch)
+    built = App(
+        example_config,
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        yield built
+
+
+async def test_bench_status_delivers_pending_connection_notes(unchecked, session):
+    """bench_status reads cached state, with no worker item: it takes each unit's
+    pending notes itself, labelled with the unit."""
+    async with Client(server=build_server(unchecked), mode="legacy") as c:
+        first = await c.call_tool("bench_status")
+        second = await c.call_tool("bench_status")
+        status = await c.call_tool("supply_status")
+    assert first.structured_content["notes"] == FIRST_NOTES
+    assert second.structured_content["notes"] == []
+    assert not status.is_error, text(status)
+    later = status.structured_content["notes"]
+    assert not {UNTESTED_2230, *STAND_INS} & set(later)
+    # The notice stands, in the unit's notices, for as long as its identity does.
+    for result in (first, second):
+        assert UNTESTED_2230 in unit_status(result)["notices"]
+    assert power_on_notices(unit_status(second)["notices"]) == []
+
+
+async def test_a_compact_bench_status_summary_keeps_the_connection_notes(
+    unchecked, session
+):
+    async with Client(server=build_server(unchecked), mode="legacy") as c:
+        status = await c.call_tool("bench_status")
+    full = BenchStatus.model_validate(status.structured_content)
+    assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact
+    summary = json.loads(text(status))
+    assert "more" in summary
+    assert summary["notes"] == FIRST_NOTES
+    [unit] = summary["units"]
+    assert unit["notices"] == unit_status(status)["notices"]  # as text
+    assert UNTESTED_2230 in unit["notices"]
+
+
+async def test_a_compact_bench_safe_summary_keeps_the_connection_notes(
+    tmp_path, clock, session, monkeypatch
+):
+    """A first bench_safe is too long for its full summary when a unit couldn't be
+    reached, whose report carries the fault's details: the compact one keeps each
+    unit's notes, labelled with the unit, the connection's one-time notes among
+    them."""
+    unchecked_firmware(monkeypatch)
+    built = two_supplies(tmp_path, clock)
+    psa = built.sims["psa"]
+    async with running(built, session):
+        await settle(built)
+        psa.gone = True
+        try:
+            async with Client(server=build_server(built), mode="legacy") as c:
+                safe = await c.call_tool("bench_safe")
+        finally:
+            psa.gone = False
+        # psa's went with its connection, which closed as it was found gone.
+        assert built.workers["psa"].take_connection_notes() == []
+    assert safe_report(safe, "psb")["notes"][:3] == [UNTESTED_2230, *STAND_INS]
+    full = BenchSafeResult.model_validate(safe.structured_content)
+    assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact
+    summary = json.loads(text(safe))
+    assert "more" in summary
+    shown = summary["notes"]
+    first = shown.index(f"psb: {UNTESTED_2230}")
+    assert shown[first + 1 : first + 3] == [f"psb: {note}" for note in STAND_INS]
+    assert shown == [
+        *(f"psa: {note}" for note in safe_report(safe, "psa")["notes"]),
+        *(f"psb: {note}" for note in safe_report(safe, "psb")["notes"]),
+    ]
+    assert summary["all_off"] is False
+    assert summary["outputs"] == {"psa": ALL_UNKNOWN, "psb": ALL_OFF}
 
 
 @pytest.mark.usefixtures("set_live_enabled")

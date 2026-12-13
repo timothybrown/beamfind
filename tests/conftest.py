@@ -3,6 +3,7 @@
 Test modules import the helpers by name: ``from conftest import FakeClock``.
 """
 
+import os
 import re
 import shutil
 import tempfile
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from beamfind.config import UnitConfig
-from beamfind.instruments.base import Identity, ModelRow, ToolError
+from beamfind.instruments.base import Identity, ModelRow, ToolError, untested_notice
 from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
@@ -24,6 +25,7 @@ from beamfind.transports.base import (
     Transport,
     TransportError,
 )
+from beamfind.transports.discovery import DeviceNode, find_usbtmc
 from beamfind.transports.usbtmc import MAV
 from beamfind.workers import IDN_ENTRY, Health
 
@@ -262,6 +264,11 @@ class FakeDriver:
       default sends ``system.local`` and records the unit's remote mode as local. The
       worker hands back only a unit whose driver has recorded a remote mode, so a
       test whose sequences record none sees no hand-back.
+    - ``untested`` gives the base driver's notice (``untested_notice``, from its
+      ``family_label``, ``checked_text`` and ``untested_sentence``) for an identity
+      on firmware its row doesn't list, such as a scripted ``*IDN?`` naming another,
+      and None for one it does; ``connection_notes`` gives none. Neither is recorded
+      in ``calls``.
     - A test changes a hook by setting ``hooks[name]``: it gets the hook's arguments,
       replaces the default behaviour above (after the recorded call and any
       ``idn_query`` read), and its return value is the hook's.
@@ -274,6 +281,9 @@ class FakeDriver:
         ),
     )
     serial = "1234567"  # make_unit_config's instrument_serial
+    family_label = "fake"
+    checked_text = "a 2230-30-1 on firmware 1.15-1.03"
+    untested_sentence = "Watch it."
 
     def __init__(
         self,
@@ -332,6 +342,23 @@ class FakeDriver:
                 f"the fake driver refuses the identity {reply!r}", command="*IDN?"
             )
         return Identity(row, fields[2], fields[3])
+
+    def untested(self, identity: Identity) -> str | None:
+        if "untested" in self.hooks:
+            return self.hooks["untested"](identity)
+        if identity.bench_checked:
+            return None
+        return untested_notice(
+            family=self.family_label,
+            checked=self.checked_text,
+            identity=identity,
+            sentence=self.untested_sentence,
+        )
+
+    def connection_notes(self, identity: Identity) -> list[str]:
+        if "connection_notes" in self.hooks:
+            return self.hooks["connection_notes"](identity)
+        return []
 
     def on_connect(self, ctx) -> None:
         self.calls.append("on_connect")
@@ -486,3 +513,82 @@ class ScriptedDevice:
 
     def _ready(self) -> bool:
         return bool(self._queue) and self._queue[0][2] <= self.clock()
+
+
+# A USB device's bulk endpoints, as FakeSysfs lays them out by default.
+BULK = (("81", "in", "Bulk"), ("02", "out", "Bulk"))
+
+
+class FakeSysfs:
+    """A sysfs tree under ``tmp_path``, laid out as the kernel lays it out.
+
+    Each USB device sits below its hub (``usb3/3-2/3-2.2``), its interface below it
+    (``3-2.2:1.0``), and the usbtmc class device below that. ``class/usbmisc/usbtmcN``
+    and its ``device`` are relative links, as the kernel makes them.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.dev = root.parent / "dev"
+        (root / "class" / "usbmisc").mkdir(parents=True)
+
+    def add(
+        self,
+        minor: int,
+        usb_path: str,
+        vid: str = "05e6",
+        pid: str = "2230",
+        serial: str | None = "1234567",
+        product: str | None = "2230-30-1",
+        caps: tuple[str, str] = ("4", "0"),
+        endpoints=BULK,
+    ) -> None:
+        usb_dev = self._usb_dir(usb_path)
+        usb_dev.mkdir(parents=True)
+        attrs = {
+            "idVendor": vid,
+            "idProduct": pid,
+            "serial": serial,
+            "product": product,
+        }
+        for name, value in attrs.items():
+            if value is not None:
+                (usb_dev / name).write_text(value + "\n")
+        interface = usb_dev / f"{usb_path}:1.0"
+        interface.mkdir()
+        (interface / "usb488_interface_capabilities").write_text(caps[0] + "\n")
+        (interface / "usb488_device_capabilities").write_text(caps[1] + "\n")
+        for address, direction, kind in endpoints:
+            endpoint = interface / f"ep_{address}"
+            endpoint.mkdir()
+            (endpoint / "direction").write_text(direction + "\n")
+            (endpoint / "type").write_text(kind + "\n")
+        name = f"usbtmc{minor}"
+        class_device = interface / "usbmisc" / name
+        class_device.mkdir(parents=True)
+        (class_device / "device").symlink_to(f"../../../{usb_path}:1.0")
+        entry = self.root / "class" / "usbmisc" / name
+        entry.symlink_to(os.path.relpath(class_device, entry.parent))
+
+    def remove(self, minor: int, usb_path: str) -> None:
+        """Unplug: the class link and the device's directory go."""
+        (self.root / "class" / "usbmisc" / f"usbtmc{minor}").unlink()
+        shutil.rmtree(self._usb_dir(usb_path))
+
+    def _usb_dir(self, usb_path: str) -> Path:
+        bus, ports = usb_path.split("-")
+        first, *rest = ports.split(".")
+        path = self.root / "devices" / "pci0000:00" / "0000:00:14.0" / f"usb{bus}"
+        name = f"{bus}-{first}"
+        path /= name
+        for port in rest:
+            name += f".{port}"
+            path /= name
+        return path
+
+    def find(
+        self, vid: str, pids: tuple[str, ...], usb_serial: str | None
+    ) -> DeviceNode | None:
+        return find_usbtmc(
+            vid, pids, usb_serial, sysfs_root=self.root, dev_root=self.dev
+        )

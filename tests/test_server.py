@@ -1508,6 +1508,9 @@ class Loady(Driver):
     )
     vid = "05e6"
     catalog_file = "keithley2230.json"
+    family_label = Keithley2230.family_label
+    checked_text = Keithley2230.checked_text
+    untested_sentence = Keithley2230.untested_sentence
     predicates = Keithley2230.predicates
 
     @tool(name="status", title="Status", effect=Effect.PASSIVE, always_load=True)
