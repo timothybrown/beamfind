@@ -8,6 +8,7 @@ a sleep that hopes the worker got there first.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -572,6 +573,34 @@ async def test_an_identity_query_past_its_deadline_unidentifies_the_connection(
     assert rig.worker.state.identity is None
     await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
     assert rig.device.received[mark:] == [b"*IDN?\n", b"VOLTAGE 1\n"]
+
+
+class HandsBackTheFirst(FakeDriver):
+    """An identify that reads an accepted *IDN?, then one naming another serial,
+    which the worker refuses, and hands back the first identity anyway."""
+
+    device: ScriptedDevice
+
+    def identify(self, ctx):
+        self.calls.append("identify")
+        first = self.check_identity(ctx.query("common.idn"))
+        self.device.script[b"*IDN?\n"] = [(IDN.replace(b"1234567", b"7654321"), True)]
+        with contextlib.suppress(ToolError):
+            ctx.query("common.idn")
+        return first
+
+
+async def test_identify_cannot_hand_back_an_identity_the_worker_refused(make_rig):
+    driver = HandsBackTheFirst(idn_query="common.idn")
+    rig = make_rig(driver=driver)
+    driver.device = rig.device
+    with pytest.raises(Refused, match="identity"):
+        await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
+    assert rig.device.received == [b"*IDN?\n", b"*IDN?\n"]  # nothing written
+    state = rig.worker.state
+    assert state.identity is None
+    assert "on_connect" not in driver.calls
+    assert not state.connected and state.health is Health.ABSENT
 
 
 async def test_open_from_a_later_submit_runs_on_connect(make_rig):
@@ -1249,6 +1278,28 @@ async def test_bench_safe_reopens_a_stale_connection_once(make_rig, health):
     await rig.run(mark(rig.driver, "normal"))
     calls = [c for c in rig.driver.calls[mark_at:] if c != "collect_errors"]
     assert calls == ["on_connect", "normal"]
+
+
+async def test_a_delegated_write_needs_an_accepted_identity(make_rig):
+    """Delegation routes bench_safe to the driver's emergency_off, which identifies
+    before its first write (ledger ruling R1); it doesn't lift the write gate."""
+    rig = make_rig()
+    await leave_a_stale_connection(rig, Health.QUARANTINED)
+
+    def unidentified_off(ctx):
+        assert ctx.identity_delegated
+        ctx.transport.clear(ctx.deadline)
+        ctx.send("output.state", {"state": False})
+
+    received = len(rig.device.received)
+    with pytest.raises(Refused, match="identity"):
+        await rig.safe(unidentified_off)
+    assert rig.device.received[received:] == []  # reopened, cleared, wrote nothing
+    assert rig.worker.state.identity is None
+    # With its own identity check first, the same turn-off goes through.
+    assert await rig.safe(writing_emergency_off(verified=True)) == "off"
+    assert rig.device.received[received:] == [b"*IDN?\n", b"OUTPUT OFF\n"]
+    assert rig.worker.state.health is Health.OK
 
 
 async def test_bench_safe_reopens_only_once_and_reports_a_device_still_gone(make_rig):

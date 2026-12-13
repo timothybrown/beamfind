@@ -25,7 +25,7 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.usbtmc import MAV
-from beamfind.workers import Health
+from beamfind.workers import IDN_ENTRY, Health
 
 
 @pytest.fixture(scope="session")
@@ -246,9 +246,12 @@ class FakeDriver:
       (case-insensitively) and model and the serial ``serial``, on any firmware, and
       raises ToolError otherwise.
     - ``identify`` reads ``idn_query`` through the context, if given, and returns
-      ``check_identity``'s answer to it; with no ``idn_query``, or with an
-      ``identify`` hook, it returns the row's identity on its bench-checked
-      firmware, whatever the hook returns.
+      ``check_identity``'s answer to it, as ``Driver.identify`` does. With no
+      ``idn_query`` it reads nothing: after any hook, it hands the worker its row's
+      reply (``idn_reply``) through the context's reply path, as if read, so tests
+      of other things needn't script an ``*IDN?``. With a hook, or with no
+      ``idn_query``, it returns the worker's identity record, so it never hands
+      back an identity the worker refused, whatever the hook does.
     - ``snapshot`` returns ``{"source": "fake"}``.
     - ``recover`` records the error in ``recovered``; by default it clears the
       transport and returns ``Health.OK``.
@@ -299,15 +302,23 @@ class FakeDriver:
                 found.append(reply)
         return found
 
-    def identify(self, ctx) -> Identity:
+    def identify(self, ctx) -> Identity | None:
         self.calls.append("identify")
         reply = None if self.idn_query is None else ctx.query(self.idn_query)
         if "identify" in self.hooks:
             self.hooks["identify"](ctx)
-        elif reply is not None:
+        if reply is None:
+            ctx._query_reply(IDN_ENTRY, self.idn_reply().encode())
+        elif "identify" not in self.hooks:
             return self.check_identity(reply)
+        return ctx.unit.identity
+
+    def idn_reply(self) -> str:
+        """The ``*IDN?`` reply its row's unit gives, on its bench-checked firmware."""
         [row] = self.models
-        return Identity(row, self.serial, min(row.bench_checked))
+        return (
+            f"{row.idn_maker}, {row.idn_model}, {self.serial}, {min(row.bench_checked)}"
+        )
 
     def check_identity(self, reply: str) -> Identity:
         [row] = self.models

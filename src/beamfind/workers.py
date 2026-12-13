@@ -743,9 +743,12 @@ class SequenceContext:
             )
 
     def _check_identity(self, form: Form, kind: Literal["set", "query"]) -> None:
-        """Until identity has passed on this connection, only PASSIVE queries go out:
-        nothing that changes the instrument (Design 5.2)."""
-        if self._worker._identified or self._identity_delegated:
+        """Until an ``*IDN?`` reply has been accepted on this connection (the
+        identity record), only PASSIVE queries go out: nothing that changes the
+        instrument (Design 5.2). That holds on every route: a bench_safe item whose
+        identity is delegated goes to the driver's emergency_off, which identifies
+        the device before its first write."""
+        if self._worker._identified and self.unit.identity is not None:
             return
         if kind == "query" and form.effect is Effect.PASSIVE:
             return
@@ -1746,8 +1749,7 @@ class InstrumentWorker:
                 ctx._stage = "identify"
                 with ctx._as_worker():
                     identity = self._driver.identify(ctx)
-                self.state.identity = identity
-                self._identified = True
+                self._confirm_identity(identity)
                 # Identified: OK, from ABSENT, from WEDGED (this call's reopen
                 # attempt), and from whatever an item racing start-up left. Start-up
                 # itself stays INITIALIZING until it ends. A quarantined unit never
@@ -1941,6 +1943,22 @@ class InstrumentWorker:
             return
         self.state.identity = identity
         self._identified = True
+
+    def _confirm_identity(self, identity: Identity | None) -> None:
+        """After the driver's identify: the connection counts as identified only if
+        the latest ``*IDN?`` reply on it was accepted (the record, which only
+        ``_observe_identity`` sets) and identify returned that same identity.
+        Anything else is refused, with nothing written."""
+        record = self.state.identity
+        if self._identified and record is not None and identity == record:
+            return
+        self._unidentify()
+        latest = "wasn't accepted" if record is None else f"names {record!r}"
+        raise Refused(
+            f"{self.unit.name}'s identity wasn't confirmed on this connection: its"
+            f" driver's identify gave {identity!r}, but the latest *IDN? reply"
+            f" {latest}; nothing was written"
+        )
 
     def _unidentify(self) -> None:
         """No accepted identity on this connection: the record goes, and nothing more
