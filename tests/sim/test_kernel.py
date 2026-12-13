@@ -7,9 +7,12 @@
   data, error -110``, bench 2026-12-13 13:10Z and 13:36Z), where the 2230's
   endpoint stalled (EPIPE). A device that fails writes its own way defines
   ``bulk_out_fault()``.
+- A read asks the device for a transfer of up to so many bytes (USBTMC's
+  REQUEST_DEV_DEP_MSG_IN carries the size). A device that paces its replies, as the
+  scope sends a waveform, defines ``on_read_request(size)`` to hear it.
 
-A device that defines neither, such as Sim2230 or ScriptedDevice, sees exactly what
-it saw before.
+A device that defines none of them, such as Sim2230 or ScriptedDevice, sees exactly
+what it saw before.
 """
 
 import errno
@@ -138,3 +141,35 @@ def test_a_stalled_device_without_the_fault_hook_still_fails_with_epipe():
     port = SimKernelPort(dev, clock=clock.monotonic, sleep=clock.sleep)
     with pytest.raises(BrokenPipeError):
         port.write(b"*IDN?\n")
+
+
+class SizedDevice(ScriptedDevice):
+    """A ScriptedDevice that notes the size each read asks for, and whether its reply
+    was still coming then."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.requests: list[tuple[int, bool]] = []
+
+    def on_read_request(self, size: int) -> None:
+        self.requests.append((size, self.reply_pending()))
+
+
+def test_each_read_tells_the_device_its_size_before_waiting():
+    clock = FakeClock()
+    dev = SizedDevice({b"WAVF?\n": [(b"abcdef\n", True, 0.5)]}, clock=clock.monotonic)
+    port = SimKernelPort(dev, clock=clock.monotonic, sleep=clock.sleep)
+    port.write(b"WAVF?\n")
+    assert port.read(4) == b"abcd"
+    assert port.read(100) == b"ef\n"
+    assert dev.requests == [(4, True), (100, False)]
+
+
+def test_a_read_that_times_out_or_finds_nothing_still_tells_its_size():
+    clock = FakeClock()
+    dev = SizedDevice({}, clock=clock.monotonic)
+    port = SimKernelPort(dev, clock=clock.monotonic, sleep=clock.sleep)
+    port.set_timeout(100)
+    with pytest.raises(TimeoutError):
+        port.read(64)
+    assert dev.requests == [(64, False)]

@@ -8,6 +8,10 @@ exercise the transport's real logic. What it models, and what it doesn't:
   reply the device sends as one transfer comes back in one read, however long; one it
   splits needs a read per transfer. (The kernel's 4 KiB bulk buffer is internal: it
   collects a whole transfer in one call.)
+  - The request carries the size (REQUEST_DEV_DEP_MSG_IN's TransferSize). A device
+    may define ``on_read_request(size)``, and the port then calls it at the start of
+    each read, before it waits, so a device that paces a long reply knows how big a
+    transfer the read is waiting for.
 - **The 2230's wedge:** a read with no reply ready or coming calls
   ``device.on_unanswered_read()`` and raises TimeoutError. A write while the device is
   stalled raises BrokenPipeError until ``clear()``. That is the 2230's behaviour on
@@ -76,8 +80,8 @@ class SimDevice(Protocol):
 
     Optional, so not declared here (the module docstring says when the port calls
     them): ``on_stale_discarded()``, called when the port throws away a transfer of
-    a late reply, and ``bulk_out_fault() -> int | None``, asked how each write
-    fares."""
+    a late reply; ``bulk_out_fault() -> int | None``, asked how each write fares;
+    and ``on_read_request(size)``, told each read's size before it waits."""
 
     gone: bool  # unplugged; tests set it, and clear it to plug the device back in
     # Wedged: the port's writes fail with EPIPE until clear(), unless the device
@@ -204,6 +208,9 @@ class SimKernelPort(KernelPort):
     def read(self, size: int) -> bytes:
         self.read_calls += 1
         self._check()
+        requested = getattr(self.device, "on_read_request", None)
+        if requested is not None:
+            requested(size)
         end = self.clock() + self.timeout_ms / 1000
         self._wait_while_coming(end)
         transfer = self.device.next_transfer(size)
