@@ -880,6 +880,26 @@ async def test_command_query_reports_errors_found_before_the_call(app):
     assert result.structured_content["errors"] == []
 
 
+async def test_command_query_surfaces_a_refused_identity(app):
+    """A direct *IDN? whose reply no longer names the bench file's unit: the call's
+    error is the identity refusal, naming the field that failed, and nothing is
+    written after the refused reply."""
+    await settle(app)
+    sim = app.sims["supply"]
+    worker = app.workers["supply"]
+    expected = worker.unit.instrument_serial
+    sim.serial = "7654321"
+    mark = len(sim.received)
+    result = await call(app, "command_query", query("supply", "*IDN?"))
+    assert result.is_error
+    message = text(result)
+    assert f"serial: expected {expected!r}, found '7654321'" in message, message
+    assert "command: *IDN?" in message
+    sent = sim.received[mark:]
+    assert writes(sent[sent.index("*IDN?") + 1 :]) == []
+    assert worker.state.identity is None
+
+
 # command_set (brief)
 
 

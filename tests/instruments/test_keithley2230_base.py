@@ -1944,12 +1944,14 @@ async def test_recover_rejects_identity_after_later_direct_idn(make_rig, idn_rep
                 rig.sim.ignore_next("*IDN?")
             else:
                 rig.sim.serial = "9999999"
-            reply = ctx.direct(parsed)
-            assert reply.strip() != initial_identity
+            if idn_reply == "no reply":
+                ctx.direct(parsed)  # AmbiguousIO
+            # A refused reply is the query's error; the sequence reads on.
+            with pytest.raises(ToolError, match=r"command: \*IDN\?"):
+                ctx.direct(parsed)
             rig.sim.ignore_next("OUTPUT?")
             ctx.query("output.state")
 
-    initial_identity = sim2230.IDN
     with pytest.raises(AmbiguousIO):
         await rig.run(sequence, writes=False)
     assert rig.state.generation == generation

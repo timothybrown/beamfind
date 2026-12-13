@@ -490,16 +490,18 @@ async def test_a_refused_identity_recheck_unidentifies_the_connection(make_rig):
     idn = parse(rig.worker._catalog, "*IDN?")
     other = IDN.replace(b"1234567", b"7654321")
     rig.device.script[b"*IDN?\n"] = [(other, True)]
-    replies = []
+    refused = []
 
     def recheck_then_write(ctx):
-        replies.append(ctx.direct(idn))  # a direct query still gets its reply
+        with pytest.raises(ToolError, match="7654321") as caught:
+            ctx.direct(idn)  # the refusal is the query's error
+        refused.append(caught.value)
         ctx.send("source.voltage", {"volts": 1})
 
     received = len(rig.device.received)
     with pytest.raises(Refused, match="identity"):
         await rig.run(recheck_then_write)
-    assert replies == [other.decode().rstrip("\n")]
+    assert len(refused) == 1 and refused[0].command == "*IDN?"
     assert state.identity is None
     assert rig.device.received[received:] == [b"*IDN?\n"]
     # The next write identifies again before sending anything.

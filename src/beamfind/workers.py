@@ -30,7 +30,8 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   replaces (``driver.check_identity``). An ``*IDN?`` read that doesn't end in an
   accepted reply (refused, unusable, oversized, no reply, past its deadline) drops
   the record and leaves the connection unidentified, so nothing more is written on
-  it until a fresh reply is accepted. A new connection starts with none.
+  it until a fresh reply is accepted; a refused reply is the query's error. A new
+  connection starts with none.
   ``driver.on_connect`` runs once per generation, before the
   first item that isn't a bench_safe item. A bench_safe item on a quarantined or
   wedged unit runs neither: its driver's ``emergency_off`` clears the device and
@@ -1927,10 +1928,12 @@ class InstrumentWorker:
         identify, a direct query, recovery's or emergency_off's. Accepted, it
         replaces the identity record and identifies the connection: the only way
         either is set. Refused (any failure of the check counts), the connection is
-        unidentified (``_unidentify``)."""
+        unidentified (``_unidentify``) and the refusal is raised, so the call fails
+        with it, naming the fields that failed, rather than with what that leaves
+        refused."""
         try:
             identity = self._driver.check_identity(reply)
-        except Exception as e:  # noqa: BLE001 - any failure refuses the identity
+        except Exception as e:
             if self._identified:  # an identify that fails reports itself
                 log.warning(
                     "%s: *IDN? read %r, which its identity check refuses (%s): the"
@@ -1940,7 +1943,7 @@ class InstrumentWorker:
                     _describe(e),
                 )
             self._unidentify()
-            return
+            raise
         self.state.identity = identity
         self._identified = True
 
