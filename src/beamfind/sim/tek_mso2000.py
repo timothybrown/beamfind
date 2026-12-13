@@ -86,11 +86,15 @@ NOT_ACTIVE = 2244  # "Source waveform is not active; <the query>"
 # Standard Event Status Register bits (p. 3-2).
 QYE, DDE, EXE, CME, PON = 0x04, 0x08, 0x10, 0x20, 0x80
 
-# How long a reply takes to be ready, by the long form of its header: SET? 3.2 s
-# (bench 2026-12-13 13:06Z), HARDCOPY START up to 1.7 s (bench 2026-12-09).
-REPLY_DELAY_S = {"SET": 3.2, "HARDCOPY": 1.7}
-RESTORE_SILENCE_S = 10.5  # a learn string with its *RST (bench 2026-12-13 13:30Z)
-RESTORE_SILENCE_NO_RST_S = 8.7  # without it
+# How long a reply takes to be ready, by the long form of its header, the slowest
+# the bench saw: SET? 3.22 s (2.9 to 3.21 s, bench 2026-12-13 12:52Z to 16:20Z),
+# HARDCOPY START 1.7 s (bench 2026-12-09).
+REPLY_DELAY_S = {"SET": 3.22, "HARDCOPY": 1.7}
+# The silence after a restore, the slowest the bench saw: 10.74 s with the learn
+# string's *RST (10.44 to 10.74 s, the slowest restoring into running, 13:06Z) and
+# 8.74 s without it (13:30Z).
+RESTORE_SILENCE_S = 10.74
+RESTORE_SILENCE_NO_RST_S = 8.74
 STALL_S = 60  # stall_after's real-time sleep
 
 PNG_SIZE = (480, 234)  # the display's resolution (bench 2026-12-13 13:33Z)
@@ -207,21 +211,23 @@ SIM_ASSUMPTIONS: list[str] = [
         "SET?: a short-form learn string of about 9 kB starting *RST;:ACQ:STOPA"
         " <stop-after>;STATE <0|1>;, with compound headers and no :SET, carrying"
         " :HEAD, :LOC and :ALI, with the same headers read stopped or running, in"
-        " about 3.2 s. The sim's string holds only the settings it models, in the"
-        " bench's order and spellings. Settled on the bench (2026-12-13 13:06Z)."
+        " 2.9 to 3.21 s (the sim takes 3.22 s). The sim's string holds only the"
+        " settings it models, in the bench's order and spellings. Settled on the"
+        " bench (2026-12-13 13:06Z)."
     ),
     (
         "Restore: a learn string sent back with a leading :SET is refused whole"
         " (event 100, ESR 32, nothing applied, an answer at once). Sent as read it"
-        " applies, and nothing answers for 10.5 s with the *RST or 8.7 s without;"
+        " applies, and nothing answers for 10.4 to 10.7 s with the *RST or 8.7 s"
+        " without (the sim takes the slowest seen, 10.74 s and 8.74 s);"
         " one carrying STATE 0 leaves the scope stopped with the same record and"
         " count, unlocked when it carries :LOC NON, with no events; one carrying"
         " STATE 1 comes back running. Settled on the bench (2026-12-13 13:06Z and"
         " 13:30Z)."
     ),
     (
-        "Restore details: the 10.5 s silence follows any message with *RST in it,"
-        " the 8.7 s one a message without *RST that sets every header of the sim's"
+        "Restore details: the longer silence follows any message with *RST in it,"
+        " the shorter one a message without *RST that sets every header of the sim's"
         " learn string; other messages bring none. Messages during the silence take"
         " effect at once and their replies come when it ends. A *RST resets the"
         " modelled settings to a new sim's, and leaves the run state, the record,"
