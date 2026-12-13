@@ -963,13 +963,80 @@ def test_nr3_render_refuses_what_parse_would(scope_cat, value, error):
         render(scope_cat.entry("horizontal.scale").set, {"seconds": value})
 
 
-def test_nr3_render_checks_the_limits_on_what_it_sends():
-    """render re-parses its own text, so the limits apply to the value sent: here
-    1.23456789 is within the maximum, but it goes out as 1.234568, which isn't."""
+def accepts(cat: Catalog, value: float) -> tuple[bool, bool]:
+    """Whether render accepts ``value`` for SCALE, and whether parse accepts it
+    written as Python writes it."""
+    outcomes = []
+    for attempt in (
+        lambda: render(cat.entry("horizontal.scale").set, {"seconds": value}),
+        lambda: parse(cat, f"HOR:SCA {value!r}"),
+    ):
+        try:
+            attempt()
+            outcomes.append(True)
+        except CommandRefused:
+            outcomes.append(False)
+    return outcomes[0], outcomes[1]
+
+
+@pytest.mark.parametrize(
+    "value,accepted",
+    [
+        (1000.0004, True),  # sent as 1.000000E+03, the maximum
+        (1000.0006, False),  # sent as 1.000001E+03
+        (9.9999996e-10, True),  # sent as 1.000000E-09, the minimum
+        (9.999994e-10, False),  # sent as 9.999994E-10
+        (1000.0001, True),
+        (1e-9, True),
+    ],
+)
+def test_nr3_rounds_to_what_is_sent_before_the_limits(scope_cat, value, accepted):
+    """Fix round 1: like a plain number's quantizing, an NR3 value is rounded to the
+    seven significant digits sent before its limits are checked, by parse and render
+    alike, and the value parsed is the value sent."""
+    assert accepts(scope_cat, value) == (accepted, accepted)
+    if accepted:
+        sent = render(scope_cat.entry("horizontal.scale").set, {"seconds": value})
+        assert sent == f"HORIZONTAL:SCALE {format(value, '.6E')}"
+        parsed = parse(scope_cat, f"HOR:SCA {value!r}").args["seconds"]
+        assert parsed == float(sent.split(" ")[1])
+        assert render(scope_cat.entry("horizontal.scale").set, {"seconds": parsed}) == (
+            sent
+        )
+
+
+def test_nr3_parse_and_render_agree_near_the_limits():
+    """Over values a few parts in 10^8 either side of each limit, including a
+    limit with more digits than are sent."""
+    for cat, limits in [
+        (with_scale(), (1e-9, 1000.0)),
+        (with_scale(max=1.23456789), (1.23456789,)),
+    ]:
+        for limit in limits:
+            outcomes = set()
+            for step in range(-120, 121):
+                value = limit * (1 + step * 1e-8)
+                render_ok, parse_ok = accepts(cat, value)
+                assert render_ok == parse_ok, (limit, value)
+                outcomes.add(render_ok)
+            assert outcomes == {True, False}, limit  # both sides of the limit
+
+
+def test_nr3_limit_messages_tell_the_value_from_the_limit():
+    """Fix round 1: the value is shown as it is sent, and the limit in full, so
+    they never read the same."""
     cat = with_scale(max=1.23456789)
-    assert parse(cat, "HOR:SCA 1.23456789").args == {"seconds": 1.23456789}
-    with pytest.raises(CommandRefused, match="above the maximum"):
+    reason = refused(cat, "HOR:SCA 1.23456789").reason
+    assert reason == "seconds: 1.234568E+00 s is above the maximum, 1.23456789 s"
+    with pytest.raises(CommandRefused) as e:
         render(cat.entry("horizontal.scale").set, {"seconds": 1.23456789})
+    assert e.value.reason == reason
+    assert refused(with_scale(), "HOR:SCA 1000.0006").reason == (
+        "seconds: 1.000001E+03 s is above the maximum, 1.000000E+03 s"
+    )
+    assert refused(with_scale(), "HOR:SCA 9.999994e-10").reason == (
+        "seconds: 9.999994E-10 s is below the minimum, 1.000000E-09 s"
+    )
 
 
 @pytest.mark.parametrize(
@@ -983,8 +1050,9 @@ def test_nr3_render_checks_the_limits_on_what_it_sends():
         ("HOR:SCA .5e-3", 0.0005),
         ("HOR:SCA 5.", 5.0),
         ("HOR:SCA 7", 7.0),
-        # It keeps its float: six decimals would make this 0.
-        ("HOR:SCA 4.0000004E-9", 4.0000004e-9),
+        # Rounded to the seven digits sent; six decimals would make it 0.
+        ("HOR:SCA 4.0000004E-9", 4e-9),
+        ("HOR:SCA 1.23456789E-6", 1.234568e-6),
     ],
 )
 def test_nr3_argument_parses_exponents(scope_cat, text, seconds):

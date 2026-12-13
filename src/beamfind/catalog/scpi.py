@@ -5,8 +5,9 @@
 apply ``internal`` and ``refuse_when`` (``refusal``). ``render`` writes what is sent.
 
 Numbers are plain decimals, quantized to six places and sent in fixed point, unless
-their argument is marked ``nr3``: then they may have an exponent, keep their float, and
-are sent in NR3 with seven significant digits (``4.000000E-09``).
+their argument is marked ``nr3``: then they may have an exponent, and are rounded to
+seven significant digits and sent in NR3 (``4.000000E-09``). Either way the limits are
+checked on the rounded value, the one sent, so parse and render agree.
 """
 
 import difflib
@@ -68,6 +69,11 @@ class CommandRefused(Exception):
 def quantize(value: float) -> float:
     """Rounded to 6 decimals. Adding 0.0 turns a negative zero into zero."""
     return round(value, 6) + 0.0
+
+
+def quantize_nr3(value: float) -> float:
+    """Rounded to the 7 significant digits NR3 is sent with; no negative zero."""
+    return float(_nr3(value)) + 0.0
 
 
 def parse(catalog: Catalog, text: str) -> ParsedCommand:
@@ -243,7 +249,7 @@ def _value(arg: Argument, text: str) -> Any:
                     " with an exponent if you like (4E-9); no MAX, MIN, DEF, UP, DOWN or"
                     " suffixes"
                 )
-            value = float(text) + 0.0  # kept as it is; + 0.0 makes -0 zero
+            value = quantize_nr3(float(text))
             if not math.isfinite(value):
                 raise CommandRefused(f"{arg.name}: {_shown(text)} is too large")
             _check_range(arg, value)
@@ -307,14 +313,14 @@ def _value(arg: Argument, text: str) -> Any:
 
 def _check_range(arg: Argument, value: float) -> None:
     unit = f" {arg.unit}" if arg.unit else ""
-    shown = _nr3 if _is_nr3(arg) else _decimal
+    shown, limit = (_nr3, _nr3_limit) if _is_nr3(arg) else (_decimal, _decimal)
     if arg.min is not None and value < arg.min:
         raise CommandRefused(
-            f"{arg.name}: {shown(value)}{unit} is below the minimum, {shown(arg.min)}{unit}"
+            f"{arg.name}: {shown(value)}{unit} is below the minimum, {limit(arg.min)}{unit}"
         )
     if arg.max is not None and value > arg.max:
         raise CommandRefused(
-            f"{arg.name}: {shown(value)}{unit} is above the maximum, {shown(arg.max)}{unit}"
+            f"{arg.name}: {shown(value)}{unit} is above the maximum, {limit(arg.max)}{unit}"
         )
 
 
@@ -344,6 +350,12 @@ def _decimal(value: float) -> str:
 def _nr3(value: float) -> str:
     """In NR3 with seven significant digits: ``4.000000E-09``. Never a negative zero."""
     return format(value + 0.0, ".6E")
+
+
+def _nr3_limit(limit: float) -> str:
+    """A limit in NR3, or in full if it has more digits than NR3 sends, so that a
+    refused value never reads the same as its limit."""
+    return _nr3(limit) if quantize_nr3(limit) == limit else repr(limit + 0.0)
 
 
 def _infix_text(form: Form, name: str, value: object) -> str:
