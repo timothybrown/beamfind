@@ -411,8 +411,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " and it reaches 1 in Sample, or the average count in Average, within half"
         " a second. A forced Single counts the same way; in Average each"
         " acquisition, forced or triggered, adds one; running, the scope counts"
-        " each acquisition, and a stop keeps the count. Settled on the bench"
-        " (2026-12-13 12:52Z, 13:29Z and 16:18Z)."
+        " each acquisition, and a stop keeps the count. A count still to come"
+        " when the next RUN arrives can land after it, before the RUN's zeroing"
+        " takes it to 0 ([0.115, SAV, 0], [0.179, SAV, 1], [0.458, SAV, 0]). Settled"
+        " on the bench (2026-12-13 12:52Z, 13:29Z, 13:30Z and 16:18Z)."
     ),
     (
         "Trigger states: a Single reads ARMED while it fills the pre-trigger part,"
@@ -504,7 +506,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Stops and runs: any stop during an acquisition, in any state, leaves a new"
         " incomplete record whose codes are all -128 (the bench stopped only in"
-        " READY, and the report kept only the first codes);"
+        " READY, and the report kept only the first codes); a RUN's or a change's"
+        " zeroing drops a count still to come only if it is due after the zeroing,"
+        " and a restore drops only a zeroing still to come;"
         " running, each acquisition is counted, but a roll run's count stays at 1"
         " (the bench read 1 while rolling). Not yet settled on the bench."
     ),
@@ -1412,10 +1416,10 @@ class SimMSO2000(SimDevice):
 
     def _count_at(self, t: float, value: int, *, supersede: bool = False) -> None:
         """NUMACq reads ``value`` from ``t``. A zeroing ``supersede``s the counts
-        still to come, which it happened after."""
+        still to come after ``t``; one due before still lands, and the zeroing
+        then takes it to 0 (bench 13:30Z)."""
         if supersede:
-            self._apply_counts(self.clock())
-            self._counts = []
+            self._counts = [c for c in self._counts if c[0] <= t]
         self._counts.append((t, value))
 
     def _apply_counts(self, now: float) -> None:
@@ -1529,8 +1533,7 @@ class SimMSO2000(SimDevice):
         sets = {u.long for u in units if u.long is not None and not u.query}
         self._in_restore = "*RST" in sets or self._learn_paths <= sets
         if self._in_restore:  # a zeroing still to come doesn't come (bench 13:30Z)
-            self._apply_counts(self.clock())
-            self._counts = []
+            self._counts = [c for c in self._counts if c[1] != 0]
         try:
             replies, delay, rate, applied = self._run_units(units)
         finally:
