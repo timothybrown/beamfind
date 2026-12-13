@@ -77,8 +77,10 @@ _PATTERN = re.compile(
 )
 _NODE = re.compile(rf"(\[)?:?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
-# Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0").
-_VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*")
+# Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0") and
+# then parts in capitals and digits after underscores ("COMPOSITE_YT"), which both forms
+# keep; or they are digits alone ("100000").
+_VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*(?:_[A-Z0-9]+)*|[0-9]+")
 _INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
 WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
 _WIRE_TEXT = re.compile(r"[!-~]+")  # printable ASCII without spaces
@@ -168,7 +170,7 @@ class _Model(BaseModel):
 
 
 class ArgType(StrEnum):
-    NUMBER = auto()  # a plain decimal number, quantized
+    NUMBER = auto()  # a plain decimal number, quantized; with nr3, NR1, NR2 or NR3
     INT = auto()
     BOOL = auto()  # ON, OFF, 1 or 0; sent as ON or OFF
     ENUM = auto()  # one of `values`, in its short or long form
@@ -184,6 +186,10 @@ class Argument(_Model):
     max: Finite | None = None
     values: list[str] | None = None
     safety: bool = False
+    # Written in NR3 (4.000000E-09) and parsed with exponents allowed, for a number
+    # too small for six decimals, such as a scope's seconds per division. Only for a
+    # number that doesn't bear on safety.
+    nr3: bool = False
     optional: bool = False
     max_len: int | None = None
 
@@ -197,7 +203,8 @@ class Argument(_Model):
             if not _VALUE.fullmatch(value):
                 raise ValueError(
                     f"{value!r} isn't a value: write capitals (the short form),"
-                    " then lower-case letters, then digits"
+                    " then lower-case letters, then digits, then any _PARTS in"
+                    " capitals and digits; or digits alone"
                 )
             for form in {short_form(value), value.upper()}:
                 first = owners.setdefault(form, i)
@@ -218,6 +225,12 @@ class Argument(_Model):
             raise ValueError(f"a safety argument is a number or int, not {self.type}")
         if self.safety and (self.min is None or self.max is None):
             raise ValueError("a safety argument needs both min and max")
+        if self.nr3 and self.type is not ArgType.NUMBER:
+            raise ValueError(f"nr3 is only for number arguments, not {self.type}")
+        if self.nr3 and self.safety:
+            raise ValueError(
+                "a safety argument takes plain decimal numbers only, so it can't be nr3"
+            )
         return self
 
 
@@ -367,7 +380,9 @@ class Catalog(_Model):
                 raise ValueError(f"duplicate entry ID {entry.id!r}")
             by_id[entry.id] = entry
             for kind, form in _forms(entry):
-                first = wires.setdefault((kind, form.wire), entry.id)
+                # Headers aren't case-sensitive, so wires that differ only in case
+                # are the same command.
+                first = wires.setdefault((kind, form.wire.upper()), entry.id)
                 if first != entry.id:
                     raise ValueError(
                         f"{first} and {entry.id} have the same {kind} wire {form.wire!r}"
@@ -386,14 +401,21 @@ class Catalog(_Model):
 
     def _check_parses_back(self, entry: Entry, kind: str, form: Form) -> None:
         """The wire spells its own pattern in long form, and a form that can be sent
-        matches no other entry, so parsing its wire finds this entry and form."""
+        matches no other entry, so parsing its wire finds this entry and form.
+
+        The wire may be in any case, such as Tek's capitals for the short form
+        (``HORizontal:RECOrdlength?``): it is sent as written, and its upper case is
+        what is compared with the long form.
+        """
         for filled in _infix_samples(entry.infixes):
             header = WIRE_INFIX.sub(lambda m, f=filled: str(f[m[1]]), form.wire)
+            if header.isascii():  # beyond ASCII, upper case can make ASCII: "ſ" → "S"
+                header = header.upper()
             words = header.removesuffix("?").split(":")
             if match_pattern(entry.pattern, words, long_only=True) != filled:
                 raise ValueError(
                     f"{entry.id}: the {kind} wire {form.wire!r} doesn't spell"
-                    f" {entry.pattern} in long form, upper case"
+                    f" {entry.pattern} in long form (in any case)"
                 )
             if entry.refused is not None or form.refused is not None:
                 continue

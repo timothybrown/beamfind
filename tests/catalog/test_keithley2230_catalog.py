@@ -609,6 +609,32 @@ def test_out_of_range(cat, text):
     refused(cat, text)
 
 
+def test_no_argument_takes_nr3(cat):
+    """NR3 is for the scope (Plan 2, Task 1): every 2230 number stays fixed decimal."""
+    assert not [arg.name for _, _, form in forms(cat) for arg in form.args if arg.nr3]
+
+
+@pytest.mark.parametrize(
+    "entry_id,args,wire",
+    [
+        ("source.voltage.step", {"volts": 0.1}, "VOLTAGE:STEP 0.1"),
+        ("source.voltage.step", {"volts": 30}, "VOLTAGE:STEP 30"),
+        ("source.voltage.step", {"volts": 12.3456789}, "VOLTAGE:STEP 12.345679"),
+        ("source.voltage.step", {"volts": 4e-7}, "VOLTAGE:STEP 0"),
+        ("source.voltage.step", {"volts": 6e-7}, "VOLTAGE:STEP 0.000001"),
+        ("source.current.step", {"amps": 0.0099999996}, "CURRENT:STEP 0.01"),
+        ("source.current.step", {"amps": 0.123456789}, "CURRENT:STEP 0.123457"),
+    ],
+)
+def test_2230_step_stays_fixed_decimal(cat, entry_id, args, wire):
+    assert render(cat.entry(entry_id).set, args) == wire
+
+
+@pytest.mark.parametrize("text", ["VOLT:STEP 1E-1", "CURR:STEP 1e-2", "VOLT:STEP MAX"])
+def test_2230_step_still_refuses_exponents(cat, text):
+    assert "plain decimal number" in refused(cat, text).reason
+
+
 # The coverage matrix (tools/coverage.py)
 
 

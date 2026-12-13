@@ -3,6 +3,10 @@
 ``parse`` is strict on purpose: a misspelt short form (``INST:COMB?``) once wedged the
 2230. It finds the entry and form a text names and checks its arguments; the callers
 apply ``internal`` and ``refuse_when`` (``refusal``). ``render`` writes what is sent.
+
+Numbers are plain decimals, quantized to six places and sent in fixed point, unless
+their argument is marked ``nr3``: then they may have an exponent, keep their float, and
+are sent in NR3 with seven significant digits (``4.000000E-09``).
 """
 
 import difflib
@@ -27,6 +31,7 @@ Kind = Literal["set", "query"]
 
 _PRINTABLE = re.compile(r"[ -~]*")
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
+_NR3 = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")  # NR1, NR2 or NR3
 _INT = re.compile(r"[+-]?\d+")
 _STRING = re.compile(r'"((?:[^"]|"")*)"|\'((?:[^\']|\'\')*)\'')
 _BOOLS = {"ON": True, "1": True, "OFF": False, "0": False}
@@ -230,6 +235,19 @@ def _arguments(typed: str, form: Form, text: str) -> dict[str, Any]:
 def _value(arg: Argument, text: str) -> Any:
     """The value of one argument as written; CommandRefused if it isn't one."""
     match arg.type:
+        case ArgType.NUMBER if _is_nr3(arg):
+            unit = f" in {arg.unit}" if arg.unit else ""
+            if not _NR3.fullmatch(text):
+                raise CommandRefused(
+                    f"{arg.name}: {_shown(text)!r} isn't a number{unit}: write digits,"
+                    " with an exponent if you like (4E-9); no MAX, MIN, DEF, UP, DOWN or"
+                    " suffixes"
+                )
+            value = float(text) + 0.0  # kept as it is; + 0.0 makes -0 zero
+            if not math.isfinite(value):
+                raise CommandRefused(f"{arg.name}: {_shown(text)} is too large")
+            _check_range(arg, value)
+            return value
         case ArgType.NUMBER:
             unit = f" in {arg.unit}" if arg.unit else ""
             if not _NUMBER.fullmatch(text):
@@ -289,13 +307,14 @@ def _value(arg: Argument, text: str) -> Any:
 
 def _check_range(arg: Argument, value: float) -> None:
     unit = f" {arg.unit}" if arg.unit else ""
+    shown = _nr3 if _is_nr3(arg) else _decimal
     if arg.min is not None and value < arg.min:
         raise CommandRefused(
-            f"{arg.name}: {_decimal(value)}{unit} is below the minimum, {_decimal(arg.min)}{unit}"
+            f"{arg.name}: {shown(value)}{unit} is below the minimum, {shown(arg.min)}{unit}"
         )
     if arg.max is not None and value > arg.max:
         raise CommandRefused(
-            f"{arg.name}: {_decimal(value)}{unit} is above the maximum, {_decimal(arg.max)}{unit}"
+            f"{arg.name}: {shown(value)}{unit} is above the maximum, {shown(arg.max)}{unit}"
         )
 
 
@@ -311,9 +330,20 @@ def _shown(text: str) -> str:
     return text if len(text) <= _SHOWN_CHARS else text[:_SHOWN_CHARS] + "…"
 
 
+def _is_nr3(arg: Argument) -> bool:
+    """Whether its numbers are NR3. Never a safety argument's, even one marked nr3
+    after its catalog was checked: those stay plain decimals."""
+    return arg.nr3 and not arg.safety
+
+
 def _decimal(value: float) -> str:
     """Quantized, in fixed decimal, with trailing zeros trimmed."""
     return f"{quantize(value):.6f}".rstrip("0").rstrip(".")
+
+
+def _nr3(value: float) -> str:
+    """In NR3 with seven significant digits: ``4.000000E-09``. Never a negative zero."""
+    return format(value + 0.0, ".6E")
 
 
 def _infix_text(form: Form, name: str, value: object) -> str:
@@ -334,7 +364,7 @@ def _render_value(arg: Argument, value: object) -> str:
         case ArgType.NUMBER if isinstance(value, int | float) and not isinstance(
             value, bool
         ):
-            text = _decimal(value)
+            text = _nr3(_float(arg, value)) if _is_nr3(arg) else _decimal(value)
         case ArgType.INT if type(value) is int:
             text = str(value)
         case ArgType.BOOL if isinstance(value, bool):
@@ -347,3 +377,10 @@ def _render_value(arg: Argument, value: object) -> str:
             raise TypeError(f"{arg.name} is {arg.type}, not {value!r}")
     _value(arg, text)  # refuses what parse would refuse, limits included
     return text
+
+
+def _float(arg: Argument, value: float) -> float:
+    try:
+        return float(value)
+    except OverflowError:  # an int too large for a float
+        raise CommandRefused(f"{arg.name}: the value is too large") from None
