@@ -393,6 +393,7 @@ def test_set_is_a_short_form_learn_string(scope):
     paths = resolve(learn)
     assert {":HEAD", ":LOC", ":ALI", ":ACQ:STATE"} <= set(paths)
     assert ";:HEAD 0;:LOC NON;" in learn and ";:ALI 0;" in learn
+    assert ";:CH3:POS -2.0000;:CH4:POS -60.0000E-3;:CH1:SCA " in learn
     assert ":SET" not in learn
 
 
@@ -564,6 +565,33 @@ def test_waveform_queries_answer_as_slowly_as_the_bench(scope, query, seconds):
     assert scope.sim.next_transfer(65536) is None
     scope.clock.sleep(0.01)
     assert scope.sim.next_transfer(65536) is not None
+
+
+def test_yoff_follows_the_channels_position(scope):
+    # Bench 2026-12-13 13:06Z: with CH3 at -2 divisions and CH4 at -0.06 (the learn
+    # string's :CH3:POS and :CH4:POS), YOFf read -50.0000 and -1.5000 at width 1:
+    # the position in digitizing levels, 25 a division (6400 at width 2, by the
+    # same rule as YMUlt's).
+    assert scope.ask("CH3:POSition?") == "-2.0000"
+    assert scope.ask("CH4:POSition?") == "-60.0000E-3"
+    assert scope.ask("WFMOutpre:YOFf?") == "-1.5000"  # DATa:SOUrce CH4
+    scope.send("SELect:CH3 ON")
+    scope.send("DATa:SOUrce CH3")
+    assert scope.ask("WFMOutpre:YOFf?") == "-50.0000"
+    scope.send("DATa:WIDth 2")
+    assert scope.ask("WFMOutpre:YOFf?") == "-12.8000E+3"
+    scope.send("CH3:POSition 1.3")
+    scope.send("DATa:WIDth 1")
+    assert scope.ask("CH3:POSition?") == "1.3000"
+    assert scope.ask("WFMOutpre:YOFf?") == "32.5000"
+
+
+def test_position_is_held_to_four_divisions(scope):
+    # p. 2-103: from -4 to 4 divisions.
+    scope.send("CH1:POSition 7")
+    assert scope.ask("CH1:POSition?") == "4.0000"
+    scope.send("CH1:POS -9")
+    assert scope.ask("CH1:POS?") == "-4.0000"
 
 
 def test_waveform_with_an_unavailable_composition_replies(scope):

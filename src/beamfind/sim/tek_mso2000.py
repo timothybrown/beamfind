@@ -111,6 +111,10 @@ MAX_SAMPLE_RATE = 1e9  # caps the 1.25x record at fast timebases (Record length)
 TIME_SCALE_RANGE = (2e-9, 100.0)  # s/div (p. 2-170)
 VOLTS_RANGE = (2e-3, 5.0)  # V/div at 1x (5 V: bench 2026-12-09; 2 mV: 12:52Z)
 HOLDOFF_RANGE = (20e-9, 8.0)  # p. 2-315
+POSITION_RANGE = (-4.0, 4.0)  # divisions (p. 2-103)
+# Digitizing levels a division, by the data width (8 bits: 25; 16 bits: 6400): the
+# bench's YMUlt is the scale over these, and its YOFf the position times them.
+LEVELS_PER_DIV = {1: 25, 2: 6400}
 TWENTY_MHZ = 20e6
 # Full bandwidth by the model number's third digit: x00x, x01x and x02x.
 BANDWIDTH_BY_DIGIT = {"0": 70e6, "1": 100e6, "2": 200e6}
@@ -171,7 +175,8 @@ SIM_ASSUMPTIONS: list[str] = [
         "Rounding: CH<x>:SCAle keeps three significant digits, truncated (p. 2-108),"
         " within 2 mV to 5 V a division at the probe's gain of 1 (5 V: the bench,"
         " 2026-12-09); time/div snaps to the nearest 1, 2, 4 step from 2 ns to 100 s;"
-        " holdoff is held to 20 ns to 8 s (p. 2-315); a bandwidth number rounds"
+        " holdoff is held to 20 ns to 8 s (p. 2-315), and a channel's position to"
+        " 4 divisions either way (p. 2-103); a bandwidth number rounds"
         " geometrically to 20 MHz or full. Offsets, levels and the delay are kept"
         " as sent. Not yet settled on the bench."
     ),
@@ -312,8 +317,9 @@ SIM_ASSUMPTIONS: list[str] = [
         "Waveform replies: WAVFrm? answers the 19 preamble fields in the bench's"
         " formats, the block and an LF; the WFMOutpre queries answer one field each."
         " The sim's preamble describes the channel's settings now, not the record's,"
-        " with YOFf 0 (vertical position isn't modelled); its codes are the record's"
-        " (zero before any), and those of an unavailable composition are the same."
+        " with YOFf the channel's position in digitizing levels, as the bench's CH3"
+        " and CH4 read (13:06Z); its codes are the record's (zero before any), and"
+        " those of an unavailable composition are the same."
         " DATa:COMPosition:AVAILable? reads COMPOSITE_YT,COMPOSITE_ENV in Sample, as"
         " on the bench, and SINGULAR_YT in Average (p. B-2). Not yet settled on the"
         " bench."
@@ -329,7 +335,8 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "A new sim: the settings the bench found (CH4 on at 5 V a division, CH1 to"
-        " CH3 off, 40 ms a division with a 100k record, an edge trigger on the line"
+        " CH3 off, CH3 and CH4 at -2 and -0.06 divisions, 40 ms a division with a"
+        " 100k record, an edge trigger on the line"
         " in Auto, rising, 20 ns holdoff, DATa:SOUrce CH4), the first channels of"
         " them for a smaller model; but stopped with no record, headers on, the"
         " panel unlocked and 401 queued. Not yet settled on the bench."
@@ -399,14 +406,15 @@ class ChannelState:
     bandwidth: float = 200e6  # Hz
     probe_type: str = NO_PROBE
     trigger_level: float = 0.0
+    position: float = 0.0  # divisions above the centre graticule
 
 
 # The settings a new sim starts with: the bench's, 2026-12-13 12:52Z, per channel.
 _FOUND_CHANNELS = (
     {"scale": 500e-3},
     {"scale": 2e-3, "coupling": "AC", "bandwidth": TWENTY_MHZ},
-    {"scale": 2.0, "trigger_level": 1.44},
-    {"on": True, "scale": 5.0, "trigger_level": 200e-3},
+    {"scale": 2.0, "trigger_level": 1.44, "position": -2.0},
+    {"on": True, "scale": 5.0, "trigger_level": 200e-3, "position": -60e-3},
 )
 
 
@@ -863,8 +871,8 @@ class SimMSO2000(SimDevice):
             nr3(delay - 5 * self.time_scale),
             "0",
             '"V"',
-            nr3(state.scale / (25 if width == 1 else 6400)),
-            nr3(0.0),
+            nr3(state.scale / LEVELS_PER_DIV[width]),
+            nr3(state.position * LEVELS_PER_DIV[width]),
             nr3(state.offset),
             self.data_composition,
             str(length),
@@ -925,6 +933,7 @@ class SimMSO2000(SimDevice):
             ("BAN", lambda s: nr3(s.bandwidth)),
             ("COUP", lambda s: s.coupling),
             ("OFFS", lambda s: nr3(s.offset)),
+            ("POS", lambda s: nr3(s.position)),
             ("SCA", lambda s: nr3(s.scale)),
         ):
             units += [f":{name}:{node} {value(chans[name])}" for name in names]
@@ -1108,6 +1117,14 @@ class SimMSO2000(SimDevice):
     def _offset(self, call: Call) -> str:
         call.none()
         return nr3(self.channels[call.channel].offset)
+
+    def _set_position(self, call: Call) -> None:
+        low, high = POSITION_RANGE
+        self.channels[call.channel].position = min(max(call.number(), low), high)
+
+    def _position(self, call: Call) -> str:
+        call.none()
+        return nr3(self.channels[call.channel].position)
 
     def _set_coupling(self, call: Call) -> None:
         self.channels[call.channel].coupling = call.keyword("AC", "DC", "GND")
