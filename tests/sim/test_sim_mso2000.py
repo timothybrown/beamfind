@@ -1073,7 +1073,9 @@ def test_single_reset_then_count_lag(scope):
     # Bench 2026-12-13 13:29Z, a line-triggered Single at 1 ms/div: [0.108, 1, SAV,
     # 1], [0.172, 1, SAV, 0], [0.792, 0, SAV, 0], and 1 half a second later. The
     # count drops before the end (as late as 0.46 s after the RUN, 13:30Z); when
-    # ACQ:STATE first reads 0 the count still reads 0, and 1 by 0.67 s later.
+    # ACQ:STATE first reads 0 the count still reads 0, and 1 half a second later.
+    # The sim counts 0.67 s after the end, later than the bench ever did (within
+    # about 0.53 to 0.62 s of the end, 13:29Z).
     setup(scope, source="LINE")
     scope.sim.acquire()
     start = run(scope)
