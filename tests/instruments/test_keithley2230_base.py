@@ -43,7 +43,6 @@ from beamfind.instruments.keithley2230 import (
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal
-from beamfind.sim import keithley2230 as sim2230
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
@@ -2049,11 +2048,10 @@ async def test_identify_writes_nothing_before_its_identity_is_confirmed(
     assert rig.state.identity is None
 
 
-async def test_identity_strips_a_space_before_the_line_end(make_rig, monkeypatch):
+async def test_identity_strips_a_space_before_the_line_end(make_rig):
     # The transport takes only the LF off a line reply, so the driver gets the
     # space (the audit log records the reply as it got it); each field is stripped.
-    monkeypatch.setattr(sim2230, "IDN", sim2230.IDN + " ")
-    rig = make_rig()
+    rig = make_rig(firmware="1.15-1.03 ")
     await rig.initialize()
     replies = [
         record["reply"]
@@ -2067,10 +2065,9 @@ async def test_identity_strips_a_space_before_the_line_end(make_rig, monkeypatch
     assert rig.state.identity.bench_checked
 
 
-async def test_recover_refuses_live_clear_on_other_firmware(make_rig, monkeypatch):
+async def test_recover_refuses_live_clear_on_other_firmware(make_rig):
     firmware = "1.16-1.03"
-    monkeypatch.setattr(sim2230, "IDN", sim2230.IDN.replace("1.15-1.03", firmware))
-    rig = make_rig()
+    rig = make_rig(firmware=firmware)
     await rig.initialize()
     # Identity accepts any firmware; the live clear's evidence names 1.15-1.03.
     [row] = Keithley2230.models

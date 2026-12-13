@@ -47,6 +47,8 @@ NO_ERROR = '0, "No error"'
 INVALID = '170, "Invalid command"'
 EXECUTION = '-200, "Execution error"'
 OUT_OF_RANGE = '-222, "Data out of range"'
+WRONG_TYPE = '140, "Wrong type of parameter(s)"'
+BAD_SUFFIX = '114, "Numeric suffix is invalid value"'
 # The catalog entries the 2230 driver sends (Tasks 15 and 16).
 DRIVER_ENTRIES = {
     "common.idn",
@@ -506,6 +508,18 @@ def test_idn_carries_the_serial_it_is_given(options, serial):
         f"Keithley instruments, 2230-30-1, {serial}, 1.15-1.03\n".encode(),
         True,
     )
+
+
+def test_idn_reports_the_model_and_firmware_given():
+    # The sim plays any model of the family on any firmware string, so the driver's
+    # identity checks and the untested notice can be tested against it.
+    sim = Sim2230(model="2220G-30-1", firmware="1.01-1.20", serial="1234567")
+    sim.handle(b"*IDN?\n")
+    assert sim.next_transfer(1024) == (
+        b"Keithley instruments, 2220G-30-1, 1234567, 1.01-1.20\n",
+        True,
+    )
+    assert (sim.model, sim.firmware) == ("2220G-30-1", "1.01-1.20")
 
 
 @pytest.mark.parametrize(
@@ -1383,6 +1397,102 @@ def test_apply_sets_and_selects(bench):
     assert sim.errors == []
 
 
+# --- Models ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("model", "volts_max", "amps_max"),
+    [
+        ("2220-30-1", {"CH1": 30.1, "CH2": 30.1}, {"CH1": 1.5, "CH2": 1.5}),
+        ("2220GJ-30-1", {"CH1": 30.1, "CH2": 30.1}, {"CH1": 1.5, "CH2": 1.5}),
+        (
+            "2230-30-1",
+            {"CH1": 30.1, "CH2": 30.1, "CH3": 6.1},
+            {"CH1": 1.5, "CH2": 1.5, "CH3": 5.0},
+        ),
+        (
+            "2230G-30-1",
+            {"CH1": 30.1, "CH2": 30.1, "CH3": 6.1},
+            {"CH1": 1.5, "CH2": 1.5, "CH3": 5.0},
+        ),
+    ],
+)
+def test_the_series_gives_the_channels(model, volts_max, amps_max):
+    # A 2220 name has CH1 and CH2, a 2230 name CH1 to CH3, each with the ranges the
+    # Ranges entry gives (SIM_ASSUMPTIONS).
+    sim = Sim2230(model=model)
+    assert sim.channel_names == tuple(volts_max)
+    assert tuple(sim.channels) == tuple(volts_max)
+    assert (sim.volts_max, sim.amps_max) == (volts_max, amps_max)
+    assert {ch: state.vlimit for ch, state in sim.channels.items()} == volts_max
+
+
+@pytest.mark.parametrize("model", ["2231A-30-3", "2280S-32-6", "", "30-1"])
+def test_a_model_outside_the_family_is_refused(model):
+    with pytest.raises(ValueError, match="2220 or 2230"):
+        Sim2230(model=model)
+
+
+def test_a_2220_has_two_channels():
+    # Two-channel models (SIM_ASSUMPTIONS): ALL replies carry two values; CH3 is an
+    # argument error, so a setting naming it has no effect, and a query naming it,
+    # or a numeric suffix of 3, gets no reply and wedges the sim until a clear.
+    bench = Bench(model="2220-30-1")
+    sim = bench.sim
+    sim.panel_set("CH1", volts=1.25)
+    sim.panel_set("CH2", volts=4)
+    bench.turn_on("CH1", "CH2")
+    assert sim.live() == {"CH1", "CH2"}
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == "1.25, 4"
+    assert bench.ask("FETCH:VOLTAGE? ALL") == "1.25, 4"
+    assert bench.ask("INSTRUMENT:SELECT?") == "CH2"
+    bench.send("INSTRUMENT:SELECT CH3")
+    assert bench.ask("INSTRUMENT:SELECT?") == "CH2"
+    assert bench.ask("SYSTEM:ERROR?") == WRONG_TYPE
+    wedges(bench.port(), sim, "MEASURE:VOLTAGE? CH3")
+    assert bench.ask("SYSTEM:ERROR?") == WRONG_TYPE
+    wedges(bench.port(), sim, "STATUS:OPERATION:INSTRUMENT:ISUMMARY3:CONDITION?")
+    assert bench.ask("SYSTEM:ERROR?") == BAD_SUFFIX
+    assert bench.ask("STATUS:OPERATION:INSTRUMENT:ISUMMARY2:CONDITION?") == "9"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    with pytest.raises(ValueError, match="CH3"):
+        sim.panel_enable("CH3", True)
+    with pytest.raises(ValueError, match="CH3"):
+        Sim2230(model="2220-30-1", loads={"CH3": 10.0})
+    sim.power_cycle()
+    assert sim.live() == set()
+    bench.transport = bench.reopen()
+    bench.turn_on("CH1")
+    assert sim.live() == {"CH1", "CH2"}  # CH2's enable was kept
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize(
+    ("model", "volts", "amps"),
+    [
+        ("2220-30-1", "1.25, 1.25", "0.05, 0.05"),
+        ("2230-30-1", "1.25, 1.25, 0", "0.05, 0.05, 0"),
+    ],
+)
+def test_paired_all_reply_follows_the_layout(mode, model, volts, amps):
+    # Combined mode readbacks (bench, on the 2230): in series or parallel, ALL
+    # repeats CH1 in CH2's slot and a CH2 selection is ignored without error; a
+    # 2220's ALL has only those two values (Two-channel models, SIM_ASSUMPTIONS).
+    bench = Bench(model=model, loads={"CH1": 25.0})  # 1.25 V: 0.05 A
+    sim = bench.sim
+    sim.panel_set("CH1", volts=1.25)
+    sim.panel_set("CH2", volts=4)
+    bench.turn_on("CH1", "CH2")
+    sim.panel_combine(mode)
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == volts
+    assert bench.ask("MEASURE:CURRENT? ALL") == amps
+    bench.send("INSTRUMENT:SELECT CH2")
+    assert bench.ask("INSTRUMENT:SELECT?") == "CH1"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    wedges(bench.port(), sim, "MEASURE:VOLTAGE? CH2")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+
+
 # --- Transitions -------------------------------------------------------------------
 
 
@@ -1775,6 +1885,8 @@ def test_state_file_survives_a_new_instance(tmp_path):
         {"version": 1},  # an old file, from before the queued replies were saved
         {"version": 2},  # keys missing
         {"version": 3},  # keys missing
+        {"version": 4},  # keys missing
+        {"version": 5},  # a newer file than this sim knows
         ["not", "a", "state"],
     ],
 )
@@ -1792,28 +1904,112 @@ def test_a_wrong_state_file_is_refused(tmp_path, saved):
 V2_STATE = Path(__file__).with_name("sim-state-v2.json")
 
 
-def test_a_version_2_state_file_is_migrated(tmp_path):
-    """Fix round 1 (Sol 3): `--simulate --sim-state` reopens the state the previous
-    release wrote (version 2; sim-state-v2.json is one, written by 6659dfc's sim:
-    CH1 live since 1000 with its 60 s timer, read at 1010). Its live channel's count
-    starts at its recorded live edge, so its deadline stands, and a delay written
-    now moves it as the bench's model says."""
+def test_a_version_2_state_file_still_loads(tmp_path):
+    """Fix round 1 (Sol 3): `--simulate --sim-state` reopens the state an earlier
+    sim wrote (version 2; sim-state-v2.json is one, written by 6659dfc's sim: CH1
+    live since 1000 with its 60 s timer, read at 1010). It goes through both
+    migrations, to version 3 and on to version 4, and loads as a 2230-30-1 on
+    1.15-1.03, the only model that sim played. Its live channel's count starts at
+    its recorded live edge, so its deadline stands, and a delay written now moves
+    it as the bench's model says; the channels that weren't live have no count."""
+    v2 = json.loads(V2_STATE.read_text())
+    assert keithley2230._from_version_2(v2)["version"] == 3  # the chain's first step
     state = tmp_path / "sim.json"
     state.write_text(V2_STATE.read_text())
     clock = FakeClock(1010.0)
     sim = Sim2230(clock=clock.monotonic, state_file=state)
-    ch1 = sim.channels["CH1"]
-    assert (ch1.live_since, ch1.timer_start, ch1.timer_deadline) == (
-        1000.0,
-        1000.0,
-        1060.0,
-    )
+    assert (sim.model, sim.firmware) == ("2230-30-1", "1.15-1.03")
+    assert tuple(sim.channels) == CHANNELS
+    counts = {
+        ch: (s.live_since, s.timer_start, s.timer_deadline)
+        for ch, s in sim.channels.items()
+    }
+    assert counts == {
+        "CH1": (1000.0, 1000.0, 1060.0),
+        "CH2": (None, None, None),
+        "CH3": (None, None, None),
+    }
     assert sim.live() == {"CH1"}
     sim.handle(b"OUTPUT:TIMER:DELAY 30\n")  # CH1 is selected, in remote
-    assert ch1.timer_deadline == 1030.0
+    assert sim.channels["CH1"].timer_deadline == 1030.0
     clock.now = 1030.0
     assert sim.live() == set()
-    assert json.loads(state.read_text())["version"] == 3  # saved as the new version
+    saved = json.loads(state.read_text())  # saved as the new version
+    assert (saved["version"], saved["model"], saved["firmware"]) == (
+        4,
+        "2230-30-1",
+        "1.15-1.03",
+    )
+
+
+V3_STATE = Path(__file__).with_name("sim-state-v3.json")
+
+
+def test_a_version_3_state_file_loads_as_the_2230(tmp_path):
+    """0.1.0's sim wrote version 3 (sim-state-v3.json is one, written by 0.1.0's
+    sim: CH1 live since 2000 with its 60 s timer, and CH3 live at 5 V with its
+    timer off, read at 2010). It loads as a 2230-30-1 on 1.15-1.03, the only model
+    0.1.0 played, with its three channels as they were, and is saved again as
+    version 4. A sim built as a 2220 refuses it, and leaves it as it was."""
+    state = tmp_path / "sim.json"
+    state.write_text(V3_STATE.read_text())
+    clock = FakeClock(2010.0)
+    with pytest.raises(ValueError, match="2230-30-1") as caught:
+        Sim2230(clock=clock.monotonic, state_file=state, model="2220-30-1")
+    assert "2220-30-1" in str(caught.value)
+    assert state.read_text() == V3_STATE.read_text()
+
+    sim = Sim2230(clock=clock.monotonic, state_file=state)
+    assert (sim.model, sim.firmware) == ("2230-30-1", "1.15-1.03")
+    assert tuple(sim.channels) == CHANNELS
+    assert sim.live() == {"CH1", "CH3"}
+    ch1, ch3 = sim.channels["CH1"], sim.channels["CH3"]
+    assert (ch1.live_since, ch1.timer_start, ch1.timer_deadline) == (
+        2000.0,
+        2000.0,
+        2060.0,
+    )
+    assert (ch3.volts, ch3.live_since, ch3.timer_deadline) == (5.0, 2000.0, None)
+    sim.handle(b"FETCH:VOLTAGE? ALL\n")
+    assert sim.next_transfer(1024) == (b"1, 0, 5\n", True)
+    saved = json.loads(state.read_text())
+    assert (saved["version"], saved["model"], saved["firmware"]) == (
+        4,
+        "2230-30-1",
+        "1.15-1.03",
+    )
+    assert Sim2230(clock=clock.monotonic, state_file=state).live() == {"CH1", "CH3"}
+
+
+@pytest.mark.parametrize(
+    ("saved_by", "loaded_as"),
+    [
+        ("2230-30-1", "2220-30-1"),
+        ("2220-30-1", "2230-30-1"),
+        ("2230-30-1", "2230G-30-1"),  # the same channels, but another model
+        ("2220G-30-1", "2220-30-1"),
+    ],
+)
+def test_a_state_file_for_another_model_is_refused(tmp_path, saved_by, loaded_as):
+    # A state file is one simulated instrument's: a sim built as another model
+    # refuses it, naming both, and says how to start afresh.
+    state = tmp_path / "sim.json"
+    Sim2230(model=saved_by, state_file=state).handle(b"SYSTEM:REMOTE\n")
+    with pytest.raises(ValueError, match="sim.json") as caught:
+        Sim2230(model=loaded_as, state_file=state)
+    message = str(caught.value)
+    assert saved_by in message and loaded_as in message
+    assert "remove it" in message and "fresh" in message
+
+
+def test_a_state_file_for_other_firmware_is_refused(tmp_path):
+    # Nor does a sim built with another firmware string take it.
+    state = tmp_path / "sim.json"
+    Sim2230(firmware="1.15-1.03", state_file=state).handle(b"SYSTEM:REMOTE\n")
+    with pytest.raises(ValueError, match="sim.json") as caught:
+        Sim2230(firmware="1.16-1.04", state_file=state)
+    message = str(caught.value)
+    assert "1.15-1.03" in message and "1.16-1.04" in message
 
 
 def test_state_file_keeps_a_wedge_and_queued_replies(tmp_path):
@@ -1881,6 +2077,7 @@ SETTLED_BY = {
     "The USBTMC clear keeps": None,
     "A USBTMC clear leaves live outputs": "2026-12-11 16:45Z, 16:46Z and 16:50Z",
     "Single-quoted display text:": None,
+    "Two-channel models:": None,
 }
 # What a public entry can't name: a plan, task, ruling, design section, review finding
 # or backlog item, the brief, or the owner.

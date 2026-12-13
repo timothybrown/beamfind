@@ -43,7 +43,6 @@ from beamfind.instruments.base import SUMMARY_MAX, SafeReport
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal, JournalError, public_id
 from beamfind.server import INSTRUCTIONS, build_server
-from beamfind.sim import keithley2230 as sim2230
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import NEXT_STEPS, Authority, Health, Refused
 
@@ -1665,10 +1664,12 @@ COMPACT_ORDER = [
 ]
 
 
-def unchecked_firmware(monkeypatch, notes: list[str] = STAND_INS) -> None:
-    """Every simulated 2230 a 2230-30-1 on firmware the bench didn't check, and the
-    driver with ``notes`` for each connection."""
-    monkeypatch.setattr(sim2230, "IDN", sim2230.IDN.replace("1.15-1.03", "1.16-1.04"))
+def unchecked_firmware(monkeypatch, built: App, notes: list[str] = STAND_INS) -> None:
+    """Every one of ``built``'s simulated supplies a 2230-30-1 on firmware the bench
+    didn't check, and the driver with ``notes`` for each connection. Call it before
+    ``built`` starts, so that the first ``*IDN?`` reads that firmware."""
+    for sim in built.sims.values():
+        sim.firmware = "1.16-1.04"
     monkeypatch.setattr(
         Keithley2230, "connection_notes", lambda self, identity: list(notes)
     )
@@ -1678,7 +1679,6 @@ def unchecked_firmware(monkeypatch, notes: list[str] = STAND_INS) -> None:
 async def unchecked(example_config, session, clock, monkeypatch):
     """The example bench on ``unchecked_firmware``, started, so start-up has
     identified its supply and the connection's notes wait for the first result."""
-    unchecked_firmware(monkeypatch)
     built = App(
         example_config,
         simulate=True,
@@ -1686,6 +1686,7 @@ async def unchecked(example_config, session, clock, monkeypatch):
         monotonic=clock.monotonic,
         sleep=clock.sleep,
     )
+    unchecked_firmware(monkeypatch, built)
     async with running(built, session):
         await settle(built)
         yield built
@@ -1731,8 +1732,8 @@ async def test_a_first_bench_status_on_two_untested_supplies_keeps_what_matters(
     with the Output Recall note: the first bench_status's summary is whole JSON,
     with every unit's bounded fields, the incomplete operations, the grants and the
     leases ahead of the notes, and each note text once, naming every unit with it."""
-    unchecked_firmware(monkeypatch, [RECALL_NOTE])
     built = two_supplies(tmp_path, clock)
+    unchecked_firmware(monkeypatch, built, [RECALL_NOTE])
     async with running(built, session):
         await settle(built)
         async with Client(server=build_server(built), mode="legacy") as c:
@@ -1865,8 +1866,8 @@ async def test_a_compact_bench_safe_summary_keeps_the_connection_notes(
     reached, whose report carries the fault's details: the compact one keeps each
     unit's notes, labelled with the unit, the connection's one-time notes among
     them."""
-    unchecked_firmware(monkeypatch)
     built = two_supplies(tmp_path, clock)
+    unchecked_firmware(monkeypatch, built)
     psa = built.sims["psa"]
     async with running(built, session):
         await settle(built)

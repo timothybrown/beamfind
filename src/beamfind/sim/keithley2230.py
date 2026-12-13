@@ -1,4 +1,4 @@
-"""The Keithley 2230-30-1 triple supply, simulated (Design 15; plan Task 14).
+"""The Keithley 2220 and 2230 supplies, simulated (Design 15; plan Task 14).
 
 ``Sim2230`` is the instrument every later 2230 test runs against: the driver's, the
 tools' and the safety property's. Its fidelity is a safety property, so it follows
@@ -9,6 +9,10 @@ bench has settled it. Where it has to guess, it guesses the stricter way: it nev
 accepts what the supply might refuse, and never protects what the supply might not.
 
 What it models:
+- **Models:** any 2220 or 2230 model name, on any firmware string, as its
+  ``*IDN?`` reply gives them; by default the bench's 2230-30-1 on 1.15-1.03. The
+  firmware string changes nothing else. A 2220 is that 2230 with CH3 absent
+  (``SIM_ASSUMPTIONS``, two-channel models).
 - **Recognition** from its own command table, written from the manual's syntax and
   its capitals (the short form), not from the catalog's: a misspelt wire form in the
   catalog then fails against it. An unrecognised header queues ``170, "Invalid
@@ -79,9 +83,11 @@ GARBLED = "?#!"
 
 # Each channel's range. A never-set cap reads 30.1 V on CH1 and CH2 and 6.1 V on CH3
 # (bench, 2026-12-10), taken as the most each can be set to; the currents are the
-# 2230-30-1's nameplate.
+# 2230-30-1's nameplate. A 2220's CH1 and CH2 take the same (SIM_ASSUMPTIONS).
 VOLTS_MAX = {"CH1": 30.1, "CH2": 30.1, "CH3": 6.1}
 AMPS_MAX = {"CH1": 1.5, "CH2": 1.5, "CH3": 5.0}
+# The channels of each series, by how its model names start.
+_SERIES_CHANNELS = {"2220": CHANNELS[:2], "2230": CHANNELS}
 TIMER_MIN_S, TIMER_MAX_S = 0.01, 60000.0  # OUTPut:TIMer:DELay (p. 2-31)
 TEXT_MAX = 48  # DISPlay:TEXT (p. 2-14)
 SLOTS = range(1, 31)  # *SAV and *RCL (p. 2-23, 2-24)
@@ -229,7 +235,8 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Argument errors: a wrong count queues 150, a wrong type 140, an unmatched"
-        " quote 160, a value out of range -222 and a numeric suffix other than 1 to 3"
+        " quote 160, a value out of range -222 and a numeric suffix that names none"
+        " of the model's channels (other than 1 to 3 on a 2230)"
         " 114 (the manual's codes and texts, tables 3-10 and 3-11: the firmware's 170"
         " text differs from the manual's, so these may too), and the command has no"
         " effect. A query with an argument error gives no reply, so the read wedges."
@@ -378,6 +385,16 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Single-quoted display text: the sim assumes single-quote delimiters are"
         " accepted and behave like double quotes. Not yet settled on the bench."
+    ),
+    (
+        "Two-channel models: a 2220 is simulated as the bench's 2230-30-1 on"
+        " 1.15-1.03 with CH3 absent: the same remote and local modes, timers and"
+        " clears, with CH1 and CH2 keeping the 2230's ranges and never-set caps."
+        " ALL replies carry two values. In series or parallel, selecting CH2 is"
+        " ignored without error and ALL repeats CH1's value in CH2's slot. CH3 is"
+        " an argument error (140), as is a numeric suffix above 2 (114): a setting"
+        " naming it has no effect, and a query naming it gets no reply, so the read"
+        " wedges until a clear, the stricter guess. Not yet settled on the bench."
     ),
 ]
 
@@ -705,12 +722,13 @@ _LOCAL_READINGS = {
     )
 }
 # Of the state file: 2 added the queued replies and clear_log; 3 each channel's
-# live_since and timer_start (a version 2 file is migrated: _from_version_2).
-STATE_VERSION = 3
+# live_since and timer_start; 4 the model and firmware. An older file is migrated a
+# version at a time (_from_version_2, then _from_version_3).
+STATE_VERSION = 4
 
 
 def _from_version_2(state: dict) -> dict:
-    """A version 2 state file (the previous release's, before the bench's timer
+    """A version 2 state file (an earlier sim's, before the bench's timer
     model) as version 3. A live channel's count starts at its last recorded live
     edge, as version 2's own count did when its timer was on, and its deadline is
     that plus its delay, as the model has it; a live channel with no recorded edge
@@ -733,8 +751,14 @@ def _from_version_2(state: dict) -> dict:
         )
         channels[ch] = s
     state["channels"] = channels
-    state["version"] = STATE_VERSION
+    state["version"] = 3
     return state
+
+
+def _from_version_3(state: dict) -> dict:
+    """A version 3 state file (0.1.0's) as version 4. That sim played only the
+    2230-30-1 on 1.15-1.03, so that is what saved it."""
+    return state | {"model": "2230-30-1", "firmware": "1.15-1.03", "version": 4}
 
 
 # --- Messages ---------------------------------------------------------------------
@@ -916,8 +940,17 @@ class _Controls:
 # --- The simulator ----------------------------------------------------------------
 
 
+def _channel_names(model: str) -> tuple[str, ...]:
+    """The channels ``model`` has, from its series: CH1 and CH2 for a 2220, CH1 to
+    CH3 for a 2230. Any other model is refused."""
+    for series, names in _SERIES_CHANNELS.items():
+        if model.startswith(series):
+            return names
+    raise ValueError(f"not a 2220 or 2230 model: {model!r}")
+
+
 class Sim2230(SimDevice):
-    """A simulated Keithley 2230-30-1 (the module docstring says what it models).
+    """A simulated Keithley 2220 or 2230 (the module docstring says what it models).
 
     - ``loads``: ohms per channel; a channel not named drives an open circuit.
     - ``clock``: replies, timers and transitions are measured on it.
@@ -939,6 +972,13 @@ class Sim2230(SimDevice):
       EIO as the supply does (ruling R32); for tests of a device that answers it.
     - ``serial``: the third field of its ``*IDN?`` reply (``SERIAL`` by default); a
       simulated unit is given its bench file's ``instrument_serial``.
+    - ``model`` and ``firmware``: the instrument it plays, and the second and fourth
+      fields of its ``*IDN?`` reply; by default the bench's 2230-30-1 on 1.15-1.03.
+      A model starting 2220 has CH1 and CH2, one starting 2230 CH1 to CH3, and any
+      other is refused: ``channel_names``, with ``volts_max`` and ``amps_max`` their
+      ranges. A state file another model or firmware saved is refused too. A test
+      may set ``firmware`` before the first ``*IDN?``, but not ``model``, which
+      the channels follow.
 
     Its state is in plain attributes, which tests may set: ``remote``, ``selected``,
     ``master``, ``output_recall`` (False: the 2230-30-1 has no Output Recall setting
@@ -961,9 +1001,16 @@ class Sim2230(SimDevice):
         timer_on_starts_count: bool = False,
         answers_read_stb: bool = False,
         serial: str = SERIAL,
+        model: str = "2230-30-1",
+        firmware: str = "1.15-1.03",
     ) -> None:
+        self.model = model
+        self.firmware = firmware
+        self.channel_names = _channel_names(model)
+        self.volts_max = {ch: VOLTS_MAX[ch] for ch in self.channel_names}
+        self.amps_max = {ch: AMPS_MAX[ch] for ch in self.channel_names}
         loads = dict(loads or {})
-        if unknown := loads.keys() - set(CHANNELS):
+        if unknown := loads.keys() - set(self.channel_names):
             raise ValueError(f"no such channel: {', '.join(sorted(unknown))}")
         self.loads = loads
         self.clock = clock
@@ -985,7 +1032,9 @@ class Sim2230(SimDevice):
         self.errors: list[str] = []
         self.setups: dict[int, dict[str, dict[str, Any]]] = {}
         self.setpoint_quantum = 0.001
-        self.channels = {ch: ChannelState(vlimit=VOLTS_MAX[ch]) for ch in CHANNELS}
+        self.channels = {
+            ch: ChannelState(vlimit=self.volts_max[ch]) for ch in self.channel_names
+        }
         self.received: list[str] = []
         self.pon_received: list[str] = []
         self.transitions: list[Transition] = []
@@ -1158,12 +1207,12 @@ class Sim2230(SimDevice):
         state = self.channels[ch]
         if volts is not None:
             volts = self._quantize(volts)
-            if not 0 <= volts <= VOLTS_MAX[ch]:
-                raise ValueError(f"{ch} takes 0 to {VOLTS_MAX[ch]} V, not {volts}")
+            if not 0 <= volts <= self.volts_max[ch]:
+                raise ValueError(f"{ch} takes 0 to {self.volts_max[ch]} V, not {volts}")
         if amps is not None:
             amps = self._quantize(amps)
-            if not 0 <= amps <= AMPS_MAX[ch]:
-                raise ValueError(f"{ch} takes 0 to {AMPS_MAX[ch]} A, not {amps}")
+            if not 0 <= amps <= self.amps_max[ch]:
+                raise ValueError(f"{ch} takes 0 to {self.amps_max[ch]} A, not {amps}")
         with self._operation("panel"):
             if volts is not None:
                 if state.vlimit_on:
@@ -1188,8 +1237,9 @@ class Sim2230(SimDevice):
         """Menu > Protection Settings > Max Volt Set."""
         ch = self._channel_name(channel)
         volts = self._quantize(volts)
-        if not 0 <= volts <= VOLTS_MAX[ch]:
-            raise ValueError(f"{ch}'s cap takes 0 to {VOLTS_MAX[ch]} V, not {volts}")
+        top = self.volts_max[ch]
+        if not 0 <= volts <= top:
+            raise ValueError(f"{ch}'s cap takes 0 to {top} V, not {volts}")
         with self._operation("panel"):
             self._set(ch, "vlimit", volts)
             self._set(ch, "vlimit_on", bool(on))
@@ -1240,7 +1290,7 @@ class Sim2230(SimDevice):
             with self._acting("power"):
                 self._set(None, "master", False)
             with self._acting("power"):
-                for ch in CHANNELS:
+                for ch in self.channel_names:
                     self._set(ch, "timed_out", False)
                 if self.posetup == "RST":
                     self._default_setup()
@@ -1311,7 +1361,7 @@ class Sim2230(SimDevice):
             yield
         finally:
             after = self._live()
-            for ch in CHANNELS:
+            for ch in self.channel_names:
                 if (ch in before) == (ch in after):
                     continue
                 self.transitions.append(
@@ -1339,7 +1389,7 @@ class Sim2230(SimDevice):
         setattr(target, name, value)
         # Rearming on a fresh master or enable edge is the unsettled choice.
         if name == "master" and value:
-            for ch in CHANNELS:
+            for ch in self.channel_names:
                 self._set(ch, "timed_out", False)
         elif name == "enabled":
             self._set(channel, "timed_out", False)
@@ -1476,7 +1526,7 @@ class Sim2230(SimDevice):
     def _answers_in_local(self, message: _Message) -> bool:
         """Whether this form answered in local (bench 2026-12-11 16:17Z)."""
         if message.command in _LOCAL_READINGS:
-            targets = (*CHANNELS, "ALL")
+            targets = (*self.channel_names, "ALL")
             return len(message.args) == 1 and message.args[0].upper() in targets
         return message.command in _LOCAL_QUERIES and not message.args
 
@@ -1493,7 +1543,8 @@ class Sim2230(SimDevice):
         )
         if handler is None:
             raise _Refused(INVALID)
-        if message.suffix is not None and not 1 <= message.suffix <= len(CHANNELS):
+        channels = len(self.channel_names)
+        if message.suffix is not None and not 1 <= message.suffix <= channels:
             raise _Refused(BAD_SUFFIX)
         if not message.query and not self.remote and not command.local:
             raise _Refused(EXECUTION)
@@ -1505,7 +1556,7 @@ class Sim2230(SimDevice):
     # --- Internals: helpers for the handlers -------------------------------------
 
     def _channel_name(self, channel: str) -> str:
-        if channel not in CHANNELS:
+        if channel not in self.channel_names:
             raise ValueError(f"no such channel: {channel!r}")
         return channel
 
@@ -1523,14 +1574,14 @@ class Sim2230(SimDevice):
         state = self.channels[ch]
         if quantity == "volts":
             above_cap = state.vlimit_on and value > state.vlimit
-            if not 0 <= value <= VOLTS_MAX[ch] or above_cap:
+            if not 0 <= value <= self.volts_max[ch] or above_cap:
                 raise _Refused(OUT_OF_RANGE)
-        elif not 0 <= value <= AMPS_MAX[ch]:
+        elif not 0 <= value <= self.amps_max[ch]:
             raise _Refused(OUT_OF_RANGE)
         return value
 
     def _target(self, text: str, allow_all: bool = False) -> str:
-        choices = CHANNELS + (("ALL",) if allow_all else ())
+        choices = self.channel_names + (("ALL",) if allow_all else ())
         return _keyword(text, choices)
 
     def _slot(self, call: _Call) -> int:
@@ -1546,7 +1597,7 @@ class Sim2230(SimDevice):
         for ch in self.channels:
             self._set(ch, "volts", DEFAULT_VOLTS)
             self._set(ch, "amps", DEFAULT_AMPS)
-            self._set(ch, "vlimit", VOLTS_MAX[ch])
+            self._set(ch, "vlimit", self.volts_max[ch])
             self._set(ch, "vlimit_on", False)
             self._set(ch, "timer_delay", DEFAULT_TIMER_S)
             self._set(ch, "timer_on", False)
@@ -1563,8 +1614,8 @@ class Sim2230(SimDevice):
 
     def _idn(self, call: _Call) -> str:
         call.none()
-        maker, model, _, firmware = IDN.split(", ")
-        return f"{maker}, {model}, {self.serial}, {firmware}"
+        maker = IDN.split(", ")[0]
+        return f"{maker}, {self.model}, {self.serial}, {self.firmware}"
 
     def _cls(self, call: _Call) -> None:
         call.none()
@@ -1672,14 +1723,15 @@ class Sim2230(SimDevice):
         if len(call.args) > 1:
             raise _Refused(WRONG_COUNT)
         which = self._target(call.args[0], allow_all=True) if call.args else None
-        channels = CHANNELS if which == "ALL" else (which or self.selected,)
+        channels = self.channel_names if which == "ALL" else (which or self.selected,)
         if paired_measure and self.combine in PAIRED_MODE_REPLIES:
             # Bench 2026-12-11 16:23:51Z for voltage, 2026-12-12 13:14:40Z for current
-            # (ALL repeats CH1 in CH2's slot). CH2 current is an assumption.
+            # (ALL repeats CH1 in CH2's slot). CH2 current is an assumption, and so is
+            # a 2220's ALL, which has no CH3 slot.
             if which == "CH2":
                 return None
             if which == "ALL":
-                channels = ("CH1", "CH1", "CH3")
+                channels = ("CH1", "CH1") + self.channel_names[2:]
         values = []
         for ch in channels:
             volts, amps = self._measure(ch)
@@ -1757,7 +1809,7 @@ class Sim2230(SimDevice):
 
     def _set_step(self, call: _Call, quantity: str) -> None:
         step = self._quantize(_number(call.one()))
-        top = (VOLTS_MAX if quantity == "volts" else AMPS_MAX)[self.selected]
+        top = (self.volts_max if quantity == "volts" else self.amps_max)[self.selected]
         if not 0 <= step <= top:
             raise _Refused(OUT_OF_RANGE)
         setattr(self._sel(), f"{quantity}_step", step)
@@ -1825,7 +1877,7 @@ class Sim2230(SimDevice):
 
     def _set_vlimit(self, call: _Call) -> None:
         volts = self._quantize(_number(call.one()))
-        if not 0 <= volts <= VOLTS_MAX[self.selected]:
+        if not 0 <= volts <= self.volts_max[self.selected]:
             raise _Refused(OUT_OF_RANGE)
         self._set(self.selected, "vlimit", volts)
         self._hold_to_cap(self.selected)
@@ -1887,6 +1939,7 @@ class Sim2230(SimDevice):
             return
         state = {name: getattr(self, name) for name in self._SAVED}
         state["version"] = STATE_VERSION
+        state["model"], state["firmware"] = self.model, self.firmware
         state["setups"] = {str(slot): setup for slot, setup in self.setups.items()}
         state["channels"] = {ch: asdict(s) for ch, s in self.channels.items()}
         state["transitions"] = [asdict(t) for t in self.transitions]
@@ -1897,22 +1950,42 @@ class Sim2230(SimDevice):
         os.replace(partial, self.state_file)
 
     def _load(self, state: Any) -> None:
-        """The state a state file holds: this version's, or version 2's (the
-        previous release's), migrated (fix round 1, Sol 3). Anything else is
-        refused, naming the file and how to start afresh."""
+        """The state a state file holds: this version's, or version 2's or 3's,
+        migrated a version at a time (fix round 1, Sol 3). Anything else is
+        refused, naming the file and how to start afresh, and so is a file saved by
+        another model or firmware than this sim plays."""
         fresh = (
             "; remove it (or give --sim-state another directory) to start a fresh"
-            " simulated 2230"
+            f" simulated {self.model}"
         )
+
+        def incomplete(error: Exception) -> ValueError:
+            return ValueError(
+                f"{self.state_file}: an incomplete Sim2230 state file"
+                f" ({error!r}){fresh}"
+            )
+
         version = state.get("version") if isinstance(state, dict) else None
-        if version not in (2, STATE_VERSION):
+        if version not in (2, 3, STATE_VERSION):
             raise ValueError(
                 f"{self.state_file}: not a Sim2230 state file of version"
-                f" {STATE_VERSION} (or 2, which is migrated){fresh}"
+                f" {STATE_VERSION} (or 2 or 3, which are migrated){fresh}"
             )
         try:
             if version == 2:
                 state = _from_version_2(state)
+            if version in (2, 3):
+                state = _from_version_3(state)
+            model, firmware = state["model"], state["firmware"]
+        except (KeyError, TypeError, ValueError, AttributeError) as error:
+            raise incomplete(error) from error
+        if (model, firmware) != (self.model, self.firmware):
+            raise ValueError(
+                f"{self.state_file}: the state of a simulated {model} on firmware"
+                f" {firmware}, not of the {self.model} on firmware {self.firmware}"
+                f" this sim plays{fresh}"
+            )
+        try:
             for name in self._SAVED:
                 setattr(self, name, state[name])
             self.setups = {int(slot): v for slot, v in state["setups"].items()}
@@ -1923,7 +1996,4 @@ class Sim2230(SimDevice):
             self.clear_log = [(t, frozenset(live)) for t, live in state["clear_log"]]
             self._replies = [(d.encode("latin-1"), at) for d, at in state["replies"]]
         except (KeyError, TypeError, ValueError, AttributeError) as error:
-            raise ValueError(
-                f"{self.state_file}: an incomplete Sim2230 state file"
-                f" ({error!r}){fresh}"
-            ) from error
+            raise incomplete(error) from error
