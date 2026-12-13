@@ -1639,9 +1639,9 @@ STAND_INS = [
 ]
 UNTESTED_2230 = (
     "Not yet checked on a bench: Beamfind's Keithley 2220/2230 driver has been"
-    " checked only with a 2230-30-1 on firmware 1.15-1.03; this unit is a 2230-30-1"
-    " on firmware 1.16-1.04. It should work, but watch the first outputs you turn"
-    " on. If it works, or if you hit a bug, please say so at"
+    " checked only with a 2230-30-1 on firmware 1.15-1.03; this unit is model"
+    " 2230-30-1 on firmware 1.16-1.04. It should work, but watch the first outputs"
+    " you turn on. If it works, or if you hit a bug, please say so at"
     " github.com/timothybrown/beamfind/issues."
 )
 FIRST_NOTES = [f"supply: {note}" for note in [UNTESTED_2230, *STAND_INS]]

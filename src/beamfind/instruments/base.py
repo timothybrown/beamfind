@@ -239,8 +239,8 @@ def untested_notice(
     )
     model = identity.row.idn_model if model_name is None else model_name
     return (
-        f"{UNTESTED} Beamfind's {family} driver {so_far}; this unit is a"
-        f" {model} on firmware {identity.firmware}. {sentence} If it"
+        f"{UNTESTED} Beamfind's {family} driver {so_far}; this unit is"
+        f" model {model} on firmware {identity.firmware}. {sentence} If it"
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
     )
