@@ -8,6 +8,9 @@ Numbers are plain decimals, quantized to six places and sent in fixed point, unl
 their argument is marked ``nr3``: then they may have an exponent, and are rounded to
 seven significant digits and sent in NR3 (``4.000000E-09``). Either way the limits are
 checked on the rounded value, the one sent, so parse and render agree.
+
+A raw form (the scope's learn string) renders as its text itself, after its own
+checks: printable ASCII, not blank, within its length; ``;`` and ``"`` are allowed.
 """
 
 import difflib
@@ -17,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from beamfind.catalog.model import (
+    RAW_ARGUMENT,
     WIRE_INFIX,
     ArgType,
     Argument,
@@ -135,10 +139,13 @@ def render(form: Form, args: dict[str, Any]) -> str:
     value of the wrong type raises TypeError; a missing, misplaced or unknown argument
     raises ValueError. Trailing optional arguments may be left out. It doesn't apply
     ``internal`` (the driver sends those forms) or ``refuse_when`` (``refusal``).
+    A raw form renders as its text alone (``_raw_text``).
     """
     for reason in (form.refused, form.entry_refused):
         if reason is not None:
             raise CommandRefused(reason)
+    if form.raw:
+        return _raw_text(form, args)
     names = {arg.name for arg in form.args} | set(WIRE_INFIX.findall(form.wire))
     if unknown := args.keys() - names:
         raise ValueError(
@@ -160,6 +167,34 @@ def render(form: Form, args: dict[str, Any]) -> str:
             "use printable ASCII only: no CR, LF or other control characters"
         )
     return wire
+
+
+def _raw_text(form: Form, args: dict[str, Any]) -> str:
+    """A raw form's text, to send as it is: its one argument, ``text``, a str of
+    printable ASCII (no CR, LF or other control character, nothing above 0x7E), not
+    blank, and within ``max_len``. Unlike an ordinary string it may hold ``;`` and
+    ``"``: it is a learn string the driver has checked, not a quoted value, and the
+    transport sends it as one message."""
+    if args.keys() != {RAW_ARGUMENT}:
+        given = ", ".join(map(repr, args)) or "nothing"
+        raise ValueError(
+            f"{form.wire} is raw: it takes {RAW_ARGUMENT} alone; got {given}"
+        )
+    [arg] = form.args
+    text = args[RAW_ARGUMENT]
+    if not isinstance(text, str):
+        raise TypeError(f"{arg.name} is {arg.type}, not {text!r}")
+    if not _PRINTABLE.fullmatch(text):
+        raise CommandRefused(
+            "use printable ASCII only: no CR, LF or other control characters"
+        )
+    if not text.strip(" "):
+        raise CommandRefused(f"{arg.name}: the text is empty")
+    if arg.max_len is not None and len(text) > arg.max_len:
+        raise CommandRefused(
+            f"{arg.name}: {len(text)} characters; at most {arg.max_len}"
+        )
+    return text
 
 
 def refusal(parsed: ParsedCommand, live: dict[str, bool | None]) -> str | None:

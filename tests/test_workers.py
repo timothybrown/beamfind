@@ -16,21 +16,25 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from conftest import FakeClock, FakeDriver, FakeTransport
+from conftest import FakeClock, FakeDriver, FakeTransport, ScriptedDevice
 from pydantic import ValidationError
 
 from beamfind.catalog.model import Catalog
 from beamfind.catalog.scpi import ParsedCommand, parse
+from beamfind.command_tools import check_form
 from beamfind.config import ChannelLimit, UnitConfig, load_bench
 from beamfind.effects import Effect
-from beamfind.instruments.base import ToolError
+from beamfind.instruments.base import IDN_ENTRY, ToolError
 from beamfind.journal import INTENTS, Journal, JournalError, public_id
+from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
     DeadlineExceeded,
+    Transport,
     TransportError,
 )
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import (
     CLEANUP_S,
     Authority,
@@ -144,7 +148,8 @@ class Result:
 
 
 class Bench:
-    """A started worker around a FakeTransport and a FakeDriver.
+    """A started worker around a FakeTransport (or the ``transport`` given) and a
+    FakeDriver.
 
     Its callbacks record each call in ``calls``, in order, then run the test's hook.
     """
@@ -158,6 +163,7 @@ class Bench:
         clock: FakeClock | None = None,
         driver: FakeDriver | None = None,
         replies: dict[str, str] | None = None,
+        transport: Transport | None = None,
         admit=None,
         authorize=None,
         finished=None,
@@ -165,7 +171,7 @@ class Bench:
         self.catalog = catalog or mini_catalog()
         self.calls: list[tuple] = []
         self.timers: list[float | None] = []  # each authorize's timer_s
-        self.transport = FakeTransport(
+        self.transport = transport or FakeTransport(
             DEFAULT_REPLIES | (replies or {}),
             clock=clock.monotonic if clock else None,
         )
@@ -275,7 +281,8 @@ async def make_bench(tmp_path, unit_config):
 
     yield make
     for bench in benches:
-        bench.transport.release_all()
+        if isinstance(bench.transport, FakeTransport):
+            bench.transport.release_all()
         await bench.worker.stop(drain_s=WAIT_S)
         # stop() waits on the worker's clock, which may be fake: so no worker thread
         # outlives its test, wait for the thread itself too.
@@ -1776,3 +1783,419 @@ async def test_stop_does_not_wait_past_the_drain_on_a_held_commit(
     with pytest.raises(UnitUnavailable, match="couldn't check"):
         await task
     release.set()
+
+
+# Forms that answer, binary replies and raw learn strings (Plan 2, Task 2)
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) + b"IEND\xaeB`\x82"
+LEARN = '*RST;:ACQ:STATE 0;:CH1:LAB "a;b"'
+
+# Entries beside mini.json's for these tests: the identity query; a set form that
+# answers with a screen image (a request); a query answered by a preamble and then a
+# block (binary), and one by a block alone; a raw form for a learn string; and a
+# line query with the default 2 s read deadline.
+ANSWER_ENTRIES = [
+    {
+        "id": IDN_ENTRY,
+        "header": "*IDN?",
+        "page": "test",
+        "group": "Status",
+        "description": "Reads the identification.",
+        "pattern": "*IDN",
+        "query": {
+            "wire": "*IDN?",
+            "effect": "PASSIVE",
+            "reply": "line",
+            "verified_on_bench": "test",
+        },
+    },
+    {
+        "id": "image.capture",
+        "header": "HARDCopy",
+        "page": "test",
+        "group": "Hard Copy",
+        "description": "A test form: starts a screen image and answers with it.",
+        "pattern": "HARDCopy",
+        "set": {
+            "wire": "HARDCOPY",
+            "effect": "CONFIGURE",
+            "args": [{"name": "value", "type": "enum", "values": ["STARt"]}],
+            "reply": "binary",
+            "max_bytes": 1048576,
+            "deadline_s": 10.0,
+            "internal": "scope_screenshot reads the screen",
+            "verified_on_bench": "test",
+        },
+    },
+    {
+        "id": "waveform",
+        "header": "WAVFrm?",
+        "page": "test",
+        "group": "Waveform Transfer",
+        "description": "A test form: the preamble, then the curve as a block.",
+        "pattern": "WAVFrm",
+        "query": {
+            "wire": "WAVFRM?",
+            "effect": "PASSIVE",
+            "reply": "binary",
+            "max_bytes": 4096,
+            "deadline_s": 30.0,
+            "internal": "scope_capture reads the waveform",
+            "verified_on_bench": "test",
+        },
+    },
+    {
+        "id": "curve",
+        "header": "CURVe?",
+        "page": "test",
+        "group": "Waveform Transfer",
+        "description": "A test form: the curve alone, as a block.",
+        "pattern": "CURVe",
+        "query": {
+            "wire": "CURVE?",
+            "effect": "PASSIVE",
+            "reply": "block",
+            "internal": "scope_capture reads the waveform",
+            "verified_on_bench": "test",
+        },
+    },
+    {
+        "id": "setup.restore",
+        "header": "SETUp:RESTore",
+        "page": "test",
+        "group": "Save and Recall",
+        "description": "A test form: sends a saved learn string back as it is.",
+        "pattern": "SETUp:RESTore",
+        "set": {
+            "wire": "SETUP:RESTORE",
+            "effect": "CONFIGURE",
+            "raw": True,
+            "args": [{"name": "text", "type": "string", "max_len": 65536}],
+            "internal": "scope_setup_restore sends a checked learn string",
+        },
+    },
+    {
+        "id": "slow.reading",
+        "header": "SLOW:READing?",
+        "page": "test",
+        "group": "Measurement",
+        "description": "A test form: a reading with the default read deadline.",
+        "pattern": "SLOW:READing",
+        "query": {
+            "wire": "SLOW:READING?",
+            "effect": "PASSIVE",
+            "reply": "line",
+            "verified_on_bench": "test",
+        },
+    },
+]
+
+
+def answer_catalog(entries: list[dict] = ANSWER_ENTRIES, **changes: object) -> Catalog:
+    """mini.json with EXTRA_ENTRIES and ``entries``, sending only verified queries."""
+    data = json.loads(MINI.read_text())
+    data["entries"] += EXTRA_ENTRIES + json.loads(json.dumps(entries))
+    data |= {"queries_require_verification": True} | changes
+    return Catalog.model_validate(data)
+
+
+def scripted_bench(
+    make_bench, script: dict, catalog: Catalog | None = None
+) -> tuple[Bench, ScriptedDevice, FakeClock]:
+    """A bench on ``catalog`` (by default ``answer_catalog()``) whose worker drives a
+    real UsbtmcTransport over a SimKernelPort around a ScriptedDevice, all on one
+    fake clock."""
+    clock = FakeClock()
+    device = ScriptedDevice(script, clock=clock.monotonic)
+    transport = UsbtmcTransport(
+        lambda: SimKernelPort(device, clock=clock.monotonic, sleep=clock.sleep),
+        StbMode.NONE,
+        usb_path="1-8.4",
+        node="/dev/usbtmc1",
+        clock=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    bench = make_bench(
+        catalog=catalog or answer_catalog(), clock=clock, transport=transport
+    )
+    return bench, device, clock
+
+
+def capture(ctx) -> bytes:
+    return ctx.request("image.capture", {"value": "START"})
+
+
+async def test_request_reads_binary_reply(make_bench):
+    """HARDCopy START answers with a PNG, here in two transfers: request returns
+    every byte up to the end of the message, without its one trailing LF."""
+    reply = PNG + b"\n"
+    bench, device, _ = scripted_bench(
+        make_bench,
+        {b"HARDCOPY START\n": [(reply[:100], False), (reply[100:], True)]},
+    )
+    assert await bench.run(capture) == PNG
+    assert device.received == [b"HARDCOPY START\n"]
+    [command] = bench.commands()
+    assert command["command"] == "HARDCOPY START"
+    assert command["reply"] == PNG.decode("latin-1") + "\n"
+    assert command["errors"] == []
+
+
+async def test_query_bytes_returns_block_payload(make_bench):
+    bench, device, _ = scripted_bench(
+        make_bench, {b"CURVE?\n": [(b"#3005abcde\n", True)]}
+    )
+    assert await bench.run(lambda ctx: ctx.query_bytes("curve"), writes=False) == (
+        b"abcde"
+    )
+    assert device.received == [b"CURVE?\n"]
+
+
+async def test_query_bytes_returns_a_binary_reply_without_its_lf(make_bench):
+    """WAVFrm? answers with its preamble and then a block: every byte comes back but
+    the one LF that ends the message, even when the payload ends in LFs too."""
+    body = b'1;8;BIN;RI;MSB;"Ch1, DC coupling";#14ab\n\n'
+    bench, _, _ = scripted_bench(make_bench, {b"WAVFRM?\n": [(body + b"\n", True)]})
+    assert await bench.run(lambda ctx: ctx.query_bytes("waveform"), writes=False) == (
+        body
+    )
+
+
+async def test_a_request_answered_by_a_line_or_a_block(make_bench):
+    """A request returns its reply as query_bytes does: a line without its LF, a
+    block's payload."""
+    for reply, wire, got in (
+        ("line", b"PNG\n", b"PNG"),
+        ("block", b"#14ab\n\n", b"ab\n\n"),
+    ):
+        entries = json.loads(json.dumps(ANSWER_ENTRIES))
+        [image] = [e for e in entries if e["id"] == "image.capture"]
+        image["set"]["reply"] = reply
+        script = {b"HARDCOPY START\n": [(wire, True)]}
+        bench, _, _ = scripted_bench(make_bench, script, answer_catalog(entries))
+        assert await bench.run(capture) == got, reply
+
+
+async def test_unverified_request_is_refused(make_bench):
+    """Where the catalog sends only verified queries, a form that answers is sent
+    only once the bench has verified it (here its verification is lost after the
+    catalog loaded, which loading would refuse)."""
+    bench = make_bench(catalog=answer_catalog())
+    bench.catalog.entry("image.capture").set.verified_on_bench = None
+    bench.catalog.entry("waveform").query.verified_on_bench = None
+    with pytest.raises(Refused, match="HARDCOPY isn't verified on the bench"):
+        await bench.run(capture)
+    with pytest.raises(Refused, match="WAVFRM\\? isn't verified on the bench"):
+        await bench.run(lambda ctx: ctx.query_bytes("waveform"), writes=False)
+    assert bench.transport.sent == []
+
+
+async def test_request_refuses_an_energizing_form(make_bench):
+    """A request isn't the caller's write, so request refuses a form that energizes
+    (which loading refuses too: here one became ENERGIZE after the catalog loaded)."""
+    bench = make_bench(catalog=answer_catalog())
+    bench.catalog.entry("image.capture").set.effect = Effect.ENERGIZE
+    with pytest.raises(Refused, match="HARDCOPY is ENERGIZE: request sends only"):
+        await bench.run(capture)
+    assert bench.transport.sent == []
+
+
+async def test_request_is_not_a_write(make_bench):
+    """A screen image changes no setting: an item that only sends a request leaves no
+    automatic lease, as an item that only queries doesn't."""
+    reply = PNG + b"\n"
+    bench, _, _ = scripted_bench(make_bench, {b"HARDCOPY START\n": [(reply, True)]})
+    assert await bench.run(capture) == PNG
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", False)]
+
+
+async def test_raw_form_is_sent_verbatim_as_a_write(make_bench):
+    """A learn string goes out as it is, quotes and semicolons included, and it is
+    a write: it changes the settings."""
+    bench = make_bench(catalog=answer_catalog())
+    await bench.run(lambda ctx: ctx.send("setup.restore", {"text": LEARN}))
+    assert bench.transport.sent == [LEARN]
+    assert [c[0] for c in bench.transport.calls] == ["send"]  # nothing read
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", True)]
+
+
+@pytest.mark.parametrize(
+    "text", ["*RST\n", "*RST\n:ACQ:STATE 0", "*RST\r", ':CH1:LAB "\x7f"', "*RST é", ""]
+)
+async def test_raw_form_refuses_control_characters(make_bench, text):
+    """A learn string with an LF, a control character or a byte above 0x7E (or none
+    at all) is refused before any I/O."""
+    bench = make_bench(catalog=answer_catalog())
+    with pytest.raises(Refused, match="printable ASCII|the text is empty"):
+        await bench.run(lambda ctx: ctx.send("setup.restore", {"text": text}))
+    assert bench.transport.sent == []
+
+
+async def test_send_refuses_a_request_form(make_bench):
+    """send never sends a form that answers, whose reply would be left unread: only
+    request does, and reads it."""
+    bench = make_bench(catalog=answer_catalog())
+    with pytest.raises(Refused, match="HARDCOPY answers: send it with request"):
+        await bench.run(lambda ctx: ctx.send("image.capture", {"value": "START"}))
+    assert bench.transport.sent == []
+
+
+async def test_request_and_query_bytes_take_only_their_own_forms(make_bench):
+    """request sends only a set form that answers; query_bytes only a query answered
+    by a block or bare bytes (a line goes through query). Each refuses another
+    before any I/O."""
+    bench = make_bench(catalog=answer_catalog())
+    cases = [
+        (lambda ctx: ctx.request("source.voltage", {"volts": 1}), "doesn't answer"),
+        (lambda ctx: ctx.request("setup.restore", {"text": "*RST"}), "doesn't answer"),
+        (lambda ctx: ctx.query_bytes("slow.reading"), "a line: read it with query"),
+    ]
+    for sequence, reason in cases:
+        with pytest.raises(Refused, match=reason):
+            await bench.run(sequence)
+    assert bench.transport.sent == []
+
+
+async def test_query_bytes_and_request_refuse_the_identity_entry(make_bench):
+    """Every *IDN? reply goes through query, where the driver observes it: neither
+    byte path sends the identity entry, even if a catalog gave it a binary reply or
+    a set form that answers."""
+    entries = json.loads(json.dumps(ANSWER_ENTRIES))
+    [idn] = [e for e in entries if e["id"] == IDN_ENTRY]
+    idn["query"]["reply"] = "binary"
+    idn["set"] = {
+        "wire": "*IDN",
+        "effect": "PASSIVE",
+        "reply": "binary",
+        "internal": "a test: an identity that answers a set form",
+        "verified_on_bench": "test",
+    }
+    for catalog in (answer_catalog(), answer_catalog(entries)):
+        bench = make_bench(catalog=catalog)
+        for sequence in (
+            lambda ctx: ctx.query_bytes(IDN_ENTRY),
+            lambda ctx: ctx.request(IDN_ENTRY),
+        ):
+            with pytest.raises(Refused, match="common.idn is read only with query"):
+                await bench.run(sequence, writes=False)
+        assert bench.transport.sent == []
+
+
+def timed_read(timing: dict, **options):
+    """A sequence that reads slow.reading and records how long it waited, and how
+    far past the sequence's deadline it ended, even when the read fails."""
+
+    def sequence(ctx) -> str:
+        start = ctx.clock()
+        try:
+            return ctx.query("slow.reading", **options)
+        finally:
+            timing["waited"] = ctx.clock() - start
+            timing["past_deadline"] = ctx.clock() - ctx.deadline
+
+    return sequence
+
+
+async def test_query_deadline_override_bounds_the_read(make_bench):
+    """A reply 5 s away: the form's own 2 s read gives up at 2 s, and a 30 s override
+    waits for it; a reply 20 s away, in a 10 s sequence, isn't waited for past the
+    sequence's deadline (give or take the kernel's 100 ms minimum timeout)."""
+    five_s = {b"SLOW:READING?\n": [(b"42\n", True, 5.0)]}
+    timing: dict = {}
+    bench, _, _ = scripted_bench(make_bench, five_s)
+    with pytest.raises(AmbiguousIO, match="SLOW:READING\\?"):
+        await bench.run(timed_read(timing), writes=False)
+    assert 2.0 <= timing["waited"] <= 2.1
+
+    bench, _, _ = scripted_bench(make_bench, five_s)
+    assert await bench.run(timed_read(timing, deadline_s=30.0), writes=False) == "42"
+    assert 5.0 <= timing["waited"] <= 5.1
+
+    twenty_s = {b"SLOW:READING?\n": [(b"42\n", True, 20.0)]}
+    bench, _, _ = scripted_bench(make_bench, twenty_s)
+    with pytest.raises(AmbiguousIO, match="SLOW:READING\\?"):
+        await bench.run(
+            timed_read(timing, deadline_s=30.0), writes=False, deadline_s=10.0
+        )
+    assert 9.9 <= timing["waited"] and timing["past_deadline"] <= 0.1
+
+
+async def test_byte_reads_take_a_deadline_override(make_bench):
+    """query_bytes and request take the same override: here a reply 15 s away, past
+    each form's own deadline (10 s for the image, so 20 s here)."""
+    reply = PNG + b"\n"
+    bench, _, _ = scripted_bench(
+        make_bench, {b"HARDCOPY START\n": [(reply, True, 15.0)]}
+    )
+    image = await bench.run(
+        lambda ctx: ctx.request("image.capture", {"value": "START"}, deadline_s=20.0)
+    )
+    assert image == PNG
+    bench, _, _ = scripted_bench(make_bench, {b"CURVE?\n": [(b"#11a", True, 15.0)]})
+    curve = await bench.run(
+        lambda ctx: ctx.query_bytes("curve", deadline_s=20.0), writes=False
+    )
+    assert curve == b"a"
+
+
+@pytest.mark.parametrize("bad", [0, -1.0, math.nan, math.inf, True, "30"])
+async def test_a_deadline_override_is_a_positive_number(make_bench, bad):
+    bench = make_bench(catalog=answer_catalog())
+    for sequence in (
+        lambda ctx: ctx.query("slow.reading", deadline_s=bad),
+        lambda ctx: ctx.query_bytes("curve", deadline_s=bad),
+        lambda ctx: ctx.request("image.capture", {"value": "START"}, deadline_s=bad),
+    ):
+        with pytest.raises(ValueError, match="deadline_s is a positive number"):
+            await bench.run(sequence)
+    assert bench.transport.sent == []
+
+
+async def test_prompt_set_form_is_an_ordinary_set(make_bench):
+    """A set form answered by the meter's prompt isn't a request (agreed with the
+    meter's plan): it loads without internal or verification, command_set may send
+    it, and send sends it and reads nothing (the prompt is the serial transport's)."""
+    entries = ANSWER_ENTRIES + [
+        {
+            "id": "meter.range",
+            "header": "RANGE",
+            "page": "test",
+            "group": "Measurement",
+            "description": "A test form: a meter set command answered by its prompt.",
+            "pattern": "RANGe",
+            "set": {
+                "wire": "RANGE",
+                "effect": "CONFIGURE",
+                "reply": "prompt",
+                "args": [{"name": "value", "type": "int", "min": 1, "max": 7}],
+            },
+        }
+    ]
+    catalog = answer_catalog(entries)
+    form = catalog.entry("meter.range").set
+    assert form.internal is None and form.verified_on_bench is None
+    check_form("command_set", catalog, parse(catalog, "RANG 3"))  # not refused
+    bench = make_bench(catalog=catalog)
+    await bench.run(lambda ctx: ctx.send("meter.range", {"value": 3}))
+    assert bench.transport.sent == ["RANGE 3"]
+    assert [c[0] for c in bench.transport.calls] == ["send"]  # nothing read
+    assert bench.calls_to("finished") == [("finished", TOKEN_A, "supply", True)]
+
+
+async def test_direct_refuses_request_and_raw_forms(make_bench):
+    """ctx.direct never sends a form that answers or a raw form, even one that lost
+    its internal mark after the catalog loaded (which loading would refuse): a raw
+    form would send the typed text as it is."""
+    bench = make_bench(catalog=answer_catalog())
+    catalog = bench.catalog
+    for text, entry_id in (
+        ("HARDCOPY START", "image.capture"),
+        ('SETUP:RESTORE "OUTPUT ON"', "setup.restore"),
+    ):
+        parsed = parse(catalog, text)
+        with pytest.raises(Refused):
+            await bench.run(lambda ctx, p=parsed: ctx.direct(p))
+        catalog.entry(entry_id).set.internal = None
+        with pytest.raises(Refused, match="only the driver's own sequences send it"):
+            await bench.run(lambda ctx, p=parsed: ctx.direct(p))
+    assert bench.transport.sent == []

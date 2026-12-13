@@ -70,7 +70,14 @@ from pydantic import BaseModel, Field
 
 from beamfind.catalog.index import MIN_WORD, IndexEntry, load_index, query_words
 from beamfind.catalog.index import search as search_index
-from beamfind.catalog.model import Argument, Catalog, EffectName, Entry, Form
+from beamfind.catalog.model import (
+    Argument,
+    Catalog,
+    EffectName,
+    Entry,
+    Form,
+    is_request,
+)
 from beamfind.catalog.scpi import (
     CommandRefused,
     Kind,
@@ -153,6 +160,20 @@ def _no_tool(kind: Kind, effect: Effect) -> str:
     return "no direct-command tool sends it"
 
 
+def _internal(kind: Kind, form: Form) -> str | None:
+    """Why only the server sends a form, if it does: its own ``internal`` reason. A
+    raw form or a set form that answers (a request) is always internal, since a raw
+    form sends its text as it is and only the driver reads a request's reply;
+    loading a catalog requires the mark, and this holds even without it."""
+    if form.internal is not None:
+        return form.internal
+    if form.raw:
+        return "only the server sends a raw form: its text is sent as it is"
+    if is_request(kind, form):
+        return "only the server sends a set form that answers: it reads the reply"
+    return None
+
+
 def _unverified(catalog: Catalog, form: Form) -> str:
     return (
         f"{form.wire} isn't verified on the bench, and {catalog.model}'s catalog"
@@ -168,8 +189,8 @@ def classify(
     for reason in (entry.refused, form.refused):
         if reason is not None:
             return "refused", reason, None
-    if form.internal is not None:
-        return "internal", form.internal, None
+    if (internal := _internal(kind, form)) is not None:
+        return "internal", internal, None
     tool = _SENDER.get((kind, form.effect))
     if tool is None:
         return (
@@ -190,8 +211,9 @@ def check_form(
     tool: DirectTool, catalog: Catalog, parsed: ParsedCommand, unit: str | None = None
 ) -> None:
     """Refuse (ToolError) a parsed command that ``tool`` doesn't send: a refused or
-    internal form, one of the wrong kind or effect class (naming the tool that sends
-    it, if any), or an unverified query where the catalog requires verification."""
+    internal form (a raw form and a set form that answers always are), one of the
+    wrong kind or effect class (naming the tool that sends it, if any), or an
+    unverified query where the catalog requires verification."""
     entry, kind, form = parsed.entry, parsed.kind, parsed.form
 
     def refuse(reason: str) -> None:
@@ -201,7 +223,7 @@ def check_form(
             next_step=f"{NOTHING_SENT}; {SEARCH_FIRST}",
         )
 
-    for reason in (entry.refused, form.refused, form.internal):
+    for reason in (entry.refused, form.refused, _internal(kind, form)):
         if reason is not None:
             refuse(reason)
     want_kind, want_effect = DIRECT_TOOLS[tool]

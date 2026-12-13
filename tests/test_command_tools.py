@@ -606,10 +606,13 @@ async def test_command_search_limit(app):
 def test_search_status_agrees_with_the_gates():
     """What command_search calls executable, with its tool, is exactly what that tool
     accepts, and no other tool does; for every form in the 2230's catalog and the fake
-    catalog."""
+    catalog, and the fake catalog with a set form that answers and a raw form."""
+    answering = fake_catalog()
+    answering["entries"] += ANSWERING_ENTRIES
     for catalog in (
         load_catalog(Keithley2230.catalog_path()),
         load_catalog_from(fake_catalog()),
+        load_catalog_from(answering),
     ):
         for entry in catalog.entries:
             for kind in ("set", "query"):
@@ -636,6 +639,69 @@ def load_catalog_from(data: dict):
     from beamfind.catalog.model import Catalog
 
     return Catalog.model_validate(data)
+
+
+# A set form that answers (a request) and a raw form, as Plan 2's scope has them.
+ANSWERING_ENTRIES = [
+    {
+        "id": "image.capture",
+        "header": "HARDCopy",
+        "page": "test",
+        "group": "Hard Copy",
+        "description": "A test form: starts a screen image and answers with it.",
+        "pattern": "HARDCopy",
+        "set": {
+            "wire": "HARDCOPY",
+            "effect": "CONFIGURE",
+            "args": [{"name": "value", "type": "enum", "values": ["STARt"]}],
+            "reply": "binary",
+            "internal": "scope_screenshot reads the screen",
+            "verified_on_bench": "test",
+        },
+    },
+    {
+        "id": "setup.restore",
+        "header": "SETUp:RESTore",
+        "page": "test",
+        "group": "Save and Recall",
+        "description": "A test form: sends a saved learn string back as it is.",
+        "pattern": "SETUp:RESTore",
+        "set": {
+            "wire": "SETUP:RESTORE",
+            "effect": "CONFIGURE",
+            "raw": True,
+            "args": [{"name": "text", "type": "string", "max_len": 65536}],
+            "internal": "scope_setup_restore sends a checked learn string",
+        },
+    },
+]
+
+
+def test_direct_tools_refuse_request_and_raw_forms():
+    """No direct-command tool sends a set form that answers or a raw form, and
+    command_search calls them internal, even once one has lost its internal mark
+    after loading (which loading refuses): a raw form would send the typed text as
+    it is, and command_set would leave a request's reply unread (Plan 2, Task 2)."""
+    data = fake_catalog()
+    data["entries"] += ANSWERING_ENTRIES
+    catalog = load_catalog_from(data)
+    for typed, entry_id in (
+        ("HARDCOPY START", "image.capture"),
+        ('SETUP:RESTORE "OUTPUT ON"', "setup.restore"),
+    ):
+        parsed = parse(catalog, typed)
+        entry = catalog.entry(entry_id)
+        own = entry.set.internal
+        for marked in (True, False):
+            if not marked:
+                entry.set.internal = None
+            reason = own if marked else "only the server sends"
+            for name in command_tools.DIRECT_TOOLS:
+                with pytest.raises(ToolError, match=reason):
+                    command_tools.check_form(name, catalog, parsed)
+            status, why, tool = classify(catalog, entry, "set", entry.set)
+            assert (status, tool) == ("internal", None)
+            assert reason in why
 
 
 # The gates every direct command passes before anything is sent (brief)

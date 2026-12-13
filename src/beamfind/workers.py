@@ -103,7 +103,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum, auto
 from typing import TYPE_CHECKING, Any, Literal
 
-from beamfind.catalog.model import Catalog, Entry, Form
+from beamfind.catalog.model import Catalog, Entry, Form, is_request
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
 from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import MARKED_EFFECTS, Effect
@@ -115,6 +115,7 @@ from beamfind.transports.base import (
     DeadlineExceeded,
     DeviceGone,
     ReplyContract,
+    ReplyKind,
     Transport,
     TransportError,
 )
@@ -382,6 +383,27 @@ def _describe(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
 
 
+def _check_read_deadline(deadline_s: object) -> None:
+    """A read deadline override is None or a positive, finite number of seconds."""
+    if deadline_s is None:
+        return
+    if (
+        isinstance(deadline_s, bool)
+        or not isinstance(deadline_s, int | float)
+        or not (math.isfinite(deadline_s) and deadline_s > 0)
+    ):
+        raise ValueError(
+            f"deadline_s is a positive number of seconds or None, not {deadline_s!r}"
+        )
+
+
+def _reply_bytes(form: Form, reply: bytes) -> bytes:
+    """A reply as the byte reads return it. The transport has already taken a
+    block's payload and a line's LF; bare bytes come as read, up to the end of the
+    message, so their one trailing LF, which ends the message, is removed here."""
+    return reply.removesuffix(b"\n") if form.reply is ReplyKind.BINARY else reply
+
+
 def _find[E: BaseException](error: BaseException | None, kind: type[E]) -> E | None:
     """``error`` if it is a ``kind``, else the first one it was raised from or while
     handling; None if there's none."""
@@ -399,7 +421,9 @@ class SequenceContext:
 
     Every command is a catalog form, checked by the driver (``check_wire``) and
     rendered with ``render``, sent with the sequence's deadline, and audited once with
-    the op ID (None before the commit).
+    the op ID (None before the commit). A query's reply is read by its form's
+    contract; a set form that answers (a request) goes only through ``request``, which
+    reads its reply too; a raw form's text is sent as it is, after ``render``'s checks.
     """
 
     def __init__(self, worker: InstrumentWorker, item: _Item, deadline: float) -> None:
@@ -411,7 +435,8 @@ class SequenceContext:
         self._item = item
         self._notes: list[str] = []
         self._outcome: tuple[Status, dict] = ("done", {})
-        self._wrote = False  # whether any set form may have reached the instrument
+        # Whether any set form but a request may have reached the instrument.
+        self._wrote = False
         self._framing = 0  # how many framing() blocks are open
         # Remote while held: the unit's mode as the item began, and whether this
         # item has reported a takeover, or found the unit taken back when it
@@ -600,19 +625,90 @@ class SequenceContext:
             self._framing -= 1
 
     def send(self, entry_id: str, args: dict | None = None) -> None:
-        """Send the entry's set form."""
+        """Send the entry's set form. A set form that answers (a request) is refused,
+        since its reply would be left unread: ``request`` sends it."""
         form = self._form(entry_id, "set")
+        if is_request("set", form):
+            raise Refused(
+                f"{form.wire} answers: send it with request, which reads the reply"
+            )
         self._check_cleanup(form)
         self._check_identity(form, "set")
         self._transact(self._render(form, args), None)
 
-    def query(self, entry_id: str, args: dict | None = None) -> str:
-        """Send the entry's query form and return its reply."""
+    def query(
+        self,
+        entry_id: str,
+        args: dict | None = None,
+        *,
+        deadline_s: float | None = None,
+    ) -> str:
+        """Send the entry's query form and return its reply. ``deadline_s`` replaces
+        the form's read deadline for this one read; the sequence's deadline still
+        bounds it."""
+        _check_read_deadline(deadline_s)
         form = self._form(entry_id, "query")
         self._check_cleanup(form)
         self._check_identity(form, "query")
         self._check_verified(form)
-        return self._read(entry_id, self._render(form, args), form)
+        return self._read(entry_id, self._render(form, args), form, deadline_s)
+
+    def query_bytes(
+        self,
+        entry_id: str,
+        args: dict | None = None,
+        *,
+        deadline_s: float | None = None,
+    ) -> bytes:
+        """Send the entry's query form, answered by a block or by bare bytes, and
+        return the bytes: a block's payload, or every byte up to the end of the
+        message but one trailing LF (the scope's ``WAVFrm?``: a preamble, then a
+        block). ``deadline_s`` is as for ``query``. A line is read with ``query``,
+        and so is the identity entry, whatever its reply: the driver observes every
+        identity reply there."""
+        _check_read_deadline(deadline_s)
+        self._check_not_identity(entry_id)
+        form = self._form(entry_id, "query")
+        if form.reply not in (ReplyKind.BLOCK, ReplyKind.BINARY):
+            raise Refused(
+                f"{form.wire} answers with a {form.reply}: read it with query"
+            )
+        self._check_cleanup(form)
+        self._check_identity(form, "query")
+        self._check_verified(form)
+        reply = self._transact(self._render(form, args), form, deadline_s)
+        assert reply is not None
+        return _reply_bytes(form, reply)
+
+    def request(
+        self,
+        entry_id: str,
+        args: dict | None = None,
+        *,
+        deadline_s: float | None = None,
+    ) -> bytes:
+        """Send the entry's set form that answers (a request, such as the scope's
+        ``HARDCopy START``) and return its reply as ``query_bytes`` does; a line
+        comes without its LF. ``deadline_s`` is as for ``query``. As a query is, it
+        is sent only once verified where the catalog requires it, and it isn't the
+        caller's write, so it leaves no lease: an ENERGIZE or DESTRUCTIVE form is
+        refused (loading a catalog refuses one too). The identity entry is refused."""
+        _check_read_deadline(deadline_s)
+        self._check_not_identity(entry_id)
+        form = self._form(entry_id, "set")
+        if not is_request("set", form):
+            raise Refused(f"{form.wire} doesn't answer: send it with send")
+        if form.effect in MARKED_EFFECTS:
+            raise Refused(
+                f"{form.wire} is {form.effect.name}: request sends only forms that"
+                " aren't the caller's write"
+            )
+        self._check_cleanup(form)
+        self._check_identity(form, "set")
+        self._check_verified(form)
+        reply = self._transact(self._render(form, args), form, deadline_s)
+        assert reply is not None
+        return _reply_bytes(form, reply)
 
     def direct(self, parsed: ParsedCommand) -> str | None:
         """Send a parsed direct command; return its reply, or None for a set.
@@ -637,6 +733,11 @@ class SequenceContext:
         for reason in (entry.refused, form.refused, form.internal):
             if reason is not None:
                 raise Refused(reason)
+        if form.raw or is_request(parsed.kind, form):  # internal once loaded
+            raise Refused(
+                f"{form.wire}: only the driver's own sequences send it (a raw form,"
+                " or a set form that answers)"
+            )
         self._check_identity(form, parsed.kind)
         if parsed.kind == "query":
             self._check_verified(form)
@@ -651,14 +752,16 @@ class SequenceContext:
         self._transact(text, None)
         return None
 
-    def _read(self, entry_id: str, text: str, form: Form) -> str:
-        """Send a query and read its reply. An ``*IDN?`` read that fails once sent,
-        however it fails, leaves the connection unidentified: there is no reply to
-        accept. One whose deadline passed before it was sent (DeadlineExceeded:
-        nothing went out) leaves the identity as it was, so clean-up can still
-        return the instrument to local."""
+    def _read(
+        self, entry_id: str, text: str, form: Form, deadline_s: float | None = None
+    ) -> str:
+        """Send a query and read its reply (``deadline_s`` as for ``query``). An
+        ``*IDN?`` read that fails once sent, however it fails, leaves the connection
+        unidentified: there is no reply to accept. One whose deadline passed before
+        it was sent (DeadlineExceeded: nothing went out) leaves the identity as it
+        was, so clean-up can still return the instrument to local."""
         try:
-            reply = self._transact(text, form)
+            reply = self._transact(text, form, deadline_s)
         except DeadlineExceeded:
             raise
         except BaseException:
@@ -793,13 +896,26 @@ class SequenceContext:
         )
 
     def _check_verified(self, form: Form) -> None:
+        """A query, or a set form that answers, goes out only once the bench has
+        verified it, where the catalog requires that."""
         if (
             self._worker._catalog.queries_require_verification
             and form.verified_on_bench is None
         ):
             raise Refused(
                 f"{form.wire} isn't verified on the bench, and {self._model}'s catalog"
-                " sends only verified queries"
+                " sends only verified queries and forms that answer"
+            )
+
+    def _check_not_identity(self, entry_id: str) -> None:
+        """The identity entry is read only with ``query``, where the driver observes
+        every identity reply."""
+        from beamfind.instruments.base import IDN_ENTRY  # base imports this module
+
+        if entry_id == IDN_ENTRY:
+            raise Refused(
+                f"{entry_id} is read only with query, where the driver observes every"
+                " identity reply"
             )
 
     def _render(self, form: Form, args: dict | None) -> str:
@@ -814,8 +930,12 @@ class SequenceContext:
         except CommandRefused as e:
             raise Refused(e.reason) from e
 
-    def _transact(self, text: str, query: Form | None) -> bytes | None:
-        """Send ``text``, and for a query read its reply; audit it once either way."""
+    def _transact(
+        self, text: str, query: Form | None, deadline_s: float | None = None
+    ) -> bytes | None:
+        """Send ``text``; for ``query`` (a query, or a request: a set form that
+        answers) read its reply by that form's contract, with ``deadline_s`` in place
+        of its read deadline if given; audit it once either way."""
         if self._closed:
             raise RuntimeError(f"the sequence has ended; {text!r} wasn't sent")
         transport = self.transport
@@ -847,7 +967,11 @@ class SequenceContext:
             self._in_flight = None
             self._audit(text, None, [])
             return None
-        contract = ReplyContract(query.reply, query.max_bytes, query.deadline_s)
+        contract = ReplyContract(
+            query.reply,
+            query.max_bytes,
+            query.deadline_s if deadline_s is None else deadline_s,
+        )
         try:
             reply = transport.receive(contract, deadline)
         except BaseException as e:
@@ -859,7 +983,8 @@ class SequenceContext:
         return reply
 
     def _count_write(self, query: Form | None) -> None:
-        """A set form counts as the caller's write, unless the worker sent it."""
+        """A set form counts as the caller's write, unless the worker sent it; a
+        request (sent as ``query``, for its reply) doesn't."""
         if query is None and not (self._worker_io or self._framing):
             self._wrote = True
 

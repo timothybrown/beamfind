@@ -29,7 +29,7 @@ from pydantic import (
 )
 
 from beamfind.config import ConfigError
-from beamfind.effects import Effect
+from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.transports.base import ReplyKind
 
 
@@ -84,6 +84,12 @@ _VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*(?:_[A-Z0-9]+)*|[0-9]+")
 _INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
 WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
 _WIRE_TEXT = re.compile(r"[!-~]+")  # printable ASCII without spaces
+# The replies that carry data. A set form with one of them is a request: it answers,
+# so only the driver sends it, and the worker reads its reply. The meter's prompt
+# isn't data: a set form answered by it is an ordinary set form.
+DATA_REPLIES = frozenset({ReplyKind.LINE, ReplyKind.BLOCK, ReplyKind.BINARY})
+# A raw form's one argument: the text it sends as it is.
+RAW_ARGUMENT = "text"
 
 
 def short_form(mnemonic: str) -> str:
@@ -250,6 +256,11 @@ class Form(_Model):
     # Only the driver's sequences and the worker send it; why a direct command can't.
     internal: Reason | None = None
     refused: Reason | None = None  # nobody sends it, the driver included; why
+    # A set form that sends its one string argument's text as it is, in place of its
+    # wire: the scope's learn string, which no form can render. Only the driver sends
+    # it (internal), and only text it has checked; it changes settings (CONFIGURE)
+    # and answers nothing.
+    raw: bool = False
 
     # What only its entry knows, recorded when the entry is validated, so that
     # scpi.render can check it: the infix ranges, and the entry's own refusal.
@@ -271,6 +282,29 @@ class Form(_Model):
         flags = [arg.optional for arg in self.args]
         if flags != sorted(flags):
             raise ValueError("optional arguments must come after the required ones")
+        return self
+
+    @model_validator(mode="after")
+    def _check_raw(self) -> Self:
+        if not self.raw:
+            return self
+        if self.internal is None:
+            raise ValueError(
+                "a raw form must be internal: only the driver sends it, with text it"
+                " has checked"
+            )
+        if self.effect is not Effect.CONFIGURE:
+            raise ValueError(f"a raw form is CONFIGURE, not {self.effect.name}")
+        if self.reply is not ReplyKind.NONE:
+            raise ValueError(
+                f"a raw form answers nothing: its reply is none, not {self.reply}"
+            )
+        shape = [(arg.name, arg.type, arg.optional) for arg in self.args]
+        if shape != [(RAW_ARGUMENT, ArgType.STRING, False)]:
+            raise ValueError(
+                "a raw form takes exactly one argument, required:"
+                f' {{"name": "{RAW_ARGUMENT}", "type": "string", "max_len": N}}'
+            )
         return self
 
     def _join(self, entry: Entry) -> None:
@@ -319,6 +353,12 @@ class Entry(_Model):
                 )
         for kind, form in _forms(self):
             _check_wire(kind, form)
+            _check_answer(kind, form)
+            if form.raw and in_pattern:
+                raise ValueError(
+                    "a raw form's entry can't have infixes: its text is sent in place"
+                    " of its wire"
+                )
             in_wire = set(WIRE_INFIX.findall(form.wire))
             if unknown := in_wire - in_pattern:
                 raise ValueError(
@@ -349,6 +389,31 @@ def _check_wire(kind: str, form: Form) -> None:
             raise ValueError("the query needs a reply kind, not none")
     elif "?" in wire:
         raise ValueError(f"the set wire {wire!r} can't have a '?'")
+
+
+def _check_answer(kind: str, form: Form) -> None:
+    """A set form that answers (a request) is internal, and never ENERGIZE or
+    DESTRUCTIVE: it isn't counted as the caller's write. (A raw form is never a
+    query: a query needs a reply kind, and a raw form answers nothing.)"""
+    if not is_request(kind, form):
+        return
+    if form.internal is None:
+        raise ValueError(
+            f"the set form {form.wire!r} answers ({form.reply}), so it must be"
+            " internal: only the driver sends it, and the worker reads its reply"
+        )
+    if form.effect in MARKED_EFFECTS:
+        raise ValueError(
+            f"the set form {form.wire!r} answers, so it can't be {form.effect.name}:"
+            " a form that answers isn't counted as the caller's write"
+        )
+
+
+def is_request(kind: str, form: Form) -> bool:
+    """Whether a form is a request: a set form that answers with data (``line``,
+    ``block`` or ``binary``), such as the scope's ``HARDCopy START``. A set form
+    answered by the meter's prompt isn't one."""
+    return kind == "set" and form.reply in DATA_REPLIES
 
 
 def _names(template: str, names: set[str]) -> str:
@@ -394,6 +459,16 @@ class Catalog(_Model):
                             f"{entry.id}: refuse_when uses {predicate!r},"
                             " which isn't in predicates"
                         )
+                if (
+                    self.queries_require_verification
+                    and is_request(kind, form)
+                    and form.verified_on_bench is None
+                ):
+                    raise ValueError(
+                        f"{entry.id}: the set form {form.wire!r} answers, and the"
+                        " catalog sends only what the bench has verified: give it"
+                        " verified_on_bench"
+                    )
         for entry in self.entries:
             for kind, form in _forms(entry):
                 self._check_parses_back(entry, kind, form)

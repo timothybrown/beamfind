@@ -1,5 +1,6 @@
 """The catalog model's rules for arguments (Plan 2, Task 1): which numbers may be
-written in NR3, and how enumerated values may be spelt."""
+written in NR3, and how enumerated values may be spelt; and for forms (Task 2): a set
+form that answers, and a raw form that sends a checked learn string as it is."""
 
 import json
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from beamfind.catalog.model import Argument, Catalog
+from beamfind.catalog.model import Argument, Catalog, is_request
 from beamfind.catalog.scpi import CommandRefused, parse, render
 
 MINI = Path(__file__).with_name("mini.json")
@@ -128,3 +129,214 @@ def test_nr3_is_written_out_only_when_set():
     assert marked.model_dump()["nr3"] is True
     for arg in (plain, marked):
         assert Argument.model_validate_json(arg.model_dump_json()) == arg
+
+
+# Forms that answer, and raw forms (Task 2)
+
+# A learn string as the scope's SET? gives it, quotes and semicolons included.
+LEARN = '*RST;:ACQ:STATE 0;:CH1:LAB "a;b"'
+TEXT_ARG = {"name": "text", "type": "string", "max_len": 65536}
+
+
+def request_entry(*, drop: tuple[str, ...] = (), **changes: object) -> dict:
+    """HARDCopy START: a set form that answers with a screen image, its fixed word an
+    enum argument; without the keys in ``drop`` and with ``changes``."""
+    form = {
+        "wire": "HARDCOPY",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["STARt"]}],
+        "reply": "binary",
+        "max_bytes": 1048576,
+        "deadline_s": 10.0,
+        "internal": "scope_screenshot reads the screen",
+        "verified_on_bench": "test",
+    } | changes
+    for key in drop:
+        del form[key]
+    return {
+        "id": "image.capture",
+        "header": "HARDCopy",
+        "page": "test",
+        "group": "Hard Copy",
+        "description": "A test form: starts a screen image and answers with it.",
+        "pattern": "HARDCopy",
+        "set": form,
+    }
+
+
+def raw_entry(
+    *, kind: str = "set", drop: tuple[str, ...] = (), **changes: object
+) -> dict:
+    """A raw form that sends a learn string as it is, as the ``kind`` form of a test
+    entry; without the keys in ``drop`` and with ``changes``."""
+    form = {
+        "wire": "SETUP:RESTORE" + ("?" if kind == "query" else ""),
+        "effect": "CONFIGURE",
+        "raw": True,
+        "args": [TEXT_ARG],
+        "internal": "scope_setup_restore sends a checked learn string",
+    } | changes
+    if kind == "query":
+        form.setdefault("reply", "line")
+    for key in drop:
+        del form[key]
+    return {
+        "id": "setup.restore",
+        "header": "SETUp:RESTore",
+        "page": "test",
+        "group": "Save and Recall",
+        "description": "A test form: sends a saved learn string back as it is.",
+        "pattern": "SETUp:RESTore",
+        kind: form,
+    }
+
+
+def catalog_of(*entries: dict, **top: object) -> Catalog:
+    """mini.json with ``entries`` added and ``top`` changes to its top level."""
+    data = json.loads(MINI.read_text(encoding="utf-8"))
+    data["entries"] += list(entries)
+    data |= top
+    return Catalog.model_validate(data)
+
+
+@pytest.mark.parametrize("reply", ["line", "block", "binary"])
+def test_request_form_must_be_internal_and_verified(reply):
+    """A set form with a data reply is a request: only the driver sends it, and where
+    the catalog sends only verified queries, it must be verified too."""
+    with pytest.raises(
+        ValidationError, match=rf"answers \({reply}\), so it must be internal"
+    ):
+        catalog_of(request_entry(drop=("internal",), reply=reply))
+    unverified = request_entry(drop=("verified_on_bench",), reply=reply)
+    with pytest.raises(ValidationError, match="give it verified_on_bench"):
+        catalog_of(unverified, queries_require_verification=True)
+    # Without the requirement it loads unverified, as a query does.
+    assert catalog_of(unverified).entry("image.capture").set.verified_on_bench is None
+    loaded = catalog_of(request_entry(reply=reply), queries_require_verification=True)
+    form = loaded.entry("image.capture").set
+    assert is_request("set", form)
+    assert render(form, {"value": "START"}) == "HARDCOPY START"
+
+
+@pytest.mark.parametrize("effect", ["ENERGIZE", "DESTRUCTIVE"])
+def test_request_form_never_energizes(effect):
+    """A request isn't counted as the caller's write, so it can't be one that needs
+    the user's approval."""
+    with pytest.raises(ValidationError, match=f"answers, so it can't be {effect}"):
+        catalog_of(request_entry(effect=effect))
+
+
+def test_only_a_set_form_with_a_data_reply_is_a_request():
+    cat = catalog_of(request_entry(), raw_entry())
+    assert not is_request("set", cat.entry("source.voltage").set)  # no reply
+    assert not is_request("query", cat.entry("source.voltage").query)  # a query
+    assert not is_request("set", cat.entry("setup.restore").set)  # raw, no reply
+    assert is_request("set", cat.entry("image.capture").set)
+
+
+def test_raw_form_shape():
+    form = catalog_of(raw_entry()).entry("setup.restore").set
+    assert form.raw
+    assert render(form, {"text": LEARN}) == LEARN  # verbatim: no quotes, no wire
+
+
+@pytest.mark.parametrize(
+    "entry,message",
+    [
+        (
+            raw_entry(
+                args=[TEXT_ARG, {"name": "more", "type": "string", "max_len": 8}]
+            ),
+            "exactly one argument",
+        ),
+        (raw_entry(args=[]), "exactly one argument"),
+        (raw_entry(args=[{"name": "text", "type": "int"}]), "exactly one argument"),
+        (
+            raw_entry(args=[{"name": "body", "type": "string", "max_len": 8}]),
+            "exactly one argument",
+        ),
+        (raw_entry(args=[TEXT_ARG | {"optional": True}]), "exactly one argument"),
+        (raw_entry(effect="PASSIVE"), "a raw form is CONFIGURE, not PASSIVE"),
+        (raw_entry(effect="ENERGIZE"), "a raw form is CONFIGURE, not ENERGIZE"),
+        (raw_entry(drop=("internal",)), "a raw form must be internal"),
+        (raw_entry(reply="binary"), "a raw form answers nothing"),
+        (raw_entry(reply="prompt"), "a raw form answers nothing"),
+        # A query needs a reply kind, and a raw form answers nothing.
+        (raw_entry(kind="query"), "a raw form answers nothing"),
+        (raw_entry(kind="query", reply="none"), "the query needs a reply kind"),
+    ],
+)
+def test_raw_form_shape_refused(entry, message):
+    with pytest.raises(ValidationError, match=message):
+        catalog_of(entry)
+
+
+def test_raw_form_entry_has_no_infixes():
+    entry = raw_entry(wire="SETUP{x}:RESTORE") | {
+        "pattern": "SETUp<x>:RESTore",
+        "infixes": {"x": [1, 2]},
+    }
+    with pytest.raises(ValidationError, match="a raw form's entry can't have infixes"):
+        catalog_of(entry)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["*RST\n", "*RST\n:ACQ:STATE 0", "*RST\r", "*RST\t", ':CH1:LAB "\x7f"', "é"],
+)
+def test_raw_text_must_be_printable_ascii(text):
+    """No LF, CR or other control character, and nothing above 0x7E: the text is
+    one message, and the transport adds its LF."""
+    form = catalog_of(raw_entry()).entry("setup.restore").set
+    with pytest.raises(CommandRefused, match="printable ASCII"):
+        render(form, {"text": text})
+
+
+def test_raw_text_checks():
+    form = (
+        catalog_of(raw_entry(args=[TEXT_ARG | {"max_len": 8}]))
+        .entry("setup.restore")
+        .set
+    )
+    assert render(form, {"text": "*RST;*CL"}) == "*RST;*CL"  # exactly max_len
+    with pytest.raises(CommandRefused, match="9 characters; at most 8"):
+        render(form, {"text": "*RST;*CLS"})
+    for blank in ("", "   "):
+        with pytest.raises(CommandRefused, match="the text is empty"):
+            render(form, {"text": blank})
+    with pytest.raises(TypeError, match="text is string"):
+        render(form, {"text": b"*RST"})
+    with pytest.raises(ValueError, match="takes text alone"):
+        render(form, {})
+    with pytest.raises(ValueError, match="takes text alone"):
+        render(form, {"text": "*RST", "value": "x"})
+
+
+def test_a_refused_raw_form_renders_nothing():
+    form = (
+        catalog_of(raw_entry(refused="not on this firmware")).entry("setup.restore").set
+    )
+    with pytest.raises(CommandRefused, match="not on this firmware"):
+        render(form, {"text": "*RST"})
+
+
+def test_prompt_set_form_loads_as_an_ordinary_set():
+    """A set form whose reply is the meter's prompt isn't a request: it needs neither
+    internal nor verification, even where the catalog requires verified queries."""
+    entry = {
+        "id": "meter.range",
+        "header": "RANGE",
+        "page": "test",
+        "group": "Measurement",
+        "description": "A test form: a meter set command answered by its prompt.",
+        "pattern": "RANGe",
+        "set": {
+            "wire": "RANGE",
+            "effect": "CONFIGURE",
+            "reply": "prompt",
+            "args": [{"name": "value", "type": "int", "min": 1, "max": 7}],
+        },
+    }
+    form = catalog_of(entry, queries_require_verification=True).entry("meter.range").set
+    assert not is_request("set", form)
+    assert form.internal is None and form.verified_on_bench is None
