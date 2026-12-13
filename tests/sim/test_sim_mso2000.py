@@ -483,6 +483,33 @@ def test_restore_applies_then_answers_nothing_for_10_74_s_and_keeps_the_record(s
     assert scope.events() == ("0", NO_EVENTS)
 
 
+def test_a_restore_into_running_takes_the_setup_it_restores(scope):
+    # The learn string carries STATE 1 just after its *RST, before the settings it
+    # restores. A run begun there would take the *RST's Auto at 40 ms/div and roll;
+    # it begins once the whole string has applied, so a scope saved running in
+    # Normal at 1 ms/div on the line comes back triggering that way (bench
+    # 2026-12-13 13:06Z: one saved while running came back running and
+    # triggering).
+    setup(scope, source="LINE")
+    scope.send("ACQuire:STOPAfter RUNSTop")
+    run(scope)
+    scope.clock.sleep(3.0)
+    assert int(scope.ask("ACQuire:NUMACq?")) >= 6
+    learn = scope.ask("SET?")
+    assert ";STATE 1;" in learn and ":TRIG:A:MOD NORM;" in learn
+    scope.send(learn)
+    restore = scope.clock.monotonic()
+    scope.port.set_timeout(30000)
+    assert scope.ask("*IDN?").startswith("TEKTRONIX,")  # after the silence
+    scope.clock.sleep(4.0)
+    after = [e.detail for e in kinds(scope.sim, "acquisition") if e.t > restore]
+    assert len(after) >= 6
+    assert not any(d["untriggered"] for d in after)
+    assert scope.ask("TRIGger:STATE?") != "AUTO"
+    assert int(scope.ask("ACQuire:NUMACq?")) >= 6
+    assert kinds(scope.sim, "run")[-1].detail["restart"] is True
+
+
 def test_a_restore_cancels_a_zeroing_still_to_come(scope):
     # Bench 2026-12-13 13:30Z: CH1's V/div was changed 0.08 s before the restore was
     # sent, and NUMACq still read 1 after it.

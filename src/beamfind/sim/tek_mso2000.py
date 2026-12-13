@@ -283,9 +283,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " effect at once and their replies come when it ends. A *RST resets the"
         " modelled settings to a new sim's, and leaves the run state, the record,"
         " headers, the lock and the events. A restore's settings neither zero the"
-        " count nor restart a run, and it cancels a zeroing still to come: the"
-        " bench changed V/div 0.08 s before one, and the count read 1 after it"
-        " (13:30Z). Not yet settled on the bench."
+        " count nor restart a run; its STATE takes effect once the rest of it has"
+        " applied, so a run it starts takes the setup it restores; and it cancels a"
+        " zeroing still to come: the bench changed V/div 0.08 s before one, and the"
+        " count read 1 after it (13:30Z). Not yet settled on the bench."
     ),
     (
         "Screenshots: SAVe:IMAGe:FILEFormat and HARDCopy:INKSaver read PNG and 1, as"
@@ -910,6 +911,7 @@ class SimMSO2000(SimDevice):
         self._live_from = 0  # records from this index on survived the last power cycle
         self._codes_cache: dict[tuple[int, str], bytes] = {}
         self._in_restore = False  # the message being run applies a learn string
+        self._restore_state: bool | None = None  # its STATE, applied at its end
         self._actor = "remote"  # who a setting change comes from: remote or panel
         self._gone = False
         self._events_pending: list[tuple[int, str]] = [POWER_ON]
@@ -1533,6 +1535,12 @@ class SimMSO2000(SimDevice):
             replies, delay, rate, applied = self._run_units(units)
         finally:
             self._in_restore = False
+        state, self._restore_state = self._restore_state, None
+        if state is not None:  # a learn string's run state, now its setup is in
+            if state:
+                self._begin_run(self._actor)
+            else:
+                self._end_run(self._actor)
         now = self.clock()
         if "*RST" in applied:
             self._quiet_until = max(self._quiet_until, now + RESTORE_SILENCE_S)
@@ -1839,7 +1847,10 @@ class SimMSO2000(SimDevice):
     # --- Handlers: acquisition and trigger ---------------------------------------
 
     def _set_acq_state(self, call: Call) -> None:
-        if call.switch(on="RUN", off="STOP"):
+        on = call.switch(on="RUN", off="STOP")
+        if self._in_restore:  # it comes before the settings: apply it after them
+            self._restore_state = on
+        elif on:
             self._begin_run(self._actor)  # running, it starts over
         else:
             self._end_run(self._actor)
