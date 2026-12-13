@@ -1082,7 +1082,9 @@ def test_a_late_count_lands_after_the_next_run_before_its_zeroing(scope):
 def test_an_average_single_counts_each_acquisition(scope):
     # Bench 2026-12-13 12:52Z: Average 4 on the line at 1 ms/div ended at 4, and
     # one 16-average Single read 15 just as it ended and 16 on the next (the count
-    # lags). Each acquisition after the first re-arms in 60 ms and 5 divisions.
+    # lags). Each acquisition after the first re-arms in 60 ms and 5 divisions, and
+    # from the first trigger TRIG shows to the end ([0.665, 1, TRIG], [1.875, 0,
+    # TRIG] in Average 16).
     setup(scope, source="LINE", acq="AVErage")
     scope.send("ACQuire:NUMAVg 4")
     start = run(scope)
@@ -1098,8 +1100,8 @@ def test_an_average_single_counts_each_acquisition(scope):
     scope.send("ACQuire:NUMAVg 16")
     start = run(scope)
     first = next_line_edge(start + 1.505) + 5e-3
-    assert row_at(scope, first, 0.66)[::2] == ("1", "0")
-    assert row_at(scope, first, 0.68)[::2] == ("1", "1")
+    assert row_at(scope, first, 0.66) == ("1", "TRIG", "0")
+    assert row_at(scope, first, 0.68) == ("1", "TRIG", "1")
 
 
 @pytest.mark.parametrize("stale_s", [None, 0.4])
@@ -1258,10 +1260,11 @@ def test_force_in_ready_and_latched_in_armed(scope):
 def test_average_counts_each_force_and_completes_at_numavg(scope):
     # Bench 2026-12-13 13:29Z, Average 4 with nothing to trigger on, a force every
     # 0.46 s: [0.415, 1, TRIG, 1], [0.88, 1, TRIG, 2], [1.346, 1, TRIG, 3], [1.802,
-    # 0, TRIG, 4]. Each force adds one acquisition; the Single ends at the fourth.
-    # The sim takes the slowest force (0.27 s) and count (0.67 s) the bench showed,
-    # so its count keeps up only with a force about every second; it is read 0.95 s
-    # after each.
+    # 0, TRIG, 4]. Each force adds one acquisition; the Single ends at the fourth;
+    # TRIG shows between them although the scope waits for the next force. The sim
+    # takes the slowest force (0.27 s) and count (0.67 s) the bench showed, so its
+    # count keeps up only with a force about every second; it is read 0.95 s after
+    # each, by when the last one's TRIG has given way to SAV.
     setup(scope, acq="AVErage")
     scope.send("ACQuire:NUMAVg 4")
     start = run(scope)
@@ -1272,9 +1275,9 @@ def test_average_counts_each_force_and_completes_at_numavg(scope):
         force = scope.clock.monotonic()
         seen.append(row_at(scope, force, 0.95))
     assert seen == [
-        ("1", "READY", "1"),
-        ("1", "READY", "2"),
-        ("1", "READY", "3"),
+        ("1", "TRIG", "1"),
+        ("1", "TRIG", "2"),
+        ("1", "TRIG", "3"),
         ("0", "SAV", "4"),
     ]
     acquisitions = [e for e in kinds(scope.sim, "acquisition") if e.t > start]
@@ -1818,7 +1821,7 @@ SETTLED_BY = {
     "A new sim:": None,
     "The panel lock:": None,
     "Counting:": "2026-12-13 12:52Z, 13:29Z, 13:30Z and 16:18Z",
-    "Trigger states:": "2026-12-13 12:55Z, 13:30Z and 16:18Z",
+    "Trigger states:": "2026-12-13 12:52Z, 12:55Z, 13:29Z, 13:30Z and 16:18Z",
     "Auto and roll:": "2026-12-13 12:55Z",
     "Forces:": "2026-12-13 13:06Z and 13:29Z",
     "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z",

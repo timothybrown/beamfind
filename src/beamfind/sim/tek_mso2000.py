@@ -422,8 +422,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " division), and TRIG once triggered. For up to about 1.4 s after a RUN,"
         " TRIGger:STATE? can still show the previous acquisition's state, a READY"
         " included after a Single stopped in READY; once stopped it can show the"
-        " last state for a moment before SAV. Settled on the bench (2026-12-13"
-        " 12:55Z, 13:30Z and 16:18Z)."
+        " last state for a moment before SAV. In an Average Single TRIG shows from"
+        " the first trigger to the end, while the scope re-arms or waits for the"
+        " next force ([0.665, TRIG] to [1.875, 0, TRIG] in Average 16; TRIG at"
+        " every read between four forces). Settled on the bench (2026-12-13 12:52Z,"
+        " 12:55Z, 13:29Z, 13:30Z and 16:18Z)."
     ),
     (
         "Auto and roll: a Single in Auto at 1 ms a division with nothing to trigger"
@@ -508,9 +511,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " incomplete record whose codes are all -128 (the bench stopped only in"
         " READY, and the report kept only the first codes); a RUN's or a change's"
         " zeroing drops a count still to come only if it is due after the zeroing,"
-        " and a restore drops only a zeroing still to come;"
-        " running, each acquisition is counted, but a roll run's count stays at 1"
-        " (the bench read 1 while rolling). Not yet settled on the bench."
+        " and a restore drops only a zeroing still to come; running, each"
+        " acquisition is counted, but a roll run's count stays at 1 (the bench read"
+        " 1 while rolling); between any run's acquisitions TRIGger:STATE? shows"
+        " TRIG, or AUTO after one the scope triggered itself, continuous runs"
+        " included. Not yet settled on the bench."
     ),
     (
         "Record data: the codes come from each channel's signal and its scale,"
@@ -650,6 +655,7 @@ class _Acquiring:
     pending: str | None = None  # and whose it is
     latched: str | None = None  # ARMED: a force waiting for the fill, by its origin
     done: int = 0  # acquisitions this run has completed
+    between: str | None = None  # shown while it re-arms: the last trigger's state
 
 
 class _Signals(dict[str, Signal]):
@@ -1334,6 +1340,7 @@ class SimMSO2000(SimDevice):
         if self.stop_after == "SEQ" and run.done >= target:
             self._halt(run, t)
             return
+        run.between = "AUTO" if run.trigger_t is None else "TRIG"
         run.acq_start, run.trigger_t, run.force_origin = t, None, None
         run.force_at = run.latched = None
         if run.roll:
@@ -1408,10 +1415,16 @@ class SimMSO2000(SimDevice):
             self._count_at(self.clock() + self.zero_lag_s, 0, supersede=True)
 
     def _shown(self, now: float) -> str:
-        """What TRIGger:STATE? reads at ``now``."""
+        """What TRIGger:STATE? reads at ``now``: while running, the stale state,
+        then the phase, except that once a run has triggered its re-arms show TRIG
+        (bench 12:52Z and 13:29Z)."""
         run = self._acquiring
         if run is not None:
-            return run.stale if now < run.started + self.stale_s else run.phase
+            if now < run.started + self.stale_s:
+                return run.stale
+            if run.phase in ("ARMED", "READY") and run.between is not None:
+                return run.between
+            return run.phase
         return self._linger_state if now < self._linger_until else self._stopped_state
 
     def _count_at(self, t: float, value: int, *, supersede: bool = False) -> None:
