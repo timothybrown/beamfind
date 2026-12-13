@@ -1,4 +1,4 @@
-"""The Tektronix MSO/DPO2000 scope family, simulated: the core.
+"""The Tektronix MSO/DPO2000 scope family, simulated.
 
 ``SimMSO2000`` is the scope every scope test runs against: the driver's, the tools'
 and the safety property's. Its fidelity is a safety property, so it follows the
@@ -30,29 +30,41 @@ What it models:
   scope takes one more write and drops it, then times out every write
   (``bulk_out_fault``). A USBTMC clear or status-byte read hangs it until a power
   cycle, with its writes failing at once.
-- **A log** (``log``) of every command, hang, recovery, acquisition and waveform
-  served, for the safety oracle.
-
-The acquisition model (Single, the trigger states, the counter's timing, panel
-presses) is not here yet: ``ACQUIRE:STATE`` only sets the run state, and the test
-control ``acquire()`` completes one acquisition at once. ``_set_running``,
-``acquire`` and ``_preamble_fields`` are the seams it grows from.
+- **Acquisition,** as the bench timed it: a Single (``STOPAFTER SEQUENCE`` and
+  ``STATE RUN``) zeroes ``NUMACQ`` after a lag, shows the previous trigger state for
+  a while, fills its pre-trigger part (``ARMED``), waits (``READY``), triggers on
+  the source's signal crossing the level (``TRIG``) or on a force, fills the rest,
+  stops, and counts the record a moment later. Average counts each acquisition;
+  Auto at slow timebases rolls; running continuously repeats. Settings changed while
+  stopped zero the count and keep the record; changed while running, they restart
+  it. A stop cuts the record short. Tests put signals on the inputs (``signals``)
+  and press the panel's buttons (``press_*``, ``turn``), which queue no events.
+- **Records:** each acquisition is kept with its times, how it triggered and the
+  settings it was made with, so the preamble describes the record as acquired; its
+  codes are made from the signals, deterministically from ``seed``. ``WAVFRM?``
+  comes back at the bench's pace.
+- **A log** (``log``) of every command, hang, recovery, run, stop, force, panel
+  press, acquisition and waveform served, for the safety oracle.
 
 A test control or an attribute set by a test changes the scope at once. Everything
-is measured on ``clock``; replies wait on it, and a hung device ignores it.
+is measured on ``clock``: the acquisition moves on with it, worked out whenever
+anything looks (every entry point, and every property that reads it); replies wait
+on it; a hung device ignores it.
 """
 
 import errno
 import math
 import os
+import random
 import re
 import signal
 import threading
 import time
+import zlib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from beamfind.config import UnitConfig
 from beamfind.sim._tek_mso2000_wire import (
@@ -111,6 +123,25 @@ RESTORE_SILENCE_S = 10.74
 RESTORE_SILENCE_NO_RST_S = 8.74
 STALL_S = 60  # stall_after's real-time sleep
 
+# The acquisition's timings (SIM_ASSUMPTIONS, Acquisition timing), each the default of
+# a constructor parameter.
+RESET_LAG_S = 0.2  # NUMACq drops this long after a RUN, a restart or a change
+STALE_S = 0.4  # TRIGger:STATE? shows the previous state this long after a RUN
+FILL_S = 1.2  # the pre-trigger fill takes PRE_DIVS divisions and this
+COUNT_LAG_S = 0.3  # NUMACq counts an acquisition this long after it ends
+FORCE_LAG_S = 0.1  # a force in READY triggers this long after it
+REARM_S = 0.06  # a run's next acquisition re-arms in this and PRE_DIVS divisions
+LINGER_S = 0.3  # once stopped, TRIGger:STATE? shows the last state this long
+AUTO_WAIT_S = 0.1  # running in Auto, READY waits this long before triggering itself
+PRE_DIVS = POST_DIVS = 5  # the trigger point is mid-record (HORizontal:POSition 50)
+ROLL_DIVS = 10  # a roll Single takes a screen
+ROLL_FROM_S = 40e-3  # in Auto, from this time/div up the scope rolls (bench 12:55Z)
+NO_DATA = 0x80  # each code of a record cut short: -128 (bench 2026-12-13 13:06Z)
+NOISE = (-1, 0, 0, 1)  # the codes' noise, drawn from the seed
+NOISE_POINTS = 4093  # how many noise draws a channel's record repeats
+SINE_STEPS = 1024  # a sine's table
+LINE_HZ = 60.0  # the line trigger's mains (the bench's)
+
 PNG_SIZE = (480, 234)  # the display's resolution (bench 2026-12-13 13:33Z)
 MAX_SAMPLE_RATE = 1e9  # caps the 1.25x record at fast timebases (Record length)
 TIME_SCALE_RANGE = (2e-9, 100.0)  # s/div (p. 2-170)
@@ -162,9 +193,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " a header the sim doesn't model, or a set form of a query-only header (or"
         " the reverse) does nothing and queues 113, 'Undefined header', or 100,"
         " 'Command not allowed', with the header as received; a query so refused"
-        " gets no reply. Not modelled at all: TRIGger FORCe and the panel (the"
-        " acquisition model's), *CLS, *OPC, BUSY?, DESE, *ESE, VERBose, CURVe? and"
-        " every header outside the typed tools' set. Not yet settled on the bench."
+        " gets no reply. Not modelled at all: *CLS, *OPC, BUSY?, DESE, *ESE,"
+        " VERBose, CURVe? and every header outside the typed tools' set. Not yet"
+        " settled on the bench."
     ),
     (
         "Arguments: keywords in short or long form; ON, OFF or a number for a"
@@ -249,7 +280,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " learn string; other messages bring none. Messages during the silence take"
         " effect at once and their replies come when it ends. A *RST resets the"
         " modelled settings to a new sim's, and leaves the run state, the record,"
-        " headers, the lock and the events. Not yet settled on the bench."
+        " headers, the lock and the events. A restore's settings neither zero the"
+        " count nor restart a run, and it cancels a zeroing still to come: the"
+        " bench changed V/div 0.08 s before one, and the count read 1 after it"
+        " (13:30Z). Not yet settled on the bench."
     ),
     (
         "Screenshots: SAVe:IMAGe:FILEFormat and HARDCopy:INKSaver read PNG and 1, as"
@@ -320,17 +354,15 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Waveform replies: WAVFrm? answers the 19 preamble fields in the bench's"
-        " formats, the block and an LF; the WFMOutpre queries answer one field each."
-        " The sim's preamble describes the channel's settings now, not the record's,"
-        " with YOFf the channel's position in digitizing levels, as the bench's CH3"
-        " and CH4 read (13:06Z); its codes are the record's (zero before any), and"
-        " those of an unavailable composition are the same."
-        " WFMOutpre:FILTERFreq? is FilterVu's frequency, which the sim doesn't"
-        " model and leaves at full bandwidth (the bench's 200000000 for CH2 with"
-        " its 20 MHz limit, 13:06Z)."
-        " DATa:COMPosition:AVAILable? reads COMPOSITE_YT,COMPOSITE_ENV in Sample, as"
-        " on the bench, and SINGULAR_YT in Average (p. B-2). Not yet settled on the"
-        " bench."
+        " formats, the block and an LF; the WFMOutpre queries answer one field each,"
+        " the record's for a channel in it. YOFf is the channel's position in"
+        " digitizing levels, as the bench's CH3 and CH4 read (13:06Z), and"
+        " WFMOutpre:FILTERFreq? FilterVu's frequency, which the sim doesn't model"
+        " and leaves at full bandwidth (the bench's 200000000 for CH2 with its"
+        " 20 MHz limit, 13:06Z). An unavailable composition's codes are the same as"
+        " an available one's. DATa:COMPosition:AVAILable? reads COMPOSITE_YT,"
+        "COMPOSITE_ENV in Sample, as on the bench, with no record or a complete"
+        " one, and SINGULAR_YT in Average (p. B-2). Not yet settled on the bench."
     ),
     (
         "Transfer times: WAVFrm? took 0.75 to 0.96 s for 125,000 points (0.79 s"
@@ -358,10 +390,10 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "A new sim: the settings the bench found (CH4 on at 5 V a division, CH1 to"
         " CH3 off, CH3 and CH4 at -2 and -0.06 divisions, 40 ms a division with a"
-        " 100k record, an edge trigger on the line"
-        " in Auto, rising, 20 ns holdoff, DATa:SOUrce CH4), the first channels of"
-        " them for a smaller model; but stopped with no record, headers on, the"
-        " panel unlocked and 401 queued. Not yet settled on the bench."
+        " 100k record, an edge trigger on the line in Auto, rising, 20 ns holdoff,"
+        " DATa:SOUrce CH4), the first channels of them for a smaller model; but"
+        " stopped with no record, nothing on any input but the line, headers on,"
+        " the panel unlocked and 401 queued. Not yet settled on the bench."
     ),
     (
         "The panel lock: LOCk? reads NON or ALL; UNLock ALL and LOCk NONe release"
@@ -371,11 +403,116 @@ SIM_ASSUMPTIONS: list[str] = [
         " settled on the bench."
     ),
     (
-        "Acquisition: in this core ACQuire:STATE only sets the run state;"
-        " TRIGger:STATE? reads SAV stopped, and AUTO or READY running by the trigger"
-        " mode; ACQuire:NUMACq? reads what the last acquisition left, 1 in Sample or"
-        " the average count in Average; the test control acquire() completes one"
-        " acquisition at once. Not yet settled on the bench."
+        "Counting: NUMACq drops to 0 within 0.1 to 0.5 s of a RUN, always before a"
+        " Single ends; when ACQuire:STATE? first reads 0 the count can still read 0,"
+        " and it reaches 1 in Sample, or the average count in Average, within half"
+        " a second. A forced Single counts the same way; in Average each"
+        " acquisition, forced or triggered, adds one; running, the scope counts"
+        " each acquisition, and a stop keeps the count. Settled on the bench"
+        " (2026-12-13 12:52Z, 13:29Z and 16:18Z)."
+    ),
+    (
+        "Trigger states: a Single reads ARMED while it fills the pre-trigger part,"
+        " READY once it waits (1.0 to 2.5 s after the RUN at 1 ms to 0.2 s a"
+        " division), and TRIG once triggered. For up to about 1.4 s after a RUN,"
+        " TRIGger:STATE? can still show the previous acquisition's state, a READY"
+        " included after a Single stopped in READY; once stopped it can show the"
+        " last state for a moment before SAV. Settled on the bench (2026-12-13"
+        " 12:55Z, 13:30Z and 16:18Z)."
+    ),
+    (
+        "Auto and roll: a Single in Auto at 1 ms a division with nothing to trigger"
+        " on waited at READY; at 40 ms a division and slower the running scope"
+        " rolled (AUTO), and a Single completed in about 1 s with no trigger."
+        " Settled on the bench (2026-12-13 12:55Z)."
+    ),
+    (
+        "Forces: TRIGger FORCe in READY completed a Single within 0.15 s at 1 ms a"
+        " division; sent while ARMED, it acted when the fill ended; in Average 4"
+        " with nothing to trigger on, four forces took the count through 1, 2, 3"
+        " and 4; none queued an event. Settled on the bench (2026-12-13 13:06Z and"
+        " 13:29Z)."
+    ),
+    (
+        "Stopped changes: while stopped, the trigger mode, the slope, a channel"
+        " turned on, V/div and time/div each zero NUMACq a moment after the write"
+        " (one read straight after a V/div change still showed 1), and the scope"
+        " stays stopped with its record; a fetch, the DATa writes and HEADer OFF"
+        " leave the count alone, and a restore keeps it. Settled on the bench"
+        " (2026-12-13 12:53Z, 13:29Z and 13:30Z)."
+    ),
+    (
+        "Stop in READY: STATE 0, TRIGger:STATE? READY and NUMACq 0; WAVFrm? then"
+        " returns data that isn't the previous record's, its first codes -128, with"
+        " DATa:COMPosition:AVAILable? reading COMPOSITE_YT alone. Settled on the"
+        " bench (2026-12-13 13:06Z)."
+    ),
+    (
+        "Records as acquired: after V/div or time/div changed while stopped,"
+        " WAVFrm? returned the same data and the same preamble as before; a channel"
+        " turned on after the record answers with a preamble of its settings now."
+        " Settled on the bench (2026-12-13 13:29Z and 13:41Z)."
+    ),
+    (
+        "Panel presses: Force Trig while waiting in READY is a remote force (the"
+        " same states, count and WFId); Single while waiting re-arms (READY, ARMED,"
+        " READY, the count staying 0); Single while stopped starts a Single;"
+        " Run/Stop pressed twice runs, then stops; no press queues an event."
+        " Settled on the bench (2026-12-13 16:18Z and 16:20Z)."
+    ),
+    (
+        "Acquisition timing: NUMACq drops 0.2 s after a RUN, a restart or a stopped"
+        " change, and counts an acquisition 0.3 s after it ends; TRIGger:STATE?"
+        " shows the previous state for 0.4 s after a RUN (a test may set up to"
+        " 1.4 s), and the last for 0.3 s after a stop (the bench: 0.06 to 0.27 s);"
+        " the pre-trigger fill takes 5 divisions and 1.2 s (the bench's"
+        " line-triggered Singles at 1 ms a division ended sooner, in 0.6 to"
+        " 0.95 s), the post-trigger fill 5 divisions; a force in READY triggers"
+        " 0.1 s later (the bench took 0.2 to 0.27 s at 0.1 s a division); a roll"
+        " Single takes 10 divisions (the bench: about 1 s at 40 ms a division);"
+        " a run's further acquisitions re-arm in 0.06 s and 5 divisions (Average 16"
+        " at 1 ms a division took about 75 ms each). Each is a constructor"
+        " parameter. Not yet settled on the bench."
+    ),
+    (
+        "Triggering: only an edge trigger fires, at each crossing of the source's"
+        " level with the slope: a sine's (amplitude_v is its peak), never a steady"
+        " or absent signal's, and the line's 60 Hz at its zero crossings, whatever"
+        " the level; a channel coupled to GND never triggers; holdoff is ignored."
+        " A Single in Auto waits for a trigger below 40 ms a division; running in"
+        " Auto, READY waits 0.1 s for one before the scope triggers itself (AUTO,"
+        " an untriggered record); in Average the scope doesn't roll. Not yet"
+        " settled on the bench."
+    ),
+    (
+        "Other changes: the level, the offset, the coupling and the position zero"
+        " NUMACq while stopped as the settled changes do; any write of these does,"
+        " even of the value already set, and turning a channel off doesn't. A"
+        " change during a run starts the run over, the count zeroing and the"
+        " previous state showing again for 0.4 s; so do a RUN while running and a"
+        " panel Single. Not yet settled on the bench."
+    ),
+    (
+        "Stops and runs: any stop during an acquisition, in any state, leaves a new"
+        " incomplete record whose codes are all -128 (the bench stopped only in"
+        " READY, and the report kept only the first codes);"
+        " running, each acquisition is counted, but a roll run's count stays at 1"
+        " (the bench read 1 while rolling). Not yet settled on the bench."
+    ),
+    (
+        "Record data: the codes come from each channel's signal and its scale,"
+        " offset, position and coupling at the time, 25 digitizing levels a"
+        " division, with noise of one level drawn from the seed, held to -128 to"
+        " 127; at width 2 the 8-bit code is the high byte. A sine's period is"
+        " fitted to a whole number of points over at least 4096 points. A channel"
+        " gives the data of the last record it was in since the last power cycle,"
+        " or zeros. Not yet settled on the bench."
+    ),
+    (
+        "Panel details: press_run() and press_stop() both press the one Run/Stop"
+        " button; a panel Run runs continuously (STOPAfter RUNSTop) and a panel"
+        " Single sets SEQuence; turn() sets a setting as its write would, with no"
+        " command logged. Not yet settled on the bench."
     ),
     (
         "Timing: replies are ready at once but for SET? (3.22 s), HARDCopy START"
@@ -390,30 +527,43 @@ SIM_ASSUMPTIONS: list[str] = [
 
 @dataclass(frozen=True)
 class SimEvent:
-    """One entry of ``SimMSO2000.log``, at ``t`` on the sim's clock. ``kind`` is
-    ``command`` (``seq``, ``connection``, ``text``, ``headers``: each unit's long
-    header or None, ``lost``: it came while hung and was dropped), ``hang``
-    (``cause``,
-    ``connection``), ``reauthorize`` (``identity``, ``connection``, ``was_hung``,
-    ``hung``), ``power_cycle``, ``unplug``, ``replug``, ``clear``, ``read_stb``,
-    ``acquisition`` (``id``, ``channels``), ``waveform`` (``seq``, ``source``,
-    ``acquisition``: the record it served, or None; ``composition``,
-    ``available``) or ``not_modelled`` (``seq``, ``what``)."""
+    """One entry of ``SimMSO2000.log``, at ``t`` on the sim's clock. ``kind`` is:
+
+    - ``command`` (``seq``, ``connection``, ``text``, ``headers``: each unit's long
+      header or None, ``lost``: it came while hung and was dropped);
+    - ``hang`` (``cause``, ``connection``), ``reauthorize`` (``identity``,
+      ``connection``, ``was_hung``, ``hung``), ``power_cycle``, ``unplug``,
+      ``replug``, ``clear`` or ``read_stb``;
+    - ``run`` (``origin``: ``remote`` or ``panel``, ``single``, ``restart``: it
+      started over a run in progress), ``stop`` (``origin``, ``record``: the
+      incomplete record it left), ``force`` (``origin``, ``outcome``:
+      ``triggers``, ``latched`` or ``ignored``) or ``panel`` (``action``:
+      ``force``, ``single``, ``run_stop`` with ``running`` after it, or ``turn``
+      with ``setting`` and ``value``; ``origin`` ``panel``);
+    - ``acquisition``, at its end (``id``, ``start_t``, ``trigger_t``, ``end_t``,
+      ``forced``, ``force_origin``, ``untriggered``, ``complete``, ``origin``,
+      ``channels``, ``mode``: as its Acquisition has them);
+    - ``waveform`` (``seq``, ``source``, ``acquisition``: the record its data came
+      from, or None; ``current``: that record is the last one; ``composition``,
+      ``available``) or ``not_modelled`` (``seq``, ``what``)."""
 
     t: float
     kind: str
     detail: dict
 
 
-@dataclass
-class Acquisition:
-    """One completed acquisition: ``id`` (from 1), when it ended, the channels that
-    were on, and per channel its codes, one signed byte a point (none: zeros)."""
+@dataclass(frozen=True)
+class Signal:
+    """What a test puts on an input: a sine of ``amplitude_v`` peak at ``freq_hz``,
+    a steady ``amplitude_v`` (``dc``), or nothing. Its phase is 0 at every whole
+    cycle of the sim's clock."""
 
-    id: int
-    t: float
-    channels: frozenset[str]
-    codes: dict[str, bytes] = field(default_factory=dict)
+    kind: Literal["sine", "dc", "none"] = "none"
+    amplitude_v: float = 0.0
+    freq_hz: float = 0.0
+
+
+LINE = Signal("sine", amplitude_v=1.0, freq_hz=LINE_HZ)  # the line: always there
 
 
 @dataclass
@@ -429,6 +579,78 @@ class ChannelState:
     probe_type: str = NO_PROBE
     trigger_level: float = 0.0
     position: float = 0.0  # divisions above the centre graticule
+
+
+@dataclass
+class Acquisition:
+    """One record the scope made: ``id`` (from 1); when its fill began
+    (``start_t``), something triggered it (``trigger_t``, None if nothing did) and
+    it ended (``end_t``); whether a force triggered it (``forced``, by
+    ``force_origin``: ``remote`` or ``panel``); whether nothing did
+    (``untriggered``: rolling, or Auto triggering itself); whether it ran to its
+    end (``complete``; one cut short by a stop holds only -128 codes); what started
+    its run (``origin``: ``remote``, ``panel``, or ``test`` for ``acquire()``); and
+    the channels that were on.
+
+    The rest is what its preamble describes, as acquired: the mode, time/div, the
+    actual record length, the delay, and each channel's settings and signal.
+    ``codes`` holds a channel's codes when a test sets them, one signed byte a
+    point; otherwise they are made from its signal."""
+
+    id: int
+    start_t: float
+    trigger_t: float | None
+    end_t: float
+    channels: frozenset[str]
+    forced: bool = False
+    force_origin: str | None = None
+    untriggered: bool = False
+    complete: bool = True
+    origin: str = "remote"
+    mode: str = "SAM"
+    time_scale: float = 40e-3
+    length: int = 125_000
+    delay: float = 0.0
+    settings: dict[str, ChannelState] = field(default_factory=dict)
+    signals: dict[str, Signal] = field(default_factory=dict)
+    codes: dict[str, bytes] = field(default_factory=dict)
+
+
+@dataclass
+class _Acquiring:
+    """A run in progress: what started it (``origin``) and when (``started``), the
+    trigger state it shows until ``started + stale_s`` (``stale``), and the
+    acquisition under way: its ``phase`` (ARMED, READY, TRIG or AUTO) until
+    ``phase_end``, when its fill began, and what triggered it."""
+
+    origin: str
+    started: float
+    stale: str
+    phase: str
+    phase_end: float
+    acq_start: float
+    roll: bool
+    scan_from: float = -math.inf  # READY: triggers count from here
+    trigger_t: float | None = None
+    force_origin: str | None = None  # what forced the trigger under way
+    force_at: float | None = None  # READY: when a force on its way triggers
+    pending: str | None = None  # and whose it is
+    latched: str | None = None  # ARMED: a force waiting for the fill, by its origin
+    done: int = 0  # acquisitions this run has completed
+
+
+class _Signals(dict[str, Signal]):
+    """``SimMSO2000.signals``: setting an entry first brings the acquisition up to
+    the clock, so nothing before that moment saw the new signal."""
+
+    def __init__(self, sim: SimMSO2000, signals: Mapping[str, Signal]) -> None:
+        super().__init__(signals)
+        self._sim = sim
+
+    def __setitem__(self, name: str, value: Signal) -> None:
+        with self._sim._mutex:  # a worker thread may be moving the sim on
+            self._sim._advance()
+            super().__setitem__(name, value)
 
 
 # The settings a new sim starts with: the bench's, 2026-12-13 12:52Z, per channel.
@@ -496,6 +718,72 @@ def _full_bandwidth(model: str) -> float:
     return BANDWIDTH_BY_DIGIT.get(m[1], 200e6) if m else 200e6
 
 
+def _byte(code: int) -> int:
+    """A code as the 8-bit ADC holds it, -128 to 127, as an unsigned byte."""
+    return min(127, max(-128, code)) & 0xFF
+
+
+def _waveform_codes(
+    signal: Signal,
+    state: ChannelState,
+    *,
+    points: int,
+    dt: float,
+    i0: float,
+    t_ref: float,
+    noise: list[int],
+) -> bytes:
+    """``points`` 8-bit codes of ``signal`` as a channel set to ``state`` digitizes
+    it, point ``i`` at ``t_ref + (i - i0) * dt`` on the sim's clock: the screen's
+    divisions in digitizing levels, ``((V - offset) / scale + position) * 25``, plus
+    ``noise`` (repeated). To stay quick without numpy, a sine's stretch of at least 4096 points
+    is fitted to a whole number of its cycles and repeated; a slow one is worked out
+    on a coarser grid. Either way the phase at ``i0`` is exact."""
+
+    def code(volts: float) -> int:
+        divisions = (volts - state.offset) / state.scale + state.position
+        return round(divisions * LEVELS_PER_DIV[1])
+
+    blocked = state.coupling == "GND" or (
+        signal.kind == "dc" and state.coupling == "AC"
+    )
+    still = signal.kind == "sine" and signal.freq_hz <= 0
+    if blocked or still or signal.kind == "none" or signal.amplitude_v == 0:
+        level = code(0.0)
+    elif signal.kind == "dc":
+        level = code(signal.amplitude_v)
+    else:
+        table = [
+            code(signal.amplitude_v * math.sin(2 * math.pi * k / SINE_STEPS))
+            for k in range(SINE_STEPS)
+        ]
+        phase0 = (signal.freq_hz * t_ref) % 1.0  # cycles, at point i0
+        step = signal.freq_hz * dt  # cycles a point
+        if 1 / step <= 16384:
+            cycles = max(1, math.ceil(4096 * step))
+            length = max(1, round(cycles / step))
+            step = cycles / length
+            stretch = bytes(
+                _byte(
+                    table[int(((phase0 + (k - i0) * step) % 1.0) * SINE_STEPS)]
+                    + noise[k % len(noise)]
+                )
+                for k in range(length)
+            )
+            return (stretch * (points // length + 1))[:points]
+        every = max(1, math.ceil(points / 8192))
+        coarse = (
+            _byte(
+                table[int(((phase0 + (j * every - i0) * step) % 1.0) * SINE_STEPS)]
+                + noise[j % len(noise)]
+            )
+            for j in range(math.ceil(points / every))
+        )
+        return b"".join(bytes((c,)) * every for c in coarse)[:points]
+    stretch = bytes(_byte(level + e) for e in noise)
+    return (stretch * (points // len(stretch) + 1))[:points]
+
+
 # --- The simulator ----------------------------------------------------------------
 
 
@@ -504,24 +792,39 @@ class SimMSO2000(SimDevice):
 
     - ``model``, ``firmware`` and ``serial`` make its identity; ``channels`` is its
       analog channel count, and its full bandwidth comes from ``model``.
-    - ``clock``: replies, the restore's silence and the log are measured on it.
+    - ``clock``: replies, the restore's silence, the acquisition and the log are
+      measured on it.
     - ``reauthorize_recovers``: whether ``reauthorize()`` ends a hang (the bench's
       case), or only re-enumerates the device and leaves it hung.
     - ``kill_after`` and ``stall_after`` (test-only, as for the 2230's sim): after
       handling a message that starts with it (as sent, or in the long form), send
       this process SIGKILL, or make the next ``handle`` first sleep 60 s of real
       time.
+    - The timings, each defaulting to the module constant of its name in capitals
+      (SIM_ASSUMPTIONS): ``transfer_bps`` (WAVFrm?'s rate), ``reset_lag_s``,
+      ``stale_s``, ``fill_s``, ``count_lag_s``, ``force_lag_s``, ``rearm_s``,
+      ``linger_s`` and ``auto_wait_s``; they stay attributes a test may change.
+    - ``seed``: the codes' noise comes from it, so the same seed and the same steps
+      give the same codes.
+    - ``signals``: what is on the inputs to begin with (nothing but the line).
 
     Its settings are plain attributes tests may read and set: ``header``, ``lock``
-    (``"NON"`` or ``"ALL"``), ``alias``, ``running``, ``stop_after``, ``acq_mode``,
-    ``num_avg``, ``numacq``, ``trigger_state``, ``trigger_type``, ``trigger_mode``,
-    ``trigger_source``, ``slope``, ``holdoff``, ``time_scale``, ``delay_mode``,
-    ``delay_time``, ``record_length`` (nominal), ``data_source``,
-    ``data_composition``, ``data_resolution``, ``data_encoding``, ``data_width``,
-    ``data_start``, ``data_stop``, ``image_format``, ``ink_saver``, ``channels``
-    (a ChannelState per name, ``probe_type`` included) and ``reply_delay_s``. Its
-    record: ``record`` (the last acquisition, or None), ``acquisitions`` and
-    ``log``.
+    (``"NON"`` or ``"ALL"``), ``alias``, ``stop_after``, ``acq_mode``,
+    ``num_avg``, ``trigger_type``, ``trigger_mode``, ``trigger_source``, ``slope``,
+    ``holdoff``, ``time_scale``, ``delay_mode``, ``delay_time``, ``record_length``
+    (nominal), ``data_source``, ``data_composition``, ``data_resolution``,
+    ``data_encoding``, ``data_width``, ``data_start``, ``data_stop``,
+    ``image_format``, ``ink_saver``, ``channels`` (a ChannelState per name,
+    ``probe_type`` included) and ``reply_delay_s``; and ``signals``, a Signal per
+    channel and for ``LINE``.
+
+    The acquisition moves on with the clock, and these read it as of now:
+    ``running``, ``numacq``, ``trigger_state``, ``record`` (the last record, or
+    None), ``acquisitions`` and ``log``. A test may set ``numacq``,
+    ``trigger_state`` (while stopped: what it reads, and shows stale at the next
+    RUN) and ``record``. Test controls: ``acquire()``, and the panel's
+    ``press_run()``, ``press_stop()``, ``press_single()``, ``press_force()`` and
+    ``turn(setting, value)``.
     """
 
     def __init__(
@@ -536,11 +839,22 @@ class SimMSO2000(SimDevice):
         kill_after: str | None = None,
         stall_after: str | None = None,
         transfer_bps: float = TRANSFER_BPS,
+        reset_lag_s: float = RESET_LAG_S,
+        stale_s: float = STALE_S,
+        fill_s: float = FILL_S,
+        count_lag_s: float = COUNT_LAG_S,
+        force_lag_s: float = FORCE_LAG_S,
+        rearm_s: float = REARM_S,
+        linger_s: float = LINGER_S,
+        auto_wait_s: float = AUTO_WAIT_S,
+        seed: int = 0,
+        signals: Mapping[str, Signal] | None = None,
     ) -> None:
         if channels not in (2, 4):
             raise ValueError(
                 f"the family's scopes have 2 or 4 channels, not {channels}"
             )
+        self._mutex = threading.RLock()
         self.model = model
         self.firmware = firmware
         self.serial = serial
@@ -552,20 +866,38 @@ class SimMSO2000(SimDevice):
         self.stall_after = stall_after
         self.reply_delay_s = dict(REPLY_DELAY_S)
         self.transfer_bps = transfer_bps
+        self.reset_lag_s = reset_lag_s
+        self.stale_s = stale_s
+        self.fill_s = fill_s
+        self.count_lag_s = count_lag_s
+        self.force_lag_s = force_lag_s
+        self.rearm_s = rearm_s
+        self.linger_s = linger_s
+        self.auto_wait_s = auto_wait_s
+        self.seed = seed
 
         self._default_settings()
         self.header = True
         self.lock = "NON"
-        self.running = False
-        self.numacq = 0
-        self.trigger_state = "SAV"
-        self.record: Acquisition | None = None
-        self.acquisitions: list[Acquisition] = []
         self.esr = PON
-        self.log: list[SimEvent] = []
         self.stalled = False
         self.connection = 0
+        quiet = {name: Signal() for name in self.channel_names}
+        self.signals = _Signals(self, {**quiet, "LINE": LINE, **(signals or {})})
 
+        self._log_entries: list[SimEvent] = []
+        self._acquiring: _Acquiring | None = None
+        self._count = 0
+        self._counts: list[tuple[float, int]] = []  # NUMACq to come: (when, value)
+        self._stopped_state = "SAV"  # TRIGger:STATE? while stopped, once settled
+        self._linger_state = "SAV"  # and just after a stop, until _linger_until
+        self._linger_until = -math.inf
+        self._record: Acquisition | None = None
+        self._acquisitions: list[Acquisition] = []
+        self._live_from = 0  # records from this index on survived the last power cycle
+        self._codes_cache: dict[tuple[int, str], bytes] = {}
+        self._in_restore = False  # the message being run applies a learn string
+        self._actor = "remote"  # who a setting change comes from: remote or panel
         self._gone = False
         self._events_pending: list[tuple[int, str]] = [POWER_ON]
         self._events_ready: list[tuple[int, str]] = []
@@ -576,12 +908,76 @@ class SimMSO2000(SimDevice):
         self._took_hung_write = False  # the one write a hang still takes is used
         self._seq = 0
         self._stall_next = False
-        self._mutex = threading.RLock()
         self._learn_paths = frozenset(
             unit.long
             for unit in parse(self._learn_string())
             if unit.long is not None and not unit.common
         )
+
+    # --- The acquisition, as of now ---------------------------------------------
+
+    @property
+    def running(self) -> bool:
+        with self._mutex:
+            self._advance()
+            return self._acquiring is not None
+
+    @property
+    def numacq(self) -> int:
+        with self._mutex:
+            self._advance()
+            return self._count
+
+    @numacq.setter
+    def numacq(self, value: int) -> None:
+        with self._mutex:
+            self._advance()
+            self._counts = []
+            self._count = value
+
+    @property
+    def trigger_state(self) -> str:
+        with self._mutex:
+            self._advance()
+            return self._shown(self.clock())
+
+    @trigger_state.setter
+    def trigger_state(self, value: str) -> None:
+        with self._mutex:
+            self._advance()
+            if self._acquiring is not None:
+                raise ValueError("set the trigger state while the scope is stopped")
+            self._stopped_state = value
+            self._linger_until = -math.inf
+
+    @property
+    def record(self) -> Acquisition | None:
+        with self._mutex:
+            self._advance()
+            return self._record
+
+    @record.setter
+    def record(self, value: Acquisition | None) -> None:
+        with self._mutex:
+            self._record = value
+
+    @property
+    def acquisitions(self) -> list[Acquisition]:
+        with self._mutex:
+            self._advance()
+            return self._acquisitions
+
+    @property
+    def log(self) -> list[SimEvent]:
+        with self._mutex:
+            self._advance()
+            return self._log_entries
+
+    def advance(self) -> None:
+        """Bring the acquisition up to the clock. Every entry point does this
+        first; a test needn't."""
+        with self._mutex:
+            self._advance()
 
     @property
     def channel_names(self) -> tuple[str, ...]:
@@ -596,6 +992,7 @@ class SimMSO2000(SimDevice):
     @gone.setter
     def gone(self, value: bool) -> None:
         with self._mutex:
+            self._advance()
             if value and not self._gone:
                 self.connection += 1  # a replug is a new connection
                 self._replies = []
@@ -610,6 +1007,7 @@ class SimMSO2000(SimDevice):
             time.sleep(STALL_S)
         text = message.decode("latin-1").removesuffix("\n")
         with self._mutex:
+            self._advance()
             self._seq += 1
             units = parse(text)
             self._log(
@@ -714,6 +1112,7 @@ class SimMSO2000(SimDevice):
         checked: a new connection, settings, record and events kept; a hang ends
         if ``reauthorize_recovers`` and no clear caused it."""
         with self._mutex:
+            self._advance()
             was_hung = self.stalled
             self.connection += 1
             self._replies = []
@@ -732,44 +1131,327 @@ class SimMSO2000(SimDevice):
         2026-12-09) and the acquisition is lost; any hang ends. ``gone`` is left
         alone."""
         with self._mutex:
+            self._advance()
             was_hung = self.stalled
             self.connection += 1
             self._replies = []
             self._quiet_until = -math.inf
             self.stalled = self._needs_power_cycle = False
             self.header = True
-            self.running = False
-            self.trigger_state = "SAV"
-            self.record = None
-            self.numacq = 0
+            self._acquiring = None
+            self._stopped_state = "SAV"
+            self._linger_until = -math.inf
+            self._record = None
+            self._live_from = len(self._acquisitions)
+            self._codes_cache.clear()
+            self._count = 0
+            self._counts = []
             self.esr = PON
             self._events_pending = [POWER_ON]
             self._events_ready = []
             self._log("power_cycle", connection=self.connection, was_hung=was_hung)
 
-    # --- The acquisition seam ----------------------------------------------------
+    # --- Test controls -----------------------------------------------------------
 
     def acquire(self) -> Acquisition:
-        """Test control: one acquisition completes now, of the channels that are on.
-        The count reads 1 in Sample, or the average count in Average."""
+        """Test control: one acquisition completes now, of the channels that are on,
+        as if triggered now, and the count reads 1 in Sample or the average count in
+        Average at once. A run in progress carries on."""
         with self._mutex:
-            record = Acquisition(
-                id=len(self.acquisitions) + 1,
-                t=self.clock(),
-                channels=frozenset(n for n, s in self.channels.items() if s.on),
+            self._advance()
+            now = self.clock()
+            record = self._add_record(
+                start_t=now, trigger_t=now, end_t=now, origin="test"
             )
-            self.acquisitions.append(record)
-            self.record = record
-            self.numacq = 1 if self.acq_mode == "SAM" else self.num_avg
-            self._log("acquisition", id=record.id, channels=sorted(record.channels))
+            self._counts = []
+            self._count = 1 if self.acq_mode == "SAM" else self.num_avg
             return record
 
-    def _set_running(self, on: bool) -> None:
-        self.running = on
-        if not on:
-            self.trigger_state = "SAV"
+    def press_force(self) -> None:
+        """The panel's Force Trig: a remote force, with no event (bench 16:18Z)."""
+        with self._mutex:
+            self._advance()
+            self._log("panel", action="force", origin="panel")
+            self._force("panel")
+
+    def press_single(self) -> None:
+        """The panel's Single: a new Single, stopped or running; while one waits it
+        re-arms (bench 16:18Z and 16:20Z). No event."""
+        with self._mutex:
+            self._advance()
+            self._log("panel", action="single", origin="panel")
+            self.stop_after = "SEQ"
+            self._begin_run("panel")
+
+    def press_run(self) -> None:
+        """The panel's Run/Stop, pressed to run. It is one button, so pressed while
+        running it stops (bench 16:20Z), as ``press_stop()`` does."""
+        self._press_run_stop()
+
+    def press_stop(self) -> None:
+        """The panel's Run/Stop, pressed to stop; pressed while stopped it runs."""
+        self._press_run_stop()
+
+    def turn(self, setting: str, value: str) -> None:
+        """A knob turned or a menu set at the panel: ``setting`` (a header) takes
+        ``value`` as its write would, with what follows from that (a stopped
+        change, a restart), but no command logged and no event. ValueError if the
+        sim has no such setting or refuses the value."""
+        with self._mutex:
+            self._advance()
+            units = parse(f"{setting} {value}")
+            if len(units) != 1 or units[0].query or units[0].common:
+                raise ValueError(f"not a setting the panel sets: {setting!r}")
+            self._actor = "panel"
+            try:
+                reply = self._run(units[0])
+            except Refused as refusal:
+                raise ValueError(f"the panel can't: {refusal.text}") from None
+            finally:
+                self._actor = "remote"
+            if reply is not None:
+                raise ValueError(f"not a setting the panel sets: {setting!r}")
+            self._log(
+                "panel",
+                action="turn",
+                origin="panel",
+                setting=units[0].long,
+                value=value,
+            )
+
+    def _press_run_stop(self) -> None:
+        with self._mutex:
+            self._advance()
+            running = self._acquiring is None
+            self._log("panel", action="run_stop", origin="panel", running=running)
+            if running:
+                self.stop_after = "RUNST"
+                self._begin_run("panel")
+            else:
+                self._end_run("panel")
+
+    # --- The acquisition ---------------------------------------------------------
+
+    def _advance(self) -> None:
+        """Carry the run through every change due by now, in time order: fills
+        ending, triggers, forces, acquisitions ending, the next one starting. Then
+        apply the counts due."""
+        now = self.clock()
+        while (run := self._acquiring) is not None:
+            t, what = self._next_event(run)
+            if t > now:
+                if run.phase == "READY":
+                    run.scan_from = max(run.scan_from, now)
+                break
+            self._step(run, t, what)
+        self._apply_counts(now)
+
+    def _next_event(self, run: _Acquiring) -> tuple[float, str]:
+        if run.phase == "ARMED":
+            return run.phase_end, "filled"
+        if run.phase in ("TRIG", "AUTO"):
+            return run.phase_end, "end"
+        due = (run.phase_end, "auto")  # READY: inf unless running in Auto
+        if run.force_at is not None and run.force_at < due[0]:
+            due = (run.force_at, "force")
+        trigger = self._next_trigger(run.scan_from)
+        if trigger is not None and trigger < due[0]:
+            due = (trigger, "trigger")
+        return due
+
+    def _step(self, run: _Acquiring, t: float, what: str) -> None:
+        post = POST_DIVS * self.time_scale
+        if what == "filled" and run.latched is not None:
+            self._trigger(run, t, run.latched)
+            run.latched = None
+        elif what == "filled":
+            run.phase, run.scan_from, run.force_at = "READY", t, None
+            auto = self.trigger_mode == "AUTO" and self.stop_after != "SEQ"
+            run.phase_end = t + self.auto_wait_s if auto else math.inf
+        elif what == "force":
+            self._trigger(run, t, run.pending)
+        elif what == "trigger":
+            self._trigger(run, t, None)
+        elif what == "auto":  # running in Auto: it triggers itself
+            run.phase, run.phase_end = "AUTO", t + post
         else:
-            self.trigger_state = "AUTO" if self.trigger_mode == "AUTO" else "READY"
+            self._complete(run, t)
+
+    def _trigger(self, run: _Acquiring, t: float, forced_by: str | None) -> None:
+        run.phase, run.trigger_t, run.force_origin = "TRIG", t, forced_by
+        run.force_at = None
+        run.phase_end = t + POST_DIVS * self.time_scale
+
+    def _next_trigger(self, after: float) -> float | None:
+        """The trigger source's first crossing of its level with the slope after
+        ``after``, or None if it never crosses (SIM_ASSUMPTIONS, Triggering)."""
+        source = self.trigger_source
+        signal = self.signals.get(source, Signal())
+        if self.trigger_type != "EDG" or signal.kind != "sine":
+            return None
+        if signal.freq_hz <= 0 or signal.amplitude_v <= 0:
+            return None
+        if source == "LINE":
+            ratio = 0.0  # the line triggers at its zero crossings
+        else:
+            state = self.channels[source]
+            if (
+                state.coupling == "GND"
+                or abs(state.trigger_level) >= signal.amplitude_v
+            ):
+                return None
+            ratio = state.trigger_level / signal.amplitude_v
+        rising = math.asin(ratio) / (2 * math.pi)  # cycles
+        phase = rising if self.slope == "RIS" else 0.5 - rising
+        f = signal.freq_hz
+        t = (math.ceil(after * f - phase) + phase) / f
+        return t if t > after else t + 1 / f
+
+    def _complete(self, run: _Acquiring, t: float) -> None:
+        self._record_run(run, t, complete=True)
+        run.done += 1
+        self._count_at(t + self.count_lag_s, min(run.done, 1) if run.roll else run.done)
+        target = 1 if self.acq_mode == "SAM" else self.num_avg
+        if self.stop_after == "SEQ" and run.done >= target:
+            self._halt(run, t)
+            return
+        run.acq_start, run.trigger_t, run.force_origin = t, None, None
+        run.force_at = run.latched = None
+        if run.roll:
+            run.phase, run.phase_end = "AUTO", t + ROLL_DIVS * self.time_scale
+        else:
+            run.phase = "ARMED"
+            run.phase_end = t + self.rearm_s + PRE_DIVS * self.time_scale
+
+    def _begin_run(self, origin: str) -> None:
+        """A RUN, a panel press or a restart: a new run from now, showing the
+        trigger state of the moment for ``stale_s``; the count drops after
+        ``reset_lag_s``."""
+        now = self.clock()
+        restart = self._acquiring is not None
+        roll = (
+            self.trigger_mode == "AUTO"
+            and self.acq_mode == "SAM"
+            and self.time_scale >= ROLL_FROM_S * (1 - 1e-9)
+        )
+        if roll:
+            phase, end = "AUTO", now + ROLL_DIVS * self.time_scale
+        else:
+            phase, end = "ARMED", now + PRE_DIVS * self.time_scale + self.fill_s
+        self._acquiring = _Acquiring(
+            origin, now, self._shown(now), phase, end, acq_start=now, roll=roll
+        )
+        self._count_at(now + self.reset_lag_s, 0, supersede=True)
+        single = self.stop_after == "SEQ"
+        self._log("run", origin=origin, single=single, restart=restart)
+
+    def _end_run(self, origin: str) -> None:
+        """A STOP or a panel press: a run cut short leaves a new, incomplete record
+        (bench 13:06Z); the count is left alone."""
+        run = self._acquiring
+        if run is None:
+            return
+        now = self.clock()
+        record = self._record_run(run, now, complete=False)
+        self._halt(run, now)
+        self._log("stop", origin=origin, record=record.id)
+
+    def _halt(self, run: _Acquiring, t: float) -> None:
+        self._linger_state = self._shown(t)
+        self._linger_until = t + self.linger_s
+        self._stopped_state = "SAV"
+        self._acquiring = None
+
+    def _force(self, origin: str) -> None:
+        """TRIGger FORCe or the panel's Force Trig: in READY it triggers
+        ``force_lag_s`` later; in ARMED it waits for the fill; else nothing."""
+        run = self._acquiring
+        if run is not None and run.phase == "READY" and run.force_at is None:
+            run.force_at, run.pending = self.clock() + self.force_lag_s, origin
+            outcome = "triggers"
+        elif run is not None and run.phase == "ARMED":
+            run.latched, outcome = origin, "latched"
+        else:
+            outcome = "ignored"
+        self._log("force", origin=origin, outcome=outcome)
+
+    def _setting_changed(self) -> None:
+        """A setting the scope restarts or zeroes its count for (SIM_ASSUMPTIONS,
+        Stopped changes and Other changes): running, the run starts over; stopped,
+        the count drops after ``reset_lag_s``. A learn string's settings do
+        neither (bench 13:30Z)."""
+        if self._in_restore:
+            return
+        if self._acquiring is not None:
+            self._begin_run(self._actor)
+        else:
+            self._count_at(self.clock() + self.reset_lag_s, 0, supersede=True)
+
+    def _shown(self, now: float) -> str:
+        """What TRIGger:STATE? reads at ``now``."""
+        run = self._acquiring
+        if run is not None:
+            return run.stale if now < run.started + self.stale_s else run.phase
+        return self._linger_state if now < self._linger_until else self._stopped_state
+
+    def _count_at(self, t: float, value: int, *, supersede: bool = False) -> None:
+        """NUMACq reads ``value`` from ``t``. A zeroing ``supersede``s the counts
+        still to come, which it happened after."""
+        if supersede:
+            self._apply_counts(self.clock())
+            self._counts = []
+        self._counts.append((t, value))
+
+    def _apply_counts(self, now: float) -> None:
+        due = sorted((c for c in self._counts if c[0] <= now), key=lambda c: c[0])
+        if due:
+            self._count = due[-1][1]
+            self._counts = [c for c in self._counts if c[0] > now]
+
+    def _record_run(self, run: _Acquiring, t: float, *, complete: bool) -> Acquisition:
+        return self._add_record(
+            start_t=run.acq_start,
+            trigger_t=run.trigger_t,
+            end_t=t,
+            forced=run.force_origin is not None,
+            force_origin=run.force_origin,
+            untriggered=run.trigger_t is None,
+            complete=complete,
+            origin=run.origin,
+        )
+
+    def _add_record(self, **facts: Any) -> Acquisition:
+        """A new record of the channels on now, with the settings it was made
+        with; it is the record from here on, and logged at its end."""
+        record = Acquisition(
+            id=len(self._acquisitions) + 1,
+            channels=frozenset(n for n, s in self.channels.items() if s.on),
+            mode=self.acq_mode,
+            time_scale=self.time_scale,
+            length=self._actual_record(),
+            delay=self.delay_time if self.delay_mode else 0.0,
+            settings={n: replace(s) for n, s in self.channels.items()},
+            signals=dict(self.signals),
+            **facts,
+        )
+        self._acquisitions.append(record)
+        self._record = record
+        self._log(
+            "acquisition",
+            t=record.end_t,
+            id=record.id,
+            start_t=record.start_t,
+            trigger_t=record.trigger_t,
+            end_t=record.end_t,
+            forced=record.forced,
+            force_origin=record.force_origin,
+            untriggered=record.untriggered,
+            complete=record.complete,
+            origin=record.origin,
+            channels=sorted(record.channels),
+            mode=record.mode,
+        )
+        return record
 
     # --- Internals ---------------------------------------------------------------
 
@@ -805,8 +1487,10 @@ class SimMSO2000(SimDevice):
                 setattr(state, key, value)
             self.channels[name] = state
 
-    def _log(self, kind: str, **detail: Any) -> None:
-        self.log.append(SimEvent(self.clock(), kind, detail))
+    def _log(self, kind: str, t: float | None = None, **detail: Any) -> None:
+        self._log_entries.append(
+            SimEvent(self.clock() if t is None else t, kind, detail)
+        )
 
     def _hang(self, cause: str) -> None:
         if not self.stalled:
@@ -826,28 +1510,15 @@ class SimMSO2000(SimDevice):
         return text.startswith(prefix) or long_text.startswith(prefix)
 
     def _execute(self, units: list[Unit]) -> None:
-        replies: list[bytes] = []
-        delay = 0.0
-        rate = math.inf
-        applied: set[str] = set()
-        for unit in units:
-            try:
-                reply = self._run(unit)
-            except Refused as refusal:
-                self._queue_event(refusal.code, refusal.text)
-                replies = []
-                break
-            except _Hang as hang:
-                self._hang(hang.cause)
-                replies = []
-                break
-            if unit.long is not None and not unit.query:
-                applied.add(unit.long)
-            if reply is not None:
-                replies.append(reply)
-                delay = max(delay, self._reply_delay(unit.long or ""))
-                if unit.long == "WAVFRM":
-                    rate = self.transfer_bps
+        sets = {u.long for u in units if u.long is not None and not u.query}
+        self._in_restore = "*RST" in sets or self._learn_paths <= sets
+        if self._in_restore:  # a zeroing still to come doesn't come (bench 13:30Z)
+            self._apply_counts(self.clock())
+            self._counts = []
+        try:
+            replies, delay, rate, applied = self._run_units(units)
+        finally:
+            self._in_restore = False
         now = self.clock()
         if "*RST" in applied:
             self._quiet_until = max(self._quiet_until, now + RESTORE_SILENCE_S)
@@ -856,6 +1527,32 @@ class SimMSO2000(SimDevice):
         if replies:
             ready_at = max(now + delay, self._quiet_until)
             self._replies.append(_Reply(b";".join(replies) + b"\n", ready_at, rate))
+
+    def _run_units(
+        self, units: list[Unit]
+    ) -> tuple[list[bytes], float, float, set[str]]:
+        """Each unit in turn, until one fails: the replies, how long they take to be
+        ready and at what rate they follow, and the headers set."""
+        replies: list[bytes] = []
+        delay, rate = 0.0, math.inf
+        applied: set[str] = set()
+        for unit in units:
+            try:
+                reply = self._run(unit)
+            except Refused as refusal:
+                self._queue_event(refusal.code, refusal.text)
+                return [], delay, rate, applied
+            except _Hang as hang:
+                self._hang(hang.cause)
+                return [], delay, rate, applied
+            if unit.long is not None and not unit.query:
+                applied.add(unit.long)
+            if reply is not None:
+                replies.append(reply)
+                delay = max(delay, self._reply_delay(unit.long or ""))
+                if unit.long == "WAVFRM":
+                    rate = self.transfer_bps
+        return replies, delay, rate, applied
 
     def _run(self, unit: Unit) -> bytes | None:
         command = unit.command
@@ -894,23 +1591,36 @@ class SimMSO2000(SimDevice):
         return ",".join(self._compositions())
 
     def _compositions(self) -> tuple[str, ...]:
-        if self.acq_mode == "SAM":
-            return ("COMPOSITE_YT", "COMPOSITE_ENV")
-        return ("SINGULAR_YT",)
+        if self.acq_mode != "SAM":
+            return ("SINGULAR_YT",)
+        if self._record is not None and not self._record.complete:
+            return ("COMPOSITE_YT",)  # bench 2026-12-13 13:06Z, stopped in READY
+        return ("COMPOSITE_YT", "COMPOSITE_ENV")
 
     def _preamble_fields(self, ch: str) -> dict[str, str]:
         """The preamble of ``ch``'s waveform, keyed by the WFMOutpre headers' long
-        forms, in WAVFrm?'s order (bench 2026-12-13 12:55Z)."""
-        state = self.channels[ch]
+        forms, in WAVFrm?'s order (bench 2026-12-13 12:55Z): the record as acquired
+        if ``ch`` was in it, else ``ch``'s settings now (bench 13:29Z and 13:41Z).
+        The transfer's own fields (width, points) are as set now."""
+        record = self._record
+        if record is not None and ch in record.channels:
+            state, tdiv, length = record.settings[ch], record.time_scale, record.length
+            acq_mode, delay = record.mode, record.delay
+        else:
+            state, tdiv, length = (
+                self.channels[ch],
+                self.time_scale,
+                self._actual_record(),
+            )
+            acq_mode = self.acq_mode
+            delay = self.delay_time if self.delay_mode else 0.0
         width = self.data_width
-        length = self._actual_record()
         points = max(0, min(self.data_stop, length) - self.data_start + 1)
-        mode = "Sample" if self.acq_mode == "SAM" else "Average"
+        mode = "Sample" if acq_mode == "SAM" else "Average"
         wfid = (
             f'"{ch.title()}, {state.coupling} coupling, {si(state.scale, "V")}/div,'
-            f' {si(self.time_scale, "s")}/div, {length} points, {mode} mode"'
+            f' {si(tdiv, "s")}/div, {length} points, {mode} mode"'
         )
-        delay = self.delay_time if self.delay_mode else 0.0
         fields = (
             str(width),
             str(8 * width),
@@ -921,8 +1631,8 @@ class SimMSO2000(SimDevice):
             str(points),
             "Y",
             '"s"',
-            nr3(10 * self.time_scale / length),
-            nr3(delay - 5 * self.time_scale),
+            nr3(10 * tdiv / length),
+            nr3(delay - PRE_DIVS * tdiv),
             "0",
             '"V"',
             nr3(state.scale / LEVELS_PER_DIV[width]),
@@ -946,12 +1656,26 @@ class SimMSO2000(SimDevice):
             self._queue_event(*UNTERMINATED)
             raise _Hang("query on an off channel")
 
+    def _source_record(self, ch: str) -> Acquisition | None:
+        """The last record ``ch`` was in since the last power cycle: the one its
+        data comes from (bench 13:41Z)."""
+        record = self._record
+        if record is not None and ch in record.channels:
+            return record
+        live = self._acquisitions[self._live_from :]
+        return next((r for r in reversed(live) if ch in r.channels), None)
+
     def _codes(self, ch: str) -> bytes:
-        """The points DATa:STARt to DATa:STOP of ``ch`` in the record, at the data
-        width (16-bit codes carry the 8-bit sample in their high byte)."""
-        length = self._actual_record()
-        record = self.record
-        codes = record.codes.get(ch, b"") if record is not None else b""
+        """The points DATa:STARt to DATa:STOP of ``ch``'s data, as long as its
+        preamble says, at the data width (16-bit codes carry the 8-bit sample in
+        their high byte). Zeros where it was never in a record."""
+        record = self._record
+        if record is not None and ch in record.channels:
+            length = record.length
+        else:
+            length = self._actual_record()
+        source = self._source_record(ch)
+        codes = self._record_codes(source, ch) if source is not None else b""
         codes = codes.ljust(length, b"\x00")[:length]
         part = codes[self.data_start - 1 : min(self.data_stop, length)]
         if self.data_width == 1:
@@ -959,6 +1683,38 @@ class SimMSO2000(SimDevice):
         wide = bytearray(2 * len(part))
         wide[0::2] = part
         return bytes(wide)
+
+    def _record_codes(self, record: Acquisition, ch: str) -> bytes:
+        """``ch``'s codes in ``record``: a test's, -128 for a record cut short, or
+        made from its signal and settings (kept for the last few asked)."""
+        if ch in record.codes:
+            return record.codes[ch]
+        if not record.complete:
+            return bytes((NO_DATA,)) * record.length
+        key = (record.id, ch)
+        if key not in self._codes_cache:
+            if len(self._codes_cache) >= 8:
+                del self._codes_cache[next(iter(self._codes_cache))]
+            self._codes_cache[key] = self._make_codes(record, ch)
+        return self._codes_cache[key]
+
+    def _make_codes(self, record: Acquisition, ch: str) -> bytes:
+        dt = 10 * record.time_scale / record.length
+        first = record.delay - PRE_DIVS * record.time_scale  # point 0, from the trigger
+        if record.trigger_t is not None:
+            t_ref = record.trigger_t
+        else:
+            t_ref = record.end_t - POST_DIVS * record.time_scale
+        draw = random.Random(zlib.crc32(f"{self.seed}:{record.id}:{ch}".encode()))
+        return _waveform_codes(
+            record.signals.get(ch, Signal()),
+            record.settings[ch],
+            points=record.length,
+            dt=dt,
+            i0=-first / dt,
+            t_ref=t_ref,
+            noise=[draw.choice(NOISE) for _ in range(NOISE_POINTS)],
+        )
 
     def _learn_string(self) -> str:
         """SET?'s reply: the modelled settings, in the bench's order and short
@@ -968,7 +1724,7 @@ class SimMSO2000(SimDevice):
         units = [
             "*RST",
             f":ACQ:STOPA {self.stop_after}",
-            f"STATE {int(self.running)}",
+            f"STATE {int(self._acquiring is not None)}",
             f"MOD {self.acq_mode}",
             f"NUMAV {self.num_avg}",
             f":HEAD {int(self.header)}",
@@ -1069,11 +1825,14 @@ class SimMSO2000(SimDevice):
     # --- Handlers: acquisition and trigger ---------------------------------------
 
     def _set_acq_state(self, call: Call) -> None:
-        self._set_running(call.switch(on="RUN", off="STOP"))
+        if call.switch(on="RUN", off="STOP"):
+            self._begin_run(self._actor)  # running, it starts over
+        else:
+            self._end_run(self._actor)
 
     def _acq_state(self, call: Call) -> str:
         call.none()
-        return str(int(self.running))
+        return str(int(self._acquiring is not None))
 
     def _set_stop_after(self, call: Call) -> None:
         self.stop_after = call.keyword("RUNSTop", "SEQuence")
@@ -1101,11 +1860,15 @@ class SimMSO2000(SimDevice):
 
     def _numacq(self, call: Call) -> str:
         call.none()
-        return str(self.numacq)
+        return str(self._count)
 
     def _trigger_state(self, call: Call) -> str:
         call.none()
-        return self.trigger_state
+        return self._shown(self.clock())
+
+    def _set_trigger(self, call: Call) -> None:
+        call.keyword("FORCe")
+        self._force(self._actor)
 
     def _set_trigger_type(self, call: Call) -> None:
         self.trigger_type = call.keyword("EDGe", "LOGic", "PULSe", "BUS", "VIDeo")
@@ -1116,6 +1879,7 @@ class SimMSO2000(SimDevice):
 
     def _set_trigger_mode(self, call: Call) -> None:
         self.trigger_mode = call.keyword("AUTO", "NORMal")
+        self._setting_changed()
 
     def _trigger_mode(self, call: Call) -> str:
         call.none()
@@ -1130,6 +1894,7 @@ class SimMSO2000(SimDevice):
 
     def _set_slope(self, call: Call) -> None:
         self.slope = call.keyword("RISe", "FALL")
+        self._setting_changed()
 
     def _slope(self, call: Call) -> str:
         call.none()
@@ -1145,6 +1910,7 @@ class SimMSO2000(SimDevice):
 
     def _set_level(self, call: Call) -> None:
         self.channels[call.channel].trigger_level = call.number()
+        self._setting_changed()
 
     def _level(self, call: Call) -> str:
         call.none()
@@ -1153,7 +1919,9 @@ class SimMSO2000(SimDevice):
     # --- Handlers: channels and the timebase -------------------------------------
 
     def _set_select(self, call: Call) -> None:
-        self.channels[call.channel].on = call.switch()
+        on = self.channels[call.channel].on = call.switch()
+        if on:
+            self._setting_changed()
 
     def _select(self, call: Call) -> str:
         call.none()
@@ -1163,6 +1931,7 @@ class SimMSO2000(SimDevice):
         state = self.channels[call.channel]
         low, high = (v / state.gain for v in VOLTS_RANGE)
         state.scale = min(max(truncate(call.number()), low), high)
+        self._setting_changed()
 
     def _scale(self, call: Call) -> str:
         call.none()
@@ -1170,6 +1939,7 @@ class SimMSO2000(SimDevice):
 
     def _set_offset(self, call: Call) -> None:
         self.channels[call.channel].offset = call.number()
+        self._setting_changed()
 
     def _offset(self, call: Call) -> str:
         call.none()
@@ -1178,6 +1948,7 @@ class SimMSO2000(SimDevice):
     def _set_position(self, call: Call) -> None:
         low, high = POSITION_RANGE
         self.channels[call.channel].position = min(max(call.number(), low), high)
+        self._setting_changed()
 
     def _position(self, call: Call) -> str:
         call.none()
@@ -1185,6 +1956,7 @@ class SimMSO2000(SimDevice):
 
     def _set_coupling(self, call: Call) -> None:
         self.channels[call.channel].coupling = call.keyword("AC", "DC", "GND")
+        self._setting_changed()
 
     def _coupling(self, call: Call) -> str:
         call.none()
@@ -1227,6 +1999,7 @@ class SimMSO2000(SimDevice):
         if value <= 0:
             raise call.refuse(222, "Data out of range")
         self.time_scale = min(TIME_STEPS, key=lambda s: abs(math.log(s / value)))
+        self._setting_changed()
 
     def _time_scale(self, call: Call) -> str:
         call.none()
@@ -1340,14 +2113,13 @@ class SimMSO2000(SimDevice):
         ch = self.data_source
         data = self._codes(ch)
         size = str(len(data))
-        record = self.record
+        source = self._source_record(ch)
         self._log(
             "waveform",
             seq=self._seq,
             source=ch,
-            acquisition=(
-                record.id if record is not None and ch in record.channels else None
-            ),
+            acquisition=None if source is None else source.id,
+            current=source is not None and source is self._record,
             composition=self.data_composition,
             available=self.data_composition in self._compositions(),
         )

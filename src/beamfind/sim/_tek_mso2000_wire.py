@@ -173,6 +173,7 @@ TABLE = [
     _c("SAVe:IMAGe:FILEFormat", "_set_image_format", "_image_format"),
     _c("SELect:CH<x>", "_set_select", "_select"),
     _c("SET", None, "_learn"),
+    _c("TRIGger", "_set_trigger", None),
     _c("TRIGger:A:EDGE:SLOpe", "_set_slope", "_slope"),
     _c("TRIGger:A:EDGE:SOUrce", "_set_trigger_source", "_trigger_source"),
     _c("TRIGger:A:HOLDoff:TIMe", "_set_holdoff", "_holdoff"),
