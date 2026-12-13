@@ -12,12 +12,18 @@ exercise the transport's real logic. What it models, and what it doesn't:
   ``device.on_unanswered_read()`` and raises TimeoutError. A write while the device is
   stalled raises BrokenPipeError until ``clear()``. That is the 2230's behaviour on
   the bench, not a rule for every device.
+  - A device may define ``bulk_out_fault()``, and the port then asks it how each
+    write fares instead of reading ``stalled``: None delivers the message,
+    ``errno.EPIPE`` fails it at once (a stalled endpoint), and ``errno.ETIMEDOUT``
+    fails it with TimeoutError after the descriptor's timeout, as when the device
+    never accepts the transfer (the scope's hung link, where the kernel logged
+    "Unable to send data, error -110"). A failed write delivers nothing.
 - **Late replies:** a read that times out while a reply is still coming leaves that
   reply stale. The next read consumes it and returns ``b""``, as the kernel does with
   a reply carrying an old tag. A stale reply of several transfers costs a read each.
   - A device may define ``on_stale_discarded()``, and the port then calls it for
-    each transfer it throws away so (the scope hung at that point on the bench). A
-    device without it, such as the 2230's, sees nothing.
+    each transfer of a late reply it throws away (the scope hung at that point on
+    the bench). A device without it, such as the 2230's, sees nothing.
   - The kernel keeps tags per device (``usbtmc_device_data``), and opening or closing
     a descriptor never drains bulk-IN. So the stale reply is the device's, shared by
     every port around it, and survives a reopen. Only a successful ``clear()`` drops
@@ -68,11 +74,15 @@ _WAIT_STEP_S = 0.01  # how often a waiting read looks for its reply
 class SimDevice(Protocol):
     """A simulated instrument, as the simulated kernel port drives it.
 
-    Optional, so not declared here: ``on_stale_discarded()``, called when the port
-    throws away a transfer of a late reply (the module docstring)."""
+    Optional, so not declared here (the module docstring says when the port calls
+    them): ``on_stale_discarded()``, called when the port throws away a transfer of
+    a late reply, and ``bulk_out_fault() -> int | None``, asked how each write
+    fares."""
 
     gone: bool  # unplugged; tests set it, and clear it to plug the device back in
-    stalled: bool  # wedged: the port's writes fail with EPIPE until clear()
+    # Wedged: the port's writes fail with EPIPE until clear(), unless the device
+    # defines bulk_out_fault().
+    stalled: bool
     # Counts USB connections: the device adds one each time it is unplugged or
     # power-cycled, and drops whatever it had queued for the host with it.
     connection: int
@@ -170,8 +180,18 @@ class SimKernelPort(KernelPort):
     def write(self, data: bytes) -> int:
         self.write_calls += 1
         self._check()
-        if self.device.stalled:
+        fault = getattr(self.device, "bulk_out_fault", None)
+        if fault is not None:
+            code = fault()
+        else:
+            code = errno.EPIPE if self.device.stalled else None
+        if code == errno.ETIMEDOUT:
+            self._sleep_until(self.clock() + self.timeout_ms / 1000)
+            raise TimeoutError(errno.ETIMEDOUT, "the bulk-OUT transfer timed out")
+        if code == errno.EPIPE:
             raise BrokenPipeError(errno.EPIPE, "bulk-OUT endpoint stalled")
+        if code is not None:
+            raise ValueError(f"bulk_out_fault() gave {code}, not EPIPE or ETIMEDOUT")
         size = len(data)
         if self.short_write_next is not None:
             size = min(size, self.short_write_next)

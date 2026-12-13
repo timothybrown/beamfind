@@ -1,10 +1,18 @@
-"""SimKernelPort's optional device hook for a discarded late reply.
+"""SimKernelPort's optional device hooks.
 
-The kernel throws away a reply that answers a read which timed out (it carries an
-old bTag), and on the scope that left the link hung (bench, 2026-12-13 13:36Z). A
-simulated device that wants to know defines ``on_stale_discarded()``; one that
-doesn't, such as Sim2230 or ScriptedDevice, sees exactly what it saw before.
+- The kernel throws away a reply that answers a read which timed out (it carries an
+  old bTag), and on the scope that left the link hung (bench, 2026-12-13 13:36Z). A
+  simulated device that wants to know defines ``on_stale_discarded()``.
+- A hung scope took one more write, then let every write time out (``Unable to send
+  data, error -110``, bench 2026-12-13 13:10Z and 13:36Z), where the 2230's
+  endpoint stalled (EPIPE). A device that fails writes its own way defines
+  ``bulk_out_fault()``.
+
+A device that defines neither, such as Sim2230 or ScriptedDevice, sees exactly what
+it saw before.
 """
+
+import errno
 
 import pytest
 from conftest import FakeClock, ScriptedDevice
@@ -73,3 +81,60 @@ def test_a_device_without_the_hook_is_unchanged():
     clock.sleep(1.0)
     assert port.read(100) == b""
     assert not dev.stalled  # the discard alone doesn't wedge it
+
+
+class FaultyDevice(ScriptedDevice):
+    """A ScriptedDevice whose writes fare as ``faults`` says, one errno (or None)
+    per write, in turn."""
+
+    def __init__(self, faults: list[int | None], *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.faults = faults
+
+    def bulk_out_fault(self) -> int | None:
+        return self.faults.pop(0)
+
+
+def test_a_write_the_device_times_out_takes_the_timeout_and_delivers_nothing():
+    clock = FakeClock()
+    dev = FaultyDevice([errno.ETIMEDOUT], {}, clock=clock.monotonic)
+    port = SimKernelPort(dev, clock=clock.monotonic, sleep=clock.sleep)
+    port.set_timeout(2000)
+    start = clock.monotonic()
+    with pytest.raises(TimeoutError) as raised:
+        port.write(b"*IDN?\n")
+    assert raised.value.errno == errno.ETIMEDOUT
+    assert clock.monotonic() - start == pytest.approx(2.0)
+    assert dev.received == [] and port.writes == []
+
+
+def test_a_write_the_device_stalls_fails_at_once():
+    clock = FakeClock()
+    dev = FaultyDevice([errno.EPIPE], {}, clock=clock.monotonic)
+    port = SimKernelPort(dev, clock=clock.monotonic, sleep=clock.sleep)
+    start = clock.monotonic()
+    with pytest.raises(BrokenPipeError):
+        port.write(b"*IDN?\n")
+    assert clock.monotonic() == start
+    assert dev.received == []
+
+
+def test_the_fault_hook_decides_instead_of_stalled():
+    # A device with the hook is asked, not read for stalled: here it is stalled, yet
+    # takes the write.
+    clock = FakeClock()
+    dev = FaultyDevice([None], {}, clock=clock.monotonic)
+    dev.stalled = True
+    port = SimKernelPort(dev, clock=clock.monotonic, sleep=clock.sleep)
+    assert port.write(b"*IDN?\n") == 6
+    assert dev.received == [b"*IDN?\n"]
+
+
+def test_a_stalled_device_without_the_fault_hook_still_fails_with_epipe():
+    clock = FakeClock()
+    dev = ScriptedDevice({}, clock=clock.monotonic)
+    assert not hasattr(dev, "bulk_out_fault")
+    dev.stalled = True
+    port = SimKernelPort(dev, clock=clock.monotonic, sleep=clock.sleep)
+    with pytest.raises(BrokenPipeError):
+        port.write(b"*IDN?\n")
