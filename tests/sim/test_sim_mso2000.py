@@ -13,8 +13,11 @@ that waits on the same fake clock, or a SimKernelPort with no sleep where a test
 needs a read to time out at once.
 """
 
+import inspect
 import json
+import os
 import re
+import signal
 import struct
 import zlib
 from pathlib import Path
@@ -22,6 +25,8 @@ from pathlib import Path
 import pytest
 from conftest import INTERNAL, FakeClock
 
+from beamfind.sim import tek_mso2000
+from beamfind.sim._tek_mso2000_wire import COMMON, TABLE
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import (
     SIM_ASSUMPTIONS,
@@ -292,6 +297,38 @@ def test_lock_reads_and_unlock_releases(scope):
     scope.send("UNLock ALL")
     assert scope.ask("LOCk?") == "NON"
     assert scope.events() == ("0", NO_EVENTS)
+
+
+def test_lock_all_and_lock_none_set_the_lock(scope):
+    # The set form takes ALL or NONe (SIM_ASSUMPTIONS, the panel lock); the bench has
+    # read only NON.
+    scope.events()
+    scope.send("LOCk ALL")
+    assert scope.ask("LOCk?") == "ALL"
+    scope.send("LOCK NONE")
+    assert scope.ask("LOCk?") == "NON"
+    scope.send("LOC ALL")
+    scope.send("LOCk NON")
+    assert scope.ask("LOCk?") == "NON"
+    assert scope.events() == ("0", NO_EVENTS)
+    scope.send("LOCk SOME")
+    assert scope.events() == ("32", '141,"Invalid enumeration; LOCk"')
+
+
+def test_every_handler_in_the_command_tables_is_a_method():
+    # A handler names a SimMSO2000 method; a name that resolves to an attribute
+    # instead (the lock's mutex once shadowed _lock) breaks only at run time.
+    commands = [*COMMON.values(), *TABLE]
+    names = {
+        handler[0]
+        for command in commands
+        for handler in (command.set, command.query)
+        if handler is not None
+    }
+    assert names
+    sim = SimMSO2000()  # on an instance, where an attribute would shadow a method
+    for name in sorted(names):
+        assert inspect.ismethod(getattr(sim, name, None)), name
 
 
 # --- Events ---------------------------------------------------------------------
@@ -745,6 +782,37 @@ def test_the_hook_takes_the_serial_from_the_bench_file(unit_config, monkeypatch)
     assert sim.channel_count == 4
 
 
+def test_stall_after_makes_the_next_message_sleep(monkeypatch):
+    # Test-only, as for the 2230's sim: after a message starting with stall_after
+    # (as sent, or in the long form), the next handle call sleeps 60 s of real time.
+    sleeps = []
+    monkeypatch.setattr(tek_mso2000.time, "sleep", sleeps.append)
+    scope = Scope(stall_after="ACQUIRE:STATE")
+    scope.send("ACQ:STATE RUN")
+    assert sleeps == []
+    scope.send("*ESR?")
+    assert sleeps == [60]
+    scope.read()
+    scope.send("*ESR?")
+    assert sleeps == [60]
+
+
+def test_kill_after_kills_the_process_after_the_message(monkeypatch):
+    # Test-only: after handling a message starting with kill_after, the sim sends its
+    # own process SIGKILL; the message has taken effect by then.
+    kills = []
+    scope = Scope(kill_after="SELect:CH1")
+
+    def kill(pid: int, sig: int) -> None:
+        kills.append((pid, sig, scope.sim.channels["CH1"].on))
+
+    monkeypatch.setattr(tek_mso2000.os, "kill", kill)
+    scope.send("SELect:CH2 ON")
+    assert kills == []
+    scope.send("SELect:CH1 ON")
+    assert kills == [(os.getpid(), signal.SIGKILL, True)]
+
+
 def test_the_hook_takes_model_and_firmware_from_the_environment(
     unit_config, monkeypatch, tmp_path
 ):
@@ -817,9 +885,10 @@ def test_sim_assumptions_name_what_settles_them():
 
 
 def test_no_real_serial_anywhere():
-    source = Path(__file__).read_text()
-    module = (
-        Path(__file__).resolve().parents[2] / "src/beamfind/sim/tek_mso2000.py"
-    ).read_text()
-    for text in (source, module):
-        assert not re.search(r"C0(?!00000)\d{5}", text)
+    sim = Path(__file__).resolve().parents[2] / "src/beamfind/sim"
+    for path in (
+        Path(__file__),
+        sim / "tek_mso2000.py",
+        sim / "_tek_mso2000_wire.py",
+    ):
+        assert not re.search(r"C0(?!00000)\d{5}", path.read_text()), path
