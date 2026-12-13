@@ -432,9 +432,11 @@ def test_learn_string_with_a_leading_set_is_refused_whole(scope):
 
 def test_restore_applies_then_answers_nothing_for_10_74_s_and_keeps_the_record(scope):
     # Bench 2026-12-13 13:30Z: a learn string carrying STATE 0, sent back as read,
-    # leaves the scope stopped with the same record, count and settings, unlocked
-    # by its :LOC NON, with no events; nothing answers for 10.4 to 10.7 s (the sim
-    # takes the slowest the bench saw, 10.74 s, bench 2026-12-13 13:06Z).
+    # leaves the scope stopped with the same record, count and settings, with no
+    # events; nothing answers for 10.4 to 10.7 s (the sim takes the slowest the
+    # bench saw, 10.74 s, bench 2026-12-13 13:06Z). The lock released by its
+    # :LOC NON is the sim's (SIM_ASSUMPTIONS, the panel lock): the bench's scope
+    # was never locked before a restore.
     scope.events()
     record = scope.sim.acquire()
     numacq = scope.ask("ACQuire:NUMACq?")

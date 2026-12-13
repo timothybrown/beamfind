@@ -221,9 +221,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " applies, and nothing answers for 10.4 to 10.7 s with the *RST or 8.7 s"
         " without (the sim takes the slowest seen, 10.74 s and 8.74 s);"
         " one carrying STATE 0 leaves the scope stopped with the same record and"
-        " count, unlocked when it carries :LOC NON, with no events; one carrying"
-        " STATE 1 comes back running. Settled on the bench (2026-12-13 13:06Z and"
-        " 13:30Z)."
+        " count, with no events; one carrying STATE 1 comes back running. Settled"
+        " on the bench (2026-12-13 13:06Z and 13:30Z)."
     ),
     (
         "Restore details: the longer silence follows any message with *RST in it,"
@@ -321,8 +320,10 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "The panel lock: LOCk? reads NON or ALL; UNLock ALL and LOCk NONe release"
-        " it, LOCk ALL sets it, and a test may set it. The bench has read only NON."
-        " Not yet settled on the bench."
+        " it, LOCk ALL sets it, and a test may set it. A learn string carrying"
+        " :LOC NON releases it too: the bench's restores carried :LOC NON, but the"
+        " panel was never locked before them. The bench has read only NON. Not yet"
+        " settled on the bench."
     ),
     (
         "Acquisition: in this core ACQuire:STATE only sets the run state;"
