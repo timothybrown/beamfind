@@ -545,6 +545,27 @@ def test_wfmoutpre_on_a_channel_that_is_on_replies(scope):
     assert scope.ask("WFMOutpre:XZEro?") == "-200.0000E-3"
 
 
+@pytest.mark.parametrize(
+    ("query", "seconds"),
+    [
+        # The slowest the bench saw (2026-12-13 12:52Z to 13:41Z): 0.28 s for a
+        # WFMOutpre query (0.13 to 0.28 s) and for the compositions (0.03 to
+        # 0.28 s); the sim waits just over each.
+        ("WFMOutpre:XZEro?", 0.29),
+        ("WFMOutpre:RECOrdlength?", 0.29),
+        ("WFMOutpre?", 0.29),
+        ("DATa:COMPosition:AVAILable?", 0.28),
+    ],
+)
+def test_waveform_queries_answer_as_slowly_as_the_bench(scope, query, seconds):
+    scope.send(query)
+    assert not scope.idle()
+    scope.clock.sleep(seconds - 0.01)
+    assert scope.sim.next_transfer(65536) is None
+    scope.clock.sleep(0.01)
+    assert scope.sim.next_transfer(65536) is not None
+
+
 def test_waveform_with_an_unavailable_composition_replies(scope):
     # Bench 2026-12-13 13:13Z: SINGULAR_YT in Sample replied, with no hang and no
     # event of its own.

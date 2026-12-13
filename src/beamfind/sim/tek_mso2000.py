@@ -88,10 +88,17 @@ NOT_ACTIVE = 2244  # "Source waveform is not active; <the query>"
 # Standard Event Status Register bits (p. 3-2).
 QYE, DDE, EXE, CME, PON = 0x04, 0x08, 0x10, 0x20, 0x80
 
-# How long a reply takes to be ready, by the long form of its header, the slowest
-# the bench saw: SET? 3.22 s (2.9 to 3.21 s, bench 2026-12-13 12:52Z to 16:20Z),
-# HARDCOPY START 1.7 s (bench 2026-12-09).
-REPLY_DELAY_S = {"SET": 3.22, "HARDCOPY": 1.7}
+# How long a reply takes to be ready, by the long form of its header (or its first
+# node, for every WFMOUTPRE query), just over the slowest the bench saw: SET? 3.22 s
+# (2.9 to 3.21 s, bench 2026-12-13 12:52Z to 16:20Z), HARDCOPY START 1.7 s (bench
+# 2026-12-09), a WFMOutpre query 0.29 s (0.13 to 0.28 s) and the compositions
+# 0.28 s (0.03 to 0.28 s).
+REPLY_DELAY_S = {
+    "SET": 3.22,
+    "HARDCOPY": 1.7,
+    "WFMOUTPRE": 0.29,
+    "DATA:COMPOSITION:AVAILABLE": 0.28,
+}
 # The silence after a restore, the slowest the bench saw: 10.74 s with the learn
 # string's *RST (10.44 to 10.74 s, the slowest restoring into running, 13:06Z) and
 # 8.74 s without it (13:30Z).
@@ -342,9 +349,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " acquisition at once. Not yet settled on the bench."
     ),
     (
-        "Timing: replies are ready at once but for SET? and HARDCopy START; the"
-        " bench took 10 to 30 ms for most replies and 0.1 to 0.25 s for WFMOutpre"
-        " queries. Not yet settled on the bench."
+        "Timing: replies are ready at once but for SET? (3.22 s), HARDCopy START"
+        " (1.7 s), the WFMOutpre queries (0.29 s) and DATa:COMPosition:AVAILable?"
+        " (0.28 s), each just over the slowest the bench saw (0.13 to 0.28 s for a"
+        " WFMOutpre query, 0.03 to 0.28 s for the compositions); the bench took 10"
+        " to 30 ms for most other replies, and up to 0.17 s. Not yet settled on the"
+        " bench."
     ),
 ]
 
@@ -775,7 +785,7 @@ class SimMSO2000(SimDevice):
                 applied.add(unit.long)
             if reply is not None:
                 replies.append(reply)
-                delay = max(delay, self.reply_delay_s.get(unit.long or "", 0.0))
+                delay = max(delay, self._reply_delay(unit.long or ""))
         now = self.clock()
         if "*RST" in applied:
             self._quiet_until = max(self._quiet_until, now + RESTORE_SILENCE_S)
@@ -803,6 +813,10 @@ class SimMSO2000(SimDevice):
                 reply = f":{unit.short} {reply}"
             return reply.encode("latin-1")
         return reply
+
+    def _reply_delay(self, long: str) -> float:
+        delays = self.reply_delay_s
+        return delays.get(long, delays.get(long.split(":")[0], 0.0))
 
     def _not_modelled(self, what: str) -> SimNotModelled:
         self._log("not_modelled", seq=self._seq, what=what)
