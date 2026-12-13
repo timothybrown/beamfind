@@ -174,13 +174,6 @@ def _internal(kind: Kind, form: Form) -> str | None:
     return None
 
 
-def _unverified(catalog: Catalog, form: Form) -> str:
-    return (
-        f"{form.wire} isn't verified on the bench, and {catalog.model}'s catalog"
-        " sends only verified queries"
-    )
-
-
 def classify(
     catalog: Catalog, entry: Entry, kind: Kind, form: Form
 ) -> tuple[Status, str | None, DirectTool | None]:
@@ -198,12 +191,8 @@ def classify(
             f"it is {form.effect.name}: {_no_tool(kind, form.effect)}",
             None,
         )
-    if (
-        kind == "query"
-        and catalog.queries_require_verification
-        and form.verified_on_bench is None
-    ):
-        return "unverified", _unverified(catalog, form), None
+    if kind == "query" and (unverified := catalog.unverified(form)) is not None:
+        return "unverified", unverified, None
     return "executable", None, tool
 
 
@@ -243,12 +232,8 @@ def check_form(
             f"it is {form.effect.name}, and {tool} sends only {want_effect.name}"
             f" {want_kind} forms: {instead}"
         )
-    if (
-        kind == "query"
-        and catalog.queries_require_verification
-        and form.verified_on_bench is None
-    ):
-        refuse(_unverified(catalog, form))
+    if kind == "query" and (unverified := catalog.unverified(form)) is not None:
+        refuse(unverified)
 
 
 def _prepared(

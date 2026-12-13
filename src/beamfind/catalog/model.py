@@ -65,6 +65,20 @@ def _not_blank(reason: str) -> str:
 # Why something is refused. A blank one would read as "not refused" somewhere.
 Reason = Annotated[str, AfterValidator(_not_blank)]
 
+
+def _record_not_blank(record: str) -> str:
+    if not record.strip():
+        raise ValueError(
+            "a bench record can't be blank: name the run that verified the form's"
+            " exact text, or leave it out"
+        )
+    return record
+
+
+# The bench run that verified a form's exact text. A blank one would read as
+# verified wherever a record's presence is checked.
+BenchRecord = Annotated[str, AfterValidator(_record_not_blank)]
+
 # A mnemonic's capitals are its short form; the whole word, upper-cased, is its long form.
 _MNEMONIC = r"[A-Z]+[a-z]*"
 _INFIX = r"<[a-z]+>"
@@ -252,7 +266,7 @@ class Form(_Model):
     deadline_s: Finite = 2.0
     # A live-state predicate, and why a direct command is refused while it holds.
     refuse_when: dict[str, Reason] = {}
-    verified_on_bench: str | None = None
+    verified_on_bench: BenchRecord | None = None
     # Only the driver's sequences and the worker send it; why a direct command can't.
     internal: Reason | None = None
     refused: Reason | None = None  # nobody sends it, the driver included; why
@@ -510,6 +524,19 @@ class Catalog(_Model):
     def entry(self, id: str) -> Entry:
         """The entry with this ID; KeyError if there is none."""
         return self._by_id[id]
+
+    def unverified(self, form: Form) -> str | None:
+        """Why this catalog doesn't send ``form`` (a query, or a set form that
+        answers) as it stands, or None: where it sends only what the bench has
+        verified, a form whose record is missing, or blank, isn't sent. The worker
+        and the direct tools both refuse with this reason."""
+        record = form.verified_on_bench
+        if not self.queries_require_verification or (record and record.strip()):
+            return None
+        return (
+            f"{form.wire} isn't verified on the bench, and {self.model}'s catalog"
+            " sends only verified queries and forms that answer"
+        )
 
 
 def _infix_samples(infixes: dict[str, tuple[int, int]]) -> list[dict[str, int]]:

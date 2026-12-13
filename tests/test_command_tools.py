@@ -704,6 +704,26 @@ def test_direct_tools_refuse_request_and_raw_forms():
             assert reason in why
 
 
+def test_a_blank_bench_record_is_unverified_for_the_direct_tools():
+    """A record left blank after loading (loading refuses one) doesn't verify a
+    query: command_search calls it unverified and command_query refuses it, in the
+    worker's own words (fix round 1)."""
+    catalog = load_catalog_from(fake_catalog())
+    entry = catalog.entry("source.voltage")
+    entry.query.verified_on_bench = "  "
+    reason = (
+        "VOLTAGE? isn't verified on the bench, and fake's catalog sends only"
+        " verified queries and forms that answer"
+    )
+    assert classify(catalog, entry, "query", entry.query) == (
+        "unverified",
+        reason,
+        None,
+    )
+    with pytest.raises(ToolError, match=reason.replace("?", "\\?")):
+        command_tools.check_form("command_query", catalog, parse(catalog, "VOLT?"))
+
+
 # The gates every direct command passes before anything is sent (brief)
 
 

@@ -218,6 +218,57 @@ def test_request_form_must_be_internal_and_verified(reply):
     assert render(form, {"value": "START"}) == "HARDCOPY START"
 
 
+def query_entry(**changes: object) -> dict:
+    """A verified line query, with ``changes`` to its form."""
+    form = {
+        "wire": "SLOW:READING?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "verified_on_bench": "test",
+    } | changes
+    return {
+        "id": "slow.reading",
+        "header": "SLOW:READing?",
+        "page": "test",
+        "group": "Measurement",
+        "description": "A test form: a reading.",
+        "pattern": "SLOW:READing",
+        "query": form,
+    }
+
+
+@pytest.mark.parametrize("record", ["", "   ", "\t"])
+def test_a_blank_bench_record_is_refused(record):
+    """A bench record names the run that verified a form's exact text: a blank one
+    is a mistake, whatever the form, and would read as verified (fix round 1)."""
+    for entry in (request_entry(verified_on_bench=record), query_entry()):
+        entry.get("set", entry.get("query"))["verified_on_bench"] = record
+        with pytest.raises(ValidationError, match="a bench record can't be blank"):
+            catalog_of(entry)
+
+
+def test_unverified_says_why_a_form_isnt_sent():
+    """Catalog.unverified, which the worker and the direct tools both ask: None for a
+    verified form or a catalog that doesn't require it; otherwise why, also for a
+    record left blank after loading (fix round 1)."""
+    cat = catalog_of(request_entry(), query_entry(), queries_require_verification=True)
+    image = cat.entry("image.capture").set
+    reading = cat.entry("slow.reading").query
+    assert cat.unverified(image) is None and cat.unverified(reading) is None
+    reading.verified_on_bench = None
+    image.verified_on_bench = "  "
+    assert cat.unverified(reading) == (
+        "SLOW:READING? isn't verified on the bench, and mini's catalog sends only"
+        " verified queries and forms that answer"
+    )
+    assert cat.unverified(image) == (
+        "HARDCOPY isn't verified on the bench, and mini's catalog sends only"
+        " verified queries and forms that answer"
+    )
+    relaxed = catalog_of(query_entry(verified_on_bench=None))
+    assert relaxed.unverified(relaxed.entry("slow.reading").query) is None
+
+
 @pytest.mark.parametrize("effect", ["ENERGIZE", "DESTRUCTIVE"])
 def test_request_form_never_energizes(effect):
     """A request isn't counted as the caller's write, so it can't be one that needs

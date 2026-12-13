@@ -894,15 +894,9 @@ class SequenceContext:
 
     def _check_verified(self, form: Form) -> None:
         """A query, or a set form that answers, goes out only once the bench has
-        verified it, where the catalog requires that."""
-        if (
-            self._worker._catalog.queries_require_verification
-            and form.verified_on_bench is None
-        ):
-            raise Refused(
-                f"{form.wire} isn't verified on the bench, and {self._model}'s catalog"
-                " sends only verified queries and forms that answer"
-            )
+        verified it, where the catalog requires that: a blank record isn't one."""
+        if (reason := self._worker._catalog.unverified(form)) is not None:
+            raise Refused(reason)
 
     def _check_not_identity(self, entry_id: str) -> None:
         """The identity entry is read only with ``query``, where the driver observes

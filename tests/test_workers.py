@@ -1990,6 +1990,31 @@ async def test_unverified_request_is_refused(make_bench):
     assert bench.transport.sent == []
 
 
+async def test_a_blank_bench_record_is_unverified(make_bench):
+    """A record left blank (which loading refuses: here blanked after the catalog
+    loaded) doesn't verify a form: query, query_bytes, request and direct each
+    refuse, with nothing sent (fix round 1)."""
+    bench = make_bench(catalog=answer_catalog())
+    catalog = bench.catalog
+    catalog.entry("image.capture").set.verified_on_bench = "   "
+    catalog.entry("waveform").query.verified_on_bench = ""
+    catalog.entry("slow.reading").query.verified_on_bench = "\t"
+    reading = parse(catalog, "SLOW:READ?")
+    for sequence, wire in (
+        (capture, "HARDCOPY"),
+        (lambda ctx: ctx.query_bytes("waveform"), "WAVFRM?"),
+        (lambda ctx: ctx.query("slow.reading"), "SLOW:READING?"),
+        (lambda ctx: ctx.direct(reading), "SLOW:READING?"),
+    ):
+        with pytest.raises(Refused) as refused:
+            await bench.run(sequence)
+        assert refused.value.reason == (
+            f"{wire} isn't verified on the bench, and mini's catalog sends only"
+            " verified queries and forms that answer"
+        )
+    assert bench.transport.sent == []
+
+
 async def test_request_refuses_an_energizing_form(make_bench):
     """A request isn't the caller's write, so request refuses a form that energizes
     (which loading refuses too: here one became ENERGIZE after the catalog loaded)."""

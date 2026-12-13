@@ -32,11 +32,7 @@ def form_status(catalog: Catalog, entry: Entry, kind: Literal["set", "query"]) -
         return f"refused: {form.refused}"
     if form.internal is not None:
         return f"internal: {form.internal}"
-    if (
-        kind == "query"
-        and catalog.queries_require_verification
-        and form.verified_on_bench is None
-    ):
+    if kind == "query" and catalog.unverified(form) is not None:
         return "unverified"
     return f"executable ({form.effect.name})"
 
