@@ -60,7 +60,7 @@ import dataclasses
 import json
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio
@@ -194,16 +194,31 @@ def _problems(error: ValidationError) -> str:
     return "; ".join(problems)
 
 
-def _summary(model: ToolResult, compact: Callable[[], dict]) -> str:
-    """The model's JSON if it fits in SUMMARY_MAX, else ``compact()``'s, which keeps
-    what must never be cut off; cut at SUMMARY_MAX only if even that doesn't fit."""
+def _summary(model: ToolResult, *compacts: Callable[[], dict]) -> str:
+    """The model's JSON if it fits in SUMMARY_MAX, else the first of ``compacts``
+    that fits, each shorter than the one before; cut at SUMMARY_MAX only if even the
+    last doesn't fit. Each puts what must never be cut off first, in priority
+    order."""
     text = model.model_dump_json()
     if len(text) <= SUMMARY_MAX:
         return text
-    text = json.dumps(compact(), ensure_ascii=False, separators=(",", ":"))
-    if len(text) <= SUMMARY_MAX:
-        return text
+    for compact in compacts:
+        text = json.dumps(compact(), ensure_ascii=False, separators=(",", ":"))
+        if len(text) <= SUMMARY_MAX:
+            return text
     return text[: SUMMARY_MAX - 1] + "…"
+
+
+def _labelled(notes: Iterable[tuple[str, str]]) -> list[str]:
+    """Units' notes, as (unit, note), each text once, labelled with every unit that
+    has it ("psa and psb: ..."), in the order first given: the same note on every
+    unit of a bench, such as a connection's one-time note, is shown once."""
+    units: dict[str, list[str]] = {}
+    for unit, note in notes:
+        names = units.setdefault(note, [])
+        if unit not in names:
+            names.append(unit)
+    return [f"{_listed(names)}: {note}" for note, names in units.items()]
 
 
 def output_names(app: App, unit: str, snapshot: object = None) -> list[str]:
@@ -325,40 +340,53 @@ class BenchStatus(ToolResult):
     notices: list[str] = Field(description="The service's own problems")
 
     def summary(self) -> str:
+        """Its JSON if that fits; else the compact form, with each unit's notices
+        as text, or if that doesn't fit, as counts (``_compact``)."""
         return _summary(
             self,
-            lambda: {
-                "notes": self.notes,
-                "units": [
-                    {
-                        "name": u.name,
-                        "health": u.health,
-                        "connected": u.connected,
-                        "busy": u.busy,
-                        "queued": u.queued,
-                        "outputs": u.outputs,
-                        "no_timer": u.no_timer,
-                        "found_on": u.found_on,
-                        "notices": u.notices,
-                        "lease": None if u.lease is None else u.lease.holder_id,
-                        "remote": u.remote,
-                    }
-                    for u in self.units
-                ],
-                "leases": [
-                    {"unit": e.unit, "holder_id": e.holder_id, "label": e.label}
-                    for e in self.leases
-                ],
-                "grants": [
-                    {"id": g.id, "session_id": g.session_id, "label": g.label}
-                    for g in self.grants
-                ],
-                "incomplete": [op.op_id for op in self.incomplete],
-                "journal_diagnostics": len(self.journal_diagnostics),
-                "notices": len(self.notices),
-                "more": "the structured result has every field",
-            },
+            lambda: self._compact(notice_texts=True),
+            lambda: self._compact(notice_texts=False),
         )
+
+    def _compact(self, *, notice_texts: bool) -> dict:
+        """In priority order, so a cut at SUMMARY_MAX takes the least: each unit's
+        bounded fields; the incomplete operations, grants and leases; the count of
+        the journal's problems; the notes, such as a connection's one-time notes;
+        each unit's notices, as text or counts; the service's own notice count."""
+        return {
+            "units": [
+                {
+                    "name": u.name,
+                    "health": u.health,
+                    "connected": u.connected,
+                    "busy": u.busy,
+                    "queued": u.queued,
+                    "outputs": u.outputs,
+                    "no_timer": u.no_timer,
+                    "found_on": u.found_on,
+                    "lease": None if u.lease is None else u.lease.holder_id,
+                    "remote": u.remote,
+                }
+                for u in self.units
+            ],
+            "incomplete": [op.op_id for op in self.incomplete],
+            "grants": [
+                {"id": g.id, "session_id": g.session_id, "label": g.label}
+                for g in self.grants
+            ],
+            "leases": [
+                {"unit": e.unit, "holder_id": e.holder_id, "label": e.label}
+                for e in self.leases
+            ],
+            "journal_diagnostics": len(self.journal_diagnostics),
+            "notes": self.notes,
+            "unit_notices": {
+                u.name: list(u.notices) if notice_texts else len(u.notices)
+                for u in self.units
+            },
+            "notices": len(self.notices),
+            "more": "the structured result has every field",
+        }
 
 
 class LogArgs(ToolInput):
@@ -449,18 +477,19 @@ class BenchSafeResult(ToolResult):
         return _summary(
             self,
             lambda: {
-                # Each unit's notes too, labelled with the unit: the first result on
-                # a connection carries its one-time notes in its unit's report.
+                "all_off": self.all_off,
+                "outputs": {name: r.outputs for name, r in self.units.items()},
+                # Then each unit's notes too, labelled (``_labelled``): the first
+                # result on a connection carries its one-time notes in its unit's
+                # report.
                 "notes": [
                     *self.notes,
-                    *(
-                        f"{name}: {note}"
+                    *_labelled(
+                        (name, note)
                         for name, report in self.units.items()
                         for note in report.notes
                     ),
                 ],
-                "all_off": self.all_off,
-                "outputs": {name: r.outputs for name, r in self.units.items()},
                 "more": "the structured result has every reading and error",
             },
         )
@@ -691,12 +720,13 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
             if op.route in APPROVAL_ROUTES:
                 approvals[op.route] = op  # oldest first, so the newest stays
     # Each unit's notes for its connection's first result, if no result has carried
-    # them yet: taken last, with no I/O, so nothing between loses them.
-    notes = [
-        f"{name}: {note}"
+    # them yet: taken last, with no I/O, so nothing between loses them. The same
+    # note on several units is shown once (``_labelled``).
+    notes = _labelled(
+        (name, note)
         for name in sorted(app.workers)
         for note in app.workers[name].take_connection_notes()
-    ]
+    )
     return BenchStatus(
         notes=notes,
         units=units,

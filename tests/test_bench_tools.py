@@ -36,7 +36,7 @@ from test_server import (
 )
 
 from beamfind.app import App
-from beamfind.bench_tools import BenchSafeResult, BenchStatus
+from beamfind.bench_tools import BenchSafeResult, BenchStatus, UnitStatus
 from beamfind.config import ChannelLimit
 from beamfind.effects import Effect
 from beamfind.instruments.base import SUMMARY_MAX, SafeReport
@@ -1645,14 +1645,32 @@ UNTESTED_2230 = (
     " github.com/timothybrown/beamfind/issues."
 )
 FIRST_NOTES = [f"supply: {note}" for note in [UNTESTED_2230, *STAND_INS]]
+# The Output Recall note, which every unit of the family will carry once per
+# connection: the same text on each, at its real length.
+RECALL_NOTE = (
+    "If Output Recall is on (Menu > User Settings), outputs that were on when the"
+    " supply lost power, or were turned off a second or two before, come back on"
+    " when it powers up; Beamfind can't read that setting."
+)
+COMPACT_ORDER = [
+    "units",
+    "incomplete",
+    "grants",
+    "leases",
+    "journal_diagnostics",
+    "notes",
+    "unit_notices",
+    "notices",
+    "more",
+]
 
 
-def unchecked_firmware(monkeypatch) -> None:
+def unchecked_firmware(monkeypatch, notes: list[str] = STAND_INS) -> None:
     """Every simulated 2230 a 2230-30-1 on firmware the bench didn't check, and the
-    driver with the stand-in notes for each connection."""
+    driver with ``notes`` for each connection."""
     monkeypatch.setattr(sim2230, "IDN", sim2230.IDN.replace("1.15-1.03", "1.16-1.04"))
     monkeypatch.setattr(
-        Keithley2230, "connection_notes", lambda self, identity: list(STAND_INS)
+        Keithley2230, "connection_notes", lambda self, identity: list(notes)
     )
 
 
@@ -1699,11 +1717,145 @@ async def test_a_compact_bench_status_summary_keeps_the_connection_notes(
     full = BenchStatus.model_validate(status.structured_content)
     assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact
     summary = json.loads(text(status))
-    assert "more" in summary
+    assert list(summary) == COMPACT_ORDER
     assert summary["notes"] == FIRST_NOTES
-    [unit] = summary["units"]
-    assert unit["notices"] == unit_status(status)["notices"]  # as text
-    assert UNTESTED_2230 in unit["notices"]
+    notices = summary["unit_notices"]["supply"]
+    assert notices == unit_status(status)["notices"]  # as text, since they fit
+    assert UNTESTED_2230 in notices
+
+
+async def test_a_first_bench_status_on_two_untested_supplies_keeps_what_matters(
+    tmp_path, clock, session, monkeypatch
+):
+    """Two supplies of the family, both on firmware the bench didn't check, each
+    with the Output Recall note: the first bench_status's summary is whole JSON,
+    with every unit's bounded fields, the incomplete operations, the grants and the
+    leases ahead of the notes, and each note text once, naming every unit with it."""
+    unchecked_firmware(monkeypatch, [RECALL_NOTE])
+    built = two_supplies(tmp_path, clock)
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode="legacy") as c:
+            # Neither is a unit's result, so neither takes the connections' notes.
+            reserved = await c.call_tool(
+                "bench_reserve",
+                {"units": ["psa"], "minutes": 10, "purpose": "test", "label": "A"},
+            )
+            assert not reserved.is_error, text(reserved)
+            await arm(c, {"psa": {"CH1": {"volts": 5.0, "amps": 0.5}}})
+            status = await c.call_tool("bench_status")
+    full = BenchStatus.model_validate(status.structured_content)
+    assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact
+    summary_text = text(status)
+    summary = json.loads(summary_text)  # whole, not cut
+    assert list(summary) == COMPACT_ORDER
+    assert [u["name"] for u in summary["units"]] == ["psa", "psb"]
+    for unit in summary["units"]:
+        assert (unit["health"], unit["outputs"]) == ("ok", ALL_OFF)
+    assert summary["incomplete"] == []
+    assert [g["session_id"] for g in summary["grants"]] == [session.public_id]
+    assert [lease["unit"] for lease in summary["leases"]] == ["psa"]
+    assert summary["notes"] == [
+        f"psa and psb: {UNTESTED_2230}",
+        f"psa and psb: {RECALL_NOTE}",
+    ]
+    assert summary_text.count(RECALL_NOTE) == 1
+    assert full.notes == summary["notes"]  # collapsed in the result itself too
+    for name in ("psa", "psb"):
+        assert UNTESTED_2230 in unit_status(status, name)["notices"]
+
+
+def unit_status_of(name: str, notices: list[str]) -> UnitStatus:
+    """A healthy unit with every output off, and ``notices``."""
+    return UnitStatus(
+        name=name,
+        driver="keithley2230",
+        connected=True,
+        health=Health.OK,
+        health_reason="identified at start-up",
+        health_since=None,
+        generation=1,
+        busy=None,
+        busy_since=None,
+        queued=0,
+        snapshot=None,
+        observed_at=None,
+        outputs=ALL_OFF,
+        found_on=[],
+        notices=notices,
+        lease=None,
+        remote="local",
+        remote_since=None,
+    )
+
+
+def bench_status_of(units: list[UnitStatus], notes: list[str]) -> BenchStatus:
+    return BenchStatus(
+        units=units,
+        leases=[],
+        grants=[],
+        incomplete=[],
+        recent_operations=[],
+        last_approvals={},
+        jobs=[],
+        journal_diagnostics=[],
+        notices=[],
+        notes=notes,
+    )
+
+
+def test_a_compact_bench_status_gives_notice_counts_before_dropping_notes():
+    """Unit notices too long to show as text become counts; the notes stay whole.
+    Only notes too long even then are cut, after everything else that matters."""
+    long_notices = [f"notice {n}: " + "x" * 400 for n in range(3)]
+    units = [unit_status_of(name, long_notices) for name in ("psa", "psb")]
+    notes = ["psa and psb: a note for the connection"]
+    summary = json.loads(bench_status_of(units, notes).summary())
+    assert list(summary) == COMPACT_ORDER
+    assert summary["unit_notices"] == {"psa": 3, "psb": 3}
+    assert summary["notes"] == notes
+    cut = bench_status_of(units, ["psa: " + "y" * 2500]).summary()
+    assert len(cut) == SUMMARY_MAX and cut.endswith("…")
+    head, _, _ = cut.partition('"notes":')
+    for key in ("units", "incomplete", "grants", "leases", "journal_diagnostics"):
+        assert f'"{key}":' in head
+    assert all(f'"name":"{name}"' in head for name in ("psa", "psb"))
+
+
+def test_a_compact_bench_safe_summary_keeps_every_units_outputs_first():
+    """However many units carry notes, all_off and every unit's outputs come before
+    them, and a note text several units carry appears once, naming them all."""
+    names = ["psa", "psb", "psc", "psd", "pse"]
+    reports = {
+        name: SafeReport(
+            unit=name,
+            outputs=ALL_OFF,
+            notes=[UNTESTED_2230, RECALL_NOTE, f"{name}'s own note: " + "x" * 300],
+        )
+        for name in names
+    }
+    summary = BenchSafeResult(all_off=True, units=reports).summary()
+    assert len(summary) == SUMMARY_MAX  # cut, in its notes
+    shared = json.dumps(
+        [f"psa, psb, psc, psd and pse: {UNTESTED_2230}"], ensure_ascii=False
+    )[:-1]
+    head = json.dumps(
+        {"all_off": True, "outputs": {name: ALL_OFF for name in names}},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )[:-1]
+    assert summary.startswith(f'{head},"notes":{shared}')
+    # Fewer, it's whole: each shared text once, then each unit's own.
+    two = {name: reports[name] for name in ("psa", "psb")}
+    two["psa"] = two["psa"].model_copy(update={"details": {"error": "z" * 2500}})
+    shown = json.loads(BenchSafeResult(all_off=True, units=two).summary())
+    assert list(shown) == ["all_off", "outputs", "notes", "more"]
+    assert shown["notes"] == [
+        f"psa and psb: {UNTESTED_2230}",
+        f"psa and psb: {RECALL_NOTE}",
+        f"psa: {reports['psa'].notes[2]}",
+        f"psb: {reports['psb'].notes[2]}",
+    ]
 
 
 async def test_a_compact_bench_safe_summary_keeps_the_connection_notes(
