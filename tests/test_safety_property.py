@@ -1522,7 +1522,11 @@ class Bench(RuleBasedStateMachine):
         assert not result.is_error, result.content
         assert not self.sim.remote
 
-    @precondition(lambda self: self._can_write() and not self.sim.remote)
+    @precondition(
+        lambda self: (
+            self._can_write() and not self.sim.remote and self._ch3_timer_cannot_fire()
+        )
+    )
     @rule()
     def menu_before_the_mode_read_then_a_lost_reply(self) -> None:
         """Ruling R72: the user turns CH3 on at the panel, A's write holds the 2230
@@ -1807,7 +1811,11 @@ class Bench(RuleBasedStateMachine):
         self._panel_turns_on(name)
         self.lost_reply(lost_at, call)
 
-    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @precondition(
+        lambda self: (
+            self.worker.state.health is Health.OK and self._ch3_timer_cannot_fire()
+        )
+    )
     @rule(mode=st.sampled_from(["NONE", "SERIES", "PARALLEL", "TRACK"]))
     def live_recovery_with_mode(self, mode: str) -> None:
         self._start_live_recovery(f"in {mode}", mode)
@@ -1841,7 +1849,11 @@ class Bench(RuleBasedStateMachine):
         else:
             self._recovery_held_back(clears, f"in {mode} mode (R67)")
 
-    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @precondition(
+        lambda self: (
+            self.worker.state.health is Health.OK and self._ch3_timer_cannot_fire()
+        )
+    )
     @rule(lost_at=st.sampled_from(["SYSTEM:ERROR?", "INSTRUMENT:SELECT?"]))
     def combine_between_calls_before_a_lost_mode_read(self, lost_at: str) -> None:
         self._start_live_recovery("after a panel change between calls", "NONE")
@@ -1860,7 +1872,11 @@ class Bench(RuleBasedStateMachine):
         assert "CH3" in self._live_now()
 
     @precondition(
-        lambda self: self.worker.state.health is Health.OK and not self._leased()
+        lambda self: (
+            self.worker.state.health is Health.OK
+            and not self._leased()
+            and self._ch3_timer_cannot_fire()
+        )
     )
     @rule(mode=st.sampled_from(["NONE", "SERIES"]))
     def lost_error_read_after_returning_to_local(self, mode: str) -> None:
@@ -1888,7 +1904,11 @@ class Bench(RuleBasedStateMachine):
         assert self.sim.received[-2:] == ["SYSTEM:LOCAL", "SYSTEM:ERROR?"]
         assert "CH3" in self._live_now()
 
-    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @precondition(
+        lambda self: (
+            self.worker.state.health is Health.OK and self._ch3_timer_cannot_fire()
+        )
+    )
     @rule(proof=st.sampled_from(["identity", "combine", "bench-tested firmware"]))
     def live_recovery_without_current_proof(self, proof: str) -> None:
         self._start_live_recovery(f"without current {proof}", "NONE")
@@ -1937,12 +1957,37 @@ class Bench(RuleBasedStateMachine):
             f"recovery left the unit {health}, not quarantined, {why}"
         )
 
+    def _ch3_timer_cannot_fire(self) -> bool:
+        """CH3's own output timer can't turn it off during a rule that starts with
+        ``_start_live_recovery``: it is off, or due more than a minute from now
+        (the rules take a few seconds of fake time). WithGrant can arm it: an armed
+        output_on that names CH3 arms CH3's timer in its preparation, and when the
+        commit refuses the call (the grant covers CH1 only) or something stops it
+        first, the put-back leaves the timer armed (R38). NoApproval never arms a
+        timer, so there this always holds."""
+        state = self.sim.channels["CH3"]
+        if not state.timer_on:
+            return True
+        if "CH3" in self._live_now():
+            due = state.timer_deadline
+            return due is None or due > self.clock.now + 60.0
+        # Not live now: its count starts, at its full delay, when the panel turns it
+        # on in _start_live_recovery.
+        return state.timer_delay > 60.0
+
     def _start_live_recovery(self, scenario: str, mode: str) -> None:
+        """The user turns CH3 on at the panel, in ``mode``, for a rule in which
+        recovery must find it live. Each caller's precondition includes
+        ``_ch3_timer_cannot_fire``, so CH3 stays live through the rule, the query
+        timeout of a lost reply included."""
         self._begin(f"R67 live recovery {scenario}", fault=True)
         self.sim.panel_combine(mode)
         self.oracle.combine = mode
-        # CH3 has no armed timer in this machine (the grant covers CH1 only),
-        # so it stays live during the 2 s query timeout in these rules.
+        # A CH3 whose timer ran out keeps its enable, and another channel may keep
+        # the master on: the user turns the enable off and on again, as in
+        # _panel_turns_on.
+        if self.sim.channels["CH3"].timed_out:
+            self.sim.panel_enable("CH3", False)
         self.sim.panel_enable("CH3", True)
         if not self.sim.master:
             self.sim.panel_press_output()
