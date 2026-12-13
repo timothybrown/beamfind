@@ -10,9 +10,9 @@ accepts what the supply might refuse, and never protects what the supply might n
 
 What it models:
 - **Models:** any 2220 or 2230 model name, on any firmware string, as its
-  ``*IDN?`` reply gives them; by default the bench's 2230-30-1 on 1.15-1.03. The
-  firmware string changes nothing else. A 2220 is that 2230 with CH3 absent
-  (``SIM_ASSUMPTIONS``, two-channel models).
+  ``*IDN?`` reply gives them; by default the bench's 2230-30-1 on 1.15-1.03. Other
+  names and firmware change only that reply, and a 2220 is that 2230 with CH3
+  absent (``SIM_ASSUMPTIONS``: other models and firmware, and two-channel models).
 - **Recognition** from its own command table, written from the manual's syntax and
   its capitals (the short form), not from the catalog's: a misspelt wire form in the
   catalog then fails against it. An unrecognised header queues ``170, "Invalid
@@ -385,6 +385,13 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Single-quoted display text: the sim assumes single-quote delimiters are"
         " accepted and behave like double quotes. Not yet settled on the bench."
+    ),
+    (
+        "Other models and firmware: every 2230 model name, and every firmware"
+        " string on any model, is simulated as the bench's 2230-30-1 on 1.15-1.03,"
+        " differing only in what the *IDN? reply names. The 2220 names follow the"
+        " Two-channel models entry and otherwise behave the same. Not yet settled"
+        " on the bench."
     ),
     (
         "Two-channel models: a 2220 is simulated as the bench's 2230-30-1 on"

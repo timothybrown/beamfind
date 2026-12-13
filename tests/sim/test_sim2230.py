@@ -2078,6 +2078,7 @@ SETTLED_BY = {
     "A USBTMC clear leaves live outputs": "2026-12-11 16:45Z, 16:46Z and 16:50Z",
     "Single-quoted display text:": None,
     "Two-channel models:": None,
+    "Other models and firmware:": None,
 }
 # What a public entry can't name: a plan, task, ruling, design section, review finding
 # or backlog item, the brief, or the owner.
