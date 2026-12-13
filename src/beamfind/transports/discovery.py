@@ -649,3 +649,73 @@ def _read_attribute(path: Path) -> str | None:
 
 def _read_decimal(path: Path) -> int:
     return int(path.read_text().strip(), 10)
+
+
+def find_serial(
+    vid: str,
+    pid: str,
+    usb_serial: str,
+    *,
+    sysfs_root: Path = Path("/sys"),
+    dev_root: Path = Path("/dev"),
+) -> DeviceNode | None:
+    """The tty node of the one USB-serial cable with these USB IDs and serial.
+
+    The IDs and serial are the cable's, not the instrument's on its far end. Only
+    ``ttyUSB*`` and ``ttyACM*`` nodes are looked at. A tty's ``device`` sits below
+    the cable's USB device (``3-2.1/3-2.1:1.0/ttyUSB0`` for ftdi_sio,
+    ``3-2.1/3-2.1:1.0`` for cdc_acm), so the nearest directory above it with an
+    ``idVendor`` is the cable. IDs compare case-insensitively, the serial exactly.
+
+    A blank serial is refused: without one, the only other way to tell cables apart
+    is the USB port, which changes when the cable is moved. Returns None if nothing
+    matches; raises DiscoveryError if more does, as a two-port cable does, with one
+    serial for both of its nodes.
+    """
+    wanted_serial = usb_serial.strip()
+    if not wanted_serial:
+        raise DiscoveryError(
+            "the cable reports no USB serial number; use one that does, "
+            "such as an FTDI cable"
+        )
+    wanted_vid, wanted_pid = vid.strip().lower(), pid.strip().lower()
+    ttys = sysfs_root / "class" / "tty"
+    matches = []
+    for entry in sorted([*ttys.glob("ttyUSB*"), *ttys.glob("ttyACM*")]):
+        usb_device = _usb_device_above(entry / "device")
+        if usb_device is None:
+            continue
+        found_vid = _read_attribute(usb_device / "idVendor")
+        found_pid = _read_attribute(usb_device / "idProduct")
+        if found_vid is None or found_vid.lower() != wanted_vid:
+            continue
+        if found_pid is None or found_pid.lower() != wanted_pid:
+            continue
+        found_serial = _read_attribute(usb_device / "serial")
+        if found_serial != wanted_serial:
+            continue
+        node = DeviceNode(
+            path=dev_root / entry.name,
+            usb_path=usb_device.name,
+            vid=found_vid,
+            pid=found_pid,
+            usb_serial=found_serial,
+        )
+        matches.append(node)
+    if len(matches) > 1:
+        found = ", ".join(f"{m.path} at {m.usb_path}" for m in matches)
+        raise DiscoveryError(
+            f"{len(matches)} serial nodes match {vid}:{pid} serial {usb_serial!r}: "
+            f"{found}"
+        )
+    return matches[0] if matches else None
+
+
+def _usb_device_above(device: Path) -> Path | None:
+    """The nearest directory at or above where ``device`` points that has an
+    ``idVendor``: the USB device a tty belongs to. None if there's none."""
+    resolved = device.resolve()
+    for directory in (resolved, *resolved.parents):
+        if (directory / "idVendor").is_file():
+            return directory
+    return None

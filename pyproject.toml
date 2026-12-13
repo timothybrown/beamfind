@@ -42,6 +42,7 @@ dependencies = [
     # Below 0.16: the bench-file writer relies on tomlkit internals (an inline
     # table's body, a split table's parts).
     "tomlkit>=0.15.3,<0.16",
+    "pyserial>=3.5",
 ]
 
 [project.urls]
