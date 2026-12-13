@@ -421,9 +421,7 @@ class SequenceContext:
 
     Every command is a catalog form, checked by the driver (``check_wire``) and
     rendered with ``render``, sent with the sequence's deadline, and audited once with
-    the op ID (None before the commit). A query's reply is read by its form's
-    contract; a set form that answers (a request) goes only through ``request``, which
-    reads its reply too; a raw form's text is sent as it is, after ``render``'s checks.
+    the op ID (None before the commit).
     """
 
     def __init__(self, worker: InstrumentWorker, item: _Item, deadline: float) -> None:
@@ -435,8 +433,7 @@ class SequenceContext:
         self._item = item
         self._notes: list[str] = []
         self._outcome: tuple[Status, dict] = ("done", {})
-        # Whether any set form but a request may have reached the instrument.
-        self._wrote = False
+        self._wrote = False  # whether any set form may have reached the instrument
         self._framing = 0  # how many framing() blocks are open
         # Remote while held: the unit's mode as the item began, and whether this
         # item has reported a takeover, or found the unit taken back when it
@@ -983,8 +980,7 @@ class SequenceContext:
         return reply
 
     def _count_write(self, query: Form | None) -> None:
-        """A set form counts as the caller's write, unless the worker sent it; a
-        request (sent as ``query``, for its reply) doesn't."""
+        """A set form counts as the caller's write, unless the worker sent it."""
         if query is None and not (self._worker_io or self._framing):
             self._wrote = True
 
