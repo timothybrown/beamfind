@@ -15,6 +15,9 @@ exercise the transport's real logic. What it models, and what it doesn't:
 - **Late replies:** a read that times out while a reply is still coming leaves that
   reply stale. The next read consumes it and returns ``b""``, as the kernel does with
   a reply carrying an old tag. A stale reply of several transfers costs a read each.
+  - A device may define ``on_stale_discarded()``, and the port then calls it for
+    each transfer it throws away so (the scope hung at that point on the bench). A
+    device without it, such as the 2230's, sees nothing.
   - The kernel keeps tags per device (``usbtmc_device_data``), and opening or closing
     a descriptor never drains bulk-IN. So the stale reply is the device's, shared by
     every port around it, and survives a reopen. Only a successful ``clear()`` drops
@@ -63,7 +66,10 @@ _WAIT_STEP_S = 0.01  # how often a waiting read looks for its reply
 
 
 class SimDevice(Protocol):
-    """A simulated instrument, as the simulated kernel port drives it."""
+    """A simulated instrument, as the simulated kernel port drives it.
+
+    Optional, so not declared here: ``on_stale_discarded()``, called when the port
+    throws away a transfer of a late reply (the module docstring)."""
 
     gone: bool  # unplugged; tests set it, and clear it to plug the device back in
     stalled: bool  # wedged: the port's writes fail with EPIPE until clear()
@@ -185,6 +191,9 @@ class SimKernelPort(KernelPort):
             data, eom = transfer
             if self._data.stale:
                 self._data.stale = not eom
+                discarded = getattr(self.device, "on_stale_discarded", None)
+                if discarded is not None:
+                    discarded()
                 return b""
             self._attributes = EOM if eom else 0
             return data
