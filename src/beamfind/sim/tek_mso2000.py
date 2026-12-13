@@ -325,6 +325,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " with YOFf the channel's position in digitizing levels, as the bench's CH3"
         " and CH4 read (13:06Z); its codes are the record's (zero before any), and"
         " those of an unavailable composition are the same."
+        " WFMOutpre:FILTERFreq? is FilterVu's frequency, which the sim doesn't"
+        " model and leaves at full bandwidth (the bench's 200000000 for CH2 with"
+        " its 20 MHz limit, 13:06Z)."
         " DATa:COMPosition:AVAILable? reads COMPOSITE_YT,COMPOSITE_ENV in Sample, as"
         " on the bench, and SINGULAR_YT in Average (p. B-2). Not yet settled on the"
         " bench."
@@ -927,7 +930,10 @@ class SimMSO2000(SimDevice):
             nr3(state.offset),
             self.data_composition,
             str(length),
-            str(round(state.bandwidth)),
+            # FilterVu's frequency, which the sim leaves at full bandwidth, not the
+            # channel's own limit (bench 2026-12-13 13:06Z: 200000000 for CH2 at
+            # 20 MHz).
+            str(round(self.bandwidth_hz)),
         )
         return dict(zip((name.upper() for name in PREAMBLE), fields))
 

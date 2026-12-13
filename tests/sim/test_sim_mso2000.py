@@ -595,6 +595,16 @@ def test_position_is_held_to_four_divisions(scope):
     assert scope.ask("CH1:POS?") == "-4.0000"
 
 
+def test_filter_frequency_is_filtervus_not_the_channels_bandwidth(scope):
+    # Bench 2026-12-13 13:06Z and 13:41Z: CH2, limited to 20 MHz, read
+    # WFMOutpre:FILTERFreq? 200000000, the learn string's :FILTERV:FREQ.
+    assert scope.ask("CH2:BANdwidth?") == "20.0000E+6"
+    scope.send("SELect:CH2 ON")
+    scope.send("DATa:SOUrce CH2")
+    assert scope.ask("WFMOutpre:FILTERFreq?") == "200000000"
+    assert Scope(model="MSO2014B").ask("WFMOutpre:FILTERFreq?") == "100000000"
+
+
 def test_waveform_with_an_unavailable_composition_replies(scope):
     # Bench 2026-12-13 13:13Z: SINGULAR_YT in Sample replied, with no hang and no
     # event of its own.
