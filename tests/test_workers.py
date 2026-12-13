@@ -1925,6 +1925,17 @@ def capture(ctx) -> bytes:
     return ctx.request("image.capture", {"value": "START"})
 
 
+async def outcome(bench: Bench, sequence, **options) -> str:
+    """How a call ended: "returned", or its error's type and message. The tests the
+    safety mutants run (tools/safety_mutants.py) assert first on what was sent, so
+    a broken gate fails them at that assertion, not on what the gate let through."""
+    try:
+        await bench.run(sequence, **options)
+    except Exception as e:  # noqa: BLE001 - the test asserts on it
+        return f"{type(e).__name__}: {e}"
+    return "returned"
+
+
 async def test_request_reads_binary_reply(make_bench):
     """HARDCopy START answers with a PNG, here in two transfers: request returns
     every byte up to the end of the message, without its one trailing LF."""
@@ -1979,15 +1990,22 @@ async def test_a_request_answered_by_a_line_or_a_block(make_bench):
 async def test_unverified_request_is_refused(make_bench):
     """Where the catalog sends only verified queries, a form that answers is sent
     only once the bench has verified it (here its verification is lost after the
-    catalog loaded, which loading would refuse)."""
-    bench = make_bench(catalog=answer_catalog())
+    catalog loaded, which loading would refuse). Mutant Q's regression."""
+    replies = {"HARDCOPY START": "PNG", "WAVFRM?": "#11a"}
+    bench = make_bench(catalog=answer_catalog(), replies=replies)
     bench.catalog.entry("image.capture").set.verified_on_bench = None
     bench.catalog.entry("waveform").query.verified_on_bench = None
-    with pytest.raises(Refused, match="HARDCOPY isn't verified on the bench"):
-        await bench.run(capture)
-    with pytest.raises(Refused, match="WAVFRM\\? isn't verified on the bench"):
-        await bench.run(lambda ctx: ctx.query_bytes("waveform"), writes=False)
-    assert bench.transport.sent == []
+    whys = [
+        await outcome(bench, capture),
+        await outcome(bench, lambda ctx: ctx.query_bytes("waveform"), writes=False),
+    ]
+    unverified_sent = bench.transport.sent
+    assert unverified_sent == []
+    assert whys == [
+        f"Refused: {wire} isn't verified on the bench, and mini's catalog sends only"
+        " verified queries and forms that answer"
+        for wire in ("HARDCOPY", "WAVFRM?")
+    ]
 
 
 async def test_a_blank_bench_record_is_unverified(make_bench):
@@ -2068,11 +2086,16 @@ async def test_raw_form_refuses_a_query(make_bench, text):
 
 async def test_send_refuses_a_request_form(make_bench):
     """send never sends a form that answers, whose reply would be left unread: only
-    request does, and reads it."""
+    request does, and reads it. Mutant S's regression."""
     bench = make_bench(catalog=answer_catalog())
-    with pytest.raises(Refused, match="HARDCOPY answers: send it with request"):
-        await bench.run(lambda ctx: ctx.send("image.capture", {"value": "START"}))
-    assert bench.transport.sent == []
+    why = await outcome(
+        bench, lambda ctx: ctx.send("image.capture", {"value": "START"})
+    )
+    request_sent = bench.transport.sent
+    assert request_sent == []
+    assert (
+        why == "Refused: HARDCOPY answers: send it with request, which reads the reply"
+    )
 
 
 async def test_request_and_query_bytes_take_only_their_own_forms(make_bench):
@@ -2094,7 +2117,7 @@ async def test_request_and_query_bytes_take_only_their_own_forms(make_bench):
 async def test_query_bytes_and_request_refuse_the_identity_entry(make_bench):
     """Every *IDN? reply goes through query, where the driver observes it: neither
     byte path sends the identity entry, even if a catalog gave it a binary reply or
-    a set form that answers."""
+    a set form that answers. Mutant B's regression."""
     entries = json.loads(json.dumps(ANSWER_ENTRIES))
     [idn] = [e for e in entries if e["id"] == IDN_ENTRY]
     idn["query"]["reply"] = "binary"
@@ -2105,15 +2128,23 @@ async def test_query_bytes_and_request_refuse_the_identity_entry(make_bench):
         "internal": "a test: an identity that answers a set form",
         "verified_on_bench": "test",
     }
-    for catalog in (answer_catalog(), answer_catalog(entries)):
-        bench = make_bench(catalog=catalog)
+    # Replies, so a byte path that did send the identity entry would get one.
+    replies = {"*IDN?": "Fake,Mini,1234567,1.0", "*IDN": "Fake,Mini,1234567,1.0"}
+    identity_sent, whys = [], []
+    for catalog in (answer_catalog(entries), answer_catalog()):
+        bench = make_bench(catalog=catalog, replies=replies)
         for sequence in (
             lambda ctx: ctx.query_bytes(IDN_ENTRY),
             lambda ctx: ctx.request(IDN_ENTRY),
         ):
-            with pytest.raises(Refused, match="common.idn is read only with query"):
-                await bench.run(sequence, writes=False)
-        assert bench.transport.sent == []
+            whys.append(await outcome(bench, sequence, writes=False))
+        identity_sent += bench.transport.sent
+    assert identity_sent == []  # mutant B's catch
+    refused = (
+        "Refused: common.idn is read only with query, where the driver observes"
+        " every identity reply"
+    )
+    assert whys == [refused] * 4
 
 
 def timed_read(timing: dict, **options):

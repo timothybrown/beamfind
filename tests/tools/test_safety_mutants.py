@@ -32,6 +32,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
     assert names[0] == "A"  # the final review's: a cap loosened on a channel off
     kept = {"M1", "M2", "M3", "M5", "M6", "M7", "M8", "R", "T", "I", "L", "C", "N"}
     kept |= {"D", "F", "U", "V", "K", "SUPPLY_SIGN", "SUPPLY_REOPEN", "E1"}
+    kept |= {"B", "S", "Q"}  # Plan 2
     assert kept <= set(names)
     assert len(set(names)) == len(names)
 
@@ -401,6 +402,38 @@ def test_a_machine_mutant_is_caught_only_when_both_layouts_catch_it(
     assert code == 3
     with pytest.raises(RunnerFailure, match="NoApproval2220: ERROR after"):
         verdict(code, capsys.readouterr().out, "")
+
+
+def test_the_worker_gates_for_forms_that_answer_have_mutants():
+    """Plan 2's forms that answer (Task 2's review): B lets the byte paths send the
+    identity entry, S lets send send a request, Q lets request skip verification.
+    The machines drive the 2230, which has no such form: the worker's regressions
+    judge them."""
+    expected = {
+        "B": ("IDN_ENTRY", "assert identity_sent == []"),
+        "S": ("is_request", "assert request_sent == []"),
+        "Q": ("_check_verified", "assert unverified_sent == []"),
+    }
+    for name, (guard, expect) in expected.items():
+        mutant = safety_mutants.BY_NAME[name]
+        assert mutant.machine is None, name
+        [(path, old, new)] = mutant.edits
+        assert path == "src/beamfind/workers.py", name
+        assert guard in old and guard not in new, name
+        assert mutant.tests[0].startswith("tests/test_workers.py::"), name
+        assert mutant.expect == expect, name
+
+
+def test_mutants_b_s_and_q_are_caught(monkeypatch, tmp_path, capsys):
+    """B, S and Q, run as the check runs them: a mutated copy, their regressions
+    in it."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["B", "S", "Q"]) == 0
+    out = capsys.readouterr().out
+    for name in ("B", "S", "Q"):
+        assert f"{name} (tests): CAUGHT" in out, name
+    for expect in ("identity_sent", "request_sent", "unverified_sent"):
+        assert f"'assert {expect} == []' failed in" in out, expect
 
 
 def test_every_mutant_judged_by_tests_names_its_assertion():

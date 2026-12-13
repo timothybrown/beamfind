@@ -263,6 +263,20 @@ _LOCAL_TESTS = _on_each_layout(
     ),
 )
 
+# The worker's gates for forms that answer (Plan 2): the machines drive the 2230,
+# whose catalog has none, so regressions in the worker's tests judge them.
+_WORKERS = "src/beamfind/workers.py"
+_WORKER_TESTS = "tests/test_workers.py"
+_IDENTITY_GATE = "        if entry_id == IDN_ENTRY:\n"
+_SEND_REQUEST_GATE = (
+    '        if is_request("set", form):\n'
+    "            raise Refused(\n"
+    '                f"{form.wire} answers: send it with request, which reads the reply"\n'
+    "            )\n"
+)
+_REQUEST_IDENTITY = '        self._check_identity(form, "set")\n'
+_REQUEST_VERIFIED = _REQUEST_IDENTITY + "        self._check_verified(form)\n"
+
 MUTANTS = (
     Mutant(
         "A",
@@ -603,6 +617,33 @@ MUTANTS = (
             f"{_RECALL_TEST}[{{layout}}-configure]",
         ),
         "assert problems == []",
+    ),
+    Mutant(
+        "B",
+        "query_bytes and request send the identity entry, so an *IDN? reply skips"
+        " the driver's identity observation",
+        None,
+        ((_WORKERS, _IDENTITY_GATE, "        if False:\n"),),
+        (f"{_WORKER_TESTS}::test_query_bytes_and_request_refuse_the_identity_entry",),
+        "assert identity_sent == []",
+    ),
+    Mutant(
+        "S",
+        "send sends a set form that answers and reads nothing, leaving its reply on"
+        " the instrument for the next read to take",
+        None,
+        ((_WORKERS, _SEND_REQUEST_GATE, ""),),
+        (f"{_WORKER_TESTS}::test_send_refuses_a_request_form",),
+        "assert request_sent == []",
+    ),
+    Mutant(
+        "Q",
+        "request sends a form that answers without the bench's verification, where"
+        " the catalog sends only verified forms",
+        None,
+        ((_WORKERS, _REQUEST_VERIFIED, _REQUEST_IDENTITY),),
+        (f"{_WORKER_TESTS}::test_unverified_request_is_refused",),
+        "assert unverified_sent == []",
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
