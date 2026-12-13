@@ -14,6 +14,7 @@ needs a read to time out at once.
 """
 
 import inspect
+import itertools
 import json
 import os
 import re
@@ -618,6 +619,62 @@ def test_waveform_with_an_unavailable_composition_replies(scope):
     assert served.detail["source"] == "CH1" and served.detail["available"] is False
 
 
+def fetch_timed(scope: Scope, size: int = 65536) -> tuple[bytes, list[float]]:
+    """WAVFrm? read in transfers of ``size`` bytes: the reply, and when each read
+    returned, from the write."""
+    scope.port.set_timeout(30000)
+    start = scope.clock.monotonic()
+    scope.send("WAVFrm?")
+    chunks, times = [], []
+    while True:
+        chunks.append(scope.port.read(size))
+        times.append(scope.clock.monotonic() - start)
+        if scope.port.transfer_attributes() & EOM:
+            return b"".join(chunks), times
+
+
+@pytest.mark.parametrize(
+    ("record", "width", "seconds"),
+    [
+        # Bench 2026-12-13: 125000 points in 0.79 s (13:29Z, 0.75 to 0.96 s in all),
+        # 1.25M points in 2.73 to 2.76 s at width 1 and 4.95 s at width 2 (13:06Z).
+        # The sim's first byte comes after 0.57 s and the rest at 570 kB/s.
+        (100_000, 1, 0.79),
+        (1_000_000, 1, 2.76),
+        (1_000_000, 2, 4.96),
+    ],
+)
+def test_waveform_split_and_paced(scope, record, width, seconds):
+    scope.send("HORizontal:SCAle 1.0E-3")
+    scope.send(f"HORizontal:RECOrdlength {record}")
+    scope.send(f"DATa:WIDth {width}")
+    scope.send("DATa:STOP 1250000")
+    scope.sim.acquire()
+    reply, times = fetch_timed(scope)
+    actual = round(record * 1.25)
+    assert reply.endswith(b"\n") and len(reply) > actual * width
+    assert times[-1] == pytest.approx(seconds, abs=0.02)
+    # Split at the reader's size: every transfer but the last is full, and each
+    # comes about 65536 / 570000 s after the one before it.
+    assert len(times) == -(-len(reply) // 65536)
+    assert times[0] == pytest.approx(0.57 + 65536 / 570e3, abs=0.02)
+    gaps = [b - a for a, b in itertools.pairwise(times[:-1])]
+    assert all(g == pytest.approx(65536 / 570e3, abs=0.011) for g in gaps)
+
+
+def test_a_waveform_read_cut_short_leaves_a_late_reply(scope):
+    # A read that gives up while the waveform is still coming leaves it late, and
+    # the read after it hangs the scope (bench 2026-12-13 13:36Z, as for any reply).
+    scope.sim.acquire()
+    scope.port.set_timeout(500)
+    scope.send("WAVFrm?")
+    with pytest.raises(TimeoutError):
+        scope.port.read(65536)
+    scope.port.set_timeout(5000)
+    assert scope.port.read(65536) == b""
+    assert scope.sim.stalled
+
+
 # --- Hangs and recovery ---------------------------------------------------------
 
 
@@ -948,6 +1005,8 @@ SETTLED_BY = {
     "A clear:": None,
     "An unavailable composition:": "2026-12-13 13:13Z",
     "Waveform replies:": None,
+    "Transfer times:": "2026-12-13 13:06Z, 13:13Z and 13:29Z",
+    "Transfer pacing:": None,
     "Power cycle:": "2026-12-09",
     "Power-cycle details:": None,
     "A new sim:": None,

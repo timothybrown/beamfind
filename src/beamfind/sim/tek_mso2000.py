@@ -98,7 +98,12 @@ REPLY_DELAY_S = {
     "HARDCOPY": 1.7,
     "WFMOUTPRE": 0.29,
     "DATA:COMPOSITION:AVAILABLE": 0.28,
+    "WAVFRM": 0.57,  # the first byte; the rest at TRANSFER_BPS (Transfer pacing)
 }
+# WAVFrm?'s rate after its first byte, in bytes a second: with the 0.57 s before it,
+# the bench's 0.79 s for 125,000 points, 2.76 s for 1.25M at width 1 and 4.95 s at
+# width 2 (454 and 505 kB/s overall; bench 2026-12-13 13:06Z and 13:29Z).
+TRANSFER_BPS = 570e3
 # The silence after a restore, the slowest the bench saw: 10.74 s with the learn
 # string's *RST (10.44 to 10.74 s, the slowest restoring into running, 13:06Z) and
 # 8.74 s without it (13:30Z).
@@ -325,6 +330,20 @@ SIM_ASSUMPTIONS: list[str] = [
         " bench."
     ),
     (
+        "Transfer times: WAVFrm? took 0.75 to 0.96 s for 125,000 points (0.79 s"
+        " mostly; the slowest after a restore), 0.75 s for 100,000, 2.73 to 2.76 s"
+        " for 1.25 million at width 1 (454 kB/s overall) and 4.95 s at width 2"
+        " (505 kB/s); the first 64 KiB of one came in 0.68 s. Settled on the bench"
+        " (2026-12-13 13:06Z, 13:13Z and 13:29Z)."
+    ),
+    (
+        "Transfer pacing: the sim's WAVFrm? sends its first byte after 0.57 s and"
+        " the rest at 570 kB/s, in transfers of the size each read asks for, which"
+        " gives 0.79 s for 125,000 points, 2.76 s for 1.25 million at width 1 and"
+        " 4.96 s at width 2: a fit to the bench's times, not its slowest after a"
+        " restore. Not yet settled on the bench."
+    ),
+    (
         "Power cycle: the settings survive and the acquisition doesn't. Settled on"
         " the bench (2026-12-09)."
     ),
@@ -357,11 +376,11 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Timing: replies are ready at once but for SET? (3.22 s), HARDCopy START"
-        " (1.7 s), the WFMOutpre queries (0.29 s) and DATa:COMPosition:AVAILable?"
-        " (0.28 s), each just over the slowest the bench saw (0.13 to 0.28 s for a"
-        " WFMOutpre query, 0.03 to 0.28 s for the compositions); the bench took 10"
-        " to 30 ms for most other replies, and up to 0.17 s. Not yet settled on the"
-        " bench."
+        " (1.7 s), the WFMOutpre queries (0.29 s), DATa:COMPosition:AVAILable?"
+        " (0.28 s) and WAVFrm? (paced), the first four just over the slowest the"
+        " bench saw (0.13 to 0.28 s for a WFMOutpre query, 0.03 to 0.28 s for the"
+        " compositions); the bench took 10 to 30 ms for most other replies, and up"
+        " to 0.17 s. Not yet settled on the bench."
     ),
 ]
 
@@ -416,6 +435,22 @@ _FOUND_CHANNELS = (
     {"scale": 2.0, "trigger_level": 1.44, "position": -2.0},
     {"on": True, "scale": 5.0, "trigger_level": 200e-3, "position": -60e-3},
 )
+
+
+@dataclass
+class _Reply:
+    """A reply on its way to the host: what is left of it, when its first byte is
+    ready, and the rate the rest follows at (bytes a second)."""
+
+    data: bytes
+    ready_at: float
+    rate: float = math.inf
+    sent: int = 0
+
+    def ready(self, size: int, now: float) -> bool:
+        """Whether a transfer of up to ``size`` bytes of it is ready at ``now``."""
+        end = self.sent + min(size, len(self.data))
+        return self.ready_at + end / self.rate <= now
 
 
 class SimNotModelled(Exception):
@@ -497,6 +532,7 @@ class SimMSO2000(SimDevice):
         reauthorize_recovers: bool = True,
         kill_after: str | None = None,
         stall_after: str | None = None,
+        transfer_bps: float = TRANSFER_BPS,
     ) -> None:
         if channels not in (2, 4):
             raise ValueError(
@@ -512,6 +548,7 @@ class SimMSO2000(SimDevice):
         self.kill_after = kill_after
         self.stall_after = stall_after
         self.reply_delay_s = dict(REPLY_DELAY_S)
+        self.transfer_bps = transfer_bps
 
         self._default_settings()
         self.header = True
@@ -529,7 +566,8 @@ class SimMSO2000(SimDevice):
         self._gone = False
         self._events_pending: list[tuple[int, str]] = [POWER_ON]
         self._events_ready: list[tuple[int, str]] = []
-        self._replies: list[tuple[bytes, float]] = []  # (data, ready_at)
+        self._replies: list[_Reply] = []
+        self._request_size: int | None = None  # the last read's, if it said
         self._quiet_until = -math.inf
         self._needs_power_cycle = False  # hung by a clear: re-authorizing won't do
         self._took_hung_write = False  # the one write a hang still takes is used
@@ -598,18 +636,28 @@ class SimMSO2000(SimDevice):
 
     def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
         with self._mutex:
-            if self.stalled or not self._ready():
+            if self.stalled or not self._ready(max_len):
                 return None
-            data, ready_at = self._replies[0]
-            if len(data) > max_len:
-                self._replies[0] = (data[max_len:], ready_at)
-                return data[:max_len], False
+            reply = self._replies[0]
+            if len(reply.data) > max_len:
+                chunk, reply.data = reply.data[:max_len], reply.data[max_len:]
+                reply.sent += max_len
+                return chunk, False
             del self._replies[0]
-            return data, True
+            return reply.data, True
 
     def reply_pending(self) -> bool:
         with self._mutex:
-            return not self.stalled and bool(self._replies) and not self._ready()
+            size = self._request_size
+            if self.stalled or not self._replies:
+                return False
+            return not self._ready(size or len(self._replies[0].data))
+
+    def on_read_request(self, size: int) -> None:
+        """A read asks for a transfer of up to ``size`` bytes: a paced reply
+        (WAVFrm?'s) is ready once that much of it has come."""
+        with self._mutex:
+            self._request_size = size
 
     def on_unanswered_read(self) -> None:
         """A read found nothing ready or coming: the scope queues 420 and hangs."""
@@ -763,8 +811,8 @@ class SimMSO2000(SimDevice):
             self._took_hung_write = False
             self._log("hang", cause=cause, connection=self.connection)
 
-    def _ready(self) -> bool:
-        return bool(self._replies) and self._replies[0][1] <= self.clock()
+    def _ready(self, size: int) -> bool:
+        return bool(self._replies) and self._replies[0].ready(size, self.clock())
 
     def _queue_event(self, code: int, text: str) -> None:
         self._events_pending.append((code, text))
@@ -777,6 +825,7 @@ class SimMSO2000(SimDevice):
     def _execute(self, units: list[Unit]) -> None:
         replies: list[bytes] = []
         delay = 0.0
+        rate = math.inf
         applied: set[str] = set()
         for unit in units:
             try:
@@ -794,6 +843,8 @@ class SimMSO2000(SimDevice):
             if reply is not None:
                 replies.append(reply)
                 delay = max(delay, self._reply_delay(unit.long or ""))
+                if unit.long == "WAVFRM":
+                    rate = self.transfer_bps
         now = self.clock()
         if "*RST" in applied:
             self._quiet_until = max(self._quiet_until, now + RESTORE_SILENCE_S)
@@ -801,7 +852,7 @@ class SimMSO2000(SimDevice):
             self._quiet_until = max(self._quiet_until, now + RESTORE_SILENCE_NO_RST_S)
         if replies:
             ready_at = max(now + delay, self._quiet_until)
-            self._replies.append((b";".join(replies) + b"\n", ready_at))
+            self._replies.append(_Reply(b";".join(replies) + b"\n", ready_at, rate))
 
     def _run(self, unit: Unit) -> bytes | None:
         command = unit.command
