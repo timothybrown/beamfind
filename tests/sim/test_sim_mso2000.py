@@ -510,6 +510,24 @@ def test_a_restore_into_running_takes_the_setup_it_restores(scope):
     assert kinds(scope.sim, "run")[-1].detail["restart"] is True
 
 
+def test_a_restore_that_stops_cuts_the_record_where_its_state_0_is(scope):
+    # Only a restore's STATE 1 waits for the rest of it. STATE 0 stops the scope
+    # where it stands in the string, so the record cut short there carries the
+    # settings it was being acquired with, not the ones the string goes on to set.
+    setup(scope)
+    scope.send("CH1:SCAle 1.0")
+    learn = scope.ask("SET?").removeprefix("*RST;")
+    assert ";STATE 0;" in learn
+    scope.send("CH1:SCAle 2.0")
+    run(scope)
+    scope.clock.sleep(2.0)
+    scope.send(learn)
+    record = scope.sim.record
+    assert not record.complete and record.settings["CH1"].scale == 2.0
+    assert scope.sim.channels["CH1"].scale == 1.0
+    assert not scope.sim.running
+
+
 def test_a_held_run_doesnt_outlive_a_message_that_fails(scope):
     # A restore's RUN waits for the end of its message. When the sim can't finish
     # the message (here a headed SET?, which it doesn't model), the RUN is never
