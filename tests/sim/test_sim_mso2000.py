@@ -573,8 +573,9 @@ def test_waveform_with_an_unavailable_composition_replies(scope):
 
 
 def test_wfmoutpre_on_an_off_channel_hangs_until_reauthorized(scope):
-    # Bench 2026-12-13 13:10Z: no reply, the link dead through 20 s of waiting;
-    # re-authorizing the device recovered it with the settings intact, and the
+    # Bench 2026-12-13 13:10Z: no reply; the next *IDN? was written but its read
+    # timed out, and after 20 s of waiting the next write timed out (-110).
+    # Re-authorizing the device recovered it with the settings intact, and the
     # queue then held 2244 and 420, ESR 20.
     scope.events()
     scope.send("DATa:SOUrce CH2")  # CH2 is off
@@ -582,8 +583,11 @@ def test_wfmoutpre_on_an_off_channel_hangs_until_reauthorized(scope):
     with pytest.raises(TimeoutError):
         scope.port.read(65536)
     assert scope.sim.stalled
+    scope.send("*IDN?")  # taken, and dropped
+    with pytest.raises(TimeoutError):
+        scope.port.read(65536)
     scope.clock.sleep(20)
-    with pytest.raises(BrokenPipeError):
+    with pytest.raises(TimeoutError):
         scope.send("*IDN?")
     old, connection = scope.port, scope.sim.connection
     scope.sim.reauthorize(USB)
@@ -625,7 +629,10 @@ def test_a_read_after_a_timed_out_read_hangs(scope):
     assert scope.port.read(65536) == b""
     assert scope.sim.stalled
     assert kinds(scope.sim, "hang")[0].detail["cause"] == "late reply discarded"
-    with pytest.raises(BrokenPipeError):
+    scope.send("*IDN?")  # taken; its read times out, and the next write too
+    with pytest.raises(TimeoutError):
+        scope.port.read(65536)
+    with pytest.raises(TimeoutError):
         scope.send("*IDN?")
     scope.sim.reauthorize(USB)
     scope.reopen()
@@ -653,9 +660,35 @@ def test_a_hang_outlasts_waiting_and_a_replug(scope):
     scope.sim.gone = False
     assert scope.sim.stalled
     scope.reopen()
-    with pytest.raises(BrokenPipeError):
-        scope.send("*IDN?")
+    scope.send("*IDN?")  # the one write a hung scope takes
     assert scope.sim.next_transfer(65536) is None
+    with pytest.raises(TimeoutError):
+        scope.send("*IDN?")
+
+
+def test_a_hung_scope_takes_one_write_then_times_writes_out(scope):
+    # Bench 2026-12-13 13:10Z and 13:36Z: after the hang, the next write went
+    # through and only its read timed out; every write after it timed out
+    # ("Unable to send data, error -110"), through a reopen, until the device was
+    # re-authorized. The message taken is dropped (SIM_ASSUMPTIONS).
+    scope.send("DATa:SOUrce CH1")  # CH1 is off
+    scope.send("WFMOutpre:XZEro?")
+    assert scope.sim.stalled
+    scope.send("SELect:CH1 ON")
+    assert kinds(scope.sim, "command")[-1].detail["lost"] is True
+    assert not scope.sim.channels["CH1"].on
+    for _ in range(2):
+        scope.reopen()
+        scope.port.set_timeout(2000)
+        start = scope.clock.monotonic()
+        with pytest.raises(TimeoutError):
+            scope.send("*IDN?")
+        assert scope.clock.monotonic() - start == pytest.approx(2.0)
+    assert kinds(scope.sim, "command")[-1].detail["text"] == "SELect:CH1 ON"
+    scope.sim.reauthorize(USB)
+    scope.reopen()
+    scope.send("HEADER OFF")
+    assert scope.ask("SELect:CH1?") == "0"
 
 
 def test_a_reauthorization_that_doesnt_recover_needs_a_power_cycle():
@@ -668,7 +701,9 @@ def test_a_reauthorization_that_doesnt_recover_needs_a_power_cycle():
     assert scope.sim.connection == connection + 1  # it re-enumerated
     assert scope.sim.stalled  # but stayed silent
     scope.reopen()
-    with pytest.raises(BrokenPipeError):
+    scope.send("*IDN?")  # the one write a hung scope takes; nothing answers it
+    assert scope.sim.next_transfer(65536) is None
+    with pytest.raises(TimeoutError):
         scope.send("*IDN?")
     [reauthorization] = kinds(scope.sim, "reauthorize")
     assert reauthorization.detail["hung"] is True
@@ -686,6 +721,8 @@ def test_a_clear_hangs_the_scope_until_a_power_cycle(scope):
     with pytest.raises(TimeoutError):
         scope.port.clear()
     assert scope.sim.stalled
+    with pytest.raises(BrokenPipeError):  # the endpoint stalled (-32)
+        scope.send("*IDN?")
     scope.sim.reauthorize(USB)
     assert scope.sim.stalled
     scope.sim.power_cycle()
@@ -857,6 +894,7 @@ SETTLED_BY = {
     "A late reply:": "2026-12-13 13:36Z",
     "An unanswered read:": None,
     "Recovery:": "2026-12-13 13:10Z and 13:36Z",
+    "Hung writes:": "2026-12-13 13:10Z and 13:36Z",
     "Hang details:": None,
     "A clear:": None,
     "An unavailable composition:": "2026-12-13 13:13Z",

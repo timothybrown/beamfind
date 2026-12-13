@@ -26,8 +26,10 @@ What it models:
   silence after it.
 - **Screenshots:** ``HARDCOPY START`` answers a PNG and a newline.
 - **Hangs:** the no-reply cases the bench found hang the device (``stalled``) until
-  ``reauthorize()`` (when ``reauthorize_recovers``) or ``power_cycle()``; a USBTMC
-  clear or status-byte read hangs it until a power cycle.
+  ``reauthorize()`` (when ``reauthorize_recovers``) or ``power_cycle()``. A hung
+  scope takes one more write and drops it, then times out every write
+  (``bulk_out_fault``). A USBTMC clear or status-byte read hangs it until a power
+  cycle, with its writes failing at once.
 - **A log** (``log``) of every command, hang, recovery, acquisition and waveform
   served, for the safety oracle.
 
@@ -273,19 +275,26 @@ SIM_ASSUMPTIONS: list[str] = [
         " the bench (2026-12-13 13:10Z and 13:36Z)."
     ),
     (
-        "Hang details: a hung sim takes no message (the simulated port fails its"
-        " writes with EPIPE, where the kernel logged timeouts, -110), sends nothing"
-        " and stays hung through a replug; a re-authorization also keeps the record;"
-        " reauthorize_recovers=False is the branch in which a re-authorization"
-        " re-enumerates the device but leaves it hung. Not yet settled on the"
-        " bench."
+        "Hung writes: after a hang the scope took the next write, whose read then"
+        " timed out, and every write after that timed out after the descriptor's"
+        " timeout (the kernel logged -110), through a reopen and a rebind of the"
+        " driver, until a re-authorization. Settled on the bench (2026-12-13 13:10Z"
+        " and 13:36Z)."
+    ),
+    (
+        "Hang details: a hung sim sends nothing and drops the one message it takes;"
+        " neither waiting, a replug nor a re-authorization that leaves it hung gives"
+        " it another; it stays hung through a replug; a re-authorization also keeps"
+        " the record; reauthorize_recovers=False is the branch in which a"
+        " re-authorization re-enumerates the device but leaves it hung. Not yet"
+        " settled on the bench."
     ),
     (
         "A clear: a USBTMC clear times out and hangs the scope until a power cycle,"
-        " which a re-authorization doesn't end; a status-byte read does the same."
-        " The bench saw it once, a clear sent while a reply was pending"
-        " (2026-12-09); the sim does it for every clear. Not yet settled on the"
-        " bench."
+        " which a re-authorization doesn't end, and its writes then fail at once"
+        " (the endpoint stalled, -32); a status-byte read does the same. The bench"
+        " saw it once, a clear sent while a reply was pending (2026-12-09); the sim"
+        " does it for every clear. Not yet settled on the bench."
     ),
     (
         "An unavailable composition: WAVFrm? with a DATa:COMPosition that"
@@ -344,7 +353,8 @@ SIM_ASSUMPTIONS: list[str] = [
 class SimEvent:
     """One entry of ``SimMSO2000.log``, at ``t`` on the sim's clock. ``kind`` is
     ``command`` (``seq``, ``connection``, ``text``, ``headers``: each unit's long
-    header or None, ``lost``: it came while hung), ``hang`` (``cause``,
+    header or None, ``lost``: it came while hung and was dropped), ``hang``
+    (``cause``,
     ``connection``), ``reauthorize`` (``identity``, ``connection``, ``was_hung``,
     ``hung``), ``power_cycle``, ``unplug``, ``replug``, ``clear``, ``read_stb``,
     ``acquisition`` (``id``, ``channels``), ``waveform`` (``seq``, ``source``,
@@ -504,6 +514,7 @@ class SimMSO2000(SimDevice):
         self._replies: list[tuple[bytes, float]] = []  # (data, ready_at)
         self._quiet_until = -math.inf
         self._needs_power_cycle = False  # hung by a clear: re-authorizing won't do
+        self._took_hung_write = False  # the one write a hang still takes is used
         self._seq = 0
         self._stall_next = False
         self._mutex = threading.RLock()
@@ -588,6 +599,20 @@ class SimMSO2000(SimDevice):
             if not self.stalled:
                 self._queue_event(*UNTERMINATED)
                 self._hang("unanswered read")
+
+    def bulk_out_fault(self) -> int | None:
+        """How a write fares (``SimKernelPort`` asks before each one). A hung scope
+        takes the next write and then times out every write, as the bench saw; one
+        hung by a clear fails them at once, its endpoint stalled (SIM_ASSUMPTIONS)."""
+        with self._mutex:
+            if not self.stalled:
+                return None
+            if self._needs_power_cycle:
+                return errno.EPIPE
+            if not self._took_hung_write:
+                self._took_hung_write = True
+                return None
+            return errno.ETIMEDOUT
 
     def on_stale_discarded(self) -> None:
         """The port threw away a late reply (the bench's wrong-bTag case): the scope
@@ -717,6 +742,7 @@ class SimMSO2000(SimDevice):
     def _hang(self, cause: str) -> None:
         if not self.stalled:
             self.stalled = True
+            self._took_hung_write = False
             self._log("hang", cause=cause, connection=self.connection)
 
     def _ready(self) -> bool:
