@@ -89,6 +89,16 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   gets no set-up at all (no open, identify or on_connect), so it sends nothing,
   even as the first contact after a replug; a turn-off (SAFE priority) is set up
   as usual.
+- **Background items** (``schedule_background``): a sequence the worker runs for
+  itself about every ``interval_s`` on its clock, such as the scope's arm watch,
+  only when its queue holds nothing else, so calls go first. It claims no lease and
+  never reads the error queue (the item's policy, whatever it sends). It never
+  opens, identifies, runs on_connect or reopens: it runs only on the connection it
+  was scheduled on, open, identified, set up and OK, and otherwise its schedule is
+  dropped. The schedule also ends when its sequence returns anything but True or
+  meets a fault, on ``cancel_background``, on a drain and on any health but OK.
+  Ambiguous I/O in it, ``ctx.poison`` included, goes to ``driver.recover`` as in
+  any item.
 """
 
 import asyncio
@@ -101,7 +111,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum, auto
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from beamfind.catalog.model import Catalog, Entry, Form, is_request
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
@@ -172,6 +182,9 @@ OWN_ITEM_S = 30.0
 STOP_POLL_S = 0.01
 # Queued after every item by stop(), so the thread ends once the queue is empty.
 _STOP_PRIORITY = 99
+# Queued with no item by schedule_background, after every item, so a worker waiting
+# on its queue works out its wait again.
+_WAKE_PRIORITY = 3
 # Start-up goes ahead of every other item, bench_safe's included.
 _STARTUP_PRIORITY = -1
 
@@ -236,6 +249,8 @@ STARTUP = Authority(None, "start-up", "none")
 IDENTIFY = Authority(None, "identify", "none")
 # The worker's own item that returns a unit to local once nobody holds it.
 HAND_BACK = Authority(None, "hand-back", "none")
+# The worker's own recurring items (``schedule_background``).
+BACKGROUND = Authority(None, "background", "none")
 
 
 @dataclass
@@ -318,6 +333,19 @@ class _ItemState(StrEnum):
 
 
 @dataclass(eq=False)
+class _Background:
+    """A recurring background item's schedule (``schedule_background``). The worker
+    holds it under its lock, where ``next_due`` (on the worker's clock) changes."""
+
+    key: str
+    fn: Callable[[SequenceContext], bool]
+    interval_s: float
+    deadline_s: float
+    generation: int  # the connection it runs on: the unit's when it was scheduled
+    next_due: float
+
+
+@dataclass(eq=False)
 class _Item:
     """One submitted sequence. ``state``, ``op_id`` and ``outcome_by`` change only
     under ``lock``. The worker's own start-up item has no caller: no loop or future."""
@@ -335,6 +363,9 @@ class _Item:
     startup: bool = False
     # The clean stop's hand-back: it runs whoever holds the unit.
     final: bool = False
+    # A background item's schedule; None for every other item. A background item is
+    # the worker's own: it never opens, identifies, runs on_connect or reopens.
+    background: _Background | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     state: _ItemState = _ItemState.QUEUED
     cancel_reason: str | None = None
@@ -462,6 +493,7 @@ class SequenceContext:
         # recover.
         self._stage = "start"
         self._in_flight: str | None = None  # the command being sent or read
+        self._last_sent: str | None = None  # the last command sent (``poison``)
         self._ambiguous: AmbiguousIO | None = None  # the first ambiguous I/O
         self._gone: DeviceGone | None = None  # the first DeviceGone in I/O
         self._fault_after_commit = False
@@ -607,6 +639,19 @@ class SequenceContext:
         """Leave the error queue unread at the end of this item, unless something
         is sent after this call (such as a refusal that sent nothing)."""
         self._skip_errors = True
+
+    def poison(self, reason: str) -> NoReturn:
+        """A reply the driver can't make sense of is ambiguous I/O (Global
+        Constraints): mark the transport poisoned and raise AmbiguousIO, naming the
+        last command sent, with ``reason``. Nothing more is sent on the transport,
+        clean-up and the error queue included, before the driver's ``recover``,
+        which then runs as after any ambiguous I/O."""
+        transport = self.transport
+        if transport is not None:
+            transport.poisoned = True
+        error = AmbiguousIO("read", self._last_sent or "", reason)
+        self._note_fault(error)
+        raise error
 
     @contextmanager
     def framing(self) -> Iterator[None]:
@@ -1011,7 +1056,9 @@ class SequenceContext:
 
     def _audit(self, text: str, reply: bytes | None, errors: list[str]) -> None:
         """Audit a command; a failure is a note and a log line, never an exception,
-        so the sequence's clean-up still runs."""
+        so the sequence's clean-up still runs. Every command sent, and only those,
+        is audited, once: this is where the last one sent is kept."""
+        self._last_sent = text
         try:
             self._worker._journal.audit(
                 None if self._worker_io else self.authority.session,
@@ -1115,6 +1162,8 @@ class InstrumentWorker:
         # handed back.
         self._hand_back_pending = False
         self._remote_tracked = False
+        # Background items' schedules, by key (``schedule_background``).
+        self._background: dict[str, _Background] = {}
         # Takeovers recorded on this unit (``_takeover_notice``): bench_reclaim reads
         # the count before its save, and ``reclaimed`` withdraws the notice only if
         # it hasn't moved (backlog 1; final review F11).
@@ -1298,6 +1347,57 @@ class InstrumentWorker:
             self._queue.put((item.priority, self._seq, item))
             return True
 
+    def schedule_background(
+        self,
+        key: str,
+        fn: Callable[[SequenceContext], bool],
+        *,
+        interval_s: float,
+        deadline_s: float,
+    ) -> None:
+        """Run ``fn`` as the worker's own item (``Priority.JOB``) about every
+        ``interval_s`` on the worker's clock, the first ``interval_s`` from now, each
+        run with a deadline of ``deadline_s``, whenever the queue holds nothing else
+        then: a call queued meanwhile goes first. Scheduling ``key`` again replaces
+        its schedule. It may be called from any thread, a sequence's included.
+
+        The item claims no lease, reads no error queue and never opens, identifies,
+        runs on_connect or reopens: it runs only on the connection open now, while
+        that is identified, set up and OK, and otherwise sends nothing and its
+        schedule is dropped. A unit that isn't OK, or a worker draining or stopped,
+        drops it here. It is dropped too when ``fn`` returns anything but True,
+        raises or meets a fault (ambiguous I/O, which goes to ``driver.recover`` as
+        in any item, or a lost device), on a drain, and on any health but OK."""
+        for name, value in (("interval_s", interval_s), ("deadline_s", deadline_s)):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not (math.isfinite(value) and value > 0)
+            ):
+                raise ValueError(
+                    f"{name} is a positive number of seconds, not {value!r}"
+                )
+        with self._lock:
+            if self.draining or self._stopped or self.state.health is not Health.OK:
+                self._background.pop(key, None)
+                return
+            self._background[key] = _Background(
+                key=key,
+                fn=fn,
+                interval_s=interval_s,
+                deadline_s=deadline_s,
+                generation=self.state.generation,
+                next_due=self._clock() + interval_s,
+            )
+            self._seq += 1
+            self._queue.put((_WAKE_PRIORITY, self._seq, None))
+
+    def cancel_background(self, key: str) -> None:
+        """Drop ``key``'s schedule, if it has one. A run already going finishes
+        first, and isn't followed by another."""
+        with self._lock:
+            self._background.pop(key, None)
+
     def mark_taken_back(self, since_epoch: float, *, why: str | None = None) -> None:
         """The standing notice for a takeover recorded before this start (App.start
         calls it before the worker's thread starts). ``why`` is for a unit taken back
@@ -1457,9 +1557,11 @@ class InstrumentWorker:
     def drain(self) -> None:
         """Refuse new calls and cancel queued ones; a running item's commit refuses.
         bench_safe's items (route ``"safe"``) are kept, and still taken, until
-        stop()'s marker leaves the queue (ruling R36)."""
+        stop()'s marker leaves the queue (ruling R36). Background items' schedules
+        end."""
         with self._lock:
             self.draining = True
+            self._background.clear()
             # A queued hand-back isn't cancelled: it sends nothing while draining,
             # and the stop's own hand-back follows the marker.
             pending = [
@@ -1510,13 +1612,20 @@ class InstrumentWorker:
     def _run(self) -> None:
         try:
             while True:
+                timeout, background = self._wait()
                 try:
-                    _, _, item = self._queue.get(timeout=self._hand_back_poll_s)
-                except queue.Empty:  # idle for hand_back_poll_s: is it still held?
-                    # It doesn't wait on the leases (R74): a busy lock skips a round.
+                    priority, _, item = self._queue.get(timeout=timeout)
+                except queue.Empty:
+                    if background:  # nothing queued when a background item fell due
+                        self._run_background()
+                        continue
+                    # Idle for hand_back_poll_s: is it still held? It doesn't wait on
+                    # the leases (R74): a busy lock skips a round.
                     self._maybe_hand_back(block=False)
                     continue
                 if item is None:
+                    if priority == _WAKE_PRIORITY:  # a new schedule: wait again
+                        continue
                     self._end_of_queue()
                     return
                 try:
@@ -1530,6 +1639,85 @@ class InstrumentWorker:
                     )
         finally:
             self._exited.set()
+
+    def _wait(self) -> tuple[float | None, bool]:
+        """How long the worker waits on its queue, and whether that wait ends when a
+        background item falls due: ``hand_back_poll_s``, or, if it is sooner, the
+        next background item's due time on the worker's clock. With no background
+        item, the hand-back poll's wait, as it always was."""
+        with self._lock:
+            due = min((s.next_due for s in self._background.values()), default=None)
+        if due is None:
+            return self._hand_back_poll_s, False
+        wait = max(0.0, due - self._clock())
+        poll = self._hand_back_poll_s
+        if poll is not None and poll < wait:
+            return poll, False
+        return wait, True
+
+    def _run_background(self) -> None:
+        """With nothing queued, run the background item due first, if one is due
+        now, and keep its schedule only if its sequence returned True with no fault,
+        and nothing dropped, replaced or cancelled it meanwhile. Its next run falls
+        due ``interval_s`` after this one started. A failure here, a bug in the
+        worker, is logged and ends the schedule; the worker keeps serving."""
+        with self._lock:
+            schedule = min(
+                self._background.values(), key=lambda s: s.next_due, default=None
+            )
+            now = self._clock()
+            if schedule is None or schedule.next_due > now:
+                return
+            schedule.next_due = now + schedule.interval_s
+            safe_epoch = self.state.safe_epoch
+        kept = False
+
+        def run(ctx: SequenceContext) -> None:
+            nonlocal kept
+            keep = schedule.fn(ctx)
+            # A fault it caught still ends it. (A lost device also changes the
+            # health, which ends every schedule.)
+            kept = keep is True and ctx._ambiguous is None and ctx._gone is None
+
+        item = _Item(
+            fn=run,
+            label=schedule.key,
+            authority=BACKGROUND,
+            writes=False,
+            deadline_s=schedule.deadline_s,
+            priority=Priority.JOB,
+            allow_unhealthy=False,
+            safe_epoch=safe_epoch,
+            loop=None,
+            future=None,
+            background=schedule,
+        )
+        try:
+            self._run_item(item)
+        except Exception:  # a bug in the worker: logged, and the schedule ends
+            log.exception(
+                "%s: the worker failed running %s", self.unit.name, schedule.key
+            )
+            kept = False
+        with self._lock:
+            if not kept and self._background.get(schedule.key) is schedule:
+                del self._background[schedule.key]
+
+    def _can_run_background(self, schedule: _Background) -> bool:
+        """With the lock held: whether a background item may run on the open
+        connection: the one it was scheduled on, identified, past on_connect, not
+        poisoned, and OK, with the worker neither draining nor stopped."""
+        transport = self._transport
+        return (
+            not (self.draining or self._stopped)
+            and self.state.health is Health.OK
+            and self.state.generation == schedule.generation
+            and self.state.connected
+            and transport is not None
+            and not transport.poisoned
+            and self._identified
+            and self._on_connect_done
+        )
 
     def _end_of_queue(self) -> None:
         """stop()'s marker has left the queue: refuse what's left. Every item sorts
@@ -1622,7 +1810,8 @@ class InstrumentWorker:
                     )
             if error is None:
                 result, error, ran = self._attempt(item, ctx)
-                gone = self._stale(item, ctx, error)
+                # A background item never reopens: its schedule ends instead.
+                gone = None if item.background else self._stale(item, ctx, error)
                 if gone is not None:
                     # Outside the except clause that caught it, so a failure of the
                     # second attempt isn't chained to the stale connection's.
@@ -1636,8 +1825,13 @@ class InstrumentWorker:
                 self._record_stop(item, error, ctx._notes, ctx._refused_op_id)
                 if item.op_id is not None:
                     self._journal_outcome(item, *self._outcome(ctx, error), ctx._notes)
-                # A hand-back that sent nothing leaves the error queue unread.
-                collect = ran and (item.authority is not HAND_BACK or ctx._sent)
+                # A hand-back that sent nothing leaves the error queue unread, and a
+                # background item always does (its policy, whatever it sent).
+                collect = (
+                    ran
+                    and item.background is None
+                    and (item.authority is not HAND_BACK or ctx._sent)
+                )
                 collected = self._collect_errors(ctx, error) if collect else None
                 error = self._after(item, ctx, error, collected, stage, health_at_start)
         finally:
@@ -1706,6 +1900,22 @@ class InstrumentWorker:
                 with self._lock:
                     if not self._can_hand_back(stopping=item.final):
                         return None, None, False
+            elif item.background is not None:
+                # The worker's own recurring item: never opens, identifies or runs
+                # on_connect. Off the connection it was scheduled on, or on one that
+                # isn't identified, set up and OK, it sends nothing and its schedule
+                # is dropped (``_run_background``).
+                with self._lock:
+                    fit = self._can_run_background(item.background)
+                if not fit:
+                    log.info(
+                        "%s: dropped background item %s: the unit isn't open,"
+                        " identified, set up and OK on connection %d",
+                        self.unit.name,
+                        item.label,
+                        item.background.generation,
+                    )
+                    return None, None, False
             else:
                 self._prepare(item, ctx)
             ctx._stage = "sequence"
@@ -1855,9 +2065,9 @@ class InstrumentWorker:
         self, item: _Item, ctx: SequenceContext
     ) -> UnitUnavailable | None:
         """Refuse an item that left the queue after its unit was quarantined, unless
-        it is a bench_safe item. A hand-back checks the health itself, and on an
-        unhealthy unit sends nothing, quietly."""
-        if item.authority is HAND_BACK:
+        it is a bench_safe item. A hand-back or a background item checks the health
+        itself, and on an unhealthy unit sends nothing, quietly."""
+        if item.authority is HAND_BACK or item.background is not None:
             return None
         with self._lock:
             if self.state.health is not Health.QUARANTINED or item.allow_unhealthy:
@@ -2454,7 +2664,8 @@ class InstrumentWorker:
 
     def _apply_health(self, health: Health, reason: str) -> tuple[bool, Health]:
         """With the lock held: set the health. The same health again keeps its time,
-        and a quarantine or wedge keeps its first reason too (what was in flight)."""
+        and a quarantine or wedge keeps its first reason too (what was in flight).
+        A change to any health but OK ends every background item's schedule."""
         state = self.state
         previous = state.health
         if health is previous:
@@ -2464,6 +2675,8 @@ class InstrumentWorker:
         state.health = health
         state.health_reason = reason
         state.health_since = time.time()
+        if health is not Health.OK:
+            self._background.clear()
         return True, previous
 
     def _unavailable_text(self) -> str:
