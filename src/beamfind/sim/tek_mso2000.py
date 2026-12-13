@@ -534,10 +534,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " or zeros. Not yet settled on the bench."
     ),
     (
-        "Panel details: press_run() and press_stop() both press the one Run/Stop"
-        " button; a panel Run runs continuously (STOPAfter RUNSTop) and a panel"
-        " Single sets SEQuence; turn() sets a setting as its write would, with no"
-        " command logged. Not yet settled on the bench."
+        "Panel details: press_run() presses the one Run/Stop button, so it runs a"
+        " stopped scope and stops a running one; press_stop() presses it only while"
+        " the scope runs. A panel Run runs continuously (STOPAfter RUNSTop) and a"
+        " panel Single sets SEQuence; turn() sets a setting as its write would,"
+        " with no command logged. Not yet settled on the bench."
     ),
     (
         "Timing: replies are ready at once but for SET? (3.22 s), HARDCopy START"
@@ -1216,13 +1217,17 @@ class SimMSO2000(SimDevice):
             self._begin_run("panel")
 
     def press_run(self) -> None:
-        """The panel's Run/Stop, pressed to run. It is one button, so pressed while
-        running it stops (bench 16:20Z), as ``press_stop()`` does."""
+        """The panel's Run/Stop pressed: it is one button, so it runs a stopped
+        scope and stops a running one (bench 16:20Z)."""
         self._press_run_stop()
 
     def press_stop(self) -> None:
-        """The panel's Run/Stop, pressed to stop; pressed while stopped it runs."""
-        self._press_run_stop()
+        """The panel's Run/Stop pressed to stop: pressed only while the scope runs,
+        so a stopped scope stays as it is."""
+        with self._mutex:
+            self._advance()
+            if self._acquiring is not None:
+                self._press_run_stop()
 
     def turn(self, setting: str, value: str) -> None:
         """A knob turned or a menu set at the panel: ``setting`` (a header) takes

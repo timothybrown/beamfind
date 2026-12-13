@@ -1509,12 +1509,15 @@ def test_panel_single_while_stopped_starts_a_single(scope):
     assert scope.events() == ("0", NO_EVENTS)
 
 
-def test_panel_run_stop_toggles(scope):
+def test_panel_run_stop(scope):
     # Bench 2026-12-13 16:20Z: Run/Stop pressed twice, run then stop: [5.726, 1,
     # SAV], [6.209, 1, ARMED], [6.851, 1, READY], [7.531, 0, SAV]. It is one
-    # button, so press_run() and press_stop() both toggle it.
+    # button: press_run() presses it, running a stopped scope and stopping a
+    # running one; press_stop() presses it only while the scope runs.
     scope.events()
     setup(scope, tdiv="0.1")
+    scope.sim.press_stop()  # stopped already: no press
+    assert row(scope)[0] == "0" and not kinds(scope.sim, "panel")
     scope.sim.press_run()
     press = scope.clock.monotonic()
     assert row_at(scope, press, 2.01)[:2] == ("1", "READY")
@@ -1522,13 +1525,17 @@ def test_panel_run_stop_toggles(scope):
     scope.sim.press_stop()
     assert row(scope)[0] == "0"
     assert row_at(scope, press, 2.5)[:2] == ("0", "SAV")
+    scope.sim.press_run()
+    assert row(scope)[0] == "1"
+    scope.sim.press_run()
+    assert row(scope)[0] == "0"
     assert scope.events() == ("0", NO_EVENTS)
     actions = [e.detail for e in kinds(scope.sim, "panel")]
     assert actions == [
-        {"action": "run_stop", "origin": "panel", "running": True},
-        {"action": "run_stop", "origin": "panel", "running": False},
+        {"action": "run_stop", "origin": "panel", "running": running}
+        for running in (True, False, True, False)
     ]
-    assert [e.detail["origin"] for e in kinds(scope.sim, "stop")] == ["panel"]
+    assert [e.detail["origin"] for e in kinds(scope.sim, "stop")] == ["panel"] * 2
 
 
 def test_turn_acts_as_the_write_would(scope):
