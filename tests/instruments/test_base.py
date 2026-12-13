@@ -702,6 +702,32 @@ def test_untested_notice_text(unit_config):
     )
 
 
+def test_untested_notice_takes_a_model_name():
+    identity = Identity(ROWS[1], "1234567", "9.9")
+    for checked, frame in (
+        (
+            "a PSU-1 on firmware 2.0",
+            "has been checked only with a PSU-1 on firmware 2.0",
+        ),
+        (None, "hasn't been checked on any unit yet"),
+    ):
+        kwargs = {
+            "family": "Acme PSU",
+            "checked": checked,
+            "identity": identity,
+            "sentence": "It should work, but check its first readings.",
+        }
+        named = base.untested_notice(**kwargs, model_name="Acme PSU One")
+        assert frame in named
+        assert "this unit is a Acme PSU One on firmware 9.9" in named
+        assert "this unit is a PSU-1G" not in named
+        # Without a model name, the notice names the model the unit's IDN gave.
+        plain = base.untested_notice(**kwargs)
+        assert "this unit is a PSU-1G on firmware 9.9" in plain
+        assert plain == base.untested_notice(**kwargs, model_name=None)
+        assert plain == named.replace("Acme PSU One", "PSU-1G")
+
+
 def test_untested_notice_for_a_family_with_no_checked_row(unit_config):
     identity = Identity(UncheckedFam.models[1], "1234567", "9.9")
     assert make_fam(unit_config, UncheckedFam).untested(identity) == (

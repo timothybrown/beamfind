@@ -218,20 +218,29 @@ class Identity:
 
 
 def untested_notice(
-    *, family: str, checked: str | None, identity: Identity, sentence: str
+    *,
+    family: str,
+    checked: str | None,
+    identity: Identity,
+    sentence: str,
+    model_name: str | None = None,
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
     ``checked`` what the driver was checked with (None for nothing yet), then the
-    unit's model and firmware, the driver's own ``sentence``, and where to report."""
+    unit's model and firmware, the driver's own ``sentence``, and where to report.
+    ``model_name`` is for a family whose ``*IDN?`` model field reads badly in the
+    sentence (a bare "45"): it names the model in the notice in place of the row's
+    ``idn_model``. None, the default, uses ``idn_model``."""
     so_far = (
         "hasn't been checked on any unit yet"
         if checked is None
         else f"has been checked only with {checked}"
     )
+    model = identity.row.idn_model if model_name is None else model_name
     return (
         f"{UNTESTED} Beamfind's {family} driver {so_far}; this unit is a"
-        f" {identity.row.idn_model} on firmware {identity.firmware}. {sentence} If it"
+        f" {model} on firmware {identity.firmware}. {sentence} If it"
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
     )
