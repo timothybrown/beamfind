@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import FakeClock
+from conftest import INTERNAL, FakeClock
 
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import render
@@ -2382,12 +2382,6 @@ SETTLED_BY = {
     "Other models and firmware:": None,
     "Clears on other firmware:": None,
 }
-# What a public entry can't name: a plan, task, ruling, design section, review finding
-# or backlog item, the brief, or the owner.
-INTERNAL = re.compile(
-    r"\bTask \d|[Rr]uling|\bR\d{2,3}\b|[Pp]lan \d|the brief|Design \d|[Bb]acklog"
-    r"|\bF\d{1,2}\b|\bL\d{3}\b|fix round|[Tt]he owner"
-)
 
 
 def test_sim_assumptions_name_what_settles_them():

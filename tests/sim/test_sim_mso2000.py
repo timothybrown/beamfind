@@ -20,8 +20,7 @@ import zlib
 from pathlib import Path
 
 import pytest
-from conftest import FakeClock
-from test_sim2230 import INTERNAL
+from conftest import INTERNAL, FakeClock
 
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import (

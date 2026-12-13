@@ -107,6 +107,15 @@ def power_on_notices(notices: Iterable[str]) -> list[str]:
     return [n for n in notices if POWER_ON_NOTICE.search(n)]
 
 
+# What a public text, such as a simulator's SIM_ASSUMPTIONS entry, can't name: a plan,
+# task, ruling, design section, review finding or backlog item, the brief, or the
+# owner. Each simulator's assumptions test checks its entries against it.
+INTERNAL = re.compile(
+    r"\bTask \d|[Rr]uling|\bR\d{2,3}\b|[Pp]lan \d|the brief|Design \d|[Bb]acklog"
+    r"|\bF\d{1,2}\b|\bL\d{3}\b|fix round|[Tt]he owner"
+)
+
+
 @pytest.fixture
 def set_live_enabled(monkeypatch) -> None:
     """supply_set_live enabled (``SET_LIVE_ENABLED``, ruling R76's switch). The
