@@ -30,6 +30,7 @@ from beamfind.kernlog import MAX_LINES, kernel_lines
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import (
     AmbiguousIO,
+    ContractViolation,
     DeadlineExceeded,
     DeviceGone,
     TransportError,
@@ -64,6 +65,7 @@ EXTRA_ENTRIES = [
             "wire": "*IDN?",
             "effect": "PASSIVE",
             "reply": "line",
+            "max_bytes": 256,  # as the 2230's catalog has it
             "verified_on_bench": "test",
         },
     },
@@ -445,7 +447,7 @@ async def test_no_write_before_identify(make_rig):
 
 
 async def test_a_write_before_identity_is_refused(make_rig):
-    rig = make_rig()
+    rig = make_rig(driver=FakeDriver())  # it reads no *IDN? before its hook
 
     def identify_writes(ctx):
         ctx.send("system.local")
@@ -453,7 +455,7 @@ async def test_a_write_before_identity_is_refused(make_rig):
     rig.driver.hooks["identify"] = identify_writes
     with pytest.raises(Refused, match="identity"):
         await rig.run(lambda ctx: None)
-    assert rig.device.received == [b"*IDN?\n"]
+    assert rig.device.received == []
 
 
 async def test_identity_is_kept_for_its_connection(make_rig):
@@ -524,6 +526,52 @@ async def test_an_identity_query_with_no_reply_drops_the_record(make_rig):
         await rig.run(query("common.idn"))
     assert seen == [None]  # recovery found no identity to rely on
     assert state.identity is None
+
+
+async def test_an_oversized_identity_reply_unidentifies_the_connection(make_rig):
+    # A whole *IDN? reply over its cap: the descriptor stays usable, but nothing more
+    # is written on the connection until a fresh reply is accepted.
+    rig = make_rig()
+    await rig.initialize()
+    state = rig.worker.state
+    rig.device.script[b"*IDN?\n"] = [(b"X" * 256 + b"\n", True)]  # 257 bytes
+
+    def oversized_then_write(ctx):
+        with pytest.raises(ContractViolation):
+            ctx.query("common.idn")
+        ctx.send("source.voltage", {"volts": 1})
+
+    mark = len(rig.device.received)
+    with pytest.raises(Refused, match="identity"):
+        await rig.run(oversized_then_write)
+    assert not rig.transports[-1].poisoned
+    assert rig.device.received[mark:] == [b"*IDN?\n"]
+    assert state.identity is None
+    # The next item identifies before writing, on the same connection.
+    rig.device.script[b"*IDN?\n"] = [(IDN, True)]
+    await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
+    assert len(rig.transports) == 1
+    assert rig.device.received[mark:] == [b"*IDN?\n", b"*IDN?\n", b"VOLTAGE 1\n"]
+    assert state.identity.serial == "1234567"
+
+
+async def test_an_identity_query_past_its_deadline_unidentifies_the_connection(
+    make_rig,
+):
+    rig = make_rig()
+    await rig.initialize()
+
+    def late(ctx):
+        rig.clock.now = ctx.deadline  # the deadline has passed: nothing is sent
+        ctx.query("common.idn")
+
+    mark = len(rig.device.received)
+    with pytest.raises(DeadlineExceeded):
+        await rig.run(late)
+    assert rig.device.received[mark:] == []
+    assert rig.worker.state.identity is None
+    await rig.run(lambda ctx: ctx.send("source.voltage", {"volts": 1}))
+    assert rig.device.received[mark:] == [b"*IDN?\n", b"VOLTAGE 1\n"]
 
 
 async def test_open_from_a_later_submit_runs_on_connect(make_rig):
@@ -1195,12 +1243,12 @@ async def test_bench_safe_reopens_a_stale_connection_once(make_rig, health):
         assert rig.ports[-1].clear_calls == 1  # the clear went to the new connection
     assert any("reopened it once" in note for note in result.notes)
     assert state.health is Health.OK and state.connected
-    # on_connect waits for the next item that isn't bench_safe's.
+    # on_connect waits for the next item that isn't bench_safe's. The connection is
+    # identified already: by the worker, or by the driver's own accepted *IDN?.
     mark_at = len(rig.driver.calls)
     await rig.run(mark(rig.driver, "normal"))
     calls = [c for c in rig.driver.calls[mark_at:] if c != "collect_errors"]
-    expected = ["on_connect", "normal"] if health is Health.OK else ["identify"]
-    assert calls[: len(expected)] == expected
+    assert calls == ["on_connect", "normal"]
 
 
 async def test_bench_safe_reopens_only_once_and_reports_a_device_still_gone(make_rig):

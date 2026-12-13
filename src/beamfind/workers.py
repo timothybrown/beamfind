@@ -27,10 +27,11 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   ``driver.identify`` runs, and until it has passed nothing but PASSIVE queries goes
   out on that connection. What it accepted is the connection's one identity record,
   ``UnitState.identity``, which every later ``*IDN?`` reply on the connection
-  replaces (``driver.check_identity``): one it refuses drops the record and leaves
-  the connection unidentified, so nothing more is written on it until an item
-  identifies it again, and one with no reply drops the record. A new connection
-  starts with none. ``driver.on_connect`` runs once per generation, before the
+  replaces (``driver.check_identity``). An ``*IDN?`` read that doesn't end in an
+  accepted reply (refused, unusable, oversized, no reply, past its deadline) drops
+  the record and leaves the connection unidentified, so nothing more is written on
+  it until a fresh reply is accepted. A new connection starts with none.
+  ``driver.on_connect`` runs once per generation, before the
   first item that isn't a bench_safe item. A bench_safe item on a quarantined or
   wedged unit runs neither: its driver's ``emergency_off`` clears the device and
   identifies it before writing (ledger ruling R1), so turning off comes first. A
@@ -623,13 +624,13 @@ class SequenceContext:
         return None
 
     def _read(self, entry_id: str, text: str, form: Form) -> str:
-        """Send a query and read its reply. An ``*IDN?`` that gets none drops the
-        identity record: there is nothing to keep."""
+        """Send a query and read its reply. An ``*IDN?`` read that fails, however it
+        fails, leaves the connection unidentified: there is no reply to accept."""
         try:
             reply = self._transact(text, form)
         except BaseException:
             if entry_id == IDN_ENTRY:
-                self.unit.identity = None
+                self._worker._unidentify()
             raise
         assert reply is not None
         return self._query_reply(entry_id, reply)
@@ -1922,13 +1923,12 @@ class InstrumentWorker:
     def _observe_identity(self, reply: str) -> None:
         """An ``*IDN?`` reply on the open connection, from any query: the driver's
         identify, a direct query, recovery's or emergency_off's. Accepted, it
-        replaces the identity record. Refused (any failure of the check counts), the
-        record goes and the connection counts as unidentified, so nothing more is
-        written on it until an item identifies it again."""
+        replaces the identity record and identifies the connection: the only way
+        either is set. Refused (any failure of the check counts), the connection is
+        unidentified (``_unidentify``)."""
         try:
             identity = self._driver.check_identity(reply)
         except Exception as e:  # noqa: BLE001 - any failure refuses the identity
-            self.state.identity = None
             if self._identified:  # an identify that fails reports itself
                 log.warning(
                     "%s: *IDN? read %r, which its identity check refuses (%s): the"
@@ -1937,9 +1937,16 @@ class InstrumentWorker:
                     reply,
                     _describe(e),
                 )
-            self._identified = False
+            self._unidentify()
             return
         self.state.identity = identity
+        self._identified = True
+
+    def _unidentify(self) -> None:
+        """No accepted identity on this connection: the record goes, and nothing more
+        is written on it until a fresh ``*IDN?`` reply is accepted."""
+        self.state.identity = None
+        self._identified = False
 
     def _close(self) -> None:
         transport, self._transport = self._transport, None
