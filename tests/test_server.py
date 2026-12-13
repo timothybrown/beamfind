@@ -15,6 +15,7 @@ manager after ``app.start()``, as Task 21 does before any call (ruling R42).
 """
 
 import asyncio
+import base64
 import contextvars
 import dataclasses
 import math
@@ -30,6 +31,7 @@ import jsonschema
 import pytest
 from conftest import FakeClock, make_unit_config
 from mcp import Client
+from mcp_types import ImageContent, TextContent
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from beamfind import __version__
@@ -549,6 +551,64 @@ async def test_successful_write_returns_structured_result(mode, app, session):
     assert configured.after["CH1"].volts_set == 2.5
     assert text(result) == configured.summary()
     assert app.sims["supply"].channels["CH1"].volts == 2.5
+
+
+PNG = b"\x89PN"  # three bytes: the server sends what the tool attached, as it is
+
+
+class Snapshot(ToolResult):
+    taken: bool = True
+
+
+class Camera2230(Keithley2230):
+    """The 2230's driver with one more tool, ``snap``, whose result carries a PNG."""
+
+    @tool(name="snap", title="Snap", effect=Effect.PASSIVE)
+    async def snap(self, call: CallContext, args: NoArgs) -> Snapshot:
+        """Returns a result with a 3-byte PNG attached, for the tests."""
+        out = Snapshot()
+        out.attach_image(PNG, "image/png")
+        return out
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_tool_result_carries_an_image(
+    mode, example_config, session, clock, monkeypatch
+):
+    """Plan 2, Task 3: an image a tool's result carries goes as MCP image content
+    after the summary, and never into the structured result, the summary or the
+    listed output schema."""
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers", lambda drivers_dir: {"keithley2230": Camera2230}
+    )
+    built = App(
+        example_config,
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode=mode) as c:
+            listed = {t.name: t for t in (await c.list_tools()).tools}["supply_snap"]
+            result = await c.call_tool("supply_snap")
+    assert not result.is_error, text(result)
+    summary, image = result.content
+    assert isinstance(summary, TextContent)
+    assert summary.text == Snapshot().summary() == '{"notes":[],"taken":true}'
+    assert isinstance(image, ImageContent)
+    assert image.mime_type == "image/png"
+    assert base64.b64decode(image.data, validate=True) == PNG
+    assert image.model_dump(mode="json", by_alias=True, exclude_none=True) == {
+        "type": "image",
+        "data": base64.b64encode(PNG).decode("ascii"),
+        "mimeType": "image/png",
+    }
+    assert result.structured_content == {"notes": [], "taken": True}
+    assert set(listed.output_schema["properties"]) == {"notes", "taken"}
+    assert listed.output_schema == Snapshot.model_json_schema()
+    jsonschema.validate(result.structured_content, listed.output_schema)
 
 
 @pytest.mark.usefixtures("set_live_enabled")  # its implementation's result

@@ -18,7 +18,8 @@ serving every connection in both protocol eras.
   6. runs the tool with an ``Authority``: the prompt route for a marked tool, whose
      every call the user approved in Claude Code's prompt, and no route for any
      other, which never energizes; it carries the epochs to the worker;
-  7. returns the result as structured content with a one-line summary.
+  7. returns the result as structured content with a one-line summary, then any
+     images the result carries.
 - **Failures are tool results, never protocol errors** (Design 13). A failure meant
   for the user (a refusal, a held lease, an unavailable unit, a transport fault)
   carries its text and the worker's notes, such as the instrument's errors. Anything
@@ -218,7 +219,7 @@ def build_server(app: App) -> Server:
         attempt.writes = not spec.read_only
         out = await spec.handler(call, args)
         return CallToolResult(
-            content=[TextContent(text=out.summary())],
+            content=[TextContent(text=out.summary()), *out.extra_content()],
             structured_content=out.model_dump(mode="json"),
         )
 

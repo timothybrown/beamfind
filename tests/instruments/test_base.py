@@ -430,6 +430,30 @@ def test_summary_is_the_json_cut_at_2000():
     assert long.summary()[:1999] == long.model_dump_json()[:1999]
 
 
+def test_an_attached_image_stays_out_of_the_fields():
+    """Plan 2, Task 3: an image goes only into the extra content, base64-encoded,
+    never into the fields, their JSON or the schema; only PNG bytes are taken."""
+    plain = Reading(volts=1.0)
+    assert plain.extra_content() == []
+    shot = Reading(volts=1.0)
+    shot.attach_image(b"\x89PN", "image/png")
+    [image] = shot.extra_content()
+    assert (image.type, image.mime_type, image.data) == ("image", "image/png", "iVBO")
+    assert shot.model_dump() == plain.model_dump()
+    assert shot.summary() == plain.summary()
+    assert Reading.model_json_schema()["properties"].keys() == {"notes", "volts"}
+    # A copy made later doesn't share its images with the original.
+    copy = shot.model_copy(update={"volts": 2.0})
+    copy.attach_image(b"\x89PN", "image/png")
+    assert len(copy.extra_content()) == 2
+    assert len(shot.extra_content()) == 1
+    with pytest.raises(ValueError, match="image/jpeg"):
+        shot.attach_image(b"\xff\xd8\xff", "image/jpeg")
+    with pytest.raises(TypeError, match="bytes"):
+        shot.attach_image("iVBO", "image/png")
+    assert len(shot.extra_content()) == 1
+
+
 def test_safe_report():
     report = SafeReport(unit="supply", outputs={"CH1": "off", "CH2": "unknown"})
     assert report.notes == []

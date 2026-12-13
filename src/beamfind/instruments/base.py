@@ -31,6 +31,7 @@ declares its tools with ``@tool``.
   before any is used, and every driver's construction runs it again.
 """
 
+import base64
 import inspect
 import math
 import re
@@ -44,7 +45,8 @@ from pathlib import Path
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict
+from mcp_types import ImageContent
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
@@ -159,9 +161,32 @@ class ToolInput(BaseModel):
 
 class ToolResult(BaseModel):
     """What a tool returns: every tool's output model subclasses it. The worker adds
-    its notes, such as the instrument's errors, to ``notes``."""
+    its notes, such as the instrument's errors, to ``notes``.
+
+    A tool may attach images (``attach_image``), which the server sends after the
+    summary as MCP image content (``extra_content``). They're kept in a private
+    attribute, so they never reach the structured result, the summary or the output
+    schema the tool list gives."""
 
     notes: list[str] = []
+    _images: tuple[ImageContent, ...] = PrivateAttr(default=())
+
+    def attach_image(self, data: bytes, mime_type: Literal["image/png"]) -> None:
+        """Attach an image, given as its bytes, after any attached before. Raises
+        TypeError if ``data`` isn't bytes and ValueError for any type but PNG."""
+        if not isinstance(data, bytes):
+            raise TypeError(f"an image is its bytes, not {type(data).__name__}")
+        if mime_type != "image/png":
+            raise ValueError(f"an image must be image/png, not {mime_type!r}")
+        image = ImageContent(
+            data=base64.b64encode(data).decode("ascii"), mime_type=mime_type
+        )
+        # A new tuple, not an append: attaching to a copy leaves the original as is.
+        self._images = (*self._images, image)
+
+    def extra_content(self) -> list[ImageContent]:
+        """The content sent after the summary: the attached images, in order."""
+        return list(self._images)
 
     def summary(self) -> str:
         """The one-line text sent beside the structured result: by default its JSON,
