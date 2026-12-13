@@ -931,11 +931,12 @@ def test_reauthorize_keeps_settings_and_the_acquisition(scope):
 # --- Acquisition ----------------------------------------------------------------
 #
 # A timeline is the bench's: [seconds after the RUN, ACQ:STATE?, TRIG:STATE?,
-# NUMACq?], read every 20 to 70 ms. The sim's timings (SIM_ASSUMPTIONS): NUMACq
-# drops 0.2 s after the RUN; TRIGger:STATE? shows the previous state for 0.4 s;
-# READY comes 5 divisions and 1.2 s after the RUN; a trigger gives TRIG and 5 more
-# divisions; NUMACq counts an acquisition 0.3 s after it ends; after a stop the last
-# state shows for 0.3 s before SAV.
+# NUMACq?], read every 20 to 70 ms. The sim's timings, the slowest the bench saw
+# (SIM_ASSUMPTIONS): NUMACq drops 0.46 s after the RUN (1.0 s after a setting
+# change); TRIGger:STATE? shows the previous state for 1.4 s; READY comes 5
+# divisions and 1.5 s after the RUN; a trigger gives TRIG and 5 more divisions; a
+# force in READY triggers 0.27 s later; NUMACq counts an acquisition 0.67 s after it
+# ends; after a stop the last state shows for 0.3 s before SAV.
 
 SINE = Signal("sine", amplitude_v=1.0, freq_hz=1000.0)
 
@@ -959,7 +960,7 @@ def setup(scope, *, tdiv="1.0E-3", source="CH1", mode="NORMal", acq="SAMple"):
         "ACQuire:STOPAfter SEQuence",
     ):
         scope.send(command)
-    scope.clock.sleep(1.0)
+    scope.clock.sleep(1.1)
 
 
 def run(scope) -> float:
@@ -1006,20 +1007,20 @@ def fetch(scope, source: str = "CH1") -> tuple[list[str], bytes]:
 def test_single_reset_then_count_lag(scope):
     # Bench 2026-12-13 13:29Z, a line-triggered Single at 1 ms/div: [0.108, 1, SAV,
     # 1], [0.172, 1, SAV, 0], [0.792, 0, SAV, 0], and 1 half a second later. The
-    # count drops 0.1 to 0.5 s after the RUN, always before the end; when ACQ:STATE
-    # first reads 0 the count still reads 0.
+    # count drops before the end (as late as 0.46 s after the RUN, 13:30Z); when
+    # ACQ:STATE first reads 0 the count still reads 0, and 1 by 0.67 s later.
     setup(scope, source="LINE")
     scope.sim.acquire()
     start = run(scope)
-    assert row_at(scope, start, 0.19) == ("1", "SAV", "1")
-    assert row_at(scope, start, 0.21) == ("1", "SAV", "0")
-    ready = start + 5e-3 + 1.2
+    assert row_at(scope, start, 0.45) == ("1", "SAV", "1")
+    assert row_at(scope, start, 0.47) == ("1", "SAV", "0")
+    ready = start + 5e-3 + 1.5
     trigger = next_line_edge(ready)
     end = trigger + 5e-3
     assert row_at(scope, start, end - start - 0.002) == ("1", "TRIG", "0")
     assert row_at(scope, start, end - start + 0.002) == ("0", "TRIG", "0")
-    assert row_at(scope, start, end - start + 0.29)[::2] == ("0", "0")
-    assert row_at(scope, start, end - start + 0.31)[::2] == ("0", "1")
+    assert row_at(scope, start, end - start + 0.66)[::2] == ("0", "0")
+    assert row_at(scope, start, end - start + 0.68)[::2] == ("0", "1")
     record = scope.sim.record
     assert record.trigger_t == pytest.approx(trigger)
     assert record.end_t == pytest.approx(end)
@@ -1035,7 +1036,7 @@ def test_an_average_single_counts_each_acquisition(scope):
     setup(scope, source="LINE", acq="AVErage")
     scope.send("ACQuire:NUMAVg 4")
     start = run(scope)
-    scope.clock.sleep(3.0)
+    scope.clock.sleep(3.5)
     acquisitions = [e for e in kinds(scope.sim, "acquisition") if e.t > start]
     assert len(acquisitions) == 4
     ends = [e.detail["end_t"] for e in acquisitions]
@@ -1043,30 +1044,31 @@ def test_an_average_single_counts_each_acquisition(scope):
     assert all(0.07 - 1e-9 <= g <= 0.07 + 1 / 60 + 1e-9 for g in gaps), gaps
     assert row(scope) == ("0", "SAV", "4")
     assert scope.sim.record.id == acquisitions[-1].detail["id"]
-    # Mid-Single the count shows the acquisitions done, each 0.3 s after its end.
+    # Mid-Single the count shows the acquisitions done, each 0.67 s after its end.
     scope.send("ACQuire:NUMAVg 16")
     start = run(scope)
-    first = next_line_edge(start + 1.205) + 5e-3
-    assert row_at(scope, first, 0.29)[::2] == ("1", "0")
-    assert row_at(scope, first, 0.31)[::2] == ("1", "1")
+    first = next_line_edge(start + 1.505) + 5e-3
+    assert row_at(scope, first, 0.66)[::2] == ("1", "0")
+    assert row_at(scope, first, 0.68)[::2] == ("1", "1")
 
 
-@pytest.mark.parametrize("stale_s", [None, 1.4])
+@pytest.mark.parametrize("stale_s", [None, 0.4])
 def test_trigger_state_stale_window_then_armed_then_ready(stale_s):
     # Bench 2026-12-13 13:30Z, nothing to trigger on at 0.1 s/div, after a completed
     # Single: [0.079, 1, SAV, 1], [0.35, 1, SAV, 0], [1.249, 1, ARMED, 0], [1.899, 1,
-    # READY, 0]. The previous state shows for up to about 1.4 s, then ARMED, and the
-    # real READY comes 1.3 to 2.5 s after the RUN. The sim shows the previous state
-    # for stale_s (0.4 s; a test may set up to 1.4), READY after 0.5 + 1.2 s.
+    # READY, 0]. The previous state shows until ARMED comes, at 1.249 to 1.416 s,
+    # and the real READY up to 1.899 s after the RUN at 0.1 s/div. The sim shows the
+    # previous state for stale_s (1.4 s; a test may set less), READY after 0.5 +
+    # 1.5 s.
     scope = Scope() if stale_s is None else Scope(stale_s=stale_s)
-    window = stale_s or 0.4
+    window = stale_s or 1.4
     setup(scope, tdiv="0.1")
     start = run(scope)
     assert row_at(scope, start, 0.05)[:2] == ("1", "SAV")
     assert row_at(scope, start, window - 0.01)[:2] == ("1", "SAV")
     assert row_at(scope, start, window + 0.01) == ("1", "ARMED", "0")
-    assert row_at(scope, start, 1.69) == ("1", "ARMED", "0")
-    assert row_at(scope, start, 1.71) == ("1", "READY", "0")
+    assert row_at(scope, start, 1.99) == ("1", "ARMED", "0")
+    assert row_at(scope, start, 2.01) == ("1", "READY", "0")
     assert row_at(scope, start, 6.0) == ("1", "READY", "0")  # it waits
     assert not [e for e in kinds(scope.sim, "acquisition") if e.t > start]
 
@@ -1075,16 +1077,16 @@ def test_stale_ready_after_stop_in_ready(scope):
     # Bench 2026-12-13 13:06Z: a Single stopped in READY reads STATE 0, TRIG:STATE?
     # READY and NUMACq 0. Bench 13:30Z: the next RUN then showed the stale READY,
     # then ARMED, then the real READY ([0.085, READY], [0.231, ARMED], [1.581,
-    # READY] at 0.1 s/div).
+    # READY] at 0.1 s/div). The sim's stale READY lasts its 1.4 s.
     setup(scope, tdiv="0.1")
     start = run(scope)
-    assert row_at(scope, start, 1.8) == ("1", "READY", "0")
+    assert row_at(scope, start, 2.1) == ("1", "READY", "0")
     scope.send("ACQuire:STATE STOP")
     assert row(scope) == ("0", "READY", "0")
     start = run(scope)
     assert row_at(scope, start, 0.05) == ("1", "READY", "0")
-    assert row_at(scope, start, 0.41) == ("1", "ARMED", "0")
-    assert row_at(scope, start, 1.71) == ("1", "READY", "0")
+    assert row_at(scope, start, 1.41) == ("1", "ARMED", "0")
+    assert row_at(scope, start, 2.01) == ("1", "READY", "0")
 
 
 def test_trigger_state_reads_sav_a_moment_after_a_stop(scope):
@@ -1093,7 +1095,7 @@ def test_trigger_state_reads_sav_a_moment_after_a_stop(scope):
     # The sim shows it for 0.3 s.
     setup(scope, tdiv="0.1")
     start = run(scope)
-    scope.clock.sleep(2.0)
+    scope.clock.sleep(2.1)
     scope.send("ACQuire:STATE STOP")
     stop = scope.clock.monotonic()
     assert row_at(scope, stop, 0.29)[:2] == ("0", "READY")
@@ -1111,7 +1113,7 @@ def test_stop_in_ready_leaves_a_new_incomplete_record(scope):
     old = scope.sim.acquire()
     _, before = fetch(scope)
     start = run(scope)
-    scope.clock.sleep(2.0)
+    scope.clock.sleep(2.1)
     scope.send("ACQuire:STATE STOP")
     record = scope.sim.record
     assert record is not old and record.id == old.id + 1
@@ -1132,7 +1134,7 @@ def test_auto_single_waits_without_trigger_at_1ms(scope):
     # trigger source: [0.714, 1, ARMED], [1.033, 1, READY], still waiting after 5 s.
     setup(scope, mode="AUTO")
     start = run(scope)
-    assert row_at(scope, start, 1.21) == ("1", "READY", "0")
+    assert row_at(scope, start, 1.51) == ("1", "READY", "0")
     assert row_at(scope, start, 5.2) == ("1", "READY", "0")
     assert not [e for e in kinds(scope.sim, "acquisition") if e.t > start]
 
@@ -1140,54 +1142,59 @@ def test_auto_single_waits_without_trigger_at_1ms(scope):
 def test_roll_single_completes_untriggered(scope):
     # Bench 2026-12-13 12:55Z: in Auto at 40 ms/div the running scope rolls
     # (TRIG:STATE? AUTO), and a Single completes in about 1 s with no trigger:
-    # [0.075, 1, AUTO], [1.055, 0, AUTO]. The sim's roll Single takes 10 divisions.
+    # [0.075, 1, AUTO], [1.055, 0, AUTO]. The sim's roll Single takes 10 divisions
+    # and 0.66 s.
     setup(scope, tdiv="40.0E-3", mode="AUTO")
     scope.send("ACQuire:STOPAfter RUNSTop")
     start = run(scope)
-    assert row_at(scope, start, 0.41)[:2] == ("1", "AUTO")
+    assert row_at(scope, start, 1.41)[:2] == ("1", "AUTO")
     scope.send("ACQuire:STATE STOP")
     scope.send("ACQuire:STOPAfter SEQuence")
     start = run(scope)
-    assert row_at(scope, start, 0.39)[:2] == ("1", "AUTO")
-    assert row_at(scope, start, 0.41)[:2] == ("0", "AUTO")
+    assert row_at(scope, start, 1.05)[:2] == ("1", "AUTO")
+    assert row_at(scope, start, 1.07)[:2] == ("0", "AUTO")
     record = scope.sim.record
     assert record.complete and record.untriggered and record.trigger_t is None
     assert not record.forced
-    assert row_at(scope, record.end_t, 0.31)[2] == "1"
+    assert record.end_t == pytest.approx(start + 1.06)
+    assert row_at(scope, record.end_t, 0.68)[2] == "1"
     assert kinds(scope.sim, "acquisition")[-1].detail["untriggered"] is True
 
 
 def test_force_in_ready_and_latched_in_armed(scope):
     # Bench 2026-12-13 13:29Z: TRIGger FORCe sent in READY at 1 ms/div completed
     # the Single within 0.15 s ([0.058, 1, READY, 0], [0.145, 0, READY, 0]), and the
-    # count reached 1 later. Bench 13:06Z: sent while ARMED at 0.2 s/div (0.949 s
-    # after the RUN), it acted when the fill ended ([1.918, 1, TRIG], [3.188, 0,
-    # TRIG]). No event either time.
+    # count reached 1 later; 16:18Z, at 0.1 s/div, TRIG came by 0.268 s. The sim
+    # triggers 0.27 s after the force, so it is slower at 1 ms/div. Its TRIG then
+    # lasts the 5 ms post-trigger fill and shows once stopped, where the bench read
+    # READY: a TRIG that short fell between its 20 to 70 ms polls, and once stopped
+    # TRIG:STATE? means nothing (the sim shows its last state; SIM_ASSUMPTIONS).
+    # Bench 13:06Z: sent while ARMED at 0.2 s/div (0.949 s after the RUN), it acted
+    # when the fill ended ([1.918, 1, TRIG], [3.188, 0, TRIG]). No event either time.
     scope.events()
     setup(scope)
     start = run(scope)
-    scope.clock.sleep(1.3)
+    scope.clock.sleep(1.6)
     scope.send("TRIGger FORCe")
     force = scope.clock.monotonic()
-    assert row_at(scope, force, 0.09) == ("1", "READY", "0")
-    assert row_at(scope, force, 0.102)[:2] == ("1", "TRIG")
-    assert row_at(scope, force, 0.106) == ("0", "TRIG", "0")
-    assert row_at(scope, force, 0.41) == ("0", "SAV", "1")
+    assert row_at(scope, force, 0.26) == ("1", "READY", "0")
+    assert row_at(scope, force, 0.28) == ("0", "TRIG", "0")
+    assert row_at(scope, force, 0.95) == ("0", "SAV", "1")
     record = scope.sim.record
     assert record.forced and record.force_origin == "remote"
-    assert record.trigger_t == pytest.approx(force + 0.1)
+    assert record.trigger_t == pytest.approx(force + 0.27)
     assert record.start_t == pytest.approx(start)
-    # Latched in ARMED.
+    # Latched in ARMED: the sim's fill ends at 2.5 s, the bench's by 1.918 s.
     setup(scope, tdiv="0.2")
     start = run(scope)
     scope.clock.sleep(0.949)
     scope.send("TRIGger FORCe")
-    assert row_at(scope, start, 2.19) == ("1", "ARMED", "0")
-    assert row_at(scope, start, 2.21) == ("1", "TRIG", "0")
-    assert row_at(scope, start, 3.19)[:2] == ("1", "TRIG")
-    assert row_at(scope, start, 3.21)[:2] == ("0", "TRIG")
+    assert row_at(scope, start, 2.49) == ("1", "ARMED", "0")
+    assert row_at(scope, start, 2.51) == ("1", "TRIG", "0")
+    assert row_at(scope, start, 3.49)[:2] == ("1", "TRIG")
+    assert row_at(scope, start, 3.51)[:2] == ("0", "TRIG")
     assert scope.sim.record.forced
-    assert scope.sim.record.trigger_t == pytest.approx(start + 2.2)
+    assert scope.sim.record.trigger_t == pytest.approx(start + 2.5)
     # Elsewhere it does nothing: stopped, or once triggered.
     count = len(kinds(scope.sim, "acquisition"))
     scope.send("TRIGger FORCe")
@@ -1202,16 +1209,18 @@ def test_average_counts_each_force_and_completes_at_numavg(scope):
     # Bench 2026-12-13 13:29Z, Average 4 with nothing to trigger on, a force every
     # 0.46 s: [0.415, 1, TRIG, 1], [0.88, 1, TRIG, 2], [1.346, 1, TRIG, 3], [1.802,
     # 0, TRIG, 4]. Each force adds one acquisition; the Single ends at the fourth.
+    # The sim takes the slowest force (0.27 s) and count (0.67 s) the bench showed,
+    # so its count keeps up only with a force about every second; it is read 0.95 s
+    # after each.
     setup(scope, acq="AVErage")
     scope.send("ACQuire:NUMAVg 4")
     start = run(scope)
-    scope.clock.sleep(1.3)
+    scope.clock.sleep(1.6)
     seen = []
     for _ in range(4):
         scope.send("TRIGger FORCe")
         force = scope.clock.monotonic()
-        seen.append(row_at(scope, force, 0.415))
-        scope.clock.sleep(0.045)
+        seen.append(row_at(scope, force, 0.95))
     assert seen == [
         ("1", "READY", "1"),
         ("1", "READY", "2"),
@@ -1230,12 +1239,12 @@ def test_average_with_a_continuous_source_completes_quickly(scope):
     setup(scope, acq="AVErage")
     scope.sim.signals["CH1"] = SINE
     scope.send("TRIGger:A:LEVel:CH1 0.5")
-    scope.clock.sleep(1.0)
+    scope.clock.sleep(1.1)
     start = run(scope)
-    scope.clock.sleep(3.0)
+    scope.clock.sleep(3.5)
     acquisitions = [e for e in kinds(scope.sim, "acquisition") if e.t > start]
     assert len(acquisitions) == 16
-    assert acquisitions[-1].detail["end_t"] - start < 1.21 + 16 * 0.075
+    assert acquisitions[-1].detail["end_t"] - start < 1.51 + 16 * 0.075
     assert not any(e.detail["forced"] for e in acquisitions)
     assert row(scope) == ("0", "SAV", "16")
 
@@ -1258,14 +1267,16 @@ def test_average_with_a_continuous_source_completes_quickly(scope):
 )
 def test_stopped_changes_zero_count_and_keep_record(scope, change):
     # Bench 2026-12-13 13:29Z: each change zeroed NUMACq with the scope still
-    # stopped and the record kept; one read straight after a V/div change still
-    # showed 1. The sim zeroes it 0.2 s after the write.
+    # stopped and the record kept, anywhere from 0.05 to 1.0 s after the write; one
+    # read straight after a V/div change still showed 1. The sim takes the 1.0 s.
     setup(scope)
     record = scope.sim.acquire()
     _, before = fetch(scope)
     scope.send(change)
+    change_t = scope.clock.monotonic()
     assert scope.ask("ACQuire:NUMACq?") == "1"
-    scope.clock.sleep(0.2)
+    assert row_at(scope, change_t, 0.99)[2] == "1"
+    scope.clock.sleep(0.01)
     assert row(scope) == ("0", "SAV", "0")
     assert scope.sim.record is record
     assert fetch(scope)[1] == before
@@ -1288,7 +1299,7 @@ def test_data_writes_keep_count(scope):
     ):
         scope.send(command)
     fetch(scope)
-    scope.clock.sleep(1.0)
+    scope.clock.sleep(1.5)
     assert row(scope) == ("0", "SAV", "1")
 
 
@@ -1315,7 +1326,7 @@ def test_preamble_describes_the_record(scope):
     # the record as acquired. The sim's matches the bench's, character for character.
     setup(scope, source="LINE")
     run(scope)
-    scope.clock.sleep(2.0)
+    scope.clock.sleep(2.5)
     fields, data = fetch(scope)
     assert ";".join(fields) == BENCH_CH1_PREAMBLE
     scope.send("CH1:SCAle 1.0")
@@ -1336,10 +1347,11 @@ def test_channel_turned_on_later_returns_old_data(scope):
     setup(scope, source="LINE")
     scope.send("SELect:CH4 OFF")
     run(scope)
-    scope.clock.sleep(2.0)
+    scope.clock.sleep(3.0)
     assert scope.sim.record.channels == frozenset({"CH1"})
+    assert row(scope)[::2] == ("0", "1")
     scope.send("SELect:CH2 ON")
-    scope.clock.sleep(0.2)
+    scope.clock.sleep(1.0)
     assert row(scope)[::2] == ("0", "0")
     scope.send("DATa:SOUrce CH2")
     assert scope.ask("WFMOutpre:WFId?") == BENCH_CH2_WFID
@@ -1367,16 +1379,16 @@ def test_channel_turned_on_later_returns_old_data(scope):
 def test_panel_single_mid_wait_restarts_the_record(scope):
     # Bench 2026-12-13 16:18Z: Single pressed while a Single waited in READY at
     # 0.1 s/div re-armed it, READY then ARMED (0.3 to 0.65 s) then READY, with the
-    # count staying 0 and no event.
+    # count staying 0 and no event. The sim's stale READY lasts its 1.4 s.
     scope.events()
     setup(scope, tdiv="0.1")
     start = run(scope)
-    assert row_at(scope, start, 2.0) == ("1", "READY", "0")
+    assert row_at(scope, start, 2.1) == ("1", "READY", "0")
     scope.sim.press_single()
     press = scope.clock.monotonic()
-    assert row_at(scope, press, 0.39) == ("1", "READY", "0")
-    assert row_at(scope, press, 0.41) == ("1", "ARMED", "0")
-    assert row_at(scope, press, 1.71) == ("1", "READY", "0")
+    assert row_at(scope, press, 1.39) == ("1", "READY", "0")
+    assert row_at(scope, press, 1.41) == ("1", "ARMED", "0")
+    assert row_at(scope, press, 2.01) == ("1", "READY", "0")
     assert scope.events() == ("0", NO_EVENTS)
     [panel] = kinds(scope.sim, "panel")
     assert panel.detail == {"action": "single", "origin": "panel"}
@@ -1387,17 +1399,18 @@ def test_panel_single_mid_wait_restarts_the_record(scope):
 def test_panel_force_is_a_remote_force(scope):
     # Bench 2026-12-13 16:18Z: Force Trig pressed while waiting in READY gave
     # READY, TRIG, then STATE 0 with the count reaching 1, the same WFId as a
-    # remote force, and no event.
+    # remote force, and no event; the remote force beside it read [0.268, 1, TRIG],
+    # [0.802, 0, TRIG, 1], [0.939, 0, SAV, 1].
     scope.events()
     setup(scope, tdiv="0.1")
     start = run(scope)
-    scope.clock.sleep(2.0)
+    scope.clock.sleep(2.1)
     scope.sim.press_force()
     press = scope.clock.monotonic()
-    assert row_at(scope, press, 0.09)[:2] == ("1", "READY")
-    assert row_at(scope, press, 0.11)[:2] == ("1", "TRIG")
-    assert row_at(scope, press, 0.61)[:2] == ("0", "TRIG")
-    assert row_at(scope, press, 0.95) == ("0", "SAV", "1")
+    assert row_at(scope, press, 0.26)[:2] == ("1", "READY")
+    assert row_at(scope, press, 0.28)[:2] == ("1", "TRIG")
+    assert row_at(scope, press, 0.78)[:2] == ("0", "TRIG")
+    assert row_at(scope, press, 1.45) == ("0", "SAV", "1")
     record = scope.sim.record
     assert record.forced and record.force_origin == "panel"
     assert record.start_t == pytest.approx(start)
@@ -1420,8 +1433,8 @@ def test_panel_single_while_stopped_starts_a_single(scope):
     scope.sim.press_single()
     press = scope.clock.monotonic()
     assert row_at(scope, press, 0.05) == ("1", "SAV", "0")
-    assert row_at(scope, press, 0.41) == ("1", "ARMED", "0")
-    assert row_at(scope, press, 1.71) == ("1", "READY", "0")
+    assert row_at(scope, press, 1.41) == ("1", "ARMED", "0")
+    assert row_at(scope, press, 2.01) == ("1", "READY", "0")
     assert scope.ask("ACQuire:STOPAfter?") == "SEQ"
     assert scope.events() == ("0", NO_EVENTS)
 
@@ -1434,7 +1447,7 @@ def test_panel_run_stop_toggles(scope):
     setup(scope, tdiv="0.1")
     scope.sim.press_run()
     press = scope.clock.monotonic()
-    assert row_at(scope, press, 1.71)[:2] == ("1", "READY")
+    assert row_at(scope, press, 2.01)[:2] == ("1", "READY")
     assert scope.ask("ACQuire:STOPAfter?") == "RUNST"
     scope.sim.press_stop()
     assert row(scope)[0] == "0"
@@ -1458,7 +1471,7 @@ def test_turn_acts_as_the_write_would(scope):
     scope.sim.turn("CH1:SCAle", "1.0")
     assert len(kinds(scope.sim, "command")) == commands
     assert scope.ask("CH1:SCAle?") == "1.0000"
-    scope.clock.sleep(0.2)
+    scope.clock.sleep(1.0)
     assert row(scope) == ("0", "SAV", "0")
     assert scope.sim.record is record
     [panel] = kinds(scope.sim, "panel")
@@ -1476,15 +1489,15 @@ def test_turn_acts_as_the_write_would(scope):
 
 def test_a_change_during_a_running_single_restarts_it(scope):
     # Not yet settled on the bench: a change that would zero the count while
-    # stopped restarts a running acquisition, the count zeroing 0.2 s later.
+    # stopped restarts a running acquisition, the count zeroing 1.0 s later.
     setup(scope, tdiv="0.1")
     scope.sim.acquire()
     start = run(scope)
-    assert row_at(scope, start, 2.0) == ("1", "READY", "0")
+    assert row_at(scope, start, 2.1) == ("1", "READY", "0")
     scope.send("CH1:SCAle 1.0")
     change = scope.clock.monotonic()
-    assert row_at(scope, change, 0.41) == ("1", "ARMED", "0")
-    assert row_at(scope, change, 1.71) == ("1", "READY", "0")
+    assert row_at(scope, change, 1.41) == ("1", "ARMED", "0")
+    assert row_at(scope, change, 2.01) == ("1", "READY", "0")
     assert kinds(scope.sim, "run")[-1].detail == {
         "origin": "remote",
         "single": True,
@@ -1499,11 +1512,11 @@ def test_a_triggered_single_records_the_crossing(scope):
     setup(scope)
     scope.sim.signals["CH1"] = SINE
     scope.send("TRIGger:A:LEVel:CH1 0.5")
-    scope.clock.sleep(1.0)
+    scope.clock.sleep(1.1)
     start = run(scope)
     scope.clock.sleep(2.0)
     record = scope.sim.record
-    ready = start + 1.205
+    ready = start + 1.505
     phase = math.asin(0.5) / (2 * math.pi)  # the rising crossing, in cycles
     expected = (math.ceil(ready * 1000 - phase) + phase) / 1000
     assert record.trigger_t == pytest.approx(expected, abs=1e-9)
@@ -1558,7 +1571,7 @@ def test_continuous_running_counts_each_acquisition_and_stop_keeps_it(scope):
     setup(scope, source="LINE")
     scope.send("ACQuire:STOPAfter RUNSTop")
     start = run(scope)
-    scope.clock.sleep(3.0)
+    scope.clock.sleep(4.0)
     assert int(scope.ask("ACQuire:NUMACq?")) >= 10
     scope.send("ACQuire:STATE STOP")
     scope.clock.sleep(1.0)

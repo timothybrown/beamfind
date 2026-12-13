@@ -123,13 +123,15 @@ RESTORE_SILENCE_S = 10.74
 RESTORE_SILENCE_NO_RST_S = 8.74
 STALL_S = 60  # stall_after's real-time sleep
 
-# The acquisition's timings (SIM_ASSUMPTIONS, Acquisition timing), each the default of
-# a constructor parameter.
-RESET_LAG_S = 0.2  # NUMACq drops this long after a RUN, a restart or a change
-STALE_S = 0.4  # TRIGger:STATE? shows the previous state this long after a RUN
-FILL_S = 1.2  # the pre-trigger fill takes PRE_DIVS divisions and this
-COUNT_LAG_S = 0.3  # NUMACq counts an acquisition this long after it ends
-FORCE_LAG_S = 0.1  # a force in READY triggers this long after it
+# The acquisition's timings, the slowest the bench saw (SIM_ASSUMPTIONS, Acquisition
+# timing), each the default of a constructor parameter.
+RESET_LAG_S = 0.46  # NUMACq drops this long after a RUN or a panel press
+ZERO_LAG_S = 1.0  # and this long after a setting change, stopped or running
+STALE_S = 1.4  # TRIGger:STATE? shows the previous state this long after a RUN
+FILL_S = 1.5  # the pre-trigger fill takes PRE_DIVS divisions and this
+COUNT_LAG_S = 0.67  # NUMACq counts an acquisition this long after it ends
+FORCE_LAG_S = 0.27  # a force in READY triggers this long after it
+ROLL_S = 0.66  # a roll run's first screen takes ROLL_DIVS divisions and this
 REARM_S = 0.06  # a run's next acquisition re-arms in this and PRE_DIVS divisions
 LINGER_S = 0.3  # once stopped, TRIGger:STATE? shows the last state this long
 AUTO_WAIT_S = 0.1  # running in Auto, READY waits this long before triggering itself
@@ -461,18 +463,23 @@ SIM_ASSUMPTIONS: list[str] = [
         " Settled on the bench (2026-12-13 16:18Z and 16:20Z)."
     ),
     (
-        "Acquisition timing: NUMACq drops 0.2 s after a RUN, a restart or a stopped"
-        " change, and counts an acquisition 0.3 s after it ends; TRIGger:STATE?"
-        " shows the previous state for 0.4 s after a RUN (a test may set up to"
-        " 1.4 s), and the last for 0.3 s after a stop (the bench: 0.06 to 0.27 s);"
-        " the pre-trigger fill takes 5 divisions and 1.2 s (the bench's"
-        " line-triggered Singles at 1 ms a division ended sooner, in 0.6 to"
-        " 0.95 s), the post-trigger fill 5 divisions; a force in READY triggers"
-        " 0.1 s later (the bench took 0.2 to 0.27 s at 0.1 s a division); a roll"
-        " Single takes 10 divisions (the bench: about 1 s at 40 ms a division);"
-        " a run's further acquisitions re-arm in 0.06 s and 5 divisions (Average 16"
-        " at 1 ms a division took about 75 ms each). Each is a constructor"
-        " parameter. Not yet settled on the bench."
+        "Acquisition timing: each the slowest the bench saw. NUMACq drops 0.46 s"
+        " after a RUN or a panel press (as late as 0.41 to 0.46 s, 13:30Z) and"
+        " 1.0 s after a setting change, stopped or restarting a run (anywhere from"
+        " 0.05 to 1.0 s, 13:29Z), and counts an acquisition 0.67 s after it ends"
+        " (still 0 at 0.16 s, 1 by 0.67 s, a forced Sample Single at 13:29Z)."
+        " TRIGger:STATE? shows the previous state for 1.4 s after a RUN (ARMED"
+        " first at 1.249 to 1.416 s, 13:30Z), and the last for 0.3 s after a stop"
+        " (the bench: 0.06 to 0.27 s). The pre-trigger fill takes 5 divisions and"
+        " 1.5 s (READY at 2.399 and 2.508 s at 0.2 s a division and up to 1.899 s"
+        " at 0.1 s, 13:30Z; the line-triggered Singles at 1 ms a division ended"
+        " sooner, in 0.6 to 0.95 s), the post-trigger fill 5 divisions. A force in"
+        " READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
+        " at 1 ms a division a forced Single ended within 0.15 s). A roll Single"
+        " takes 10 divisions and 0.66 s (1.06 s at 40 ms a division; the bench's"
+        " 1.055 s, 12:55Z). A run's further acquisitions re-arm in 0.06 s and 5"
+        " divisions (Average 16 at 1 ms a division took about 75 ms each)."
+        " Each is a constructor parameter. Not yet settled on the bench."
     ),
     (
         "Triggering: only an edge trigger fires, at each crossing of the source's"
@@ -488,9 +495,10 @@ SIM_ASSUMPTIONS: list[str] = [
         "Other changes: the level, the offset, the coupling and the position zero"
         " NUMACq while stopped as the settled changes do; any write of these does,"
         " even of the value already set, and turning a channel off doesn't. A"
-        " change during a run starts the run over, the count zeroing and the"
-        " previous state showing again for 0.4 s; so do a RUN while running and a"
-        " panel Single. Not yet settled on the bench."
+        " change during a run starts the run over, the count zeroing 1.0 s later"
+        " and the previous state showing again for 1.4 s; a RUN while running and a"
+        " panel Single do the same, with the count zeroing 0.46 s later. Not yet"
+        " settled on the bench."
     ),
     (
         "Stops and runs: any stop during an acquisition, in any state, leaves a new"
@@ -802,8 +810,9 @@ class SimMSO2000(SimDevice):
       time.
     - The timings, each defaulting to the module constant of its name in capitals
       (SIM_ASSUMPTIONS): ``transfer_bps`` (WAVFrm?'s rate), ``reset_lag_s``,
-      ``stale_s``, ``fill_s``, ``count_lag_s``, ``force_lag_s``, ``rearm_s``,
-      ``linger_s`` and ``auto_wait_s``; they stay attributes a test may change.
+      ``zero_lag_s``, ``stale_s``, ``fill_s``, ``count_lag_s``, ``force_lag_s``,
+      ``roll_s``, ``rearm_s``, ``linger_s`` and ``auto_wait_s``; they stay
+      attributes a test may change.
     - ``seed``: the codes' noise comes from it, so the same seed and the same steps
       give the same codes.
     - ``signals``: what is on the inputs to begin with (nothing but the line).
@@ -840,10 +849,12 @@ class SimMSO2000(SimDevice):
         stall_after: str | None = None,
         transfer_bps: float = TRANSFER_BPS,
         reset_lag_s: float = RESET_LAG_S,
+        zero_lag_s: float = ZERO_LAG_S,
         stale_s: float = STALE_S,
         fill_s: float = FILL_S,
         count_lag_s: float = COUNT_LAG_S,
         force_lag_s: float = FORCE_LAG_S,
+        roll_s: float = ROLL_S,
         rearm_s: float = REARM_S,
         linger_s: float = LINGER_S,
         auto_wait_s: float = AUTO_WAIT_S,
@@ -867,10 +878,12 @@ class SimMSO2000(SimDevice):
         self.reply_delay_s = dict(REPLY_DELAY_S)
         self.transfer_bps = transfer_bps
         self.reset_lag_s = reset_lag_s
+        self.zero_lag_s = zero_lag_s
         self.stale_s = stale_s
         self.fill_s = fill_s
         self.count_lag_s = count_lag_s
         self.force_lag_s = force_lag_s
+        self.roll_s = roll_s
         self.rearm_s = rearm_s
         self.linger_s = linger_s
         self.auto_wait_s = auto_wait_s
@@ -1323,10 +1336,10 @@ class SimMSO2000(SimDevice):
             run.phase = "ARMED"
             run.phase_end = t + self.rearm_s + PRE_DIVS * self.time_scale
 
-    def _begin_run(self, origin: str) -> None:
+    def _begin_run(self, origin: str, lag: float | None = None) -> None:
         """A RUN, a panel press or a restart: a new run from now, showing the
-        trigger state of the moment for ``stale_s``; the count drops after
-        ``reset_lag_s``."""
+        trigger state of the moment for ``stale_s``; the count drops after ``lag``
+        (``reset_lag_s`` unless a setting change restarted it)."""
         now = self.clock()
         restart = self._acquiring is not None
         roll = (
@@ -1335,13 +1348,14 @@ class SimMSO2000(SimDevice):
             and self.time_scale >= ROLL_FROM_S * (1 - 1e-9)
         )
         if roll:
-            phase, end = "AUTO", now + ROLL_DIVS * self.time_scale
+            phase, end = "AUTO", now + ROLL_DIVS * self.time_scale + self.roll_s
         else:
             phase, end = "ARMED", now + PRE_DIVS * self.time_scale + self.fill_s
         self._acquiring = _Acquiring(
             origin, now, self._shown(now), phase, end, acq_start=now, roll=roll
         )
-        self._count_at(now + self.reset_lag_s, 0, supersede=True)
+        lag = self.reset_lag_s if lag is None else lag
+        self._count_at(now + lag, 0, supersede=True)
         single = self.stop_after == "SEQ"
         self._log("run", origin=origin, single=single, restart=restart)
 
@@ -1377,15 +1391,15 @@ class SimMSO2000(SimDevice):
 
     def _setting_changed(self) -> None:
         """A setting the scope restarts or zeroes its count for (SIM_ASSUMPTIONS,
-        Stopped changes and Other changes): running, the run starts over; stopped,
-        the count drops after ``reset_lag_s``. A learn string's settings do
+        Stopped changes and Other changes): running, the run starts over; either
+        way the count drops after ``zero_lag_s``. A learn string's settings do
         neither (bench 13:30Z)."""
         if self._in_restore:
             return
         if self._acquiring is not None:
-            self._begin_run(self._actor)
+            self._begin_run(self._actor, self.zero_lag_s)
         else:
-            self._count_at(self.clock() + self.reset_lag_s, 0, supersede=True)
+            self._count_at(self.clock() + self.zero_lag_s, 0, supersede=True)
 
     def _shown(self, now: float) -> str:
         """What TRIGger:STATE? reads at ``now``."""
