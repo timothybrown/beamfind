@@ -10,7 +10,8 @@ stricter way: it never answers what the scope might leave unanswered, and never
 recovers where the scope might not.
 
 What it models:
-- **Recognition** from its own command table, written from the manual's headers and
+- **Recognition** from its own command table (in ``_tek_mso2000_wire``, with the
+  parser and the scope's number formats), written from the manual's headers and
   their capitals (the short form), not from the catalog's: a misspelt wire in the
   catalog then fails against it. Chained message units follow Tek's compound-header
   rule, so the scope's own learn string can be sent back.
@@ -44,16 +45,27 @@ import math
 import os
 import re
 import signal
-import struct
 import threading
 import time
-import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from beamfind.config import UnitConfig
+from beamfind.sim._tek_mso2000_wire import (
+    PREAMBLE,
+    Call,
+    Refused,
+    Unit,
+    nr3,
+    parse,
+    png,
+    si,
+    spellings,
+    time_steps,
+    truncate,
+)
 from beamfind.sim.kernel import SimDevice
 
 MAKER = "TEKTRONIX"
@@ -375,14 +387,6 @@ class SimNotModelled(Exception):
     """A test asked the sim for something it doesn't model."""
 
 
-class _Refused(Exception):
-    """The unit fails with this event and has no effect (and no reply)."""
-
-    def __init__(self, code: int, text: str) -> None:
-        super().__init__(code, text)
-        self.code, self.text = code, text
-
-
 class _Hang(Exception):
     """The unit gets no reply, and the device hangs."""
 
@@ -391,392 +395,8 @@ class _Hang(Exception):
         self.cause = cause
 
 
-# --- The command table ------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class _Node:
-    mnemonic: str  # as the manual prints it: the capitals are the short form
-    optional: bool
-    suffix: bool  # takes a numeric suffix (<x>)
-
-    @property
-    def long(self) -> str:
-        return self.mnemonic.upper()
-
-    @property
-    def short(self) -> str:
-        return "".join(c for c in self.mnemonic if not c.islower())
-
-    def spells(self, word: str) -> bool:
-        return word in (self.long, self.short)
-
-
-_SUFFIXED = re.compile(r"([A-Z_]+?)(\d+)")
-
-
-def _nodes(pattern: str) -> tuple[_Node, ...]:
-    nodes = []
-    for token in re.findall(r"\[:[^\]]+\]|[^:\[]+", pattern):
-        optional = token.startswith("[:")
-        name = token.strip("[:]")
-        suffix = name.endswith("<x>")
-        nodes.append(_Node(name.removesuffix("<x>"), optional, suffix))
-    return tuple(nodes)
-
-
-def _match(
-    nodes: tuple[_Node, ...], words: list[str]
-) -> tuple[list[str], list[str], int | None] | None:
-    """The long and short spelling of each word, and the numeric suffix, if
-    ``words`` (upper case) spell ``nodes``."""
-    if not nodes:
-        return ([], [], None) if not words else None
-    node, rest = nodes[0], nodes[1:]
-    if words:
-        word, suffix = words[0], None
-        if node.suffix:
-            m = _SUFFIXED.fullmatch(word)
-            spelt = m is not None and node.spells(m[1])
-            suffix = int(m[2]) if spelt else None
-        else:
-            spelt = node.spells(word)
-        if spelt and (tail := _match(rest, words[1:])) is not None:
-            number = "" if suffix is None else str(suffix)
-            return (
-                [node.long + number, *tail[0]],
-                [node.short + number, *tail[1]],
-                suffix if suffix is not None else tail[2],
-            )
-    return _match(rest, words) if node.optional else None
-
-
-# A handler is a method name and any fixed arguments after the call.
-Handler = tuple[str | None, ...]
-
-
-@dataclass(frozen=True)
-class _Command:
-    pattern: str
-    set: Handler | None
-    query: Handler | None
-
-    @property
-    def nodes(self) -> tuple[_Node, ...]:
-        return _nodes(self.pattern)
-
-
-def _c(
-    pattern: str, on_set: str | Handler | None, on_query: str | Handler | None
-) -> _Command:
-    def handler(given: str | Handler | None) -> Handler | None:
-        return (given,) if isinstance(given, str) else given
-
-    return _Command(pattern, handler(on_set), handler(on_query))
-
-
-_COMMON = {
-    "*ESR": _c("*ESR", None, "_esr"),
-    "*IDN": _c("*IDN", None, "_idn"),
-    "*RST": _c("*RST", "_rst", None),
-}
-
-# The preamble's fields, in WAVFrm?'s order (bench 2026-12-13 12:55Z), as the
-# WFMOutpre headers name them.
-_PREAMBLE = (
-    "BYT_Nr",
-    "BIT_Nr",
-    "ENCdg",
-    "BN_Fmt",
-    "BYT_Or",
-    "WFId",
-    "NR_Pt",
-    "PT_Fmt",
-    "XUNit",
-    "XINcr",
-    "XZEro",
-    "PT_Off",
-    "YUNit",
-    "YMUlt",
-    "YOFf",
-    "YZEro",
-    "COMPosition",
-    "RECOrdlength",
-    "FILTERFreq",
-)
-
-_TABLE = [
-    # The manual's headers (077-0738-00), for the forms the typed tools use and
-    # those the learn string carries.
-    _c("ACQuire:MODe", "_set_acq_mode", "_acq_mode"),
-    _c("ACQuire:NUMACq", None, "_numacq"),
-    _c("ACQuire:NUMAVg", "_set_numavg", "_numavg"),
-    _c("ACQuire:STATE", "_set_acq_state", "_acq_state"),
-    _c("ACQuire:STOPAfter", "_set_stop_after", "_stop_after"),
-    _c("ALIas[:STATE]", "_set_alias", "_alias"),
-    _c("ALLEv", None, "_allev"),
-    _c("CH<x>:BANdwidth", "_set_bandwidth", "_bandwidth"),
-    _c("CH<x>:COUPling", "_set_coupling", "_coupling"),
-    _c("CH<x>:OFFSet", "_set_offset", "_offset"),
-    _c("CH<x>:PRObe:GAIN", "_set_gain", "_gain"),
-    _c("CH<x>:PRObe:ID:TYPE", None, "_probe_type"),
-    _c("CH<x>:SCAle", "_set_scale", "_scale"),
-    _c("DATa:COMPosition", "_set_composition", "_composition"),
-    _c("DATa:COMPosition:AVAILable", None, "_available"),
-    _c("DATa:ENCdg", "_set_encoding", "_encoding"),
-    _c("DATa:RESOlution", "_set_resolution", "_resolution"),
-    _c("DATa:SOUrce", "_set_source", "_source"),
-    _c("DATa:STARt", "_set_start", "_start"),
-    _c("DATa:STOP", "_set_stop", "_stop"),
-    _c("DATa:WIDth", "_set_width", "_width"),
-    _c("HARDCopy", "_hardcopy", None),
-    _c("HARDCopy:INKSaver", "_set_ink_saver", "_ink_saver"),
-    _c("HEADer", "_set_header", "_header"),
-    _c("HORizontal:DELay:MODe", "_set_delay_mode", "_delay_mode"),
-    _c("HORizontal:DELay:TIMe", "_set_delay_time", "_delay_time"),
-    _c("HORizontal:RECOrdlength", "_set_record_length", "_record_length"),
-    _c("HORizontal:SCAle", "_set_time_scale", "_time_scale"),
-    _c("LOCk", "_set_lock", "_lock"),
-    _c("SAVe:IMAGe:FILEFormat", "_set_image_format", "_image_format"),
-    _c("SELect:CH<x>", "_set_select", "_select"),
-    _c("SET", None, "_learn"),
-    _c("TRIGger:A:EDGE:SLOpe", "_set_slope", "_slope"),
-    _c("TRIGger:A:EDGE:SOUrce", "_set_trigger_source", "_trigger_source"),
-    _c("TRIGger:A:HOLDoff:TIMe", "_set_holdoff", "_holdoff"),
-    _c("TRIGger:A:LEVel:CH<x>", "_set_level", "_level"),
-    _c("TRIGger:A:MODe", "_set_trigger_mode", "_trigger_mode"),
-    _c("TRIGger:A:TYPe", "_set_trigger_type", "_trigger_type"),
-    _c("TRIGger:STATE", None, "_trigger_state"),
-    _c("UNLock", "_unlock", None),
-    _c("WAVFrm", None, "_wavfrm"),
-    _c("WFMOutpre", None, ("_preamble", None)),
-    *(_c(f"WFMOutpre:{name}", None, ("_preamble", name.upper())) for name in _PREAMBLE),
-]
-_TABLE_NODES = [(command, command.nodes) for command in _TABLE]
-
-
-# --- Messages ---------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class _Unit:
-    """One message unit: ``header`` as received (with any colon and '?'), and,
-    when recognised, its command, suffix and full path in each form."""
-
-    header: str
-    query: bool
-    args: tuple[str, ...]
-    command: _Command | None = None
-    suffix: int | None = None
-    long: str | None = None  # "SELECT:CH1", "*IDN"
-    short: str | None = None  # "SEL:CH1"
-    common: bool = False
-
-    @property
-    def logged(self) -> str | None:
-        return None if self.long is None else self.long + ("?" if self.query else "")
-
-
-def _split(text: str, separator: str) -> list[str]:
-    """``text`` split at ``separator`` outside double-quoted strings."""
-    parts, current, quoted = [], [], False
-    for char in text:
-        if char == '"':
-            quoted = not quoted
-        if char == separator and not quoted:
-            parts.append("".join(current))
-            current = []
-        else:
-            current.append(char)
-    parts.append("".join(current))
-    return parts
-
-
-def _recognise(words: list[str]) -> tuple[_Command, list[str], list[str], int | None]:
-    found = [(c, m) for c, nodes in _TABLE_NODES if (m := _match(nodes, words))]
-    if len(found) != 1:
-        raise LookupError(words)
-    command, (long, short, suffix) = found[0]
-    return command, long, short, suffix
-
-
-def _parse(text: str) -> list[_Unit]:
-    """The units of one message, each header resolved to its full path by Tek's
-    compound-header rule. Empty units are dropped."""
-    units: list[_Unit] = []
-    prefix: list[str] = []
-    for part in _split(text, ";"):
-        m = re.match(r"\s*(\S*)\s*(.*?)\s*$", part, re.DOTALL)
-        assert m is not None
-        header, arg_text = m[1], m[2]
-        if not header:
-            continue
-        query = header.endswith("?")
-        name = header.removesuffix("?")
-        args = tuple(a.strip() for a in _split(arg_text, ",")) if arg_text else ()
-        if name.startswith("*"):
-            command = _COMMON.get(name.upper())
-            spelt = name.upper() if command else None
-            units.append(_Unit(header, query, args, command, None, spelt, spelt, True))
-            continue
-        relative = name.split(":")
-        words = name[1:].split(":") if name.startswith(":") else prefix + relative
-        prefix = words[:-1]
-        try:
-            command, long, short, suffix = _recognise([w.upper() for w in words])
-        except LookupError:
-            units.append(_Unit(header, query, args))
-            continue
-        units.append(
-            _Unit(header, query, args, command, suffix, ":".join(long), ":".join(short))
-        )
-    return units
-
-
-# --- Arguments and formats ----------------------------------------------------------
-
-_NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
-
-
-def _spellings(mnemonic: str) -> tuple[str, str]:
-    node = _Node(mnemonic, False, False)
-    return node.long, node.short
-
-
-@dataclass(frozen=True)
-class _Call:
-    args: tuple[str, ...]
-    suffix: int | None
-    header: str  # as received, for the event texts
-
-    @property
-    def channel(self) -> str:
-        return f"CH{self.suffix}"
-
-    def refuse(self, code: int, message: str) -> _Refused:
-        return _Refused(code, f"{message}; {self.header}")
-
-    def none(self) -> None:
-        if self.args:
-            raise self.refuse(108, "Parameter not allowed")
-
-    def one(self) -> str:
-        if not self.args:
-            raise self.refuse(109, "Missing parameter")
-        if len(self.args) > 1:
-            raise self.refuse(108, "Parameter not allowed")
-        return self.args[0]
-
-    def keyword(self, *choices: str) -> str:
-        """The argument's short form, if it spells one of ``choices``."""
-        given = self.one().upper()
-        for choice in choices:
-            if given in _spellings(choice):
-                return _spellings(choice)[1]
-        raise self.refuse(141, "Invalid enumeration")
-
-    def switch(self, on: str = "ON", off: str = "OFF") -> bool:
-        given = self.one().upper()
-        if given in (on, "ON"):
-            return True
-        if given in (off, "OFF"):
-            return False
-        if _NUMBER.fullmatch(given):
-            return float(given) != 0
-        raise self.refuse(141, "Invalid enumeration")
-
-    def number(self) -> float:
-        given = self.one()
-        if not _NUMBER.fullmatch(given):
-            raise self.refuse(104, "Data type error")
-        return float(given)
-
-    def integer(self) -> int:
-        value = self.number()
-        if value != int(value):
-            raise self.refuse(104, "Data type error")
-        return int(value)
-
-
-def _nr3(value: float) -> str:
-    """A number as the scope writes it: four decimals, an exponent that is a
-    multiple of three (none for units), zero as 0.0E+0, and an ordinary exponent
-    far out (9.9100E+37)."""
-    if value == 0:
-        return "0.0E+0"
-    exponent = math.floor(math.log10(abs(value)))
-    if not -18 <= exponent < 18:
-        mantissa = f"{value / 10**exponent:.4f}"
-        if abs(float(mantissa)) >= 10:
-            exponent += 1
-            mantissa = f"{value / 10**exponent:.4f}"
-        return f"{mantissa}E{exponent:+d}"
-    engineering = exponent - exponent % 3
-    mantissa = f"{value / 10**engineering:.4f}"
-    if abs(float(mantissa)) >= 1000:
-        engineering += 3
-        mantissa = f"{value / 10**engineering:.4f}"
-    return mantissa if engineering == 0 else f"{mantissa}E{engineering:+d}"
-
-
-_PREFIXES = {-9: "n", -6: "u", -3: "m", 0: "", 3: "k", 6: "M"}
-
-
-def _si(value: float, unit: str) -> str:
-    """Four significant digits and an SI prefix, as in WFMOutpre:WFId? (500.0mV)."""
-    if value == 0:
-        return f"0.000{unit}"
-    engineering = min(max(math.floor(math.log10(abs(value)) / 3) * 3, -9), 6)
-    mantissa = float(f"{value / 10**engineering:.4g}")
-    if abs(mantissa) >= 1000 and engineering < 6:
-        engineering += 3
-        mantissa = float(f"{value / 10**engineering:.4g}")
-    decimals = max(0, 3 - math.floor(math.log10(abs(mantissa))))
-    return f"{mantissa:.{decimals}f}{_PREFIXES[engineering]}{unit}"
-
-
-def _truncate(value: float, digits: int = 3) -> float:
-    if value <= 0:
-        return value
-    step = 10 ** (math.floor(math.log10(value)) - digits + 1)
-    return round(math.floor(round(value / step, 9)) * step, 12)
-
-
-def _time_steps() -> tuple[float, ...]:
-    low, high = TIME_SCALE_RANGE
-    steps = []
-    for decade in range(-9, 3):
-        for m in (1, 2, 4):
-            step = round(m * 10.0**decade, 12)
-            if low <= step <= high:
-                steps.append(step)
-    return tuple(steps)
-
-
-_TIME_STEPS = _time_steps()
-
-
-def _png(width: int, height: int) -> bytes:
-    """A valid 8-bit RGB PNG of the given size: a dark screen with a graticule."""
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(kind + data)
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
-
-    background, grid = b"\x00\x00\x00", b"\x60\x60\x60"
-    line = grid * width
-    dotted = b"".join(grid if x % 48 == 0 else background for x in range(width))
-    rows = b"".join(b"\x00" + (line if y % 29 == 0 else dotted) for y in range(height))
-    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(rows, 9))
-        + chunk(b"IEND", b"")
-    )
-
-
-SCREEN_PNG = _png(*PNG_SIZE)
+SCREEN_PNG = png(*PNG_SIZE)
+TIME_STEPS = time_steps(*TIME_SCALE_RANGE)
 
 
 def _esr_bit(code: int) -> int:
@@ -882,7 +502,7 @@ class SimMSO2000(SimDevice):
         self._mutex = threading.RLock()
         self._learn_paths = frozenset(
             unit.long
-            for unit in _parse(self._learn_string())
+            for unit in parse(self._learn_string())
             if unit.long is not None and not unit.common
         )
 
@@ -914,7 +534,7 @@ class SimMSO2000(SimDevice):
         text = message.decode("latin-1").removesuffix("\n")
         with self._mutex:
             self._seq += 1
-            units = _parse(text)
+            units = parse(text)
             self._log(
                 "command",
                 seq=self._seq,
@@ -1103,14 +723,14 @@ class SimMSO2000(SimDevice):
     def _starts(text: str, long_text: str, prefix: str) -> bool:
         return text.startswith(prefix) or long_text.startswith(prefix)
 
-    def _execute(self, units: list[_Unit]) -> None:
+    def _execute(self, units: list[Unit]) -> None:
         replies: list[bytes] = []
         delay = 0.0
         applied: set[str] = set()
         for unit in units:
             try:
                 reply = self._run(unit)
-            except _Refused as refusal:
+            except Refused as refusal:
                 self._queue_event(refusal.code, refusal.text)
                 replies = []
                 break
@@ -1132,21 +752,19 @@ class SimMSO2000(SimDevice):
             ready_at = max(now + delay, self._quiet_until)
             self._replies.append((b";".join(replies) + b"\n", ready_at))
 
-    def _run(self, unit: _Unit) -> bytes | None:
+    def _run(self, unit: Unit) -> bytes | None:
         command = unit.command
         if command is None or (
             unit.suffix is not None and not 1 <= unit.suffix <= self.channel_count
         ):
-            raise _Refused(113, f"Undefined header; {unit.header.removesuffix('?')}")
+            raise Refused(113, f"Undefined header; {unit.header.removesuffix('?')}")
         handler = command.query if unit.query else command.set
         if handler is None:
             text = f"Command error; Command not allowed; {unit.header} "
-            raise _Refused(100, text)
+            raise Refused(100, text)
         method, *fixed = handler
         assert method is not None
-        reply = getattr(self, method)(
-            _Call(unit.args, unit.suffix, unit.header), *fixed
-        )
+        reply = getattr(self, method)(Call(unit.args, unit.suffix, unit.header), *fixed)
         if isinstance(reply, str):
             if unit.query and self.header and not unit.common:
                 reply = f":{unit.short} {reply}"
@@ -1162,7 +780,7 @@ class SimMSO2000(SimDevice):
         fits = longer <= MAX_SAMPLE_RATE * 10 * self.time_scale * (1 + 1e-9)
         return longer if fits else self.record_length
 
-    def _available(self, call: _Call) -> str:
+    def _available(self, call: Call) -> str:
         call.none()
         return ",".join(self._compositions())
 
@@ -1180,8 +798,8 @@ class SimMSO2000(SimDevice):
         points = max(0, min(self.data_stop, length) - self.data_start + 1)
         mode = "Sample" if self.acq_mode == "SAM" else "Average"
         wfid = (
-            f'"{ch.title()}, {state.coupling} coupling, {_si(state.scale, "V")}/div,'
-            f' {_si(self.time_scale, "s")}/div, {length} points, {mode} mode"'
+            f'"{ch.title()}, {state.coupling} coupling, {si(state.scale, "V")}/div,'
+            f' {si(self.time_scale, "s")}/div, {length} points, {mode} mode"'
         )
         delay = self.delay_time if self.delay_mode else 0.0
         fields = (
@@ -1194,20 +812,20 @@ class SimMSO2000(SimDevice):
             str(points),
             "Y",
             '"s"',
-            _nr3(10 * self.time_scale / length),
-            _nr3(delay - 5 * self.time_scale),
+            nr3(10 * self.time_scale / length),
+            nr3(delay - 5 * self.time_scale),
             "0",
             '"V"',
-            _nr3(state.scale / (25 if width == 1 else 6400)),
-            _nr3(0.0),
-            _nr3(state.offset),
+            nr3(state.scale / (25 if width == 1 else 6400)),
+            nr3(0.0),
+            nr3(state.offset),
             self.data_composition,
             str(length),
             str(round(state.bandwidth)),
         )
-        return dict(zip((name.upper() for name in _PREAMBLE), fields))
+        return dict(zip((name.upper() for name in PREAMBLE), fields))
 
-    def _off_source(self, call: _Call) -> None:
+    def _off_source(self, call: Call) -> None:
         """A waveform query on an off channel: no reply, and the scope hangs."""
         if not self.channels[self.data_source].on:
             self._queue_event(
@@ -1246,30 +864,30 @@ class SimMSO2000(SimDevice):
             f":ALI {int(self.alias)}",
             f":HARDC:INKS {int(self.ink_saver)}",
             f":SAV:IMAG:FILEF {self.image_format}",
-            f":HOR:SCA {_nr3(self.time_scale)}",
+            f":HOR:SCA {nr3(self.time_scale)}",
             f"RECO {self._actual_record()}",
             f"DEL:MOD {int(self.delay_mode)}",
-            f"TIM {_nr3(self.delay_time)}",
+            f"TIM {nr3(self.delay_time)}",
         ]
         units += [
             (":SEL:" if i == 0 else "") + f"{name} {int(chans[name].on)}"
             for i, name in enumerate(names)
         ]
         for node, value in (
-            ("PRO:GAIN", lambda s: _nr3(s.gain)),
-            ("BAN", lambda s: _nr3(s.bandwidth)),
+            ("PRO:GAIN", lambda s: nr3(s.gain)),
+            ("BAN", lambda s: nr3(s.bandwidth)),
             ("COUP", lambda s: s.coupling),
-            ("OFFS", lambda s: _nr3(s.offset)),
-            ("SCA", lambda s: _nr3(s.scale)),
+            ("OFFS", lambda s: nr3(s.offset)),
+            ("SCA", lambda s: nr3(s.scale)),
         ):
             units += [f":{name}:{node} {value(chans[name])}" for name in names]
         units += [f":TRIG:A:MOD {self.trigger_mode}", f"TYP {self.trigger_type}"]
         units += [
-            ("LEV:" if i == 0 else "") + f"{name} {_nr3(chans[name].trigger_level)}"
+            ("LEV:" if i == 0 else "") + f"{name} {nr3(chans[name].trigger_level)}"
             for i, name in enumerate(names)
         ]
         units += [
-            f":TRIG:A:HOLD:TIM {_nr3(self.holdoff)}",
+            f":TRIG:A:HOLD:TIM {nr3(self.holdoff)}",
             f":TRIG:A:EDGE:SOU {self.trigger_source}",
             f"SLO {self.slope}",
             f":DAT:ENC {self.data_encoding}",
@@ -1283,53 +901,53 @@ class SimMSO2000(SimDevice):
 
     # --- Handlers: common commands, status and the session -----------------------
 
-    def _idn(self, call: _Call) -> str:
+    def _idn(self, call: Call) -> str:
         call.none()
         return f"{MAKER},{self.model},{self.serial},{CONFIG_TOKEN} FV:{self.firmware} "
 
-    def _esr(self, call: _Call) -> str:
+    def _esr(self, call: Call) -> str:
         call.none()
         value, self.esr = self.esr, 0
         self._events_ready, self._events_pending = self._events_pending, []
         return str(value)
 
-    def _rst(self, call: _Call) -> None:
+    def _rst(self, call: Call) -> None:
         call.none()
         self._default_settings()
 
-    def _allev(self, call: _Call) -> str:
+    def _allev(self, call: Call) -> str:
         call.none()
         if self._events_ready:
             ready, self._events_ready = self._events_ready, []
             return ",".join(f'{code},"{text}"' for code, text in ready)
         return PENDING_EVENTS if self._events_pending else NO_EVENTS
 
-    def _set_header(self, call: _Call) -> None:
+    def _set_header(self, call: Call) -> None:
         self.header = call.switch()
 
-    def _header(self, call: _Call) -> str:
+    def _header(self, call: Call) -> str:
         call.none()
         return str(int(self.header))
 
-    def _set_lock(self, call: _Call) -> None:
+    def _set_lock(self, call: Call) -> None:
         self.lock = call.keyword("ALL", "NONe")
 
-    def _lock(self, call: _Call) -> str:
+    def _lock(self, call: Call) -> str:
         call.none()
         return self.lock
 
-    def _unlock(self, call: _Call) -> None:
+    def _unlock(self, call: Call) -> None:
         call.keyword("ALL")
         self.lock = "NON"
 
-    def _set_alias(self, call: _Call) -> None:
+    def _set_alias(self, call: Call) -> None:
         self.alias = call.switch()
 
-    def _alias(self, call: _Call) -> str:
+    def _alias(self, call: Call) -> str:
         call.none()
         return str(int(self.alias))
 
-    def _learn(self, call: _Call) -> str:
+    def _learn(self, call: Call) -> str:
         call.none()
         if self.header:
             raise self._not_modelled("SET? with headers on")
@@ -1337,140 +955,140 @@ class SimMSO2000(SimDevice):
 
     # --- Handlers: acquisition and trigger ---------------------------------------
 
-    def _set_acq_state(self, call: _Call) -> None:
+    def _set_acq_state(self, call: Call) -> None:
         self._set_running(call.switch(on="RUN", off="STOP"))
 
-    def _acq_state(self, call: _Call) -> str:
+    def _acq_state(self, call: Call) -> str:
         call.none()
         return str(int(self.running))
 
-    def _set_stop_after(self, call: _Call) -> None:
+    def _set_stop_after(self, call: Call) -> None:
         self.stop_after = call.keyword("RUNSTop", "SEQuence")
 
-    def _stop_after(self, call: _Call) -> str:
+    def _stop_after(self, call: Call) -> str:
         call.none()
         return self.stop_after
 
-    def _set_acq_mode(self, call: _Call) -> None:
+    def _set_acq_mode(self, call: Call) -> None:
         self.acq_mode = call.keyword("SAMple", "AVErage")
 
-    def _acq_mode(self, call: _Call) -> str:
+    def _acq_mode(self, call: Call) -> str:
         call.none()
         return self.acq_mode
 
-    def _set_numavg(self, call: _Call) -> None:
+    def _set_numavg(self, call: Call) -> None:
         count = call.integer()
         if count not in AVERAGE_COUNTS:
             raise call.refuse(222, "Data out of range")
         self.num_avg = count
 
-    def _numavg(self, call: _Call) -> str:
+    def _numavg(self, call: Call) -> str:
         call.none()
         return str(self.num_avg)
 
-    def _numacq(self, call: _Call) -> str:
+    def _numacq(self, call: Call) -> str:
         call.none()
         return str(self.numacq)
 
-    def _trigger_state(self, call: _Call) -> str:
+    def _trigger_state(self, call: Call) -> str:
         call.none()
         return self.trigger_state
 
-    def _set_trigger_type(self, call: _Call) -> None:
+    def _set_trigger_type(self, call: Call) -> None:
         self.trigger_type = call.keyword("EDGe", "LOGic", "PULSe", "BUS", "VIDeo")
 
-    def _trigger_type(self, call: _Call) -> str:
+    def _trigger_type(self, call: Call) -> str:
         call.none()
         return self.trigger_type
 
-    def _set_trigger_mode(self, call: _Call) -> None:
+    def _set_trigger_mode(self, call: Call) -> None:
         self.trigger_mode = call.keyword("AUTO", "NORMal")
 
-    def _trigger_mode(self, call: _Call) -> str:
+    def _trigger_mode(self, call: Call) -> str:
         call.none()
         return self.trigger_mode
 
-    def _set_trigger_source(self, call: _Call) -> None:
+    def _set_trigger_source(self, call: Call) -> None:
         self.trigger_source = call.keyword(*self.channel_names, "LINE")
 
-    def _trigger_source(self, call: _Call) -> str:
+    def _trigger_source(self, call: Call) -> str:
         call.none()
         return self.trigger_source
 
-    def _set_slope(self, call: _Call) -> None:
+    def _set_slope(self, call: Call) -> None:
         self.slope = call.keyword("RISe", "FALL")
 
-    def _slope(self, call: _Call) -> str:
+    def _slope(self, call: Call) -> str:
         call.none()
         return self.slope
 
-    def _set_holdoff(self, call: _Call) -> None:
+    def _set_holdoff(self, call: Call) -> None:
         low, high = HOLDOFF_RANGE
         self.holdoff = min(max(call.number(), low), high)
 
-    def _holdoff(self, call: _Call) -> str:
+    def _holdoff(self, call: Call) -> str:
         call.none()
-        return _nr3(self.holdoff)
+        return nr3(self.holdoff)
 
-    def _set_level(self, call: _Call) -> None:
+    def _set_level(self, call: Call) -> None:
         self.channels[call.channel].trigger_level = call.number()
 
-    def _level(self, call: _Call) -> str:
+    def _level(self, call: Call) -> str:
         call.none()
-        return _nr3(self.channels[call.channel].trigger_level)
+        return nr3(self.channels[call.channel].trigger_level)
 
     # --- Handlers: channels and the timebase -------------------------------------
 
-    def _set_select(self, call: _Call) -> None:
+    def _set_select(self, call: Call) -> None:
         self.channels[call.channel].on = call.switch()
 
-    def _select(self, call: _Call) -> str:
+    def _select(self, call: Call) -> str:
         call.none()
         return str(int(self.channels[call.channel].on))
 
-    def _set_scale(self, call: _Call) -> None:
+    def _set_scale(self, call: Call) -> None:
         state = self.channels[call.channel]
         low, high = (v / state.gain for v in VOLTS_RANGE)
-        state.scale = min(max(_truncate(call.number()), low), high)
+        state.scale = min(max(truncate(call.number()), low), high)
 
-    def _scale(self, call: _Call) -> str:
+    def _scale(self, call: Call) -> str:
         call.none()
-        return _nr3(self.channels[call.channel].scale)
+        return nr3(self.channels[call.channel].scale)
 
-    def _set_offset(self, call: _Call) -> None:
+    def _set_offset(self, call: Call) -> None:
         self.channels[call.channel].offset = call.number()
 
-    def _offset(self, call: _Call) -> str:
+    def _offset(self, call: Call) -> str:
         call.none()
-        return _nr3(self.channels[call.channel].offset)
+        return nr3(self.channels[call.channel].offset)
 
-    def _set_coupling(self, call: _Call) -> None:
+    def _set_coupling(self, call: Call) -> None:
         self.channels[call.channel].coupling = call.keyword("AC", "DC", "GND")
 
-    def _coupling(self, call: _Call) -> str:
+    def _coupling(self, call: Call) -> str:
         call.none()
         return self.channels[call.channel].coupling
 
-    def _set_gain(self, call: _Call) -> None:
+    def _set_gain(self, call: Call) -> None:
         gain = call.number()
         if gain <= 0:
             raise call.refuse(222, "Data out of range")
         self.channels[call.channel].gain = gain
 
-    def _gain(self, call: _Call) -> str:
+    def _gain(self, call: Call) -> str:
         call.none()
-        return _nr3(self.channels[call.channel].gain)
+        return nr3(self.channels[call.channel].gain)
 
-    def _probe_type(self, call: _Call) -> str:
+    def _probe_type(self, call: Call) -> str:
         call.none()
         return f'"{self.channels[call.channel].probe_type}"'
 
-    def _set_bandwidth(self, call: _Call) -> None:
+    def _set_bandwidth(self, call: Call) -> None:
         state = self.channels[call.channel]
         given = call.one().upper()
-        if given in _spellings("TWEnty"):
+        if given in spellings("TWEnty"):
             state.bandwidth = TWENTY_MHZ
-        elif given in _spellings("FULl"):
+        elif given in spellings("FULl"):
             state.bandwidth = self.bandwidth_hz
         else:
             value = call.number()
@@ -1479,35 +1097,35 @@ class SimMSO2000(SimDevice):
             split = math.sqrt(TWENTY_MHZ * self.bandwidth_hz)
             state.bandwidth = TWENTY_MHZ if value < split else self.bandwidth_hz
 
-    def _bandwidth(self, call: _Call) -> str:
+    def _bandwidth(self, call: Call) -> str:
         call.none()
-        return _nr3(self.channels[call.channel].bandwidth)
+        return nr3(self.channels[call.channel].bandwidth)
 
-    def _set_time_scale(self, call: _Call) -> None:
+    def _set_time_scale(self, call: Call) -> None:
         value = call.number()
         if value <= 0:
             raise call.refuse(222, "Data out of range")
-        self.time_scale = min(_TIME_STEPS, key=lambda s: abs(math.log(s / value)))
+        self.time_scale = min(TIME_STEPS, key=lambda s: abs(math.log(s / value)))
 
-    def _time_scale(self, call: _Call) -> str:
+    def _time_scale(self, call: Call) -> str:
         call.none()
-        return _nr3(self.time_scale)
+        return nr3(self.time_scale)
 
-    def _set_delay_mode(self, call: _Call) -> None:
+    def _set_delay_mode(self, call: Call) -> None:
         self.delay_mode = call.switch()
 
-    def _delay_mode(self, call: _Call) -> str:
+    def _delay_mode(self, call: Call) -> str:
         call.none()
         return str(int(self.delay_mode))
 
-    def _set_delay_time(self, call: _Call) -> None:
+    def _set_delay_time(self, call: Call) -> None:
         self.delay_time = call.number()
 
-    def _delay_time(self, call: _Call) -> str:
+    def _delay_time(self, call: Call) -> str:
         call.none()
-        return _nr3(self.delay_time)
+        return nr3(self.delay_time)
 
-    def _set_record_length(self, call: _Call) -> None:
+    def _set_record_length(self, call: Call) -> None:
         # The learn string writes the actual length, so it is accepted back.
         nominal = {100_000: 100_000, 125_000: 100_000}
         nominal |= {1_000_000: 1_000_000, 1_250_000: 1_000_000}
@@ -1516,74 +1134,74 @@ class SimMSO2000(SimDevice):
             raise call.refuse(222, "Data out of range")
         self.record_length = nominal[given]
 
-    def _record_length(self, call: _Call) -> str:
+    def _record_length(self, call: Call) -> str:
         call.none()
         return str(self._actual_record())
 
     # --- Handlers: waveform transfer ---------------------------------------------
 
-    def _set_source(self, call: _Call) -> None:
+    def _set_source(self, call: Call) -> None:
         self.data_source = call.keyword(*self.channel_names)
 
-    def _source(self, call: _Call) -> str:
+    def _source(self, call: Call) -> str:
         call.none()
         return self.data_source
 
-    def _set_composition(self, call: _Call) -> None:
+    def _set_composition(self, call: Call) -> None:
         self.data_composition = call.keyword(
             "COMPOSITE_YT", "COMPOSITE_ENV", "SINGULAR_YT"
         )
 
-    def _composition(self, call: _Call) -> str:
+    def _composition(self, call: Call) -> str:
         call.none()
         return self.data_composition
 
-    def _set_resolution(self, call: _Call) -> None:
+    def _set_resolution(self, call: Call) -> None:
         self.data_resolution = call.keyword("FULL", "REDUced")
 
-    def _resolution(self, call: _Call) -> str:
+    def _resolution(self, call: Call) -> str:
         call.none()
         return self.data_resolution
 
-    def _set_encoding(self, call: _Call) -> None:
+    def _set_encoding(self, call: Call) -> None:
         self.data_encoding = call.keyword("RIBinary")
 
-    def _encoding(self, call: _Call) -> str:
+    def _encoding(self, call: Call) -> str:
         call.none()
         return self.data_encoding
 
-    def _set_width(self, call: _Call) -> None:
+    def _set_width(self, call: Call) -> None:
         width = call.integer()
         if width not in (1, 2):
             raise call.refuse(222, "Data out of range")
         self.data_width = width
 
-    def _width(self, call: _Call) -> str:
+    def _width(self, call: Call) -> str:
         call.none()
         return str(self.data_width)
 
-    def _set_start(self, call: _Call) -> None:
+    def _set_start(self, call: Call) -> None:
         self.data_start = self._point(call)
 
-    def _start(self, call: _Call) -> str:
+    def _start(self, call: Call) -> str:
         call.none()
         return str(self.data_start)
 
-    def _set_stop(self, call: _Call) -> None:
+    def _set_stop(self, call: Call) -> None:
         self.data_stop = self._point(call)
 
-    def _stop(self, call: _Call) -> str:
+    def _stop(self, call: Call) -> str:
         call.none()
         return str(self.data_stop)
 
     @staticmethod
-    def _point(call: _Call) -> int:
+    def _point(call: Call) -> int:
         point = call.integer()
         if point < 1:
             raise call.refuse(222, "Data out of range")
         return point
 
-    def _preamble(self, call: _Call, name: str | None) -> str:
+    def _preamble(self, call: Call, name: str | None) -> str:
         call.none()
         self._off_source(call)
         fields = self._preamble_fields(self.data_source)
@@ -1593,7 +1211,7 @@ class SimMSO2000(SimDevice):
             raise self._not_modelled("WFMOutpre? with headers on")
         return ";".join(fields.values())
 
-    def _wavfrm(self, call: _Call) -> bytes:
+    def _wavfrm(self, call: Call) -> bytes:
         call.none()
         self._off_source(call)
         if self.header:
@@ -1617,21 +1235,21 @@ class SimMSO2000(SimDevice):
 
     # --- Handlers: screen images -------------------------------------------------
 
-    def _set_image_format(self, call: _Call) -> None:
+    def _set_image_format(self, call: Call) -> None:
         self.image_format = call.keyword("PNG", "BMP", "TIFf")
 
-    def _image_format(self, call: _Call) -> str:
+    def _image_format(self, call: Call) -> str:
         call.none()
         return self.image_format
 
-    def _set_ink_saver(self, call: _Call) -> None:
+    def _set_ink_saver(self, call: Call) -> None:
         self.ink_saver = call.switch()
 
-    def _ink_saver(self, call: _Call) -> str:
+    def _ink_saver(self, call: Call) -> str:
         call.none()
         return str(int(self.ink_saver))
 
-    def _hardcopy(self, call: _Call) -> bytes:
+    def _hardcopy(self, call: Call) -> bytes:
         call.keyword("START")
         if self.image_format != "PNG":
             raise self._not_modelled(f"HARDCopy START in {self.image_format}")
