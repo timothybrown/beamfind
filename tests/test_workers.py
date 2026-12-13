@@ -34,7 +34,7 @@ from beamfind.transports.base import (
     Transport,
     TransportError,
 )
-from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
+from beamfind.transports.usbtmc import MIN_TIMEOUT_MS, StbMode, UsbtmcTransport
 from beamfind.workers import (
     CLEANUP_S,
     Authority,
@@ -2228,9 +2228,139 @@ async def test_direct_refuses_request_and_raw_forms(make_bench):
         ('SETUP:RESTORE "OUTPUT ON"', "setup.restore"),
     ):
         parsed = parse(catalog, text)
-        with pytest.raises(Refused):
+        form = catalog.entry(entry_id).set
+        with pytest.raises(Refused) as refused:
             await bench.run(lambda ctx, p=parsed: ctx.direct(p))
-        catalog.entry(entry_id).set.internal = None
+        assert refused.value.reason == form.internal  # its own reason, first
+        form.internal = None
         with pytest.raises(Refused, match="only the driver's own sequences send it"):
             await bench.run(lambda ctx, p=parsed: ctx.direct(p))
     assert bench.transport.sent == []
+
+
+# How a request's read is bounded (fix round 1)
+
+FLOOR_S = MIN_TIMEOUT_MS / 1000  # the kernel's shortest timeout: every read's floor
+
+
+def send_after(seen: dict, read):
+    """A sequence that runs ``read``, records how its ambiguous I/O left things, then
+    tries a write: after ambiguous I/O nothing more may be sent on the descriptor."""
+
+    def sequence(ctx) -> None:
+        try:
+            seen["value"] = read(ctx)
+        except AmbiguousIO as e:
+            seen["ambiguous"] = str(e)
+            seen["poisoned"] = ctx.transport.poisoned
+            seen["past_deadline"] = ctx.clock() - ctx.deadline
+        try:
+            ctx.send("source.voltage", {"volts": 1})
+        except TransportError as e:
+            seen["send"] = str(e)
+
+    return sequence
+
+
+async def test_a_read_ends_by_the_sequences_deadline_give_or_take_the_floor(
+    make_bench,
+):
+    """Ruled (the transport is unchanged): an override never stretches a read past
+    the sequence's deadline, except by the kernel's 100 ms minimum timeout, the floor
+    every read has, the 2230's included. A reply that begins 50 ms before a 10 s
+    sequence's deadline and ends 30 ms after it is read whole; one whose end comes
+    later is ambiguous: the transport is poisoned and nothing more is sent."""
+    begins = (b"4", False, 10.0 - 0.05)
+    timing: dict = {}
+    script = {b"SLOW:READING?\n": [begins, (b"2\n", True, 10.0 + 0.03)]}
+    bench, _, _ = scripted_bench(make_bench, script)
+    read = timed_read(timing, deadline_s=30.0)
+    assert await bench.run(read, writes=False, deadline_s=10.0) == "42"
+    assert 0 < timing["past_deadline"] <= FLOOR_S
+
+    seen: dict = {}
+    script = {b"SLOW:READING?\n": [begins, (b"2\n", True, 10.0 + 0.2)]}
+    bench, device, _ = scripted_bench(make_bench, script)
+    read_late = lambda ctx: ctx.query("slow.reading", deadline_s=30.0)
+    await bench.run(send_after(seen, read_late), deadline_s=10.0)
+    assert "the reply didn't come in time" in seen["ambiguous"]
+    assert seen["poisoned"] is True
+    assert 0 < seen["past_deadline"] <= FLOOR_S
+    assert "needs recovery after ambiguous I/O" in seen["send"]
+    assert device.received == [b"SLOW:READING?\n"]
+
+
+def capture_catalog(**changes: object) -> Catalog:
+    """answer_catalog with ``changes`` to image.capture's form."""
+    entries = json.loads(json.dumps(ANSWER_ENTRIES))
+    [image] = [e for e in entries if e["id"] == "image.capture"]
+    image["set"] |= changes
+    return answer_catalog(entries)
+
+
+async def test_a_request_is_read_within_its_forms_byte_cap(make_bench):
+    """image.capture capped at 64 bytes: a reply of exactly 64 is read; one byte
+    over, read to its end, is refused as over the cap with nothing left unread, so
+    the descriptor stays usable; more than that is cut off at the cap, ambiguous,
+    and nothing more is sent. (With the default 65,536-byte cap, all three would
+    be read.)"""
+    catalog = capture_catalog(max_bytes=64)
+    bench, _, _ = scripted_bench(
+        make_bench, {b"HARDCOPY START\n": [(PNG[:63] + b"\n", True)]}, catalog
+    )
+    assert await bench.run(capture) == PNG[:63]
+
+    bench, device, _ = scripted_bench(
+        make_bench, {b"HARDCOPY START\n": [(PNG[:64] + b"\n", True)]}, catalog
+    )
+    with pytest.raises(ContractViolation, match="65 bytes is over its 64-byte cap"):
+        await bench.run(capture)
+    assert bench.transport.poisoned is False
+    assert device.received == [b"HARDCOPY START\n"]
+
+    seen: dict = {}
+    over = {b"HARDCOPY START\n": [(PNG + b"\n", True)]}
+    bench, device, _ = scripted_bench(make_bench, over, catalog)
+    await bench.run(send_after(seen, capture))
+    assert "over 64 bytes with no end of message" in seen["ambiguous"]
+    assert seen["poisoned"] is True
+    assert "needs recovery after ambiguous I/O" in seen["send"]
+    assert device.received == [b"HARDCOPY START\n"]
+
+
+async def test_a_request_waits_its_forms_own_deadline(make_bench):
+    """image.capture's form allows 10 s: with no override, a reply 5 s away (past
+    the 2 s a form gets by default) is read."""
+    timing: dict = {}
+
+    def timed_capture(ctx) -> bytes:
+        start = ctx.clock()
+        try:
+            return capture(ctx)
+        finally:
+            timing["waited"] = ctx.clock() - start
+
+    reply = {b"HARDCOPY START\n": [(PNG + b"\n", True, 5.0)]}
+    bench, _, _ = scripted_bench(make_bench, reply)
+    assert await bench.run(timed_capture) == PNG
+    assert 5.0 <= timing["waited"] <= 5.1
+
+
+@pytest.mark.parametrize(
+    "transfers",
+    [
+        [(PNG + b"\n", True, 15.0)],  # after the form's 10 s
+        [(PNG[:100], False)],  # stops partway, with no end of message
+        [(b"", True)],  # a zero-length transfer
+    ],
+    ids=["timed-out", "partway", "zero-length"],
+)
+async def test_after_a_failed_request_read_nothing_more_is_sent(make_bench, transfers):
+    """A request whose read times out, stops partway or comes back empty leaves
+    the transport poisoned: the next send in the sequence is refused, unsent."""
+    seen: dict = {}
+    bench, device, _ = scripted_bench(make_bench, {b"HARDCOPY START\n": transfers})
+    await bench.run(send_after(seen, capture))
+    assert "value" not in seen and seen["poisoned"] is True
+    assert "needs recovery after ambiguous I/O" in seen["send"]
+    assert device.received == [b"HARDCOPY START\n"]
