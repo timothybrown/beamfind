@@ -57,6 +57,31 @@ class ContractViolation(TransportError):
     """
 
 
+_REFUSAL_KINDS = {"?>": "command error", "!>": "execution error"}
+
+
+class InstrumentRefused(TransportError):
+    """The instrument answered a line with an error prompt, and didn't carry it out.
+
+    ``?>`` is a command error: the line wasn't understood. ``!>`` is an execution
+    error: it was understood, but couldn't be done, such as an argument out of range
+    (bench, 2026-12-13). The prompt ended the reply, so the link is still in step and
+    the transport is never poisoned by it. ``lines`` are any lines before the prompt.
+    """
+
+    def __init__(
+        self, command: str, prompt: Literal["?>", "!>"], lines: tuple[str, ...] = ()
+    ):
+        self.command = command
+        self.prompt = prompt
+        self.lines = tuple(lines)
+        self.kind = _REFUSAL_KINDS[prompt]
+        message = f"{command!r} was refused with {prompt}, a {self.kind}"
+        if self.lines:
+            message += f", after {' / '.join(self.lines)!r}"
+        super().__init__(message)
+
+
 class Transport(Protocol):
     """One open connection to one instrument, used by one worker thread.
 
