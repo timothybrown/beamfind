@@ -17,7 +17,7 @@ import threading
 import anyio
 import pytest
 import test_server as srv
-from conftest import power_on_notices
+from conftest import LIMITS_2220, WIRING_2220, power_on_notices
 from mcp import Client
 from test_server import (
     INTERNAL,
@@ -1643,6 +1643,9 @@ UNTESTED_2230 = (
     " you turn on. If it works, or if you hit a bug, please say so at"
     " github.com/timothybrown/beamfind/issues."
 )
+UNTESTED_2220 = UNTESTED_2230.replace(
+    "2230-30-1 on firmware 1.16-1.04", "2220-30-1 on firmware 1.01-1.20"
+)
 FIRST_NOTES = [f"supply: {note}" for note in [UNTESTED_2230, *STAND_INS]]
 # The Output Recall note, which every unit of the family will carry once per
 # connection: the same text on each, at its real length.
@@ -1662,6 +1665,111 @@ COMPACT_ORDER = [
     "notices",
     "more",
 ]
+
+
+async def test_the_untested_notice_shows_in_its_four_places(
+    example_config, unit_config, clock, session
+):
+    unit = unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
+    sim = Sim2230(model="2220-30-1", firmware="1.01-1.20", clock=clock.monotonic)
+    built = App(
+        example_config.model_copy(update={"units": {"supply": unit}}),
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode="legacy") as c:
+            settings = {"channels": {"CH1": {"volts": 5.0, "amps": 0.2}}}
+            first = await c.call_tool("supply_configure", settings)
+            later = await c.call_tool("supply_configure", settings)
+            status = await c.call_tool("supply_status")
+            bench = await c.call_tool("bench_status")
+            preview_args = {"channels": ["CH1"]}
+            previews = [
+                await c.call_tool("supply_preview_output_on", preview_args)
+                for _ in range(2)
+            ]
+            on = await c.call_tool("supply_output_on", on_args())
+    for result in (first, later, status, on, *previews):
+        assert not result.is_error, text(result)
+    assert status.structured_content["notices"].count(UNTESTED_2220) == 1
+    assert unit_status(bench)["notices"].count(UNTESTED_2220) == 1
+    assert first.structured_content["notes"].count(UNTESTED_2220) == 1
+    assert UNTESTED_2220 not in later.structured_content["notes"]
+    assert UNTESTED_2220 not in on.structured_content["notes"]
+    for preview in previews:
+        assert preview.structured_content["notes"].count(UNTESTED_2220) == 1
+
+
+async def test_the_bench_checked_unit_has_no_untested_notice(
+    example_config, clock, session
+):
+    sim = Sim2230(model="2230-30-1", firmware="1.15-1.03", clock=clock.monotonic)
+    built = App(
+        example_config,
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode="legacy") as c:
+            first = await c.call_tool(
+                "supply_configure", {"channels": {"CH1": {"volts": 5.0, "amps": 0.2}}}
+            )
+            status = await c.call_tool("supply_status")
+            bench = await c.call_tool("bench_status")
+            preview = await c.call_tool(
+                "supply_preview_output_on", {"channels": ["CH1"]}
+            )
+            on = await c.call_tool("supply_output_on", on_args())
+    for result in (first, status, bench, preview, on):
+        assert not result.is_error, text(result)
+    unit = unit_status(bench)
+    notes = [
+        *status.structured_content["notices"],
+        *unit["notices"],
+        *(
+            note
+            for result in (first, status, bench, preview, on)
+            for note in result.structured_content["notes"]
+        ),
+    ]
+    assert not any("Not yet checked on a bench:" in note for note in notes)
+    assert (unit["model"], unit["firmware"]) == ("2230-30-1", "1.15-1.03")
+
+
+async def test_status_shows_the_model_and_firmware(example_config, clock, session):
+    sim = Sim2230(model="2230G-30-1", firmware="1.16-1.04", clock=clock.monotonic)
+    sim.gone = True
+    built = App(
+        example_config,
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode="legacy") as c:
+            before = await c.call_tool("bench_status")
+            sim.gone = False
+            status = await c.call_tool("supply_status")
+            bench = await c.call_tool("bench_status")
+            sim.gone = True
+            gone = await c.call_tool("supply_status")
+            after = await c.call_tool("bench_status")
+    assert not status.is_error, text(status)
+    assert gone.is_error
+    for shown in (status.structured_content, unit_status(bench)):
+        assert (shown["model"], shown["firmware"]) == ("2230G-30-1", "1.16-1.04")
+    for result in (before, after):
+        shown = unit_status(result)
+        assert (shown["model"], shown["firmware"]) == (None, None)
 
 
 def unchecked_firmware(monkeypatch, built: App, notes: list[str] = STAND_INS) -> None:
@@ -1718,7 +1826,7 @@ async def test_a_compact_bench_status_summary_keeps_the_connection_notes(
     full = BenchStatus.model_validate(status.structured_content)
     assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact
     summary = json.loads(text(status))
-    assert list(summary) == COMPACT_ORDER
+    assert list(summary) == [*COMPACT_ORDER, "unit_identities"]
     assert summary["notes"] == FIRST_NOTES
     notices = summary["unit_notices"]["supply"]
     assert notices == unit_status(status)["notices"]  # as text, since they fit
@@ -1749,7 +1857,7 @@ async def test_a_first_bench_status_on_two_untested_supplies_keeps_what_matters(
     assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact
     summary_text = text(status)
     summary = json.loads(summary_text)  # whole, not cut
-    assert list(summary) == COMPACT_ORDER
+    assert list(summary) == [*COMPACT_ORDER, "unit_identities"]
     assert [u["name"] for u in summary["units"]] == ["psa", "psb"]
     for unit in summary["units"]:
         assert (unit["health"], unit["outputs"]) == ("ok", ALL_OFF)
@@ -1771,6 +1879,8 @@ def unit_status_of(name: str, notices: list[str]) -> UnitStatus:
     return UnitStatus(
         name=name,
         driver="keithley2230",
+        model="2230-30-1",
+        firmware="1.15-1.03",
         connected=True,
         health=Health.OK,
         health_reason="identified at start-up",
@@ -1812,7 +1922,7 @@ def test_a_compact_bench_status_gives_notice_counts_before_dropping_notes():
     units = [unit_status_of(name, long_notices) for name in ("psa", "psb")]
     notes = ["psa and psb: a note for the connection"]
     summary = json.loads(bench_status_of(units, notes).summary())
-    assert list(summary) == COMPACT_ORDER
+    assert list(summary) == [*COMPACT_ORDER, "unit_identities"]
     assert summary["unit_notices"] == {"psa": 3, "psb": 3}
     assert summary["notes"] == notes
     cut = bench_status_of(units, ["psa: " + "y" * 2500]).summary()
@@ -2089,8 +2199,9 @@ async def test_bench_status_reports_a_journal_it_cant_read(app, session, monkeyp
 
 
 def test_bench_status_summary_is_bounded():
+    notices = ["a standing notice"]
     status = BenchStatus(
-        units=[],
+        units=[unit_status_of("supply", notices)],
         leases=[],
         grants=[],
         incomplete=[],
@@ -2102,7 +2213,22 @@ def test_bench_status_summary_is_bounded():
     )
     summary = status.summary()
     assert len(summary) <= SUMMARY_MAX
-    assert json.loads(summary)["journal_diagnostics"] == 1
+    shown = json.loads(summary)
+    assert shown["journal_diagnostics"] == 1
+    assert shown["units"][0]["outputs"] == ALL_OFF
+    assert shown["unit_identities"]["supply"] == {
+        "model": "2230-30-1",
+        "firmware": "1.15-1.03",
+    }
+    # Add enough note text that the compact form with identities no longer fits.
+    status.notes = ["y" * (SUMMARY_MAX - len(summary) + 1)]
+    summary = status.summary()
+    assert len(summary) <= SUMMARY_MAX
+    shown = json.loads(summary)
+    assert list(shown) == COMPACT_ORDER
+    assert shown["notes"] == status.notes
+    assert shown["unit_notices"]["supply"] == notices
+    assert shown["units"][0]["outputs"] == ALL_OFF
 
 
 def test_bench_safe_summary_shows_unknown_as_unknown():

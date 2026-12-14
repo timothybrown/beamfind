@@ -197,9 +197,8 @@ def _problems(error: ValidationError) -> str:
 
 def _summary(model: ToolResult, *compacts: Callable[[], dict]) -> str:
     """The model's JSON if it fits in SUMMARY_MAX, else the first of ``compacts``
-    that fits, each shorter than the one before; cut at SUMMARY_MAX only if even the
-    last doesn't fit. Each puts what must never be cut off first, in priority
-    order."""
+    that fits. Cut at SUMMARY_MAX only if none fits. Each compact starts with the
+    fields that must survive a cut."""
     text = model.model_dump_json()
     if len(text) <= SUMMARY_MAX:
         return text
@@ -280,6 +279,10 @@ class IncompleteOperation(Operation):
 class UnitStatus(BaseModel):
     name: str
     driver: str
+    model: str | None = Field(description="The model read when identifying the unit")
+    firmware: str | None = Field(
+        description="The firmware read when identifying the unit"
+    )
     connected: bool
     health: Health
     health_reason: str | None
@@ -343,19 +346,23 @@ class BenchStatus(ToolResult):
 
     def summary(self) -> str:
         """Its JSON if that fits; else the compact form, with each unit's notices
-        as text, or if that doesn't fit, as counts (``_compact``)."""
+        as text, or if that doesn't fit, as counts (``_compact``). Include model
+        and firmware when there is room after the other fields."""
         return _summary(
             self,
+            lambda: self._compact(notice_texts=True, show_identities=True),
             lambda: self._compact(notice_texts=True),
+            lambda: self._compact(notice_texts=False, show_identities=True),
             lambda: self._compact(notice_texts=False),
         )
 
-    def _compact(self, *, notice_texts: bool) -> dict:
+    def _compact(self, *, notice_texts: bool, show_identities: bool = False) -> dict:
         """In priority order, so a cut at SUMMARY_MAX takes the least: each unit's
         bounded fields; the incomplete operations, grants and leases; the count of
         the journal's problems; the notes, such as a connection's one-time notes;
-        each unit's notices, as text or counts; the service's own notice count."""
-        return {
+        each unit's notices, as text or counts; the service's own notice count;
+        then each identified unit's model and firmware if they fit."""
+        compact = {
             "units": [
                 {
                     "name": u.name,
@@ -389,6 +396,13 @@ class BenchStatus(ToolResult):
             "notices": len(self.notices),
             "more": "the structured result has every field",
         }
+        if show_identities:
+            compact["unit_identities"] = {
+                u.name: {"model": u.model, "firmware": u.firmware}
+                for u in self.units
+                if u.model is not None
+            }
+        return compact
 
 
 class LogArgs(ToolInput):
@@ -614,6 +628,7 @@ def _unit_status(
 ) -> UnitStatus:
     """One unit, from its cached state alone."""
     state = app.workers[name].state
+    identity = state.identity
     remote, remote_since = _remote(app, name, taken_back)
     driver = app.drivers[name]
     snapshot = _copied(state.snapshot)
@@ -625,6 +640,8 @@ def _unit_status(
     return UnitStatus(
         name=name,
         driver=driver.model,
+        model=None if identity is None else identity.row.idn_model,
+        firmware=None if identity is None else identity.firmware,
         connected=state.connected,
         health=state.health,
         health_reason=state.health_reason,

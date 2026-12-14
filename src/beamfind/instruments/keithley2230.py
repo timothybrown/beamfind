@@ -163,6 +163,7 @@ from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
+    UNTESTED,
     Health,
     Priority,
     Route,
@@ -503,6 +504,10 @@ class ChannelStatus(BaseModel):
 
 
 class SupplyStatus(ToolResult):
+    model: str | None = Field(description="The model read when identifying the unit")
+    firmware: str | None = Field(
+        description="The firmware read when identifying the unit"
+    )
     observed_at: float = Field(description="When it was read (Unix time)")
     master: bool | None = Field(description="The master output switch")
     posetup: str | None = Field(description="SYSTem:POSetup: RCL0 or RST")
@@ -3372,6 +3377,11 @@ class Keithley2230(Driver):
         finally:
             self._store(ctx, snap)
         problems, live, held, _ = self._on_problems(snap, channels, None, None)
+        notes = _found_notes(found)
+        identity = ctx.unit.identity
+        notice = None if identity is None else self.untested(identity)
+        if notice is not None:
+            notes.insert(0, notice)
         return PreviewOnResult(
             expect={
                 name: Expect(volts=volts, amps=amps)
@@ -3380,7 +3390,7 @@ class Keithley2230(Driver):
             timer_s=self.unit.timer_default_s,
             will_go_live=live,
             blocked=problems,
-            notes=_found_notes(found),
+            notes=notes,
         )
 
     def _check_live(
@@ -3997,7 +4007,10 @@ class Keithley2230(Driver):
             # queue is drained now.
             self._clear(ctx, "connect-errors")
             self._clear(ctx, "cap-errors")
+        identity = ctx.unit.identity
         return SupplyStatus(
+            model=None if identity is None else identity.row.idn_model,
+            firmware=None if identity is None else identity.firmware,
             observed_at=snap["observed_at"],
             master=snap["master"],
             posetup=snap["posetup"],
@@ -4099,6 +4112,11 @@ class Keithley2230(Driver):
             lambda ctx: self._preview(ctx, channels),
             writes=False,
         )
+        # If the worker also delivered this notice as the first connection note,
+        # keep that copy in place with the other connection notes.
+        notes = result.notes
+        if notes and notes[0].startswith(UNTESTED) and notes[0] in notes[1:]:
+            del notes[notes.index(notes[0], 1)]
         return self._within_grant(call, result)
 
     def _within_grant(

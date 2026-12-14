@@ -260,6 +260,20 @@ async def test_typed_tools_refuse_ch3_before_queueing(
 # The preview (brief: preview_output_on)
 
 
+async def test_the_owners_model_on_other_firmware_is_untested(make_rig):
+    rig = make_rig(model="2230-30-1", firmware="1.16-1.04")
+    await rig.initialize()
+    args = {"channels": ["CH1"]}
+    first = await call(rig, "preview_output_on", args)
+    notice = next(note for note in first.notes if note.startswith("Not yet checked"))
+    assert "this unit is model 2230-30-1 on firmware 1.16-1.04" in notice
+    assert first.notes.count(notice) == 1
+    panel_on(rig.sim, "CH1")
+    blocked = await call(rig, "preview_output_on", args)
+    assert blocked.blocked
+    assert blocked.notes.count(notice) == 1
+
+
 async def test_preview_lists_every_channel_that_would_go_live(make_rig):
     rig = await ready(make_rig)
     rig.sim.panel_enable("CH3", True)
