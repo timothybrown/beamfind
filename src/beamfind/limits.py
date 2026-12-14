@@ -1,0 +1,191 @@
+"""Declare channel limits and compare changes to their configured values."""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from math import isfinite
+from types import MappingProxyType
+from typing import Final, Literal
+
+NONE: Final = "none"
+type PolicyValue = float | str | bool
+type ChannelPolicy = Mapping[str, PolicyValue]
+
+
+class FieldKind(StrEnum):
+    CEILING = "ceiling"
+    FLOOR = "floor"
+    CAP = "cap"
+    FIXED = "fixed"
+
+
+@dataclass(frozen=True)
+class LimitField:
+    name: str
+    kind: FieldKind
+    minimum: float | None = None
+    needs_numeric: tuple[str, ...] = ()
+    words: tuple[str, ...] = ()
+
+
+class LimitsError(ValueError):
+    """A limit spelling or change that the instrument's policy refuses."""
+
+
+@dataclass(frozen=True)
+class LimitsModel:
+    fields: tuple[LimitField, ...]
+    caps: frozenset[str]
+    cross_check: Callable[[ChannelPolicy], str | None] | None = None
+
+    def parse(self, channel: str, table: Mapping[str, object]) -> ChannelPolicy:
+        """Read a bench file table, defaulting omitted supported caps to false."""
+        return self._parse_full(channel, table, require_caps=False)
+
+    def parse_partial(
+        self, channel: str, table: Mapping[str, object]
+    ) -> dict[str, PolicyValue]:
+        """Validate the fields supplied in a lower before merging them."""
+        fields = {field.name: field for field in self.fields}
+        partial: dict[str, PolicyValue] = {}
+        for name, value in table.items():
+            path = f"{channel}.{name}"
+            field = fields.get(name)
+            if field is None:
+                raise LimitsError(f"{path}: unknown limit field")
+            if field.kind is FieldKind.CAP and name not in self.caps:
+                raise LimitsError(f"{path}: this instrument has no such cap")
+            partial[name] = _parse_value(path, field, value)
+        return partial
+
+    def parse_complete(
+        self, channel: str, table: Mapping[str, object]
+    ) -> ChannelPolicy:
+        """Read a raise's before or after table, requiring every supported field."""
+        return self._parse_full(channel, table, require_caps=True)
+
+    def merge(
+        self, channel: str, policy: ChannelPolicy, partial: Mapping[str, PolicyValue]
+    ) -> ChannelPolicy:
+        """Apply changes to a copy and validate the resulting channel policy."""
+        return self.parse_complete(channel, {**policy, **partial})
+
+    def _parse_full(
+        self, channel: str, table: Mapping[str, object], *, require_caps: bool
+    ) -> ChannelPolicy:
+        values = self.parse_partial(channel, table)
+        for field in self.fields:
+            if field.name in values:
+                continue
+            if field.kind is FieldKind.CAP:
+                if field.name not in self.caps:
+                    continue
+                if not require_caps:
+                    values[field.name] = False
+                    continue
+            raise LimitsError(f"{channel}.{field.name}: field required")
+
+        for field in self.fields:
+            if field.kind is FieldKind.CAP and values.get(field.name) is True:
+                for dependency in field.needs_numeric:
+                    if not isinstance(values.get(dependency), float):
+                        raise LimitsError(
+                            f"{channel}.{field.name}: a cap needs a number for {dependency}"
+                        )
+
+        policy = MappingProxyType(values)
+        if self.cross_check is not None:
+            error = self.cross_check(policy)
+            if error is not None:
+                raise LimitsError(f"{channel}: {error}")
+        return policy
+
+    def direction(
+        self, field: str, old: PolicyValue, new: PolicyValue
+    ) -> Literal["tighter", "looser", "same", "changed"]:
+        """Compare parsed values, treating an unbounded limit as the loosest."""
+        kind = next((item.kind for item in self.fields if item.name == field), None)
+        if kind is None:
+            raise LimitsError(f"{field}: unknown limit field")
+        if old == new:
+            return "same"
+        if kind is FieldKind.FIXED:
+            return "changed"
+        if kind is FieldKind.CAP:
+            return "tighter" if new is True else "looser"
+        if old == NONE:
+            return "tighter"
+        if new == NONE:
+            return "looser"
+        if isinstance(old, str) or isinstance(new, str):
+            raise LimitsError(f'{field}: expected a number or "none"')
+        if kind is FieldKind.CEILING:
+            return "tighter" if new < old else "looser"
+        return "tighter" if new > old else "looser"
+
+
+def _parse_value(path: str, field: LimitField, value: object) -> PolicyValue:
+    if field.kind is FieldKind.CAP:
+        if isinstance(value, bool):
+            return value
+        raise LimitsError(f"{path}: expected a boolean")
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:
+            raise LimitsError(f"{path}: expected a finite number") from None
+        if not isfinite(number):
+            raise LimitsError(f"{path}: expected a finite number")
+        if field.minimum is not None and value < field.minimum:
+            raise LimitsError(f"{path}: expected a number at least {field.minimum}")
+        return number
+
+    if field.kind in (FieldKind.CEILING, FieldKind.FLOOR):
+        if isinstance(value, str) and value == NONE:
+            return NONE
+        raise LimitsError(f'{path}: expected a number or "none"')
+
+    words = tuple(word for word in field.words if word != NONE)
+    if isinstance(value, str) and value in words:
+        return value
+    expected = "a number" + "".join(f" or {word!r}" for word in words)
+    raise LimitsError(f"{path}: expected {expected}")
+
+
+def classify(
+    model: LimitsModel,
+    before: Mapping[str, ChannelPolicy],
+    after: Mapping[str, ChannelPolicy],
+) -> Literal["lower", "raise", "unchanged"]:
+    """Classify a change to the same channels across their complete policies."""
+    if before.keys() != after.keys():
+        channels = ", ".join(sorted(before.keys() ^ after.keys()))
+        raise LimitsError(f"{channels}: before and after must name the same channels")
+
+    tighter: list[str] = []
+    looser: list[str] = []
+    for channel, policy in before.items():
+        new_policy = after[channel]
+        for name, old in policy.items():
+            direction = model.direction(name, old, new_policy[name])
+            path = f"{channel}.{name}"
+            if direction == "changed":
+                raise LimitsError(
+                    f"{path}: a fixed field changes only by adding the unit again or by a hand edit"
+                )
+            if direction == "tighter":
+                tighter.append(path)
+            elif direction == "looser":
+                looser.append(path)
+
+    if tighter and looser:
+        raise LimitsError(
+            f"this change tightens {', '.join(tighter)} and loosens {', '.join(looser)}, "
+            "so split it into a lower and a raise"
+        )
+    if tighter:
+        return "lower"
+    if looser:
+        return "raise"
+    return "unchanged"
