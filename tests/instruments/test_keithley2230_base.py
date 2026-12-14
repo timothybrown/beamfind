@@ -10,6 +10,7 @@ Each test cites where its behaviour comes from: the brief (plan Task 15), a ruli
 the design, or the bench (docs/Instruments.md).
 """
 
+import ast
 import asyncio
 import errno
 import inspect
@@ -32,6 +33,7 @@ from conftest import (
 )
 from pydantic import ValidationError
 
+import beamfind
 from beamfind import bench_tools
 from beamfind.bench_tools import SAFE_S, _safe_sequence
 from beamfind.catalog.model import load_catalog
@@ -443,6 +445,68 @@ def test_the_readme_stop_action_is_menu_then_output_while_a_display_shows_readin
         assert "toggle" in passage, passage
         assert off_display.search(passage), passage
         assert not re.search(r"\blit\b", passage), passage
+
+
+def runtime_texts() -> list[tuple[str, str]]:
+    """Every string src/beamfind builds at run time, as (where, text): each literal,
+    implicit concatenations joined, an f-string with its fields shown as ``{}``.
+    Docstrings are left out."""
+    root = Path(beamfind.__file__).parent
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        skip = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.JoinedStr):
+                skip.update(id(value) for value in node.values)
+            body = getattr(node, "body", None)
+            if (
+                isinstance(body, list)
+                and body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+            ):
+                skip.add(id(body[0].value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.JoinedStr):
+                text = "".join(
+                    v.value if isinstance(v, ast.Constant) else "{}"
+                    for v in node.values
+                )
+            elif (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and id(node) not in skip
+            ):
+                text = node.value
+            else:
+                continue
+            found.append((f"{path.relative_to(root)}:{node.lineno}", text))
+    return found
+
+
+def test_no_runtime_text_offers_the_output_key_without_its_caveats():
+    """What the service tells the person at the bench follows the README's stop
+    action. Any run-time text that offers the panel's Output key as a way to turn
+    outputs off says that the key toggles and gives the OFF display check, since
+    pressed with the outputs off it turns every enabled channel on (Opus's
+    re-review of the fix wave). Text that only warns that the key turns a channel
+    on needs neither."""
+    key = re.compile(
+        r"\bOutput key\b|(?i:\bpress(?:es|ed|ing)?\b)[^.;]*\bOutput\b(?!\s+Recall)"
+    )
+    off = re.compile(r"\boff\b", re.IGNORECASE)
+    texts = runtime_texts()
+    assert len(texts) > 1000  # the scan reads the whole package
+    offered = [
+        (where, text) for where, text in texts if key.search(text) and off.search(text)
+    ]
+    bare = [
+        (where, text)
+        for where, text in offered
+        if "toggle" not in text or not re.search(r"\bOFF\b", text)
+    ]
+    assert bare == []
 
 
 def test_the_output_recall_note(unit_config):

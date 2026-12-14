@@ -1558,8 +1558,11 @@ class Keithley2230(Driver):
             tried=tried,
             errors=errors,
             next_step=(
-                f"{self._retry(ctx)}; bench_safe tries again to turn the outputs off, and if"
-                f" {self._name(ctx)} stays in local mode its front panel's Output key does"
+                f"{self._retry(ctx)}; bench_safe tries again to turn the outputs off. If"
+                f" {self._name(ctx)} stays in local mode, turn them off at its panel: if"
+                " the display shows REM, press Menu first; then press Output once, only"
+                " if a channel shows readings rather than OFF, since the key toggles;"
+                " if unsure, use the power switch"
             ),
         )
 
