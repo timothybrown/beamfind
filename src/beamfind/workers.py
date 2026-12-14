@@ -1371,11 +1371,11 @@ class InstrumentWorker:
         on_drop: Callable[[str], None] | None = None,
     ) -> None:
         """Run ``fn`` as the worker's own item (``Priority.JOB``) about every
-        ``interval_s`` on the worker's clock, the first ``interval_s`` from now, each
-        run with a deadline of ``deadline_s`` (at most ``OWN_ITEM_S``, as for the
-        worker's own items), whenever the queue holds nothing else
-        then: a call queued meanwhile goes first. Scheduling ``key`` again replaces
-        its schedule. It may be called from any thread, a sequence's included.
+        ``interval_s`` on the worker's clock, the first ``interval_s`` from now,
+        whenever the queue holds nothing else then: a call queued meanwhile goes
+        first. Each run's deadline is ``deadline_s``, at most ``OWN_ITEM_S`` (as for
+        the worker's own items). Scheduling ``key`` again replaces its schedule. It
+        may be called from any thread, a sequence's included.
 
         The item claims no lease, reads no error queue and never opens, identifies,
         runs on_connect or reopens: it runs only on the connection open now, while
@@ -1697,15 +1697,17 @@ class InstrumentWorker:
     def _run_background(self) -> None:
         """Claim the background item due first, if one is due now and nothing is
         queued, under the lock that every item is queued under, so whatever was
-        queued by then goes first; then run it, and keep its schedule only if its
-        sequence returned True with no fault,
-        and nothing dropped, replaced or cancelled it meanwhile. Its next run falls
-        due ``interval_s`` after this one started. If the sequence raised or met a
-        fault, the worker drops the schedule (``on_drop``); one that returned
-        anything else stopped it. AmbiguousIO it raised without the transport, which
-        poisons itself on ambiguous I/O, poisons the transport here, so the
-        driver's recover runs as after any ambiguous I/O. A failure here, a bug in the worker, is logged
-        and drops the schedule; the worker keeps serving."""
+        queued by then goes first. Then run it. Its next run falls due
+        ``interval_s`` after this one started.
+
+        Its schedule is kept only if its sequence returned True with no fault and
+        nothing dropped, replaced or cancelled it meanwhile. If the sequence raised
+        or met a fault, the worker drops the schedule (``on_drop``); one that
+        returned anything else stopped it. AmbiguousIO it raised without the
+        transport, which poisons itself on ambiguous I/O, poisons the transport
+        here, so the driver's recover runs as after any ambiguous I/O. A failure
+        here, a bug in the worker, is logged and drops the schedule; the worker
+        keeps serving."""
         with self._lock:
             if not self._queue.empty():  # an item, or a marker, queued meanwhile
                 return
