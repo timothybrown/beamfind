@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
+from operator import gt, lt
 from types import MappingProxyType
 from typing import Final, Literal
 
@@ -27,6 +28,23 @@ class LimitField:
     needs_numeric: tuple[str, ...] = ()
     words: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        try:
+            kind = FieldKind(self.kind)
+        except ValueError:
+            raise LimitsError(
+                f"{self.name}: unknown field kind {self.kind!r}"
+            ) from None
+        if self.needs_numeric and kind is not FieldKind.CAP:
+            raise LimitsError(f"{self.name}: needs_numeric is only for cap fields")
+        if self.words and kind is not FieldKind.FIXED:
+            raise LimitsError(f"{self.name}: words are only for fixed fields")
+        if NONE in self.words:
+            raise LimitsError(
+                f'{self.name}: "none" is reserved for ceilings and floors'
+            )
+        object.__setattr__(self, "kind", kind)
+
 
 class LimitsError(ValueError):
     """A limit spelling or change that the instrument's policy refuses."""
@@ -37,6 +55,24 @@ class LimitsModel:
     fields: tuple[LimitField, ...]
     caps: frozenset[str]
     cross_check: Callable[[ChannelPolicy], str | None] | None = None
+
+    def __post_init__(self) -> None:
+        fields: dict[str, LimitField] = {}
+        for field in self.fields:
+            if field.name in fields:
+                raise LimitsError(f"{field.name}: duplicate limit field")
+            fields[field.name] = field
+
+        for name in sorted(self.caps):
+            if name not in fields or fields[name].kind is not FieldKind.CAP:
+                raise LimitsError(f"{name}: caps must name a declared cap field")
+
+        for field in self.fields:
+            for dependency in field.needs_numeric:
+                if dependency not in fields:
+                    raise LimitsError(
+                        f"{field.name}: needs_numeric names undeclared field {dependency!r}"
+                    )
 
     def parse(self, channel: str, table: Mapping[str, object]) -> ChannelPolicy:
         """Read a bench file table, defaulting omitted supported caps to false."""
@@ -107,21 +143,28 @@ class LimitsModel:
         kind = next((item.kind for item in self.fields if item.name == field), None)
         if kind is None:
             raise LimitsError(f"{field}: unknown limit field")
+        if kind is FieldKind.FIXED:
+            return "same" if old == new else "changed"
+        if kind is FieldKind.CAP:
+            if old == new:
+                return "same"
+            return "tighter" if new is True else "looser"
+        if kind is FieldKind.CEILING:
+            is_tighter = lt
+        elif kind is FieldKind.FLOOR:
+            is_tighter = gt
+        else:
+            raise LimitsError(f"{field}: unknown field kind {kind!r}")
+
         if old == new:
             return "same"
-        if kind is FieldKind.FIXED:
-            return "changed"
-        if kind is FieldKind.CAP:
-            return "tighter" if new is True else "looser"
         if old == NONE:
             return "tighter"
         if new == NONE:
             return "looser"
         if isinstance(old, str) or isinstance(new, str):
             raise LimitsError(f'{field}: expected a number or "none"')
-        if kind is FieldKind.CEILING:
-            return "tighter" if new < old else "looser"
-        return "tighter" if new > old else "looser"
+        return "tighter" if is_tighter(new, old) else "looser"
 
 
 def _parse_value(path: str, field: LimitField, value: object) -> PolicyValue:
@@ -146,10 +189,9 @@ def _parse_value(path: str, field: LimitField, value: object) -> PolicyValue:
             return NONE
         raise LimitsError(f'{path}: expected a number or "none"')
 
-    words = tuple(word for word in field.words if word != NONE)
-    if isinstance(value, str) and value in words:
+    if isinstance(value, str) and value in field.words:
         return value
-    expected = "a number" + "".join(f" or {word!r}" for word in words)
+    expected = "a number" + "".join(f' or "{word}"' for word in field.words)
     raise LimitsError(f"{path}: expected {expected}")
 
 
@@ -167,6 +209,8 @@ def classify(
     looser: list[str] = []
     for channel, policy in before.items():
         new_policy = after[channel]
+        if policy.keys() != new_policy.keys():
+            raise LimitsError(f"{channel}: before and after must name the same fields")
         for name, old in policy.items():
             direction = model.direction(name, old, new_policy[name])
             path = f"{channel}.{name}"
