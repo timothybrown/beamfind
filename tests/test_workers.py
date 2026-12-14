@@ -46,7 +46,9 @@ from beamfind.workers import (
 pytestmark = pytest.mark.anyio
 
 MINI = Path(__file__).parent / "catalog" / "mini.json"
-EXAMPLE = Path(__file__).parents[1] / "deploy" / "bench.example.toml"
+# The behavioural tests' bench file: the shipped example's supply, with a voltage
+# cap asked for on every channel.
+FIXTURE = Path(__file__).parent / "fixtures" / "bench.toml"
 
 # Entries added to mini.json for these tests: an error queue for collect_errors, an
 # ENERGIZE form a direct command may send, and a FORBIDDEN form a catalog forgot to
@@ -322,11 +324,11 @@ def test_unit_config_factory_is_valid(unit_config):
     assert isinstance(unit, UnitConfig)
     assert (unit.name, unit.driver) == ("supply", "keithley2230")
     assert unit.usb_serial == unit.instrument_serial == "1234567"
-    # The example bench file's limits and wiring.
-    example = load_bench(EXAMPLE).units["supply"]
-    assert unit.limits == example.limits
-    assert unit.wiring == example.wiring
-    assert unit.wiring_date == example.wiring_date
+    # The tests' bench file's limits and wiring.
+    fixture = load_bench(FIXTURE).units["supply"]
+    assert unit.limits == fixture.limits
+    assert unit.wiring == fixture.wiring
+    assert unit.wiring_date == fixture.wiring_date
     assert unit_config(name="psa").name == "psa"
     with pytest.raises(ValidationError):
         unit_config(name="x")

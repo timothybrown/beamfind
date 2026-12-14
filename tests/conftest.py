@@ -59,11 +59,12 @@ def make_unit_config(**overrides) -> UnitConfig:
         "driver": "keithley2230",
         "usb_serial": "1234567",
         "instrument_serial": "1234567",
-        # deploy/bench.example.toml's limits and wiring
+        # tests/fixtures/bench.toml's limits and wiring: the shipped example's,
+        # with a voltage cap asked for on every channel
         "limits": {
-            "CH1": {"volts": 12.0, "amps": 1.0},
-            "CH2": {"volts": 6.0, "amps": 0.1},
-            "CH3": {"volts": 0.0, "amps": 0.1},
+            "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+            "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
+            "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
         },
         "wiring": {
             "CH1": "10 Ω load through the DMM's A input; DMM V across the load",
@@ -81,12 +82,12 @@ def unit_config() -> Callable[..., UnitConfig]:
     return make_unit_config
 
 
-# A two-channel Keithley 2220's limits and wiring: the example bench file's CH1 and
+# A two-channel Keithley 2220's limits and wiring: the tests' bench file's CH1 and
 # CH2, without CH3. ``unit_config(limits=LIMITS_2220, wiring=WIRING_2220)`` is a
 # valid 2220 unit.
 LIMITS_2220 = {
-    "CH1": {"volts": 12.0, "amps": 1.0},
-    "CH2": {"volts": 6.0, "amps": 0.1},
+    "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+    "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
 }
 WIRING_2220 = {
     "CH1": "10 Ω load through the DMM's A input; DMM V across the load",

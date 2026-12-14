@@ -86,6 +86,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
+    Driver,
     OutputState,
     SafeReport,
     ToolError,
@@ -318,6 +319,13 @@ class UnitStatus(BaseModel):
         ),
     )
     notices: list[str]
+    limits: dict[str, dict[str, float | str | bool]] = Field(
+        description=(
+            "Each channel's limits from the bench file, as the unit's driver reads"
+            ' them: a number, "none" where only the rating bounds it, and the'
+            " instrument's own caps asked for"
+        )
+    )
     lease: LeaseInfo | None
     remote: RemoteStatus = Field(
         description=(
@@ -718,10 +726,19 @@ def _unit_status(
             if live == "on" and _timer_off(snapshot, channel)
         ],
         notices=notices,
+        limits=_limits(driver),
         lease=leases.get(name),
         remote=remote,
         remote_since=remote_since,
     )
+
+
+def _limits(driver: Driver) -> dict[str, dict[str, float | str | bool]]:
+    """Each channel's limits as the driver reads them (``policy``), or none for a
+    driver whose units have no limits."""
+    if driver.limits_model is None:
+        return {}
+    return {channel: dict(driver.policy(channel)) for channel in driver.unit.limits}
 
 
 def _lease_infos(entries: list[dict], problems: list[str]) -> list[LeaseInfo]:
@@ -1173,8 +1190,10 @@ def _envelope_problems(
     minutes: float,
     taken_back: dict[str, dict],
 ) -> list[str]:
-    """Everything in the request the bench file doesn't allow, and each unit in it
-    the user took back (``taken_back``, the lease manager's snapshot)."""
+    """Everything in the request the bench file doesn't allow, each channel's
+    values bounded by its limits as the unit's driver resolves them (``ceilings``:
+    a "none" is the channel's rating), and each unit in it the user took back
+    (``taken_back``, the lease manager's snapshot)."""
     problems = []
     if not (
         isinstance(minutes, (int, float))
@@ -1203,12 +1222,19 @@ def _envelope_problems(
         if not channels:
             problems.append(f"name at least one channel of {unit}")
             continue
+        driver = app.drivers[unit]
         for channel, limit in channels.items():
-            bench = config.limits.get(channel)
-            if bench is None:
+            if channel not in config.limits:
                 problems.append(
                     f"{unit} has no channel {_shown(channel)} (its channels are"
                     f" {', '.join(sorted(config.limits))})"
+                )
+                continue
+            try:
+                bench = driver.ceilings(channel)
+            except NotImplementedError:
+                problems.append(
+                    f"{unit} {channel}: the {driver.model} driver resolves no limits"
                 )
                 continue
             for field, symbol in _FIELDS:

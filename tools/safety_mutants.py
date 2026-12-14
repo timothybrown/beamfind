@@ -139,6 +139,14 @@ _NO_REFUSAL = (
     "            )\n"
 )
 _ENVELOPE_TEST = "tests/test_bench_tools.py::test_armed_call_outside_envelope_refused"
+# Reading a channel's limits table (base.py's ``_read_policy``), the one read both
+# validate_unit and every check go through, and the layout the tables give.
+BASE = "src/beamfind/instruments/base.py"
+_TABLE = "        table = unit.limits[channel]\n"
+_LAYOUT = "        if set(layout.channels) == wanted:\n"
+_LIMIT_ERRORS = "tests/test_daemon.py::test_limit_errors_name_the_field"
+_NAMED = "assert code == 2 and all(part in err for part in named)"
+_ALL_NONE = '{"volts": "none", "amps": "none"}'
 _TIMERS_TEST = (
     "tests/instruments/test_keithley2230_energize.py"
     "::test_timers_set_and_verified_before_master_on"
@@ -603,6 +611,47 @@ MUTANTS = (
             f"{_RECALL_TEST}[{{layout}}-configure]",
         ),
         "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_NO_VOLTS",
+        "limits: a missing volts taken as none, so a typo in a channel's table drops"
+        " its voltage limit to the channel's rating unseen",
+        None,
+        (
+            (
+                BASE,
+                _TABLE,
+                '        table = {"volts": "none", **unit.limits[channel]}\n',
+            ),
+        ),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-no-volts]"),
+        _NAMED,
+    ),
+    Mutant(
+        "SETUP_NO_AMPS",
+        "limits: a missing amps taken as none, so a typo in a channel's table drops"
+        " its current limit to the channel's rating unseen",
+        None,
+        ((BASE, _TABLE, '        table = {"amps": "none", **unit.limits[channel]}\n'),),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-no-amps]"),
+        _NAMED,
+    ),
+    Mutant(
+        "SETUP_NO_CHANNEL",
+        "limits: a missing channel taken as all none, so a channel left out of the"
+        " limits is bounded by its rating alone, and the layout comes from the"
+        " channels named",
+        None,
+        (
+            (DRIVER, _LAYOUT, "        if wanted <= set(layout.channels):\n"),
+            (
+                BASE,
+                _TABLE,
+                f"        table = unit.limits.get(channel, {_ALL_NONE})\n",
+            ),
+        ),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-no-channel]"),
+        _NAMED,
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

@@ -48,8 +48,15 @@ from pydantic import BaseModel, ConfigDict
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
-from beamfind.config import RESERVED_UNIT_NAMES, UNIT_NAME, ConfigError, UnitConfig
+from beamfind.config import (
+    RESERVED_UNIT_NAMES,
+    UNIT_NAME,
+    ChannelLimit,
+    ConfigError,
+    UnitConfig,
+)
 from beamfind.effects import MARKED_EFFECTS, Effect
+from beamfind.limits import ChannelPolicy, LimitsModel
 from beamfind.sim.kernel import SimDevice
 from beamfind.transports.base import AmbiguousIO, Transport
 from beamfind.transports.discovery import open_usbtmc
@@ -452,7 +459,8 @@ class Driver:
     ``stb_mode``, ``output_bearing``, ``local_key`` (the front-panel key that
     returns the instrument to local mode, or None for one with no remote mode),
     ``startup_wait_s``, ``predicates`` (the live predicates ``live_predicates`` can
-    establish) and ``simulator``.
+    establish), ``limits_model`` (the ``LimitsModel`` its units' limits tables
+    follow, or None for a driver whose units have no limits) and ``simulator``.
 
     ``simulator(unit, state_file, kill_after, stall_after)`` builds the unit's
     simulated device; ``kill_after`` and ``stall_after`` are test-only (Task 14). A
@@ -471,6 +479,7 @@ class Driver:
     local_key: ClassVar[str | None] = None
     startup_wait_s: ClassVar[float] = 0.0
     predicates: ClassVar[frozenset[str]] = frozenset()
+    limits_model: ClassVar[LimitsModel | None] = None
     simulator: ClassVar[
         Callable[[UnitConfig, Path | None, str | None, str | None], SimDevice] | None
     ] = None
@@ -561,6 +570,48 @@ class Driver:
     def validate_unit(self, unit: UnitConfig) -> None:
         """Refuse a unit this driver can't serve, such as limits for a channel it
         lacks, with a ConfigError. The base accepts any."""
+
+    # A channel's limits (§7.3): the bench file's table is the policy, which
+    # ``limits_model`` reads; the driver resolves it to the numbers every check
+    # bounds a value by, a "none" taken as the channel's rating. Every check reads
+    # the unit's limits through these, never the bench file's table itself.
+
+    def policy(self, channel: str) -> ChannelPolicy:
+        """``channel``'s limits as the bench file gives them, read by
+        ``limits_model`` (a cap the file leaves out reads false). Read afresh each
+        time, so it is the unit's policy as it stands."""
+        return self._read_policy(self.unit, channel)
+
+    def _read_policy(self, unit: UnitConfig, channel: str) -> ChannelPolicy:
+        """``channel``'s table in ``unit``'s limits, read by ``limits_model``: what
+        ``policy`` returns, and what ``validate_unit`` checks before the unit is the
+        driver's. A field, or a channel, the table leaves out is never taken as
+        "none": KeyError for a channel, LimitsError naming a field."""
+        model = self.limits_model
+        if model is None:
+            raise NotImplementedError(self._no_limits())
+        table = unit.limits[channel]
+        return model.parse(channel, table)
+
+    def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit:
+        """The resolver: the bounds ``policy`` (the policy in force, or a proposed
+        one) sets on ``channel``, numbers only, each "none" the channel's rating. A
+        driver with a ``limits_model`` implements it (``check_driver``); the base
+        has nothing to resolve."""
+        raise NotImplementedError(self._no_limits())
+
+    def ceilings(self, channel: str) -> ChannelLimit:
+        """The bounds in force on ``channel``: the resolver on its policy."""
+        return self.resolve(channel, self.policy(channel))
+
+    def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
+        """Why ``policy``, already read by ``limits_model``, can't be ``channel``'s,
+        such as a bound above the channel's rating or a channel the unit lacks, or
+        None. A driver with a ``limits_model`` implements it (``check_driver``)."""
+        raise NotImplementedError(self._no_limits())
+
+    def _no_limits(self) -> str:
+        return f"the {self.model} driver's units have no limits"
 
     def begin_write(
         self, ctx: SequenceContext, *, turning_off: bool = False
@@ -882,6 +933,17 @@ def check_driver(cls: type) -> None:
                 " the base versions would read as nothing on, no errors and nothing"
                 " to frame"
             )
+    if cls.limits_model is not None:
+        missing = [
+            hook
+            for hook in _LIMITS_HOOKS
+            if inspect.getattr_static(cls, hook) is vars(Driver)[hook]
+        ]
+        if missing:
+            raise TypeError(
+                f"{name} has a limits_model, so it must implement {', '.join(missing)}:"
+                " only the driver knows its channels' ratings"
+            )
     _tools(cls)
 
 
@@ -981,6 +1043,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         "a frozenset of predicate names",
         lambda v: isinstance(v, frozenset) and all(isinstance(p, str) and p for p in v),
     ),
+    "limits_model": (
+        "None or a LimitsModel",
+        lambda v: v is None or isinstance(v, LimitsModel),
+    ),
 }
 _MISSING = object()
 
@@ -1060,6 +1126,10 @@ def _check_checked_text(cls: type[Driver], name: str) -> None:
 # positional, then keyword.
 _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "validate_unit": (("unit",), ()),
+    "policy": (("channel",), ()),
+    "resolve": (("channel", "policy"), ()),
+    "ceilings": (("channel",), ()),
+    "check_policy": (("channel", "policy"), ()),
     "begin_write": (("ctx",), ("turning_off",)),
     "end_write": (("ctx",), ()),
     "hand_back": (("ctx",), ()),
@@ -1099,6 +1169,9 @@ _OUTPUT_HOOKS = (
     "begin_write",
     "end_write",
 )
+# The hooks a driver with a limits_model must implement itself: the base has no
+# ratings to resolve "none" by, or to check a policy against.
+_LIMITS_HOOKS = ("resolve", "check_policy")
 
 
 def _check_hooks(cls: type[Driver], name: str) -> None:

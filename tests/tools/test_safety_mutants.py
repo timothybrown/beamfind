@@ -223,7 +223,8 @@ def test_each_machine_runs_on_both_layouts():
     """A mutant judged by a machine runs it on each layout, the 2230's and then the
     2220's, the second a subclass of the first with nothing changed but its layout
     and, its firmware being unchecked, a first step that draws what a clear does
-    to live outputs (``UncheckedClears``): the same rules and invariants."""
+    to live outputs (``UncheckedClears``): the same rules and invariants. Each
+    starts with the start rule, which draws its bench file."""
     import test_safety_property as t
 
     from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
@@ -245,8 +246,8 @@ def test_each_machine_runs_on_both_layouts():
         ours, theirs = three.setup_state(), two.setup_state()
         assert names(theirs.rules) == names(ours.rules)
         assert names(theirs.invariants) == names(ours.invariants)
-        assert names(ours.initializers) == set()
-        assert names(theirs.initializers) == {"clears_drop_outputs"}
+        assert names(ours.initializers) == {"start"}
+        assert names(theirs.initializers) == {"start", "clears_drop_outputs"}
 
 
 LAYOUT_IDS = ("2230", "2220")

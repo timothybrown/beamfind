@@ -39,7 +39,7 @@ from beamfind.bench_tools import SAFE_S, _safe_sequence
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse
 from beamfind.command_tools import _query_sequence
-from beamfind.config import ConfigError, load_bench
+from beamfind.config import ChannelLimit, ConfigError, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments import keithley2230 as k2230
 from beamfind.instruments.base import (
@@ -77,6 +77,9 @@ from beamfind.workers import (
 pytestmark = pytest.mark.anyio
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "deploy" / "bench.example.toml"
+# The behavioural tests' bench file: the example's supply, a cap asked for on each
+# channel.
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "bench.toml"
 
 TOKEN = "token-a"
 READER = Authority(TOKEN, "session A", "none")
@@ -641,23 +644,82 @@ def test_other_channel_sets_are_refused(unit_config, names):
 
 
 @pytest.mark.parametrize(
-    ("layout", "channel", "limit", "maximum"),
+    ("layout", "channel", "limit", "where", "maximum"),
     [
-        ("three", "CH3", {"volts": 12.0, "amps": 0.1}, "6.0 V"),
-        ("three", "CH3", {"volts": 1.0, "amps": 5.5}, "5.0 A"),
-        ("three", "CH1", {"volts": 30.5, "amps": 0.1}, "30.0 V"),
-        ("three", "CH2", {"volts": 5.0, "amps": 1.6}, "1.5 A"),
-        ("two", "CH1", {"volts": 30.5, "amps": 0.1}, "30.0 V"),
-        ("two", "CH2", {"volts": 5.0, "amps": 1.6}, "1.5 A"),
+        ("three", "CH3", {"volts": 12.0, "amps": 0.1}, "CH3.volts", "6 V"),
+        ("three", "CH3", {"volts": 1.0, "amps": 5.5}, "CH3.amps", "5 A"),
+        ("three", "CH1", {"volts": 30.5, "amps": 0.1}, "CH1.volts", "30 V"),
+        ("three", "CH2", {"volts": 5.0, "amps": 1.6}, "CH2.amps", "1.5 A"),
+        ("two", "CH1", {"volts": 30.5, "amps": 0.1}, "CH1.volts", "30 V"),
+        ("two", "CH2", {"volts": 5.0, "amps": 1.6}, "CH2.amps", "1.5 A"),
     ],
 )
 def test_limits_above_a_channels_rating_are_refused(
-    unit_config, layout, channel, limit, maximum
+    unit_config, layout, channel, limit, where, maximum
 ):
     base = unit_config() if layout == "three" else unit_2220(unit_config)
-    limits = base.model_dump()["limits"] | {channel: limit}
-    with pytest.raises(ConfigError, match=rf"{channel}.*{maximum}"):
+    limits = base.limits | {channel: limit}
+    with pytest.raises(ConfigError) as caught:
         Keithley2230(unit_config(limits=limits, wiring=base.wiring))
+    text = str(caught.value)
+    assert text.startswith(f"units.supply.limits.{where}: ")
+    assert text.endswith(f"is above {channel}'s rating, {maximum}")
+
+
+# The design's three spellings of a channel's limits (§7.3): soft limits only, no
+# limit at all (only the channel's rating bounds it), and soft limits with the
+# supply's own voltage cap.
+SPELLINGS = {
+    "CH1": {"volts": 5.5, "amps": 0.5},
+    "CH2": {"volts": "none", "amps": "none"},
+    "CH3": {"volts": 3.6, "amps": 0.3, "supply_volts_cap": True},
+}
+
+
+def test_three_spellings_load(tmp_path):
+    """§7.3's example table, written as the bench file has it, builds a driver: a
+    "none" resolves to the channel's rating, a number is the limit, and a cap
+    flag left out reads false."""
+    path = tmp_path / "bench.toml"
+    path.write_text(
+        FIXTURE.read_text().split("[units.supply.limits]")[0]
+        + "[units.supply.limits]\n"
+        "CH1 = { volts = 5.5, amps = 0.5 }\n"
+        'CH2 = { volts = "none", amps = "none" }\n'
+        "CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }\n"
+        '[units.supply.wiring]\nCH1 = "a"\nCH2 = "b"\nCH3 = "c"\n'
+    )
+    unit = load_bench(path).units["supply"]
+    driver = Keithley2230(unit)
+    assert driver.ceilings("CH2") == ChannelLimit(volts=30.0, amps=1.5)
+    assert driver.ceilings("CH3") == ChannelLimit(volts=3.6, amps=0.3)
+    assert driver.ceilings("CH1") == ChannelLimit(volts=5.5, amps=0.5)
+    assert driver.policy("CH3")["supply_volts_cap"] is True
+    assert driver.policy("CH1")["supply_volts_cap"] is False
+    assert dict(driver.policy("CH2")) == {
+        "volts": "none",
+        "amps": "none",
+        "supply_volts_cap": False,
+    }
+    assert driver.limits_model.caps == frozenset({"supply_volts_cap"})
+
+
+def test_layout_still_comes_from_the_keys(unit_config):
+    """The layout comes from the channels the limits name, whatever their values: a
+    2220 file with "none" everywhere is a 2220, and on a 2230's CH3, "none" is CH3's
+    own rating, 6 V and 5 A, not the 30 V and 1.5 A of the others."""
+    none = {"volts": "none", "amps": "none"}
+    two = Keithley2230(
+        unit_config(limits=dict.fromkeys(("CH1", "CH2"), none), wiring=WIRING_2220)
+    )
+    assert two.layout is k2230.LAYOUT_2220
+    assert two.ceilings("CH2") == ChannelLimit(volts=30.0, amps=1.5)
+    three = Keithley2230(unit_config(limits=dict.fromkeys(("CH1", "CH2", "CH3"), none)))
+    assert three.layout is k2230.LAYOUT_2230
+    assert three.ceilings("CH3") == ChannelLimit(volts=6.0, amps=5.0)
+    assert three._limit("CH3") == (6.0, 5.0)
+    assert three.check_policy("CH3", {"volts": 6.0, "amps": 5.0}) is None
+    assert "CH3.volts" in three.check_policy("CH3", {"volts": 6.5, "amps": 5.0})
 
 
 def test_wiring_for_a_channel_the_layout_lacks_is_refused(unit_config):
@@ -1019,6 +1081,30 @@ async def test_status_true_setpoints_while_panel_selects_other_channel(make_rig)
     assert status.channels["CH1"].volts_set == 10.0
     assert status.channels["CH2"].volts_set == 1.0
     assert rig.sim.selected == "CH2"
+
+
+async def test_panel_setpoint_above_soft_limit_is_reported(make_rig, unit_config):
+    """§7.3: a setpoint the panel left above the channel's soft limit is reported,
+    in a standing line naming the channel, the setpoint and the limit, which goes
+    once a reading finds it within the limit again."""
+    limits = unit_config().limits | {
+        "CH1": {"volts": 5.0, "amps": 1.0, "supply_volts_cap": True}
+    }
+    rig = make_rig(unit=unit_config(limits=limits))
+    rig.sim.panel_set("CH1", volts=8)  # before the cap is installed at connect
+    await rig.initialize()
+
+    def above(notices: list[str]) -> list[str]:
+        return [n for n in notices if n.startswith("CH1") and "8 V" in n]
+
+    status = await rig.call("status")
+    [line] = above(status.notices)
+    assert "5 V" in line
+    assert above(rig.state.notices) == [line]  # standing: bench_status shows it too
+    rig.sim.panel_set("CH1", volts=4)
+    status = await rig.call("status")
+    assert above(status.notices) == above(rig.state.notices) == []
+    assert not any(n.startswith("CH1's setpoint") for n in rig.state.notices)
 
 
 async def test_status_reports_the_supply(make_rig):

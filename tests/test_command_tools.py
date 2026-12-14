@@ -291,7 +291,7 @@ class FakeMini(Driver):
     def check_limits(self, ctx, parsed: ParsedCommand) -> None:
         self.calls.append("check_limits")
         volts = parsed.args.get("volts")
-        if volts is not None and volts > self.unit.limits["CH1"].volts:
+        if volts is not None and volts > self.unit.limits["CH1"]["volts"]:
             raise ToolError(f"{volts} V is above CH1's limit", unit=self.unit.name)
 
     def before_direct(self, ctx, parsed: ParsedCommand) -> None:

@@ -113,6 +113,7 @@ from beamfind.app import App
 from beamfind.config import BenchConfig, ConfigError, load_bench
 from beamfind.connection import serve
 from beamfind.instruments.base import CATALOG_DIR
+from beamfind.limits import NONE
 from beamfind.server import SERVER_NAME, build_server
 from beamfind.workers import Health
 
@@ -308,7 +309,28 @@ def _offline(args: argparse.Namespace) -> int:
             f"{len(app.registry.specs())} tools, {len(config.units)} unit(s) ({units}),"
             f" from {config_path}"
         )
+        unbounded = _without_limits(app)
+        if unbounded:
+            print(
+                "without limits (only their ratings bound them): "
+                + "; ".join(unbounded)
+            )
     return EXIT_OK
+
+
+def _without_limits(app: App) -> list[str]:
+    """Each channel with a quantity whose limit is "none" (§7.3), as "<unit>
+    <channel> <quantities>", by unit name, each unit's channels as the bench file
+    orders them."""
+    found = []
+    for name, driver in sorted(app.drivers.items()):
+        if driver.limits_model is None:
+            continue
+        for channel in driver.unit.limits:
+            fields = [f for f, value in driver.policy(channel).items() if value == NONE]
+            if fields:
+                found.append(f"{name} {channel} {', '.join(fields)}")
+    return found
 
 
 class _BuildFailed(Exception):

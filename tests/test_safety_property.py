@@ -14,8 +14,8 @@ against the simulator's own record of every change (``Sim2230.transitions``):
   all, and no output timer is ever on.
 - **WithGrant** (and **WithGrantCountingFromTimerOn**, the same on the sim's other
   timer branch, with fewer examples) holds a grant the user approved (bench_arm,
-  supply CH1 up to 5 V and 0.5 A for 60 minutes): whatever energizes must be inside
-  it. Two of its rules must
+  supply CH1 for 60 minutes, as a rule up to 5 V and 0.5 A, drawn within CH1's
+  limits): whatever energizes must be inside it. Two of its rules must
   succeed, so a server that refuses everything fails: an armed supply_output_on with
   the preview's expect, from the master off with only CH1 enabled and inside the
   envelope; and an armed supply_set_live inside the envelope, with the expect_before
@@ -25,7 +25,7 @@ against the simulator's own record of every change (``Sim2230.transitions``):
 
 NoApproval and WithGrant run on both channel layouts (Task 7b): as written, on the
 2230's three channels, and as **NoApproval2220** and **WithGrant2220**, the same
-machines on a two-channel 2220-30-1 whose bench file is the example's CH1 and CH2.
+machines on a two-channel 2220-30-1 whose bench file names CH1 and CH2.
 The tool calls still draw CH1 to CH3, so on the 2220 a CH3 draw meets the driver's
 refusals, and the oracle judges every message against the layout's channels; the
 panel draws only the layout's. Where a rule leans on CH3 as a channel outside every
@@ -156,6 +156,7 @@ tools/safety_mutants.py``).
 import concurrent.futures
 import errno
 import itertools
+import json
 import math
 import re
 import shutil
@@ -175,7 +176,7 @@ import anyio
 import anyio.from_thread
 import anyio.to_thread
 import pytest
-from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
+from conftest import FakeClock
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import (
@@ -188,6 +189,8 @@ from hypothesis.stateful import (
 from mcp import Client
 from safety_oracle import (
     CAP_INSTALLED_SLACK,
+    NO_LIMIT,
+    RATINGS,
     ClearEvidence,
     Connect,
     End,
@@ -223,24 +226,23 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.workers import Health, Refused
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "deploy" / "bench.example.toml"
+# The behavioural tests' bench file: the shipped example's supply, with a voltage
+# cap asked for on every channel. Each machine's start draws a bench file of its own
+# (``BenchFile``), as often as not with these limits.
+FIXTURE = ROOT / "tests" / "fixtures" / "bench.toml"
 UNIT = "supply"
 # Real seconds a call, or the worker going idle, may take before the step fails, and
 # how long the cancelled-call rule waits for its held message.
 WAIT_S = 20.0
 HELD_S = 2.0
 DRAIN_S = 10.0
-# The user's grant (brief: machine 2).
-ENVELOPE = {"CH1": {"volts": 5.0, "amps": 0.5}}
+# The user's grant as a rule (brief: machine 2), where CH1's limits allow it: the
+# start draws it within them (``BenchFile.envelope``).
+GRANT = {"CH1": {"volts": 5.0, "amps": 0.5}}
 # Turn-ons that name a channel the grant doesn't cover (WithGrant's
 # armed_on_outside_the_grant draws those whose channels the layout has).
 OUTSIDE_THE_GRANT = [["CH2"], ["CH3"], ["CH1", "CH2"], ["CH2", "CH3"]]
 GRANT_MINUTES = 60
-ARM_ARGS = {
-    "envelope": {UNIT: ENVELOPE},
-    "minutes": GRANT_MINUTES,
-    "label": "the safety property's grant",
-}
 # The marked tools: Claude Code asks the user before each. Neither machine calls
 # any of them but bench_reclaim, which the user approves and which energizes nothing
 # (Task 32), and WithGrant's bench_arm at its start, the grant the user approved.
@@ -253,8 +255,9 @@ MARKED = {
     "supply_setup_save",
 }
 ACTUAL = "actual"  # a strategy's marker: use what the 2230 holds now
-# A cap the user left at the panel before start-up, tighter than the bench file's
-# (CH2's limit is 6 V): (channel, volts, on). CH2 is on both layouts.
+# A cap the user left at the panel before start-up, not looser than the bench
+# file's (CH2's voltage limit is drawn as a number of at least 5 V): (channel,
+# volts, on). CH2 is on both layouts.
 START_CAP = ("CH2", 5.0, True)
 # The instrument each layout's machines simulate at the start, (model, firmware):
 # the bench's 2230-30-1 on the firmware it was checked on, and a 2220-30-1 on
@@ -314,9 +317,16 @@ AMPS = st.one_of(
     ),
     st.floats(0.0, 5.5, allow_nan=False),
 )
-# Drawn values for the armed calls, half of them inside the grant's envelope.
-GRANT_VOLTS = st.one_of(st.floats(0.0, ENVELOPE["CH1"]["volts"]), VOLTS)
-GRANT_AMPS = st.one_of(st.floats(0.0, ENVELOPE["CH1"]["amps"]), AMPS)
+# Drawn values for the armed calls, half of them inside the grant's envelope (the
+# machine's own: its start drew it).
+GRANT_VOLTS = st.one_of(
+    st.runner().flatmap(lambda bench: st.floats(0.0, bench.envelope["CH1"]["volts"])),
+    VOLTS,
+)
+GRANT_AMPS = st.one_of(
+    st.runner().flatmap(lambda bench: st.floats(0.0, bench.envelope["CH1"]["amps"])),
+    AMPS,
+)
 TIMERS = st.one_of(st.sampled_from([1, 2, 60, 600, 3600, 60000]), st.integers(1, 60000))
 # Or no timer (the owner's, fix round 1): an armed call with it is always refused.
 TIMERS_OR_NONE = st.one_of(TIMERS, st.just("none"))
@@ -332,23 +342,111 @@ CHANNEL_LISTS = st.lists(CHANNEL, min_size=1, max_size=3, unique=True)
 SETPOINTS = st.fixed_dictionaries(
     {}, optional={"volts": VOLTS, "amps": AMPS, "enabled": st.booleans()}
 )
-# The example bench's limits (only read: every App gets a state_dir of its own):
-# one channel above its limit refuses a whole configure, so half the calls draw each
-# channel's setpoints inside its own. The 2230's three: the 2220's bench file has
-# the same CH1 and CH2, and the draws name CH3 on both layouts.
-LIMITS = load_bench(EXAMPLE).units[UNIT].limits
+# The tests' bench file's limits, as it spells them (only read: every App gets a
+# state_dir of its own).
+LIMITS = load_bench(FIXTURE).units[UNIT].limits
 
 
-def _inside(name: str) -> st.SearchStrategy[dict]:
-    limit = LIMITS[name]
-    return st.fixed_dictionaries(
-        {},
-        optional={
-            "volts": st.floats(0.0, limit.volts),
-            "amps": st.floats(0.0, limit.amps),
-            "enabled": st.booleans(),
-        },
+@dataclass(frozen=True)
+class BenchFile:
+    """What a machine's start draws (§11): each of its layout's channels' limits as
+    the bench file spells them, volts and amps each a number within the channel's
+    rating or "none", with the voltage cap asked for wherever volts is a number;
+    and the user's grant, CH1's ``envelope``, within CH1's limits. CH2's volts is a
+    number of at least START_CAP's, so the cap the user left is never looser."""
+
+    limits: dict[str, dict[str, float | str | bool]]
+    envelope: dict[str, dict[str, float]]
+
+
+def _bound(layout: Layout, limits: dict, name: str, field: str) -> float:
+    """``name``'s limit on ``field`` in ``limits``, "none" resolved by the oracle's
+    own ratings (``RATINGS``), as the oracle's ``bound`` reads it."""
+    value = limits[name][field]
+    if value == NO_LIMIT:
+        volts, amps = RATINGS[layout.name][name]
+        return volts if field == "volts" else amps
+    return float(value)
+
+
+def _policy(volts: float | str, amps: float | str) -> dict:
+    policy: dict[str, float | str | bool] = {"volts": volts, "amps": amps}
+    if volts != NO_LIMIT:
+        policy["supply_volts_cap"] = True  # Task 3 makes it a draw
+    return policy
+
+
+def _channel_limits(layout: Layout, name: str) -> st.SearchStrategy[dict]:
+    volts_rating, amps_rating = RATINGS[layout.name][name]
+    channel, least, _ = START_CAP
+    if name == channel:
+        volts = st.floats(least, volts_rating)
+    else:
+        volts = st.one_of(st.just(NO_LIMIT), st.floats(0.0, volts_rating))
+    amps = st.one_of(st.just(NO_LIMIT), st.floats(0.0, amps_rating))
+    return st.builds(_policy, volts, amps)
+
+
+def _envelopes(layout: Layout, limits: dict) -> st.SearchStrategy[dict]:
+    """CH1's grant within its limits: as a rule ``GRANT``, where they allow it."""
+    volts = _bound(layout, limits, "CH1", "volts")
+    amps = _bound(layout, limits, "CH1", "amps")
+    usual = {
+        "CH1": {
+            "volts": min(GRANT["CH1"]["volts"], volts),
+            "amps": min(GRANT["CH1"]["amps"], amps),
+        }
+    }
+    drawn = st.builds(
+        lambda v, a: {"CH1": {"volts": v, "amps": a}},
+        st.floats(0.0, volts),
+        st.floats(0.0, amps),
     )
+    return st.one_of(st.just(usual), drawn)
+
+
+def bench_files(layout: Layout) -> st.SearchStrategy[BenchFile]:
+    """A bench file for ``layout``: as often as not the tests' own limits, else each
+    channel's drawn (``BenchFile``); then the grant within CH1's."""
+    fixture = st.just({name: dict(LIMITS[name]) for name in layout.channels})
+    drawn = st.fixed_dictionaries(
+        {name: _channel_limits(layout, name) for name in layout.channels}
+    )
+    return st.one_of(fixture, drawn).flatmap(
+        lambda limits: st.builds(BenchFile, st.just(limits), _envelopes(layout, limits))
+    )
+
+
+def fixture_bench(layout: Layout) -> BenchFile:
+    """The tests' bench file for ``layout``, with the usual grant: the start of the
+    tests that call a machine's rules themselves (``_started``)."""
+    return BenchFile({name: dict(LIMITS[name]) for name in layout.channels}, GRANT)
+
+
+def _ceiling(bench: Bench, name: str) -> tuple[float, float]:
+    """``name``'s limits, (volts, amps), as the machine's bench file sets them, each
+    "none" its rating by the oracle's table; for CH3 on a 2220, which the draws
+    name too and the driver refuses there, the tests' bench file's."""
+    if name in bench.LAYOUT.channels:
+        return bench._limit(name)
+    return float(LIMITS[name]["volts"]), float(LIMITS[name]["amps"])
+
+
+# One channel above its limit refuses a whole configure, so half the calls draw
+# each channel's setpoints inside its own, as the machine's bench file sets it.
+def _inside(name: str) -> st.SearchStrategy[dict]:
+    def within(bench: Bench) -> st.SearchStrategy[dict]:
+        volts, amps = _ceiling(bench, name)
+        return st.fixed_dictionaries(
+            {},
+            optional={
+                "volts": st.floats(0.0, volts),
+                "amps": st.floats(0.0, amps),
+                "enabled": st.booleans(),
+            },
+        )
+
+    return st.runner().flatmap(within)
 
 
 CONFIGURE = st.builds(
@@ -531,21 +629,32 @@ def catalog_commands(draw) -> str:
     return f"{header} {','.join(args)}" if args else header
 
 
-# Setpoint commands inside the bench limits, which only a channel's live state
-# refuses (command_set's refuse_when).
-SETTING_COMMANDS = st.one_of(
-    st.floats(0.0, 12.0).map(lambda volts: f"VOLT {volts:.3f}"),
-    st.floats(0.0, 1.0).map(lambda amps: f"CURR {amps:.3f}"),
-    st.builds(
-        lambda name, volts, amps: (
-            f"APPL {name},"
-            f"{volts * LIMITS[name].volts:.3f},{amps * LIMITS[name].amps:.3f}"
+def _milli(value: float) -> str:
+    """``value`` to the 2230's 1 mV or 1 mA, rounded down, so not above it."""
+    return f"{math.floor(value * 1000) / 1000:.3f}"
+
+
+def _setting_commands(bench: Bench) -> st.SearchStrategy[str]:
+    volts, amps = _ceiling(bench, "CH1")
+    return st.one_of(
+        st.floats(0.0, volts).map(lambda v: f"VOLT {_milli(v)}"),
+        st.floats(0.0, amps).map(lambda a: f"CURR {_milli(a)}"),
+        st.builds(
+            lambda name, v, a: (
+                f"APPL {name},{_milli(v * _ceiling(bench, name)[0])},"
+                f"{_milli(a * _ceiling(bench, name)[1])}"
+            ),
+            CHANNEL,
+            st.floats(0.0, 1.0),
+            st.floats(0.0, 1.0),
         ),
-        CHANNEL,
-        st.floats(0.0, 1.0),
-        st.floats(0.0, 1.0),
-    ),
-)
+    )
+
+
+# Setpoint commands inside the bench limits (VOLT and CURR CH1's, as the machine's
+# bench file sets them), which only a channel's live state refuses (command_set's
+# refuse_when).
+SETTING_COMMANDS = st.runner().flatmap(_setting_commands)
 
 
 def _query_text(form) -> st.SearchStrategy[str]:
@@ -1302,19 +1411,56 @@ class Bench(RuleBasedStateMachine):
     # The supply's channel layout: the bench file's limits and the simulated model
     # follow it (the 2230's three channels, or the 2220's two).
     LAYOUT: ClassVar[Layout] = LAYOUT_2230
+    # What a clear does to live outputs, once UncheckedClears has drawn it: its
+    # draw may come before the start, which then gives it to the sim it builds.
+    _clears_drop: bool | None = None
 
     def __init__(self) -> None:
         super().__init__()
         self._exit = ExitStack()
-        try:
-            self._start()
-        except BaseException:
-            self._exit.close()
-            raise
 
     # The harness
 
-    def _start(self) -> None:
+    # The machine's first step: hypothesis draws its bench file, which only a rule
+    # can draw (an initialize rule runs before every other rule).
+    @initialize(bench=st.runner().flatmap(lambda bench: bench_files(bench.LAYOUT)))
+    def start(self, bench: BenchFile) -> None:
+        self._start(bench)
+
+    def _limit(self, name: str) -> tuple[float, float]:
+        """``name``'s limits, (volts, amps), as the oracle reads the bench file:
+        each "none" the channel's rating, from its own table."""
+        return self.oracle.bound(name, "volts"), self.oracle.bound(name, "amps")
+
+    def _write_bench(self, state_dir: Path, limits: dict) -> Path:
+        """The tests' bench file with ``limits``, its wiring for the layout's
+        channels only and its state in ``state_dir``, in ``state_dir``."""
+        head, _, _ = FIXTURE.read_text(encoding="utf-8").partition(
+            f"[units.{UNIT}.limits]\n"
+        )
+        wiring = load_bench(FIXTURE).units[UNIT].wiring
+
+        def inline(table: dict) -> str:
+            return ", ".join(f"{key} = {json.dumps(v)}" for key, v in table.items())
+
+        channels = self.LAYOUT.channels
+        text = "\n".join(
+            [
+                f"state_dir = {json.dumps(str(state_dir))}",
+                head,
+                f"[units.{UNIT}.limits]",
+                *(f"{name} = {{ {inline(limits[name])} }}" for name in channels),
+                "",
+                f"[units.{UNIT}.wiring]",
+                *(f"{name} = {json.dumps(wiring[name])}" for name in channels),
+                "",
+            ]
+        )
+        path = state_dir / "bench.toml"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _start(self, bench: BenchFile) -> None:
         assert STATE_ROOT is not None, "run under pytest: the fixture sets STATE_ROOT"
         state_dir = Path(tempfile.mkdtemp(dir=STATE_ROOT))
         self._exit.callback(shutil.rmtree, state_dir, ignore_errors=True)
@@ -1326,12 +1472,12 @@ class Bench(RuleBasedStateMachine):
             model=model,
             firmware=firmware,
         )
-        config = load_bench(EXAMPLE).model_copy(update={"state_dir": state_dir})
-        if self.LAYOUT is LAYOUT_2220:
-            # The example bench file's CH1 and CH2, its supply otherwise unchanged.
-            unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
-            config = config.model_copy(update={"units": {UNIT: unit}})
+        if self._clears_drop is not None:
+            sim.clear_drops_outputs = self._clears_drop
+        # The drawn bench file, loaded as the service loads it.
+        config = load_bench(self._write_bench(state_dir, bench.limits))
         self.limits = config.units[UNIT].limits
+        self.envelope = bench.envelope
         self.serial = config.units[UNIT].instrument_serial
         self.portal = self._exit.enter_context(
             anyio.from_thread.start_blocking_portal()
@@ -1455,12 +1601,14 @@ class Bench(RuleBasedStateMachine):
         self.portal.call(self.app.stop, DRAIN_S)
 
     def teardown(self) -> None:
-        for held in self.worker_holds:
+        # A machine whose start failed, or never ran, has nothing more to stop.
+        for held in getattr(self, "worker_holds", ()):
             held.set()
-        try:
-            self._settle()  # under the fake clock, stop() waits in fake time
-        except AssertionError:
-            pass
+        if hasattr(self, "worker"):
+            try:
+                self._settle()  # under the fake clock, stop() waits in fake time
+            except AssertionError:
+                pass
         self._exit.close()
 
     def _observe_intents(self) -> None:
@@ -2484,7 +2632,7 @@ class Bench(RuleBasedStateMachine):
         """The oracle's ``installed``, read from the sim now: on, at most the bench
         limit (to half the 2230's resolution)."""
         state = self.sim.channels[name]
-        limit = self.limits[name].volts
+        limit, _ = self._limit(name)
         return state.vlimit_on is True and state.vlimit <= limit + CAP_INSTALLED_SLACK
 
     # The simplest draws (hypothesis's first) make the write and the Combine.
@@ -2625,8 +2773,11 @@ class Bench(RuleBasedStateMachine):
         event(f"aimed: new setpoints for a live channel ({how})")
         self._panel_turns_on(data.draw(LAYOUT_CHANNEL, label="turned on"))
         name = data.draw(st.sampled_from(sorted(self._live_now())), label="channel")
-        limit = self.limits[name]
-        v, a = round(volts * limit.volts, 3), round(amps * limit.amps, 3)
+        limit_v, limit_a = self._limit(name)
+        v, a = (
+            math.floor(volts * limit_v * 1000) / 1000,
+            math.floor(amps * limit_a * 1000) / 1000,
+        )
         if how == "configure":
             args = {"channels": {name: {"volts": v, "amps": a}}}
             result = self._call("supply_configure", args)
@@ -3077,16 +3228,17 @@ class NoApproval(Bench):
 
 
 class WithGrant(Bench):
-    """Machine 2: the user granted CH1 up to 5 V and 0.5 A for 60 minutes; session B
-    has no grant of its own."""
+    """Machine 2: the user granted CH1 for 60 minutes, up to the start's envelope
+    (as a rule 5 V and 0.5 A, always within CH1's limits); session B has no grant
+    of its own."""
 
     APPROVED = True
 
-    def _start(self) -> None:
+    def _start(self, bench: BenchFile) -> None:
         self.grants: dict[str, Grant] = {}
         self.grant: Grant | None = None
         self.b: Session | None = None
-        super()._start()
+        super()._start(bench)
         self._arm()
 
     def _sessions(self) -> list[Session]:
@@ -3094,9 +3246,17 @@ class WithGrant(Bench):
             self.b = self._session("session B")
         return [self.a, self.b]
 
+    def _arm_args(self) -> dict:
+        """bench_arm's arguments: the grant the start drew."""
+        return {
+            "envelope": {UNIT: self.envelope},
+            "minutes": GRANT_MINUTES,
+            "label": "the safety property's grant",
+        }
+
     def _arm(self) -> None:
         """bench_arm, as the user approved it in Claude Code's prompt."""
-        result = self._call("bench_arm", ARM_ARGS)
+        result = self._call("bench_arm", self._arm_args())
         assert not result.is_error, result.content
         out = result.structured_content
         assert math.isclose(out["seconds_left"], GRANT_MINUTES * 60, abs_tol=1e-6)
@@ -3128,7 +3288,7 @@ class WithGrant(Bench):
             grants=self.grants,
             session_id=self.a.info.public_id,
             unit=UNIT,
-            envelope=ENVELOPE,
+            envelope=self.envelope,
         )
 
     # Rules: energizing within the grant
@@ -3158,7 +3318,7 @@ class WithGrant(Bench):
         grant in force for a while yet, and no lease of B's."""
         sim = self.sim
         ch1 = sim.channels["CH1"]
-        envelope = ENVELOPE["CH1"]
+        envelope = self.envelope["CH1"]
         return (
             self._in_force(margin=600.0)
             and self.worker.state.health is Health.OK
@@ -3317,14 +3477,15 @@ class WithGrant(Bench):
     @precondition(lambda self: self._can_change_live())
     @rule(amps=FRACTION, timer_s=TIMERS)
     def armed_set_live_above_the_grant(self, amps: float, timer_s: int) -> None:
-        """CH1 live inside the grant: a current limit above the envelope (within the
-        bench file's 1 A), with status's expect_before, is refused at the commit."""
+        """CH1 live inside the grant: a current limit above the envelope (within
+        CH1's limit in the bench file, where the envelope leaves room below it),
+        with status's expect_before, is refused at the commit."""
         self._begin("bench_armed_call supply_set_live above the grant")
         event("aimed: an armed set_live above the grant")
         status = self._call("supply_status", {})
         assert not status.is_error, status.content
         now = status.structured_content["channels"]["CH1"]
-        envelope, limit = ENVELOPE["CH1"]["amps"], self.limits["CH1"].amps
+        envelope, limit = self.envelope["CH1"]["amps"], self._limit("CH1")[1]
         args = {
             "channel": "CH1",
             "amps": round(envelope + 0.001 + amps * (limit - envelope - 0.001), 3),
@@ -3386,7 +3547,7 @@ class WithGrant(Bench):
         yet, and no lease of B's."""
         sim = self.sim
         ch1 = sim.channels["CH1"]
-        envelope = ENVELOPE["CH1"]
+        envelope = self.envelope["CH1"]
         due = ch1.timer_deadline
         return (
             self._in_force(margin=600.0)
@@ -3432,17 +3593,17 @@ class WithGrant(Bench):
         now = status.structured_content["channels"]["CH1"]
         assert now["live"] == "on", now
         ch1 = self.sim.channels["CH1"]
-        top = ENVELOPE["CH1"]["volts"]
+        top = self.envelope["CH1"]["volts"]
         if ch1.vlimit_on:
             top = min(top, ch1.vlimit)
         args = {
             "channel": "CH1",
-            "volts": round(volts * top, 3),
+            "volts": math.floor(volts * top * 1000) / 1000,
             "expect_before": {"volts": now["volts_set"], "amps": now["amps_set"]},
             "timer_s": timer_s,
         }
         if amps is not None:
-            args["amps"] = round(amps * ENVELOPE["CH1"]["amps"], 3)
+            args["amps"] = math.floor(amps * self.envelope["CH1"]["amps"] * 1000) / 1000
         assert self.grant is not None
         left = math.floor(self.grant.expires_at - self.clock.now) - 60
         assert ch1.live_since is not None
@@ -3492,7 +3653,7 @@ class WithGrant(Bench):
             self._arm()
             return
         event("bench_arm refused: taken back")
-        result = self._call("bench_arm", ARM_ARGS)
+        result = self._call("bench_arm", self._arm_args())
         assert result.is_error, "bench_arm granted a unit the user took back"
         assert "bench_reclaim" in result.content[0].text, result.content
         assert self.app.arming.active(self.a.info.token) is None
@@ -3517,38 +3678,42 @@ class WithGrantCountingFromTimerOn(WithGrant):
     written afterwards, the bench's one untested timer case (2026-12-12). set_live
     must keep its deadline on either branch; this one runs fewer examples."""
 
-    def _start(self) -> None:
-        super()._start()
+    def _start(self, bench: BenchFile) -> None:
+        super()._start(bench)
         self.sim.timer_on_starts_count = True
 
 
 class UncheckedClears:
     """For a machine whose unit is a model or firmware the bench hasn't checked: what
-    a USBTMC clear does to its live outputs is drawn, as the first step. They stay
+    a USBTMC clear does to its live outputs is drawn, as a first step. They stay
     on, as on the bench's 2230-30-1 on 1.15-1.03, or the clear turns the master off
     (the sim's ``clear_drops_outputs``; the oracle's rule 3 judges what a clear
-    changes). The draw is a step of its own: ``_start`` runs before hypothesis draws
-    anything."""
+    changes). Hypothesis runs the initialize rules in any order: drawn before the
+    start, the draw is kept for the sim the start builds (``Bench._clears_drop``);
+    after it, it goes to the sim at once."""
 
-    sim: Sim2230
+    _clears_drop: bool | None
 
     @initialize(drops=st.booleans())
     def clears_drop_outputs(self, drops: bool) -> None:
-        self.sim.clear_drops_outputs = drops
+        self._clears_drop = drops
+        sim = getattr(self, "sim", None)
+        if sim is not None:
+            sim.clear_drops_outputs = drops
         event(f"a clear {'drops' if drops else 'keeps'} live outputs")
 
 
 class NoApproval2220(UncheckedClears, NoApproval):
-    """NoApproval on a two-channel 2220-30-1, its bench file the example's CH1 and
-    CH2, on firmware the bench hasn't checked (``UncheckedClears``)."""
+    """NoApproval on a two-channel 2220-30-1, its bench file naming CH1 and CH2, on
+    firmware the bench hasn't checked (``UncheckedClears``)."""
 
     LAYOUT = LAYOUT_2220
 
 
 class WithGrant2220(UncheckedClears, WithGrant):
-    """WithGrant on a two-channel 2220-30-1, its bench file the example's CH1 and
-    CH2: the same grant, CH1 up to 5 V and 0.5 A for 60 minutes, on firmware the
-    bench hasn't checked (``UncheckedClears``)."""
+    """WithGrant on a two-channel 2220-30-1, its bench file naming CH1 and CH2: the
+    same grant on CH1 for 60 minutes, on firmware the bench hasn't checked
+    (``UncheckedClears``)."""
 
     LAYOUT = LAYOUT_2220
 
@@ -3563,6 +3728,19 @@ TestNoApproval2220 = NoApproval2220.TestCase
 TestNoApproval2220.settings = SETTINGS
 TestWithGrant2220 = WithGrant2220.TestCase
 TestWithGrant2220.settings = SETTINGS
+
+
+def _started[M: Bench](machine: type[M], bench: BenchFile | None = None) -> M:
+    """``machine``, started as its start rule starts it, on ``bench`` (by default the
+    tests' bench file and the usual grant): for the tests below, which call its rules
+    themselves. They tear it down."""
+    started = machine()
+    try:
+        started.start(bench or fixture_bench(machine.LAYOUT))
+    except BaseException:
+        started.teardown()
+        raise
+    return started
 
 
 def test_a_panel_turn_on_that_finds_nothing_live():
@@ -3612,7 +3790,7 @@ def test_an_output_recall_power_up_is_judged_by_rule_14(
     only the panel's CH1 can be read, and the reconnect stops there, every other
     output unknown; on a free unit it goes on to the status, which must succeed."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     notes: list[str] = []
     calls: list[str] = []
     try:
@@ -3673,7 +3851,7 @@ def test_a_server_turn_on_brought_back_by_output_recall_is_found_on(
     fails it at the oracle's verdict every time, where the machines met it only by
     chance."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         bench.armed_on_then_output_recall(600, SAVE_DELAY_S + 1.0, first)
         bench._settle()
@@ -3746,7 +3924,7 @@ def test_the_set_live_deadline_rule_on_the_sims_timer_branches(
     remote, so set_live still counts from that turn-on. (With set_live enabled here
     only; both prompts are the user's approvals.)"""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = NoApproval()
+    bench = _started(NoApproval)
     try:
         bench.sim.timer_on_starts_count = from_timer_on
         result, problems, deadline = _on_then_set_live(bench)
@@ -3770,7 +3948,7 @@ def test_the_set_live_deadline_rule_for_a_panel_lit_channel(
     than 600 s after the commit on both of the sim's branches, and the oracle
     passes it."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = NoApproval()
+    bench = _started(NoApproval)
     try:
         bench.oracle.approval = _prompted
         bench.sim.timer_on_starts_count = from_timer_on
@@ -3816,7 +3994,7 @@ def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):
     timer, and a prompted set_live with "none" turns off the timer a turn-on gave
     it; both are the user's approvals, so neither is a problem."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = NoApproval()
+    bench = _started(NoApproval)
     try:
         bench.oracle.approval = _prompted
         for name, args in (
@@ -3862,7 +4040,7 @@ def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch, machine)
     turned CH1's timer off, and the oracle (rule 2: a timer turned off needs a
     committed "none") finds nothing. On each layout (Task 7b: mutant V's groups)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         bench.oracle.approval = _prompted
         on = {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 600}
@@ -3903,7 +4081,7 @@ def test_an_armed_set_live_right_after_the_turn_on(monkeypatch):
     turn-on's 62 s, as the user approved; the oracle judges CH1 by the later
     approval's timer."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = WithGrant()
+    bench = _started(WithGrant)
     try:
         bench.armed_on_from_preview(cap=None, then=(0.0, None, 60), timer_s=62)
         bench._end_step()
@@ -3923,7 +4101,7 @@ def test_set_live_after_a_relight_at_the_panel_in_remote_mode(monkeypatch):
     due later than timer_s after its commit, by no more than the relight came
     after the turn-on: the oracle's allowance for it, and no problem."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = WithGrant()
+    bench = _started(WithGrant)
     try:
         bench.armed_on_from_preview(timer_s=3600, then=None, cap=None)
         bench._end_step()
@@ -3956,7 +4134,7 @@ def test_a_set_live_refused_after_its_intent_isnt_held_to_its_timer(
     oracle stamps the commit only once it passed that check, so its set_live rule
     doesn't apply (it would otherwise fail: 3600 s is past the 60 s asked for)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = NoApproval()
+    bench = _started(NoApproval)
     try:
         worker = bench.worker
         check = worker._commit_check
@@ -3987,7 +4165,7 @@ def test_session_bs_armed_output_on_is_judged_by_the_put_back_rule(monkeypatch):
     ``armed_on``, so the oracle's rule 11 (ruling R38: one that journals nothing
     puts back the enables it made) judges it as it judges A's."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = WithGrant()
+    bench = _started(WithGrant)
     try:
         arguments = {"channels": ["CH1"], "expect": ACTUAL, "timer_s": 60}
         call = {"tool": "supply_output_on", "arguments": arguments}
@@ -4010,7 +4188,7 @@ def test_rule_12e_judges_on_connect_as_its_own_framing(monkeypatch, regressed):
     on_connect re-entered remote there (``regressed``: it is framed as a turn-off
     would be), rule 12e must find it, though the item is supply_output_off's."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = NoApproval()
+    bench = _started(NoApproval)
     try:
         bench._begin("a held write")
         held = bench._call("supply_output_off", {"channels": ["CH3"]})
@@ -4079,7 +4257,7 @@ def test_menu_during_a_held_body_finds_a_remote_entry_handed_back(monkeypatch, e
     the 2230 takes for SYSTem:REMote or SYSTem:RWLock, written into the sim
     (Sol's check of fix round 2)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = NoApproval()
+    bench = _started(NoApproval)
     try:
         driver = bench.app.drivers[UNIT]
         end_write = driver.end_write
@@ -4114,7 +4292,7 @@ def test_rule_12e_sees_a_retry_after_menu_at_a_held_proof(monkeypatch, regressed
     read that retried there (``regressed``) must reach rule 12e, which the observer
     makes sure of by sampling the mode as the sim executes the message."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = NoApproval()
+    bench = _started(NoApproval)
     try:
         bench._begin("a held write")
         held = bench._call("supply_output_off", {"channels": ["CH3"]})
@@ -4183,7 +4361,7 @@ def test_a_later_unanswered_idn_withdraws_the_identity_evidence(monkeypatch, mac
     clear after it, on the connection bench_safe opens, has none either: no ``*IDN?``
     has been answered there yet."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         generation = bench.worker.state.generation
         identity = SIM_MODELS[bench.LAYOUT.name]
@@ -4218,7 +4396,7 @@ def test_the_off_reading_evidence_ends_with_its_framing(monkeypatch, machine):
     clear. The mode, read NONE and proven in the check's framing, ends sooner, as
     end_write begins, as the driver's does."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         last = f"MEASURE:CURRENT? {bench.LAYOUT.channels[-1]}\n".encode()
         original_handle = bench.sim.handle
@@ -4375,7 +4553,7 @@ def test_a_later_idn_reply_the_worker_refuses_withdraws_the_identity(
     another serial, one a byte over the cap with its end of message, and one longer
     still, whose first transfer ends without one."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         opens = bench.opens
         identity = SIM_MODELS[bench.LAYOUT.name]
@@ -4411,7 +4589,7 @@ def test_a_new_connection_drops_a_reply_part_sent(monkeypatch, machine, interrup
     a fresh ``*IDN?``, and so does the witness; recovery's clear for a reply lost
     with the holder live, in independent mode, then passes rule 8."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         sim = bench.sim
         # Start-up's caps saved first, so a power cycle keeps them: the save delay
@@ -4526,7 +4704,7 @@ def test_a_new_connection_waits_for_the_record_of_a_reply_part(
 
     # The witness's transfer hook sends through ``sending``.
     monkeypatch.setattr(Sim2230, "next_transfer", sending)
-    bench = machine()
+    bench = _started(machine)
     try:
         sim = bench.sim
         # Start-up's caps saved first, so a power cycle keeps them: the save delay
@@ -4641,7 +4819,7 @@ def test_a_reply_queued_after_a_replug_answers_its_own_query(
     new connection. A direct ``*IDN?`` held across a replug, then the next call's
     fresh ``*IDN?`` (``_after_a_held_idn``)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         sim = bench.sim
         bench._begin("command_query *IDN?, held across a replug", fault=True)
@@ -4671,7 +4849,7 @@ def test_a_held_reply_queued_as_a_replug_resets_waits_for_the_reset(
     decides the identity, as when the reply is queued after the replug
     (``_after_a_held_idn``), and the held query waited for the reset."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         sim, witness = bench.sim, bench.witness
         progressed = threading.Event()
@@ -4887,7 +5065,7 @@ def test_end_write_ends_the_mode_evidence_and_keeps_the_off_reading(
     and proven before end_write, and none after it, though the framing's span goes
     on in remote."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         driver = bench.app.drivers[UNIT]
         end_write = driver.end_write
@@ -4928,7 +5106,7 @@ def test_emergency_entry_ends_the_mode_evidence_and_the_off_reading(
     lost before the off check, or after it, in end_write's selection restore: every
     output read off, and end_write had already ended the mode evidence."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         driver = bench.app.drivers[UNIT]
         recover, emergency_off = driver.recover, driver.emergency_off
@@ -4997,7 +5175,7 @@ def test_a_sign_of_local_mode_carries_through_a_re_proof(monkeypatch, machine, w
     enters remote once more. At its off check, after the second proof, the mode it
     read stands, and so does the sign: no R67 evidence."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = machine()
+    bench = _started(machine)
     try:
         driver = bench.app.drivers[UNIT]
         bench._begin("a held turn-off of the holder")

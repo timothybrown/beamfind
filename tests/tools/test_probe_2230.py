@@ -31,11 +31,13 @@ from tools import probe_2230 as probe
 
 REPO = Path(__file__).resolve().parents[2]
 CATALOG = REPO / "catalogs" / "keithley2230.json"
-EXAMPLE = REPO / "deploy" / "bench.example.toml"
+# The behavioural tests' bench file: the shipped example's supply, with a voltage
+# cap asked for on every channel.
+FIXTURE = REPO / "tests" / "fixtures" / "bench.toml"
 
-# The example bench file's 2230, on the firmware the driver's table says the bench
+# The tests' bench file's 2230, on the firmware the driver's table says the bench
 # checked.
-UNIT = load_bench(EXAMPLE).units["supply"]
+UNIT = load_bench(FIXTURE).units["supply"]
 USB_SERIAL, SERIAL = UNIT.usb_serial, UNIT.instrument_serial
 CHECKED = frozenset().union(*(row.bench_checked for row in Keithley2230.models))
 FIRMWARE = min(CHECKED)
@@ -1164,9 +1166,9 @@ def test_unplugged_mid_run_stops(plan):
 def bench_file(
     tmp_path, *others: str, usb_serial=USB_SERIAL, two_channels=False
 ) -> Path:
-    """The example bench file, plus each of ``others``: a copy of its unit named
+    """The tests' bench file, plus each of ``others``: a copy of its unit named
     ``name`` (``name:driver``, else keithley2230) with the serials OTHER_SERIAL."""
-    example = EXAMPLE.read_text(encoding="utf-8")
+    example = FIXTURE.read_text(encoding="utf-8")
     supply = example.replace(
         f'usb_serial = "{USB_SERIAL}"', f'usb_serial = "{usb_serial}"'
     )

@@ -453,9 +453,10 @@ class App:
     ) -> None:
         """At an energizing commit, under the item's lock: refuse (Refused) unless
         the call was approved (Claude Code's prompt or an arming grant), every final
-        value is within the unit's bench limits, and an armed call's grant covers
-        them on this connection generation, with its output timer (``timer_s``)
-        ending within the grant (ruling R76, D2(a)). In memory only."""
+        value is within the unit's bench limits, as its driver resolves them
+        (``ceilings``: a "none" is the channel's rating), and an armed call's grant
+        covers them on this connection generation, with its output timer
+        (``timer_s``) ending within the grant (ruling R76, D2(a)). In memory only."""
         route = authority.route
         if route == "none":
             raise Refused(
@@ -467,13 +468,20 @@ class App:
         unit_config = self.config.units.get(unit)
         if unit_config is None:
             raise Refused(f"{unit} isn't in the bench file")
+        driver = self.drivers[unit]
         for channel, value in sorted(values.items()):
-            limit = unit_config.limits.get(channel)
-            if limit is None:
+            if channel not in unit_config.limits:
                 raise Refused(
                     f"{unit} {channel} has no limits in the bench file, so nothing"
                     " energizing is sent to it"
                 )
+            try:
+                limit = driver.ceilings(channel)
+            except NotImplementedError:
+                raise Refused(
+                    f"{unit} {channel}: the {driver.model} driver resolves no limits,"
+                    " so nothing energizing is sent to it"
+                ) from None
             for name, symbol in _FIELDS:
                 stated = getattr(value, name, None)
                 most = getattr(limit, name)

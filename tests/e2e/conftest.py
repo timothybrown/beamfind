@@ -49,7 +49,9 @@ from beamfind.journal import AUDIT, INTENTS, public_id
 from beamfind.sim.keithley2230 import Sim2230
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE = ROOT / "deploy" / "bench.example.toml"
+# The behavioural tests' bench file: the shipped example's supply, with a voltage
+# cap asked for on every channel.
+FIXTURE = ROOT / "tests" / "fixtures" / "bench.toml"
 # Real seconds: a process to start and answer, or to exit; a daemon told to stop at
 # the end before it is killed; how often to look again.
 PROCESS_S = 60.0
@@ -72,12 +74,12 @@ LOGGED_SESSION = re.compile(r"\bsession ([0-9a-f]{12})\b")
 
 
 def write_bench(directory: Path, state_dir: Path) -> Path:
-    """The example bench file, with its unit and wiring_date as they are and
+    """The tests' bench file, with its unit and wiring_date as they are and
     ``state_dir`` set, as ``directory/bench.toml``."""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "bench.toml"
     path.write_text(
-        f"state_dir = {json.dumps(str(state_dir))}\n\n{EXAMPLE.read_text()}"
+        f"state_dir = {json.dumps(str(state_dir))}\n\n{FIXTURE.read_text()}"
     )
     return path
 

@@ -32,8 +32,9 @@ from conftest import FakeClock, make_unit_config
 from mcp import Client
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from beamfind import __version__
+from beamfind import __version__, command_tools
 from beamfind.app import App, SessionInfo
+from beamfind.catalog.scpi import parse
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, load_bench
 from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.instruments.base import (
@@ -71,7 +72,9 @@ from beamfind.workers import (
 pytestmark = pytest.mark.anyio
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "deploy" / "bench.example.toml"
+# The behavioural tests' bench file: the example's supply, a cap asked for on each
+# channel.
+FIXTURE = ROOT / "tests" / "fixtures" / "bench.toml"
 UNMARKED = ROOT / "deploy" / "unmarked-tools.txt"
 MODES = ["legacy", "2026-07-28"]
 WAIT_S = 10.0  # real seconds a test waits for a worker
@@ -86,7 +89,8 @@ RESTARTING = "Beamfind is restarting; call again in a few seconds"
 
 
 def example(state_dir: Path) -> BenchConfig:
-    return load_bench(EXAMPLE).model_copy(update={"state_dir": state_dir})
+    """The tests' bench file (``FIXTURE``), its state directory ``state_dir``."""
+    return load_bench(FIXTURE).model_copy(update={"state_dir": state_dir})
 
 
 def new_session(label: str = "session A") -> SessionInfo:
@@ -1935,6 +1939,177 @@ def test_authorize_holds_every_route_to_the_bench_limits(tmp_path, values):
             app.authorize(
                 Authority("t", "l", route, "g"), "supply", 1, Effect.ENERGIZE, values
             )
+
+
+def test_authorize_reads_the_resolver(tmp_path):
+    """The commit gate bounds each value by the driver's resolver (``ceilings``),
+    never by the bench file's numbers itself: a stub resolver giving CH1 1 V
+    refuses 2 V, which the file's 12 V would allow."""
+    app = App(example(tmp_path))
+    driver = app.drivers["supply"]
+    driver.ceilings = lambda channel: ChannelLimit(volts=1.0, amps=1.0)
+    prompt = Authority("t", "l", "prompt")
+    app.authorize(
+        prompt, "supply", 1, Effect.ENERGIZE, {"CH1": ChannelLimit(volts=1.0, amps=1.0)}
+    )
+    with pytest.raises(Refused, match="2 V is above the bench file's limit of 1 V"):
+        app.authorize(
+            prompt,
+            "supply",
+            1,
+            Effect.ENERGIZE,
+            {"CH1": ChannelLimit(volts=2.0, amps=0.1)},
+        )
+
+
+# A bench file whose CH3 has no limit, so only its rating, 6 V and 5 A, bounds it.
+# CH3, because the catalog takes 0 to 30 V and the sim 0 to 6.1 V there: neither
+# masks a check at CH3's 6 V, as the catalog's 30 V would at CH1's or CH2's rating.
+RATED, ABOVE = 6.0, 6.05
+
+
+@asynccontextmanager
+async def app_with(tmp_path: Path, clock: FakeClock, session, limits: dict):
+    """A started App as the ``app`` fixture's, but with the supply's ``limits``."""
+    unit = make_unit_config(limits=limits)
+    built = App(
+        example(tmp_path).model_copy(update={"units": {"supply": unit}}),
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        yield built
+
+
+async def _called(c, name: str, arguments: dict) -> tuple[bool, str]:
+    result = await c.call_tool(name, arguments)
+    return result.is_error, text(result)
+
+
+async def _configure_ch3(built, c, session, volts):
+    return await _called(c, "supply_configure", {"channels": {"CH3": {"volts": volts}}})
+
+
+async def _output_on_ch3(built, c, session, volts):
+    sim = built.sims["supply"]
+    sim.panel_set_vlimit("CH3", RATED, False)  # so the panel's V-set can pass it
+    sim.panel_set("CH3", volts=volts)
+    expect = {"CH3": {"volts": volts, "amps": 0.1}}
+    return await _called(
+        c, "supply_output_on", {"channels": ["CH3"], "expect": expect, "timer_s": 600}
+    )
+
+
+async def _ch3_live(built, c, session) -> None:
+    """set_live's precondition: CH3 on, at 5 V, as the user approved it."""
+    for done in (
+        await _configure_ch3(built, c, session, 5.0),
+        await _output_on_ch3(built, c, session, 5.0),
+    ):
+        assert not done[0], done
+    assert "CH3" in built.sims["supply"].live()
+
+
+async def _set_live_ch3(built, c, session, volts):
+    before = {"volts": built.sims["supply"].channels["CH3"].volts, "amps": 0.1}
+    arguments = {"channel": "CH3", "volts": volts, "expect_before": before}
+    return await _called(c, "supply_set_live", arguments | {"timer_s": 600})
+
+
+async def _command_set_ch3(built, c, session, volts):
+    command = f"APPLY CH3,{volts},0.1"
+    return await _called(c, "command_set", {"unit": "supply", "command": command})
+
+
+async def _command_live_ch3(built, c, session, volts):
+    """command_live's own sequence (``_set_sequence`` with ``live``), which runs
+    check_limits just before its commit, on APPLY: every 2230 form that energizes
+    is refused or internal, so command_live itself never parses one."""
+    parsed = parse(built.catalogs["supply"], f"APPLY CH3,{volts},0.1")
+    sequence = command_tools._set_sequence(
+        built.drivers["supply"], "supply", parsed, parsed.text, live=True
+    )
+    try:
+        await built.workers["supply"].submit(
+            sequence,
+            label="command_live",
+            authority=Authority(session.token, session.label, "prompt"),
+            writes=True,
+            deadline_s=30.0,
+        )
+    except ToolError as e:
+        return True, str(e)
+    return False, ""
+
+
+async def _bench_arm_ch3(built, c, session, volts):
+    envelope = {"supply": {"CH3": {"volts": volts, "amps": 0.1}}}
+    arguments = {"envelope": envelope, "minutes": 10, "label": "a grant on CH3"}
+    return await _called(c, "bench_arm", arguments)
+
+
+async def _authorize_ch3(built, c, session, volts):
+    values = {"CH3": ChannelLimit(volts=volts, amps=0.1)}
+    try:
+        built.authorize(
+            Authority(session.token, session.label, "prompt"),
+            "supply",
+            built.workers["supply"].state.generation,
+            Effect.ENERGIZE,
+            values,
+        )
+    except Refused as e:
+        return True, e.reason
+    return False, ""
+
+
+# Each check, and its own refusal of ABOVE on CH3.
+BOUNDED = {
+    "supply_configure": (
+        _configure_ch3,
+        "configure refused: CH3: 6.05 V is above its limit, 6.0 V",
+    ),
+    "supply_output_on": (_output_on_ch3, "CH3: 6.05 V is above its limit, 6.0 V"),
+    "supply_set_live": (_set_live_ch3, "CH3: 6.05 V is above its limit, 6.0 V"),
+    "command_set": (_command_set_ch3, "CH3: 6.05 V is above CH3's limit, 6.0 V"),
+    "command_live": (_command_live_ch3, "CH3: 6.05 V is above CH3's limit, 6.0 V"),
+    "bench_arm": (
+        _bench_arm_ch3,
+        "supply CH3: 6.05 V is above the bench file's limit of 6 V",
+    ),
+    "authorize": (
+        _authorize_ch3,
+        "supply CH3: 6.05 V is above the bench file's limit of 6 V",
+    ),
+}
+
+
+@pytest.mark.usefixtures("set_live_enabled")
+@pytest.mark.parametrize("check", list(BOUNDED))
+async def test_none_bounds_every_check_by_the_rating(tmp_path, clock, session, check):
+    """§7.3: on a channel whose limit is "none", every check bounds a value by the
+    channel's rating, through the one resolver: 0.05 V above it is refused by the
+    check under test, in its own words, with nothing written; at the rating it
+    passes."""
+    attempt, refusal = BOUNDED[check]
+    limits = make_unit_config().limits | {"CH3": {"volts": "none", "amps": "none"}}
+    async with (
+        app_with(tmp_path, clock, session, limits) as built,
+        connected(built, "legacy", session) as c,
+    ):
+        sim = built.sims["supply"]
+        if check == "supply_set_live":
+            await _ch3_live(built, c, session)
+        mark, writes = len(sim.received), len(sim.transitions)
+        refused, said = await attempt(built, c, session, ABOVE)
+        assert refused and refusal in said, said
+        assert not any("6.05" in message for message in sim.received[mark:])
+        assert [t for t in sim.transitions[writes:] if t.origin == "server"] == []
+        refused, said = await attempt(built, c, session, RATED)
+        assert not refused, said
 
 
 def test_authorize_needs_an_arming_grant_that_covers_the_values(tmp_path):

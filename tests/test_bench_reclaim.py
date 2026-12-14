@@ -256,7 +256,7 @@ async def test_reclaim_reinstalls_caps_turned_off_at_the_panel(bench, session):
         srv.running(build(), session) as app,
         srv.connected(app, "legacy", session) as a,
     ):
-        limits = app.config.units["supply"].limits
+        driver = app.drivers["supply"]  # the bounds, "none" resolved
         await take_back(app, a, sim)
         sim.panel_combine("SERIES")
         sim.panel_combine("NONE")
@@ -277,7 +277,7 @@ async def test_reclaim_reinstalls_caps_turned_off_at_the_panel(bench, session):
         await srv.settle(app)
         for name in ("CH1", "CH2"):
             channel = sim.channels[name]
-            assert channel.vlimit == limits[name].volts, name
+            assert channel.vlimit == driver.ceilings(name).volts, name
             assert channel.vlimit_on is True, name
         sent = sim.received[mark:]
         caps = [i for i, m in enumerate(sent) if m.startswith("VOLTAGE:LIMIT ")]
@@ -319,7 +319,7 @@ async def test_a_read_after_bench_safe_leaves_the_re_check_to_the_next_write(
         assert sim.channels["CH1"].vlimit_on is False
         await ok(a, "supply_configure", CONFIGURE)
         await srv.settle(app)
-        limit = app.config.units["supply"].limits["CH1"].volts
+        limit = app.drivers["supply"].ceilings("CH1").volts
         assert (sim.channels["CH1"].vlimit, sim.channels["CH1"].vlimit_on) == (
             limit,
             True,
@@ -359,7 +359,7 @@ async def test_a_write_between_the_reclaims_save_and_reclaimed_re_checks(
         srv.running(build(), session) as app,
         srv.connected(app, "legacy", session) as a,
     ):
-        limits = app.config.units["supply"].limits
+        driver = app.drivers["supply"]  # the bounds, "none" resolved
         await take_back(app, a, sim)
         caps_turned_off_at_the_panel(sim)
         worker = app.workers["supply"]
@@ -387,7 +387,10 @@ async def test_a_write_between_the_reclaims_save_and_reclaimed_re_checks(
         assert max(caps) < min(settings), sent
         for name in ("CH1", "CH2"):
             channel = sim.channels[name]
-            assert (channel.vlimit, channel.vlimit_on) == (limits[name].volts, True)
+            assert (channel.vlimit, channel.vlimit_on) == (
+                driver.ceilings(name).volts,
+                True,
+            )
         assert takeover_notices(app) == []
         mark = len(sim.received)
         await ok(a, "supply_configure", CONFIGURE)

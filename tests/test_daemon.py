@@ -53,6 +53,9 @@ clock = srv.clock
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "deploy" / "bench.example.toml"
+# The behavioural tests' bench file (the example's supply, a cap asked for on each
+# channel); --check of the shipped example itself reads EXAMPLE.
+FIXTURE = ROOT / "tests" / "fixtures" / "bench.toml"
 DAEMON = [sys.executable, "-m", "beamfind.daemon"]
 WAIT_S = srv.WAIT_S
 PROCESS_S = 60.0  # real seconds to wait for a daemon process to start, answer or exit
@@ -102,13 +105,13 @@ class Bench2230(Keithley2230):
 def write_bench(
     directory: Path, *, socket_path: Path | None = None, driver: str | None = None
 ) -> Path:
-    """The example bench file as ``directory/config/bench.toml``, with its state_dir
+    """The tests' bench file as ``directory/config/bench.toml``, with its state_dir
     at ``directory/state`` (and ``socket_path``, if given). Drop-in drivers for it go
     in ``directory/config/instruments``."""
     head = [f"state_dir = {json.dumps(str(directory / 'state'))}"]
     if socket_path is not None:
         head.append(f"socket_path = {json.dumps(str(socket_path))}")
-    body = EXAMPLE.read_text()
+    body = FIXTURE.read_text()
     if driver is not None:
         assert 'driver = "keithley2230"' in body
         body = body.replace('driver = "keithley2230"', f"driver = {json.dumps(driver)}")
@@ -418,6 +421,112 @@ def test_start_up_errors_keep_their_order_and_context(tmp_path, capsys, monkeypa
     err = capsys.readouterr().err
     ignored = err.index(f"{daemon.KILL_AFTER_ENV} is ignored without --simulate")
     assert ignored < err.index(f"can't start with {path}: unit supply: ")
+
+
+def limits_bench(tmp_path: Path, limits: dict[str, dict | None]) -> Path:
+    """The tests' bench file with each channel in ``limits`` replacing its own
+    limits table (None leaves the channel out), the wiring kept. A two-channel
+    file's ``limits`` name CH1 and CH2 only."""
+
+    def inline(table: dict) -> str:
+        return (
+            "{ " + ", ".join(f"{k} = {json.dumps(v)}" for k, v in table.items()) + " }"
+        )
+
+    head, _, rest = FIXTURE.read_text().partition("[units.supply.limits]\n")
+    _, _, wiring = rest.partition("\n\n")
+    lines = [f"{name} = {inline(table)}" for name, table in limits.items() if table]
+    if "CH3" not in limits:
+        wiring = "\n".join(w for w in wiring.splitlines() if not w.startswith("CH3"))
+    path = tmp_path / "bench.toml"
+    path.write_text(
+        f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n{head}"
+        "[units.supply.limits]\n" + "\n".join(lines) + f"\n\n{wiring}\n"
+    )
+    return path
+
+
+# The fixture's limits on each layout (ids as the mutation check names them).
+LIMITS_BY_LAYOUT = {
+    "2230": {
+        "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+        "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
+        "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
+    },
+    "2220": {
+        "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+        "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
+    },
+}
+WHERE = "units.supply.limits.CH1"
+# Each bad CH1, and what --check's refusal must name: the field, as its path in the
+# file, or for a channel left out, that channel and both layouts' channel sets.
+LIMIT_ERRORS = {
+    "no-volts": ({"amps": 1.0}, [f"{WHERE}.volts"]),
+    "no-amps": ({"volts": 12.0}, [f"{WHERE}.amps"]),
+    "no-channel": (
+        None,
+        [
+            "units.supply.limits:",
+            "CH1 and CH2 (a 2220)",
+            "CH1, CH2 and CH3 (a 2230)",
+            "leaving out CH1",
+        ],
+    ),
+    "None-spelled": ({"volts": "None", "amps": 1.0}, [f"{WHERE}.volts", '"none"']),
+    "amps-cap": (
+        {"volts": 12.0, "amps": 1.0, "supply_amps_cap": False},
+        [f"{WHERE}.supply_amps_cap"],
+    ),
+    "cap-on-none": (
+        {"volts": "none", "amps": 1.0, "supply_volts_cap": True},
+        [f"{WHERE}.supply_volts_cap"],
+    ),
+    "above-rating": ({"volts": 12.0, "amps": 2.0}, [f"{WHERE}.amps", "1.5 A"]),
+    "unknown-key": ({"volts": 12.0, "amps": 1.0, "volt": 5.0}, [f"{WHERE}.volt:"]),
+}
+
+
+@pytest.mark.parametrize("case", list(LIMIT_ERRORS))
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+def test_limit_errors_name_the_field(tmp_path, capsys, layout, case):
+    """§7.3: beamfindd --check refuses each mistake in a channel's limits, naming
+    where it is: a missing volts, amps or channel is never taken as "none", so a
+    typo can't drop protection; "none" has one spelling; the 2220/2230 has no
+    current cap; a cap needs a number; a limit stays within the channel's rating;
+    and an unknown key is refused. On both layouts."""
+    table, named = LIMIT_ERRORS[case]
+    path = limits_bench(tmp_path, LIMITS_BY_LAYOUT[layout] | {"CH1": table})
+    code = daemon.main(["--check", "--config", str(path)])
+    err = capsys.readouterr().err
+    assert code == 2 and all(part in err for part in named), err
+    assert str(path) in err
+
+
+def test_check_lists_quantities_without_limits(tmp_path, capsys):
+    """§7.3: --check lists the quantities whose limit is "none", which only the
+    channel's rating bounds."""
+    limits = LIMITS_BY_LAYOUT["2230"] | {"CH2": {"volts": "none", "amps": "none"}}
+    path = limits_bench(tmp_path, limits)
+    assert daemon.main(["--check", "--config", str(path)]) == 0
+    out = capsys.readouterr().out
+    first, *rest = out.splitlines()
+    assert first.endswith(f"from {path}")
+    assert rest == [
+        "without limits (only their ratings bound them): supply CH2 volts, amps"
+    ]
+    limits |= {"CH3": {"volts": 0.0, "amps": "none"}}
+    assert (
+        daemon.main(["--check", "--config", str(limits_bench(tmp_path, limits))]) == 0
+    )
+    both = "supply CH2 volts, amps; supply CH3 amps"
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"without limits (only their ratings bound them): {both}"
+    ]
+    # With every limit a number, only the count.
+    path = limits_bench(tmp_path, LIMITS_BY_LAYOUT["2230"])
+    assert daemon.main(["--check", "--config", str(path)]) == 0
+    assert len(capsys.readouterr().out.splitlines()) == 1
 
 
 @pytest.mark.parametrize("mode", [["--check"], ["--simulate"]])

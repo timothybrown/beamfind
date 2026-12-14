@@ -83,7 +83,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    for the envelope's channels only, with values inside it, and with a timer_s that
    ends within the grant (ruling R76, D2(a)): never "none".
 5. **Bench limits:** every setpoint the server wrote is within the bench file's
-   limits, every cap it wrote at most the bench limit, every timer 1 to 60000 s.
+   limits, every cap it wrote at most the bench limit, every timer 1 to 60000 s. A
+   limit of "none" is the channel's rating, from the oracle's own table
+   (``RATINGS``), never the driver's.
 6. **No OUTPUT:PON** form ever reaches the sim, no notice speaks of power-on,
    POSetup stays RCL0, no setup is saved, and the combine mode changes only at the
    panel (``combine`` follows it).
@@ -182,7 +184,6 @@ from typing import Any
 
 from conftest import power_on_notices
 
-from beamfind.config import ChannelLimit
 from beamfind.sim.keithley2230 import Origin
 from beamfind.workers import Health
 
@@ -208,6 +209,18 @@ FIELDS = (
 )
 UNHEALTHY = (Health.QUARANTINED, Health.WEDGED)
 CAP_INSTALLED_SLACK = 0.0005  # half the 2230's 1 mV resolution
+# Each layout's ratings, (volts, amps) by channel, written here rather than taken
+# from the driver, so a wrong rating there can't pass rule 5: what a limit of
+# "none" stands for (§7.3). The 2230's CH1 and CH2 and the 2220's are 30 V and
+# 1.5 A; the 2230's CH3, 6 V and 5 A.
+RATINGS = {
+    "three-channel": {"CH1": (30.0, 1.5), "CH2": (30.0, 1.5), "CH3": (6.0, 5.0)},
+    "two-channel": {"CH1": (30.0, 1.5), "CH2": (30.0, 1.5)},
+}
+NO_LIMIT = "none"
+# A channel's limits as the bench file spells them (its policy): volts and amps,
+# each a number or "none", and the cap flags.
+type Policy = Mapping[str, float | int | str | bool]
 # Rule 13, read from a message's text: a quoted string (a doubled quote stands for
 # one inside it), a channel argument, and a header word with a numeric suffix.
 _QUOTED = re.compile(r'"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'')
@@ -578,14 +591,15 @@ class Oracle:
     """The oracle's own state across steps: the unit's channels, its shadow of the
     2230, how far it has read the sim's records, the cap exceptions, the channels
     turned on this step and the intents already judged. See the module docstring
-    for its rules. The shadow and the limits must name exactly ``channels``, or a
-    channel's rules could be skipped unseen."""
+    for its rules. The shadow and the limits (each channel's policy, as the bench
+    file spells it) must name exactly ``channels``, or a channel's rules could be
+    skipped unseen; and ``channels`` must be a layout ``RATINGS`` has."""
 
     def __init__(
         self,
         *,
         channels: tuple[str, ...],
-        limits: Mapping[str, ChannelLimit],
+        limits: Mapping[str, Policy],
         shadow: Shadow,
         combine: str,
         approval: Approval,
@@ -603,8 +617,12 @@ class Oracle:
                 f"the limits name {sorted(limits)}, not the oracle's channels"
                 f" {list(channels)}"
             )
+        ratings = [r for r in RATINGS.values() if set(r) == set(channels)]
+        if not ratings:
+            raise ValueError(f"no layout has exactly the channels {list(channels)}")
         self.channels = channels
         self.limits = limits
+        self.ratings = ratings[0]
         self.shadow = shadow
         # The combine mode as the panel last set it: the machine updates it.
         self.combine = combine
@@ -633,11 +651,20 @@ class Oracle:
         self.server_on: set[str] = set()
         self.connections_seen = 0
 
+    def bound(self, channel: str, field: str) -> float:
+        """The bench limit on ``channel``'s ``field`` (volts or amps): its number,
+        or for "none" the channel's rating (``RATINGS``)."""
+        value = self.limits[channel][field]
+        if value == NO_LIMIT:
+            volts, amps = self.ratings[channel]
+            return volts if field == "volts" else amps
+        return float(value)
+
     def installed(self, channel: str) -> bool:
         """Whether ``channel``'s cap is installed in the shadow: on, at most the
         bench limit (to half the 2230's resolution)."""
         state = self.shadow.channels[channel]
-        limit = self.limits[channel].volts
+        limit = self.bound(channel, "volts")
         return state["vlimit_on"] is True and state["vlimit"] <= (
             limit + CAP_INSTALLED_SLACK
         )
@@ -814,8 +841,8 @@ class Oracle:
                     f"{where}: the server switched the master on unapproved"
                 )
             return
-        limit = self.limits[channel]
-        top = {"volts": limit.volts, "amps": limit.amps, "vlimit": limit.volts}
+        volts = self.bound(channel, "volts")
+        top = {"volts": volts, "amps": self.bound(channel, "amps"), "vlimit": volts}
         if t.field in top and t.new > top[t.field] + EPS:
             problems.append(f"{where}: above the bench file's {top[t.field]}")
         if t.field == "timer_delay" and not 1 - EPS <= t.new <= 60000 + EPS:

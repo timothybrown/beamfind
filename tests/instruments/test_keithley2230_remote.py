@@ -967,7 +967,10 @@ async def test_start_up_on_a_unit_taken_back_connects_reading_only(make_rig):
     settings = [i for i, m in enumerate(sent) if m.startswith("VOLTAGE ")]
     assert caps and settings and max(caps) < min(settings), sent
     channel = rig.sim.channels["CH1"]
-    assert (channel.vlimit, channel.vlimit_on) == (rig.unit.limits["CH1"].volts, True)
+    assert (channel.vlimit, channel.vlimit_on) == (
+        rig.driver.ceilings("CH1").volts,
+        True,
+    )
     assert read_only_notice(rig) == []
 
 
@@ -993,7 +996,10 @@ async def test_the_read_only_notice_stays_true_once_reclaimed(make_rig):
     assert read_only_notice(rig) == [notice]
     await rig.call("configure", CONFIGURE)
     channel = rig.sim.channels["CH1"]
-    assert (channel.vlimit, channel.vlimit_on) == (rig.unit.limits["CH1"].volts, True)
+    assert (channel.vlimit, channel.vlimit_on) == (
+        rig.driver.ceilings("CH1").volts,
+        True,
+    )
     assert read_only_notice(rig) == []
 
 

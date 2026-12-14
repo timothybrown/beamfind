@@ -138,7 +138,7 @@ import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
@@ -162,6 +162,14 @@ from beamfind.instruments.base import (
     ToolResult,
     status_identity,
     tool,
+)
+from beamfind.limits import (
+    NONE,
+    ChannelPolicy,
+    FieldKind,
+    LimitField,
+    LimitsError,
+    LimitsModel,
 )
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import AmbiguousIO, DeviceGone
@@ -233,6 +241,58 @@ LAYOUT_2220 = Layout(
     model_prefix="2220",
 )
 LAYOUTS = (LAYOUT_2230, LAYOUT_2220)
+
+# A channel's limits (§7.3): volts and amps, each a number or "none" (only the
+# channel's rating bounds it), and the supply's own voltage cap, asked for only
+# with a number for volts. The family has no current cap: the field is declared,
+# so the model's own refusal names it, but no unit's ``limits_model`` takes it.
+SUPPLY_LIMITS = LimitsModel(
+    (
+        LimitField("volts", FieldKind.CEILING, minimum=0),
+        LimitField("amps", FieldKind.CEILING, minimum=0),
+        LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=("volts",)),
+        LimitField("supply_amps_cap", FieldKind.CAP, needs_numeric=("amps",)),
+    ),
+    caps=frozenset({"supply_volts_cap", "supply_amps_cap"}),
+)
+# volts and amps, with their units, as the limits' fields and every refusal name them.
+_QUANTITIES = (("volts", "V"), ("amps", "A"))
+
+
+def _resolved(layout: Layout, channel: str, policy: ChannelPolicy) -> ChannelLimit:
+    """The bounds ``policy`` sets on ``channel`` of ``layout``: each "none" the
+    channel's rating."""
+    rating = dict(zip(("volts", "amps"), layout.rating(channel), strict=True))
+    return ChannelLimit(
+        **{
+            name: rating[name] if policy[name] == NONE else policy[name]
+            for name, _ in _QUANTITIES
+        }
+    )
+
+
+def _supply_policy_problem(
+    layout: Layout, channel: str, policy: ChannelPolicy
+) -> str | None:
+    """Why ``policy`` can't be ``channel``'s on ``layout``: a channel the layout
+    lacks, or a limit above the channel's rating (Review Focus 5). Named as
+    ``<channel>.<field>``, as the limits model names its own refusals."""
+    if channel not in layout.channels:
+        return (
+            f"{channel}: a {layout.name} supply has no {channel}: use"
+            f" {_listed(layout.channels)}"
+        )
+    rating = dict(zip(("volts", "amps"), layout.rating(channel), strict=True))
+    for name, symbol in _QUANTITIES:
+        value = policy[name]
+        if value != NONE and value > rating[name]:
+            return (
+                f"{channel}.{name}: {value:g} {symbol} is above {channel}'s rating,"
+                f" {rating[name]:g} {symbol}"
+            )
+    return None
+
+
 # The refusal of limits that give no layout: the bench file names the layout.
 NO_LAYOUT = (
     "a Keithley 2220/2230's limits must name exactly CH1 and CH2 (a 2220) or CH1,"
@@ -250,11 +310,19 @@ def layout_for(names: Iterable[str]) -> Layout | None:
 
 
 def _unit_layout(unit: UnitConfig) -> Layout:
-    """The layout the unit's limits give, else ConfigError naming both."""
+    """The layout the unit's limits give, else ConfigError naming both, and the
+    channels left out where the limits name part of a layout's: a channel left out
+    is never taken as having no limit."""
     layout = layout_for(unit.limits)
     if layout is None:
         named = ", ".join(sorted(unit.limits)) or "none"
-        raise ConfigError(f"unit {unit.name}: {NO_LAYOUT}; they name {named}")
+        text = f"units.{unit.name}.limits: {NO_LAYOUT}; they name {named}"
+        within = [one for one in LAYOUTS if set(unit.limits) < set(one.channels)]
+        if within:
+            fewest = min(within, key=lambda one: len(one.channels))
+            missing = [ch for ch in fewest.channels if ch not in unit.limits]
+            text += f", leaving out {_listed(missing)}"
+        raise ConfigError(text)
     return layout
 
 
@@ -510,6 +578,13 @@ class ChannelStatus(BaseModel):
     )
     no_timer: bool = Field(
         description=("On with its output timer off: it stays on until it is turned off")
+    )
+    limits: dict[str, float | str | bool] = Field(
+        description=(
+            "Its limits from the bench file: volts and amps, each a number or"
+            ' "none" (only its rating bounds it), and whether the supply\'s own'
+            " voltage cap is asked for"
+        )
     )
 
 
@@ -899,7 +974,9 @@ _CHANNEL_FIELDS = (
 )
 _SETTINGS_FIELDS = tuple(ChannelSettings.model_fields)
 _STATUS_FIELDS = tuple(
-    name for name in ChannelStatus.model_fields if name not in ("found_on", "no_timer")
+    name
+    for name in ChannelStatus.model_fields
+    if name not in ("found_on", "no_timer", "limits")
 )
 
 
@@ -981,6 +1058,7 @@ class Keithley2230(Driver):
     # Menu returns the 2230 to local.
     local_key = "Menu"
     predicates = frozenset({"selected_channel_live", "named_channel_live"})
+    limits_model = replace(SUPPLY_LIMITS, caps=frozenset({"supply_volts_cap"}))
     simulator = _simulator
 
     QUANTUM: ClassVar[float] = QUANTUM
@@ -1171,22 +1249,20 @@ class Keithley2230(Driver):
 
     def validate_unit(self, unit: UnitConfig) -> None:
         """Limits for exactly one layout's channels (design §7), CH1 and CH2 (a
-        2220) or CH1, CH2 and CH3 (a 2230), each within its rating (Review Focus 5),
-        and wiring only for those channels."""
+        2220) or CH1, CH2 and CH3 (a 2230), each table as ``limits_model`` reads it
+        (§7.3: volts and amps each required, a number or "none") and within the
+        channel's rating (Review Focus 5); and wiring only for those channels. Each
+        refusal names the field as ``units.<unit>.limits.<channel>.<field>``."""
         layout = _unit_layout(unit)
+        where = f"units.{unit.name}.limits"
         for channel in layout.channels:
-            volts_max, amps_max = layout.rating(channel)
-            limit = unit.limits[channel]
-            if limit.volts > volts_max:
-                raise ConfigError(
-                    f"unit {unit.name}: {channel}'s voltage limit, {limit.volts} V, is"
-                    f" above {channel}'s rating, {volts_max} V"
-                )
-            if limit.amps > amps_max:
-                raise ConfigError(
-                    f"unit {unit.name}: {channel}'s current limit, {limit.amps} A, is"
-                    f" above {channel}'s rating, {amps_max} A"
-                )
+            try:
+                policy = self._read_policy(unit, channel)
+            except LimitsError as e:
+                raise ConfigError(f"{where}.{e}") from None
+            problem = _supply_policy_problem(layout, channel, policy)
+            if problem is not None:
+                raise ConfigError(f"{where}.{problem}")
         extra_wiring = sorted(unit.wiring.keys() - set(layout.channels))
         if extra_wiring:
             raise ConfigError(
@@ -1194,10 +1270,19 @@ class Keithley2230(Driver):
                 f" {layout.name} supply doesn't have: use {_listed(layout.channels)}"
             )
 
+    def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit:
+        """The resolver: each "none" in ``policy`` is ``channel``'s rating."""
+        return _resolved(self.layout, channel, policy)
+
+    def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
+        """A channel this unit's layout lacks, or a bound above the rating."""
+        return _supply_policy_problem(self.layout, channel, policy)
+
     def _limit(self, channel: str) -> tuple[float, float]:
-        """``channel``'s bench limit, (volts, amps), from the bench file: every read
-        of the unit's limits goes through here."""
-        limit = self.unit.limits[channel]
+        """``channel``'s bench limit, (volts, amps), resolved (``ceilings``): a
+        "none" is the channel's rating. The driver's checks read the unit's limits
+        through here."""
+        limit = self.ceilings(channel)
         return limit.volts, limit.amps
 
     def row_problem(self, row: ModelRow) -> str | None:
@@ -1774,6 +1859,7 @@ class Keithley2230(Driver):
         ctx.unit.snapshot = snap
         ctx.unit.snapshot_at = snap["observed_at"]
         self._clear_cap_conditions(ctx, snap)
+        self._limit_conditions(ctx, snap)
         off = {ch for ch, c in snap["channels"].items() if c["live"] == "off"}
         if off & ctx.unit.turned_on_by.keys():
             ctx.unit.turned_on_by = {
@@ -1822,6 +1908,51 @@ class Keithley2230(Driver):
                 self._clear(ctx, f"cap-skipped:{name}")
             if not (cap_on and cap < limit):
                 self._clear(ctx, f"cap-kept:{name}")
+
+    def _no_limit(self, channel: str) -> str | None:
+        """The warning for ``channel``'s quantities whose limit is "none" (§7.3),
+        naming the rating that alone bounds each, or None if each has a number."""
+        policy = self.policy(channel)
+        rating = dict(zip(("volts", "amps"), self.layout.rating(channel), strict=True))
+        unbounded = [(name, unit) for name, unit in _QUANTITIES if policy[name] == NONE]
+        if not unbounded:
+            return None
+        names = " or ".join(name for name, _ in unbounded)
+        ratings = ", ".join(f"{rating[name]:g} {unit}" for name, unit in unbounded)
+        return f"{channel} has no {names} limit: only its {ratings} rating bounds it"
+
+    def _limit_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
+        """Each channel's standing lines about its limits (§7.3): a quantity whose
+        limit is "none", from the policy in force; and a setpoint above its limit,
+        such as one set at the panel, from ``snap``'s readings, which goes once a
+        reading finds it within. A setpoint that wasn't read leaves its line as it
+        stands: unknown isn't within."""
+        unit = self.unit.name
+        for name, channel in snap["channels"].items():
+            warning = self._no_limit(name)
+            if warning is None:
+                self._clear(ctx, f"no-limit:{name}")
+            else:
+                self._condition(ctx, f"no-limit:{name}", warning)
+            policy = self.policy(name)
+            for (quantity, symbol), most in zip(
+                _QUANTITIES, self._limit(name), strict=True
+            ):
+                value = channel[f"{quantity}_set"]
+                key = f"above-limit:{name}:{quantity}"
+                if value is None:
+                    continue
+                if value <= most:
+                    self._clear(ctx, key)
+                    continue
+                bound = "rating" if policy[quantity] == NONE else "limit"
+                self._condition(
+                    ctx,
+                    key,
+                    f"{name}'s setpoint, {value:g} {symbol}, is above its {bound},"
+                    f" {most:g} {symbol}: {unit}_output_on refuses {name} until it is"
+                    f" lowered ({unit}_configure)",
+                )
 
     # Hooks the worker calls
 
@@ -3479,6 +3610,9 @@ class Keithley2230(Driver):
         notice = None if identity is None else self.untested(identity)
         if notice is not None:
             notes.insert(0, notice)
+        # A channel going live with a quantity no limit bounds (§7.3): said, not
+        # refused.
+        notes += [text for name in live if (text := self._no_limit(name)) is not None]
         return PreviewOnResult(
             expect={
                 name: Expect(volts=volts, amps=amps)
@@ -4095,6 +4229,7 @@ class Keithley2230(Driver):
                 **{field: c[field] for field in _STATUS_FIELDS},
                 found_on=c["live"] == "on" and name not in turned_on_by,
                 no_timer=c["live"] == "on" and c["timer_on"] is False,
+                limits=dict(self.policy(name)),
             )
             for name, c in snap["channels"].items()
         }

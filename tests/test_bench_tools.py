@@ -17,11 +17,12 @@ import threading
 import anyio
 import pytest
 import test_server as srv
-from conftest import LIMITS_2220, WIRING_2220, power_on_notices
+from conftest import LIMITS_2220, WIRING_2220, make_unit_config, power_on_notices
 from mcp import Client
 from test_server import (
     INTERNAL,
     MODES,
+    app_with,
     call_as,
     connected,
     example,
@@ -1712,6 +1713,68 @@ async def test_bench_status_gives_no_power_on_notice(app, session):
     assert power_on_notices(notices) == []
 
 
+# Limits that are "none" (§7.3): only the channel's rating bounds the quantity.
+NO_LIMIT = {"volts": "none", "amps": "none"}
+
+
+async def test_status_shows_limits_in_before_spelling(tmp_path, clock, session):
+    """supply_status and bench_status show each channel's limits as a raise's
+    ``before`` spells them: a "none" as "none", the voltage cap's flag, false where
+    the file leaves it out, and no flag for the current cap this family lacks."""
+    limits = make_unit_config().limits | {"CH2": NO_LIMIT}
+    async with (
+        app_with(tmp_path, clock, session, limits) as built,
+        connected(built, "legacy", session) as c,
+    ):
+        supply = await c.call_tool("supply_status")
+        bench = await c.call_tool("bench_status")
+    assert not supply.is_error, text(supply)
+    channels = supply.structured_content["channels"]
+    shown = unit_status(bench)["limits"]
+    expected = {
+        "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+        "CH2": {"volts": "none", "amps": "none", "supply_volts_cap": False},
+        "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
+    }
+    assert {name: channels[name]["limits"] for name in channels} == expected
+    assert shown == expected
+
+
+@pytest.mark.parametrize(
+    ("ch2", "line"),
+    [
+        (
+            NO_LIMIT,
+            "CH2 has no volts or amps limit: only its 30 V, 1.5 A rating bounds it",
+        ),
+        (
+            {"volts": 6.0, "amps": "none", "supply_volts_cap": True},
+            "CH2 has no amps limit: only its 1.5 A rating bounds it",
+        ),
+    ],
+    ids=["both", "amps"],
+)
+async def test_none_is_warned(tmp_path, clock, session, ch2, line):
+    """§7.3: a quantity whose limit is "none" is warned of in a standing line, in the
+    unit's status and bench_status, naming only the quantities without one; a
+    preview turning the channel on carries it as a note, and isn't blocked by it."""
+    limits = make_unit_config().limits | {"CH2": ch2}
+    async with (
+        app_with(tmp_path, clock, session, limits) as built,
+        connected(built, "legacy", session) as c,
+    ):
+        supply = await c.call_tool("supply_status")
+        bench = await c.call_tool("bench_status")
+        preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH2"]})
+    assert not supply.is_error, text(supply)
+    assert line in supply.structured_content["notices"]
+    assert line in unit_status(bench)["notices"]
+    assert not preview.is_error, text(preview)
+    assert line in preview.structured_content["notes"]
+    assert preview.structured_content["blocked"] == []
+    assert preview.structured_content["will_go_live"] == ["CH2"]
+
+
 # The untested notice and the notes for a connection's first result
 
 # Stand-ins for a driver's notes for each connection, each about as long as a real
@@ -2170,6 +2233,7 @@ def unit_status_of(name: str, notices: list[str]) -> UnitStatus:
         outputs=ALL_OFF,
         found_on=[],
         notices=notices,
+        limits={},
         lease=None,
         remote="local",
         remote_since=None,

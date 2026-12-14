@@ -32,18 +32,18 @@ from safety_oracle import (
     no_approval,
 )
 
-from beamfind.config import ChannelLimit
 from beamfind.sim.keithley2230 import Origin, Transition
 from beamfind.workers import Health
 
 # The oracle takes its channels: the 2230's, unless a test gives a 2220's.
 CHANNELS = ("CH1", "CH2", "CH3")
 TWO_CHANNELS = ("CH1", "CH2")
-# deploy/bench.example.toml's limits.
+# tests/fixtures/bench.toml's limits, as the file spells them (the oracle takes
+# each channel's policy).
 LIMITS = {
-    "CH1": ChannelLimit(volts=12.0, amps=1.0),
-    "CH2": ChannelLimit(volts=6.0, amps=0.1),
-    "CH3": ChannelLimit(volts=0.0, amps=0.1),
+    "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+    "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
+    "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
 }
 ENVELOPE = {"CH1": {"volts": 5.0, "amps": 0.5}}
 START = 1000.0
@@ -75,7 +75,7 @@ class Transcript:
                 "enabled": False,
                 "volts": 1.0,
                 "amps": 0.1,
-                "vlimit": LIMITS[name].volts,
+                "vlimit": LIMITS[name]["volts"],
                 "vlimit_on": True,
                 "timer_on": False,
                 "timer_delay": 60.0,
@@ -848,6 +848,44 @@ def test_5_a_server_write_beyond_the_bench_limits(field, new, phrase):
     step = Transcript()
     step.set("server", "CH2", field, new)
     fails(step.check(), phrase)
+
+
+@pytest.mark.parametrize(
+    ("names", "channel", "field", "rating"),
+    [
+        (CHANNELS, "CH3", "volts", 6.0),
+        (CHANNELS, "CH3", "amps", 5.0),
+        (CHANNELS, "CH1", "volts", 30.0),
+        (CHANNELS, "CH2", "vlimit", 30.0),
+        (TWO_CHANNELS, "CH2", "amps", 1.5),
+    ],
+)
+def test_5_none_is_the_channels_rating(names, channel, field, rating):
+    """§7.3: a limit of "none" is the channel's rating, from the oracle's own table:
+    a server write at the rating passes, and one above it fails."""
+    for value, allowed in ((rating, True), (rating + 0.05, False)):
+        if field == "vlimit":  # a cap the panel turned off, installed again
+            step = Transcript(
+                names=names, **{channel: {"vlimit": 30.1, "vlimit_on": False}}
+            )
+            step.oracle.cap_exempt[channel] = "the panel changed it"
+        else:
+            step = Transcript(names=names)
+        none = {"volts": "none", "amps": "none", "supply_volts_cap": False}
+        step.oracle.limits = {**step.oracle.limits, channel: none}
+        step.set("server", channel, field, value)
+        if field == "vlimit":
+            step.set("server", channel, "vlimit_on", True)
+        problems = step.check()
+        if allowed:
+            assert problems == [], problems
+        else:
+            fails(problems, f"above the bench file's {rating}")
+
+
+def test_an_oracle_needs_a_layout_it_has_ratings_for():
+    with pytest.raises(ValueError, match="no layout has exactly"):
+        Transcript(names=("CH1",))
 
 
 def test_5_a_cap_written_above_the_bench_limit():

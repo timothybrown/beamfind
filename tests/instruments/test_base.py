@@ -23,7 +23,7 @@ from pydantic import BaseModel, RootModel, ValidationError
 
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse
-from beamfind.config import ConfigError
+from beamfind.config import ChannelLimit, ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments import base, loader
 from beamfind.instruments.base import (
@@ -43,6 +43,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal
+from beamfind.limits import FieldKind, LimitField, LimitsModel
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, TransportError
@@ -1417,6 +1418,7 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("untested_sentence", None),
         ("checked_text", ""),
         ("checked_text", 2230),
+        ("limits_model", {"volts": "ceiling"}),
     ],
 )
 def test_class_attributes_are_checked(attribute, value):
@@ -1468,6 +1470,64 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
     ):
         assert hook in str(caught.value)
     check_driver(Framed)
+
+
+# A limits model for these tests: volts and amps, each a number or "none".
+LIMITS_MODEL = LimitsModel(
+    (
+        LimitField("volts", FieldKind.CEILING, minimum=0),
+        LimitField("amps", FieldKind.CEILING, minimum=0),
+    ),
+    caps=frozenset(),
+)
+
+
+def test_a_driver_with_a_limits_model_must_resolve_and_check_policies(unit_config):
+    """§7.3: only the driver knows its channels' ratings, so one whose units have
+    limits implements the resolver (``resolve``, a "none" its rating) and
+    ``check_policy``; the base has neither."""
+    limited = type(
+        "Limited", (Psu,), {"model": "limited", "limits_model": LIMITS_MODEL}
+    )
+    with pytest.raises(TypeError) as caught:
+        check_driver(limited)
+    assert "resolve" in str(caught.value) and "check_policy" in str(caught.value)
+
+    def resolve(self, channel, policy):
+        return ChannelLimit(
+            **{
+                field: 10.0 if policy[field] == "none" else policy[field]
+                for field in ("volts", "amps")
+            }
+        )
+
+    def check_policy(self, channel, policy):
+        return None
+
+    rated = type(
+        "Rated",
+        (limited,),
+        {"model": "rated", "resolve": resolve, "check_policy": check_policy},
+    )
+    check_driver(rated)
+    unit = unit_config(driver="rated", limits={"CH1": {"volts": 5, "amps": "none"}})
+    driver = rated(unit)
+    assert driver.policy("CH1") == {"volts": 5.0, "amps": "none"}
+    assert driver.ceilings("CH1") == ChannelLimit(volts=5.0, amps=10.0)
+
+
+def test_a_driver_without_a_limits_model_resolves_nothing(unit_config):
+    """The base, with no limits model, reads and resolves no limits: every call
+    refuses (NotImplementedError), so nothing is bounded by a guess."""
+    driver = Psu(unit_config(driver="testpsu"))
+    for call in (
+        lambda: driver.policy("CH1"),
+        lambda: driver.ceilings("CH1"),
+        lambda: driver.resolve("CH1", {"volts": 1.0, "amps": 1.0}),
+        lambda: driver.check_policy("CH1", {"volts": 1.0, "amps": 1.0}),
+    ):
+        with pytest.raises(NotImplementedError, match="testpsu driver's units have no"):
+            call()
 
 
 @pytest.mark.parametrize(
