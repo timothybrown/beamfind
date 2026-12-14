@@ -16,14 +16,15 @@ the sends around it. One test drives the App's own supply, through the server.
 """
 
 import asyncio
+from collections.abc import Callable
 
 import pytest
 import test_server as srv
-from conftest import FakeClock, FakeDriver, FakeTransport, make_unit_config
+from conftest import FakeClock, FakeDriver, FakeTransport
 from test_workers import DEFAULT_REPLIES, answer_catalog
 
 from beamfind.app import App
-from beamfind.config import ChannelLimit
+from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import Effect
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import AmbiguousIO
@@ -62,12 +63,18 @@ class Rig:
     workers ``worker`` builds beside it."""
 
     def __init__(
-        self, app: App, clock: FakeClock, sim: Sim2230, session: srv.SessionInfo
+        self,
+        app: App,
+        clock: FakeClock,
+        sim: Sim2230,
+        session: srv.SessionInfo,
+        unit_config: Callable[..., UnitConfig],
     ) -> None:
         self.app = app
         self.clock = clock
         self.sim = sim  # the App's own supply
         self.session = session
+        self.unit_config = unit_config
         self.prompt = Authority(session.token, session.label, "prompt")
         self.workers: list[InstrumentWorker] = []
 
@@ -79,7 +86,7 @@ class Rig:
             self.clock, DEFAULT_REPLIES | {"HARDCOPY START": "PNG"}
         )
         worker = InstrumentWorker(
-            make_unit_config(name=name),
+            self.unit_config(name=name),
             FakeDriver(),
             lambda: transport,
             answer_catalog(queries_require_verification=False),
@@ -131,7 +138,7 @@ class Rig:
 
 
 @pytest.fixture
-async def rig(tmp_path):
+async def rig(tmp_path, unit_config):
     clock = FakeClock()
     sim = srv.sim_on(clock)
     app = App(
@@ -146,7 +153,7 @@ async def rig(tmp_path):
     session = srv.new_session()
     async with srv.running(app, session):
         await srv.settle(app)
-        built = Rig(app, clock, sim, session)
+        built = Rig(app, clock, sim, session, unit_config)
         try:
             yield built
         finally:
