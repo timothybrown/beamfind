@@ -949,8 +949,13 @@ async def test_command_set_refuses_voltage_on_live_channel(app):
     assert result.is_error
     # set_live is the route again (the bench follow-up; R78 routed around it).
     assert "the selected channel is on: use supply_set_live" in text(result)
+    assert "the requested command wasn't sent; supply's status shows its state" in text(
+        result
+    )
     assert sim.channels["CH1"].volts == 1.0
-    assert not any(m.startswith("VOLTAGE ") for m in sim.received[mark:])
+    sent = sim.received[mark:]
+    assert "SYSTEM:REMOTE" in sent and "*CLS" in sent
+    assert not any(m.startswith("VOLTAGE ") for m in sent)
     await settle(app)  # refused before writing: no lease, so it is handed back
     assert sim.remote is False
 

@@ -268,6 +268,7 @@ async def test_the_owners_model_on_other_firmware_is_untested(make_rig):
     first = await call(rig, "preview_output_on", args)
     notice = next(note for note in first.notes if note.startswith("Not yet checked"))
     assert "this unit is model 2230-30-1 on firmware 1.16-1.04" in notice
+    assert worker_notice is notice
     assert first.notes[0] is worker_notice
     assert first.notes[1] == k2230.OUTPUT_RECALL_NOTE
     assert first.notes.count(notice) == 1
@@ -749,6 +750,33 @@ async def test_change_during_preparation_refused_at_the_recheck(make_rig):
         await task
     assert expect_text({"CH1": {"volts": 6.0, "amps": 0.2}}) in str(e.value)
     assert "OUTPUT ON" not in rig.sim.received
+    assert ops(rig) == []
+
+
+async def test_output_on_quotes_the_combine_recheck(make_rig, monkeypatch):
+    rig = await ready(make_rig)
+    mark = len(rig.sim.received)
+    handle = rig.sim.handle
+
+    def change_mode_for_recheck(message: bytes) -> None:
+        if message == b"INSTRUMENT:COMBINE?\n" and "OUTPUT:ENABLE 1" in rig.sent_since(
+            mark
+        ):
+            rig.sim.panel_combine("SERIES")
+            handle(message)
+            # The panel goes back to independent so the channel reads can finish.
+            rig.sim.panel_combine("NONE")
+        else:
+            handle(message)
+
+    monkeypatch.setattr(rig.sim, "handle", change_mode_for_recheck)
+    with pytest.raises(ToolError) as refused:
+        await call(rig, "output_on", on_args(CH1_5V))
+    assert refused.value.what.startswith(
+        "INSTRUMENT:COMBINE? on the 2230 read 'Series', not NONE (independent):"
+        " series, parallel and track are refused"
+    )
+    assert "OUTPUT ON" not in rig.sent_since(mark)
     assert ops(rig) == []
 
 

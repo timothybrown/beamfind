@@ -1151,8 +1151,9 @@ async def test_texts_name_the_identified_model(make_rig, unit_config, short):
         for marker in ("series, parallel and track", "independent outputs", "move was")
     ] == [
         (
-            f"INSTRUMENT:COMBINE? on the {short} read 'Series': series, parallel and"
-            " track are refused, so only turning outputs off is allowed"
+            f"INSTRUMENT:COMBINE? on the {short} read 'Series', not NONE (independent):"
+            " series, parallel and track are refused, so only turning outputs off is"
+            " allowed"
         ),
         (
             f"set the {short}'s panel back to independent outputs;"
@@ -1200,8 +1201,8 @@ async def test_a_combined_2220_refuses_a_write_naming_the_mode(
     with pytest.raises(ToolError) as refused:
         await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
     assert refused.value.what == (
-        f"INSTRUMENT:COMBINE? on the 2220 read {mode.title()!r}: series, parallel"
-        " and track are refused, so only turning outputs off is allowed"
+        f"INSTRUMENT:COMBINE? on the 2220 read {mode.title()!r}, not NONE (independent):"
+        " series, parallel and track are refused, so only turning outputs off is allowed"
     )
     assert "didn't take the channel selection" not in str(refused.value)
     assert "bench_safe" in str(refused.value)
@@ -1367,9 +1368,9 @@ async def test_a_combined_2230_still_moves_through_ch3(make_rig, mode):
             assert refused is None
         else:
             assert refused.what == (
-                f"INSTRUMENT:COMBINE? on the 2230 read {mode.title()!r}: series,"
-                " parallel and track are refused, so only turning outputs off is"
-                " allowed"
+                f"INSTRUMENT:COMBINE? on the 2230 read {mode.title()!r}, not NONE"
+                " (independent): series, parallel and track are refused, so only turning"
+                " outputs off is allowed"
             )
     status = await rig.call("status")
     assert not [n for n in status.notes if "skipped" in n]
@@ -2233,18 +2234,24 @@ def test_busy_reasons_without_a_snapshot(unit_config):
 # R36; review probes P1 to P8)
 
 
-async def test_output_off_works_when_connected_in_a_combined_mode(make_rig):
-    # P1. R36(a): in a combined mode on_connect installs no caps, with a notice, and
-    # doesn't fail, so supply_output_off isn't refused.
+@pytest.mark.parametrize(
+    ("mode", "reply"), [("SERIES", "Series"), ("NONE", "?#!"), ("NONE", "")]
+)
+async def test_output_off_works_when_connected_without_a_none_reply(
+    make_rig, monkeypatch, mode, reply
+):
+    # P1. R36(a): without an independent mode reply, on_connect installs no caps,
+    # with a notice, and doesn't fail, so supply_output_off isn't refused.
     rig = make_rig()
     panel_on(rig.sim, "CH1")
-    rig.sim.panel_combine("SERIES")
+    rig.sim.panel_combine(mode)
+    monkeypatch.setattr(rig.sim, "_combine", lambda call: reply)
     await rig.initialize()
+    read = f"INSTRUMENT:COMBINE? on the 2230 read {reply!r}, not NONE (independent)"
     for channel in ("CH1", "CH2", "CH3"):
         notice = (
-            f"{channel}'s cap wasn't installed at connect (INSTRUMENT:COMBINE?"
-            " on the 2230 read 'Series'); it is installed at the next connection"
-            " or output_on"
+            f"{channel}'s cap wasn't installed at connect ({read}); it is installed at"
+            " the next connection or output_on"
         )
         assert notice in rig.state.notices
     assert not any(m.startswith("VOLTAGE:LIMIT ") for m in rig.sim.received)
@@ -2252,9 +2259,7 @@ async def test_output_off_works_when_connected_in_a_combined_mode(make_rig):
     report = await rig.call("output_off", {})
     assert report.outputs == ALL_OFF
     assert rig.sim.master is False
-    with pytest.raises(
-        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Series'"
-    ) as refused:
+    with pytest.raises(ToolError, match=re.escape(read)) as refused:
         await rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
     assert "bench_safe" in str(refused.value)
 

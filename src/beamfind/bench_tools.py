@@ -86,13 +86,13 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
-    Identity,
     OutputState,
     SafeReport,
     ToolError,
     ToolInput,
     ToolResult,
     ToolSpec,
+    status_identity,
 )
 from beamfind.journal import APPROVAL_ROUTES, Journal, JournalError
 from beamfind.leases import (
@@ -623,13 +623,6 @@ def _timer_off(snapshot: object, channel: str) -> bool:
     channels = snapshot.get("channels") if isinstance(snapshot, dict) else None
     entry = channels.get(channel) if isinstance(channels, dict) else None
     return isinstance(entry, dict) and entry.get("timer_on") is False
-
-
-def status_identity(identity: Identity | None) -> tuple[str | None, str | None]:
-    """The identified model and firmware for a status result."""
-    if identity is None:
-        return None, None
-    return identity.row.idn_model, identity.firmware
 
 
 def _unit_status(

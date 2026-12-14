@@ -620,8 +620,8 @@ def _set_sequence(
                     f"{_shown(parsed.text)} wasn't sent: {reason}",
                     unit=unit,
                     next_step=(
-                        f"{NOTHING_SENT}; {unit}'s status shows its state; bench_safe"
-                        " still turns the outputs off"
+                        f"the requested command wasn't sent; {unit}'s status shows its"
+                        " state; bench_safe still turns the outputs off"
                     ),
                 )
             driver.check_limits(ctx, parsed)

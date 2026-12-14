@@ -145,7 +145,6 @@ from typing import Annotated, Any, ClassVar, Literal
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from beamfind.arming import NO_TIMER, NO_TIMER_UNDER_GRANT
-from beamfind.bench_tools import status_identity
 from beamfind.catalog.model import ArgType, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
@@ -160,6 +159,7 @@ from beamfind.instruments.base import (
     ToolError,
     ToolInput,
     ToolResult,
+    status_identity,
     tool,
 )
 from beamfind.sim.keithley2230 import Sim2230
@@ -1083,11 +1083,8 @@ class Keithley2230(Driver):
             for error in found
         ]
 
-    def _combine_read_text(self, ctx: SequenceContext) -> str:
-        return (
-            f"INSTRUMENT:COMBINE? on {self._name(ctx)} read"
-            f" {self._combine_reply.strip()!r}"
-        )
+    def _combine_read_text(self, ctx: SequenceContext, reply: str) -> str:
+        return f"INSTRUMENT:COMBINE? on {self._name(ctx)} read {reply.strip()!r}"
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         if entry_id == "system.error":
@@ -1412,8 +1409,9 @@ class Keithley2230(Driver):
         """begin_write's refusal of a write in any mode but independent, or in one
         it couldn't read, with what INSTRUMENT:COMBINE? read and the errors found."""
         return ToolError(
-            f"{self._combine_read_text(ctx)}: series, parallel and track are refused,"
-            " so only turning outputs off is allowed",
+            f"{self._combine_read_text(ctx, self._combine_reply)}, not NONE (independent):"
+            " series, parallel and track are refused, so only turning outputs off is"
+            " allowed",
             unit=self.unit.name,
             command="INSTRUMENT:COMBINE?",
             errors=found,
@@ -1918,6 +1916,8 @@ class Keithley2230(Driver):
                 self._read_settings(ctx, master, snap["channels"][selected], selected)
         finally:
             self._store(ctx, snap)
+        # This notice stands until the next on_connect, including one in
+        # bench_reclaim. The takeover's own notice says whether reclaim is needed.
         self._condition(
             ctx,
             "connect",
@@ -1958,7 +1958,8 @@ class Keithley2230(Driver):
                 ctx,
                 skipped,
                 f"{name}'s cap wasn't installed at connect"
-                f" ({self._combine_read_text(ctx)}); {later}",
+                f" ({self._combine_read_text(ctx, self._combine_reply)}, not NONE"
+                f" (independent)); {later}",
             )
             return
         if channel["live"] == "on":
@@ -2278,7 +2279,7 @@ class Keithley2230(Driver):
             and read is not None
             and read[0] is ctx
         ):
-            found = self._combine_read_text(ctx)
+            found = self._combine_read_text(ctx, self._combine_reply)
         else:
             found = (
                 f"this call didn't prove {self._name(ctx)}'s outputs independent"
@@ -2793,6 +2794,8 @@ class Keithley2230(Driver):
         channels: list[str],
         stated: dict[str, tuple[float, float]] | None,
         timer_s: int | str | None,
+        *,
+        combine_reply: str,
     ) -> tuple[
         list[str], list[str], dict[str, tuple[float, float]], dict[str, ChannelLimit]
     ]:
@@ -2810,8 +2813,8 @@ class Keithley2230(Driver):
             problems.append("the master switch couldn't be read (OUTPUT?)")
         if combine != "NONE":
             problems.append(
-                f"{self._combine_read_text(ctx)}: series, parallel and track are"
-                " refused"
+                f"{self._combine_read_text(ctx, combine_reply)}, not NONE (independent):"
+                " series, parallel and track are refused"
             )
         states = snap["channels"]
         for name in self.layout.channels:
@@ -2907,11 +2910,13 @@ class Keithley2230(Driver):
         channels: list[str],
         stated: dict[str, tuple[float, float]],
         timer_s: int | str | None,
+        *,
+        combine_reply: str,
     ) -> dict[str, ChannelLimit]:
         """``_on_problems``, refusing on any; else the commit values. The refusal
         gives back the channels and expect that the 2230's state asks for now."""
         problems, live, held, values = self._on_problems(
-            ctx, snap, channels, stated, timer_s
+            ctx, snap, channels, stated, timer_s, combine_reply=combine_reply
         )
         if not problems:
             return values
@@ -3232,7 +3237,9 @@ class Keithley2230(Driver):
                 # 3. Every channel, each with a verified selection.
                 self._read_channels(ctx, snap, master)
                 # 4 and 5. What goes live, its setpoints, the limits and caps.
-                self._check_on(ctx, snap, channels, stated, None)
+                self._check_on(
+                    ctx, snap, channels, stated, None, combine_reply=self._combine_reply
+                )
                 ctx.check_cancelled()
                 try:
                     # 6. The caps, as at connect; then each channel asked for has
@@ -3269,11 +3276,19 @@ class Keithley2230(Driver):
                         )
                     # 8. The whole transition again.
                     snap = self._framed()
-                    snap["combine"] = _combine_mode(ctx.query("instrument.combine"))
+                    combine_reply = ctx.query("instrument.combine")
+                    snap["combine"] = _combine_mode(combine_reply)
                     snap["master"] = master = _bit(ctx.query("output.state"))
                     seen["master"] = master
                     self._read_channels(ctx, snap, master)
-                    values = self._check_on(ctx, snap, channels, stated, timer_s)
+                    values = self._check_on(
+                        ctx,
+                        snap,
+                        channels,
+                        stated,
+                        timer_s,
+                        combine_reply=combine_reply,
+                    )
                     # 9. The point of no return.
                     op_id = ctx.commit(
                         Effect.ENERGIZE,
@@ -3443,11 +3458,14 @@ class Keithley2230(Driver):
         try:
             with self._reading(ctx) as found:
                 snap = self._framed()
+                combine_reply = self._combine_reply
                 snap["master"] = master = _bit(ctx.query("output.state"))
                 self._read_each(ctx, snap, master)
         finally:
             self._store(ctx, snap)
-        problems, live, held, _ = self._on_problems(ctx, snap, channels, None, None)
+        problems, live, held, _ = self._on_problems(
+            ctx, snap, channels, None, None, combine_reply=combine_reply
+        )
         notes = self._found_notes(ctx, found)
         identity = ctx.unit.identity
         notice = None if identity is None else self.untested(identity)

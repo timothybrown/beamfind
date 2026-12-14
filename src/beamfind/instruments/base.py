@@ -221,6 +221,13 @@ class Identity:
         return self.firmware in self.row.bench_checked
 
 
+def status_identity(identity: Identity | None) -> tuple[str | None, str | None]:
+    """The identified model and firmware for a status result."""
+    if identity is None:
+        return None, None
+    return identity.row.idn_model, identity.firmware
+
+
 def untested_notice(
     *,
     family: str,
