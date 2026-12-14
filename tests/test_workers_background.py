@@ -424,10 +424,10 @@ async def test_poison_enters_recovery_before_any_send(make_rig):
     with pytest.raises(AmbiguousIO) as raised:
         await rig.run(garbled)
     error = raised.value
+    assert rig.device.received[mark:] == [VOLTAGE]
     assert error.command == "VOLTAGE?"
     assert "VOLTAGE? read '5', which isn't a known state" in str(error)
     assert rig.driver.recovered == [error]
-    assert rig.device.received[mark:] == [VOLTAGE]
     assert rig.driver.calls[calls:] == ["recover"]
     assert rig.ports[-1].clear_calls == clears + 1  # recover's clear
     notes = "\n".join(error.__notes__)
@@ -640,12 +640,12 @@ async def test_background_on_a_gone_device_is_dropped_with_no_reopen(
     assert KEY not in reached
 
 
-@pytest.mark.parametrize("unit", ["absent", "not set up"])
+@pytest.mark.parametrize("unit", ["absent", "not-set-up"])
 async def test_background_on_a_unit_not_ready_never_sets_it_up(make_rig, unit):
     """On a unit that isn't open, identified, set up and OK, the schedule is dropped:
     a background item never opens, identifies or runs on_connect."""
     rig = make_rig()
-    if unit == "not set up":
+    if unit == "not-set-up":
 
         def failing(ctx):
             raise RuntimeError("on_connect failed")
@@ -654,12 +654,13 @@ async def test_background_on_a_unit_not_ready_never_sets_it_up(make_rig, unit):
         await rig.initialize()  # identified and OK, read-only until on_connect runs
         assert rig.worker.state.health is Health.OK
     calls, opened = len(rig.driver.calls), len(rig.transports)
+    mark = len(rig.device.received)
     poller = Poller(rig)
     rig.worker.schedule_background(KEY, poller, interval_s=0.25, deadline_s=2.0)
-    rig.clock.now += 0.25
-    await wait_until(dropped(rig))
-    await quiet(rig)
+    await quiet(rig, 0.25)
+    assert rig.device.received[mark:] == []
     assert poller.times == []
+    await wait_until(dropped(rig))
     assert len(rig.transports) == opened
     assert not {"identify", "on_connect"} & set(rig.driver.calls[calls:])
 

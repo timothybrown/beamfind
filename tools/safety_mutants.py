@@ -277,6 +277,26 @@ _SEND_REQUEST_GATE = (
 _REQUEST_IDENTITY = '        self._check_identity(form, "set")\n'
 _REQUEST_VERIFIED = _REQUEST_IDENTITY + "        self._check_verified(form)\n"
 
+# The worker's gates for background items and ctx.poison (Plan 2's arm watch): the
+# machines schedule none and poison nothing, so regressions judge them.
+_BACKGROUND_TESTS = "tests/test_workers_background.py"
+_BACKGROUND_MARKED = (
+    "        if self._item.background is not None and form.effect in MARKED_EFFECTS:\n"
+)
+_BACKGROUND_READY = (
+    "                    ready = current and self._can_run_background(schedule)\n"
+)
+_BACKGROUND_HEALTH = (
+    "        if health is not Health.OK:\n"
+    '            self._drop_background(f"{state.name} is {health}")\n'
+)
+_POISON_FLAG = "            transport.poison(reason)\n"
+_BACKGROUND_REOPEN = (
+    "                gone = None\n"
+    "                if item.background is None:\n"
+    "                    gone = self._stale(item, ctx, error)\n"
+)
+
 MUTANTS = (
     Mutant(
         "A",
@@ -644,6 +664,72 @@ MUTANTS = (
         ((_WORKERS, _REQUEST_VERIFIED, _REQUEST_IDENTITY),),
         (f"{_WORKER_TESTS}::test_unverified_request_is_refused",),
         "assert unverified_sent == []",
+    ),
+    Mutant(
+        "E",
+        "a background item, which claims no lease and can't commit, sends an"
+        " ENERGIZE or DESTRUCTIVE form with no intent and no approval",
+        None,
+        ((_WORKERS, _BACKGROUND_MARKED, "        if False:\n"),),
+        (f"{_BACKGROUND_TESTS}::test_a_background_item_sends_no_marked_form",),
+        "assert rig.device.received[mark:] == [DISPLAY]",
+    ),
+    Mutant(
+        "G",
+        "a background item runs on a connection that isn't identified, set up and"
+        " OK, such as one whose on_connect didn't complete",
+        None,
+        ((_WORKERS, _BACKGROUND_READY, "                    ready = current\n"),),
+        (
+            (
+                f"{_BACKGROUND_TESTS}"
+                "::test_background_on_a_unit_not_ready_never_sets_it_up[not-set-up]"
+            ),
+        ),
+        "assert rig.device.received[mark:] == []",
+    ),
+    Mutant(
+        "H",
+        "a quarantine leaves background schedules standing, so after a verified off"
+        " ends it on the same connection the polls start again",
+        None,
+        ((_WORKERS, _BACKGROUND_HEALTH, ""),),
+        (
+            (
+                f"{_BACKGROUND_TESTS}"
+                "::test_background_dropped_on_generation_and_quarantine[escalation]"
+            ),
+        ),
+        "assert rig.device.received[mark:] == []",
+    ),
+    Mutant(
+        "P",
+        "ctx.poison leaves the transport usable, so clean-up and the error queue go"
+        " out after a reply the driver couldn't make sense of, and nothing recovers",
+        None,
+        ((_WORKERS, _POISON_FLAG, "            pass\n"),),
+        (f"{_BACKGROUND_TESTS}::test_poison_enters_recovery_before_any_send",),
+        "assert rig.device.received[mark:] == [VOLTAGE]",
+    ),
+    Mutant(
+        "W",
+        "a background item that finds the device gone reaches the stale-connection"
+        " reopen, so it could open and set up a connection for itself",
+        None,
+        (
+            (
+                _WORKERS,
+                _BACKGROUND_REOPEN,
+                "                gone = self._stale(item, ctx, error)\n",
+            ),
+        ),
+        (
+            (
+                f"{_BACKGROUND_TESTS}"
+                "::test_background_on_a_gone_device_is_dropped_with_no_reopen[stale]"
+            ),
+        ),
+        "assert KEY not in reached",
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

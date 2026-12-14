@@ -32,7 +32,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
     assert names[0] == "A"  # the final review's: a cap loosened on a channel off
     kept = {"M1", "M2", "M3", "M5", "M6", "M7", "M8", "R", "T", "I", "L", "C", "N"}
     kept |= {"D", "F", "U", "V", "K", "SUPPLY_SIGN", "SUPPLY_REOPEN", "E1"}
-    kept |= {"B", "S", "Q"}  # Plan 2
+    kept |= {"B", "S", "Q", "E", "G", "H", "P", "W"}  # Plan 2
     assert kept <= set(names)
     assert len(set(names)) == len(names)
 
@@ -434,6 +434,41 @@ def test_mutants_b_s_and_q_are_caught(monkeypatch, tmp_path, capsys):
         assert f"{name} (tests): CAUGHT" in out, name
     for expect in ("identity_sent", "request_sent", "unverified_sent"):
         assert f"'assert {expect} == []' failed in" in out, expect
+
+
+def test_the_worker_gates_for_background_items_have_mutants():
+    """Plan 2's background items and ctx.poison (Task 4's review): E lets a
+    background item send a marked form, G runs one on a unit that isn't ready, H
+    keeps schedules through a quarantine, P leaves a poisoned reply's transport
+    usable, W lets a background item reach the stale-connection reopen. The
+    machines schedule none and poison nothing: the worker's regressions judge
+    them."""
+    expected = {
+        "E": ("MARKED_EFFECTS", "assert rig.device.received[mark:] == [DISPLAY]"),
+        "G": ("_can_run_background", "assert rig.device.received[mark:] == []"),
+        "H": ("_drop_background", "assert rig.device.received[mark:] == []"),
+        "P": ("transport.poison", "assert rig.device.received[mark:] == [VOLTAGE]"),
+        "W": ("item.background is None", "assert KEY not in reached"),
+    }
+    for name, (guard, expect) in expected.items():
+        mutant = safety_mutants.BY_NAME[name]
+        assert mutant.machine is None, name
+        [(path, old, new)] = mutant.edits
+        assert path == "src/beamfind/workers.py", name
+        assert guard in old and guard not in new, name
+        assert mutant.tests[0].startswith("tests/test_workers_background.py::"), name
+        assert mutant.expect == expect, name
+
+
+def test_the_background_mutants_are_caught(monkeypatch, tmp_path, capsys):
+    """E, G, H, P and W, run as the check runs them: a mutated copy, their
+    regressions in it."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    names = ["E", "G", "H", "P", "W"]
+    assert safety_mutants.main(names) == 0
+    out = capsys.readouterr().out
+    for name in names:
+        assert f"{name} (tests): CAUGHT" in out, name
 
 
 def test_every_mutant_judged_by_tests_names_its_assertion():
