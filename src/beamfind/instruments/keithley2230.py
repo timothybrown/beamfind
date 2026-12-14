@@ -39,9 +39,10 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
     The selection is then proven by moving it to the layout's ``toggle_via`` and
     back (from that channel itself, CH1), since in local mode a selection is
     ignored: CH3 on a 2230, never part of a combined output (ruling R36(b)), and CH2
-    on a 2220. In series or parallel a 2220 has only CH1 to select (CH2's selection
-    is ignored with no error), so there the move is skipped: a write is refused for
-    the mode, and a turn-off or read goes on with a note.
+    on a 2220. In series or parallel a 2220 is assumed to ignore a CH2 selection
+    with no error, leaving only CH1 to select, as the bench's 2230 does; that hasn't
+    been checked on a 2220. So there the move is skipped: a write is refused for the
+    mode, and a turn-off or read goes on with a note.
   - Reads that need remote (``status``, the start-up snapshot, recovery; owner
     question O1) use the same framing with ``turning_off=True``: they write nothing
     but the selection, which they restore, so a combined mode doesn't stop them;
@@ -1240,7 +1241,9 @@ class Keithley2230(Driver):
         combines) doesn't attempt the move (design §8): after reading the panel's
         selection, a write is refused for the mode before any selection, and a
         turn-off or read skips the move with a note. A skipped move is no sign of
-        local mode; one that fails in any other mode still is (ruling R73).
+        local mode; one that fails in any other mode still is (ruling R73). In those
+        modes ``_off_check``'s own CH2 selection, which the supply ignores, does
+        count as one (ruling T8a), so recovery there quarantines.
 
         **Remote while held** (Design 5.2; Task 31):
 
