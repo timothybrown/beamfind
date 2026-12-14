@@ -490,6 +490,53 @@ async def test_a_turn_off_is_remembered(rig):
     assert rig.app.leases.snapshot() == []
 
 
+class EndsAfterFirstLookup:
+    """Stands in for the App's lock: the first time a lookup releases it, ``end``
+    runs (the call ending, as another thread could at that moment), before any
+    further lookup takes it."""
+
+    def __init__(self, lock, end) -> None:
+        self.lock = lock
+        self.end = end
+        self.armed = True
+
+    def __enter__(self) -> None:
+        self.lock.acquire()
+
+    def __exit__(self, *exc) -> None:
+        self.lock.release()
+        if self.armed:
+            self.armed = False
+            self.end()
+
+
+async def test_one_snapshot_never_misses_a_call_ending_between_lookups(rig):
+    """The running calls and the newest stamp come from one look under one lock: a
+    call that ends just after it is seen running, with no stamp, and the next look
+    sees it stamped. Two looks under the lock apart could see it as neither (stamp
+    first) or as both (running first)."""
+    app, token = rig.app, rig.session.token
+    authority = Authority(token, rig.session.label, "prompt")
+    app.admit(authority, "meter", label="meter_configure")
+
+    def end() -> None:
+        app.finished(
+            authority, "meter", True, label="meter_configure", stimulus_wall=100.0
+        )
+
+    app._writes_lock = EndsAfterFirstLookup(app._writes_lock, end)
+    assert app.stimulus_snapshot(token, "scope", SINCE_EVER) == (
+        [("meter", "meter_configure")],
+        None,
+    )
+    assert app.stimulus_snapshot(token, "scope", SINCE_EVER) == (
+        [],
+        ("meter", 100.0, "meter_configure"),
+    )
+    assert app.stimulus_snapshot(token, "scope", 100.5) == ([], None)
+    assert app.stimulus_snapshot(token, "meter", SINCE_EVER) == ([], None)
+
+
 async def test_a_call_still_running_is_named_until_its_stamp_is_there(rig):
     """From its admission until it ends, the call is named as running on its unit,
     to its own session asking about another unit: here held just after its commit,

@@ -50,7 +50,8 @@ App is built once, before the first is accepted (Design 5.1).
   stamp is there only once it ends, so ``admit`` also records each admitted call as
   running, bench_safe's included, and ``finished`` clears that as it keeps the
   stamp, under one lock: ``running_elsewhere`` names the session's calls still
-  running on other units.
+  running on other units, and ``stimulus_snapshot`` gives both answers from one
+  look.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -581,6 +582,20 @@ class App:
                 self._recorded += 1
                 units[unit] = (stimulus_wall, self._recorded, label)
 
+    def stimulus_snapshot(
+        self, session_key: str, unit: str, since_wall: float
+    ) -> tuple[list[tuple[str, str]], tuple[str, float, str] | None]:
+        """``running_elsewhere`` and ``last_write_elsewhere`` together, from one look
+        under one lock: a call that ends meanwhile is seen either running or
+        stamped, never neither. The scope's fetch asks this. Any thread may call it;
+        it never waits on I/O."""
+        key = _session_hash(session_key)
+        with self._writes_lock:
+            return (
+                self._running_on_others(key, unit),
+                self._newest_on_others(key, unit, since_wall),
+            )
+
     def last_write_elsewhere(
         self, session_key: str, unit: str, since_wall: float
     ) -> tuple[str, float, str] | None:
@@ -588,34 +603,40 @@ class App:
         for the session whose token is ``session_key``, on any unit but ``unit``,
         with ``stimulus_wall`` at or after ``since_wall``; None if there is none.
         Newest by ``stimulus_wall``: a long call can end after a shorter one that
-        sent its stimulus later. Of two at one time, the one recorded later. Any
-        thread may call it; it never waits on I/O."""
+        sent its stimulus later. Of two at one time, the one recorded later."""
+        return self.stimulus_snapshot(session_key, unit, since_wall)[1]
+
+    def running_elsewhere(self, session_key: str, unit: str) -> list[tuple[str, str]]:
+        """The ``(unit, label)`` of each call by the session whose token is
+        ``session_key`` that was admitted on a unit other than ``unit`` and hasn't
+        finished, bench_safe's included: its stimulus may have gone out already, but
+        its stamp isn't there until it finishes."""
         key = _session_hash(session_key)
         with self._writes_lock:
-            units = dict(self._writes.get(key, {}))
+            return self._running_on_others(key, unit)
+
+    def _running_on_others(self, key: str, unit: str) -> list[tuple[str, str]]:
+        """With the lock held: ``running_elsewhere`` for the session hashed ``key``."""
+        return sorted(
+            (other, label)
+            for (session, other), label in self._running.items()
+            if session == key and other != unit
+        )
+
+    def _newest_on_others(
+        self, key: str, unit: str, since_wall: float
+    ) -> tuple[str, float, str] | None:
+        """With the lock held: ``last_write_elsewhere`` for the session hashed
+        ``key``."""
         found = [
             (at, recorded, other, label)
-            for other, (at, recorded, label) in units.items()
+            for other, (at, recorded, label) in self._writes.get(key, {}).items()
             if other != unit and at >= since_wall
         ]
         if not found:
             return None
         at, _, other, label = max(found)
         return other, at, label
-
-    def running_elsewhere(self, session_key: str, unit: str) -> list[tuple[str, str]]:
-        """The ``(unit, label)`` of each call by the session whose token is
-        ``session_key`` that was admitted on a unit other than ``unit`` and hasn't
-        finished, bench_safe's included: its stimulus may have gone out already, but
-        its stamp isn't there until it finishes. Any thread may call it; it never
-        waits on I/O."""
-        key = _session_hash(session_key)
-        with self._writes_lock:
-            return sorted(
-                (other, label)
-                for (session, other), label in self._running.items()
-                if session == key and other != unit
-            )
 
     def on_generation(self, unit: str, generation: int) -> None:
         """A new connection to ``unit``: end the grants covering it, and refuse a
