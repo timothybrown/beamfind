@@ -144,6 +144,7 @@ import math
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -901,9 +902,25 @@ class _ClearWitness:
         self.chunks: list[bytes] = []  # what has gone out of the oldest, so far
         self.connection: int | None = None  # the sim's USB connection they were on
 
-    # Hooks: the sim receives a message, queues its reply, sends a reply, clears
+    # Hooks: the sim receives a message, queues its reply, sends a reply, clears,
+    # changes its USB connection
 
     def install(self) -> None:
+        """Hook the sim. Each hook keeps its records under the sim's own lock,
+        ``sim._lock`` (an RLock), in one step with the sim operation it records: a
+        reply queued (the sim executes a message under its lock already), a transfer
+        sent, a power cycle or a replug with the witness's reset for it
+        (``_on_connection``), and a clear (``Bench._observe_clears``). So no
+        connection change or clear on another thread falls between an operation and
+        its record. A message received is recorded under the lock too, but just
+        before the sim takes it, not in one step with it: the sim waits there for a
+        held message's release, or sleeps through a stall, outside its lock, and
+        holding the lock then would keep a replug or a power cycle from happening
+        meanwhile. A change between that record and the sim's taking it leaves the
+        witness as a change just after it would: the reset drops the message from
+        ``history`` either way, and its reply, if it is queued, is still its own.
+        No hook waits on another thread while it holds the lock, and inside one the
+        sim's own ``with self._lock`` re-enters."""
         sim = self.bench.sim
         original_handle = sim.handle
         original_execute = sim._execute
@@ -912,46 +929,51 @@ class _ClearWitness:
         self.connection = sim.connection
 
         def handle(message: bytes) -> None:
-            self._on_connection()
-            self.received(message.decode("latin-1").removesuffix("\n"))
-            original_handle(message)
+            with sim._lock:
+                self._on_connection()
+                self.received(message.decode("latin-1").removesuffix("\n"))
+            original_handle(message)  # a hold waits in it, so not under the lock
 
         def execute(message, taken) -> None:
-            self._on_connection()  # before a reply is queued: a held query's too
-            sent, queued, remote = self.receiving, len(sim._replies), sim.remote
-            original_execute(message, taken)
-            if sent is not None and len(sim._replies) > queued:
-                sent.remote = remote
-                self.awaiting.append(sent)
+            with sim._lock:  # the sim's handle holds it already
+                self._on_connection()
+                sent, queued, remote = self.receiving, len(sim._replies), sim.remote
+                original_execute(message, taken)
+                if sent is not None and len(sim._replies) > queued:
+                    sent.remote = remote
+                    self.awaiting.append(sent)
 
         def transfer(max_len: int) -> tuple[bytes, bool] | None:
-            self._on_connection()
-            queued = len(sim._replies)
-            result = original_transfer(max_len)
-            if result is None:
+            with sim._lock:
+                self._on_connection()
+                queued = len(sim._replies)
+                result = original_transfer(max_len)
+                if result is None:
+                    return result
+                self.chunks.append(result[0])
+                if result[1]:
+                    # Should the sim have dropped replies some other way than a
+                    # clear or a new connection, the one that went out is the
+                    # oldest it still held.
+                    del self.awaiting[: max(0, len(self.awaiting) - queued)]
+                    data, self.chunks = b"".join(self.chunks), []
+                    if self.awaiting:
+                        self.answered(self.awaiting.pop(0), data)
                 return result
-            self.chunks.append(result[0])
-            if result[1]:
-                # Should the sim have dropped replies some other way than a
-                # clear or a new connection, the one that went out is the
-                # oldest it still held.
-                del self.awaiting[: max(0, len(self.awaiting) - queued)]
-                data, self.chunks = b"".join(self.chunks), []
-                if self.awaiting:
-                    self.answered(self.awaiting.pop(0), data)
-            return result
 
         def power_cycle() -> None:
-            original_power_cycle()
-            self._on_connection()
+            with sim._lock:
+                original_power_cycle()
+                self._on_connection()
 
         # ``gone`` is a property: the sim becomes a subclass of its own class whose
         # setter marks a replug as it happens.
         kind = type(sim)
 
         def set_gone(device, value: bool) -> None:
-            kind.gone.fset(device, value)
-            self._on_connection()
+            with sim._lock:
+                kind.gone.fset(device, value)
+                self._on_connection()
 
         sim.handle = handle
         sim._execute = execute
@@ -969,12 +991,14 @@ class _ClearWitness:
         """A new USB connection (a power cycle, a replug) drops every reply the sim
         had queued, one part sent included, as a clear does, and no message on it
         follows one on the old: what the witness held for them goes as the
-        connection changes. (Each hook checks first too, so a reply the sim queues
-        between the change and that mark isn't dropped with them.) A query the sim
-        received before a replug, and held across it, still executes after it: its
-        reply, queued then, stays its own, never a query's on the new connection. A
-        reopen on the same connection drops nothing (the kernel keeps a device's
-        replies across descriptors), so each reply keeps its query across it."""
+        connection changes, in one step with the change, under the sim's lock
+        (``install``). A query the sim received before a replug, and held across it,
+        still executes after it: its reply, queued then, is recorded after this
+        reset and stays its own, never a query's on the new connection. (Each hook
+        checks too, under the same lock, and so finds nothing to do unless the
+        connection changed some other way.) A reopen on the same connection drops
+        nothing (the kernel keeps a device's replies across descriptors), so each
+        reply keeps its query across it."""
         connection = self.bench.sim.connection
         if connection != self.connection:
             self.connection = connection
@@ -1488,9 +1512,13 @@ class Bench(RuleBasedStateMachine):
         calling: object = None
 
         def clear() -> None:
-            self.clear_evidence.append(witness.evidence(caller, safe_route, calling))
-            original_clear()
-            witness.cleared()
+            # One step under the sim's lock, as the witness's hooks keep theirs:
+            # no reply is queued, and no connection changes, between them.
+            with sim._lock:
+                evidence = witness.evidence(caller, safe_route, calling)
+                self.clear_evidence.append(evidence)
+                original_clear()
+                witness.cleared()
 
         def observe_call(name, original):
             def run(ctx, *args):
@@ -4081,6 +4109,178 @@ def test_a_new_connection_drops_a_reply_part_sent(monkeypatch, machine, interrup
         bench.teardown()
 
 
+class _WatchedLock:
+    """The sim's own lock, unchanged, but noting when ``thread`` finds it taken and
+    has to wait for it (``waited``, and ``progressed`` set): a test's barrier then
+    knows that thread is held up behind whichever thread holds the lock."""
+
+    def __init__(self, lock: Any, progressed: threading.Event) -> None:
+        self.lock = lock
+        self.progressed = progressed
+        self.thread: threading.Thread | None = None
+        self.waited = False
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self.lock.acquire(False):
+            return True
+        if threading.current_thread() is self.thread:
+            self.waited = True
+            self.progressed.set()
+        return blocking and self.lock.acquire(True, timeout)
+
+    def release(self) -> None:
+        self.lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("interruption", ["a power cycle", "a replug"])
+def test_a_new_connection_waits_for_the_record_of_a_reply_part(
+    monkeypatch, machine, interruption
+):
+    """A transfer the sim sends and the witness's record of it are one step under
+    the sim's lock, so a new USB connection can't come between them: it waits, and
+    then drops the part recorded with the rest of the reply. As in
+    ``test_a_new_connection_drops_a_reply_part_sent``, a direct ``*IDN?`` whose
+    reply runs past the cap is cut off just after its first transfer, which ends
+    without an end of message; here another thread power-cycles or replugs the sim
+    as soon as the sim has sent that transfer, before the witness has recorded it.
+    The barrier waits until that thread has had to wait for the sim's lock
+    (``_WatchedLock``), or has made its change. On the new connection the worker
+    accepts a fresh ``*IDN?``, and so does the witness; recovery's clear for a reply
+    lost with the holder live, in independent mode, then passes rule 8; and the
+    change waited for the record."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    progressed = threading.Event()
+    changes: list[threading.Thread] = []
+    cutting: list[bool] = []
+    paused: list[tuple[bool, bool]] = []  # the barrier reached; the change waited
+    send = Sim2230.next_transfer
+
+    def change(sim: Sim2230) -> None:
+        if interruption == "a power cycle":
+            sim.power_cycle()
+        else:
+            sim.gone = True
+        progressed.set()
+
+    def sending(sim: Sim2230, max_len: int) -> tuple[bytes, bool] | None:
+        result = send(sim, max_len)
+        if cutting and result is not None and not result[1] and not changes:
+            thread = threading.Thread(target=change, args=(sim,))
+            lock.thread = thread  # ``lock`` is the sim's, watched, by now
+            changes.append(thread)
+            thread.start()
+            paused.append((progressed.wait(WAIT_S), lock.waited))
+        return result
+
+    # The witness's transfer hook sends through ``sending``.
+    monkeypatch.setattr(Sim2230, "next_transfer", sending)
+    bench = machine()
+    try:
+        sim = bench.sim
+        lock = _WatchedLock(sim._lock, progressed)
+        monkeypatch.setattr(sim, "_lock", lock)
+        record = sim.next_transfer
+
+        def recorded(max_len: int) -> tuple[bytes, bool] | None:
+            result = record(max_len)
+            for thread in changes:
+                thread.join(WAIT_S)  # it goes on once the record lets it
+            return result
+
+        firmware = sim.firmware
+        head = len(f"Keithley instruments, {sim.model}, {sim.serial}, \n")
+        sim.firmware = "1." + "0" * (IDN_CAP + 40 - head - 2)
+        bench._begin(f"command_query *IDN?, {interruption} as it is sent", fault=True)
+        generation = bench.worker.state.generation
+        cutting.append(True)
+        with patch.object(sim, "next_transfer", recorded):
+            result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        sim.firmware, sim.gone = firmware, False
+        assert result.is_error, result.content
+        assert [reached for reached, _ in paused] == [True]
+        assert sim.clear_log == []
+        assert not any(thread.is_alive() for thread in changes)
+        bench._reconnect(generation)
+        bench._end_step()
+        assert bench.worker.state.identity is not None
+        identity = SIM_MODELS[bench.LAYOUT.name]
+        assert bench.witness.evidence(None, False).identity == identity
+        clears = len(sim.clear_log)
+        bench.live_recovery_with_mode("NONE")
+        bench._end_step()
+        assert len(sim.clear_log) == clears + 1
+        [(_, waited)] = paused
+        assert waited, "the new connection came inside the transfer's record"
+    finally:
+        bench.teardown()
+
+
+def _hold_a_direct_idn(bench: Any) -> tuple[threading.Event, Any]:
+    """A direct ``*IDN?``, called through the portal, held as the sim receives it:
+    its hold, and the call's future."""
+    sim = bench.sim
+    hold = sim.hold_next("*IDN?")
+    bench.worker_holds.append(hold)
+    mark = len(sim.received)
+    a = bench.a
+    future = bench.portal.start_task_soon(
+        _call_as,
+        a.info,
+        a.client,
+        "command_query",
+        {"unit": UNIT, "command": "*IDN?"},
+    )
+    deadline = time.monotonic() + WAIT_S
+    while "*IDN?" not in sim.received[mark:]:
+        assert time.monotonic() < deadline, "the call sent no *IDN?"
+        time.sleep(0.0005)
+    return hold, future
+
+
+def _after_a_held_idn(bench: Any, fresh: str) -> None:
+    """After a direct ``*IDN?`` held across a replug, its reply queued on the new
+    connection, the next call's fresh ``*IDN?``, whose own reply the table refuses
+    (another serial) or accepts: the evidence has the identity only if the fresh
+    reply was accepted. The worker reads the held reply as the fresh one's, and its
+    replies come one late until one is lost (a worker matter this only steps
+    around). Recovery's live clear after a reply lost with the holder live, in
+    independent mode, then fails rule 8 on the refused identity, and passes it on
+    the accepted one."""
+    sim = bench.sim
+    [(held, _)] = sim._replies  # queued on the new connection
+    assert held.decode("latin-1").startswith("Keithley instruments")
+    serial = sim.serial
+    if fresh == "refused":
+        sim.serial = "7654321"
+    mark = len(sim.received)
+    bench._call("supply_status", {})
+    sim.serial = serial
+    assert sim.received[mark] == "*IDN?" and bench.opens == 2
+    identity = SIM_MODELS[bench.LAYOUT.name] if fresh == "accepted" else None
+    assert bench.witness.evidence(None, False).identity == identity
+    bench._end_step()
+    clears = len(sim.clear_log)
+    bench._start_live_recovery("after the held *IDN?", "NONE")
+    sim.ignore_next("SYSTEM:ERROR?")  # the replies come in step again
+    sim.ignore_next("OUTPUT?")
+    assert bench._call("supply_status", {}).is_error
+    [(_, live)] = sim.clear_log[clears:]
+    assert live == {bench.holder}
+    if fresh == "refused":
+        unlicensed = r"a USBTMC clear at .* live: .*'recover'.* identity=None"
+        with pytest.raises(AssertionError, match=unlicensed):
+            bench._end_step()
+    else:
+        bench._end_step()
+
+
 @NO_APPROVAL_MACHINES
 @pytest.mark.parametrize("fresh", ["refused", "accepted"])
 def test_a_reply_queued_after_a_replug_answers_its_own_query(
@@ -4090,63 +4290,85 @@ def test_a_reply_queued_after_a_replug_answers_its_own_query(
     executes afterwards (the supply keeps the bytes it had received), and its reply
     is queued on the new connection: it answers that query, never one sent on the
     new connection. A direct ``*IDN?`` held across a replug, then the next call's
-    fresh ``*IDN?``, whose own reply the table refuses (another serial) or
-    accepts: the evidence has the identity only if the fresh reply was accepted.
-    The worker reads the held reply as the fresh one's, and its replies come one
-    late until one is lost (a worker matter this test only steps around).
-    Recovery's live clear after a reply lost with the holder live, in independent
-    mode, then fails rule 8 on the refused identity, and passes it on the accepted
-    one."""
+    fresh ``*IDN?`` (``_after_a_held_idn``)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = machine()
     try:
         sim = bench.sim
         bench._begin("command_query *IDN?, held across a replug", fault=True)
-        hold = sim.hold_next("*IDN?")
-        bench.worker_holds.append(hold)
-        mark = len(sim.received)
-        a = bench.a
-        future = bench.portal.start_task_soon(
-            _call_as,
-            a.info,
-            a.client,
-            "command_query",
-            {"unit": UNIT, "command": "*IDN?"},
-        )
-        deadline = time.monotonic() + WAIT_S
-        while "*IDN?" not in sim.received[mark:]:
-            assert time.monotonic() < deadline, "the call sent no *IDN?"
-            time.sleep(0.0005)
+        hold, future = _hold_a_direct_idn(bench)
         sim.gone = True
         sim.gone = False
         hold.set()
         assert future.result(WAIT_S).is_error
         bench._settle()
-        [(held, _)] = sim._replies  # queued on the new connection
-        assert held.decode("latin-1").startswith("Keithley instruments")
-        serial = sim.serial
-        if fresh == "refused":
-            sim.serial = "7654321"
-        mark = len(sim.received)
-        bench._call("supply_status", {})
-        sim.serial = serial
-        assert sim.received[mark] == "*IDN?" and bench.opens == 2
-        identity = SIM_MODELS[bench.LAYOUT.name] if fresh == "accepted" else None
-        assert bench.witness.evidence(None, False).identity == identity
-        bench._end_step()
-        clears = len(sim.clear_log)
-        bench._start_live_recovery("after the held *IDN?", "NONE")
-        sim.ignore_next("SYSTEM:ERROR?")  # the replies come in step again
-        sim.ignore_next("OUTPUT?")
-        assert bench._call("supply_status", {}).is_error
-        [(_, live)] = sim.clear_log[clears:]
-        assert live == {bench.holder}
-        if fresh == "refused":
-            unlicensed = r"a USBTMC clear at .* live: .*'recover'.* identity=None"
-            with pytest.raises(AssertionError, match=unlicensed):
-                bench._end_step()
-        else:
-            bench._end_step()
+        _after_a_held_idn(bench, fresh)
+    finally:
+        bench.teardown()
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("fresh", ["refused", "accepted"])
+def test_a_held_reply_queued_as_a_replug_resets_waits_for_the_reset(
+    monkeypatch, machine, fresh
+):
+    """A replug and the witness's reset for it are one step under the sim's lock,
+    so a held query's reply can't be queued between them: it waits, is queued on
+    the new connection after the reset, and answers its own query. The replug
+    stops inside the witness's reset, once the witness has noted the new
+    connection, and releases the held ``*IDN?`` from there. The barrier waits until
+    the held query has had to wait for the sim's lock (``_WatchedLock``), or has
+    queued its reply; then the reset goes on. The next call's fresh ``*IDN?``
+    decides the identity, as when the reply is queued after the replug
+    (``_after_a_held_idn``), and the held query waited for the reset."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        sim, witness = bench.sim, bench.witness
+        progressed = threading.Event()
+        lock = _WatchedLock(sim._lock, progressed)
+        monkeypatch.setattr(sim, "_lock", lock)
+        receive, execute = sim.handle, sim._execute
+
+        def receiving(message: bytes) -> None:
+            if message == b"*IDN?\n" and lock.thread is None:
+                lock.thread = threading.current_thread()  # the call's, to be held
+            receive(message)
+
+        def executing(message, taken) -> None:
+            execute(message, taken)
+            if threading.current_thread() is lock.thread:
+                progressed.set()  # the held query's reply is queued
+
+        replugging = threading.current_thread()
+        hold: list[threading.Event] = []
+        paused: list[tuple[bool, bool]] = []  # the barrier reached; the query waited
+
+        def noted(self: _ClearWitness, connection: int | None) -> None:
+            vars(self)["connection"] = connection
+            if threading.current_thread() is replugging and hold and not paused:
+                hold[0].set()
+                paused.append((progressed.wait(WAIT_S), lock.waited))
+
+        kind = type(witness)
+        witness.__class__ = type(
+            kind.__name__,
+            (kind,),
+            {"connection": property(lambda self: vars(self)["connection"], noted)},
+        )
+        monkeypatch.setattr(sim, "handle", receiving)
+        monkeypatch.setattr(sim, "_execute", executing)
+        bench._begin("command_query *IDN?, held as a replug resets", fault=True)
+        held, future = _hold_a_direct_idn(bench)
+        hold.append(held)
+        sim.gone = True
+        sim.gone = False
+        assert future.result(WAIT_S).is_error
+        bench._settle()
+        assert [reached for reached, _ in paused] == [True]
+        _after_a_held_idn(bench, fresh)
+        [(_, waited)] = paused
+        assert waited, "the held query's reply was queued inside the reset"
     finally:
         bench.teardown()
 
