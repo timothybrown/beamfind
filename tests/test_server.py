@@ -1343,6 +1343,60 @@ async def test_a_bench_arm_whose_later_unit_fails_carries_the_earlier_notes(
     assert recall_notes(built.workers["psb"].take_connection_notes()) != []
 
 
+async def test_a_bench_arm_internal_identify_failure_leaves_the_notes_pending(
+    tmp_path, clock, session, monkeypatch
+):
+    """An error the server doesn't report reaches the caller as an internal error,
+    without its notes. So when psb's identify fails that way, psa's notes, which
+    no caller has seen, stay pending, and the next call shows them (Sol's
+    re-review of the fix wave)."""
+    built = two_supplies(tmp_path, clock)
+
+    async def failed():
+        raise RuntimeError("unexpected identify failure")
+
+    async with running(built, session):
+        await settle(built)
+        monkeypatch.setattr(built.workers["psb"], "ensure_identified", failed)
+        async with connected(built, "legacy", session) as c:
+            arm = await c.call_tool(
+                "bench_arm",
+                {
+                    "envelope": {
+                        unit: {"CH1": {"volts": 5.0, "amps": 0.5}}
+                        for unit in ("psa", "psb")
+                    },
+                    "minutes": 10,
+                    "label": "two units",
+                },
+            )
+            status = await c.call_tool("psa_status", {})
+    assert arm.is_error
+    assert text(arm).startswith(INTERNAL)
+    assert "unexpected identify failure" not in text(arm)
+    assert not status.is_error, text(status)
+    assert recall_notes(status.structured_content["notes"]) == [OUTPUT_RECALL_NOTE]
+
+
+async def test_a_bench_arm_whose_grant_fails_internally_leaves_the_notes_pending(
+    app, session, monkeypatch
+):
+    """The same for a failure in the grant itself that the server doesn't report:
+    the notes stay pending for the next call."""
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("unexpected grant failure")
+
+    monkeypatch.setattr(app.arming, "grant", broken)
+    async with connected(app, "legacy", session) as c:
+        arm = await c.call_tool("bench_arm", ARM_CH1)
+        status = await c.call_tool("supply_status", {})
+    assert arm.is_error
+    assert text(arm).startswith(INTERNAL)
+    assert not status.is_error, text(status)
+    assert recall_notes(status.structured_content["notes"]) == [OUTPUT_RECALL_NOTE]
+
+
 @pytest.mark.parametrize("mode", MODES)
 async def test_generation_change_revokes_unit_grants(mode, app, session):
     worker = app.workers["supply"]

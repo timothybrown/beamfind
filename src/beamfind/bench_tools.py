@@ -115,6 +115,7 @@ from beamfind.workers import (
     SequenceContext,
     TransportFault,
     UnitUnavailable,
+    _reported,
 )
 
 if TYPE_CHECKING:
@@ -1203,7 +1204,9 @@ def _arm_refused(app: App) -> Callable[[SessionInfo], str]:
 
 def _connection_notes(app: App, units: Iterable[str]) -> list[str]:
     """Each unit's notes pending for its connection's first result, which this takes,
-    labelled with the unit as bench_status labels them (``_labelled``)."""
+    labelled with the unit as bench_status labels them (``_labelled``). Taken only
+    as the result or error that carries them is handed to the caller, with nothing
+    between that can fail or wait: notes taken and never shown are lost."""
     return _labelled(
         (unit, note)
         for unit in sorted(units)
@@ -1245,16 +1248,20 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
         try:
             generations[unit] = await app.workers[unit].ensure_identified()
         except Exception as e:
-            _notes_first(e, _connection_notes(app, generations))
+            if _reported(e) and not isinstance(e, Cancelled):
+                # The caller is shown this error with its notes, so the earlier
+                # units' pending notes go with it. Any other error reaches the
+                # caller without them, so they stay pending for the next call.
+                _notes_first(e, _connection_notes(app, generations))
             e.add_note(
                 f"bench_arm: {unit} wasn't identified, so nothing was granted; {ENDED}"
             )
             raise
     # The notes pending for each unit's connection's first result (the 2220/2230
-    # design, §11). An identify item's result is only a generation, so the worker
-    # leaves them pending; this call's result or refusal carries them. Taken here,
-    # with nothing awaited from here to either, so a cancelled call leaves them.
-    notes = _connection_notes(app, generations)
+    # design, §11): an identify item's result is only a generation, so the worker
+    # leaves them pending, and this call's result or refusal carries them. Each is
+    # taken only as it is handed over (``_connection_notes``), so a failure the
+    # server doesn't report, or a cancelled call, leaves them pending.
     try:
         grant = app.arming.grant(
             session.token,
@@ -1275,17 +1282,16 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
         else:
             # Not "the earlier grant has ended": a newer bench_arm's may stand.
             refused = Refused(f"bench_arm refused: {e}")
-        raise _notes_first(refused, notes) from e
+        raise _notes_first(refused, _connection_notes(app, generations)) from e
     except (ValueError, TypeError) as e:
         refused = Refused(f"bench_arm refused: {e}. Nothing was granted, and {ENDED}")
-        raise _notes_first(refused, notes) from e
+        raise _notes_first(refused, _connection_notes(app, generations)) from e
     # Nothing awaits from here to the return (final review F10): a cancellation
     # can't land between the grant and the result that carries its ID. A takeover
     # recorded after the grant ends it in on_taken_back.
     left = grant.expires_monotonic - app.monotonic()
     # Public fields only: the Grant itself holds the session's token.
-    return ArmResult(
-        notes=notes,
+    result = ArmResult(
         grant_id=grant.id,
         label=grant.label,
         envelope=grant.envelope,
@@ -1294,6 +1300,8 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
         seconds_left=left,
         expires_at=app.wall() + left,
     )
+    result.notes[:0] = _connection_notes(app, generations)
+    return result
 
 
 # bench_armed_call
