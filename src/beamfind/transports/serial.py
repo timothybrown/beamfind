@@ -14,6 +14,14 @@ What else the bench showed that this relies on:
   drops whatever is queued and answers ``=>`` at once, changing no setting. It's
   the first byte on every new connection, and ``clear``.
 - While a panel menu is open, lines get no answer at all, but Ctrl-C still answers.
+- ``PRINT`` makes the meter send a reading line on its own, such as ``+1.0123E-3
+  VDC`` (a bare number in format 1), and those lines mix into replies.
+
+So lines that aren't a reply are set aside, never returned, for the family to take
+with ``take_unsolicited``: every line ``send`` empties from the port, and, while the
+stream filter is on, every line within a reply that the family's ``stream_line``
+test matches. A meter with echo on repeats each line before its reply; with
+``echo`` set, ``receive`` drops that repeat.
 
 Reads follow pyserial's rules: ``read(n)`` returns once n bytes have come, or with
 what came before ``timeout``. pyserial itself is imported only by
@@ -24,6 +32,7 @@ import errno
 import grp
 import os
 import termios
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,7 +64,12 @@ OPEN_CLEAR_S = 1.0  # the open's clear; Ctrl-C answers at once (bench, 2026-12-1
 DRAIN_QUIET_S = 0.05  # the clear's drain ends once the port has been quiet this long,
 DRAIN_MAX_S = 0.3  # or after this long, as a PRINT stream at rate F is never quiet
 READ_CHUNK = 64  # the most bytes one read takes
+UNSOLICITED_KEPT = 200  # lines set aside are kept up to this many; older ones go
 _BEFORE_SEND = "emptying the port before sending it: "  # nothing was written
+_LISTENING = "listening for lines: "
+
+# A line set aside: a reading the stream filter matched, or anything else.
+type SetAside = Literal["stream", "unexpected"]
 
 NO_ANSWER = (
     "no answer to Ctrl-C: check the meter's RS-232 settings against the bench file"
@@ -213,8 +227,14 @@ class SerialTransport(Transport):
     """A Transport over a SerialPort that ``open_port`` opens afresh on each open().
 
     Each line sent gets a prompt back, which ``receive`` reads with a PROMPT
-    contract. After any AmbiguousIO the transport is poisoned: send and receive
-    refuse without I/O until clear() gets its ``=>``, or it is reopened.
+    contract. After any AmbiguousIO the transport is poisoned: send, receive and
+    listen refuse without I/O until clear() gets its ``=>``, or it is reopened.
+
+    The stream filter is on from each open() until the family stops it, and the
+    family starts it again where a stream may have restarted (a recall, a
+    re-identification). While it's on, the family sends no reading query, so a
+    reading that ``stream_line`` matches is never a reply. ``echo`` is off at each
+    open(), and the family sets it once it sees the meter repeat a line.
     """
 
     def __init__(
@@ -234,16 +254,21 @@ class SerialTransport(Transport):
         self.poisoned = False
         self.opened_with: bytes | None = None  # the clear byte, once it got its =>
         self.just_cleared = False  # a clear got its =>, and nothing was sent since
+        self.echo = False  # the meter repeats each line first: receive drops it
+        # Lines set aside on this connection and then dropped, oldest first, to keep
+        # at most UNSOLICITED_KEPT.
+        self.unsolicited_dropped = 0
         self._open_port = open_port
         self._clock = clock
         self._sleep = sleep
-        self._stream_line = stream_line  # the family's PRINT-line test: not built yet
+        self._stream_line = stream_line  # the family's test for a PRINT reading line
+        self._filtering = True  # the stream filter is on
         self._port: SerialPort | None = None
         self._command = ""  # the last line sent, named in errors
         self._why = ""  # why it is poisoned
         self._buffer = bytearray()  # bytes read and not yet taken as lines
         self._partial_drained = False  # the buffer begins with a line send drained
-        self._drained: list[str] = []  # lines send emptied from the port, kept
+        self._unsolicited: deque[tuple[SetAside, str]] = deque()  # set aside, kept
 
     def open(self) -> None:
         """Open the port, then clear the link: the clear byte is the first byte sent.
@@ -261,6 +286,11 @@ class SerialTransport(Transport):
         self._partial_drained = False
         self.opened_with = None
         self.just_cleared = False
+        # A new connection starts clean: the family detects echo and any stream anew.
+        self.echo = False
+        self._filtering = True
+        self._unsolicited.clear()
+        self.unsolicited_dropped = 0
         framing = self.settings.framing
         if framing.clear_byte is None:
             return
@@ -313,6 +343,10 @@ class SerialTransport(Transport):
         ``!>`` raise InstrumentRefused. No prompt by the earlier of ``deadline`` and
         the call's start plus ``contract.deadline_s`` is ambiguous. A reply over
         ``contract.max_bytes`` is read through to its prompt, then refused.
+
+        Not part of the reply: the end of a line ``send`` found partly arrived and a
+        line the stream filter matches, both set aside; and, with ``echo`` on, a
+        first line equal to the line sent.
         """
         if contract.kind is not ReplyKind.PROMPT:
             raise ValueError(f"a serial line's reply is a prompt, not {contract.kind}")
@@ -326,6 +360,7 @@ class SerialTransport(Transport):
             raise self._ambiguous("read", "deadline passed before the reply was read")
         # Until its prompt is read, whatever breaks it off leaves it poisoned.
         self._poison(f"reading the reply to {self._command!r} broke off")
+        echo = self._command.encode("ascii") if self.echo else None
         lines: list[bytes] = []
         size = -1  # the length of the reply lines joined by LF
         while True:
@@ -334,10 +369,18 @@ class SerialTransport(Transport):
                 raise self._ambiguous("read", "no prompt by the deadline")
             if self._partial_drained:  # it began before the send: not this reply
                 self._partial_drained = False
-                self._drained.append(_text(line))
+                self._set_aside(_text(line))
                 continue
             if line in prompts:
                 break
+            if line == echo:  # the meter repeating the line sent
+                echo = None
+                continue
+            text = _text(line)
+            if self._kind(text) == "stream":
+                self._set_aside(text, "stream")
+                continue
+            echo = None  # only the first line of the reply can be the echo
             size += len(line) + 1
             if size <= contract.max_bytes:
                 lines.append(line)
@@ -356,6 +399,46 @@ class SerialTransport(Transport):
 
     def read_stb(self, deadline: float) -> int:
         raise TransportError("RS-232 has no status byte")
+
+    def stop_stream_filter(self) -> None:
+        """Turn the stream filter off, once the family has stopped the stream."""
+        self._filtering = False
+
+    def start_stream_filter(self) -> None:
+        """Turn the stream filter on again, where a stream may have restarted."""
+        self._filtering = True
+
+    def take_unsolicited(self) -> list[tuple[SetAside, str]]:
+        """Every line set aside since the last take, oldest first, then forget them.
+
+        A line the stream filter matched when it was set aside is ``"stream"``; any
+        other is ``"unexpected"``. While the filter is off, the family sends reading
+        queries, so a reading found before a send may be a late reply, and isn't
+        called a stream. Past ``UNSOLICITED_KEPT`` lines, the oldest are dropped and
+        counted in ``unsolicited_dropped``.
+        """
+        taken = list(self._unsolicited)
+        self._unsolicited.clear()
+        return taken
+
+    def listen(self, duration: float) -> list[str]:
+        """Read lines for ``duration`` seconds without sending, and return them.
+
+        This is how the family sees whether a stream is running. Every line is
+        returned, none set aside, and the stream filter isn't applied. A line still
+        arriving at the end waits for the next read. Nothing is sent, so a clear
+        before it is still the last thing sent (``just_cleared``).
+        """
+        if not duration >= 0:  # NaN too
+            raise ValueError(f"a listen's duration must be 0 or more: {duration!r}")
+        port = self._usable()
+        end = self._clock() + duration
+        lines: list[str] = []
+        while (line := self._next_line(port, end, _LISTENING)) is not None:
+            # A line send found partly arrived is returned here, so it's done with.
+            self._partial_drained = False
+            lines.append(_text(line))
+        return lines
 
     def clear(self, deadline: float) -> None:
         """Drain, send the clear byte (Ctrl-C) and wait for its ``=>``; unpoisons on
@@ -433,8 +516,9 @@ class SerialTransport(Transport):
                 self._buffer += self._read_chunk(port, remaining, _BEFORE_SEND)
         finally:
             while (newline := self._buffer.find(b"\n")) >= 0:
-                self._drained.append(_text(self._buffer[:newline].removesuffix(b"\r")))
+                text = _text(self._buffer[:newline].removesuffix(b"\r"))
                 del self._buffer[: newline + 1]
+                self._set_aside(text)
             self._partial_drained = bool(self._buffer)
 
     def _discard_until_quiet(self, port: SerialPort, deadline: float) -> None:
@@ -490,7 +574,7 @@ class SerialTransport(Transport):
             detail = f"short write: {written} of {len(data)} bytes"
             raise self._ambiguous("write", detail)
 
-    def _next_line(self, port: SerialPort, end: float) -> bytes | None:
+    def _next_line(self, port: SerialPort, end: float, when: str = "") -> bytes | None:
         """The next line, without its CR LF; None if ``end`` passes first."""
         while True:
             newline = self._buffer.find(b"\n")
@@ -501,12 +585,12 @@ class SerialTransport(Transport):
             remaining = end - self._clock()
             if remaining <= 0:
                 return None
-            chunk = self._read_chunk(port, remaining)
+            self._buffer += self._read_chunk(port, remaining, when)
             # Setting the read's timeout takes time too, so the read can return
-            # after ``end``; what it brings is too late to count.
+            # after ``end``; what it brings is too late to count, and waits in the
+            # buffer for the next read.
             if self._clock() > end:
                 return None
-            self._buffer += chunk
 
     def _read_chunk(self, port: SerialPort, timeout: float, when: str = "") -> bytes:
         """What is waiting, at once; with nothing waiting, one byte if it comes
@@ -541,6 +625,20 @@ class SerialTransport(Transport):
         error = AmbiguousIO(phase, self._command, detail)
         self._poison(str(error))
         return error
+
+    def _kind(self, text: str) -> SetAside:
+        """``"stream"`` if the stream filter is on and matches the line."""
+        stream_line = self._stream_line
+        if self._filtering and stream_line is not None and stream_line(text):
+            return "stream"
+        return "unexpected"
+
+    def _set_aside(self, text: str, kind: SetAside | None = None) -> None:
+        """Keep a line that isn't a reply, for take_unsolicited, within the bound."""
+        if len(self._unsolicited) >= UNSOLICITED_KEPT:
+            self._unsolicited.popleft()
+            self.unsolicited_dropped += 1
+        self._unsolicited.append((kind or self._kind(text), text))
 
     def _poison(self, why: str) -> None:
         self.poisoned = True

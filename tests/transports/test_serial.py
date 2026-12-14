@@ -11,6 +11,7 @@ import dataclasses
 import errno
 import grp
 import os
+import re
 import subprocess
 import sys
 import termios
@@ -187,7 +188,7 @@ class ScriptedSerialPort:
             raise OSError(errno.ENODEV, "No such device")
 
 
-def make(answers=None, *, framing=FRAMING, node=None, **port_options):
+def make(answers=None, *, framing=FRAMING, node=None, stream_line=None, **port_options):
     clock = FakeClock()
     port = ScriptedSerialPort(clock, answers, **port_options)
     t = SerialTransport(
@@ -196,6 +197,7 @@ def make(answers=None, *, framing=FRAMING, node=None, **port_options):
         clock=clock.monotonic,
         sleep=clock.sleep,
         node=node,
+        stream_line=stream_line,
     )
     return t, port, clock
 
@@ -223,6 +225,23 @@ def reads_before_write(events, data):
     """Everything read before the first write of ``data``."""
     at = events.index(("write", data))
     return b"".join(chunk for kind, chunk in events[:at] if kind == "read")
+
+
+def reopen(t, port):
+    """Close the transport and open it again, on the same meter and cable."""
+    t.close()
+    port.closed = False
+    t.open()
+
+
+# A PRINT reading line, as the bench showed them: a reading and its unit, such as
+# "+1.0123E-3 VDC", or a bare number in format 1. The family gives the transport its
+# own test; this one is the tests'.
+_READING = re.compile(r"[+-][0-9.]+E[+-][0-9]+( \S+)?")
+
+
+def is_reading(line):
+    return _READING.fullmatch(line) is not None
 
 
 # Opening, and the Ctrl-C that comes first
@@ -332,7 +351,8 @@ def test_set_reads_its_prompt():
     assert port.writes[-1] == b"VDC\r\n"
     assert port.pending() == 0  # its => was read, not left behind
     assert transact(t, clock, "FUNC1?") == b"VDC"
-    assert t._drained == []  # nothing of the set was left for the next send
+    # Nothing of the set was left over for the next send to drain.
+    assert t.take_unsolicited() == []
 
 
 def test_query_returns_reply_lines():
@@ -437,7 +457,8 @@ def test_stale_reply_waiting_before_a_send_is_not_its_reply():
     t, port, clock = opened({b"FUNC1?\r\n": b"VDC\r\n=>\r\n"})
     port.arrive(b"+1.0E-3\r\n=>\r\n")
     assert transact(t, clock, "FUNC1?") == b"VDC"
-    assert t._drained == ["+1.0E-3", "=>"]  # kept, for the family to see
+    # Kept, for the family to see.
+    assert t.take_unsolicited() == [("unexpected", "+1.0E-3"), ("unexpected", "=>")]
 
 
 def test_line_partly_drained_before_a_send_is_not_part_of_its_reply():
@@ -445,7 +466,7 @@ def test_line_partly_drained_before_a_send_is_not_part_of_its_reply():
     port.arrive(b"+1.0E")  # half a line waiting at the send...
     port.arrive(b"-3\r\n", after=0.01)  # ...and the rest after it
     assert transact(t, clock, "FUNC1?") == b"VDC"
-    assert t._drained == ["+1.0E-3"]
+    assert t.take_unsolicited() == [("unexpected", "+1.0E-3")]
 
 
 def test_bytes_after_the_prompt_wait_for_the_next_send():
@@ -454,7 +475,222 @@ def test_bytes_after_the_prompt_wait_for_the_next_send():
     )
     assert transact(t, clock, "A?") == b"1"
     assert transact(t, clock, "B?") == b"2"
-    assert t._drained == ["late"]
+    assert t.take_unsolicited() == [("unexpected", "late")]
+
+
+# Stream lines, echo and listening
+
+IDENTITY = b"TEKTRONIX, DMM4020, 1234567, 2.5 D2.0"
+
+
+def test_drained_lines_are_kept_not_replied():
+    t, port, clock = opened({b"FUNC1?\r\n": b"VDC\r\n=>\r\n"}, stream_line=is_reading)
+    port.arrive(b"+1.0123E-3 VDC\r\n+1.0124E-3 VDC\r\n")
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+    assert t.take_unsolicited() == [
+        ("stream", "+1.0123E-3 VDC"),
+        ("stream", "+1.0124E-3 VDC"),
+    ]
+
+
+def test_unexpected_drained_line_is_marked():
+    t, port, clock = opened({b"FUNC1?\r\n": b"VDC\r\n=>\r\n"}, stream_line=is_reading)
+    port.arrive(b"+1.0E-3 VDC\r\nOHMS\r\n=>\r\n")  # a reading, then a late reply
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+    assert t.take_unsolicited() == [
+        ("stream", "+1.0E-3 VDC"),
+        ("unexpected", "OHMS"),
+        ("unexpected", "=>"),
+    ]
+
+
+def test_partly_drained_stream_line_is_marked_stream():
+    t, port, clock = opened(
+        {b"FUNC1?\r\n": [(0.05, b"VDC\r\n=>\r\n")]}, stream_line=is_reading
+    )
+    port.arrive(b"+1.0E-3 V")  # half a reading waiting at the send...
+    port.arrive(b"DC\r\n", after=0.01)  # ...and the rest after it
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+    assert t.take_unsolicited() == [("stream", "+1.0E-3 VDC")]
+
+
+def test_stream_lines_within_a_reply_are_set_aside():
+    answer = b"+1.0E-3 VDC\r\n" + IDENTITY + b"\r\n+1.1E-3 VDC\r\n=>\r\n"
+    t, _, clock = opened({b"*IDN?\r\n": answer}, stream_line=is_reading)
+    # What is set aside doesn't count toward the reply's cap.
+    exact = ReplyContract(ReplyKind.PROMPT, max_bytes=len(IDENTITY), deadline_s=1.0)
+    assert transact(t, clock, "*IDN?", exact) == IDENTITY
+    assert t.take_unsolicited() == [
+        ("stream", "+1.0E-3 VDC"),
+        ("stream", "+1.1E-3 VDC"),
+    ]
+
+
+def test_filter_active_from_open_until_stopped_and_restartable():
+    reply = b"+1.0E-3 VDC\r\n=>\r\n"
+    t, port, clock = opened({b"VAL?\r\n": reply}, stream_line=is_reading)
+    assert transact(t, clock, "VAL?") == b""  # on from the open: set aside
+    assert t.take_unsolicited() == [("stream", "+1.0E-3 VDC")]
+
+    t.stop_stream_filter()
+    assert transact(t, clock, "VAL?") == b"+1.0E-3 VDC"  # now it is the reply
+    assert t.take_unsolicited() == []
+
+    t.start_stream_filter()
+    assert transact(t, clock, "VAL?") == b""
+    assert t.take_unsolicited() == [("stream", "+1.0E-3 VDC")]
+
+    t.stop_stream_filter()
+    reopen(t, port)  # a new connection starts with it on
+    assert transact(t, clock, "VAL?") == b""
+    assert t.take_unsolicited() == [("stream", "+1.0E-3 VDC")]
+
+
+def test_drained_reading_is_unexpected_while_the_filter_is_stopped():
+    # Once stopped, the family sends reading queries, so a reading drained before a
+    # send may be a late reply: it isn't reported as a stream.
+    t, port, clock = opened({b"FUNC1?\r\n": b"VDC\r\n=>\r\n"}, stream_line=is_reading)
+    t.stop_stream_filter()
+    port.arrive(b"+1.0E-3 VDC\r\n")
+    assert transact(t, clock, "FUNC1?") == b"VDC"  # still never the reply
+    assert t.take_unsolicited() == [("unexpected", "+1.0E-3 VDC")]
+
+
+def test_echo_is_stripped():
+    t, port, clock = opened(
+        {
+            b"FUNC1?\r\n": b"FUNC1?\r\nVDC\r\n=>\r\n",
+            b"VDC\r\n": b"VDC\r\n=>\r\n",
+            b"FOO\r\n": b"FOO\r\n?>\r\n",
+            b"X?\r\n": b"X?\r\nX?\r\n=>\r\n",
+            b"Y?\r\n": b"A\r\nY?\r\n=>\r\n",
+        },
+        stream_line=is_reading,
+    )
+    assert t.echo is False
+    assert transact(t, clock, "FUNC1?") == b"FUNC1?\nVDC"  # off: not stripped
+
+    t.echo = True
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+    assert transact(t, clock, "VDC") == b""
+    with pytest.raises(InstrumentRefused) as caught:
+        transact(t, clock, "FOO")
+    assert caught.value.lines == ()
+    assert transact(t, clock, "X?") == b"X?"  # only the first line can be the echo
+    assert transact(t, clock, "Y?") == b"A\nY?"
+
+    # A reading before the echo is set aside, and the echo is still stripped.
+    port.answers[b"FUNC1?\r\n"] = b"+1.0E-3 VDC\r\nFUNC1?\r\nVDC\r\n=>\r\n"
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+    assert t.take_unsolicited() == [("stream", "+1.0E-3 VDC")]
+
+    reopen(t, port)  # a new connection starts with it off, for the family to detect
+    assert t.echo is False
+
+
+def test_listen_returns_lines_without_sending():
+    t, port, clock = opened({b"FUNC1?\r\n": [(0.05, b"VDC\r\n=>\r\n")]})
+    start = clock.now
+    port.arrive(b"+1.0E-3 VDC\r\n", after=0.1)
+    port.arrive(b"+1.1E-3 VDC\r\n", after=0.3)
+    port.arrive(b"+1.2E-3 V", after=0.45)  # a line begun within the listen...
+    port.arrive(b"DC\r\n", after=0.55)  # ...and ended after it
+    assert t.listen(0.5) == ["+1.0E-3 VDC", "+1.1E-3 VDC"]
+    assert clock.now == pytest.approx(start + 0.5)
+    assert port.writes == [b"\x03"]
+    assert t.just_cleared  # it sent nothing, so the open's clear is still the last
+    assert t.take_unsolicited() == []  # returned, not set aside
+    assert t.listen(0.04) == []  # the line's end hasn't come yet
+
+    # The line it ran out of time for is whole at the next send, and not the reply.
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+    assert t.take_unsolicited() == [("unexpected", "+1.2E-3 VDC")]
+
+
+def test_listen_finishing_a_partly_drained_line_leaves_the_reply_whole():
+    t, port, clock = opened({b"FUNC1?\r\n": [(0.05, b"VDC\r\n=>\r\n")]})
+    port.arrive(b"+1.0E")  # half a line waiting at the send...
+    port.arrive(b"-3\r\n", after=0.01)  # ...ended within the listen
+    t.send("FUNC1?", deadline=clock.now + 30)
+    assert t.listen(0.02) == ["+1.0E-3"]
+    assert t.receive(PROMPT, deadline=clock.now + 30) == b"VDC"
+    assert t.take_unsolicited() == []
+
+
+def test_listen_keeps_bytes_that_came_too_late_to_count():
+    t, port, clock = opened({b"FUNC1?\r\n": b"VDC\r\n=>\r\n"}, stream_line=is_reading)
+    port.arrive(b"+1.0E-3 VDC\r\n", after=0.15)
+    port.slow_setters["timeout"] = 0.2  # so the read returns after the listen ends
+    assert t.listen(0.1) == []
+    port.slow_setters.clear()
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+    assert t.take_unsolicited() == [("stream", "+1.0E-3 VDC")]  # whole
+
+
+def test_listen_refuses_without_io_when_poisoned_or_closed():
+    t, port, clock = opened()
+    with pytest.raises(ValueError):
+        t.listen(-1.0)
+    with pytest.raises(ValueError):
+        t.listen(float("nan"))
+    poison(t, clock)
+    port.arrive(b"+1.0E-3 VDC\r\n")
+    events, polls = len(port.events), port.polls
+    with pytest.raises(TransportError, match="needs recovery"):
+        t.listen(0.5)
+    assert (len(port.events), port.polls) == (events, polls)
+    t.close()
+    with pytest.raises(TransportError, match="not open"):
+        t.listen(0.5)
+
+
+def test_listen_read_error_is_ambiguous():
+    t, port, _ = opened()
+    port.read_error = OSError(errno.EIO, "Input/output error")
+    port.arrive(b"+1.0E-3 VDC\r\n", after=0.1)
+    with pytest.raises(AmbiguousIO, match="listening"):
+        t.listen(0.5)
+    assert t.poisoned
+
+
+def test_take_unsolicited_clears():
+    t, port, clock = opened({b"FUNC1?\r\n": b"VDC\r\n=>\r\n"}, stream_line=is_reading)
+    port.arrive(b"+1.0E-3 VDC\r\n")
+    transact(t, clock, "FUNC1?")
+    assert t.take_unsolicited() == [("stream", "+1.0E-3 VDC")]
+    assert t.take_unsolicited() == []
+    port.arrive(b"+1.1E-3 VDC\r\n")
+    transact(t, clock, "FUNC1?")
+    assert t.take_unsolicited() == [("stream", "+1.1E-3 VDC")]  # only what's new
+
+
+def test_lines_set_aside_are_bounded():
+    # A stream left running can't grow the kept lines without limit: the newest 200
+    # are kept, and the rest counted.
+    t, port, clock = opened({b"FUNC1?\r\n": b"VDC\r\n=>\r\n"}, stream_line=is_reading)
+    port.arrive(b"".join(b"+%d.0E-3 VDC\r\n" % i for i in range(250)))
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+    kept = t.take_unsolicited()
+    assert len(kept) == 200
+    assert (kept[0], kept[-1]) == (
+        ("stream", "+50.0E-3 VDC"),
+        ("stream", "+249.0E-3 VDC"),
+    )
+    assert t.unsolicited_dropped == 50
+    port.arrive(b"+1.0E-3 VDC\r\n")
+    transact(t, clock, "FUNC1?")
+    assert t.take_unsolicited() == [("stream", "+1.0E-3 VDC")]
+    assert t.unsolicited_dropped == 50  # counted for the connection, not the take
+
+
+def test_a_new_connection_starts_with_nothing_set_aside():
+    t, port, clock = opened({b"FUNC1?\r\n": b"VDC\r\n=>\r\n"}, stream_line=is_reading)
+    port.arrive(b"".join(b"+%d.0E-3 VDC\r\n" % i for i in range(201)))
+    transact(t, clock, "FUNC1?")
+    assert t.unsolicited_dropped == 1
+    reopen(t, port)
+    assert t.take_unsolicited() == []
+    assert t.unsolicited_dropped == 0
 
 
 # Deadlines
@@ -592,7 +828,7 @@ def test_clear_discards_stale_output_and_unpoisons():
     assert not t.poisoned
     assert t.just_cleared
     assert reads_before_write(port.events[mark:], b"\x03") == stale
-    assert t._drained == []  # discarded, not kept
+    assert t.take_unsolicited() == []  # discarded, not kept
     assert transact(t, clock, "FUNC1?") == b"VDC"
 
 
