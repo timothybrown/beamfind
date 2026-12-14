@@ -126,9 +126,12 @@ log = logging.getLogger(__name__)
 # Builder's numbers: bench_safe's sequence deadline on each unit (turning the supply
 # off reads six MEASURE replies, about 4 s; emergency_off adds a clear and an
 # identity check); how long bench_status waits for the leases or the journal before
-# reporting them unanswered; how many operations it lists; bench_log's limits.
+# reporting them unanswered; how many times it reads a unit whose connection changes
+# under it before showing it as reconnecting; how many operations it lists;
+# bench_log's limits.
 SAFE_S = 30.0
 STATUS_READ_S = 2.0
+STATUS_READS = 3
 RECENT_OPERATIONS = 10
 LOG_DEFAULT = 50
 LOG_MAX = 500
@@ -654,20 +657,40 @@ def _unit_status(
     taken_back: dict[str, dict] | None,
 ) -> UnitStatus:
     """One unit, from its cached state alone, read without the worker's lock. The
-    generation is read before the snapshot: a new connection drops the snapshot
-    before it moves the generation (``InstrumentWorker._open``), so the snapshot
-    shown is never from a connection before the generation shown."""
+    generation is read before the snapshot and again after it: a new connection
+    drops the snapshot before it moves the generation (``InstrumentWorker._open``),
+    so the snapshot shown is never from a connection before the generation shown,
+    and a generation that hasn't moved by the second read means it isn't from one
+    after it either. If it moved, the unit is read again, up to STATUS_READS times;
+    if it never settles, the unit is shown as reconnecting, its outputs unknown."""
     state = app.workers[name].state
-    generation = state.generation
-    model, firmware = status_identity(state.identity)
     remote, remote_since = _remote(app, name, taken_back)
     driver = app.drivers[name]
-    snapshot = _copied(state.snapshot)
+    notices = list(state.notices)
+    for _ in range(STATUS_READS):
+        generation = state.generation
+        identity = state.identity
+        snapshot = _copied(state.snapshot)
+        snapshot_at = state.snapshot_at
+        turned_on_by = dict(state.turned_on_by)
+        if state.generation == generation:
+            break
+    else:
+        # Never paired: show neither connection's state. Unknown, never off.
+        generation = state.generation
+        identity = None
+        snapshot = None
+        snapshot_at = None
+        turned_on_by = {}
+        notices.append(
+            f"{name} is reconnecting: its connection changed at each of"
+            f" {STATUS_READS} reads, so its outputs are unknown here; call again"
+        )
+    model, firmware = status_identity(identity)
     outputs = _outputs(app, name, snapshot) if driver.output_bearing else {}
-    turned_on_by = dict(state.turned_on_by)
     observed = None if snapshot is None else snapshot.get("observed_at")
     if not isinstance(observed, (int, float)) or isinstance(observed, bool):
-        observed = state.snapshot_at
+        observed = snapshot_at
     return UnitStatus(
         name=name,
         driver=driver.model,
@@ -694,7 +717,7 @@ def _unit_status(
             for channel, live in outputs.items()
             if live == "on" and _timer_off(snapshot, channel)
         ],
-        notices=list(state.notices),
+        notices=notices,
         lease=leases.get(name),
         remote=remote,
         remote_since=remote_since,

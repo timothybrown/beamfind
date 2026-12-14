@@ -1627,6 +1627,69 @@ async def test_a_units_status_reads_the_generation_before_the_snapshot(app):
     assert "snapshot" in reads
 
 
+async def test_status_does_not_label_a_new_snapshot_with_an_old_generation(app):
+    """The reverse of the race above: a reopen and the new connection's first
+    reading land between the read of the generation and the read of the
+    snapshot. The new connection's reading must never be shown under the old
+    generation (Sol's re-review of the fix wave)."""
+    state = app.workers["supply"].state
+    unwatched = type(state)
+    reader = threading.get_ident()
+    prior_generation = state.generation
+    state.snapshot = {"channels": {"CH1": {"live": "on"}}}
+
+    class OnGenerationRead(unwatched):
+        def __getattribute__(self, name):
+            value = super().__getattribute__(name)
+            if name == "generation" and threading.get_ident() == reader:
+                # A worker's reopen and its fresh reading, between the reads.
+                self.snapshot = None
+                self.snapshot_at = None
+                self.off_verified = False
+                self.turned_on_by = {}
+                self.generation = prior_generation + 1
+                self.snapshot = {"channels": {"CH1": {"live": "off"}}}
+            return value
+
+    state.__class__ = OnGenerationRead
+    try:
+        result = _unit_status(app, "supply", {}, None)
+    finally:
+        state.__class__ = unwatched
+    assert (result.generation, result.outputs["CH1"]) != (prior_generation, "off"), (
+        "new connection's off reading is labelled with the previous generation"
+    )
+
+
+async def test_status_of_a_unit_whose_generation_wont_settle_is_unknown(app):
+    """If the connection changes at every read, so no snapshot can be paired with
+    one generation, the unit is shown as reconnecting: no snapshot, and every
+    output unknown, never off."""
+    state = app.workers["supply"].state
+    unwatched = type(state)
+    reader = threading.get_ident()
+    state.snapshot = {"channels": {"CH1": {"live": "on"}}}
+
+    class Reconnecting(unwatched):
+        def __getattribute__(self, name):
+            value = super().__getattribute__(name)
+            if name == "generation" and threading.get_ident() == reader:
+                self.snapshot = None
+                self.generation = value + 1
+                self.snapshot = {"channels": {"CH1": {"live": "off"}}}
+            return value
+
+    state.__class__ = Reconnecting
+    try:
+        result = _unit_status(app, "supply", {}, None)
+    finally:
+        state.__class__ = unwatched
+    assert result.snapshot is None
+    assert set(result.outputs.values()) == {"unknown"}
+    assert result.found_on == [] and result.no_timer == []
+    assert any("reconnect" in notice for notice in result.notices), result.notices
+
+
 async def test_bench_status_shows_each_units_notices(app, session):
     """Whatever notices a unit carries, as they stand (the brief's power-on notice
     test is dropped: ruling R45)."""
