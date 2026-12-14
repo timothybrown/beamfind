@@ -1210,7 +1210,9 @@ async def test_command_set_is_refused_in_a_combined_mode(app):
     sim.panel_combine("SERIES")
     mark = len(sim.received)
     result = await call(app, "command_set", query("supply", "VOLT 2"))
-    assert result.is_error and "SERIES" in text(result)
+    assert result.is_error and "INSTRUMENT:COMBINE? on the 2230 read 'Series'" in text(
+        result
+    )
     assert not any(m.startswith("VOLTAGE ") for m in sim.received[mark:])
     await settle(app)  # refused before writing: no lease, so it is handed back
     assert sim.remote is False
@@ -1514,7 +1516,8 @@ async def test_ch3_is_refused_before_anything_is_queued(app_2220, tool, form):
     result = await call(app_2220, tool, query("supply", command))
     assert result.is_error, command
     assert "the 2220 has only CH1 and CH2" in text(result)
-    assert "nothing was sent" in text(result)
+    instead = "ISUMMARY1 or ISUMMARY2" if form.infix_ranges else "CH1 or CH2"
+    assert f"nothing was sent; use {instead};" in text(result)
     assert sim.received[mark:] == []  # the worker ran no item
     assert app_2220.journal.operations() == []
 
@@ -1595,9 +1598,12 @@ async def test_a_ch2_query_is_refused_in_a_combined_mode(
         mark = len(sim.received)
         refused = await call(built, "command_query", query("supply", "MEAS:VOLT? CH2"))
         assert refused.is_error
-        assert f"the supply is in {mode} mode" in text(refused)
+        short = model.removesuffix("-30-1")
+        assert f"INSTRUMENT:COMBINE? on the {short} read {mode.title()!r}" in text(
+            refused
+        )
         assert "a query naming CH2 may get no reply" in text(refused)
-        assert "nothing was sent; ALL reads every channel" in text(refused)
+        assert "the query wasn't sent; ALL reads every channel" in text(refused)
         sent = sim.received[mark:]
         assert "INSTRUMENT:COMBINE?" in sent  # read in this call's own framing
         assert not [m for m in sent if m.startswith("MEASURE:VOLTAGE?")]
@@ -1614,14 +1620,18 @@ async def test_a_ch2_query_is_refused_in_a_combined_mode(
         assert not independent.is_error, text(independent)
 
 
-async def test_a_ch2_query_is_refused_when_the_mode_reads_garbled(app):
-    # Design §8: the query is sent only if this call's framing read NONE; a reply
-    # that isn't a mode is no proof of independent outputs.
+@pytest.mark.parametrize("reply", ["?#!", "TRACK"])
+async def test_a_ch2_query_is_refused_when_the_mode_reads_garbled_or_track(app, reply):
+    # Design §8: neither a garbled reply nor TRACK proves independent outputs.
     sim = app.sims["supply"]
-    sim.garble_next("INSTRUMENT:COMBINE?")
+    if reply == "TRACK":
+        sim.panel_combine("TRACK")
+    else:
+        sim.garble_next("INSTRUMENT:COMBINE?")
     mark = len(sim.received)
     refused = await call(app, "command_query", query("supply", "MEAS:VOLT? CH2"))
     assert refused.is_error
+    assert f"INSTRUMENT:COMBINE? on the 2230 read {reply!r}" in text(refused)
     assert "a query naming CH2 may get no reply" in text(refused)
     assert not [m for m in sim.received[mark:] if m.startswith("MEASURE:VOLTAGE?")]
     assert app.workers["supply"].state.health is Health.OK
@@ -1658,7 +1668,8 @@ async def test_a_ch2_query_is_refused_after_a_local_sign_in_its_framing(
         mark = len(sim.received)
         refused = await call(built, "command_query", query("supply", "MEAS:VOLT? CH2"))
         assert refused.is_error
-        assert "this call didn't prove the supply's outputs independent" in text(
+        short = model.removesuffix("-30-1")
+        assert f"this call didn't prove the {short}'s outputs independent" in text(
             refused
         )
         sent = sim.received[mark:]
@@ -1698,8 +1709,13 @@ async def test_an_isummary2_query_is_refused_unless_independent_is_proven(
             mark = len(sim.received)
             refused = await call(built, "command_query", query("supply", command))
             assert refused.is_error, command
-            assert "the supply is in SERIES mode" in text(refused)
+            short = model.removesuffix("-30-1")
+            assert f"INSTRUMENT:COMBINE? on the {short} read 'Series'" in text(refused)
             assert "a query naming channel 2 may get no reply" in text(refused)
+            assert (
+                "the query wasn't sent; use ISUMMARY1 for channel 1; in independent"
+                " mode, call again to read ISUMMARY2"
+            ) in text(refused)
             assert command not in sim.received[mark:]
         assert built.workers["supply"].state.health is Health.OK
         # Channel 1's still goes out in series.

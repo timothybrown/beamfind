@@ -263,11 +263,17 @@ async def test_typed_tools_refuse_ch3_before_queueing(
 async def test_the_owners_model_on_other_firmware_is_untested(make_rig):
     rig = make_rig(model="2230-30-1", firmware="1.16-1.04")
     await rig.initialize()
+    worker_notice = rig.state.connection_notes[0]
     args = {"channels": ["CH1"]}
     first = await call(rig, "preview_output_on", args)
     notice = next(note for note in first.notes if note.startswith("Not yet checked"))
     assert "this unit is model 2230-30-1 on firmware 1.16-1.04" in notice
+    assert first.notes[0] is worker_notice
+    assert first.notes[1] == k2230.OUTPUT_RECALL_NOTE
     assert first.notes.count(notice) == 1
+    status = await call(rig, "status")
+    assert (status.model, status.firmware) == ("2230-30-1", "1.16-1.04")
+    assert [n for n in status.notices if n.startswith("Not yet checked")] == [notice]
     panel_on(rig.sim, "CH1")
     blocked = await call(rig, "preview_output_on", args)
     assert blocked.blocked
@@ -508,7 +514,9 @@ async def test_output_on_refuses_an_unknown_state_or_cap(make_rig):
 async def test_output_on_refused_in_a_combined_mode(make_rig):
     rig = await ready(make_rig)
     rig.sim.panel_combine("SERIES")
-    with pytest.raises(ToolError, match="SERIES"):
+    with pytest.raises(
+        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Series'"
+    ):
         await call(rig, "output_on", on_args(CH1_5V))
     assert "OUTPUT ON" not in rig.sim.received
     assert rig.sim.remote is False
@@ -1962,7 +1970,9 @@ async def test_setup_save_reports_an_error_after_sav(make_rig):
 async def test_setup_save_refused_before_the_commit_saves_nothing(make_rig):
     rig = await ready(make_rig)
     rig.sim.panel_combine("PARALLEL")
-    with pytest.raises(ToolError, match="PARALLEL"):
+    with pytest.raises(
+        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Parallel'"
+    ):
         await call(rig, "setup_save", {"slot": 3})
     assert "*SAV 3" not in rig.sim.received
     assert ops(rig) == []

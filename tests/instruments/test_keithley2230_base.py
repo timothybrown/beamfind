@@ -1072,7 +1072,9 @@ async def test_begin_and_end_write_frame_a_sequence(make_rig):
         return fn
 
     rig.sim.combine = "SERIES"
-    with pytest.raises(ToolError, match="SERIES"):
+    with pytest.raises(
+        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Series'"
+    ):
         await rig.run(framed(False))
     assert rig.sim.remote is False
     assert await rig.run(framed(True)) == []
@@ -1135,6 +1137,35 @@ def skipped_move(mode: str) -> str:
     )
 
 
+@pytest.mark.parametrize("short", ["2220", "2220G"])
+async def test_texts_name_the_identified_model(make_rig, unit_config, short):
+    rig = make_rig(unit=unit_2220(unit_config), model=f"{short}-30-1")
+    await rig.initialize()
+    rig.sim.panel_combine("SERIES")
+    with pytest.raises(ToolError) as refused:
+        await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
+    status = await rig.call("status")
+    texts = [refused.value.what, refused.value.next_step, *status.notes]
+    assert [
+        next(line for line in texts if marker in line)
+        for marker in ("series, parallel and track", "independent outputs", "move was")
+    ] == [
+        (
+            f"INSTRUMENT:COMBINE? on the {short} read 'Series': series, parallel and"
+            " track are refused, so only turning outputs off is allowed"
+        ),
+        (
+            f"set the {short}'s panel back to independent outputs;"
+            " supply_output_off and bench_safe still turn the outputs off"
+        ),
+        (
+            f"in SERIES mode the {short} has only CH1 to select, so the selection move"
+            " was skipped; OUTPUT OFF needs no selection"
+        ),
+    ]
+    assert all("the 2230" not in line for line in texts)
+
+
 def framing(rig, *, turning_off: bool):
     """A write framing (``turning_off`` as given) with nothing in its body: its
     refusal (None if it passed), what it sent, and whether the driver recorded a
@@ -1168,9 +1199,11 @@ async def test_a_combined_2220_refuses_a_write_naming_the_mode(
     mark = len(rig.sim.received)
     with pytest.raises(ToolError) as refused:
         await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
-    assert f"in {mode} mode" in refused.value.what
-    assert "INSTRUMENT:COMBINE?" in refused.value.what
-    assert k2230.NO_SELECTION not in str(refused.value)
+    assert refused.value.what == (
+        f"INSTRUMENT:COMBINE? on the 2220 read {mode.title()!r}: series, parallel"
+        " and track are refused, so only turning outputs off is allowed"
+    )
+    assert "didn't take the channel selection" not in str(refused.value)
     assert "bench_safe" in str(refused.value)
     sent = rig.sent_since(mark)
     proof = sent.index("*CLS")
@@ -1260,9 +1293,11 @@ async def test_a_held_combined_2220_keeps_its_hold_on_refusal(make_rig, unit_con
     rig.sim.panel_combine("SERIES")
     for _ in range(2):
         mark = len(rig.sim.received)
-        with pytest.raises(ToolError, match="SERIES") as refused:
+        with pytest.raises(
+            ToolError, match=r"INSTRUMENT:COMBINE\? on the 2220 read 'Series'"
+        ) as refused:
             await rig.call("configure", {"channels": {"CH1": {"volts": 3.0}}})
-        assert k2230.NO_SELECTION not in str(refused.value)
+        assert "didn't take the channel selection" not in str(refused.value)
         sent = rig.sent_since(mark)
         assert "SYSTEM:LOCAL" not in sent
         # Only the takeover check selects, and only the held selection.
@@ -1301,7 +1336,9 @@ async def test_a_failed_selection_in_independent_mode_is_still_a_local_sign(
         if turning_off:
             assert refused is None
         else:
-            assert k2230.NO_SELECTION in refused.what
+            assert refused.what.startswith(
+                f"the {model.removesuffix('-30-1')} didn't take the channel selection:"
+            )
         assert (rig.sim.remote, rig.sim.selected) == (False, "CH1")
 
 
@@ -1329,7 +1366,11 @@ async def test_a_combined_2230_still_moves_through_ch3(make_rig, mode):
         if turning_off:
             assert refused is None
         else:
-            assert f"in {mode} mode" in refused.what
+            assert refused.what == (
+                f"INSTRUMENT:COMBINE? on the 2230 read {mode.title()!r}: series,"
+                " parallel and track are refused, so only turning outputs off is"
+                " allowed"
+            )
     status = await rig.call("status")
     assert not [n for n in status.notes if "skipped" in n]
     assert status.combine == mode
@@ -1437,7 +1478,7 @@ async def test_a_ch2_query_needs_its_own_framings_combine_read(make_rig):
         return refused.value
 
     refused = await rig.run(sequence)
-    assert "this call didn't prove the supply's outputs independent" in refused.what
+    assert "this call didn't prove the 2230's outputs independent" in refused.what
     assert rig.driver._combine == "NONE"  # the ended framing's read
     # Only a query naming CH2 needs it.
     for text in ("MEAS:VOLT? CH1", "MEAS:VOLT? ALL", "MEAS:CURR? CH3"):
@@ -2024,7 +2065,9 @@ async def test_configure_refused_in_a_combined_mode(make_rig, monkeypatch, wire_
     # Exercise the firmware's reply even before the simulator starts emitting it.
     monkeypatch.setattr(rig.sim, "_combine", lambda call: wire_mode)
     snapshot = rig.state.snapshot
-    with pytest.raises(ToolError, match=mode):
+    with pytest.raises(
+        ToolError, match=rf"INSTRUMENT:COMBINE\? on the 2230 read {wire_mode!r}"
+    ):
         await rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
     # Refused before reading or writing any channel: the last snapshot stands.
     assert rig.state.snapshot is snapshot
@@ -2199,8 +2242,9 @@ async def test_output_off_works_when_connected_in_a_combined_mode(make_rig):
     await rig.initialize()
     for channel in ("CH1", "CH2", "CH3"):
         notice = (
-            f"{channel}'s cap wasn't installed at connect (the 2230 was in SERIES"
-            " mode); it is installed at the next connection or output_on"
+            f"{channel}'s cap wasn't installed at connect (INSTRUMENT:COMBINE?"
+            " on the 2230 read 'Series'); it is installed at the next connection"
+            " or output_on"
         )
         assert notice in rig.state.notices
     assert not any(m.startswith("VOLTAGE:LIMIT ") for m in rig.sim.received)
@@ -2208,7 +2252,9 @@ async def test_output_off_works_when_connected_in_a_combined_mode(make_rig):
     report = await rig.call("output_off", {})
     assert report.outputs == ALL_OFF
     assert rig.sim.master is False
-    with pytest.raises(ToolError, match="SERIES") as refused:
+    with pytest.raises(
+        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Series'"
+    ) as refused:
         await rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
     assert "bench_safe" in str(refused.value)
 
@@ -2794,6 +2840,7 @@ async def test_recover_without_identity_on_this_connection_quarantines(
     assert rig.state.snapshot["master"] is None
     assert {ch["live"] for ch in rig.state.snapshot["channels"].values()} == {"unknown"}
     notice = next(n for n in rig.state.notices if "stopped answering" in n)
+    assert notice.startswith("the supply stopped answering (since ")
     assert "during command_query" in notice
     assert rig.sim.live() == {"CH1"}
 

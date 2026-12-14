@@ -86,6 +86,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
+    Identity,
     OutputState,
     SafeReport,
     ToolError,
@@ -121,7 +122,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Builder's numbers: bench_safe's sequence deadline on each unit (turning the 2230
+# Builder's numbers: bench_safe's sequence deadline on each unit (turning the supply
 # off reads six MEASURE replies, about 4 s; emergency_off adds a clear and an
 # identity check); how long bench_status waits for the leases or the journal before
 # reporting them unanswered; how many operations it lists; bench_log's limits.
@@ -279,9 +280,13 @@ class IncompleteOperation(Operation):
 class UnitStatus(BaseModel):
     name: str
     driver: str
-    model: str | None = Field(description="The model read when identifying the unit")
+    model: str | None = Field(
+        description="The model read when identifying the unit"
+        " (null if the unit isn't identified on this connection)"
+    )
     firmware: str | None = Field(
         description="The firmware read when identifying the unit"
+        " (null if the unit isn't identified on this connection)"
     )
     connected: bool
     health: Health
@@ -620,6 +625,13 @@ def _timer_off(snapshot: object, channel: str) -> bool:
     return isinstance(entry, dict) and entry.get("timer_on") is False
 
 
+def status_identity(identity: Identity | None) -> tuple[str | None, str | None]:
+    """The identified model and firmware for a status result."""
+    if identity is None:
+        return None, None
+    return identity.row.idn_model, identity.firmware
+
+
 def _unit_status(
     app: App,
     name: str,
@@ -628,7 +640,7 @@ def _unit_status(
 ) -> UnitStatus:
     """One unit, from its cached state alone."""
     state = app.workers[name].state
-    identity = state.identity
+    model, firmware = status_identity(state.identity)
     remote, remote_since = _remote(app, name, taken_back)
     driver = app.drivers[name]
     snapshot = _copied(state.snapshot)
@@ -640,8 +652,8 @@ def _unit_status(
     return UnitStatus(
         name=name,
         driver=driver.model,
-        model=None if identity is None else identity.row.idn_model,
-        firmware=None if identity is None else identity.firmware,
+        model=model,
+        firmware=firmware,
         connected=state.connected,
         health=state.health,
         health_reason=state.health_reason,

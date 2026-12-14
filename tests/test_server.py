@@ -18,6 +18,7 @@ import asyncio
 import contextvars
 import dataclasses
 import math
+import re
 import threading
 import time
 import uuid
@@ -452,6 +453,18 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session)
 
 def test_instructions_length():
     assert len(INSTRUCTIONS) < 4096
+
+
+async def test_tool_descriptions_name_the_family(app, session):
+    async with connected(app, "legacy", session) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    single_model = re.compile(r"\b(?:the|a) (?:Keithley )?2230\b", re.IGNORECASE)
+    assert not [
+        name
+        for name, tool in tools.items()
+        if single_model.search(tool.description or "")
+    ]
+    assert "Keithley 2220/2230" in tools["supply_status"].description
 
 
 def test_instructions_name_no_particular_machine():

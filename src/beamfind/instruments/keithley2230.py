@@ -1,4 +1,4 @@
-"""The Keithley 2220 and 2230 supplies (Design 6, 9.3; plan Task 15).
+"""The Keithley 2220/2230 supplies (Design 6, 9.3; plan Task 15).
 
 This driver stands between Claude and a live supply, so it fails closed: what it
 can't read is unknown, never guessed, and nothing it can't verify counts as off.
@@ -13,13 +13,13 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
   tools and by ``check_parsed`` for direct commands, and again at the wire
   (``check_wire``), whatever sends it; ``output_off`` skips it with a note, and
   refuses only a list naming no channel the model has.
-- **Write framing** (Global Constraints, 2230 protections). Every sequence that
+- **Write framing** (Global Constraints, 2220/2230 protections). Every sequence that
   touches settings runs inside ``write_sequence``: ``begin_write`` enters remote,
   proves that settings take effect, records the panel's channel selection, drains the
   error queue and checks the combine mode; ``end_write`` restores the selection and
   returns to local, on every path, unless a session holds the unit.
   - **Remote while held** (Design 5.2; the user's, 2026-12-11; Task 31). A session's
-    write leaves the 2230 in remote while a session holds it (a lease or a claim),
+    write leaves the supply in remote while a session holds it (a lease or a claim),
     and so does any sequence on a unit already in remote under a hold; the worker
     hands it back (``hand_back``) when the last hold ends. Before anything else goes
     to a unit left in remote, the takeover check (``_still_remote``) proves it is
@@ -86,9 +86,9 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
   ``setup_save`` (DESTRUCTIVE) send their energizing write only after
   ``ctx.commit``, under the worker's lock, with everything it depends on read in the
   same sequence just before: what the user approved (``expect``) must be what the
-  2230 holds, to within half a QUANTUM, or the call is refused with the values that
+  supply holds, to within half a QUANTUM, or the call is refused with the values that
   hold now. The commit's values are, per field, the larger of what the call states
-  and what the 2230 holds.
+  and what the supply holds.
   - ``output_on`` works only from the master off, and the channels that go live (each
     enabled one, as the master turns them all on) must be exactly those named.
     Before its commit it writes only what can't energize: caps that only tighten,
@@ -100,7 +100,7 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
     OUTPUT? last read. After the commit, OUTPUT ON, then each channel is judged as
     turning off judges it: never off without its voltage below OFF_VOLTS.
   - ``set_live`` sets the channel's output timer, reads it back armed, and only
-    then writes the setpoints, a lowered one first, all after its commit. The 2230
+    then writes the setpoints, a lowered one first, all after its commit. The supply
     counts a live channel's timer from when the channel went live, and a delay
     write moves the deadline, never the start (bench 2026-12-12, timer-rearm), so
     the delay is the time live so far plus timer_s, counted from the latest moment
@@ -112,7 +112,7 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
     that confirmed the master on, for a channel output_on turned on with its timer
     armed; else the first reading that saw it live, with its timer state then. It
     is forgotten when a reading shows the channel off or unknown, when it is turned
-    off, and whenever the 2230 wasn't proven in remote since (a framing that began
+    off, and whenever the supply wasn't proven in remote since (a framing that began
     without a passing takeover check, SYSTEM:LOCAL, a sign of local mode,
     recovery): in local mode the panel can turn a channel off and on again unseen,
     restarting its count.
@@ -145,6 +145,7 @@ from typing import Annotated, Any, ClassVar, Literal
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from beamfind.arming import NO_TIMER, NO_TIMER_UNDER_GRANT
+from beamfind.bench_tools import status_identity
 from beamfind.catalog.model import ArgType, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
@@ -192,15 +193,15 @@ class Layout:
     (from that channel itself, CH1). ``takeover_via`` is what the takeover check
     selects when there is no held selection: a channel that stays selectable in
     every mode, so a combined mode can't hide the -200 that a selection gets in
-    local mode. ``series`` names the models that have it, in a refusal of a channel
-    it lacks ("the 2220 has only CH1 and CH2")."""
+    local mode. ``model_prefix`` groups the models that share this layout, for
+    refusals about a channel it lacks ("the 2220 has only CH1 and CH2")."""
 
     name: str
     channels: tuple[str, ...]
     ratings: tuple[tuple[float, float], ...]
     toggle_via: str
     takeover_via: str
-    series: str
+    model_prefix: str
 
     def rating(self, channel: str) -> tuple[float, float]:
         """``channel``'s rating, (volts, amps). The bench file's limits must be
@@ -216,7 +217,7 @@ LAYOUT_2230 = Layout(
     ((30.0, 1.5), (30.0, 1.5), (6.0, 5.0)),
     toggle_via="CH3",
     takeover_via="CH3",
-    series="2230",
+    model_prefix="2230",
 )
 # The 2220 models: two 30 V / 1.5 A channels. In series or parallel a selection of
 # CH2 is ignored with no error (as on the bench's 2230; assumed for the 2220), so the
@@ -228,7 +229,7 @@ LAYOUT_2220 = Layout(
     ((30.0, 1.5), (30.0, 1.5)),
     toggle_via="CH2",
     takeover_via="CH1",
-    series="2220",
+    model_prefix="2220",
 )
 LAYOUTS = (LAYOUT_2230, LAYOUT_2220)
 # The refusal of limits that give no layout: the bench file names the layout.
@@ -320,22 +321,16 @@ OUTPUT_RECALL_NOTE = (
 )
 
 QUARANTINE_NOTICE = (
-    "the 2230 stopped answering (since {since}, during {call}) while an output"
+    "{supply} stopped answering (since {since}, during {call}) while an output"
     " was on or unknown. An automatic clear needs this unit identified on this"
     " connection and independent mode read in the failing sequence. bench_safe"
     " can clear it and turn the outputs off"
 )
-NO_SELECTION = "the 2230 didn't take the channel selection"
-RETRY = "call again; if it keeps happening, check the 2230's front panel"
+NO_SELECTION = "{supply} didn't take the channel selection"
 # Every refusal that blocks a write says so (ruling R36).
 STILL_OFF = "bench_safe still turns the outputs off"
 # What still turns a channel off when its own selection fails (ruling R36(d)).
 MASTER_OFF = "supply_output_off() with no channels, or bench_safe, turns the master off"
-# The notice of an on_connect that only read, on a unit taken back and not
-# re-checked since (final review F13, backlog 3). It stands until the next
-# on_connect, a bench_reclaim included, so it doesn't say whether one is needed:
-# the takeover's own notice does, while it stands.
-CONNECTED_TAKEN_BACK = "on connecting, the 2230 was only read"
 # What a refusal before output_on's commit, with the master last read off, says.
 NOT_SENT = "OUTPUT ON wasn't sent, and the master read off when this call last read it"
 # Ruling R78: the slack the preview leaves, under an arming grant, between its
@@ -427,10 +422,10 @@ class Setpoints(ToolInput):
     """What to change on one channel: at least one field."""
 
     volts: Setting | None = Field(
-        None, description="Voltage setpoint in volts, at the 2230's 1 mV resolution"
+        None, description="Voltage setpoint in volts, at the supply's 1 mV resolution"
     )
     amps: Setting | None = Field(
-        None, description="Current limit in amps, at the 2230's 1 mA resolution"
+        None, description="Current limit in amps, at the supply's 1 mA resolution"
     )
     enabled: StrictBool | None = Field(
         None,
@@ -505,7 +500,7 @@ class ChannelStatus(BaseModel):
     )
     volts: float | None = Field(description="Measured volts")
     amps: float | None = Field(description="Measured amps")
-    vlimit: float | None = Field(description="The 2230's own voltage cap")
+    vlimit: float | None = Field(description="The supply's own voltage cap")
     vlimit_on: bool | None = Field(description="Whether that cap is active")
     timer_on: bool | None
     timer_s: float | None
@@ -518,15 +513,19 @@ class ChannelStatus(BaseModel):
 
 
 class SupplyStatus(ToolResult):
-    model: str | None = Field(description="The model read when identifying the unit")
-    firmware: str | None = Field(
-        description="The firmware read when identifying the unit"
-    )
     observed_at: float = Field(description="When it was read (Unix time)")
     master: bool | None = Field(description="The master output switch")
     posetup: str | None = Field(description="SYSTem:POSetup: RCL0 or RST")
     combine: str | None = Field(description="INSTrument:COMbine: NONE when independent")
     channels: dict[ChannelName, ChannelStatus]
+    model: str | None = Field(
+        description="The model read when identifying the unit"
+        " (null if the unit isn't identified on this connection)"
+    )
+    firmware: str | None = Field(
+        description="The firmware read when identifying the unit"
+        " (null if the unit isn't identified on this connection)"
+    )
     notices: list[str]
 
 
@@ -544,7 +543,7 @@ TimerSeconds = Annotated[
         le=60000,
         strict=True,
         description=(
-            "The dead-man timer: seconds until the 2230 itself turns the channel off"
+            "The dead-man timer: seconds until the supply itself turns the channel off"
             " (OUTPut:TIMer), 1 to 60000"
         ),
     ),
@@ -555,7 +554,7 @@ Timer = Annotated[
     Annotated[int, Field(ge=1, le=60000, strict=True)] | Literal["none"],
     Field(
         description=(
-            "The dead-man timer: seconds until the 2230 itself turns the channel off"
+            "The dead-man timer: seconds until the supply itself turns the channel off"
             ' (OUTPut:TIMer), 1 to 60000; or "none" for no timer, so it stays on'
             " until it is turned off (the user's approval only, never under an"
             " arming grant)"
@@ -573,7 +572,7 @@ def _named_once(channels: list) -> list:
 
 
 class Expect(ToolInput):
-    """A channel's setpoints as the 2230 holds them, which the user approves."""
+    """A channel's setpoints as the supply holds them, which the user approves."""
 
     volts: Setting = Field(description="The voltage setpoint, in volts")
     amps: Setting = Field(description="The current limit, in amps")
@@ -610,7 +609,7 @@ class OutputOnArgs(ToolInput):
         description="Every channel that will go live: each enabled channel too"
     )
     expect: dict[ChannelName, Expect] = Field(
-        description="Each of those channels' setpoints, as the 2230 holds them now"
+        description="Each of those channels' setpoints, as the supply holds them now"
     )
     timer_s: Timer
 
@@ -666,7 +665,7 @@ class SetLiveResult(ToolResult):
     timer: TimerState
     due_by: float | None = Field(
         description=(
-            "When the 2230's own timer turns the channel off at the latest (Unix"
+            "When the supply's own timer turns the channel off at the latest (Unix"
             " time), timer_s after the change; the notes say whether it may come"
             " sooner. None if the timer didn't read back armed"
         )
@@ -874,10 +873,6 @@ def _described(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
 
 
-def _found_notes(found: list[str]) -> list[str]:
-    return [f"found in the 2230's error queue before this call: {e}" for e in found]
-
-
 def _measured(channel: dict[str, Any]) -> Measured:
     return Measured(volts=channel["volts"], amps=channel["amps"])
 
@@ -1006,6 +1001,7 @@ class Keithley2230(Driver):
         self._found_selection: str | None = None
         self._selected: str | None = None
         self._combine: str | None = None
+        self._combine_reply = ""  # the wire reply for the framing's messages
         # R67/R69/R71: identity belongs to the physical connection: it is the
         # worker's record (``ctx.unit.identity``). Combine proof belongs to the
         # failing remote framing because the panel can change it in local. R72: a
@@ -1068,6 +1064,30 @@ class Keithley2230(Driver):
         self._live_first: dict[str, LiveSince] = {}
 
     # The unit
+
+    def _name(self, ctx: SequenceContext) -> str:
+        """The short name of the model identified on this connection."""
+        identity = ctx.unit.identity
+        if identity is None:
+            return "the supply"
+        return f"the {identity.row.idn_model.removesuffix('-30-1')}"
+
+    def _retry(self, ctx: SequenceContext) -> str:
+        return (
+            f"call again; if it keeps happening, check {self._name(ctx)}'s front panel"
+        )
+
+    def _found_notes(self, ctx: SequenceContext, found: list[str]) -> list[str]:
+        return [
+            f"found in {self._name(ctx)}'s error queue before this call: {error}"
+            for error in found
+        ]
+
+    def _combine_read_text(self, ctx: SequenceContext) -> str:
+        return (
+            f"INSTRUMENT:COMBINE? on {self._name(ctx)} read"
+            f" {self._combine_reply.strip()!r}"
+        )
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         if entry_id == "system.error":
@@ -1259,6 +1279,7 @@ class Keithley2230(Driver):
         self._found_selection = None
         self._selected = None
         self._combine = None
+        self._combine_reply = ""
         self._forget_combine()
         self._local_sign = None
         self._proven = None
@@ -1298,8 +1319,8 @@ class Keithley2230(Driver):
             # Ruling R72: read inside the proof's bracket, so it counts only if the
             # 2230 was in remote when it was read (a Menu press leaves local mode
             # until the next SYSTEM:REMOTE, so the proof after it would fail).
-            combine_reply = ctx.query("instrument.combine")
-            self._combine = _combine_mode(combine_reply)
+            self._combine_reply = ctx.query("instrument.combine")
+            self._combine = _combine_mode(self._combine_reply)
             # The proof that remote took effect, using only queries the 2230
             # answers in local mode (ruling R33): a setting refused there with -200.
             ctx.send("common.cls")
@@ -1311,7 +1332,7 @@ class Keithley2230(Driver):
                 # The takeover check passed moments ago and nothing since leaves
                 # remote mode, so only the Menu key can have put it in local.
                 ctx.report_takeover(
-                    "the 2230 left remote mode during the framing: *CLS was refused"
+                    f"{self._name(ctx)} left remote mode during the framing: *CLS was refused"
                     f" after the takeover check passed (SYSTEM:ERROR? read {reply!r})"
                 )
                 if not turning_off:
@@ -1325,10 +1346,10 @@ class Keithley2230(Driver):
                     self._saw_local(ctx)
                     refused, still = reply, False
                     continue
-            raise self._unproven(still, refused, reply, found)
+            raise self._unproven(ctx, still, refused, reply, found)
         if refused is not None:
             ctx.note(
-                "the user took the 2230's panel back during this call (its Menu key:"
+                f"the user took {self._name(ctx)}'s panel back during this call (its Menu key:"
                 f" *CLS was refused after the takeover check passed, {refused!r}), so"
                 " it entered remote mode once more to turn the outputs off, and"
                 " returns to local at the end; writes stay refused until the user"
@@ -1361,9 +1382,9 @@ class Keithley2230(Driver):
                 # write is refused for it before any selection, and a turn-off or
                 # read skips the move, which is no sign of local mode.
                 if not turning_off:
-                    raise self._combined_refusal(combine_reply, found)
+                    raise self._combined_refusal(ctx, found)
                 ctx.note(
-                    f"in {self._combine} mode the 2220 has only CH1 to select, so the"
+                    f"in {self._combine} mode {self._name(ctx)} has only CH1 to select, so the"
                     " selection move was skipped; OUTPUT OFF needs no selection"
                 )
             else:
@@ -1378,28 +1399,26 @@ class Keithley2230(Driver):
             if not turning_off:
                 raise
             ctx.note(
-                f"the 2230's channel selection wasn't proven ({e.what}); this sequence"
+                f"{self._name(ctx)}'s channel selection wasn't proven ({e.what}); this sequence"
                 " only turns outputs off or reads, so it goes on: OUTPUT OFF needs no"
                 " selection, and each channel's selection is verified where it is used"
             )
         if self._combine != "NONE" and not turning_off:
-            raise self._combined_refusal(combine_reply, found)
+            raise self._combined_refusal(ctx, found)
         self._framing = ctx
         return found
 
-    def _combined_refusal(self, combine_reply: str, found: list[str]) -> ToolError:
+    def _combined_refusal(self, ctx: SequenceContext, found: list[str]) -> ToolError:
         """begin_write's refusal of a write in any mode but independent, or in one
         it couldn't read, with what INSTRUMENT:COMBINE? read and the errors found."""
         return ToolError(
-            f"the 2230 is in {self._combine or 'an unreadable'} mode"
-            f" (INSTRUMENT:COMBINE? read {combine_reply.strip()!r}): series,"
-            " parallel and track are refused, so only turning outputs off is"
-            " allowed",
+            f"{self._combine_read_text(ctx)}: series, parallel and track are refused,"
+            " so only turning outputs off is allowed",
             unit=self.unit.name,
             command="INSTRUMENT:COMBINE?",
             errors=found,
             next_step=(
-                "set the 2230's panel back to independent outputs;"
+                f"set {self._name(ctx)}'s panel back to independent outputs;"
                 " supply_output_off and bench_safe still turn the outputs off"
             ),
         )
@@ -1429,7 +1448,7 @@ class Keithley2230(Driver):
                 self._select(ctx, found)
             except ToolError as e:
                 ctx.note(
-                    f"the 2230's channel selection wasn't restored to {found}: {e}"
+                    f"{self._name(ctx)}'s channel selection wasn't restored to {found}: {e}"
                 )
         if (
             found is not None
@@ -1448,7 +1467,7 @@ class Keithley2230(Driver):
             # would otherwise have reported (R74, N1).
             for error in found_errors:
                 ctx.note(
-                    f"found in the 2230's error queue at the end of this call: {error}"
+                    f"found in {self._name(ctx)}'s error queue at the end of this call: {error}"
                 )
             if not still:
                 ctx.skip_error_collection()
@@ -1489,11 +1508,16 @@ class Keithley2230(Driver):
         if not emptied:
             why += ", and the error queue didn't empty before it"
         self._saw_local(ctx)
-        ctx.report_takeover(f"the 2230 was in local mode: {why}")
+        ctx.report_takeover(f"{self._name(ctx)} was in local mode: {why}")
         return False, found
 
     def _unproven(
-        self, still: bool, refused: str | None, reply: str, found: list[str]
+        self,
+        ctx: SequenceContext,
+        still: bool,
+        refused: str | None,
+        reply: str,
+        found: list[str],
     ) -> ToolError:
         """begin_write's refusal when its remote proof failed (``reply``): after a
         takeover check that passed (``still``, no SYSTEM:REMOTE sent), after the
@@ -1503,13 +1527,13 @@ class Keithley2230(Driver):
         if still:
             # No SYSTEM:REMOTE went out (R76, D5): the check had proved remote.
             what = (
-                "the 2230 left remote mode after the takeover check passed: *CLS"
+                f"{self._name(ctx)} left remote mode after the takeover check passed: *CLS"
                 f" was refused (it left {reply!r} in its error queue)"
             )
             tried = "the takeover check, then *CLS, then SYSTEM:ERROR?"
         elif refused is not None:
             what = (
-                "the 2230 left remote mode after the takeover check passed (*CLS"
+                f"{self._name(ctx)} left remote mode after the takeover check passed (*CLS"
                 f" was refused, {refused!r}), and didn't enter remote mode again: a"
                 f" setting sent after SYSTem:REMote was refused (*CLS left {reply!r}"
                 " in its error queue)"
@@ -1521,7 +1545,7 @@ class Keithley2230(Driver):
             errors = [*found, refused, reply]
         else:
             what = (
-                "the 2230 didn't enter remote mode: a setting sent after"
+                f"{self._name(ctx)} didn't enter remote mode: a setting sent after"
                 f" SYSTem:REMote was refused (*CLS left {reply!r} in its error"
                 " queue)"
             )
@@ -1533,8 +1557,8 @@ class Keithley2230(Driver):
             tried=tried,
             errors=errors,
             next_step=(
-                f"{RETRY}; bench_safe tries again to turn the outputs off, and if"
-                " the 2230 stays in local mode its front panel's Output key does"
+                f"{self._retry(ctx)}; bench_safe tries again to turn the outputs off, and if"
+                f" {self._name(ctx)} stays in local mode its front panel's Output key does"
             ),
         )
 
@@ -1549,7 +1573,7 @@ class Keithley2230(Driver):
         why = ctx.takeover_why
         if why is None:
             what = (
-                f"{TAKEN_BACK}: the 2230 is the user's at its front panel (its Menu"
+                f"{TAKEN_BACK}: {self._name(ctx)} is the user's at its front panel (its Menu"
                 " key or its power switch), so nothing was written"
             )
         else:
@@ -1578,7 +1602,9 @@ class Keithley2230(Driver):
                 return
         self._return_to_local(ctx)
         for error in found:
-            ctx.note(f"found in the 2230's error queue at the hand-back: {error}")
+            ctx.note(
+                f"found in {self._name(ctx)}'s error queue at the hand-back: {error}"
+            )
 
     @contextmanager
     def _reading(self, ctx: SequenceContext) -> Iterator[list[str]]:
@@ -1619,11 +1645,11 @@ class Keithley2230(Driver):
             # withholds recover's off licence until a remote proof passes again.
             self._saw_local(ctx)
             raise ToolError(
-                f"{NO_SELECTION}: INSTRUMENT:SELECT? read {reply!r} after INSTRUMENT:"
-                f"SELECT {channel}",
+                f"{NO_SELECTION.format(supply=self._name(ctx))}: INSTRUMENT:SELECT?"
+                f" read {reply!r} after INSTRUMENT:SELECT {channel}",
                 unit=self.unit.name,
                 command=f"INSTRUMENT:SELECT {channel}",
-                next_step=f"{RETRY}; {STILL_OFF}",
+                next_step=f"{self._retry(ctx)}; {STILL_OFF}",
             )
 
     def _current_selection(self, ctx: SequenceContext) -> str:
@@ -1634,7 +1660,7 @@ class Keithley2230(Driver):
                 f"INSTRUMENT:SELECT? read {reply!r}, not a channel",
                 unit=self.unit.name,
                 command="INSTRUMENT:SELECT?",
-                next_step=f"{RETRY}; {STILL_OFF}",
+                next_step=f"{self._retry(ctx)}; {STILL_OFF}",
             )
         self._selected = current
         return current
@@ -1667,13 +1693,13 @@ class Keithley2230(Driver):
                 return found, True
             if code is None:
                 found.append(
-                    f"the 2230's error queue gave {reply!r}, which isn't an error"
+                    f"{self._name(ctx)}'s error queue gave {reply!r}, which isn't an error"
                     " entry; it wasn't read further"
                 )
                 return found, False
             found.append(reply)
         found.append(
-            f"read {ERROR_QUEUE_MAX} entries from the 2230's error queue without"
+            f"read {ERROR_QUEUE_MAX} entries from {self._name(ctx)}'s error queue without"
             " reaching its end; the rest weren't read"
         )
         return found, False
@@ -1838,7 +1864,7 @@ class Keithley2230(Driver):
                     self._condition(
                         ctx,
                         "connect-errors",
-                        "on connecting, the 2230's error queue held: "
+                        f"on connecting, {self._name(ctx)}'s error queue held: "
                         + "; ".join(found),
                     )
                 snap["selected"] = self._found_selection
@@ -1858,7 +1884,7 @@ class Keithley2230(Driver):
                     self._condition(
                         ctx,
                         "cap-errors",
-                        "installing the 2230's caps left in its error queue: "
+                        f"installing {self._name(ctx)}'s caps left in its error queue: "
                         + "; ".join(errors),
                     )
         except ToolError as e:
@@ -1867,7 +1893,7 @@ class Keithley2230(Driver):
             self._condition(
                 ctx,
                 "connect",
-                f"on connecting, the 2230's protections weren't all checked: {e.what};"
+                f"on connecting, {self._name(ctx)}'s protections weren't all checked: {e.what};"
                 f" any cap not installed waits for the next connection; {STILL_OFF}",
             )
         finally:
@@ -1895,10 +1921,10 @@ class Keithley2230(Driver):
         self._condition(
             ctx,
             "connect",
-            f"{CONNECTED_TAKEN_BACK}: it had been taken back, and no write had"
-            " re-checked it since, so its caps weren't checked. They are checked,"
-            " and installed where that only tightens them, before the first write"
-            " once it is no longer taken back",
+            f"on connecting, {self._name(ctx)} was only read: it had been taken back,"
+            " and no write had re-checked it since, so its caps weren't checked."
+            " They are checked, and installed where that only tightens them, before"
+            " the first write once it is no longer taken back",
         )
 
     def _install_cap(
@@ -1923,17 +1949,16 @@ class Keithley2230(Driver):
                 self._condition(
                     ctx,
                     f"cap-kept:{name}",
-                    f"{name} cap {cap} V on the 2230 is tighter than the bench file's"
+                    f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
                     f" {bench} V; kept",
                 )
             return
         if self._combine != "NONE":
-            mode = self._combine or "an unreadable combine"
             self._condition(
                 ctx,
                 skipped,
-                f"{name}'s cap wasn't installed at connect (the 2230 was in {mode}"
-                f" mode); {later}",
+                f"{name}'s cap wasn't installed at connect"
+                f" ({self._combine_read_text(ctx)}); {later}",
             )
             return
         if channel["live"] == "on":
@@ -2058,7 +2083,9 @@ class Keithley2230(Driver):
                 ctx,
                 "quarantine",
                 QUARANTINE_NOTICE.format(
-                    since=time.strftime("%H:%M:%S"), call=ctx.unit.busy or "a call"
+                    supply=self._name(ctx),
+                    since=time.strftime("%H:%M:%S"),
+                    call=ctx.unit.busy or "a call",
                 ),
             )
             self._store(ctx, _blank(self.layout.channels))
@@ -2072,19 +2099,19 @@ class Keithley2230(Driver):
             transport.clear(ctx.deadline)
             if off_verified:
                 ctx.note(
-                    "recovery sent the 2230 a USBTMC clear: every output had been"
+                    f"recovery sent {self._name(ctx)} a USBTMC clear: every output had been"
                     " read off in this sequence"
                 )
             elif identity.bench_checked:
                 ctx.note(
-                    "recovery sent the 2230 a USBTMC clear with outputs possibly on,"
+                    f"recovery sent {self._name(ctx)} a USBTMC clear with outputs possibly on,"
                     " in independent mode: on this model and firmware the bench"
                     " showed that a clear leaves live outputs unchanged (2026-12-11"
                     " 16:45Z and 16:46Z)"
                 )
             else:
                 ctx.note(
-                    "recovery sent the 2230 a USBTMC clear with outputs possibly on,"
+                    f"recovery sent {self._name(ctx)} a USBTMC clear with outputs possibly on,"
                     " in independent mode: what a clear does to live outputs hasn't"
                     " been checked on this model and firmware, so the outputs"
                     " reported after it are what was read then"
@@ -2137,7 +2164,9 @@ class Keithley2230(Driver):
         if transport is None:
             raise ToolError("the transport isn't open", unit=self.unit.name)
         transport.clear(ctx.deadline)
-        ctx.note("bench_safe sent the 2230 a USBTMC clear before turning it off")
+        ctx.note(
+            f"bench_safe sent {self._name(ctx)} a USBTMC clear before turning it off"
+        )
         self.identify(ctx)
         return self._turn_off(ctx, None)
 
@@ -2149,7 +2178,7 @@ class Keithley2230(Driver):
         """That a call names channels outside the layout: "it names CH3, and the 2220
         has only CH1 and CH2"."""
         return (
-            f"it names {_listed(names)}, and the {self.layout.series} has only"
+            f"it names {_listed(names)}, and the {self.layout.model_prefix} has only"
             f" {_listed(self.layout.channels)}"
         )
 
@@ -2172,7 +2201,7 @@ class Keithley2230(Driver):
             if isinstance(value, int) and value > len(channels):
                 return (
                     f"its <{name}> is {value}, a channel number, and the"
-                    f" {self.layout.series} has only {_listed(channels)}"
+                    f" {self.layout.model_prefix} has only {_listed(channels)}"
                 )
         return None
 
@@ -2185,11 +2214,18 @@ class Keithley2230(Driver):
         live_predicates or check_limits could select that channel."""
         problem = self._channel_problem(parsed.form, parsed.args)
         if problem is not None:
+            instead = (
+                " or ".join(
+                    f"ISUMMARY{i}" for i in range(1, len(self.layout.channels) + 1)
+                )
+                if parsed.form.infix_ranges
+                else self._instead()
+            )
             raise ToolError(
                 f"{parsed.text!r} wasn't sent: {problem}",
                 unit=self.unit.name,
                 command=parsed.text,
-                next_step=f"nothing was sent; use {self._instead()}; {STILL_OFF}",
+                next_step=f"nothing was sent; use {instead}; {STILL_OFF}",
             )
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
@@ -2242,10 +2278,10 @@ class Keithley2230(Driver):
             and read is not None
             and read[0] is ctx
         ):
-            found = f"the supply is in {read[1] or 'an unreadable'} mode"
+            found = self._combine_read_text(ctx)
         else:
             found = (
-                "this call didn't prove the supply's outputs independent"
+                f"this call didn't prove {self._name(ctx)}'s outputs independent"
                 " (INSTRUMENT:COMBINE? NONE, read in remote mode, with no sign of local"
                 " mode since)"
             )
@@ -2257,14 +2293,18 @@ class Keithley2230(Driver):
                 " own"
             )
         else:
-            named, instead = "channel 2", "in independent mode, call again"
+            named = "channel 2"
+            instead = (
+                "use ISUMMARY1 for channel 1; in independent mode, call again to read"
+                " ISUMMARY2"
+            )
         raise ToolError(
             f"{parsed.text!r} wasn't sent: {found}, and in series or parallel a query"
             f" naming {named} may get no reply (MEASURE:VOLTAGE? CH2 got none on the"
             " bench), which would leave the connection needing recovery",
             unit=self.unit.name,
             command=parsed.text,
-            next_step=f"nothing was sent; {instead}",
+            next_step=f"the query wasn't sent; {instead}",
         )
 
     def _independent_proven(self, ctx: SequenceContext) -> bool:
@@ -2329,7 +2369,7 @@ class Keithley2230(Driver):
             channel = self._current_selection(ctx)
         if channel not in self.layout.channels:
             raise ToolError(
-                f"{parsed.text!r} targets {channel!r}, not one of the 2230's channels",
+                f"{parsed.text!r} targets {channel!r}, not one of {self._name(ctx)}'s channels",
                 unit=self.unit.name,
                 command=parsed.text,
                 next_step=STILL_OFF,
@@ -2344,8 +2384,8 @@ class Keithley2230(Driver):
                 ceiling, what = amps_limit, f"{channel}'s limit, {amps_limit} A"
             else:
                 raise ToolError(
-                    f"{parsed.text!r} sets {arg.name}, which the 2230 driver doesn't"
-                    " check against the bench file's limits",
+                    f"{parsed.text!r} sets {arg.name}, which the driver for"
+                    f" {self._name(ctx)} doesn't check against the bench file's limits",
                     unit=self.unit.name,
                     command=parsed.text,
                     next_step=f"use the unit's typed tools; {STILL_OFF}",
@@ -2379,14 +2419,14 @@ class Keithley2230(Driver):
         cap, cap_on = self._on_channel(ctx, channel, read_cap)
         if cap_on is None or (cap_on and cap is None):
             raise ToolError(
-                f"{channel}'s cap on the 2230 couldn't be read, so {command!r} isn't"
+                f"{channel}'s cap on {self._name(ctx)} couldn't be read, so {command!r} isn't"
                 " checked against it",
                 unit=self.unit.name,
                 command=command,
-                next_step=f"{RETRY}; {STILL_OFF}",
+                next_step=f"{self._retry(ctx)}; {STILL_OFF}",
             )
         if cap_on and cap is not None and cap < bench:
-            return cap, f"the 2230's cap on {channel}, {cap} V"
+            return cap, f"{self._name(ctx)}'s cap on {channel}, {cap} V"
         return bench, f"{channel}'s limit, {bench} V"
 
     # Turning off
@@ -2529,7 +2569,7 @@ class Keithley2230(Driver):
                 snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap)
                 before = {name: _settings(snap["channels"][name]) for name in wanted}
-                plan = self._plan(snap, wanted)
+                plan = self._plan(ctx, snap, wanted)
                 # Each channel written reads unknown until it is read back.
                 marked = copy.deepcopy(snap)
                 for name in plan:
@@ -2559,7 +2599,7 @@ class Keithley2230(Driver):
                                 unit=self.unit.name,
                                 command="OUTPUT:ENABLE 1",
                                 next_step=(
-                                    "check the 2230's front panel, then call again;"
+                                    f"check {self._name(ctx)}'s front panel, then call again;"
                                     f" {STILL_OFF}"
                                 ),
                             )
@@ -2569,9 +2609,7 @@ class Keithley2230(Driver):
                 after = {name: _settings(snap["channels"][name]) for name in wanted}
         finally:
             self._store(ctx, snap)
-        notes = [
-            f"found in the 2230's error queue before this call: {e}" for e in found
-        ]
+        notes = self._found_notes(ctx, found)
         for name, (volts, amps, enabled) in plan.items():
             read = after[name]
             for field, asked, got in (
@@ -2587,7 +2625,7 @@ class Keithley2230(Driver):
         return ConfigureResult(before=before, after=after, notes=notes)
 
     def _plan(
-        self, snap: dict[str, Any], wanted: dict[str, Setpoints]
+        self, ctx: SequenceContext, snap: dict[str, Any], wanted: dict[str, Setpoints]
     ) -> dict[str, tuple[float | None, float | None, bool | None]]:
         """What to write on each channel, (volts, amps, enabled), quantized; or
         ToolError naming every reason the call is refused."""
@@ -2618,7 +2656,9 @@ class Keithley2230(Driver):
                 volts = quantized(setpoints.volts)
                 shown = f"{volts:g} V"
                 if volts != setpoints.volts:
-                    shown += f" ({setpoints.volts:g} at the 2230's 1 mV resolution)"
+                    shown += (
+                        f" ({setpoints.volts:g} at {self._name(ctx)}'s 1 mV resolution)"
+                    )
                 cap, cap_on = channel["vlimit"], channel["vlimit_on"]
                 if cap_on is None or (cap_on and cap is None):
                     problems.append(
@@ -2626,7 +2666,7 @@ class Keithley2230(Driver):
                     )
                 elif cap_on and cap is not None and cap < limit_v and volts > cap:
                     problems.append(
-                        f"{name}: {shown} is above its cap on the 2230, {cap} V"
+                        f"{name}: {shown} is above its cap on {self._name(ctx)}, {cap} V"
                     )
                 elif volts > limit_v:
                     problems.append(f"{name}: {shown} is above its limit, {limit_v} V")
@@ -2635,7 +2675,7 @@ class Keithley2230(Driver):
                 if amps > limit_a:
                     shown = f"{amps:g} A"
                     if amps != setpoints.amps:
-                        shown += f" ({setpoints.amps:g} at the 2230's 1 mA resolution)"
+                        shown += f" ({setpoints.amps:g} at {self._name(ctx)}'s 1 mA resolution)"
                     problems.append(f"{name}: {shown} is above its limit, {limit_a} A")
             plan[name] = (volts, amps, setpoints.enabled)
         if problems:
@@ -2722,7 +2762,12 @@ class Keithley2230(Driver):
         )
 
     def _limit_problems(
-        self, name: str, channel: dict[str, Any], volts: float, amps: float
+        self,
+        ctx: SequenceContext,
+        name: str,
+        channel: dict[str, Any],
+        volts: float,
+        amps: float,
     ) -> list[str]:
         """Why ``name`` can't hold ``volts`` and ``amps``: above the lower of the bench
         file's limit and the 2230's active cap, or a cap that couldn't be read."""
@@ -2733,7 +2778,7 @@ class Keithley2230(Driver):
             problems.append(f"{name}'s cap couldn't be read")
         elif cap_on and cap is not None and cap < limit_v and volts > cap:
             problems.append(
-                f"{name}: {volts:g} V is above its cap on the 2230, {cap} V"
+                f"{name}: {volts:g} V is above its cap on {self._name(ctx)}, {cap} V"
             )
         elif volts > limit_v:
             problems.append(f"{name}: {volts:g} V is above its limit, {limit_v} V")
@@ -2743,6 +2788,7 @@ class Keithley2230(Driver):
 
     def _on_problems(
         self,
+        ctx: SequenceContext,
         snap: dict[str, Any],
         channels: list[str],
         stated: dict[str, tuple[float, float]] | None,
@@ -2764,8 +2810,8 @@ class Keithley2230(Driver):
             problems.append("the master switch couldn't be read (OUTPUT?)")
         if combine != "NONE":
             problems.append(
-                f"the 2230 is in {combine or 'an unreadable'} mode: series, parallel"
-                " and track are refused"
+                f"{self._combine_read_text(ctx)}: series, parallel and track are"
+                " refused"
             )
         states = snap["channels"]
         for name in self.layout.channels:
@@ -2824,7 +2870,7 @@ class Keithley2230(Driver):
             if wrong:
                 problems.append(f"{name}: expect gives {' and '.join(wrong)}")
             volts, amps = max(stated_v, held_v), max(stated_a, held_a)
-            problems.extend(self._limit_problems(name, states[name], volts, amps))
+            problems.extend(self._limit_problems(ctx, name, states[name], volts, amps))
             values[name] = ChannelLimit(volts=volts, amps=amps)
         if timer_s is not None:
             # After the preparation: the caps installed, the channels asked for
@@ -2856,6 +2902,7 @@ class Keithley2230(Driver):
 
     def _check_on(
         self,
+        ctx: SequenceContext,
         snap: dict[str, Any],
         channels: list[str],
         stated: dict[str, tuple[float, float]],
@@ -2864,7 +2911,7 @@ class Keithley2230(Driver):
         """``_on_problems``, refusing on any; else the commit values. The refusal
         gives back the channels and expect that the 2230's state asks for now."""
         problems, live, held, values = self._on_problems(
-            snap, channels, stated, timer_s
+            ctx, snap, channels, stated, timer_s
         )
         if not problems:
             return values
@@ -2878,7 +2925,7 @@ class Keithley2230(Driver):
             "; ".join(problems),
             unit=unit,
             next_step=(
-                f"{done}; the 2230 now holds channels={json.dumps(live)} and"
+                f"{done}; {self._name(ctx)} now holds channels={json.dumps(live)} and"
                 f" expect={_expect_json(held)}: a call with them asks the user again;"
                 f" {STILL_OFF}"
             ),
@@ -2993,7 +3040,7 @@ class Keithley2230(Driver):
                 self._condition(
                     ctx,
                     f"cap-kept:{name}",
-                    f"{name} cap {cap} V on the 2230 is tighter than the bench file's"
+                    f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
                     f" {bench} V; kept",
                 )
             return
@@ -3009,7 +3056,7 @@ class Keithley2230(Driver):
                 f" {limit} V (on), so it may not be installed",
                 unit=self.unit.name,
                 command="VOLTAGE:LIMIT",
-                next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+                next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
             )
         self._clear(ctx, f"cap-skipped:{name}")
         self._notice(
@@ -3068,7 +3115,7 @@ class Keithley2230(Driver):
                 f" {timer_s} s (on)",
                 unit=self.unit.name,
                 command="OUTPUT:TIMER",
-                next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+                next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
             )
 
     def _timer_off(
@@ -3085,7 +3132,7 @@ class Keithley2230(Driver):
                 " off (timer_s none)",
                 unit=self.unit.name,
                 command="OUTPUT:TIMER OFF",
-                next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+                next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
             )
 
     def _prepare_channel(
@@ -3142,7 +3189,7 @@ class Keithley2230(Driver):
                 f"{name}'s enable read back {_shown_bit(got)} after OUTPUT:ENABLE 1",
                 unit=self.unit.name,
                 command="OUTPUT:ENABLE 1",
-                next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+                next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
             )
 
     def _output_on(
@@ -3185,7 +3232,7 @@ class Keithley2230(Driver):
                 # 3. Every channel, each with a verified selection.
                 self._read_channels(ctx, snap, master)
                 # 4 and 5. What goes live, its setpoints, the limits and caps.
-                self._check_on(snap, channels, stated, None)
+                self._check_on(ctx, snap, channels, stated, None)
                 ctx.check_cancelled()
                 try:
                     # 6. The caps, as at connect; then each channel asked for has
@@ -3214,11 +3261,11 @@ class Keithley2230(Driver):
                     errors = self._drain_errors(ctx)
                     if errors:
                         raise ToolError(
-                            "the 2230 reported errors while output_on prepared, so it"
+                            f"{self._name(ctx)} reported errors while output_on prepared, so it"
                             " wasn't turned on",
                             unit=unit,
                             errors=errors,
-                            next_step=f"{NOT_SENT}; {RETRY}; {STILL_OFF}",
+                            next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
                         )
                     # 8. The whole transition again.
                     snap = self._framed()
@@ -3226,7 +3273,7 @@ class Keithley2230(Driver):
                     snap["master"] = master = _bit(ctx.query("output.state"))
                     seen["master"] = master
                     self._read_channels(ctx, snap, master)
-                    values = self._check_on(snap, channels, stated, timer_s)
+                    values = self._check_on(ctx, snap, channels, stated, timer_s)
                     # 9. The point of no return.
                     op_id = ctx.commit(
                         Effect.ENERGIZE,
@@ -3277,7 +3324,7 @@ class Keithley2230(Driver):
                 self.sleep(SETTLE_S)
                 snap = self._framed()
                 result = self._read_on(ctx, snap, channels, timer_s, op_id, lit_at)
-                result.notes[:0] = _found_notes(found)
+                result.notes[:0] = self._found_notes(ctx, found)
         finally:
             self._store(ctx, snap)
         return result
@@ -3400,8 +3447,8 @@ class Keithley2230(Driver):
                 self._read_each(ctx, snap, master)
         finally:
             self._store(ctx, snap)
-        problems, live, held, _ = self._on_problems(snap, channels, None, None)
-        notes = _found_notes(found)
+        problems, live, held, _ = self._on_problems(ctx, snap, channels, None, None)
+        notes = self._found_notes(ctx, found)
         identity = ctx.unit.identity
         notice = None if identity is None else self.untested(identity)
         if notice is not None:
@@ -3418,7 +3465,11 @@ class Keithley2230(Driver):
         )
 
     def _check_live(
-        self, channel: str, now: dict[str, Any], expect_before: Expect
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        now: dict[str, Any],
+        expect_before: Expect,
     ) -> tuple[float, float]:
         """set_live's steps 2 and 3: the channel is live and holds ``expect_before``;
         returns what it holds."""
@@ -3438,7 +3489,7 @@ class Keithley2230(Driver):
                 f" {_shown_bit(now['enabled'])}, CHANNEL:OUTPUT?"
                 f" {_shown_bit(now['channel_output'])}), so it isn't changed",
                 unit=unit,
-                next_step=f"{RETRY}; {STILL_OFF}",
+                next_step=f"{self._retry(ctx)}; {STILL_OFF}",
             )
         volts, amps = now["volts_set"], now["amps_set"]
         if volts is None or amps is None:
@@ -3447,7 +3498,7 @@ class Keithley2230(Driver):
                 f" {_shown_number(volts, 'V')}, CURRENT? {_shown_number(amps, 'A')}),"
                 " so it isn't changed",
                 unit=unit,
-                next_step=f"{RETRY}; {STILL_OFF}",
+                next_step=f"{self._retry(ctx)}; {STILL_OFF}",
             )
         wrong = []
         if not _within(expect_before.volts, volts):
@@ -3526,7 +3577,7 @@ class Keithley2230(Driver):
             delay = timer_delay(elapsed + timer_s)
             basis = "confirmed" if seen.confirmed else "sighting"
             if delay > TIMER_MAX_S:
-                self._too_long(channel, seen, elapsed, delay, timer_s)
+                self._too_long(ctx, channel, seen, elapsed, delay, timer_s)
         first, hint = self._live_first.get(channel), self._live_hints.get(channel)
         local = hint is not None and (first is None or hint.at < first.at)
         earliest = hint if local else first
@@ -3563,7 +3614,7 @@ class Keithley2230(Driver):
             longer = "no timer_s keeps it on, if it stayed on since then; "
         if local:
             what = (
-                f"{channel} was on at {since} ({earliest.source}), but the 2230 was"
+                f"{channel} was on at {since} ({earliest.source}), but {self._name(ctx)} was"
                 " back in local mode since, so this service can't confirm"
                 f" {channel} stayed on since {since}. If it did,"
             )
@@ -3576,8 +3627,8 @@ class Keithley2230(Driver):
             else ""
         )
         raise ToolError(
-            f"{what} its output timer has been counting since then at the latest (the"
-            f" 2230 counts from when {channel} went live), so timer_s {timer_s}"
+            f"{what} its output timer has been counting since then at the latest"
+            f" ({self._name(ctx)} counts from when {channel} went live), so timer_s {timer_s}"
             f"{credit} would switch it off at once; nothing was written",
             unit=unit,
             next_step=(
@@ -3592,6 +3643,7 @@ class Keithley2230(Driver):
 
     def _too_long(
         self,
+        ctx: SequenceContext,
         channel: str,
         seen: LiveSince,
         elapsed: float,
@@ -3609,9 +3661,9 @@ class Keithley2230(Driver):
         )
         raise ToolError(
             f"{channel}'s output timer has been counting at least {elapsed:.0f} s"
-            f" (counted {seen.source}), and the 2230 counts it from when"
+            f" (counted {seen.source}), and {self._name(ctx)} counts it from when"
             f" {channel} went live, so timer_s {timer_s}"
-            f" needs a delay of {delay:g} s, past the 2230's longest, {TIMER_MAX_S}"
+            f" needs a delay of {delay:g} s, past {self._name(ctx)}'s longest, {TIMER_MAX_S}"
             f" s: {fits}, so nothing was written",
             unit=unit,
             next_step=(
@@ -3623,6 +3675,7 @@ class Keithley2230(Driver):
 
     def _timer_note(
         self,
+        ctx: SequenceContext,
         channel: str,
         timer: LiveTimer,
         timer_s: int,
@@ -3644,7 +3697,7 @@ class Keithley2230(Driver):
         if earliest is not None and timer.delay is not None:
             when = due_text(base + earliest.at)
             confirm = (
-                ", but the 2230 was in local mode since, so this service can't confirm"
+                f", but {self._name(ctx)} was in local mode since, so this service can't confirm"
                 " it stayed on"
                 if timer.local
                 else ""
@@ -3656,13 +3709,13 @@ class Keithley2230(Driver):
             )
         if timer.basis == "confirmed" and seen is not None:
             return (
-                f"{off}: the 2230 counts the timer from when {channel} went live,"
+                f"{off}: {self._name(ctx)} counts the timer from when {channel} went live,"
                 f" {timer.elapsed:.0f} s before this change ({seen.source}), so its"
                 f" delay is now {timer.delay:g} s"
             )
         if timer.basis == "sighting" and seen is not None:
             return (
-                f"{off}, at the latest, and may fire sooner: the 2230 counts the timer"
+                f"{off}, at the latest, and may fire sooner: {self._name(ctx)} counts the timer"
                 f" from when {channel} went live, and its count had started by"
                 f" {due_text(base + seen.at)}, {seen.source}, {timer.elapsed:.0f} s"
                 f" before this change, so its delay is now {timer.delay:g} s; it fires"
@@ -3674,7 +3727,7 @@ class Keithley2230(Driver):
         )
         return (
             f"{off}, at the latest, and may fire sooner: {_timer_off_reason(seen)}, so"
-            f" the 2230 may count the timer from when {channel} went live, or from"
+            f" {self._name(ctx)} may count the timer from when {channel} went live, or from"
             f" this change's TIMER ON: its delay is now {timer.delay:g} s{under}"
             f"{sooner}"
         )
@@ -3723,14 +3776,14 @@ class Keithley2230(Driver):
                 now = snap["channels"][channel]
                 self._read_settings(ctx, master, now, channel)
                 before = _settings(now)
-                held_v, held_a = self._check_live(channel, now, expect_before)
+                held_v, held_a = self._check_live(ctx, channel, now, expect_before)
                 # 4. The final values: the new ones, or what it holds; checked as
                 # stated and as the 2230 will hold them (QUANTUM).
                 final_v = held_v if volts is None else quantized(volts)
                 final_a = held_a if amps is None else quantized(amps)
                 commit_v = held_v if volts is None else max(volts, final_v)
                 commit_a = held_a if amps is None else max(amps, final_a)
-                problems = self._limit_problems(channel, now, commit_v, commit_a)
+                problems = self._limit_problems(ctx, channel, now, commit_v, commit_a)
                 if problems:
                     raise ToolError(
                         "; ".join(problems),
@@ -3773,7 +3826,7 @@ class Keithley2230(Driver):
                         f"nothing was written after the approval: {e.what}",
                         unit=unit,
                         command=e.command,
-                        next_step=f"{channel} is as it was; {RETRY}; {STILL_OFF}",
+                        next_step=f"{channel} is as it was; {self._retry(ctx)}; {STILL_OFF}",
                     ) from e
                 if timer.delay is None:
                     ctx.send("output.timer", {"state": False})
@@ -3867,7 +3920,7 @@ class Keithley2230(Driver):
                         "due_by": due_wall,
                     },
                 )
-                notes = _found_notes(found)
+                notes = self._found_notes(ctx, found)
                 asked = (
                     "turned off (timer_s none)"
                     if timer.delay is None
@@ -3891,7 +3944,7 @@ class Keithley2230(Driver):
                     notes.append(f"{channel} couldn't be read back: {failed[channel]}")
                 if due_wall is not None:
                     notes.append(
-                        self._timer_note(channel, timer, timer_s, due_wall, base)
+                        self._timer_note(ctx, channel, timer, timer_s, due_wall, base)
                     )
                 elif armed and timer.delay is None:
                     notes.append(
@@ -3903,7 +3956,7 @@ class Keithley2230(Driver):
                     notes.append(
                         f"{channel} reads off after the write, at its readback: its"
                         " output timer, which counts from when it went live, had"
-                        f" reached the delay set, {timer.delay:g} s, so the 2230"
+                        f" reached the delay set, {timer.delay:g} s, so {self._name(ctx)}"
                         " turned it off (its enable stays on); nothing is due."
                         f" {unit}_output_on turns it on again with a fresh timer once"
                         " every output is off"
@@ -3949,12 +4002,12 @@ class Keithley2230(Driver):
                     values={},
                 )
                 ctx.send("common.sav", {"slot": slot})
-                notes = _found_notes(found)
+                notes = self._found_notes(ctx, found)
                 errors = self._drain_errors(ctx)
                 if errors:
                     ctx.set_outcome("unknown", {"errors": errors})
                     notes.append(
-                        f"the 2230 reported errors after *SAV {slot}, so slot {slot} may"
+                        f"{self._name(ctx)} reported errors after *SAV {slot}, so slot {slot} may"
                         f" not hold these settings: {'; '.join(errors)}"
                     )
         finally:
@@ -4031,31 +4084,26 @@ class Keithley2230(Driver):
             # queue is drained now.
             self._clear(ctx, "connect-errors")
             self._clear(ctx, "cap-errors")
-        identity = ctx.unit.identity
+        model, firmware = status_identity(ctx.unit.identity)
         return SupplyStatus(
-            model=None if identity is None else identity.row.idn_model,
-            firmware=None if identity is None else identity.firmware,
             observed_at=snap["observed_at"],
             master=snap["master"],
             posetup=snap["posetup"],
             combine=snap["combine"],
             channels=channels,
+            model=model,
+            firmware=firmware,
             notices=notices,
-            notes=[
-                *untimed,
-                *(
-                    f"found in the 2230's error queue before this call: {e}"
-                    for e in found
-                ),
-            ],
+            notes=[*untimed, *self._found_notes(ctx, found)],
         )
 
     @tool(name="status", title="Supply status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
-        """Read the Keithley 2230 supply: the master output, POSetup, combine mode,
+        """Read the Keithley 2220/2230 supply: the master output, POSetup, combine mode,
         and per channel its setpoints, enable, whether it is live, measured volts and
-        amps, voltage cap and output timer. Briefly enters remote to read the true
-        per-channel settings, then hands the panel back as it was. Changes nothing."""
+        amps, voltage cap and output timer. CH3 exists on 2230 models only.
+        Briefly enters remote to read the true per-channel settings, then hands the
+        panel back as it was. Changes nothing."""
         return await self._submit(call, "status", self._status, writes=False)
 
     @tool(name="configure", title="Configure supply channels", effect=Effect.CONFIGURE)
@@ -4065,9 +4113,9 @@ class Keithley2230(Driver):
         """Change setpoints (volts, amps) or enables of supply channels that are off;
         never energizes anything. Refused for a live channel's setpoints (set_live
         changes those, with the user's approval), for enabling a channel while the
-        master output is on, and
-        for values above the bench file's limits or the 2230's cap. Disabling a channel is always allowed. One
-        refused channel refuses the call. Reports each channel before and after."""
+        master output is on, and for values above the bench file's limits or the
+        supply's cap. Disabling a channel is always allowed. One refused channel
+        refuses the call. Reports each channel before and after."""
         wanted = dict(args.channels)
         self._refuse_lacking("configure", wanted)
         return await self._submit(
@@ -4100,7 +4148,7 @@ class Keithley2230(Driver):
         def turn_off(ctx: SequenceContext) -> SafeReport:
             for name in skipped:
                 ctx.note(
-                    f"{name} isn't a channel of this model (the {self.layout.series}"
+                    f"{name} isn't a channel of this model ({self._name(ctx)}"
                     f" has only {_listed(self.layout.channels)}), so there was"
                     " nothing to turn off there"
                 )
@@ -4126,7 +4174,7 @@ class Keithley2230(Driver):
         seconds left less a minute, so an armed output_on with it fits. blocked lists every reason output_on would refuse now (such as "the master is
         on"). Call output_on with channels = will_go_live and this expect and
         timer_s. Reads as status does: it briefly enters remote and hands the panel
-        back as it was, which clears the 2230's status event registers and error
+        back as it was, which clears the supply's status event registers and error
         queue (*CLS)."""
         channels = list(args.channels)
         self._refuse_lacking("preview_output_on", channels)
@@ -4173,17 +4221,17 @@ class Keithley2230(Driver):
         """Turn supply channels on, each with its dead-man output timer armed; the
         user approves each call. Works only with the master output off. The master
         switch turns on every enabled channel, so channels and expect must name every
-        channel that will go live, with the setpoints the 2230 holds now
+        channel that will go live, with the setpoints the supply holds now
         (preview_output_on gives them); timer_s is how long each stays on before the
-        2230 itself turns it off, or "none" to turn their timers off, so they stay on
+        supply itself turns it off, or "none" to turn their timers off, so they stay on
         until turned off: only with the user's approval, never under an arming grant
         (the preview never proposes it). Just before acting it reads everything again and
         refuses if anything differs from expect, or is above the bench limits or the
-        2230's caps, giving back the expect the 2230's state asks for. Before the
+        supply's caps, giving back the expect the supply's state asks for. Before the
         master goes on it installs the voltage caps, enables the channels and sets
         each one's timer, reading each back. Reports each channel on, off or unknown,
         with measured volts and amps and its timer. Like every supply tool that
-        writes, it clears the 2230's status event registers and error queue
+        writes, it clears the supply's status event registers and error queue
         (*CLS)."""
         channels = list(args.channels)
         expect = dict(args.expect)
@@ -4200,24 +4248,24 @@ class Keithley2230(Driver):
         """Change the voltage setpoint, the current limit or both of a supply channel
         that is on; the user approves each call. expect_before gives the channel's
         setpoints as they are now (status gives them), and the call is refused if
-        they differ; the new values must be within the bench limits and the 2230's
+        they differ; the new values must be within the bench limits and the supply's
         cap. timer_s is how long the channel may stay on after the change, at most:
-        the 2230 counts its output timer from when the channel went live, so the
+        the supply counts its output timer from when the channel went live, so the
         timer's delay becomes the time it has been live plus timer_s (refused past
-        the 2230's 60000 s), read back armed before the setpoints are written, a
+        the supply's 60000 s), read back armed before the setpoints are written, a
         lowered one first. For a channel this service turned on, and has held in
         remote since, that is exactly timer_s; otherwise it counts from when it first
         saw the channel live, so the timer may fire sooner, at once if the channel
         was on longer than timer_s before then. due_by and the notes say when.
         If it would switch off at once a channel this service saw on before the
-        2230 was last in local mode, the call is refused, naming the shortest
+        supply was last in local mode, the call is refused, naming the shortest
         timer_s that keeps it on. To keep the exact count between calls, reserve the
         supply first (bench_reserve): it then stays in remote, where nothing
         restarts a count unseen. timer_s "none" turns the channel's timer off
         instead, so it stays on until turned off: only with the user's approval,
         never under an arming grant.
         Reports the channel before and after, its measured volts and amps, and its
-        timer. Like every supply tool that writes, it clears the 2230's status event
+        timer. Like every supply tool that writes, it clears the supply's status event
         registers and error queue (*CLS)."""
         if not SET_LIVE_ENABLED:
             # Ruling R76 (D1(b)): before any I/O, journal entry or queueing.
@@ -4247,7 +4295,7 @@ class Keithley2230(Driver):
         memory slot 1 to 30, overwriting what the slot held; the user approves each
         call. The settings are read just before and returned, and the journal keeps
         which unit and which settings went into which slot. Recalling a setup isn't
-        offered. Like every supply tool that writes, it clears the 2230's status
+        offered. Like every supply tool that writes, it clears the supply's status
         event registers and error queue (*CLS)."""
         return await self._submit(
             call,

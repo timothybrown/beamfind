@@ -28,14 +28,14 @@ rendered (``catalog.scpi.render``), never the text as typed.
   refuses a channel argument or infix naming CH3, which its catalog lists for the
   whole family.
 - **Each runs as one sequence on the unit's worker, framed by the driver's write
-  hooks** (``Driver.write_sequence``): on the 2230 the command goes out in remote
+  hooks** (``Driver.write_sequence``): on the 2220/2230 the command goes out in remote
   mode, proven first, and the supply returns to local with the panel's channel
   selection restored at the end (Task 15); without that it would ignore a setting in
   local mode. command_query is framed as the driver's own reads are
   (``turning_off=True``: it writes nothing but the selection, which it restores),
-  because the 2230 answers only a few queries in local mode and its catalog's
+  because the supply answers only a few queries in local mode and its catalog's
   queries were verified in remote (ruling R33, provisionally under owner question
-  O1). Every framed 2230 sequence sends ``*CLS``, which clears its status event
+  O1). Every framed supply sequence sends ``*CLS``, which clears its status event
   registers and error queue (ruling R35); the tools' descriptions say so. Inside
   that framing, just before the query, the driver may refuse it from what the
   framing read (``before_query``): the 2230 and 2220 refuse a query naming channel
@@ -47,7 +47,7 @@ rendered (``catalog.scpi.render``), never the text as typed.
   ``refusal``, which refuses one it can't establish; the bench file's limits and the
   instrument's own cap, read now (``driver.check_limits``: caps installed at connect
   are never assumed); for command_live the commit, which journals the intent before
-  anything energizing is sent; ``driver.before_direct`` (the 2230 forgets the
+  anything energizing is sent; ``driver.before_direct`` (the supply forgets the
   selection it confirmed, which APPLy moves); the command; the instrument's errors;
   a snapshot again (``after``); ``end_write``. Every check reads the instrument in
   the same sequence, just before the send. command_live is never armed
@@ -725,7 +725,7 @@ def _named_unit(args: BaseModel) -> list[str]:
 
 
 _CLEARS = (
-    " On a Keithley 2230, like every supply tool that writes, it clears the"
+    " On a Keithley 2220/2230, like every supply tool that writes, it clears the"
     " status event registers and error queue (*CLS); errors already queued are"
     " reported as found before this call."
 )
@@ -748,9 +748,9 @@ DESCRIPTIONS = {
         "Send one query from a unit's catalog and return its reply and the"
         " instrument's errors; it changes no setting. Only executable PASSIVE query"
         " forms (command_search shows each form's status), one per call, in printable"
-        " ASCII. On a Keithley 2230 the query goes out in remote mode: it briefly"
+        " ASCII. On a Keithley 2220/2230 the query goes out in remote mode: it briefly"
         " enters remote and hands the panel back as it was, with its channel"
-        " selection, which clears the 2230's status event registers and error queue"
+        " selection, which clears the supply's status event registers and error queue"
         " (*CLS); errors already queued are reported as found before this call."
     ),
     "command_set": (
@@ -762,14 +762,14 @@ DESCRIPTIONS = {
         " cap. Arguments that bear on safety take plain decimal numbers in base units"
         " only (no MAX, suffixes or exponents); a string can't hold ';' or '\"'."
         " Reports the state before and after, and the instrument's errors. On a"
-        " Keithley 2230, VOLTage and CURRent act on the panel's selected channel, and"
+        " Keithley 2220/2230, VOLTage and CURRent act on the panel's selected channel, and"
         " APPLy names its channel; INSTrument:SELect is refused, since the panel's"
         " selection is put back at the end of every call." + _CLEARS
     ),
     "command_live": (
         "Send one ENERGIZE command from a unit's catalog; the user approves each"
         " call. Only executable ENERGIZE forms: internal and refused ones are never"
-        " sent (on a Keithley 2230 every one is: outputs, caps and timers are the"
+        " sent (on a Keithley 2220/2230 every one is: outputs, caps and timers are the"
         " supply tools'). Checked as command_set is, against the live state and the"
         " limits read just before; then the operation is journaled, then sent."
         " Reports the state before and after, the instrument's errors and the"

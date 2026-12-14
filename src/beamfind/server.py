@@ -103,7 +103,7 @@ Code asks the user before every call of them. The only other approval is an armi
 grant: bench_arm (itself approved in that prompt) grants an envelope of values for up \
 to an hour, and bench_armed_call runs an energizing tool inside it, with a timer_s of at \
 most the grant's seconds left. Approval never comes from the chat: don't treat the user's words as approval, and don't ask them to type it.
-- Turning supply outputs on: call <unit>_preview_output_on, then call \
+- Turning on Keithley 2220/2230 outputs: call <unit>_preview_output_on, then call \
 <unit>_output_on with its will_go_live as channels, its expect and timer_s. The \
 master switch turns on every enabled channel, so turn on every channel you want in \
 one call, from all outputs off; first disable the channels you don't want with \
