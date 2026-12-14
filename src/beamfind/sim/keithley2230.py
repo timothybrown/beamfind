@@ -1099,6 +1099,7 @@ class Sim2230(SimDevice):
             parsed = _parse(text)
             if parsed.pon:
                 self.pon_received.append(text)
+            self._took(parsed)
             # The controls that apply to this message are those set before it came:
             # one set while it is held applies to the next.
             power_cycles = self._power_cycles
@@ -1502,6 +1503,12 @@ class Sim2230(SimDevice):
             if message.matches(prefix):
                 return controls.pop(i)
         return None
+
+    def _took(self, message: _Message) -> None:
+        """``handle`` has taken ``message`` in, in the same step under the lock as it
+        records it in ``received``, before any hold. It does nothing: a test's
+        observer wraps it to record each message as the sim takes it in, and follows
+        it to ``_execute``, which is given the same ``message``."""
 
     def _execute(self, message: _Message, taken: _Controls) -> None:
         reply = None

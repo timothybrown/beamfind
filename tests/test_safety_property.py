@@ -856,6 +856,10 @@ class _ClearWitness:
     emergency_off begin. Never from what the driver or the worker recorded (an off
     check's verdict, the identity record, the mode they hold).
 
+    - **Messages:** each is recorded as the sim takes it in, on the connection it
+      takes it in on. A message taken in on the old connection, and held across a
+      new one, is no message of the new connection's (none of those follows it);
+      one the sim drops at a power cycle is dropped.
     - **Replies:** each reply answers the query the sim queued it for, in order,
       joined across its transfers up to its end of message. A clear or a new USB
       connection (a power cycle, a replug) drops every reply queued then, one part
@@ -898,46 +902,48 @@ class _ClearWitness:
         self.proved: tuple[object, int] | None = None  # the framing a proof passed in
         self.signed: tuple[object, int] | None = None  # the framing that saw a sign
         self.receiving: _Sent | None = None
+        # Each message taken in and not yet executed, by id: with the sim's own
+        # record of it (kept, so the id isn't reused), and the witness's.
+        self.taking: dict[int, tuple[object, _Sent]] = {}
         self.awaiting: list[_Sent] = []  # each reply the sim has queued, in order
         self.chunks: list[bytes] = []  # what has gone out of the oldest, so far
         self.connection: int | None = None  # the sim's USB connection they were on
 
-    # Hooks: the sim receives a message, queues its reply, sends a reply, clears,
+    # Hooks: the sim takes a message in, queues its reply, sends a reply, clears,
     # changes its USB connection
 
     def install(self) -> None:
         """Hook the sim. Each hook keeps its records under the sim's own lock,
         ``sim._lock`` (an RLock), in one step with the sim operation it records: a
-        reply queued (the sim executes a message under its lock already), a transfer
-        sent, a power cycle or a replug with the witness's reset for it
-        (``_on_connection``), and a clear (``Bench._observe_clears``). So no
-        connection change or clear on another thread falls between an operation and
-        its record. A message received is recorded under the lock too, but just
-        before the sim takes it, not in one step with it: the sim waits there for a
-        held message's release, or sleeps through a stall, outside its lock, and
-        holding the lock then would keep a replug or a power cycle from happening
-        meanwhile. A change between that record and the sim's taking it leaves the
-        witness as a change just after it would: the reset drops the message from
-        ``history`` either way, and its reply, if it is queued, is still its own.
-        No hook waits on another thread while it holds the lock, and inside one the
-        sim's own ``with self._lock`` re-enters."""
+        message taken in (``_took``, in the same locked step as the sim records it,
+        before any hold or the wait for one), its reply queued (the sim executes a
+        message under its lock), a transfer sent, a power cycle or a replug with the
+        witness's reset for it (``_on_connection``), and a clear
+        (``Bench._observe_clears``). So a connection change or a clear on another
+        thread comes before both an operation and its record, or after both. The
+        record of a message taken in goes with it through a hold, to the
+        ``_execute`` the sim gives the same message (``taking``), so its reply is
+        matched to it; a power cycle, which loses every message held across it,
+        drops those records. No hook waits on another thread while it holds the
+        lock, and inside one the sim's own ``with self._lock`` re-enters."""
         sim = self.bench.sim
-        original_handle = sim.handle
+        original_took = sim._took
         original_execute = sim._execute
         original_transfer = sim.next_transfer
         original_power_cycle = sim.power_cycle
         self.connection = sim.connection
 
-        def handle(message: bytes) -> None:
-            with sim._lock:
+        def took(message) -> None:
+            with sim._lock:  # the sim's handle holds it already
                 self._on_connection()
-                self.received(message.decode("latin-1").removesuffix("\n"))
-            original_handle(message)  # a hold waits in it, so not under the lock
+                self.taking[id(message)] = message, self.received(message.text)
+                original_took(message)
 
         def execute(message, taken) -> None:
             with sim._lock:  # the sim's handle holds it already
                 self._on_connection()
-                sent, queued, remote = self.receiving, len(sim._replies), sim.remote
+                _, sent = self.taking.pop(id(message), (None, None))
+                queued, remote = len(sim._replies), sim.remote
                 original_execute(message, taken)
                 if sent is not None and len(sim._replies) > queued:
                     sent.remote = remote
@@ -965,6 +971,7 @@ class _ClearWitness:
             with sim._lock:
                 original_power_cycle()
                 self._on_connection()
+                self.taking = {}  # the sim loses each message held across it
 
         # ``gone`` is a property: the sim becomes a subclass of its own class whose
         # setter marks a replug as it happens.
@@ -975,7 +982,7 @@ class _ClearWitness:
                 kind.gone.fset(device, value)
                 self._on_connection()
 
-        sim.handle = handle
+        sim._took = took
         sim._execute = execute
         sim.next_transfer = transfer
         sim.power_cycle = power_cycle
@@ -1001,6 +1008,7 @@ class _ClearWitness:
         reply keeps its query across it."""
         connection = self.bench.sim.connection
         if connection != self.connection:
+            # Set before the records go: the held-reply reset test pauses here.
             self.connection = connection
             self.awaiting, self.chunks, self.history = [], [], []
 
@@ -1108,7 +1116,8 @@ class _ClearWitness:
 
     # What the sim received and answered
 
-    def received(self, text: str) -> None:
+    def received(self, text: str) -> _Sent:
+        """The sim took ``text`` in: its record (``receiving`` too)."""
         parsed = parse_sim_message(text)
         sent = _Sent(
             parsed.command, parsed.query, tuple(a.upper() for a in parsed.args)
@@ -1118,6 +1127,11 @@ class _ClearWitness:
         if sent.asks(_IDN):
             self.identities[self.bench.opens] = None
             self.latest_idn[self.bench.opens] = sent
+        self._reading_asked(sent)
+        return sent
+
+    def _reading_asked(self, sent: _Sent) -> None:
+        """What ``sent``, taken in, does to the span's mode and off reading."""
         proven = self._proven()
         if not sent.query and sent.command in _MODE_CHANGES:
             self.proven = None
@@ -4414,6 +4428,118 @@ def test_the_witness_keeps_each_reply_with_its_query_as_the_sim_does(between):
     assert (len(replies) == 2) is (between == "a reopen")
     assert replies[-1] == _idn()
     assert witness.evidence(None, False).identity == ("2230-30-1", "1.15-1.03")
+
+
+@pytest.mark.parametrize("layout", [LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])
+@pytest.mark.parametrize("when", ["before the sim takes it in", "after it took it in"])
+@pytest.mark.parametrize("interruption", ["a replug", "a power cycle"])
+def test_the_witness_records_a_message_where_the_sim_takes_it_in(
+    monkeypatch, interruption, when, layout
+):
+    """The witness records each message as the sim takes it in, in one step under
+    the sim's lock, so a new USB connection comes before both or after both. On a
+    sim playing the layout's model, in remote: an INSTRUMENT:COMBINE?, with a
+    replug or a power cycle just before the sim takes it in (the latest moment the
+    sim's lock is free), or while it is held just after. Then *CLS and
+    SYSTEM:ERROR? on the new connection; then SYSTEM:REMOTE and a remote proof that
+    passes.
+
+    - A replug before: the sim takes the query in on the new connection and
+      answers NONE there, in remote, and the proof after it passes, so the
+      evidence has the mode.
+    - A replug after: the sim took it in on the old connection, kept it, and
+      answers it on the new one. Its reply is its own, but it was the old
+      connection's message, and no message on the new connection follows one on
+      the old: no mode.
+    - A power cycle before: the sim takes it in on the new connection, in local
+      mode, and answers it; *CLS is refused there, so the proof failed, a sign of
+      local mode that the later proof in the framing doesn't clear.
+    - A power cycle after: the sim dropped it with no reply, so *CLS and
+      SYSTEM:ERROR? on the new connection are no proof, and there is no sign."""
+    clock = FakeClock()
+    model, firmware = SIM_MODELS[layout.name]
+    query = "INSTRUMENT:COMBINE?"
+    take_in = Sim2230.handle
+    armed: list[bytes] = []
+
+    def change(sim: Sim2230) -> None:
+        if interruption == "a power cycle":
+            sim.power_cycle()
+        else:
+            sim.gone = True
+            sim.gone = False
+
+    def handle(sim: Sim2230, message: bytes) -> None:
+        if message in armed:
+            armed.remove(message)
+            change(sim)  # with nothing held: just before the sim takes it in
+        take_in(sim, message)
+
+    # The witness's hooks, whatever they are, run around ``handle``.
+    monkeypatch.setattr(Sim2230, "handle", handle)
+    sim = Sim2230(
+        clock=clock.monotonic, serial="1234567", model=model, firmware=firmware
+    )
+    bench = SimpleNamespace(
+        LAYOUT=layout,
+        serial="1234567",
+        opens=1,
+        framings_begun=1,
+        framing_ctx=object(),
+        sim=sim,
+    )
+    witness = _ClearWitness(bench)
+    witness.install()
+
+    def send(text: str) -> list[bytes]:
+        sim.handle(f"{text}\n".encode())
+        return sent_back()
+
+    def sent_back() -> list[bytes]:
+        clock.now += 1.0
+        replies: list[bytes] = []
+        while (transfer := sim.next_transfer(4096)) is not None:
+            replies.append(transfer[0])
+        return replies
+
+    def proof() -> list[bytes]:
+        return [*send(query), *send("*CLS"), *send("SYSTEM:ERROR?")]
+
+    send("SYSTEM:REMOTE")
+    message = f"{query}\n".encode()
+    if when == "before the sim takes it in":
+        armed.append(message)
+        answered = send(query)
+    else:
+        held = sim.hold_next(query)
+        taking = threading.Thread(target=sim.handle, args=(message,))
+        taking.start()
+        deadline = time.monotonic() + WAIT_S
+        while query not in sim.received:
+            assert time.monotonic() < deadline, "the sim never took it in"
+            time.sleep(0.0005)
+        change(sim)
+        held.set()
+        taking.join(WAIT_S)
+        assert not taking.is_alive()
+        answered = sent_back()
+    error = [*send("*CLS"), *send("SYSTEM:ERROR?")]
+    first = witness.evidence("recover", False)
+    send("SYSTEM:REMOTE")
+    assert proof() == [b"NONE\n", b'0, "No error"\n']
+    second = witness.evidence("recover", False)
+
+    power_cycle = interruption == "a power cycle"
+    taken_after = when == "before the sim takes it in"
+    # What the sim did, on the wire.
+    assert answered == ([] if power_cycle and not taken_after else [b"NONE\n"])
+    assert error == [
+        b'-200, "Execution error"\n' if power_cycle else b'0, "No error"\n'
+    ]
+    # What the witness made of it.
+    assert first.combine == ("NONE" if taken_after and not power_cycle else None)
+    assert second.combine == "NONE"
+    assert second.local_sign is (power_cycle and taken_after)
 
 
 @NO_APPROVAL_MACHINES
