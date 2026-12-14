@@ -251,6 +251,10 @@ FLUKE45_INPUTS = ("mA", "mA", "A")
 RATES = ("S", "M", "F")  # p. 4-22
 TRIGGERS = range(1, 6)  # p. 4-24
 SETTLING_TRIGGERS = frozenset({3, 5})  # the types with a settling delay (p. 4-9)
+# What triggers a reading in each external type: the front panel's trigger key in
+# types 2 and 3, a rising edge on the RS-232 connector's pin 9 in 4 and 5 (p. 3-16).
+PANEL_TRIGGERS = frozenset({2, 3})
+REAR_TRIGGERS = frozenset({4, 5})
 FORMATS = range(1, 3)  # p. 4-25
 PRINT_RATES = frozenset(  # p. 4-5
     {0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000}
@@ -269,8 +273,12 @@ FLUKE45_ABSENT = frozenset(
 
 # Timings, in seconds, from the bench (the slowest it showed where it varied) and the
 # manual.
-FIRST_READING_S = 5.0  # after a function change: 2.5 to 5 s (runs 1 and 3)
-RATE_CHANGE_S = 3.4  # after a rate change (run 1)
+# After a function change: about 1.5 to 5.4 s, the slowest a DMM4020 in its Fluke 45
+# mode with a new AC secondary, at least 5.45 s after the VDC (run 2).
+FIRST_READING_S = 5.5
+# After a rate change on its own: 0.2 to 0.4 s (runs 1, 3 and 4), and at least
+# 1.05 s after RATE M in the Fluke 45 mode (run 2).
+RATE_CHANGE_S = 1.1
 MEAS_S = {"S": 0.46, "M": 0.1, "F": 0.06}  # a MEAS? at each rate (run 1)
 MEAS_DUAL_S = 1.6  # a MEAS? with a secondary on (run 1)
 FIRST_TRIGGER_S = 2.7  # the first *TRG after a trigger-type change (run 1)
@@ -300,8 +308,8 @@ RESET: dict[str, Any] = {
     "maximum": 0.0,
     "rel_base": 0.0,
 }
-# What a slot holds (p. 3-25): nearly everything, the line settings, echo, PRINT and
-# format included.
+# What a slot holds: what the manual lists (p. 3-25), the line settings, echo, PRINT
+# and format included, and the wire mode, which it doesn't list.
 SLOT_FIELDS = (
     "function",
     "secondary",
@@ -321,6 +329,7 @@ SLOT_FIELDS = (
     "line_settings",
     "print_rate",
     "format",
+    "wires",
 )
 # A Fluke 45's power-up setup as it leaves the factory (F45 p. 3-20): rate M, Touch
 # Hold level 2 and a 600 Ω dB reference (code 16, F45 p. 5-23). Storing a setup at

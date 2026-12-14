@@ -43,10 +43,11 @@ What it models:
   digits of the range in use, with ``+1E+9`` for an overload. In trigger type 1 the
   meter reads continuously at its rate. A function change, a rate change or a
   ``RANGE`` that changes the range holds the next reading back; a ``VAL?`` that has
-  to wait for it sets bit 2, and ``MEAS?`` waits for a fresh reading. In types 2 to
-  5 a reading comes only with ``*TRG``. Autorange reports its top range until the
-  first reading, then the lowest range that holds the value. ``PRINT`` streams
-  readings into the replies.
+  to wait for it sets bit 2, and ``MEAS?`` waits for a fresh reading, which the
+  display then shows. In types 2 to 5 a reading comes only with a trigger: ``*TRG``,
+  the panel's trigger key or the rear trigger input. Autorange reports its top range
+  until the first reading, then the lowest range that holds the value. ``PRINT``
+  streams readings into the replies.
 - **Reset and power:** ``*RST``, power cycles and the Fluke 45 emulation switch.
 - **Remote and the panel:** ``REMS`` and ``LOCS``, the S keys and SHIFT, key turns
   and menus.
@@ -58,8 +59,9 @@ Test hooks:
 - ``set_input(kind, value)`` puts a value on an input: volts, amps, ohms or hertz.
 - ``move_lead(jack)`` moves the current lead to the 10 A jack, the mA jack or out.
 - ``turn(setting, value)`` turns a panel key; ``open_menu()`` and ``close_menu()``;
-  ``press_s(n)`` and ``press_shift()``. In remote every key but SHIFT and the S keys
-  raises ``PanelLocked``.
+  ``press_s(n)``, ``press_shift()`` and ``press_trigger()``. In remote every key but
+  SHIFT and the S keys raises ``PanelLocked``. ``rear_trigger()`` is an edge on the
+  rear trigger input.
 - ``power_cycle()``; ``emulation_switch()`` (the DMM4020's Fluke 45 mode).
 - ``save_slot(n, **state)`` puts a slot saved at the panel in place, and a Fluke 45's
   ``store_power_up()`` stores the present setup as its power-up one.
@@ -76,7 +78,8 @@ Test hooks:
 The log (``log``) holds a ``SimEvent`` for each line received, each prompt sent,
 each Ctrl-C, each power cycle, each change to ``state``, field by field, and each
 change the meter makes to the mA jack's current path, with its origin: the
-``server`` (the link), the ``panel``, the ``power`` or the current ``lead``.
+``server`` (the link), the ``panel``, the ``power``, the current ``lead``, or the
+``meter`` itself, for autorange following the signal.
 """
 
 import bisect
@@ -141,6 +144,7 @@ from beamfind.sim._fluke45_tables import (
     OVERLOAD,
     OVERRANGE,
     PAIRS,
+    PANEL_TRIGGERS,
     PON,
     PRIMARIES,
     PRINT_RATES,
@@ -148,6 +152,7 @@ from beamfind.sim._fluke45_tables import (
     RATE_CHANGE_S,
     RATES,
     READING_PERIOD_S,
+    REAR_TRIGGERS,
     REGISTER,
     REL,
     RESET,
@@ -169,7 +174,7 @@ from beamfind.sim._fluke45_tables import (
 )
 from beamfind.transports.serial import LineSettings
 
-Origin = Literal["server", "panel", "power", "lead"]
+Origin = Literal["server", "panel", "power", "lead", "meter"]
 NextLine = Literal["ignore", "garble"]
 Displays = Literal["both", "primary", "secondary"]
 
@@ -211,11 +216,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " bench."
     ),
     (
-        "Ctrl-C: the byte 0x03 answers => at once. It clears a partial line and"
-        " drops the lines queued behind it: a *TRG sent while a MEAS? waited never"
-        " answered. It ended that MEAS?, which never answered either, and *ESR? then"
-        " had bit 2 set. *IDN? answered as usual after it, and Ctrl-C then CR LF"
-        " gives two prompts. Settled on the bench (2026-12-13 run 1)."
+        "Ctrl-C: the byte 0x03 answers => at once. It clears a partial line and drops"
+        " the lines queued behind it: a *TRG sent while a MEAS? waited never answered."
+        " It ended that MEAS?, which never answered either. *IDN? answered as usual"
+        " after it, and Ctrl-C then CR LF gives two prompts. Settled on the bench"
+        " (2026-12-13 run 1)."
     ),
     (
         "Joined commands: ; runs each command in turn, and their replies come back"
@@ -229,9 +234,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " bench saw two seconds. A Ctrl-C changes no setting, though the bench read"
         " none after one before setting it again. A set before an error on its line"
         " still takes effect, as a query before one still answers. A Ctrl-C ends any"
-        " command still waiting (a VAL?, *TRG or *RST as well as a MEAS?), and sets"
-        " bit 2 only for a query waiting for a reading; a *RST it ends has already"
-        " reset the meter. Not yet settled on the bench."
+        " command still waiting (a VAL?, *TRG or *RST as well as a MEAS?), and a *RST"
+        " it ends has already reset the meter. Ending a query that waits for a reading"
+        " sets *ESR? bit 2: run 1's *ESR? after the Ctrl-C that ended a MEAS? had bit"
+        " 2, but VAL?s that waited before it could have set it. Not yet settled on the"
+        " bench."
     ),
     (
         "Query count: two queries in a line are answered (*IDN?;SERIAL? and"
@@ -385,39 +392,48 @@ SIM_ASSUMPTIONS: list[str] = [
         " prompts and repeated nothing. Not yet settled on the bench."
     ),
     (
-        "Line settings: no byte crosses in either direction unless the port's baud,"
-        " data bits, parity, stop bits and flow control match the meter's. Real"
-        " mismatched settings garble bytes rather than lose them; the transport finds"
-        " no answer to its Ctrl-C either way. Not yet settled on the bench."
+        "Line settings: a byte crosses only if the port's baud, data bits, parity,"
+        " stop bits and flow control match the meter's when it is sent: a byte the"
+        " meter sent at other settings never arrives, even once they match again, and"
+        " one written at other settings never reaches it. Real mismatched settings"
+        " garble bytes rather than lose them; the transport finds no answer to its"
+        " Ctrl-C either way. Not yet settled on the bench."
     ),
     (
-        "Readings: the first reading after a function change came 2.5 to 5 s later"
-        " (ohms 4.4 to 4.8 s, continuity and diode 0.9 s), and 3.4 s after VDC, AUTO"
-        " and RATE S together. A VAL? that had to wait for it set *ESR? bit 2 and"
-        " gave a good value; an immediate VAL? or a MEAS? didn't. MEAS? took 0.46,"
-        " 0.1 and 0.06 s at S, M and F, and 1.6 s with a secondary on. CLR2, FORMAT,"
-        " WIRE2, WIRE4 and AUTO held no reading back; a RANGE that changed the range"
-        " in use held the next one back about a reading's time (0.4 s at S), and a"
-        " VAL? that waited for it set bit 2. Settled on the bench (2026-12-13 runs 1"
-        " and 3)."
+        "Readings: the first reading after a function change came from about 1.5 s"
+        " later (AC current) to at least 5.45 s (DC volts with a new AC secondary, in"
+        " the Fluke 45 mode, run 2): DC current 2.5 s, AC volts 2.6 s, DC volts 2.8 s,"
+        " frequency 3.3 s, ohms 4.4 to 4.8 s, AC+DC volts 5.0 s, continuity and diode"
+        " 0.9 s. After VDC, AUTO and RATE S together it came 3.4 s later; after a rate"
+        " change on its own, 0.2 to 0.4 s later, and once at least 1.05 s after RATE M"
+        " (run 2). A VAL? that had to wait for it set *ESR? bit 2 and gave a good"
+        " value; an immediate VAL? or a MEAS? didn't (run 3). MEAS? took 0.46, 0.1 and"
+        " 0.06 s at S, M and F, and 1.6 s with a secondary on. CLR2, FORMAT, WIRE2,"
+        " WIRE4 and AUTO held no reading back; a RANGE that changed the range in use"
+        " held the next one back about a reading's time, 0.4 s at S (runs 3 and 4)."
+        " Settled on the bench (2026-12-13 runs 1, 2, 3 and 4)."
     ),
     (
-        "Reading guesses: the sim holds the first reading back 5 s, the slowest the"
+        "Reading guesses: the sim holds the first reading back 5.5 s, the slowest the"
         " bench showed, after every function command (the same function too), a"
         " secondary, a *RST (from its prompt), a power-up, a recall and the emulation"
-        " switch, and 3.4 s after every RATE, though run 3 saw a reading 0.2 to 0.4 s"
-        " after a rate change on its own. A RANGE that changes the range in use holds"
-        " the next reading back a MEAS? time. MEAS? takes its time even when the next"
-        " reading is nearer, 1.6 s with a secondary on at any rate. Readings come at"
-        " the manual's rates: 2.5, 20 and 100 a second (p. 4-10), 4 a second in"
-        " frequency and 100 in continuity and diode (p. 4-4), and a Fluke 45's 2.5, 5"
-        " and 20 (its manual, p. 5-26). Autorange reports its top range until the"
-        " first reading (VAC read 5 just after selection in run 1, and AC current in"
-        " the 10 A jack 4 in run 3), then the lowest range that holds the value."
-        " Readings ignore the modifiers, and REL and MIN MAX refuse a present reading"
-        " of overload. VAC and AC current read the size of their input, AC+DC the"
-        " root of the sum of the squares of its two, and diode the DC volts input."
-        " Not yet settled on the bench."
+        " switch; and 1.1 s after every RATE, the slowest the bench showed for a rate"
+        " change on its own. A RATE that comes with a function change waits as the"
+        " function change does: run 1's 3.4 s came after VDC, AUTO and RATE S together."
+        " A RANGE that changes the range in use holds the next reading back a MEAS?"
+        " time, and a VAL? that waits for it sets bit 2 too, as one waiting after a"
+        " function change did in run 3; run 3's later *ESR? had bit 2, but doesn't pin"
+        " it to that wait. MEAS? takes its time even when the next reading is nearer,"
+        " 1.6 s with a secondary on at any rate, and its reading stays on the display"
+        " until the next. Readings come at the manual's rates: 2.5, 20 and 100 a second"
+        " (p. 4-10), 4 a second in frequency and 100 in continuity and diode (p. 4-4),"
+        " and a Fluke 45's 2.5, 5 and 20 (its manual, p. 5-26). Autorange reports its"
+        " top range until the first reading (VAC read 5 just after selection in run 1,"
+        " and AC current in the 10 A jack 4 in run 3), then the lowest range that holds"
+        " the value. Readings ignore the modifiers, and REL and MIN MAX refuse a"
+        " present reading of overload. VAC and AC current read the size of their input,"
+        " AC+DC the root of the sum of the squares of its two, and diode the DC volts"
+        " input. Not yet settled on the bench."
     ),
     (
         "Reading format: format 1 gives the number alone, and format 2 adds a space"
@@ -447,20 +463,27 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Triggers: in trigger types 2 and 3, VAL? gave the last reading at once, and"
         " *TRG then VAL? a new one. The first *TRG after switching to type 2 took 2.7"
-        " s; in type 3, with its settling delay, a *TRG took 0.46 s at rate M. A"
-        " MEAS? in type 2 waited with no trigger, and a *TRG sent meanwhile didn't"
-        " end it. Settled on the bench (2026-12-13 run 1)."
+        " s, about 2.8 s after the VDC sent just before it; in type 3, with its"
+        " settling delay, a *TRG took 0.46 s at rate M. A MEAS? in type 2 waited with"
+        " no trigger, and a *TRG sent meanwhile didn't end it. Settled on the bench"
+        " (2026-12-13 run 1)."
     ),
     (
-        "Trigger guesses: the first *TRG after any change of trigger type takes 2.7"
-        " s, the slowest figure (the first in type 3, after type 2, took 0.46 s);"
-        " later ones take a MEAS? time, or 0.46 s with the settling delay (types 3"
-        " and 5). Types 4 and 5 act as 2 and 3, the rear trigger pin unmodelled. *TRG"
-        " in type 1 is refused (!>). A MEAS? in types 2 to 5 waits for a trigger that"
-        " can't come, since a *TRG queues behind it, until a Ctrl-C. In those types a"
-        " function, rate or range change blanks the display until a *TRG, so a VAL?"
-        " then waits too. Back in type 1, the last triggered reading stays until the"
-        " next one a reading's time later. Not yet settled on the bench."
+        "Trigger guesses: the first trigger after any change of trigger type takes 2.7"
+        " s (the first in type 3, after type 2, took 0.46 s); later ones take a MEAS?"
+        " time, or 0.46 s with the settling delay (types 3 and 5). A trigger's reading"
+        " also waits for the first reading after a change, so run 1's *TRG, sent just"
+        " after VDC, takes 5.5 s from the VDC in the sim where the bench's came 2.8 s"
+        " after it: the sim holds every first reading back the slowest figure of any"
+        " function. *TRG in type 1 is refused (!>). In types 2 to 5 a MEAS? waits for a"
+        " trigger. A *TRG can't give one, since it queues behind it; the panel's"
+        " trigger key can in types 2 and 3, and a rising edge on pin 9 in types 4 and 5"
+        " (p. 3-16), and neither does anything otherwise. A DMM4020 in REMS ignores the"
+        " key, as it ignored the other keys there, and a Fluke 45 doesn't (its manual,"
+        " p. 5-29). In those types a function, rate or range change blanks the display"
+        " until a trigger, so a VAL? then waits too. Back in type 1, the last triggered"
+        " reading stays until the next one a reading's time later. Not yet settled on"
+        " the bench."
     ),
     (
         "PRINT stream: PRINT 1 streamed every reading, in format 1 or 2, and its"
@@ -471,7 +494,7 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "PRINT guesses: PRINT n streams every n-th reading (p. 4-4), and in trigger"
         " types 2 to 5 every n-th triggered one. After *RST the stream starts again"
-        " with the first reading, 5 s after its prompt, where the bench's came 3 to"
+        " with the first reading, 5.5 s after its prompt, where the bench's came 3 to"
         " 3.6 s after it. Not yet settled on the bench."
     ),
     (
@@ -521,14 +544,17 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Remote guesses: every S key in REMS shows the key icon as S1 did, and also"
-        " recalls its slot, the stricter guess; the bench didn't look. SHIFT alone"
-        " in REMS does nothing, and only SHIFT after an S key returns to local. On a"
-        " Fluke 45, which has no S keys, SHIFT alone returns to local (its manual, p."
-        " 5-29). In local an S key recalls its slot (p. 3-25). A key turn does what"
-        " the matching command does, and the panel can't set what that command would"
+        " recalls its slot, the stricter guess; the bench didn't look. SHIFT alone in"
+        " REMS does nothing, and only SHIFT after an S key returns to local. On a Fluke"
+        " 45, which has no S keys, SHIFT alone returns to local (its manual, p. 5-29)."
+        " In local an S key recalls its slot (p. 3-25). A key turn does what the"
+        " matching command does, and the panel can't set what that command would"
         " refuse. In REMS the sim refuses every key turn, menu and the emulation"
-        " switch. It has no shift layer: SHIFT then an S key doesn't save. Not yet"
-        " settled on the bench."
+        " switch. It has no shift layer: SHIFT then an S key doesn't save. A line that"
+        " arrives while a menu is open is dropped as it arrives, even if the meter is"
+        " busy and would come to it after the menu closes; one queued before the menu"
+        " opened is dropped too if its turn comes while the menu is open, the stricter"
+        " guess. Not yet settled on the bench."
     ),
     (
         "Panel menu: while a panel menu was open, command lines were dropped: no"
@@ -546,7 +572,7 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Emulation guesses: the switch otherwise resets the meter as *RST does and"
-        " holds the first reading back 5 s. An 8808A switches the same way; a Fluke"
+        " holds the first reading back 5.5 s. An 8808A switches the same way; a Fluke"
         " 45 has no switch. It can't be made in REMS. Not yet settled on the bench."
     ),
     (
@@ -578,13 +604,14 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "mA relay: the DMM4020's 200 µA and 2 mA ranges use a zero-burden amplifier"
-        " and its 20 mA and 200 mA ranges a 1 Ω shunt (p. 1-18), with a relay"
-        " between them. The user's scope showed the circuit open for about 4 ms when"
-        " the range crossed it (2026-12-13, 1 mA into 10 Ω). The sim logs a"
-        " current_path break for every change of the primary's range or function,"
-        " with the lead in the mA jack, that moves it across the relay or to or from"
-        " the 10 A shunt: every crossing, the stricter guess. It follows the primary"
-        " display's range only. Not yet settled on the bench."
+        " and its 20 mA and 200 mA ranges a 1 Ω shunt (p. 1-18), with a relay between"
+        " them. The user's scope showed the circuit open for about 4 ms when the range"
+        " crossed it (2026-12-13, 1 mA into 10 Ω). The sim logs a current_path break"
+        " for every change of the primary's range or function, with the lead in the mA"
+        " jack, that moves it across the relay or to or from the 10 A shunt: every"
+        " crossing, the stricter guess. That includes autorange's own, as the signal"
+        " moves or when the first reading comes, logged as the meter's. It follows the"
+        " primary display's range only. Not yet settled on the bench."
     ),
     (
         "Save and recall: SAVE 6, then CALL 6 after a change to AC volts, rate F and"
@@ -593,27 +620,28 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Recall guesses: a slot holds what the manual lists (p. 3-25), the line"
-        " settings, echo, PRINT and format included, and CALL or an S key puts all of"
-        " it back, so a slot saved at other line settings cuts the link, the reply"
-        " to the CALL included: the stricter guess. A recall holds the first reading"
-        " back 5 s, as a function change does. The slots start empty, and recalling"
-        " an empty one changes nothing. Not yet settled on the bench."
+        " settings, echo, PRINT and format included, and the wire mode, which it"
+        " doesn't list; CALL or an S key puts all of it back, so a slot saved at other"
+        " line settings cuts the link, the reply to the CALL included: the stricter"
+        " guess. A recall holds the first reading back 5.5 s, as a function change"
+        " does. The slots start empty, and recalling an empty one changes nothing. Not"
+        " yet settled on the bench."
     ),
     (
-        "Fluke 45 tables: a Fluke 45 has its own manual's tables. At rate S each"
-        " range code means another range than at M and F (its manual, p. 5-25), and"
-        " a rate change keeps the code. It has current codes 1 to 3 and 2-wire ohms"
-        " only, no WIRE2, WIRE4, PRINT, SAVE, CALL, MNMX or MNMXSET, HOLDTHRESH 1 to"
-        " 3, no S keys and no emulation switch. It accepts every current range in"
-        " either jack. In a current function its autorange takes the 10 A input"
-        " while the signal is there and otherwise stays on the 100 mA input (p."
-        " 2-5); while the 100 mA input holding the lead has no signal, the sim logs"
-        " the meter's hunt between the inputs as a break in its current path. Its"
+        "Fluke 45 tables: a Fluke 45 has its own manual's tables. At rate S each range"
+        " code means another range than at M and F (its manual, p. 5-25), and a rate"
+        " change keeps the code. It has current codes 1 to 3 and 2-wire ohms only, no"
+        " WIRE2, WIRE4, PRINT, SAVE, CALL, MNMX or MNMXSET, HOLDTHRESH 1 to 3, no S"
+        " keys and no emulation switch. It accepts every current range in either jack."
+        " In a current function its autorange takes the 10 A input while the signal is"
+        " there and otherwise stays on the 100 mA input (p. 2-5); while the 100 mA"
+        " input holding the lead has no signal, the meter hunts between the inputs, and"
+        " the sim logs a break in its current path each time a hunt starts or ends. Its"
         " top ohms range reads underload, +1 E-9, below 3.2 MΩ at S (p. A-7, where p."
         " 3-7 gives 3.125 MΩ) and 20 MΩ at M and F (p. 3-7), and no range reads past"
-        " its full scale. A new one starts in its factory power-up setup (p. 3-20):"
-        " DC volts, autorange, rate M, Touch Hold level 2 and a 600 Ω dB reference."
-        " No Fluke 45 has been on the bench. Not yet settled on the bench."
+        " its full scale. A new one starts in its factory power-up setup (p. 3-20): DC"
+        " volts, autorange, rate M, Touch Hold level 2 and a 600 Ω dB reference. No"
+        " Fluke 45 has been on the bench. Not yet settled on the bench."
     ),
 ]
 
@@ -781,24 +809,31 @@ class SimDMM4020:
         self._queue: deque[tuple[float, bytes]] = deque()  # (arrived, line)
         self._running: _Line | None = None  # a line waiting for a command to finish
         self._free_at = -math.inf  # when the next queued line can start
-        self._sent: list[tuple[float, int, bytes]] = []  # (due, order, bytes)
+        # (due, order, bytes, the line settings they were sent at)
+        self._sent: list[tuple[float, int, bytes, tuple[Any, ...]]] = []
         self._order = itertools.count()
         self._next_lines: deque[NextLine] = deque()
         self._muted = False
-        # Readings. In trigger type 1 they come every period from _readings_from;
-        # before it, the display shows _held, if anything. In types 2 to 5 the last
-        # is the one at _triggered.
+        # Readings. In trigger type 1 they come every period from _readings_from,
+        # with a MEAS? reading at _fresh between them; before it, the display shows
+        # _held, if anything. In types 2 to 5 they are the ones at _trigger_times,
+        # and _pending_triggers are those a trigger hook has started.
         now = clock()
         self._inputs: dict[str, list[tuple[float, float]]] = {
             kind: [(-math.inf, 0.0)] for kind in INPUT_KINDS
         }
         self._readings_from = now  # a new sim has been reading; one is ready now
         self._held: float | None = None
-        self._triggered: float | None = None
-        self._trigger_count = 0  # the readings *TRG took, for PRINT's every n-th
+        self._fresh: float | None = None
+        self._trigger_times: list[float] = []
+        self._pending_triggers: list[float] = []
+        self._trigger_count = 0  # the triggered readings, for PRINT's every n-th
         self._slow_trigger = False  # the trigger type changed since the last *TRG
         self._streamed_to = now  # PRINT has streamed every reading until here
         self._compared_from = now  # when compare came on
+        # The mA jack's current path as last logged, and when.
+        self._path_seen: tuple[bool, str | None] = (False, None)
+        self._path_seen_at = now
         self._spans = FLUKE45_SPANS if self._fluke45 else DMM_SPANS
         self._units = FLUKE45_UNITS if self._fluke45 else UNITS
         self._hold_thresholds = (
@@ -826,37 +861,32 @@ class SimDMM4020:
                         self._after_cr = False
                         continue
                     self._after_cr = byte == CR
-                    self._queue.append((now, bytes(self._partial)))
+                    line = bytes(self._partial)
                     self._partial.clear()
+                    if self.state.menu:  # dropped as it arrives (run 2)
+                        self._advance(now)
+                        self._log(now, "server", "line", text=_shown(line), menu=True)
+                    else:
+                        self._queue.append((now, line))
                 else:
                     self._after_cr = False
                     if len(self._partial) <= MAX_LINE_BYTES:  # past it, too long
                         self._partial.append(byte)
             self._advance(now)
 
-    def output(self, now: float) -> bytes:
+    def output(self, now: float, settings: LineSettings) -> bytes:
         with self._lock:
             self._advance(now)
-            due = bisect.bisect_right(self._sent, (now, math.inf, b""))
-            data = b"".join(chunk for _, _, chunk in self._sent[:due])
+            due = bisect.bisect_right(self._sent, (now, math.inf))
+            wanted = _framing(settings)
+            data = b"".join(
+                chunk for _, _, chunk, sent_at in self._sent[:due] if sent_at == wanted
+            )
             del self._sent[:due]
             return data
 
     def line_settings_match(self, settings: LineSettings) -> bool:
-        mine = self.state.line_settings
-        return (
-            settings.baud,
-            settings.data_bits,
-            settings.parity,
-            settings.stop_bits,
-            settings.flow_control,
-        ) == (
-            mine.baud,
-            mine.data_bits,
-            mine.parity,
-            mine.stop_bits,
-            mine.flow_control,
-        )
+        return _framing(settings) == _framing(self.state.line_settings)
 
     @property
     def gone(self) -> bool:
@@ -906,6 +936,7 @@ class SimDMM4020:
             self._set("serial", value, now, "power")
             self._set("esr", self.state.esr | PON, now, "power")
             self._restart(now, FIRST_READING_S)
+            self._watch_path(now, "power")
 
     # --- Test hooks: the circuit, the panel and the power ---------------------------
 
@@ -921,6 +952,7 @@ class SimDMM4020:
             now = self._clock()
             self._advance(now)
             self._inputs[kind].append((now, float(value)))
+            self._watch_path(now, "meter")  # autorange follows the signal
 
     def move_lead(self, jack: Jack) -> None:
         """Move the current lead to the ``"10A"`` jack, the ``"mA"`` jack, or out of
@@ -981,6 +1013,28 @@ class SimDMM4020:
             if self.state.remote == ("remote" if self._fluke45 else "key"):
                 self._set("remote", "local", now)
 
+    def press_trigger(self) -> None:
+        """Press the panel's trigger key: in trigger types 2 and 3 it triggers a
+        reading (p. 3-16), which a waiting VAL? or MEAS? then answers with; otherwise
+        it changes nothing. In remote a DMM4020 ignores it, as it ignored every key
+        but SHIFT and the S keys (run 2), and a Fluke 45 still triggers (F45
+        p. 5-29)."""
+        with self._acting("panel", path=False) as now:
+            if not self._fluke45:
+                self._unlocked()
+            if self.state.trigger in PANEL_TRIGGERS:
+                self._trigger_from(now)
+
+    def rear_trigger(self) -> None:
+        """A rising edge on the RS-232 connector's trigger input, pin 9: in trigger
+        types 4 and 5 it triggers a reading (pp. 3-16, 4-11); otherwise it changes
+        nothing."""
+        with self._lock:
+            now = self._clock()
+            self._advance(now)
+            if self.state.trigger in REAR_TRIGGERS:
+                self._trigger_from(now)
+
     def power_cycle(self) -> None:
         """Turn the meter off and on: it comes up in its power-up setup, local, with
         format and PRINT kept and bit 7 set; what it was doing is lost."""
@@ -1036,19 +1090,22 @@ class SimDMM4020:
 
     @contextmanager
     def _acting(self, origin: Origin, *, path: bool = True) -> Iterator[float]:
-        """A hook's changes, at the clock's now, logged with ``origin``, and with
-        ``path`` any change they make to the mA jack's current path."""
+        """A hook's changes, at the clock's now, logged with ``origin``. With
+        ``path`` the changes they make to the mA jack's current path are logged as
+        theirs too; without, a key turn's command logs its own, and a lead's move
+        isn't the meter's doing."""
         with self._lock:
             now = self._clock()
             self._advance(now)
-            before = self._path(now)
             self._origin = origin
             try:
                 yield now
             finally:
                 self._origin = "server"
             if path:
-                self._log_path(before, self._path(now), now, origin)
+                self._watch_path(now, origin)
+            else:
+                self._path_seen, self._path_seen_at = self._path(now), now
 
     def _unlocked(self) -> None:
         if self.state.remote != "local":
@@ -1101,6 +1158,7 @@ class SimDMM4020:
             if line is not None:
                 if line.at > now:
                     break
+                self._take_triggers(line.at)
                 self._step(line)
                 continue
             if not self._queue:
@@ -1109,9 +1167,12 @@ class SimDMM4020:
             start = max(arrived, self._free_at)
             if start > now:
                 break
+            self._take_triggers(start)
             self._queue.popleft()
             self._start(text, start)
+        self._take_triggers(now)
         self._stream_until(now)
+        self._watch_path(now, "meter")
 
     def _ctrl_c(self, now: float) -> None:
         self._advance(now)  # lines completed before it run first
@@ -1201,11 +1262,11 @@ class SimDMM4020:
         header, _, args = command.partition(" ")
         header = header.upper()
         args = args.strip().upper()
-        before = self._path(t)
+        self._watch_path(t, "meter")  # what autorange did on its own before it
         try:
             return self._dispatch(header, args, t)
         finally:
-            self._log_path(before, self._path(t), t, self._origin)
+            self._watch_path(t, self._origin)
 
     def _dispatch(self, header: str, args: str, t: float) -> Result | _Wait:
         if header in self._settings:
@@ -1242,10 +1303,12 @@ class SimDMM4020:
         self._send(t, bytes(data))
 
     def _send(self, due: float, data: bytes) -> None:
-        """Send ``data`` at ``due``; on a cut link or an unplugged cable it's lost."""
+        """Send ``data`` at ``due``, at the line settings of the moment; on a cut link
+        or an unplugged cable it's lost."""
         if self._muted or self._gone:
             return
-        bisect.insort(self._sent, (due, next(self._order), data))
+        sent_at = _framing(self.state.line_settings)
+        bisect.insort(self._sent, (due, next(self._order), data, sent_at))
 
     def _log(self, t: float, origin: Origin, kind: str, **detail: Any) -> None:
         self.log.append(SimEvent(t, origin, kind, detail))
@@ -1449,19 +1512,29 @@ class SimDMM4020:
     def _measure(self, displays: Displays, t: float) -> _Wait:
         """MEAS?, MEAS1? and MEAS2?: a fresh reading, a MEAS? time from now or the
         first after a change, whichever is later. In trigger types 2 to 5 it waits
-        for a trigger that can't come (run 1)."""
+        for a trigger: a *TRG queued behind it can't give one (run 1), but the panel's
+        key or the rear input can."""
         self._check_displays(displays)
         if self.state.trigger != 1:
-            return _Wait(math.inf, lambda later: None, True)
+            return _Wait(math.inf, lambda later: self._measured(displays, later), True)
         until = max(t + self._meas_time(), self._readings_from)
         return _Wait(until, lambda later: self._measured(displays, later), True)
 
     def _measured(self, displays: Displays, t: float) -> str | _Wait:
+        """The fresh reading at ``t``, which the display then shows; or wait again if
+        readings began again, or a trigger's reading was lost, meanwhile."""
         self._check_displays(displays)
-        if t < self._readings_from:  # readings began again while it waited
+        if self.state.trigger != 1:
+            if self._latest_reading(t) != t:
+                return _Wait(
+                    math.inf, lambda later: self._measured(displays, later), True
+                )
+            return self._readings(displays, t)
+        if t < self._readings_from:
             return _Wait(
                 self._readings_from, lambda later: self._measured(displays, later), True
             )
+        self._fresh = t
         return self._readings(displays, t)
 
     def _check_displays(self, displays: Displays) -> None:
@@ -1475,36 +1548,59 @@ class SimDMM4020:
 
     def _trigger(self, t: float) -> _Wait:
         """*TRG, in trigger types 2 to 5: a reading, which takes its time."""
-        trigger = self.state.trigger
-        if trigger == 1:
+        if self.state.trigger == 1:
             raise _execution_error()  # SIM_ASSUMPTIONS "Trigger guesses"
+        until = max(t + self._trigger_time(), self._readings_from)
+        return _Wait(until, self._triggered_reading)
+
+    def _trigger_time(self) -> float:
+        """How long a trigger's reading takes: slow for the first after a change of
+        trigger type, longer with the settling delay."""
         if self._slow_trigger:
-            took = FIRST_TRIGGER_S
             self._slow_trigger = False
-        elif trigger in SETTLING_TRIGGERS:
-            took = SETTLED_TRIGGER_S
-        else:
-            took = MEAS_S[self._reported_rate()]
-        return _Wait(max(t + took, self._readings_from), self._triggered_reading)
+            return FIRST_TRIGGER_S
+        if self.state.trigger in SETTLING_TRIGGERS:
+            return SETTLED_TRIGGER_S
+        return MEAS_S[self._reported_rate()]
+
+    def _trigger_from(self, now: float) -> None:
+        """A trigger from a hook: its reading comes a trigger's time later, and a
+        VAL? or MEAS? waiting for one answers with it."""
+        when = max(now + self._trigger_time(), self._readings_from)
+        bisect.insort(self._pending_triggers, when)
+        line = self._running
+        if line is not None and line.reading and line.at == math.inf:
+            line.at = when
+
+    def _take_triggers(self, t: float) -> None:
+        """Take the readings hook triggers started, due by ``t``."""
+        while self._pending_triggers and self._pending_triggers[0] <= t:
+            self._triggered_reading(self._pending_triggers.pop(0))
 
     def _triggered_reading(self, t: float) -> None:
-        self._triggered = t
+        self._trigger_times.append(t)
         self._trigger_count += 1
         every = self.state.print_rate
         if every and self._trigger_count % every == 0:
             self._stream(t)
 
     def _latest_reading(self, t: float) -> float | None:
-        """When the reading on the display by ``t`` was taken; None if it's blank."""
+        """When the reading on the display by ``t`` was taken; None if it's blank. A
+        MEAS? reading stays on the display until the next one."""
         if self.state.trigger != 1:
-            return self._triggered
+            taken = bisect.bisect_right(self._trigger_times, t)
+            return self._trigger_times[taken - 1] if taken else None
         if t < self._readings_from:
             return self._held
         period = self._period()
-        return (
+        scheduled = (
             self._readings_from
             + math.floor((t - self._readings_from) / period) * period
         )
+        fresh = self._fresh
+        if fresh is not None and scheduled < fresh <= t:
+            return fresh
+        return scheduled
 
     def _period(self) -> float:
         """The time between readings in trigger type 1."""
@@ -1521,15 +1617,19 @@ class SimDMM4020:
         ``delay`` after ``t``, or later if one was already further off."""
         self._readings_from = max(self._readings_from, t + delay)
         self._held = None
-        self._triggered = None
+        self._fresh = None
+        self._trigger_times = []
+        self._pending_triggers = []
 
     def _trigger_moves(self, old: int, new: int, t: float) -> None:
         """Just before the trigger type moves from ``old`` to ``new``: the reading on
-        the display stays, and the next *TRG is slow."""
+        the display stays, and the next trigger is slow."""
         if old == 1:
-            self._triggered = self._latest_reading(t)
+            latest = self._latest_reading(t)
+            self._trigger_times = [] if latest is None else [latest]
         elif new == 1:
-            self._held = self._triggered
+            self._held = self._latest_reading(t)
+            self._pending_triggers = []
             self._readings_from = max(self._readings_from, t + self._period())
         self._slow_trigger = True
 
@@ -1844,6 +1944,21 @@ class SimDMM4020:
             return True, "hunt"
         return True, FLUKE45_INPUTS[code - 1]
 
+    def _watch_path(self, t: float, origin: Origin) -> None:
+        """Log what has changed in the mA jack's current path since it was last
+        seen. A change autorange made when the first reading came is logged then, as
+        the meter's own."""
+        if t < self._path_seen_at:
+            return
+        if self._path_seen_at < self._readings_from <= t:
+            self._note_path(self._readings_from, "meter")
+        self._note_path(t, origin)
+
+    def _note_path(self, t: float, origin: Origin) -> None:
+        path = self._path(t)
+        self._log_path(self._path_seen, path, t, origin)
+        self._path_seen, self._path_seen_at = path, t
+
     def _log_path(
         self,
         before: tuple[bool, str | None],
@@ -1867,6 +1982,17 @@ class SimDMM4020:
             self._log(
                 t, origin, "current_path", change=change, function=function, range=code
             )
+
+
+def _framing(settings: LineSettings) -> tuple[Any, ...]:
+    """What two ends must agree on for a byte to cross."""
+    return (
+        settings.baud,
+        settings.data_bits,
+        settings.parity,
+        settings.stop_bits,
+        settings.flow_control,
+    )
 
 
 def _whole(args: str, allowed: Container[int]) -> int:

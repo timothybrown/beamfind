@@ -13,8 +13,10 @@ the real ``SerialTransport``, as ``SimKernelPort`` does for USBTMC. What it mode
   ``open_serial_port`` does.
 - **Writes never block:** every byte reaches the device at once, so
   ``write_timeout`` is kept but never reached.
-- **Line settings:** while the device's settings don't match the port's (baud, data
-  bits, parity, stop bits, flow control), no byte crosses in either direction.
+- **Line settings:** a byte crosses only if the port's settings (baud, data bits,
+  parity, stop bits, flow control) match the device's when it is sent: a write while
+  they differ never reaches the device, and what the device sent while they differed
+  never arrives, even once they match again.
 - **Unplugging:** while ``device.gone`` is set, every call but ``close`` raises
   ``OSError(ENODEV)``, which the transport reports as the device gone. ``close``
   always works; a closed port refuses everything with ``EBADF``.
@@ -45,8 +47,9 @@ class SimLineDevice(Protocol):
         """Take ``data``, arriving at ``now``."""
         ...
 
-    def output(self, now: float) -> bytes:
-        """The bytes the device has sent by ``now`` and not yet given out."""
+    def output(self, now: float, settings: LineSettings) -> bytes:
+        """The bytes the device has sent by ``now`` and not yet given out, of those
+        sent at line settings matching ``settings``; the others are lost."""
         ...
 
     def line_settings_match(self, settings: LineSettings) -> bool:
@@ -127,11 +130,10 @@ class SimSerialPort:
 
     def _take_output(self, until: float | None = None) -> None:
         """Move what the device has sent by now, or by ``until`` if that is earlier,
-        into the port; on mismatched line settings it is lost."""
+        into the port; what it sent at other line settings is lost."""
         now = self._clock()
-        data = self.device.output(now if until is None else min(now, until))
-        if self._linked():
-            self._received += data
+        when = now if until is None else min(now, until)
+        self._received += self.device.output(when, self.settings)
 
     def _linked(self) -> bool:
         return self.device.line_settings_match(self.settings)
