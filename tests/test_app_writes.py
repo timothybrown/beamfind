@@ -24,7 +24,13 @@ from collections.abc import Callable
 import pytest
 import test_server as srv
 from conftest import FakeClock, FakeDriver, FakeTransport
-from test_workers import ANSWER_ENTRIES, DEFAULT_REPLIES, answer_catalog
+from test_workers import (
+    ANSWER_ENTRIES,
+    DEFAULT_REPLIES,
+    answer_catalog,
+    wait_for,
+    wait_until,
+)
 
 from beamfind.app import App
 from beamfind.config import ChannelLimit, UnitConfig
@@ -32,7 +38,7 @@ from beamfind.effects import Effect
 from beamfind.leases import LeaseHeld
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded
-from beamfind.workers import Authority, InstrumentWorker, Priority
+from beamfind.workers import Authority, Cancelled, InstrumentWorker, Priority
 
 pytestmark = pytest.mark.anyio
 
@@ -613,6 +619,58 @@ async def test_a_call_refused_admission_is_never_running(rig):
     assert transport.sent == []
     assert rig.running() == []
     assert rig.elsewhere() is None
+
+
+async def test_a_call_that_raises_is_no_longer_running(rig):
+    """A call whose sequence raises after a write still ends: it stops running, and
+    its write's stamp is kept."""
+    psu, transport = rig.worker()
+
+    def fails(ctx) -> None:
+        ctx.send("source.voltage", {"volts": 1})
+        raise RuntimeError("the driver failed")
+
+    with pytest.raises(RuntimeError, match="the driver failed"):
+        await rig.run(psu, fails, label="psu_configure")
+    assert rig.running() == []
+    volts = transport.reached["VOLTAGE 1"] - 0.5
+    assert rig.elsewhere() == ("psu", volts, "psu_configure")
+
+
+async def test_a_cancelled_call_is_running_until_its_sequence_ends(rig):
+    """A call whose caller leaves after its first write goes on running (its
+    sequence goes on, and is refused at the commit), so it stays named until it
+    ends; then it stops running, and that write's stamp is kept."""
+    psu, transport = rig.worker()
+    sent, release = threading.Event(), threading.Event()
+    stopped: list[str] = []
+
+    def output_on(ctx) -> None:
+        ctx.send("source.voltage", {"volts": 1})
+        sent.set()
+        assert release.wait(WAIT_S)
+        try:
+            ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+        except Cancelled:
+            stopped.append("cancelled")
+            raise
+        ctx.send("output.state", {"state": True})
+
+    call = asyncio.create_task(rig.run(psu, output_on, label="psu_output_on"))
+    try:
+        await wait_for(sent)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert rig.running() == [("psu", "psu_output_on")]
+        assert rig.elsewhere() is None
+    finally:
+        release.set()
+    await wait_until(lambda: rig.running() == [])
+    assert stopped == ["cancelled"]
+    assert "OUTPUT ON" not in transport.sent
+    volts = transport.reached["VOLTAGE 1"] - 0.5
+    assert rig.elsewhere() == ("psu", volts, "psu_output_on")
 
 
 async def test_on_a_tie_the_stamp_recorded_last_wins(rig):
