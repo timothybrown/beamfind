@@ -431,6 +431,111 @@ def test_a_write_error_names_its_errno(scope_bench, monkeypatch):
     assert scope_bench.attribute("3-2.1", "authorized") == "1"
 
 
+@pytest.mark.parametrize("value", ["0", "1"], ids=["deauthorize", "start-up"])
+def test_writes_stay_on_the_identity_checked_device(tmp_path, monkeypatch, value):
+    """Another device takes the scope's USB path between the identity check and
+    the write to ``authorized``: the write still reaches the device that was
+    checked (its sysfs directory, held open), never the newcomer."""
+    port = tmp_path / "bus" / "usb" / "devices" / "3-2.1"
+    newcomer = tmp_path / "newcomer"
+    for directory, vid, pid, serial, devnum in (
+        (port, "0699", "03a4", "C000000", "7"),
+        (newcomer, "05e6", "2230", "1234567", "8"),
+    ):
+        directory.mkdir(parents=True)
+        for name, text in (
+            ("idVendor", vid),
+            ("idProduct", pid),
+            ("serial", serial),
+            ("devnum", devnum),
+            ("authorized", "1"),
+        ):
+            (directory / name).write_text(text)
+    newcomers = (newcomer / "authorized").stat().st_ino
+    reached_newcomer = []
+    real_open, real_write = os.open, os.write
+
+    def swap_at_the_write(path, flags, *args, **kwargs):
+        if (
+            Path(path).name == "authorized"
+            and flags & os.O_ACCMODE == os.O_WRONLY
+            and newcomer.exists()
+        ):
+            port.rename(tmp_path / "unplugged")
+            newcomer.rename(port)
+        return real_open(path, flags, *args, **kwargs)
+
+    def write(fd, data):
+        if os.fstat(fd).st_ino == newcomers:
+            reached_newcomer.append(data)
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "open", swap_at_the_write)
+    monkeypatch.setattr(os, "write", write)
+    try:
+        if value == "0":
+            reauthorize(SCOPE, sysfs_root=tmp_path, sleep=lambda seconds: None)
+        else:
+            discovery.authorize(SCOPE, sysfs_root=tmp_path)
+    except DiscoveryError:
+        pass
+    assert reached_newcomer == []
+
+
+@pytest.fixture
+def fail_ones(monkeypatch):
+    """Every write of 1 to ``authorized`` fails, as without the udev rule."""
+    real = discovery._write_authorized
+
+    def write(directory, value: str) -> None:
+        if value == "1":
+            raise DiscoveryError(f"couldn't write 1 to {directory.name}: EACCES")
+        real(directory, value)
+
+    monkeypatch.setattr(discovery, "_write_authorized", write)
+
+
+def test_a_failed_write_of_one_says_the_device_may_be_deauthorized(
+    scope_bench, fail_ones
+):
+    with pytest.raises(DiscoveryError, match="may still be deauthorized") as raised:
+        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=lambda s: None)
+    assert raised.value.deauthorized is True
+    assert scope_bench.attribute("3-2.1", "authorized") == "0"
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.authorize(SCOPE, sysfs_root=scope_bench.root)
+    assert raised.value.deauthorized is True
+    # Refused before any write, or with the device gone: nothing is left to restore.
+    with pytest.raises(DiscoveryError) as raised:
+        discovery.authorize(replace(SCOPE, devnum=8), sysfs_root=scope_bench.root)
+    assert raised.value.deauthorized is False
+
+    def unplugged(seconds):
+        scope_bench.remove(0, "3-2.1")
+
+    scope_bench.set_attribute("3-2.1", "authorized", "1")
+    with pytest.raises(DiscoveryError, match="gone") as raised:
+        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=unplugged)
+    assert raised.value.deauthorized is False
+
+
+def test_a_failed_write_back_says_the_device_may_be_deauthorized(
+    scope_bench, fail_ones
+):
+    def replaced(seconds):
+        scope_bench.set_attribute("3-2.1", "serial", "C000099")
+
+    with pytest.raises(DiscoveryError, match="writing 1 back failed") as raised:
+        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=replaced)
+    assert raised.value.deauthorized is True
+
+
+def test_device_at_reads_the_device_on_a_usb_path(scope_bench):
+    usb = SysfsUsb(scope_bench.root)
+    assert usb.device_at("3-2.1") == SCOPE
+    assert usb.device_at("3-2.9") is None
+
+
 def test_authorize_finishes_a_half_done_reauthorization(scope_bench, writes):
     usb = SysfsUsb(scope_bench.root)
     scope_bench.set_attribute("3-2.1", "authorized", "0")
