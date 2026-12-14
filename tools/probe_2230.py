@@ -4,7 +4,7 @@ can be polled, and what it reads back. The driver may send a 2230 query only onc
 probe has verified its exact text, because an unanswered query wedges the 2230 until a
 USBTMC clear: the catalog's ``verified_on_bench`` records come from runs of this probe.
 
-    uv run python tools/probe_2230.py --dry-run   # show the three-channel plan
+    uv run python tools/probe_2230.py --dry-run [--config PATH] [--unit NAME]
     uv run python tools/probe_2230.py [--config PATH] [--unit NAME] \\
         [--firmware VERSION] [--keep-serials] [--report PATH] > probe-2230.json
 
@@ -16,7 +16,8 @@ the probe refuses and opens nothing). It opens the USBTMC device with the unit's
 model in that table, the unit's ``instrument_serial``, and a firmware version. The
 model's channels must match the unit's bench-file limits. ``--firmware VERSION``
 adds a report annotation alongside the firmware read from ``*IDN?``. ``--dry-run``
-shows the three-channel plan and reads no bench file.
+uses the selected unit's layout when given ``--config`` and shows the three-channel
+plan by default.
 
 A run writes its report as JSON to a file (``--report``; by default
 ``probe-2230-<UTC time>.json`` in the working directory) and to stdout, and each record
@@ -40,6 +41,8 @@ is given. It exits 0 when every item ran, 1 when it stopped, and 130 when interr
   - ``OUTPUT OFF``: as an item only when ``OUTPUT?`` reads ``0``; and, if ``OUTPUT?``
     ever reads anything else after the start, or a channel measures above
     ``PROBE_OFF_VOLTS``, to turn the outputs off before stopping.
+- The run's own allowlist checks each item's channel, channel arguments and channel
+  infixes against the supply's layout. Each wire is checked again before it is sent.
 - It never sends ON or 1 to an output-control form, and never writes a channel enable
   (``CHANNEL:OUTPUT``, ``OUTPUT:ENABLE``) at all: it only reads them, leaving them as
   found. ``OUTPUT?`` reports only the master, so a channel lit on its own wouldn't
@@ -51,11 +54,12 @@ is given. It exits 0 when every item ran, 1 when it stopped, and 130 when interr
   INITIATE_CLEAR), but only while its output is known to be off: ``OUTPUT?`` read ``0``
   and every channel measured below ``PROBE_OFF_VOLTS``, with no write that could
   energize sent since. After each such write it checks both
-  before anything else. After a clear, ``*IDN?``, ``OUTPUT?`` and the voltages must
-  read as before; if anything there fails, it stops with "output state uncertain: stop
-  and tell the user".
+  before anything else. After a clear, only ``*IDN?`` can be sent until its reply
+  matches again. Then ``OUTPUT?`` and the voltages must read as before. If any check
+  fails, it stops with "output state uncertain: stop and tell the user".
 - Any stop, a fault in the probe, a failing report callback and a Ctrl-C all end with
-  ``SYSTEM:LOCAL`` if identity is accepted, I/O is unambiguous and the supply is present.
+  ``SYSTEM:LOCAL`` only if identity is accepted, I/O is unambiguous and the supply is
+  present and in remote mode.
 """
 
 import argparse
@@ -138,6 +142,7 @@ class _SerialRedactor:
         self.keep_serials = keep_serials
         self.serials: set[str] = set()
         self.pattern: re.Pattern[str] | None = None
+        self.numeric_identities: dict[str, str] = {}
         for serial in serials:
             self.add(serial)
 
@@ -150,16 +155,46 @@ class _SerialRedactor:
         escaped = map(re.escape, sorted(spellings, key=len, reverse=True))
         self.pattern = re.compile("|".join(escaped))
 
+    def learn_idn(self, reply: str) -> None:
+        fields = reply.split(",")
+        if self.keep_serials or len(fields) != len(IDN_FIELDS):
+            return
+        maker, model, serial, _ = (part.strip() for part in fields)
+        if serial in self.serials:
+            return
+        if not _NUMBER.fullmatch(serial):
+            self.add(serial)
+        elif serial.isdecimal() and any(
+            maker.casefold() == row.idn_maker.casefold() or model == row.idn_model
+            for row in Keithley2230.models
+        ):
+            # Serial numbers can be all digits. Mask one in an identity reply
+            # without teaching the redactor to blank that number in readings.
+            fields[2] = fields[2].replace(serial, "<serial>", 1)
+            self.numeric_identities[reply] = ",".join(fields)
+
     def text(self, text: str) -> str:
+        for reply, masked in self.numeric_identities.items():
+            text = text.replace(reply, masked).replace(
+                repr(reply)[1:-1], repr(masked)[1:-1]
+            )
         return self.pattern.sub("<serial>", text) if self.pattern else text
 
     def value(self, value: Any) -> Any:
-        if self.pattern is None:
+        if self.pattern is None and not self.numeric_identities:
             return value
         if isinstance(value, str):
             return self.text(value)
         if isinstance(value, dict):
-            return {k: self.value(v) for k, v in value.items()}
+            record = {k: self.value(v) for k, v in value.items()}
+            reply = value.get("reply")
+            if (
+                "serial" in record
+                and isinstance(reply, str)
+                and reply in self.numeric_identities
+            ):
+                record["serial"] = "<serial>"
+            return record
         if isinstance(value, (list, tuple)):
             return [self.value(v) for v in value]
         return value
@@ -337,6 +372,15 @@ def plan_probe(catalog: Catalog, layout: Layout = LAYOUT_2230) -> list[ProbeItem
     per_channel: list[tuple[Entry, str]] = []
     doubtful_per_channel: list[tuple[Entry, str]] = []
     for entry in catalog.entries:
+        if entry.infixes:
+            summary = re.fullmatch(
+                r"status\.(?:operation|questionable)\.instrument\.isummary"
+                r"\.(?:condition|enable|event)",
+                entry.id,
+            )
+            assert summary and entry.infixes == {"x": (1, len(LAYOUT_2230.channels))}, (
+                f"{entry.id}: the probe expects a channel infix"
+            )
         form = entry.query
         if form is None or entry.refused is not None or form.refused is not None:
             continue
@@ -507,6 +551,7 @@ def run_probe(
     catalog: Catalog | None = None,
     result: dict | None = None,
     keep_serials: bool = False,
+    redact: _SerialRedactor | None = None,
 ) -> dict:
     """Run the probe on an open transport (opened with ``StbMode.NONE``).
 
@@ -515,8 +560,9 @@ def run_probe(
     ``report`` gets each record as it is made, with an ``event`` key; if it raises,
     the failure is recorded in ``report_failures`` and it isn't called again.
     ``catalog`` checks every text before it is sent (default: the committed 2230
-    catalog). Serials in the report and callback records are blanked unless
-    ``keep_serials`` is true.
+    catalog). By default the report and callback records blank serials unless
+    ``keep_serials`` is true. A caller supplying ``redact`` uses it when emitting
+    records. The run adds serial information from ``*IDN?`` to the same redactor.
 
     Returns the report, a JSON-ready dict; ``stopped`` says why it stopped early, if it
     did, and a fault in the probe is recorded there with its ``traceback``. The report
@@ -526,9 +572,21 @@ def run_probe(
     """
     if catalog is None:
         catalog = load_catalog(CATALOG_PATH)
-    return _Run(
-        transport, caps, report, clock, sleep, catalog, identity, result, keep_serials
-    ).run(items)
+    redactor = redact or _SerialRedactor(
+        identity.serial, identity.usb_serial, keep_serials=keep_serials
+    )
+
+    def emit(record: dict) -> None:
+        report(redactor.value(record) if redact is None else record)
+
+    run = _Run(
+        transport, caps, emit, clock, sleep, catalog, identity, result, redact=redactor
+    )
+    try:
+        return run.run(items)
+    finally:
+        if redact is None:
+            run.result.update(redactor.value(run.result))
 
 
 class _Run:
@@ -542,15 +600,14 @@ class _Run:
         catalog,
         identity,
         result=None,
-        keep_serials=False,
+        *,
+        redact: _SerialRedactor,
     ):
         self.t: Transport = transport
         self.identity: Identity = identity
         self.layout = identity.layout
         self.identity_accepted = False
-        self.redact = _SerialRedactor(
-            identity.serial, identity.usb_serial, keep_serials=keep_serials
-        )
+        self.redact = redact
         self.caps = dict(caps)
         self.emit: Callable[[dict], None] | None = report
         self.clock = clock
@@ -631,7 +688,6 @@ class _Run:
         for item in items[len(records) :]:
             records.append(_record(item) | {"outcome": "not run"})
         self.result["summary"] = _summary(records)
-        self.result.update(self.redact.value(self.result))
 
     # I/O. Every exchange goes through these, which turn transport errors into the
     # probe's: _Inconclusive (poisoned), _BadReply, or _Stop.
@@ -661,9 +717,7 @@ class _Run:
             raw = self.t.receive(contract, self.clock() + contract.deadline_s)
         reply = raw.decode("ascii", errors="backslashreplace")
         if wire.removeprefix(":").upper() == IDN_Q:
-            fields = reply.split(",", 3)
-            if len(fields) >= 3:
-                self.redact.add(fields[2].strip())
+            self.redact.learn_idn(reply)
         return reply
 
     def _ask(self, wire: str, contract: ReplyContract = LINE) -> str:
@@ -1174,7 +1228,8 @@ class _Run:
         self._emit("stopped", reason=reason)
 
     def _hand_back(self) -> None:
-        """Return an identified supply to local when its transport is usable."""
+        """Return an identified supply to local when its transport is usable.
+        Never raises an Exception."""
         if (
             not self.identity_accepted
             or self.gone
@@ -1184,7 +1239,7 @@ class _Run:
             return
         try:
             self._send(LOCAL)
-        except (_Stop, _Inconclusive) as error:  # the stop is recorded already
+        except Exception as error:  # noqa: BLE001 - record any failed hand-back
             self.result["local_failed"] = str(error)
         else:
             self.in_remote = False
@@ -1197,7 +1252,7 @@ class _Run:
         if self.emit is None:
             return
         try:
-            self.emit(self.redact.value({"event": event, **fields}))
+            self.emit({"event": event, **fields})
         except Exception as error:  # noqa: BLE001 - the caller's code, recorded
             self.result["report_failures"].append(f"{event}: {error!r}")
             self.emit = None
@@ -1400,24 +1455,26 @@ def _summary(records: list[dict]) -> dict[str, list[str]]:
 # The command line
 
 
-def dry_run(items: list[ProbeItem], firmware: str | None = None) -> str:
+def dry_run(
+    items: list[ProbeItem], firmware: str | None = None, layout: Layout = LAYOUT_2230
+) -> str:
     """Every message a run sends, in order, with what it expects and how it recovers.
-    The serial ``*IDN?`` must read is the bench file's, which a dry run doesn't read."""
+    The serial ``*IDN?`` must read is the bench file's."""
     recover = (
         f"USBTMC clear, then {IDN_Q} must match again, {OUTPUT_Q} must read 0 and"
         f" {MEASURE_ALL} every channel within {PROBE_OFF_VOLTS} V of 0, then {REMOTE} and"
         f" {ERROR_Q} until 0; if any of that fails: stop ({UNCERTAIN})"
     )
     lines = [
-        "Keithley 2220/2230 probe: dry run. Nothing is opened.",
-        "This shows the three-channel plan.",
+        "Keithley 2220/2230 probe: dry run. No device is opened.",
+        f"This shows the {layout.name} plan.",
         *([f"Report firmware annotation: {firmware}"] if firmware is not None else []),
         "",
         "Before the items (local mode):",
         (
             f"  {IDN_Q}: must name a model and maker from the driver table,"
             " <the unit's instrument_serial> and a firmware version. The model's"
-            " channels must match the bench file's layout; else stop"
+            " channels must match the bench file's layout; else stop, nothing more sent"
         ),
         f"  {OUTPUT_Q}: must read 0 ({OUTPUTS_ON}); else stop, nothing more sent",
         (
@@ -1551,14 +1608,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="print what a run sends; read no bench file, open nothing",
+        help="print what a run sends using --config if given; open no device",
     )
     parser.add_argument(
         "--config",
         type=Path,
         metavar="PATH",
-        default=DEFAULT_CONFIG,
-        help="the bench file that names the supply (default: %(default)s)",
+        help=f"the bench file that names the supply (default: {DEFAULT_CONFIG})",
     )
     parser.add_argument(
         "--unit",
@@ -1585,33 +1641,37 @@ def main(argv: list[str] | None = None) -> int:
         " in the working directory)",
     )
     args = parser.parse_args(argv)
+    redact = _SerialRedactor(keep_serials=args.keep_serials)
     try:
         catalog = load_catalog(CATALOG_PATH)
     except ConfigError as error:
-        _say(f"probe: {error}")
+        _say(f"probe: {error}", redact)
         return 1
-    if args.dry_run:
-        print(dry_run(plan_probe(catalog), args.firmware), end="")
-        return 0
 
-    config_path = args.config.expanduser()
-    try:
-        unit = choose_unit(load_bench(config_path), args.unit)
-    except ConfigError as error:
-        text = str(error)
-        where = "" if text.startswith(str(config_path)) else f"{config_path}: "
-        _say(f"probe: {where}{text}")
-        return 1
-    layout = layout_for(unit.limits)
-    usb_serial = unit.usb_serial
-    redact = _SerialRedactor(
-        usb_serial, unit.instrument_serial, keep_serials=args.keep_serials
-    )
-    if layout is None:
-        _say(redact.text(f"probe: {config_path}: unit {unit.name}: {NO_LAYOUT}"))
-        return 1
-    identity = Identity(usb_serial, unit.instrument_serial, layout)
+    identity = None
+    layout = LAYOUT_2230
+    if not args.dry_run or args.config is not None:
+        config_path = (args.config or DEFAULT_CONFIG).expanduser()
+        try:
+            unit = choose_unit(load_bench(config_path), args.unit)
+        except ConfigError as error:
+            text = str(error)
+            where = "" if text.startswith(str(config_path)) else f"{config_path}: "
+            _say(f"probe: {where}{text}", redact)
+            return 1
+        redact.add(unit.usb_serial)
+        redact.add(unit.instrument_serial)
+        layout = layout_for(unit.limits)
+        if layout is None:
+            _say(f"probe: {config_path}: unit {unit.name}: {NO_LAYOUT}", redact)
+            return 1
+        identity = Identity(unit.usb_serial, unit.instrument_serial, layout)
     items = plan_probe(catalog, layout)
+    if args.dry_run:
+        print(redact.text(dry_run(items, args.firmware, layout)), end="")
+        return 0
+    assert identity is not None
+    usb_serial = identity.usb_serial
 
     started = datetime.now(UTC)
     path = args.report or Path(f"probe-2230-{started:%Y%m%dT%H%M%SZ}.json")
@@ -1619,25 +1679,24 @@ def main(argv: list[str] | None = None) -> int:
         node = find_usbtmc(VID, PIDS, usb_serial)
         if node is None:
             _say(
-                redact.text(
-                    f"probe: unit {unit.name}'s supply ({VID}:{'/'.join(PIDS)}, serial"
-                    f" {usb_serial}) was not found"
-                )
+                f"probe: unit {unit.name}'s supply ({VID}:{'/'.join(PIDS)}, serial"
+                f" {usb_serial}) was not found",
+                redact,
             )
             return 1
         caps = interface_caps(node)
         transport = open_usbtmc(VID, PIDS, usb_serial, StbMode.NONE)
         if transport.usb_path != node.usb_path:
-            _say("probe: the supply re-enumerated while it was found")
+            _say("probe: the supply re-enumerated while it was found", redact)
             return 1
         transport.open()
     except (DiscoveryError, TransportError, OSError) as error:
-        _say(redact.text(f"probe: {error}"))
+        _say(f"probe: {error}", redact)
         return 1
 
     def progress(record: dict) -> None:
         # A failure here (a dropped ssh link) is recorded by the run, not raised.
-        print(json.dumps(record), file=sys.stderr, flush=True)
+        print(json.dumps(redact.value(record)), file=sys.stderr, flush=True)
 
     report: dict[str, Any] = {
         "probe": DRIVER,
@@ -1656,14 +1715,14 @@ def main(argv: list[str] | None = None) -> int:
             identity=identity,
             catalog=catalog,
             result=report,
-            keep_serials=args.keep_serials,
+            redact=redact,
         )
     except KeyboardInterrupt:
         interrupted = True  # the run has handed the panel back if it could
     finally:
         transport.close()
     written = _write_report(path, report, redact)
-    _print_report(report)
+    _print_report(report, redact)
     if interrupted:
         return 130
     return 0 if report["complete"] and written else 1
@@ -1686,24 +1745,25 @@ def _write_stream(text: str, stream: TextIO | None) -> None:
         pass
 
 
-def _say(text: str) -> None:
-    _write_stream(text + "\n", sys.stderr)
+def _say(text: str, redact: _SerialRedactor) -> None:
+    _write_stream(redact.text(text) + "\n", sys.stderr)
 
 
 def _write_report(path: Path, report: dict, redact: _SerialRedactor) -> bool:
     try:
-        path.write_text(json.dumps(report, indent=2) + "\n")
+        path.write_text(json.dumps(redact.value(report), indent=2) + "\n")
     except OSError as error:
         target = report["report_file"]
-        reason = redact.text(error.strerror or type(error).__name__)
-        _say(f"probe: couldn't write the report to {target}: {reason}")
+        reason = error.strerror or type(error).__name__
+        _say(f"probe: couldn't write the report to {target}: {reason}", redact)
         return False
-    _say(json.dumps({"event": "report_written", "path": report["report_file"]}))
+    record = {"event": "report_written", "path": report["report_file"]}
+    _write_stream(json.dumps(redact.value(record)) + "\n", sys.stderr)
     return True
 
 
-def _print_report(report: dict) -> None:
-    _write_stream(json.dumps(report, indent=2) + "\n", sys.stdout)
+def _print_report(report: dict, redact: _SerialRedactor) -> None:
+    _write_stream(json.dumps(redact.value(report), indent=2) + "\n", sys.stdout)
 
 
 if __name__ == "__main__":

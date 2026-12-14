@@ -21,7 +21,7 @@ from beamfind.catalog.scpi import parse, render
 from beamfind.config import load_bench
 from beamfind.daemon import DEFAULT_CONFIG
 from beamfind.effects import Effect
-from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.instruments.keithley2230 import LAYOUT_2220, Keithley2230
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import DeviceGone
@@ -42,6 +42,7 @@ FIRMWARE = min(CHECKED)
 IDN = f"Keithley instruments, 2230-30-1, {SERIAL}, {FIRMWARE}"
 IDENTITY = probe.Identity(usb_serial=USB_SERIAL, serial=SERIAL)
 OTHER_SERIAL = "other-serial"
+NEAR_MISS_SERIAL = "1234568"
 CAPS = {
     "usb488_interface_capabilities": 4,
     "usb488_device_capabilities": 15,
@@ -238,7 +239,7 @@ def run(transport, clock, items, callback=None, **kwargs):
     return report, events
 
 
-def make_run(transport, clock):
+def make_run(transport, clock, *, identity=IDENTITY):
     """A probe run with an accepted identity, for testing the wire check."""
     run = probe._Run(
         transport,
@@ -247,7 +248,8 @@ def make_run(transport, clock):
         clock.monotonic,
         clock.sleep,
         catalog(),
-        IDENTITY,
+        identity,
+        redact=probe._SerialRedactor(keep_serials=False),
     )
     run.identity_accepted = True
     return run
@@ -271,6 +273,25 @@ def outcome(report, wire, channel=None):
 
 
 # The plan: what the probe may send
+
+
+def test_plan_rejects_a_non_channel_infix(cat):
+    data = cat.model_dump()
+    data["entries"].append(
+        {
+            "id": "example.slot",
+            "header": "SLOT<x>?",
+            "page": "example",
+            "group": "Example",
+            "description": "Read a slot by index.",
+            "pattern": "SLOT<x>",
+            "infixes": {"x": [1, 3]},
+            "query": {"wire": "SLOT{x}?", "effect": "PASSIVE", "reply": "line"},
+        }
+    )
+    catalog_with_slots = type(cat).model_validate(data)
+    with pytest.raises(AssertionError, match="example.slot.*channel infix"):
+        probe.plan_probe(catalog_with_slots, LAYOUT_2220)
 
 
 def test_plan_excludes_self_test_and_energizing_sets(cat, plan):
@@ -448,7 +469,7 @@ def test_expect(expect, reply, good):
     assert probe.matches(expect, reply) is good
 
 
-def test_dry_run_opens_nothing(monkeypatch, capsys, tmp_path):
+def test_dry_run_opens_nothing(monkeypatch, capsys):
     """It needs no bench file: it reads none, and opens nothing."""
 
     def opened(*args, **kwargs):
@@ -456,8 +477,7 @@ def test_dry_run_opens_nothing(monkeypatch, capsys, tmp_path):
 
     for name in ("open_usbtmc", "find_usbtmc", "interface_caps", "load_bench"):
         monkeypatch.setattr(probe, name, opened)
-    missing = tmp_path / "no-bench.toml"
-    assert probe.main(["--dry-run", "--config", str(missing)]) == 0
+    assert probe.main(["--dry-run"]) == 0
     out = capsys.readouterr().out
     for text in (
         "MEASURE:VOLTAGE? CH1",
@@ -469,6 +489,8 @@ def test_dry_run_opens_nothing(monkeypatch, capsys, tmp_path):
         probe.UNCERTAIN,
         "<the unit's instrument_serial>",
         "the bench file's layout",
+        "three-channel plan",
+        "channels must match the bench file's layout; else stop, nothing more sent",
     ):
         assert text in out
     assert "*TST?" not in out
@@ -478,6 +500,17 @@ def test_dry_run_opens_nothing(monkeypatch, capsys, tmp_path):
 def test_dry_run_names_the_firmware_asked_for(capsys):
     assert probe.main(["--dry-run", "--firmware", "9.99-9.99"]) == 0
     assert "Report firmware annotation: 9.99-9.99" in capsys.readouterr().out
+
+
+def test_dry_run_uses_the_bench_layout(monkeypatch, capsys, tmp_path):
+    nothing_opened(monkeypatch)
+    config = bench_file(tmp_path, two_channels=True)
+    assert probe.main(["--dry-run", "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert "two-channel plan" in out
+    assert "MEASURE:VOLTAGE? CH2" in out
+    assert "CH3" not in out
+    assert "ISUMMARY3" not in out
 
 
 # A run: preconditions
@@ -495,6 +528,7 @@ def test_refuses_when_output_on(plan):
     "idn",
     [
         f"Keithley instruments, 2230-30-1, {OTHER_SERIAL}, {FIRMWARE}",
+        f"Keithley instruments, 2230-30-1, {NEAR_MISS_SERIAL}, {FIRMWARE}",
         f"Keithley instruments, 2230-30-1, {SERIAL}, ",
         f"Keithley instruments, 2231A-30-3, {SERIAL}, {FIRMWARE}",
         f"Tektronix, 2230-30-1, {SERIAL}, {FIRMWARE}",
@@ -506,6 +540,19 @@ def test_wrong_identity_stops(plan, idn):
     report, _ = run(transport, clock, plan)
     assert "identity" in report["stopped"]
     assert dev.sent() == ["*IDN?"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["0.000, 0.000, 0.000", "0.000, 0.000, 0.000, 0.000", "A, B, stale, C, D"],
+)
+def test_misframed_identity_does_not_supply_a_serial(plan, reply):
+    transport, dev, clock = rig(idn=reply)
+    report, events = run(transport, clock, plan)
+    assert dev.sent() == ["*IDN?"]
+    assert report["identity"]["matches"] is False
+    assert report["identity"]["reply"] == reply
+    assert events[0]["reply"] == reply
 
 
 def test_identity_finds_the_model_in_the_drivers_table(plan):
@@ -1332,6 +1379,36 @@ def test_send_allows_catalog_forms(wire):
     assert dev.sent() == [wire]
 
 
+def test_send_refuses_ch3_with_a_2220_identity():
+    transport, dev, clock = rig()
+    identity = probe.Identity(USB_SERIAL, SERIAL, LAYOUT_2220)
+    run = make_run(transport, clock, identity=identity)
+    with pytest.raises(probe._Stop, match="CH3 is outside the two-channel layout"):
+        run._send("MEASURE:VOLTAGE? CH3")
+    assert dev.sent() == []
+
+
+def test_send_refuses_remote_without_accepted_identity():
+    transport, dev, clock = rig()
+    run = make_run(transport, clock)
+    run.identity_accepted = False
+    with pytest.raises(probe._Stop, match="identity hasn't been accepted"):
+        run._send("SYSTEM:REMOTE")
+    assert dev.sent() == []
+
+
+def test_hand_back_does_not_attempt_local_without_accepted_identity():
+    transport, dev, clock = rig()
+    run = make_run(transport, clock)
+    run.identity_accepted = False
+    run.in_remote = True
+    run._hand_back()
+    assert dev.sent() == []
+    assert not run.result["local"]
+    # If hand-back calls _send anyway, the send gate records a failed attempt.
+    assert "local_failed" not in run.result
+
+
 # Review round 1: always hand back, always report
 
 
@@ -1361,6 +1438,20 @@ def test_a_failing_report_callback_is_recorded_not_raised(plan, after):
     assert len(callback.records) == after + 1  # not called again once it failed
     assert dev.sent()[-2:] == ["SYSTEM:LOCAL", "SYSTEM:ERROR?"]
     assert not dev.remote
+
+
+def test_hand_back_records_a_failure_setting_the_write_timeout(monkeypatch):
+    transport, dev, clock = rig()
+    run = make_run(transport, clock)
+    run.in_remote = True
+
+    def fail_timeout(self, ms):
+        raise OSError(5, "test timeout setup failure")
+
+    monkeypatch.setattr(SimKernelPort, "set_timeout", fail_timeout)
+    run._hand_back()
+    assert dev.sent() == []
+    assert "test timeout setup failure" in run.result["local_failed"]
 
 
 @pytest.mark.parametrize("after", [5, 40])
@@ -1612,7 +1703,23 @@ def test_the_probe_runs_on_a_2220(monkeypatch, capsys, tmp_path):
     assert selection["expect"] == "CH1|CH2"
 
 
-@pytest.mark.parametrize("scenario", ["success", "identity-refused", "cleared"])
+def test_the_probe_refuses_a_2230_on_a_two_channel_bench(monkeypatch, capsys, tmp_path):
+    dev = simulated_bench(monkeypatch)
+    config = bench_file(tmp_path, two_channels=True)
+    path = tmp_path / "probe.json"
+    assert probe.main(["--config", str(config), "--report", str(path)]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert dev.sent() == ["*IDN?"]
+    assert report["identity"]["matches"] is False
+    assert (
+        "2230-30-1's layout has CH1, CH2, CH3; the bench file names CH1, CH2"
+        in (report["stopped"])
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario", ["success", "identity-refused", "near-miss", "cleared"]
+)
 @pytest.mark.parametrize("keep_serials", [False, True], ids=["default", "keep"])
 def test_the_probe_blanks_serials_by_default(
     monkeypatch, capsys, tmp_path, scenario, keep_serials
@@ -1621,8 +1728,12 @@ def test_the_probe_blanks_serials_by_default(
     dev = simulated_bench(monkeypatch)
     detail = f'-113,"test detail for {SERIAL} on USB {usb_serial}"'
     dev.errors.append(detail)
-    if scenario == "identity-refused":
-        dev.idn = IDN.replace(SERIAL, OTHER_SERIAL)
+    refused_serial = {
+        "identity-refused": OTHER_SERIAL,
+        "near-miss": NEAR_MISS_SERIAL,
+    }.get(scenario)
+    if refused_serial is not None:
+        dev.idn = IDN.replace(SERIAL, refused_serial)
     if scenario == "cleared":
         dev.unanswered.add("SYSTEM:VERSION?")
         dev.on_clear = lambda d: d.errors.append(detail)
@@ -1631,15 +1742,15 @@ def test_the_probe_blanks_serials_by_default(
     args = ["--config", str(config), "--report", str(path)]
     if keep_serials:
         args.append("--keep-serials")
-    assert probe.main(args) == (1 if scenario == "identity-refused" else 0)
+    assert probe.main(args) == (1 if refused_serial is not None else 0)
     out, err = capsys.readouterr()
     saved = path.read_text()
     report = json.loads(out)
     events = [json.loads(line) for line in err.splitlines()]
     assert json.loads(saved) == report
-    if scenario == "identity-refused":
+    if refused_serial is not None:
         assert "wrong identity" in report["stopped"]
-        serials = (SERIAL, usb_serial, OTHER_SERIAL)
+        serials = (SERIAL, usb_serial, refused_serial)
     else:
         assert report["complete"]
         serials = (SERIAL, usb_serial)
@@ -1687,6 +1798,25 @@ def test_main_writes_the_report_to_a_file(monkeypatch, capsys, tmp_path):
     assert json.loads(path.read_text()) == json.loads(out)
     assert json.loads(out)["report_file"] == str(path)
     assert str(path) in err
+
+
+def test_main_redacts_a_report_write_failure(monkeypatch, capsys, tmp_path):
+    simulated_bench(monkeypatch)
+    usb_serial = "7654321"
+    config = bench_file(tmp_path, usb_serial=usb_serial)
+    path = tmp_path / f"{SERIAL}.json"
+
+    def fail_write(self, text):
+        assert self == path
+        raise OSError(5, f"test detail for USB {usb_serial}")
+
+    monkeypatch.setattr(Path, "write_text", fail_write)
+    assert probe.main(["--config", str(config), "--report", str(path)]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out)["complete"]
+    assert "couldn't write the report to" in err
+    assert "test detail for USB <serial>" in err
+    assert SERIAL not in err and usb_serial not in err
 
 
 def test_main_default_report_file_is_in_the_working_directory(
@@ -1749,6 +1879,42 @@ def test_main_interrupted_writes_the_report(monkeypatch, tmp_path):
     assert "interrupted" in report["stopped"]
     assert dev.sent()[-1] == "SYSTEM:LOCAL"
     assert not dev.remote
+
+
+@pytest.mark.parametrize("keep_serials", [False, True], ids=["default", "keep"])
+def test_main_redacts_the_report_after_a_second_interrupt(
+    monkeypatch, capsys, tmp_path, keep_serials
+):
+    dev = simulated_bench(monkeypatch)
+    usb_serial = "7654321"
+    stderr = BrokenStream(KeyboardInterrupt("first interrupt"), after=10, once=True)
+    monkeypatch.setattr(sys, "stderr", stderr)
+
+    def interrupt_hand_back(d, wire):
+        if wire == "SYSTEM:LOCAL":
+            raise KeyboardInterrupt("second interrupt")
+
+    dev.on_message = interrupt_hand_back
+    path = tmp_path / f"{SERIAL}-{usb_serial}.json"
+    config = bench_file(tmp_path, usb_serial=usb_serial)
+    args = ["--config", str(config), "--report", str(path)]
+    if keep_serials:
+        args.append("--keep-serials")
+    assert probe.main(args) == 130
+    assert stderr.raised == 1
+    assert dev.sent()[-1] == "SYSTEM:LOCAL"
+    out = capsys.readouterr().out
+    saved = path.read_text()
+    report = json.loads(out)
+    assert "first interrupt" in report["stopped"]
+    assert json.loads(saved) == report
+    for sink, record in (
+        ("file", saved),
+        ("stdout", out),
+        ("stderr", "".join(stderr.written)),
+    ):
+        for serial in (SERIAL, usb_serial):
+            assert (serial in record) is keep_serials, f"{sink}: {serial}"
 
 
 def test_the_status_byte_checks_voltage_reading_is_checked_too(plan):
