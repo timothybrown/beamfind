@@ -56,22 +56,20 @@ newline, enforced while reading (the reader's limit is ``MAX_LINE + 1``):
 **A goodbye**, ``{"beamfind_bye": {"session_token": <uuid4>}}``, counts only on a
 connection that sent a hello, and only with that hello's token: it ends the
 session's grant and leases at once (``arming.revoke_session``,
-``leases.session_ended``), the App forgets its stimulus stamps (``forget_writes``),
-and it is the last line read. A request that came just before it may still be
-running then, so once every handler of the connection has ended the grant is
-revoked again: a ``bench_arm`` that came with the goodbye leaves no grant (review
-round 1). The lease manager refuses such a request's leases itself. Any other
-goodbye is ignored and logged.
+``leases.session_ended``) and is the last line read. A request that came just before
+it may still be running then, so once every handler of the connection has ended the
+grant is revoked again: a ``bench_arm`` that came with the goodbye leaves no grant
+(review round 1). The lease manager refuses such a request's leases itself. Any
+other goodbye is ignored and logged.
 
 **On a close without a goodbye** the lease manager records it (``connection_closed``,
 whose grace ends the session's leases), and the session's grace timer starts: after
-``GRACE_S`` it ends the session's grant, and the App forgets its stimulus stamps,
-unless the lease manager says a connection of the session is open by then. The
-lease manager is the one record of a session's connections: the timer asks it when
-it fires and keeps no count of its own. A session has at most one timer: a
-reconnection cancels it, and a later close replaces it; a timer that was replaced
-while it asked does nothing. A timer that fails is logged and ends the session's
-grant (failing closed), and nothing else.
+``GRACE_S`` it ends the session's grant unless the lease manager says a connection
+of the session is open by then. The lease manager is the one record of a session's
+connections: the timer asks it when it fires and keeps no count of its own. A
+session has at most one timer: a reconnection cancels it, and a later close
+replaces it; a timer that was replaced while it asked does nothing. A timer that
+fails is logged and ends the session's grant (failing closed), and nothing else.
 
 **Tokens are never logged, shown or answered.** Sessions appear in the log by
 ``public_id``, and connections by their own IDs.
@@ -476,7 +474,6 @@ class _Graces:
             log.debug("session %s: a connection is open; its grant stays", session_id)
             return
         self._app.arming.revoke_session(token)
-        self._app.forget_writes(token)
         log.debug("session %s: its grace ended; its grant (if any) ended", session_id)
 
 
@@ -835,7 +832,6 @@ class _Framing:
             # Its close is then recorded as any other's, and its grace ends the rest.
             log.exception("session %s: couldn't end its leases", info.public_id)
             return
-        app.forget_writes(info.token)
         self.said_bye = True
         log.info(
             "session %s said goodbye on connection %s: its leases and grant ended",

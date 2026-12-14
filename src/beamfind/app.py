@@ -45,13 +45,12 @@ App is built once, before the first is accepted (Design 5.1).
   on ``wall``: the moment just before its last counted write, whether or not it
   committed. ``last_write_elsewhere`` finds the newest on units other than the one
   asking. Each session keeps only its newest stamp on each unit, in memory: that is
-  exact for the lookup, and bounded by the units. ``forget_writes`` drops them when
-  the session ends (the connection layer calls it at the goodbye, and when the
-  grace after its last connection ends); a restart forgets them all. Either also
-  ends the session's arms, with its leases. A call's stamp is there only once it
-  ends, so ``admit`` also records each admitted call as running, bench_safe's
-  included, and ``finished`` clears that as it keeps the stamp, under one lock:
-  ``running_elsewhere`` names the session's calls still running on other units.
+  exact for the lookup, and bounded by the units. They stay for the service's life,
+  a few hundred bytes for each session seen, and a restart forgets them. A call's
+  stamp is there only once it ends, so ``admit`` also records each admitted call as
+  running, bench_safe's included, and ``finished`` clears that as it keeps the
+  stamp, under one lock: ``running_elsewhere`` names the session's calls still
+  running on other units.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -610,13 +609,6 @@ class App:
                 for (session, other), label in self._running.items()
                 if session == key and other != unit
             )
-
-    def forget_writes(self, session: str) -> None:
-        """The session has ended: forget its stimulus stamps. A call of its still
-        running stays named until it finishes. In memory; it never raises for a
-        token it doesn't know."""
-        with self._writes_lock:
-            self._writes.pop(_session_hash(session), None)
 
     def on_generation(self, unit: str, generation: int) -> None:
         """A new connection to ``unit``: end the grants covering it, and refuse a
