@@ -16,8 +16,9 @@ the probe refuses and opens nothing). It opens the USBTMC device with the unit's
 model in that table, the unit's ``instrument_serial``, and a firmware version. The
 model's channels must match the unit's bench-file limits. ``--firmware VERSION``
 adds a report annotation alongside the firmware read from ``*IDN?``. ``--dry-run``
-uses the selected unit's layout when given ``--config`` and shows the three-channel
-plan by default.
+uses the selected unit's layout when given ``--config`` or ``--unit`` (with
+``--unit`` alone, from the default bench file) and shows the three-channel plan
+otherwise.
 
 A run writes its report as JSON to a file (``--report``; by default
 ``probe-2230-<UTC time>.json`` in the working directory) and to stdout, and each record
@@ -378,9 +379,8 @@ def plan_probe(catalog: Catalog, layout: Layout = LAYOUT_2230) -> list[ProbeItem
                 r"\.(?:condition|enable|event)",
                 entry.id,
             )
-            assert summary and entry.infixes == {"x": (1, len(LAYOUT_2230.channels))}, (
-                f"{entry.id}: the probe expects a channel infix"
-            )
+            if not (summary and entry.infixes == {"x": (1, len(LAYOUT_2230.channels))}):
+                raise ValueError(f"{entry.id}: the probe expects a channel infix")
         form = entry.query
         if form is None or entry.refused is not None or form.refused is not None:
             continue
@@ -1608,7 +1608,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="print what a run sends using --config if given; open no device",
+        help="print what a run sends, for the bench file's unit if --config or --unit"
+        " is given; open no device",
     )
     parser.add_argument(
         "--config",
@@ -1650,7 +1651,7 @@ def main(argv: list[str] | None = None) -> int:
 
     identity = None
     layout = LAYOUT_2230
-    if not args.dry_run or args.config is not None:
+    if not args.dry_run or args.config is not None or args.unit is not None:
         config_path = (args.config or DEFAULT_CONFIG).expanduser()
         try:
             unit = choose_unit(load_bench(config_path), args.unit)

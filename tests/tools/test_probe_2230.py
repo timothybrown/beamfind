@@ -290,7 +290,7 @@ def test_plan_rejects_a_non_channel_infix(cat):
         }
     )
     catalog_with_slots = type(cat).model_validate(data)
-    with pytest.raises(AssertionError, match="example.slot.*channel infix"):
+    with pytest.raises(ValueError, match="example.slot.*channel infix"):
         probe.plan_probe(catalog_with_slots, LAYOUT_2220)
 
 
@@ -506,6 +506,23 @@ def test_dry_run_uses_the_bench_layout(monkeypatch, capsys, tmp_path):
     nothing_opened(monkeypatch)
     config = bench_file(tmp_path, two_channels=True)
     assert probe.main(["--dry-run", "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert "two-channel plan" in out
+    assert "MEASURE:VOLTAGE? CH2" in out
+    assert "CH3" not in out
+    assert "ISUMMARY3" not in out
+
+
+def test_dry_run_reads_the_default_bench_file_for_a_named_unit(
+    monkeypatch, capsys, tmp_path
+):
+    """``--unit`` names a unit in the bench file, so a dry run with it reads the
+    default bench file and shows that unit's plan, here a 2220's."""
+    nothing_opened(monkeypatch)
+    monkeypatch.setattr(
+        probe, "DEFAULT_CONFIG", bench_file(tmp_path, two_channels=True)
+    )
+    assert probe.main(["--dry-run", "--unit", "supply"]) == 0
     out = capsys.readouterr().out
     assert "two-channel plan" in out
     assert "MEASURE:VOLTAGE? CH2" in out
