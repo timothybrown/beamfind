@@ -34,15 +34,16 @@ TRIGGERS = (
     "triggered levels aren't available in this version: a trigger applies staged"
     " values that the approval prompt can't show"
 )
+# The PON and POSetup texts as the Output Recall task revised them: never sent on
+# any model, with the bench's reason, and neither promises power-up off, which holds
+# only while Output Recall is off (bench 2026-12-13).
 PON = (
-    "not implemented on fw 1.15-1.03: OUTPUT:PON?, OUTP:PON? and"
-    " SOURCE:OUTPUT:PON:STATE? get no reply and error 170 (probe 2026-12-10);"
-    " the 2230-30-1 always powers up with its outputs off"
+    "never sent on any model: on fw 1.15-1.03, OUTPUT:PON?, OUTP:PON? and"
+    " SOURCE:OUTPUT:PON:STATE? went unanswered with error 170 (probe 2026-12-10);"
+    " the supply powers up with its outputs off only while Output Recall is off,"
+    " which Beamfind can't read"
 )
-POSETUP = (
-    "SYSTem:POSetup is read and reported, never changed; the 2230-30-1 always powers"
-    " up with its outputs off"
-)
+POSETUP = "never sent on any model: SYSTem:POSetup is read and reported, never changed"
 SAV = "use supply_setup_save"
 RCL = (
     "recall restores saved setpoints, limits and timers that the approval prompt"

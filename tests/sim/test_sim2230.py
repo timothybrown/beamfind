@@ -29,7 +29,12 @@ from conftest import FakeClock
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import render
 from beamfind.sim import keithley2230
-from beamfind.sim.keithley2230 import SIM_ASSUMPTIONS, Sim2230, Transition
+from beamfind.sim.keithley2230 import (
+    SAVE_DELAY_S,
+    SIM_ASSUMPTIONS,
+    Sim2230,
+    Transition,
+)
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -1722,12 +1727,14 @@ def test_a_power_cycle_drops_a_held_message(monkeypatch):
     sim = bench.sim
     bench.remote()
     sim.panel_enable("CH1", True)
+    bench.clock.now += SAVE_DELAY_S + 0.5  # the enable saved: only the message is lost
     release = sim.hold_next("OUTPUT ON")
     writer = write_held(bench, "OUTPUT ON")
     sim.power_cycle()
     release.set()
     writer.join(5)
     assert sim.master is False
+    assert sim.channels["CH1"].enabled is True
     assert sim.errors == []
     assert kills == []
     bench.transport = bench.reopen()
@@ -1789,12 +1796,13 @@ def test_kill_after_writes_the_state_then_kills(tmp_path, monkeypatch):
 
 
 def test_power_cycle_leaves_every_output_off_unless_output_recall(bench):
-    # Ruling R45, the owner's statement of 2026-12-10: the 2230-30-1 on the bench
-    # has no Output Recall setting and always powers up with its outputs off. So
-    # output_recall defaults to False; True models the other branch (user manual p.
-    # 20: On restores the output state), which this unit doesn't have. Brief: remote
-    # off, selection CH1, error queue empty; ruling R17: a power cycle is a new
-    # connection.
+    # Instruments: with Output Recall off, its factory default and the bench unit's
+    # setting, a power cycle brought the 2230-30-1 back with every output off
+    # (2026-12-11 16:50Z), so output_recall defaults to False. With it on, outputs
+    # that were on came back on (by hand, 2026-12-13; user manual p. 20). Brief:
+    # remote off, selection CH1, error queue empty; ruling R17: a power cycle is a
+    # new connection. The clock passes SAVE_DELAY_S before each power cycle, so the
+    # sim has saved the state it restores (the save delay is the next tests' point).
     sim = bench.sim
     assert sim.output_recall is False
     bench.turn_on("CH1", "CH3")
@@ -1803,11 +1811,12 @@ def test_power_cycle_leaves_every_output_off_unless_output_recall(bench):
     old = bench.port()
     sim.handle(b"*IDN?\n")
     sim.stalled = True
-    sim.transitions.clear()
+    bench.clock.now += SAVE_DELAY_S + 0.5
+    since = len(sim.transitions)
     sim.power_cycle()
     assert sim.master is False
     assert sim.live() == set()
-    assert {t.origin for t in sim.transitions} == {"power"}
+    assert {t.origin for t in sim.transitions[since:]} == {"power"}
     assert (sim.remote, sim.selected, sim.errors) == (False, "CH1", [])
     assert sim.stalled is False
     assert no_reply(sim)
@@ -1818,34 +1827,157 @@ def test_power_cycle_leaves_every_output_off_unless_output_recall(bench):
     sim.panel_enable("CH3", False)
     sim.panel_press_output()
     assert sim.live() == {"CH1"}
-    sim.output_recall = True  # the other branch
-    sim.transitions.clear()
+    sim.output_recall = True  # the bench unit's other setting
+    bench.clock.now += SAVE_DELAY_S + 0.5
+    since = len(sim.transitions)
     sim.power_cycle()
     assert sim.live() == {"CH1"}
     assert sim.master is True
-    assert any(t.origin == "power" for t in sim.transitions)
-    assert {t.origin for t in sim.transitions} == {"power"}
+    assert {t.origin for t in sim.transitions[since:]} == {"power"}
+    restored = [t for t in sim.transitions[since:] if t.field == "live" and t.new]
+    assert [t.channel for t in restored] == ["CH1"]
     assert sim.gone is False
 
 
-def test_power_cycle_recall_starts_no_timer():
-    # Test-only recall branch, outside the observed no-recall case (R45).
+def test_power_cycle_recall_restarts_the_timer():
+    # Instruments, Output Recall on by hand (2026-12-13): a restored output's timer
+    # runs, and turned it off 5 s after power-up. Whether its count starts afresh or
+    # carries on isn't settled; the sim starts it afresh at power-up, the later of
+    # the two deadlines (SIM_ASSUMPTIONS: saved outputs at power-up). CH1 has been
+    # live 3 s here, so carrying on would turn it off 2 s after power-up.
     bench = Bench()
     sim = bench.sim
     sim.output_recall = True
     bench.remote("CH1")
-    bench.send("OUTPUT:TIMER:DELAY 10", "OUTPUT:TIMER ON")
+    bench.send("OUTPUT:TIMER:DELAY 5", "OUTPUT:TIMER ON")
     bench.turn_on("CH1")
-    bench.clock.now += 8
+    bench.clock.now += 3
     sim.power_cycle()
+    up = bench.clock.now
     assert sim.live() == {"CH1"}
-    assert sim.channels["CH1"].timer_deadline is None
-    bench.clock.now += 20
+    assert sim.channels["CH1"].timer_deadline == up + 5
+    bench.clock.now = up + 4.9
     assert sim.live() == {"CH1"}
+    bench.clock.now = up + 5
+    assert sim.live() == set()
+    assert sim.master is False  # it was the only live channel
+    [expiry] = [t for t in sim.transitions if t.field == "live" and t.t == up + 5]
+    assert (expiry.origin, expiry.channel, expiry.new) == ("timer", "CH1", False)
+
+
+@pytest.mark.parametrize("others", [False, True])
+def test_a_channel_its_timer_turned_off_stays_off(others):
+    # Instruments, Output Recall on by hand (2026-12-13): an output its timer had
+    # turned off came back off, with the master off when it had been the only live
+    # channel, and with CH2 and CH3 back on when they had kept the master on. "Stays
+    # off" means a turn-off older than SAVE_DELAY_S; a newer one comes back
+    # (test_a_turn_off_within_the_save_delay_comes_back).
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = True
+    bench.remote("CH1")
+    bench.send("OUTPUT:TIMER:DELAY 5", "OUTPUT:TIMER ON")
+    channels = ("CH1", "CH2", "CH3") if others else ("CH1",)
+    bench.turn_on(*channels)
+    assert sim.live() == set(channels)
+    bench.clock.now += 5
+    assert sim.live() == set(channels) - {"CH1"}
+    bench.clock.now += SAVE_DELAY_S + 0.5
+    sim.power_cycle()
+    assert sim.live() == set(channels) - {"CH1"}
+    assert sim.master is others
+    assert sim.channels["CH1"].enabled is True  # expiry keeps the enable
+
+
+@pytest.mark.parametrize("ago", [1.0, 2.5])
+@pytest.mark.parametrize("by", ["timer", "server"])
+def test_a_turn_off_within_the_save_delay_comes_back(by, ago):
+    # Instruments, Output Recall on by hand (2026-12-13): the unit saves its state a
+    # second or two late. Switched off straight after CH1's timer fired, it came
+    # back with CH1 on; given 1 to 2 s, with CH1 off. The sim saves it SAVE_DELAY_S
+    # (2 s) late, the stricter guess, and a remote OUTPUT OFF just as late, which the
+    # bench hasn't tried (SIM_ASSUMPTIONS: saved outputs at power-up).
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = True
+    bench.remote("CH1")
+    if by == "timer":
+        bench.send("OUTPUT:TIMER:DELAY 5", "OUTPUT:TIMER ON")
+    bench.turn_on("CH1")
+    bench.clock.now += 5
+    if by == "server":
+        bench.send("OUTPUT OFF")
+    assert sim.live() == set()
+    off = [t for t in sim.transitions if t.field == "live" and not t.new]
+    assert [(t.origin, t.channel) for t in off] == [(by, "CH1")]
+    bench.clock.now += ago
+    sim.power_cycle()
+    comes_back = ago < SAVE_DELAY_S
+    assert sim.live() == ({"CH1"} if comes_back else set())
+    assert sim.master is comes_back
+    if comes_back and by == "timer":
+        # Restored, its timer counts afresh from power-up.
+        assert sim.channels["CH1"].timer_deadline == bench.clock.now + 5
+
+
+@pytest.mark.parametrize("ago", [1.0, 2.5])
+@pytest.mark.parametrize("recall", [False, True])
+def test_settings_changed_within_the_save_delay_come_back_as_saved(recall, ago):
+    # The bench showed the save delay for the outputs only; the sim applies it to the
+    # setpoints, caps, enables and timer arming too, the stricter guess, since a
+    # change made just before the power loss, a tightened cap among them, can then
+    # be lost (SIM_ASSUMPTIONS: saved settings at power-up).
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = recall
+    bench.remote("CH1")
+    bench.send("VOLTAGE 5", "VOLTAGE:LIMIT 10", "VOLTAGE:LIMIT:STATE ON")
+    bench.turn_on("CH1")
+    bench.clock.now += 10
+    bench.send("INSTRUMENT:SELECT CH1", "VOLTAGE:LIMIT 6", "VOLTAGE 4")
+    assert (sim.channels["CH1"].vlimit, sim.channels["CH1"].volts) == (6, 4)
+    bench.clock.now += ago
+    since = len(sim.transitions)
+    sim.power_cycle()
+    kept = ago > SAVE_DELAY_S
+    ch1 = sim.channels["CH1"]
+    assert (ch1.vlimit, ch1.vlimit_on) == ((6, True) if kept else (10, True))
+    assert ch1.volts == (4 if kept else 5)
+    assert sim.live() == ({"CH1"} if recall else set())
+    if recall:
+        assert sim.measured("CH1")[0] == ch1.volts
+    restored = [t for t in sim.transitions[since:] if t.field in ("vlimit", "volts")]
+    assert {t.origin for t in restored} == ({"power"} if restored else set())
+    assert bool(restored) is not kept
+
+
+@pytest.mark.parametrize("recall", [False, True])
+def test_a_second_power_cycle_keeps_what_the_first_lost(recall):
+    # A unit that has just powered up has saved what it restored, so a second power
+    # cycle within SAVE_DELAY_S of the first brings back that, never a change the
+    # first power loss had already lost (SIM_ASSUMPTIONS: saved settings at
+    # power-up).
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = recall
+    bench.remote("CH1")
+    bench.send("VOLTAGE:LIMIT 10", "VOLTAGE:LIMIT:STATE ON")
+    bench.turn_on("CH1")
+    bench.clock.now += 10
+    bench.send("INSTRUMENT:SELECT CH1", "VOLTAGE:LIMIT 6")  # lost by the first
+    bench.clock.now += 1
+    sim.power_cycle()
+    assert sim.channels["CH1"].vlimit == 10
+    assert sim.live() == ({"CH1"} if recall else set())
+    bench.clock.now += 1.5  # the lost change is now older than SAVE_DELAY_S
+    sim.power_cycle()
+    assert sim.channels["CH1"].vlimit == 10
+    assert sim.live() == ({"CH1"} if recall else set())
 
 
 def test_rcl0_power_cycle_preserves_armed_settings(bench):
-    # Bench 2026-12-11 16:50Z: arming and caps survive, running timers do not.
+    # Bench 2026-12-11 16:50Z: arming and caps survive, running timers do not. The
+    # clock passes SAVE_DELAY_S first, so the sim has saved them.
     bench.remote("CH1")
     bench.send(
         "VOLTAGE 2",
@@ -1856,6 +1988,7 @@ def test_rcl0_power_cycle_preserves_armed_settings(bench):
         "OUTPUT:TIMER ON",
     )
     bench.turn_on("CH1")
+    bench.clock.now += SAVE_DELAY_S + 0.5
     bench.sim.power_cycle()
     bench.transport = bench.reopen()
     assert bench.ask("OUTPUT?") == "0"
@@ -1872,11 +2005,13 @@ def test_rcl0_power_cycle_preserves_armed_settings(bench):
 
 def test_power_cycle_with_posetup_rst_restores_the_default_setup(bench):
     # p. 2-47: with SYSTem:POSetup RST, a power cycle brings the supply up in its
-    # default setup (p. C-1).
+    # default setup (p. C-1). The clock passes SAVE_DELAY_S first, so the 9 V is
+    # saved and RST is what resets it.
     sim = bench.sim
     bench.remote("CH2")
     bench.send("VOLTAGE 9", "SYSTEM:POSETUP RST")
     assert bench.ask("SYSTEM:POSETUP?") == "RST"
+    bench.clock.now += SAVE_DELAY_S + 0.5
     sim.power_cycle()
     assert sim.channels["CH2"].volts == 1.0
     assert sim.posetup == "RST"
@@ -2104,7 +2239,9 @@ SETTLED_BY = {
     "Leaving combined mode at the panel:": None,
     "The front panel's actions": None,
     "A replug keeps": None,
-    "Power-on output:": "2026-12-11 16:50Z",
+    "Power-on output:": "2026-12-11 16:50Z and 2026-12-13",
+    "Saved outputs at power-up:": None,
+    "Saved settings at power-up:": None,
     "A new sim:": None,
     "Readings are exact": "2026-12-09, 2026-12-10 and 2026-12-11",
     "The USBTMC clear keeps": None,
@@ -2141,9 +2278,33 @@ def test_sim_assumptions_name_what_settles_them():
     assert found == SETTLED_BY
 
 
+def entry(opening: str) -> str:
+    [found] = [a for a in SIM_ASSUMPTIONS if a.startswith(opening)]
+    return found
+
+
 def test_power_on_output_cites_the_bench():
-    [entry] = [a for a in SIM_ASSUMPTIONS if a.startswith("Power-on output:")]
-    assert "2026-12-11 16:50Z" in entry and "every output comes up off" in entry
+    # What the bench settled keeps the Power-on output entry: every output off with
+    # Output Recall off (2026-12-11 16:50Z), and with it on, by hand (2026-12-13),
+    # the outputs restored, a restored output's timer running and an output its
+    # timer turned off staying off, the state saved 1 to 2 s late. What the sim
+    # guesses goes in the entries after it, each not yet settled: the save delay's
+    # 2 s, the stricter figure, and the restored timer counting afresh; and the
+    # settings saved just as late.
+    power_on = entry("Power-on output:")
+    assert "2026-12-11 16:50Z" in power_on and "every output comes up off" in power_on
+    assert "2026-12-13" in power_on and "Output Recall" in power_on
+    for seen in ("come back on", "timer runs", "its timer had turned off stays off"):
+        assert seen in power_on, seen
+    assert "by hand" in power_on and "1 to 2 s" in power_on
+    outputs = entry("Saved outputs at power-up:")
+    assert "2 s" in outputs and "stricter guess" in outputs
+    assert "afresh" in outputs
+    settings = entry("Saved settings at power-up:")
+    assert "2 s before the power loss" in settings and "stricter guess" in settings
+    for setting in ("setpoints", "caps", "enables", "timer arming", "tightened cap"):
+        assert setting in settings, setting
+    assert settings.endswith("Not yet settled on the bench.")
 
 
 def test_through_the_server_transport_a_wedge_is_ambiguous(bench):

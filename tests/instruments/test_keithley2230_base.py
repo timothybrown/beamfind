@@ -12,7 +12,10 @@ the design, or the bench (docs/Instruments.md).
 
 import asyncio
 import errno
+import inspect
+import json
 import math
+import re
 import threading
 import time
 from dataclasses import replace
@@ -53,7 +56,8 @@ from beamfind.instruments.keithley2230 import (
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal
-from beamfind.sim.keithley2230 import Sim2230
+from beamfind.sim import keithley2230 as sim_k2230
+from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
@@ -323,8 +327,9 @@ def test_driver_declaration():
     assert d.predicates == frozenset({"selected_channel_live", "named_channel_live"})
     # Task 10: READ_STB fails with EIO on this firmware, so replies are read blind.
     assert d.stb_mode is StbMode.NONE
-    # Ruling R45: the 2230-30-1 always powers up with its outputs off, so there is no
-    # power-on notice to give.
+    # Ruling R45: no standing notice speaks of power-on output. The unit's Output
+    # Recall setting, which Beamfind can't read, is a note once per connection
+    # instead (OUTPUT_RECALL_NOTE).
     assert not hasattr(d, "POWER_ON_NOTICE")
     # The channels and their ratings are the unit's layout (design §7).
     assert not hasattr(d, "MODEL_MAX") and not hasattr(d, "CHANNELS")
@@ -365,6 +370,57 @@ def test_tools(unit_config):
     assert not any(specs[name].marked for name in here)
     assert specs["supply_status"].read_only
     assert specs["supply_output_off"].output_model is SafeReport
+
+
+def strings(value) -> list[str]:
+    """Every string in a JSON value, keys and values."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in [*strings(k), *strings(v)]]
+    if isinstance(value, list):
+        return [s for item in value for s in strings(item)]
+    return []
+
+
+def test_no_text_promises_power_up_off(unit_config):
+    """The supply powers up with its outputs off only while its Output Recall setting
+    is off, and Beamfind can't read that setting (Instruments, 2026-12-13). So no
+    text says it always does: not the catalog, the driver's docstrings and comments,
+    its tools' descriptions and schemas, or the simulator's docstrings and comments
+    (its class docstring and its output_recall comment among them)."""
+    promise = re.compile(r"always powers? up", re.IGNORECASE)
+    texts = strings(json.loads(Keithley2230.catalog_path().read_text()))
+    texts += [inspect.getsource(k2230), inspect.getsource(sim_k2230)]
+    for spec in Keithley2230(unit_config()).tool_specs("supply"):
+        texts += [spec.title, spec.description]
+        texts += strings(spec.input_model.model_json_schema())
+        texts += strings(spec.output_model.model_json_schema())
+    found = [text for text in texts if promise.search(text)]
+    assert found == []
+
+
+def test_the_output_recall_note(unit_config):
+    """The note for each connection's first result, on every model the table lists:
+    the unit's Output Recall setting may bring outputs back on at power-up, and
+    nothing remote reads it."""
+    note = (
+        "If Output Recall is on (Menu > User Settings), outputs that were on when the"
+        " supply lost power, or were turned off a second or two before, come back on"
+        " when it powers up; Beamfind can't read that setting."
+    )
+    assert k2230.OUTPUT_RECALL_NOTE == note
+    for layout, unit in (
+        (k2230.LAYOUT_2230, unit_config()),
+        (k2230.LAYOUT_2220, unit_2220(unit_config)),
+    ):
+        driver = Keithley2230(unit)
+        for row in k2230.KEITHLEY_ROWS:
+            if row.layout is not layout:
+                continue
+            for firmware in ("1.15-1.03", "9.99-9.99"):
+                identity = Identity(row, "1234567", firmware)
+                assert driver.connection_notes(identity) == [note]
 
 
 def test_tool_inputs_are_checked(unit_config):
@@ -764,6 +820,7 @@ async def test_the_first_call_after_a_power_cycle_reopens_once(make_rig):
     rig = make_rig()
     await rig.initialize()
     generation = rig.state.generation
+    rig.clock.now += SAVE_DELAY_S + 0.5  # the caps saved: the delay isn't the point
     rig.sim.power_cycle()
     mark = len(rig.sim.received)
 
@@ -782,6 +839,7 @@ async def test_output_off_after_a_power_cycle_works_first_time(make_rig):
     await rig.initialize()
     generation = rig.state.generation
     panel_on(rig.sim, "CH1")
+    rig.clock.now += SAVE_DELAY_S + 0.5  # saved, so Output Recall brings it back
     rig.sim.power_cycle()
     assert rig.sim.live() == {"CH1"}
     mark = len(rig.sim.received)
@@ -794,6 +852,37 @@ async def test_output_off_after_a_power_cycle_works_first_time(make_rig):
     sent = rig.sent_since(mark)
     assert sent[0] == "*IDN?"
     assert sent.count("OUTPUT OFF") == 1
+
+
+async def test_open_forgets_what_this_service_turned_on(make_rig):
+    """A channel live on a new connection counts as found on, never as turned on by
+    this service: the connection that saw it turned on is gone, and a power cycle
+    with Output Recall on may have brought it back by itself. Here a wedged unit
+    gets its one reopen per call after such a power cycle, with no lost device on
+    the way to forget it."""
+    rig = make_rig()
+    rig.sim.output_recall = True
+    await rig.initialize()
+    panel_on(rig.sim, "CH1")
+    rig.state.turned_on_by = {"CH1": "op-1"}  # as supply_output_on records it
+    rig.sim.ignore_next("OUTPUT?")
+    rig.sim.ignore_next("*IDN?")
+    with pytest.raises(AmbiguousIO):
+        await rig.call("status")
+    assert rig.state.health is Health.WEDGED
+    assert rig.state.turned_on_by == {"CH1": "op-1"}  # recovery kept it
+    rig.clock.now += SAVE_DELAY_S + 0.5
+    rig.sim.power_cycle()
+    assert rig.sim.live() == {"CH1"}  # Output Recall brought it back
+    generation = rig.state.generation
+
+    status = await rig.call("status")
+
+    assert rig.state.generation == generation + 1
+    assert rig.state.health is Health.OK
+    assert rig.state.turned_on_by == {}
+    ch1 = status.channels["CH1"]
+    assert (ch1.live, ch1.found_on) == ("on", True)
 
 
 async def test_status_true_setpoints_while_panel_selects_other_channel(make_rig):

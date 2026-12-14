@@ -94,8 +94,10 @@ WIRING_2220 = {
 }
 
 
-# A notice that speaks of power-on output. Ruling R45: the 2230-30-1 has no Output
-# Recall setting and always powers up with its outputs off, so none ever does. The
+# A notice that speaks of power-on output. Ruling R45: no standing notice ever does.
+# The supply powers up with its outputs off only while its Output Recall setting is
+# off, which Beamfind can't read (bench, 2026-12-13), so the Output Recall note goes
+# in each connection's first result instead, never among the standing notices. The
 # one filter every test uses (the final review's F26: it was written three ways).
 POWER_ON_NOTICE = re.compile(r"power[- ]on|output recall|OUTPUT:PON", re.IGNORECASE)
 

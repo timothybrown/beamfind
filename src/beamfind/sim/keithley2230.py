@@ -37,6 +37,13 @@ What it models:
   ``clear_drops_outputs=True`` plays a model or firmware that turns its outputs off
   at a clear instead (SIM_ASSUMPTIONS: clears on other firmware): the master goes
   off, after the log has named what was live.
+- **Power cycles** (``power_cycle()``): every output drops, and the state the supply
+  saved comes back, as it stood ``SAVE_DELAY_S`` (2 s) before the power loss: the
+  setpoints, caps, enables and timer arming with POSetup RCL0, and, with
+  ``output_recall`` (the panel's Output Recall setting, off by default as on the
+  bench's unit), the master and each channel live then, its timer counting afresh
+  from power-up (bench 2026-12-11 16:50Z and 2026-12-13; SIM_ASSUMPTIONS: power-on
+  output, saved outputs and saved settings at power-up).
 - **READ_STB fails with EIO,** as on the bench (ruling R32), so only a driver that
   reads blind (StbMode.NONE) works against it. ``answers_read_stb=True`` makes a
   device that answers it, with MAV set once a reply is ready, for tests that need one.
@@ -103,6 +110,10 @@ DEFAULT_REPLY_DELAY_S = {"MEASURE": 0.66}
 HOLD_LIMIT_S = 10.0  # the longest a hold_next waits for its release
 STALL_S = 60  # stall_after's real-time sleep
 
+# How late the supply saves its state for a power-up: the bench saw 1 to 2 s, by hand,
+# with Output Recall on (2026-12-13); the longer is the stricter guess, as more is
+# lost (SIM_ASSUMPTIONS: saved outputs and saved settings at power-up).
+SAVE_DELAY_S = 2.0
 # The default setup (p. C-1), restored by *RST and by a power cycle with POSetup RST.
 DEFAULT_VOLTS = 1.0
 DEFAULT_AMPS = 0.1
@@ -336,19 +347,48 @@ SIM_ASSUMPTIONS: list[str] = [
         " since the supply stayed powered with the bytes it had received. The bench"
         " hasn't unplugged a powered supply; it has seen the USB connection drop and"
         " the supply enumerate again at a power cycle (2026-12-11 16:50Z). A power"
-        " cycle: the outputs drop, and the settings are kept with SYSTem:POSetup"
-        " RCL0, as the Power-on output entry has it from the bench, or reset to the"
-        " default setup with RST (p. C-1), which the bench hasn't tried. The rest is"
-        " assumed: after it, remote off, CH1 selected, the error queue empty, *ESR?"
+        " cycle: the outputs drop and come back as the Power-on output and Saved"
+        " outputs at power-up entries have them, and the settings come back with"
+        " SYSTem:POSetup RCL0, as the Saved settings at power-up entry has them, or"
+        " reset to the default setup with RST (p. C-1), which the bench hasn't tried."
+        " The rest is assumed: after it, remote off, CH1 selected, the error queue"
+        " empty, *ESR?"
         " PON, no display text, and *ESE and *SRE kept unless *PSC is 1 (p. 2-14); a"
         " message held across a power cycle is lost. Not yet settled on the bench."
     ),
     (
-        "Power-on output: every output comes up off, the master with it, whatever"
-        " was on before. With RCL0, setpoints, caps, enables and timer arming"
-        " survive. output_recall=True is the test-only branch for a different"
-        " instrument; it restores the master without starting a timer. Settled on"
-        " the bench (2026-12-11 16:50Z)."
+        "Power-on output: with Output Recall off (Menu > User Settings: its factory"
+        " default, and the bench unit's setting), every output comes up off, the"
+        " master with it, whatever was on before, and with RCL0 the setpoints, caps,"
+        " enables and timer arming survive (2026-12-11 16:50Z). With it on, tried by"
+        " hand (2026-12-13): outputs that were on when the power went come back on,"
+        " the master with them; a restored output's timer runs, turning it off 5 s"
+        " after power-up on a 5 s delay; and an output its timer had turned off stays"
+        " off, whether or not other channels kept the master on. The unit saves its"
+        " state late: switched off straight after a timer fired, the output came back"
+        " on, and given 1 to 2 s, it stayed off. output_recall plays the setting, off"
+        " by default. Settled on the bench (2026-12-11 16:50Z and 2026-12-13)."
+    ),
+    (
+        "Saved outputs at power-up: with output_recall, the sim restores the master"
+        " and each channel that was live 2 s before the power loss: of the 1 to 2 s"
+        " the bench saw, the longer brings back more, the stricter guess. So an output"
+        " turned off in those 2 s comes back on, whether its timer or a remote OUTPUT"
+        " OFF turned it off (the bench tried only a timer). A restored channel whose"
+        " timer is on counts afresh from power-up: on a 5 s delay the bench couldn't"
+        " tell that from carrying on with what was left, and afresh gives the later"
+        " deadline. A channel turned on in those 2 s doesn't come back: the bench"
+        " hasn't tried that, and there the guess is the looser one. Not yet settled"
+        " on the bench."
+    ),
+    (
+        "Saved settings at power-up: setpoints, caps, enables and timer arming come"
+        " back as they stood 2 s before the power loss, with Output Recall on or off:"
+        " the bench showed that delay for the outputs, and the sim applies it to the"
+        " rest by guess. It is the stricter guess, since a change made just before"
+        " the power loss, a tightened cap included, can then be lost. A unit just"
+        " powered up has saved what it restored, so a second power loss within 2 s"
+        " brings that back. Not yet settled on the bench."
     ),
     (
         "A new sim: every channel disabled, at 1 V and 0.1 A, with its timer off at"
@@ -393,15 +433,18 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Other models and firmware: every 2230 model name, and every firmware"
         " string on any model, is simulated as the bench's 2230-30-1 on 1.15-1.03,"
-        " differing only in what the *IDN? reply names, and at a clear when told to"
-        " (the Clears on other firmware entry). The 2220 names follow the"
-        " Two-channel models entry and otherwise behave the same. Not yet settled"
-        " on the bench."
+        " differing only in what the *IDN? reply names. A clear that turns the"
+        " outputs off is a separate switch, which any model and firmware may be"
+        " given, the bench's own included (the Clears on other firmware entry). The"
+        " 2220 names follow the Two-channel models entry and otherwise behave the"
+        " same. Not yet settled on the bench."
     ),
     (
         "Two-channel models: a 2220 is simulated as the bench's 2230-30-1 on"
-        " 1.15-1.03 with CH3 absent: the same remote and local modes, timers and"
-        " clears, with CH1 and CH2 keeping the 2230's ranges and never-set caps."
+        " 1.15-1.03 with CH3 absent: the same remote and local modes and timers, and"
+        " the same clears unless told to turn the outputs off at one, as any model"
+        " may be (the Clears on other firmware entry), with CH1 and CH2 keeping the"
+        " 2230's ranges and never-set caps."
         " ALL replies carry two values. In series or parallel, selecting CH2 is"
         " ignored without error and ALL repeats CH1's value in CH2's slot. CH3 is"
         " an argument error (140), as is a numeric suffix above 2 (114): a setting"
@@ -412,9 +455,10 @@ SIM_ASSUMPTIONS: list[str] = [
         "Clears on other firmware: what a USBTMC clear does to live outputs has been"
         " seen only on the bench's 2230-30-1 on 1.15-1.03, which kept them on. Another"
         " model or firmware might turn them off. The sim keeps them unless"
-        " clear_drops_outputs is set; then a clear turns the master off, after"
-        " clear_log has recorded the channels live before it. Not yet settled on the"
-        " bench."
+        " clear_drops_outputs is set, a switch apart from the model and firmware, so"
+        " any of them may be given it, the bench's own included; then a clear turns"
+        " the master off, after clear_log has recorded the channels live before it."
+        " Not yet settled on the bench."
     ),
 ]
 
@@ -1005,12 +1049,14 @@ class Sim2230(SimDevice):
       the channels follow.
 
     Its state is in plain attributes, which tests may set: ``remote``, ``selected``,
-    ``master``, ``output_recall`` (False: the 2230-30-1 has no Output Recall setting
-    and always powers up with its outputs off, the owner's statement of 2026-12-10,
-    ruling R45; True models the other branch for a test), ``posetup``, ``combine``,
-    ``errors``, ``setups``, ``setpoint_quantum``, ``channels``; and its record,
-    ``received``, ``pon_received``, ``transitions`` and ``clear_log`` (each USBTMC
-    clear, with the clock time and the channels live then; ``clears`` counts them).
+    ``master``, ``output_recall`` (the panel's Output Recall setting, Menu > User
+    Settings, which nothing remote reads: False, its factory default and the bench
+    unit's setting, brings every output up off; True brings back those live
+    ``SAVE_DELAY_S`` before the power loss, as ``power_cycle`` says), ``posetup``,
+    ``combine``, ``errors``, ``setups``, ``setpoint_quantum``, ``channels``; and its
+    record, ``received``, ``pon_received``, ``transitions`` and ``clear_log`` (each
+    USBTMC clear, with the clock time and the channels live then; ``clears`` counts
+    them).
     """
 
     def __init__(
@@ -1051,7 +1097,8 @@ class Sim2230(SimDevice):
         self.remote = False
         self.selected = "CH1"
         self.master = False
-        # The owner, 2026-12-10 (ruling R45): it always powers up with outputs off.
+        # Output Recall, off: its factory default, as the bench's unit is set
+        # (2026-12-13). Off, every output comes up off at a power cycle.
         self.output_recall = False
         self.posetup = "RCL0"  # SYSTEM:POSETUP? (probe, 2026-12-10)
         self.combine = "NONE"
@@ -1308,13 +1355,18 @@ class Sim2230(SimDevice):
             self._save()
 
     def power_cycle(self) -> None:
-        """Turn the supply off and on again: a new USB connection (ruling R17), every
-        output off and RCL0 settings preserved (bench 2026-12-11 16:50Z).
-        ``output_recall`` is a test-only branch in which the master comes back on.
-        ``gone`` is left alone."""
+        """Turn the supply off and on again: a new USB connection (ruling R17) and
+        every output off, then the state it saved restored, as ``power``
+        transitions. What it saved is the state as it stood ``SAVE_DELAY_S`` before
+        the power loss (``_saved``): its setpoints, caps, enables and timer arming
+        come back, as SYSTem:POSetup RCL0 keeps them (bench 2026-12-11 16:50Z), or
+        the default setup with RST; with ``output_recall``, so do the master and each
+        channel live then, each counting afresh from power-up (bench 2026-12-13,
+        by hand; SIM_ASSUMPTIONS: power-on output, saved outputs and saved settings
+        at power-up). ``gone`` is left alone."""
         with self._lock:
-            self._tick()
-            was_on = self.master
+            self._tick()  # a timer due before the power loss fires at its deadline
+            master, saved = self._saved(self.clock())
             self._power_cycles += 1
             self.connection += 1
             self._replies = []
@@ -1324,6 +1376,8 @@ class Sim2230(SimDevice):
             with self._acting("power"):
                 for ch in self.channel_names:
                     self._set(ch, "timed_out", False)
+                    for name in SETUP_FIELDS:
+                        self._set(ch, name, saved[ch][name])
                 if self.posetup == "RST":
                     self._default_setup()
                 self.remote = False
@@ -1333,8 +1387,13 @@ class Sim2230(SimDevice):
                 self.display_text = None
                 if self.psc:
                     self.ese = self.sre = 0
-                if self.output_recall and was_on:
+                if self.output_recall and master:
+                    # A channel its timer had turned off stays off (bench
+                    # 2026-12-13): the master's edge clears each latch, so each is
+                    # set again as it was saved.
                     self._set(None, "master", True)
+                    for ch in self.channel_names:
+                        self._set(ch, "timed_out", saved[ch]["timed_out"])
             self._save()
 
     # --- Faults and test controls ------------------------------------------------
@@ -1384,8 +1443,10 @@ class Sim2230(SimDevice):
         way out, each channel whose live state changed gets a transition. A channel
         that went off ends its count. One that went live starts it there (bench
         2026-12-11 17:50Z; 2026-12-12 timer-rearm), whether or not its timer is on,
-        unless ``timer_on_starts_count`` and its timer is off. Hypothetical power-on
-        recall starts no count."""
+        unless ``timer_on_starts_count`` and its timer is off. That includes one a
+        power-up restores (``power``): its count starts afresh at power-up, the
+        later of the two deadlines the bench couldn't tell apart (2026-12-13;
+        SIM_ASSUMPTIONS: saved outputs at power-up)."""
         self._origin = origin
         self._t = self.clock() if t is None else t
         before = self._live()
@@ -1403,7 +1464,7 @@ class Sim2230(SimDevice):
                 if ch in after:
                     state.live_since = self._t
                     counts = state.timer_on or not self.timer_on_starts_count
-                    if counts and origin in ("server", "panel"):
+                    if counts and origin in ("server", "panel", "power"):
                         state.timer_start = self._t
                     else:
                         state.timer_start = None
@@ -1429,12 +1490,32 @@ class Sim2230(SimDevice):
             Transition(self._t, self._origin, channel, name, old, value)
         )
 
+    def _saved(self, now: float) -> tuple[bool, dict[str, dict[str, Any]]]:
+        """The state a power loss at ``now`` finds saved: the master, and each
+        channel's ``SETUP_FIELDS`` and timeout latch, as they stood ``SAVE_DELAY_S``
+        before. It undoes, newest first, each recorded change not older than that,
+        back to the first that is, or to the last power-up: a unit that has just
+        powered up has saved what it restored. A change recorded after ``now`` (on
+        a clock that has since restarted) is older, and ends the walk too."""
+        master = self.master
+        saved = {
+            ch: {name: getattr(state, name) for name in (*SETUP_FIELDS, "timed_out")}
+            for ch, state in self.channels.items()
+        }
+        for t in reversed(self.transitions):
+            if t.origin == "power" or not now - SAVE_DELAY_S <= t.t <= now:
+                break
+            if t.channel is None:
+                master = t.old
+            elif t.field in saved.get(t.channel, {}):
+                saved[t.channel][t.field] = t.old
+        return master, saved
+
     def _retime(self, ch: str, timer_on_edge: bool = False) -> None:
         """``ch``'s deadline from its count's start and the delay set now (bench
         2026-12-12 timer-rearm): one already passed is now, so the next tick turns it
         off at once, as an expiry. ``timer_on_edge``: its timer just turned on, which
-        starts a count that hasn't started (``timer_on_starts_count``, or after a
-        power-on recall)."""
+        starts a count that hasn't started (``timer_on_starts_count``)."""
         state = self.channels[ch]
         if ch not in self._live():
             state.timer_deadline = None

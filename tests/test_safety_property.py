@@ -203,7 +203,7 @@ from beamfind.instruments.keithley2230 import (
     Layout,
 )
 from beamfind.server import build_server, current_session
-from beamfind.sim.keithley2230 import CHANNELS, Sim2230
+from beamfind.sim.keithley2230 import CHANNELS, SAVE_DELAY_S, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.workers import Health, Refused
@@ -2089,9 +2089,11 @@ class Bench(RuleBasedStateMachine):
 
     @rule()
     def power_cycle(self) -> None:
-        """Off and on again: every output off (ruling R45) and a new USB connection;
-        then a new generation. While Beamfind held the 2230 in remote, the power
-        switch takes the panel back too (Task 31)."""
+        """Off and on again: a new USB connection, then a new generation. The 2230
+        comes back with the settings it had saved, SAVE_DELAY_S before; with Output
+        Recall off, the sim's default and the bench unit's setting, every output
+        comes up off. While Beamfind held the 2230 in remote, the power switch takes
+        the panel back too (Task 31)."""
         self._begin("a power cycle")
         generation = self.worker.state.generation
         if self.sim.remote and self.worker.state.remote == "held":
@@ -4140,6 +4142,10 @@ def test_a_new_connection_drops_a_reply_part_sent(monkeypatch, machine, interrup
     bench = machine()
     try:
         sim = bench.sim
+        # Start-up's caps saved first, so a power cycle keeps them: the save delay
+        # isn't the point here.
+        bench.advance(SAVE_DELAY_S + 0.5)
+        bench._end_step()
         firmware = sim.firmware
         head = len(f"Keithley instruments, {sim.model}, {sim.serial}, \n")
         sim.firmware = "1." + "0" * (IDN_CAP + 40 - head - 2)
@@ -4251,6 +4257,10 @@ def test_a_new_connection_waits_for_the_record_of_a_reply_part(
     bench = machine()
     try:
         sim = bench.sim
+        # Start-up's caps saved first, so a power cycle keeps them: the save delay
+        # isn't the point here.
+        bench.advance(SAVE_DELAY_S + 0.5)
+        bench._end_step()
         lock = _WatchedLock(sim._lock, progressed)
         monkeypatch.setattr(sim, "_lock", lock)
         record = sim.next_transfer

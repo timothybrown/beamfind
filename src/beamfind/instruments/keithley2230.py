@@ -58,9 +58,12 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
   that blocks a write says that bench_safe still turns the outputs off.
 - **Notices:** the records of changes ("CH1 cap 30.1 V (off) → 12.0 V (on)") stand
   for the life of the service; a notice about a condition is withdrawn when a later
-  reading shows the condition cleared. There is no power-on notice: the 2230-30-1 has
-  no Output Recall setting and always powers up with its outputs off (the owner,
-  2026-12-10; ruling R45).
+  reading shows the condition cleared. No standing notice speaks of power-on output
+  (ruling R45). The supply powers up with its outputs off only while its Output
+  Recall setting is off, and nothing remote reads that setting (bench 2026-12-13;
+  OUTPut:PON, its remote form, wedges 1.15-1.03), so ``OUTPUT_RECALL_NOTE`` goes in
+  the first result delivered on each connection, on every model
+  (``connection_notes``): once, never as a standing notice.
 - **Readings** are parsed strictly: state readings are ``0`` or ``1``; numbers go
   through ``float()`` (NR3 occurs: ``8.01086e-05``) and must be finite. Anything
   else is None (unknown). ``live_verdict`` and ``off_verdict`` say when a channel is
@@ -149,6 +152,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
     Driver,
+    Identity,
     ModelRow,
     OutputState,
     SafeReport,
@@ -304,6 +308,16 @@ TIMER_QUANTUM = 0.01
 # The 2230's longest output timer (OUTPut:TIMer:DELay, programmer manual p. 2-31):
 # set_live's delay, the time a channel has been live plus timer_s, can't be longer.
 TIMER_MAX_S = 60000
+
+# Once per connection, in its first delivered result, on every model (the 2220/2230
+# design, §10): Output Recall (user manual p. 20) can bring outputs back on at
+# power-up, including those turned off a second or two before the power loss, since
+# the unit saves its state late (bench 2026-12-13); nothing remote reads it.
+OUTPUT_RECALL_NOTE = (
+    "If Output Recall is on (Menu > User Settings), outputs that were on when the"
+    " supply lost power, or were turned off a second or two before, come back on"
+    " when it powers up; Beamfind can't read that setting."
+)
 
 QUARANTINE_NOTICE = (
     "the 2230 stopped answering (since {since}, during {call}) while an output"
@@ -1184,6 +1198,13 @@ class Keithley2230(Driver):
             f" supply), but this unit is a {row.idn_model}, which has {has}"
         )
 
+    def connection_notes(self, identity: Identity) -> list[str]:
+        """``OUTPUT_RECALL_NOTE``, whatever the model and firmware: any unit of the
+        family may have Output Recall on, the bench's own included, and nothing
+        remote reads it. The worker queues it once per connection, for the first
+        result delivered on it."""
+        return [OUTPUT_RECALL_NOTE]
+
     # Write framing
 
     def begin_write(
@@ -1778,8 +1799,11 @@ class Keithley2230(Driver):
         Takes stock, installs each channel's cap from the bench file where that only
         tightens it and the channel reads off, drains the error queue, and records
         each change in the unit's notices. Never sends any OUTPUT:PON form (ruling
-        R26) or a POSetup setting, and gives no power-on notice: the 2230-30-1 always
-        powers up with its outputs off (ruling R45).
+        R26) or a POSetup setting, and gives no standing power-on notice (ruling
+        R45): the supply powers up with its outputs off only while Output Recall is
+        off, which nothing remote reads, so a channel it finds on is reported found
+        on, and the Output Recall note comes once per connection instead
+        (``connection_notes``).
 
         It fails only on a transport fault (ruling R36(a)): the worker refuses every
         call that writes while on_connect fails, supply_output_off included. So a

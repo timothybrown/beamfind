@@ -50,7 +50,7 @@ from beamfind.journal import Journal, public_id
 from beamfind.leases import LeaseHeld
 from beamfind.registry import Registry
 from beamfind.server import INSTRUCTIONS, build_server, current_session
-from beamfind.sim.keithley2230 import Sim2230
+from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.workers import (
@@ -1187,7 +1187,7 @@ async def test_an_unset_session_is_an_internal_error(app, session):
 
 @pytest.mark.parametrize("route", ["prompt", "arming"])
 async def test_an_approved_output_on_does_not_reopen_after_a_replug(
-    route, app, session, monkeypatch
+    route, app, session, clock, monkeypatch
 ):
     sim = app.sims["supply"]
     worker = app.workers["supply"]
@@ -1223,6 +1223,7 @@ async def test_an_approved_output_on_does_not_reopen_after_a_replug(
             arguments = {"tool": tool, "arguments": arguments}
             tool = "bench_armed_call"
         generation = worker.state.generation
+        clock.sleep(SAVE_DELAY_S + 0.5)  # the settings saved: the delay isn't the point
         sim.power_cycle()
         mark = len(sim.received)
 

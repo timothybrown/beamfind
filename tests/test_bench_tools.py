@@ -43,8 +43,8 @@ from beamfind.instruments.base import SUMMARY_MAX, SafeReport
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal, JournalError, public_id
 from beamfind.server import INSTRUCTIONS, build_server
-from beamfind.sim.keithley2230 import Sim2230
-from beamfind.workers import NEXT_STEPS, Authority, Health, Refused
+from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
+from beamfind.workers import NEXT_STEPS, TAKEN_BACK, Authority, Health, Refused
 
 pytestmark = pytest.mark.anyio
 
@@ -1609,9 +1609,9 @@ async def test_bench_status_shows_each_units_notices(app, session):
 
 
 async def test_bench_status_gives_no_power_on_notice(app, session):
-    """Ruling R45: the 2230-30-1 has no Output Recall setting and always powers up
-    with its outputs off, so once the supply has connected no notice speaks of
-    power-on output."""
+    """Ruling R45: once the supply has connected, no standing notice speaks of
+    power-on output. The Output Recall setting, which Beamfind can't read, is a note
+    in each connection's first result instead, never a standing notice."""
     async with Client(server=build_server(app), mode="legacy") as c:
         status = await c.call_tool("bench_status")
     notices = unit_status(status)["notices"]
@@ -1772,15 +1772,19 @@ async def test_status_shows_the_model_and_firmware(example_config, clock, sessio
         assert (shown["model"], shown["firmware"]) == (None, None)
 
 
-def unchecked_firmware(monkeypatch, built: App, notes: list[str] = STAND_INS) -> None:
+def unchecked_firmware(
+    monkeypatch, built: App, notes: list[str] | None = STAND_INS
+) -> None:
     """Every one of ``built``'s simulated supplies a 2230-30-1 on firmware the bench
-    didn't check, and the driver with ``notes`` for each connection. Call it before
-    ``built`` starts, so that the first ``*IDN?`` reads that firmware."""
+    didn't check, and the driver with ``notes`` for each connection (None: its own,
+    the Output Recall note). Call it before ``built`` starts, so that the first
+    ``*IDN?`` reads that firmware."""
     for sim in built.sims.values():
         sim.firmware = "1.16-1.04"
-    monkeypatch.setattr(
-        Keithley2230, "connection_notes", lambda self, identity: list(notes)
-    )
+    if notes is not None:
+        monkeypatch.setattr(
+            Keithley2230, "connection_notes", lambda self, identity: list(notes)
+        )
 
 
 @pytest.fixture
@@ -1819,15 +1823,26 @@ async def test_bench_status_delivers_pending_connection_notes(unchecked, session
 
 
 async def test_a_compact_bench_status_summary_keeps_the_connection_notes(
-    unchecked, session
+    example_config, clock, session, monkeypatch
 ):
-    async with Client(server=build_server(unchecked), mode="legacy") as c:
-        status = await c.call_tool("bench_status")
+    """With the driver's own note for each connection, the Output Recall note."""
+    built = App(
+        example_config,
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    unchecked_firmware(monkeypatch, built, None)
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode="legacy") as c:
+            status = await c.call_tool("bench_status")
     full = BenchStatus.model_validate(status.structured_content)
     assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact
     summary = json.loads(text(status))
     assert list(summary) == [*COMPACT_ORDER, "unit_identities"]
-    assert summary["notes"] == FIRST_NOTES
+    assert summary["notes"] == [f"supply: {UNTESTED_2230}", f"supply: {RECALL_NOTE}"]
     notices = summary["unit_notices"]["supply"]
     assert notices == unit_status(status)["notices"]  # as text, since they fit
     assert UNTESTED_2230 in notices
@@ -1841,7 +1856,7 @@ async def test_a_first_bench_status_on_two_untested_supplies_keeps_what_matters(
     with every unit's bounded fields, the incomplete operations, the grants and the
     leases ahead of the notes, and each note text once, naming every unit with it."""
     built = two_supplies(tmp_path, clock)
-    unchecked_firmware(monkeypatch, built, [RECALL_NOTE])
+    unchecked_firmware(monkeypatch, built, None)
     async with running(built, session):
         await settle(built)
         async with Client(server=build_server(built), mode="legacy") as c:
@@ -1872,6 +1887,166 @@ async def test_a_first_bench_status_on_two_untested_supplies_keeps_what_matters(
     assert full.notes == summary["notes"]  # collapsed in the result itself too
     for name in ("psa", "psb"):
         assert UNTESTED_2230 in unit_status(status, name)["notices"]
+
+
+# The Output Recall note, once per connection on every unit of the family (the
+# 2220/2230 design, §10)
+
+# A first call of each kind, and its arguments.
+FIRST_CALLS = {
+    "bench_status": {},
+    "supply_status": {},
+    "supply_configure": {"channels": {"CH1": {"volts": 1.0, "amps": 0.2}}},
+    "supply_output_off": {},
+    "supply_preview_output_on": {"channels": ["CH1"]},
+    "bench_safe": {},
+}
+CONFIGURE_CH1 = FIRST_CALLS["supply_configure"]
+
+
+def recall_bench(example_config, unit_config, clock, layout: str) -> App:
+    """The example bench with one simulated supply on ``layout``: the bench-checked
+    2230-30-1 on 1.15-1.03, or a 2220-30-1 on firmware the bench didn't check."""
+    config, sim = example_config, sim_on(clock)
+    if layout == "2220":
+        unit = unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
+        config = config.model_copy(update={"units": {"supply": unit}})
+        sim = Sim2230(
+            loads={"CH1": 10.0},
+            clock=clock.monotonic,
+            model="2220-30-1",
+            firmware="1.01-1.20",
+        )
+    return App(
+        config,
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        hand_back_poll_s=None,
+    )
+
+
+def supply_notes(result, tool: str) -> list[str]:
+    """The notes ``result`` gives for the supply: bench_status labels each pending
+    note with its unit, and bench_safe gives each unit's in its report."""
+    if tool == "bench_status":
+        notes = result.structured_content["notes"]
+        assert all(note.startswith("supply: ") for note in notes), notes
+        return [note.removeprefix("supply: ") for note in notes]
+    if tool == "bench_safe":
+        return safe_report(result)["notes"]
+    assert not result.is_error, text(result)
+    return result.structured_content["notes"]
+
+
+@pytest.mark.parametrize("first", sorted(FIRST_CALLS))
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+async def test_the_output_recall_note_comes_once_per_connection(
+    layout, first, example_config, unit_config, clock, session
+):
+    """In the first result delivered on each connection, whatever the tool, on
+    either layout and on the bench-checked unit too: after start-up, after a
+    replug, and after a power cycle while held, which takes the panel back, so its
+    reconnect only reads. Never twice on one connection: not in the second result,
+    and not again when a reclaim re-runs the set-up on the same connection."""
+    built = recall_bench(example_config, unit_config, clock, layout)
+    sim = built.sims["supply"]
+    leading = [UNTESTED_2220] if layout == "2220" else []
+    leading.append(RECALL_NOTE)
+    async with running(built, session):
+        await settle(built)
+        worker = built.workers["supply"]
+        async with Client(server=build_server(built), mode="legacy") as c:
+            # Start-up: the first result, whichever tool it is.
+            result = await c.call_tool(first, FIRST_CALLS[first])
+            notes = supply_notes(result, first)
+            assert notes[: len(leading)] == leading, notes
+            assert notes.count(RECALL_NOTE) == 1
+            for tool in ("supply_status", "bench_status"):
+                later = await c.call_tool(tool)
+                assert RECALL_NOTE not in supply_notes(later, tool)
+            # A replug: a new connection, so the next result carries it again.
+            generation = worker.state.generation
+            sim.gone = True
+            sim.gone = False
+            replugged = await c.call_tool("supply_status")
+            assert worker.state.generation == generation + 1
+            notes = supply_notes(replugged, "supply_status")
+            assert notes[: len(leading)] == leading, notes
+            assert notes.count(RECALL_NOTE) == 1
+            # A takeover and a reclaim on the same connection queue nothing again.
+            generation = worker.state.generation
+            held = await c.call_tool("supply_configure", CONFIGURE_CH1)
+            assert RECALL_NOTE not in supply_notes(held, "supply_configure")
+            assert sim.remote and worker.state.remote == "held"
+            sim.press_menu()
+            refused = await c.call_tool("supply_configure", CONFIGURE_CH1)
+            assert refused.is_error and text(refused).startswith(TAKEN_BACK)
+            assert RECALL_NOTE not in text(refused)
+            reclaimed = await c.call_tool("bench_reclaim", {"units": ["supply"]})
+            assert not reclaimed.is_error, text(reclaimed)
+            for tool in ("supply_configure", "supply_status", "bench_status"):
+                result = await c.call_tool(tool, FIRST_CALLS[tool])
+                assert RECALL_NOTE not in supply_notes(result, tool)
+            assert worker.state.generation == generation
+            # A power cycle while held: the panel is the user's again, and the
+            # reconnect only reads; its first result carries the note.
+            assert sim.remote and worker.state.remote == "held"
+            clock.sleep(SAVE_DELAY_S + 0.5)  # the settings saved: not the point here
+            sim.power_cycle()
+            cycled = await c.call_tool("supply_status")
+            assert worker.state.generation == generation + 1
+            notes = supply_notes(cycled, "supply_status")
+            assert notes[: len(leading)] == leading, notes
+            assert notes.count(RECALL_NOTE) == 1
+            assert not sim.remote and built.leases.taken_back("supply") is not None
+            after = await c.call_tool("bench_status")
+            assert RECALL_NOTE not in supply_notes(after, "bench_status")
+
+
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+async def test_the_output_recall_note_is_never_a_standing_notice(
+    layout, example_config, unit_config, clock, session
+):
+    """The note goes only in a connection's first result: never among the unit's
+    standing notices (ruling R45, which the oracle's rule 6 checks), through
+    start-up, a replug, and a power cycle that Output Recall brings an output back
+    on from, which the unit reports found on."""
+    built = recall_bench(example_config, unit_config, clock, layout)
+    sim = built.sims["supply"]
+
+    def standing() -> list[str]:
+        return power_on_notices(built.workers["supply"].state.notices)
+
+    async with running(built, session):
+        await settle(built)
+        assert standing() == []
+        async with Client(server=build_server(built), mode="legacy") as c:
+            first = await c.call_tool("supply_status")
+            assert RECALL_NOTE in first.structured_content["notes"]
+            assert power_on_notices(first.structured_content["notices"]) == []
+            assert standing() == []
+            sim.gone = True
+            sim.gone = False
+            await c.call_tool("bench_status")
+            assert standing() == []
+            sim.output_recall = True
+            panel_on(sim, "CH1")
+            clock.sleep(SAVE_DELAY_S + 0.5)
+            sim.power_cycle()
+            assert sim.live() == {"CH1"}
+            status = await c.call_tool("supply_status")
+            assert RECALL_NOTE in status.structured_content["notes"]
+            assert power_on_notices(status.structured_content["notices"]) == []
+            assert standing() == []
+            bench = await c.call_tool("bench_status")
+            shown = unit_status(bench)
+            assert shown["found_on"] == ["CH1"]
+            assert power_on_notices(shown["notices"]) == []
+            off = await c.call_tool("supply_output_off", {})
+            assert not off.is_error, text(off)
+    assert standing() == []
 
 
 def unit_status_of(name: str, notices: list[str]) -> UnitStatus:
@@ -1975,9 +2150,9 @@ async def test_a_compact_bench_safe_summary_keeps_the_connection_notes(
     """A first bench_safe is too long for its full summary when a unit couldn't be
     reached, whose report carries the fault's details: the compact one keeps each
     unit's notes, labelled with the unit, the connection's one-time notes among
-    them."""
+    them: the driver's own, the Output Recall note."""
     built = two_supplies(tmp_path, clock)
-    unchecked_firmware(monkeypatch, built)
+    unchecked_firmware(monkeypatch, built, None)
     psa = built.sims["psa"]
     async with running(built, session):
         await settle(built)
@@ -1989,14 +2164,14 @@ async def test_a_compact_bench_safe_summary_keeps_the_connection_notes(
             psa.gone = False
         # psa's went with its connection, which closed as it was found gone.
         assert built.workers["psa"].take_connection_notes() == []
-    assert safe_report(safe, "psb")["notes"][:3] == [UNTESTED_2230, *STAND_INS]
+    assert safe_report(safe, "psb")["notes"][:2] == [UNTESTED_2230, RECALL_NOTE]
     full = BenchSafeResult.model_validate(safe.structured_content)
     assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact
     summary = json.loads(text(safe))
     assert "more" in summary
     shown = summary["notes"]
     first = shown.index(f"psb: {UNTESTED_2230}")
-    assert shown[first + 1 : first + 3] == [f"psb: {note}" for note in STAND_INS]
+    assert shown[first + 1] == f"psb: {RECALL_NOTE}"
     assert shown == [
         *(f"psa: {note}" for note in safe_report(safe, "psa")["notes"]),
         *(f"psb: {note}" for note in safe_report(safe, "psb")["notes"]),

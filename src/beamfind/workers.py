@@ -260,7 +260,7 @@ class UnitState:
     # sequence starts and at commit.
     off_verified: bool = False
     # channel -> the op ID of this instance's output-on that turned it on; cleared
-    # when the channel is seen off.
+    # when the channel is seen off, and at every new connection.
     turned_on_by: dict[str, str] = field(default_factory=dict)
     # Connect-time changes and other reports for status and bench_status.
     notices: list[str] = field(default_factory=list)
@@ -1914,10 +1914,15 @@ class InstrumentWorker:
             self.state.connection_notes = []
         state = self.state
         state.connected = True
-        # A new connection drops what was cached about the last one (Design 5.2).
+        # A new connection drops what was cached about the last one (Design 5.2),
+        # what this service turned on among it: a channel live on a new connection
+        # counts as found on, since a power cycle with Output Recall on may have
+        # brought it back by itself (bench 2026-12-13). Replaced, not cleared, so a
+        # reader never sees it change.
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
+        state.turned_on_by = {}
         self._last_good_wall = time.time()
         try:
             self._on_generation(self.unit.name, generation)

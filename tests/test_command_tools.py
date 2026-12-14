@@ -62,7 +62,7 @@ example_config = srv.example_config
 
 TESTS = Path(__file__).resolve().parent
 MINI = TESTS / "catalog" / "mini.json"
-PON_REASON = "not implemented on fw 1.15-1.03"
+PON_REASON = "never sent on any model: on fw 1.15-1.03"
 FRAMING = ("SYSTEM:REMOTE", "*CLS", "INSTRUMENT:SELECT CH", "SYSTEM:LOCAL")
 # The queries the bench saw answered in local mode (rulings R33 and R34): every other
 # query may wedge the 2230 there.
