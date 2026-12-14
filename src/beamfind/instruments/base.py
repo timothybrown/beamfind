@@ -477,7 +477,16 @@ class Driver:
     ``stb_mode``, ``output_bearing``, ``local_key`` (the front-panel key that
     returns the instrument to local mode, or None for one with no remote mode),
     ``startup_wait_s``, ``predicates`` (the live predicates ``live_predicates`` can
-    establish) and ``simulator``.
+    establish), ``simulator``, and how a quarantine ends:
+
+    - ``quarantine_exit``: ``"safe"``, when bench_safe verifies every output off
+      (a unit with outputs), or ``"reenumeration"``, when the unit, which has none,
+      comes back on a reset USB link and passes its identity check and on_connect
+      (the worker's quarantine incident). A unit with outputs can't have it;
+    - ``reauthorize_on_quarantine``: whether the worker re-authorizes the USB device
+      once per quarantine, to reset its link (``"reenumeration"`` only);
+    - ``quarantine_next_step``: what the user can do about the quarantine, in place of
+      the worker's generic words (``"reenumeration"`` only).
 
     ``simulator(unit, state_file, kill_after, stall_after)`` builds the unit's
     simulated device; ``kill_after`` and ``stall_after`` are test-only (Task 14). A
@@ -496,6 +505,9 @@ class Driver:
     local_key: ClassVar[str | None] = None
     startup_wait_s: ClassVar[float] = 0.0
     predicates: ClassVar[frozenset[str]] = frozenset()
+    quarantine_exit: ClassVar[Literal["safe", "reenumeration"]] = "safe"
+    reauthorize_on_quarantine: ClassVar[bool] = False
+    quarantine_next_step: ClassVar[str | None] = None
     simulator: ClassVar[
         Callable[[UnitConfig, Path | None, str | None, str | None], SimDevice] | None
     ] = None
@@ -1006,6 +1018,15 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         "a frozenset of predicate names",
         lambda v: isinstance(v, frozenset) and all(isinstance(p, str) and p for p in v),
     ),
+    "quarantine_exit": (
+        '"safe" or "reenumeration"',
+        lambda v: v in ("safe", "reenumeration"),
+    ),
+    "reauthorize_on_quarantine": ("True or False", lambda v: type(v) is bool),
+    "quarantine_next_step": (
+        "None or non-empty text",
+        lambda v: v is None or _words(v),
+    ),
 }
 _MISSING = object()
 
@@ -1018,6 +1039,7 @@ def _check_attributes(cls: type[Driver], name: str) -> None:
         if not valid(value):
             raise TypeError(f"{name}.{attribute} must be {wanted}, not {value!r}")
     _check_models(cls, name)
+    _check_quarantine_exit(cls, name)
     simulator = inspect.getattr_static(cls, "simulator")
     if simulator is not None and not (
         isinstance(simulator, staticmethod) and callable(simulator.__func__)
@@ -1025,6 +1047,27 @@ def _check_attributes(cls: type[Driver], name: str) -> None:
         raise TypeError(
             f"{name}.simulator must be a staticmethod or None, not {simulator!r}"
         )
+
+
+def _check_quarantine_exit(cls: type[Driver], name: str) -> None:
+    """A quarantine ends by re-enumeration only for a unit without outputs, whose
+    quarantine bench_safe never visits; only such a unit is re-authorized, or has
+    its own words for the quarantine. A unit with outputs leaves it when bench_safe
+    verifies them off, which is what its quarantine's words say."""
+    if cls.quarantine_exit == "reenumeration":
+        if cls.output_bearing:
+            raise TypeError(
+                f"{name} is output-bearing, so its quarantine_exit must be 'safe': a"
+                " quarantine on a unit with outputs ends only when bench_safe verifies"
+                " them off"
+            )
+        return
+    for attribute in ("reauthorize_on_quarantine", "quarantine_next_step"):
+        if getattr(cls, attribute) not in (False, None):
+            raise TypeError(
+                f"{name}.{attribute} is only for a quarantine_exit of"
+                " 'reenumeration'; its quarantine ends with bench_safe"
+            )
 
 
 def _check_models(cls: type[Driver], name: str) -> None:

@@ -802,3 +802,92 @@ def test_busy_until_of_a_missing_or_unreadable_log(tmp_path):
     (tmp_path / "audit.jsonl").mkdir()  # can't be read as a file
     with pytest.raises(JournalError, match="can't read it"):
         Journal(tmp_path).busy_until("scope")
+
+
+# Re-authorizations (a scope's recovery after a hang): its start and its end, both
+# synced, so a start-up after a crash between the two can finish it.
+
+STARTED = {
+    "usb_path": "3-2.1",
+    "vid": "0699",
+    "pid": "03a4",
+    "serial": "C000000",
+    "devnum": 7,
+}
+
+
+def test_reauthorization_round_trip(tmp_path):
+    journal = Journal(tmp_path)
+    assert journal.reauthorize_pending("scope") is None
+    journal.reauthorize_started("scope", **STARTED)
+    pending = journal.reauthorize_pending("scope")
+    assert pending == {
+        "type": "reauthorize_started",
+        "wall_time": pending["wall_time"],
+        "unit": "scope",
+        **STARTED,
+    }
+    assert journal.reauthorize_pending("supply") is None  # another unit's
+    # Commands and events after it, even ones that name it, don't end it.
+    journal.audit(None, "scope", "*IDN?", b"reauthorize_finished\n", [])
+    journal.event("notice", "scope", {"notice": '"type":"reauthorize_finished"'})
+    journal.busy_cleared("scope")
+    assert journal.reauthorize_pending("scope") == pending
+    journal.reauthorize_started("supply", **STARTED | {"usb_path": "3-2.2"})
+    journal.reauthorize_finished("scope", "authorized again")
+    assert journal.reauthorize_pending("scope") is None
+    assert journal.reauthorize_pending("supply")["usb_path"] == "3-2.2"
+    finished = journal.recent_audit(1)[0]
+    assert finished == {
+        "type": "reauthorize_finished",
+        "wall_time": finished["wall_time"],
+        "unit": "scope",
+        "result": "authorized again",
+    }
+    # Read from the file, so the next start-up sees what stands.
+    reopened = Journal(tmp_path)
+    assert reopened.reauthorize_pending("scope") is None
+    assert reopened.reauthorize_pending("supply")["usb_path"] == "3-2.2"
+    assert reopened.diagnostics == []
+
+
+def test_reauthorization_records_are_synced(tmp_path, monkeypatch):
+    journal = Journal(tmp_path)
+    seen = lines_at_each_fsync(tmp_path / "audit.jsonl", monkeypatch)
+    journal.reauthorize_started("scope", **STARTED)
+    journal.reauthorize_finished("scope", "authorized again")
+    assert seen == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "write, field",
+    [
+        (lambda j: j.reauthorize_started(None, **STARTED), "unit"),
+        (
+            lambda j: j.reauthorize_started("scope", **STARTED | {"devnum": "7"}),
+            "devnum",
+        ),
+        (
+            lambda j: j.reauthorize_started("scope", **STARTED | {"devnum": True}),
+            "devnum",
+        ),
+        (
+            lambda j: j.reauthorize_started("scope", **STARTED | {"serial": None}),
+            "serial",
+        ),
+        (lambda j: j.reauthorize_finished("scope", None), "result"),
+    ],
+)
+def test_a_reauthorization_record_the_readers_would_skip_is_not_written(
+    tmp_path, write, field
+):
+    with pytest.raises(JournalError, match=field):
+        write(Journal(tmp_path))
+    assert not (tmp_path / "audit.jsonl").exists()
+
+
+def test_reauthorize_pending_of_a_missing_or_unreadable_log(tmp_path):
+    assert Journal(tmp_path).reauthorize_pending("scope") is None
+    (tmp_path / "audit.jsonl").mkdir()
+    with pytest.raises(JournalError, match="can't read it"):
+        Journal(tmp_path).reauthorize_pending("scope")

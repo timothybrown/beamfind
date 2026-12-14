@@ -10,7 +10,10 @@ Two append-only JSON Lines files in the state directory:
   mustn't interrupt, such as a scope's transfer, and the marker's clearing after it,
   both synced. A marker still standing (``busy_until``) was left by a run that died
   during the operation or couldn't journal the clearing, and the next start-up
-  waits it out.
+  waits it out. Re-authorizations of a USB device (a scope's recovery after a hang)
+  are recorded the same way: their start and their end, both synced. A start with
+  no end (``reauthorize_pending``) was left by a run that died between the two, so
+  possibly with the device deauthorized, and the next start-up authorizes it again.
 
 Session tokens are never written: records carry ``public_id(token)`` instead.
 """
@@ -90,11 +93,24 @@ _AUDIT_RECORDS = {
         "reason": _TEXT,
     },
     "busy_cleared": {"wall_time": _NUMBER, "unit": _TEXT},
+    "reauthorize_started": {
+        "wall_time": _NUMBER,
+        "unit": _TEXT,
+        "usb_path": _TEXT,
+        "vid": _TEXT,
+        "pid": _TEXT,
+        "serial": _TEXT,
+        "devnum": (int,),
+    },
+    "reauthorize_finished": {"wall_time": _NUMBER, "unit": _TEXT, "result": _TEXT},
 }
 # The busy markers' two kinds. The line of every record of either kind contains
 # _BUSY (in its type), so busy_until parses only the lines that do.
 _BUSY_KINDS = ("busy", "busy_cleared")
 _BUSY = b"busy"
+# The same for a re-authorization's start and end (reauthorize_pending).
+_REAUTHORIZE_KINDS = ("reauthorize_started", "reauthorize_finished")
+_REAUTHORIZE = b"reauthorize"
 
 
 def public_id(token: str) -> str:
@@ -378,6 +394,64 @@ class Journal:
         with self._lock:
             self._append(self._audit, "busy_cleared", record, sync=True)
 
+    def reauthorize_started(
+        self,
+        unit: str,
+        *,
+        usb_path: str,
+        vid: str,
+        pid: str,
+        serial: str,
+        devnum: int,
+    ) -> None:
+        """Record, durably, that ``unit``'s USB device (the one at ``usb_path`` with
+        these IDs, serial and devnum) is about to be re-authorized: deauthorized,
+        then authorized again. Synced before it returns, so before the device is
+        deauthorized. Any failure raises JournalError."""
+
+        def record() -> dict:
+            return {
+                "type": "reauthorize_started",
+                "wall_time": time.time(),
+                "unit": unit,
+                "usb_path": usb_path,
+                "vid": vid,
+                "pid": pid,
+                "serial": serial,
+                "devnum": devnum,
+            }
+
+        with self._lock:
+            self._append(self._audit, "reauthorize_started", record, sync=True)
+
+    def reauthorize_finished(self, unit: str, result: str) -> None:
+        """Record, durably, how ``unit``'s re-authorization ended, in words: once it
+        is recorded, no start-up finishes it. Any failure raises JournalError."""
+
+        def record() -> dict:
+            return {
+                "type": "reauthorize_finished",
+                "wall_time": time.time(),
+                "unit": unit,
+                "result": result,
+            }
+
+        with self._lock:
+            self._append(self._audit, "reauthorize_finished", record, sync=True)
+
+    def reauthorize_pending(self, unit: str) -> dict | None:
+        """``unit``'s newest ``reauthorize_started`` record, if no
+        ``reauthorize_finished`` for the unit comes after it: a run died between the
+        two, maybe with the device deauthorized. Otherwise None.
+
+        It reads as ``busy_until`` does: back from the end only as far as it must,
+        parsing only the lines that contain ``reauthorize``. A log that can't be
+        read raises JournalError."""
+        record = self._newest(unit, _REAUTHORIZE, _REAUTHORIZE_KINDS)
+        if record is None or record["type"] == "reauthorize_finished":
+            return None
+        return record
+
     def busy_until(self, unit: str) -> float | None:
         """The ``until_wall`` of ``unit``'s busy marker, if one stands: its newest
         ``busy`` record, unless a ``busy_cleared`` for the unit comes after it.
@@ -390,21 +464,30 @@ class Journal:
         ``recent_audit`` does. A marker torn by a crash is one: it was never synced,
         so nothing was sent under it. A log that can't be read raises JournalError.
         """
+        record = self._newest(unit, _BUSY, _BUSY_KINDS)
+        if record is None or record["type"] == "busy_cleared":
+            return None
+        return float(record["until_wall"])
+
+    def _newest(self, unit: str, marker: bytes, kinds: tuple[str, ...]) -> dict | None:
+        """``unit``'s newest audit record of one of ``kinds``, every line of which
+        contains ``marker``, or None if there's none. It reads back from the end only
+        as far as it must and parses only the lines that contain ``marker``; a bad
+        line among those is skipped and reported. A log that can't be read raises
+        JournalError."""
         with self._lock:
             try:
                 with self._audit.open("rb") as f:
                     for offset, line in _lines_from_end(f):
-                        if _BUSY not in line:
+                        if marker not in line:
                             continue
                         record = _record(line, _AUDIT_RECORDS)
                         if record is None:
                             number = self._audit_line_number(f, offset)
                             self._report(self._audit, number, len(line))
                             continue
-                        if record["type"] in _BUSY_KINDS and record["unit"] == unit:
-                            if record["type"] == "busy_cleared":
-                                return None
-                            return float(record["until_wall"])
+                        if record["type"] in kinds and record["unit"] == unit:
+                            return record
             except FileNotFoundError:
                 return None
             except OSError as e:

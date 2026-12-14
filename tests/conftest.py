@@ -308,6 +308,11 @@ class FakeDriver:
     """
 
     local_key = "Local"
+    # A unit with outputs: as the Driver base has it (a quarantine ends with
+    # bench_safe).
+    quarantine_exit = "safe"
+    reauthorize_on_quarantine = False
+    quarantine_next_step: str | None = None
     models = (
         ModelRow(
             "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
@@ -567,13 +572,19 @@ class FakeSysfs:
 
     Each USB device sits below its hub (``usb3/3-2/3-2.2``), its interface below it
     (``3-2.2:1.0``), and the usbtmc class device below that. ``class/usbmisc/usbtmcN``
-    and its ``device`` are relative links, as the kernel makes them.
+    and its ``device`` are relative links, as the kernel makes them, and so are the
+    device's and its interface's links in ``bus/usb/devices``. A device has a
+    ``devnum`` (by default 10 more than its node's minor) and an ``authorized`` file
+    reading 1. Writing ``authorized`` here changes only the file: a test plays the
+    kernel's part (``remove_node``, ``add_node``).
     """
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.dev = root.parent / "dev"
         (root / "class" / "usbmisc").mkdir(parents=True)
+        self.bus_devices = root / "bus" / "usb" / "devices"
+        self.bus_devices.mkdir(parents=True)
 
     def add(
         self,
@@ -585,6 +596,7 @@ class FakeSysfs:
         product: str | None = "2230-30-1",
         caps: tuple[str, str] = ("4", "0"),
         endpoints=BULK,
+        devnum: int | None = None,
     ) -> None:
         usb_dev = self._usb_dir(usb_path)
         usb_dev.mkdir(parents=True)
@@ -593,6 +605,8 @@ class FakeSysfs:
             "idProduct": pid,
             "serial": serial,
             "product": product,
+            "devnum": str(10 + minor if devnum is None else devnum),
+            "authorized": "1",
         }
         for name, value in attrs.items():
             if value is not None:
@@ -606,17 +620,43 @@ class FakeSysfs:
             endpoint.mkdir()
             (endpoint / "direction").write_text(direction + "\n")
             (endpoint / "type").write_text(kind + "\n")
+        for target in (usb_dev, interface):
+            link = self.bus_devices / target.name
+            link.symlink_to(os.path.relpath(target, self.bus_devices))
+        self.add_node(minor, usb_path)
+
+    def remove(self, minor: int, usb_path: str) -> None:
+        """Unplug: the class link, the bus's links and the device's directory go."""
+        self.remove_node(minor, usb_path)
+        for name in (usb_path, f"{usb_path}:1.0"):
+            (self.bus_devices / name).unlink()
+        shutil.rmtree(self._usb_dir(usb_path))
+
+    def remove_node(self, minor: int, usb_path: str) -> None:
+        """The usbtmc node goes and the USB device stays, as when the device is
+        deauthorized."""
+        (self.root / "class" / "usbmisc" / f"usbtmc{minor}").unlink(missing_ok=True)
+        interface = self._usb_dir(usb_path) / f"{usb_path}:1.0"
+        shutil.rmtree(interface / "usbmisc", ignore_errors=True)
+
+    def add_node(self, minor: int, usb_path: str) -> None:
+        """The device's interface gets a usbtmc node, as when the device is first
+        configured, or authorized again."""
         name = f"usbtmc{minor}"
+        interface = self._usb_dir(usb_path) / f"{usb_path}:1.0"
         class_device = interface / "usbmisc" / name
         class_device.mkdir(parents=True)
         (class_device / "device").symlink_to(f"../../../{usb_path}:1.0")
         entry = self.root / "class" / "usbmisc" / name
         entry.symlink_to(os.path.relpath(class_device, entry.parent))
 
-    def remove(self, minor: int, usb_path: str) -> None:
-        """Unplug: the class link and the device's directory go."""
-        (self.root / "class" / "usbmisc" / f"usbtmc{minor}").unlink()
-        shutil.rmtree(self._usb_dir(usb_path))
+    def attribute(self, usb_path: str, name: str) -> str:
+        """A USB device's attribute, as written (``authorized``: what was last
+        written to it)."""
+        return (self._usb_dir(usb_path) / name).read_text().strip()
+
+    def set_attribute(self, usb_path: str, name: str, value: str) -> None:
+        (self._usb_dir(usb_path) / name).write_text(value + "\n")
 
     def _usb_dir(self, usb_path: str) -> Path:
         bus, ports = usb_path.split("-")

@@ -16,10 +16,22 @@ so ``product`` is never read.
 The ``1-8.4`` in those names is the device's USB path. Kernel log lines name it, so
 ``is_on_path`` and ``is_hub_line`` pick out the lines about one instrument and its
 hub.
+
+**USB devices and re-authorizing them** (the scope's recovery after a hang).
+``find_usb_device`` finds the USB device itself under ``bus/usb/devices/``, with its
+``devnum``, whether or not its usbtmc node is there. Writing 0 then 1 to its
+``authorized`` file (``reauthorize``) makes the kernel remove the device's
+configuration and set it again: its interfaces, and with them its usbtmc node, are
+removed and re-created, while the device keeps its devnum and sysfs path
+(``authorized_store`` in ``drivers/usb/core/sysfs.c`` calls ``usb_deauthorize_device``
+or ``usb_authorize_device``). A replug or power cycle gives a new devnum.
+``SysfsUsb`` is the worker's access to all of it.
 """
 
 import errno
-from collections.abc import Iterable
+import os
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,7 +54,8 @@ class DeviceNode:
 
 
 class DiscoveryError(Exception):
-    """More than one device matches, so which instrument is meant is unknown."""
+    """More than one device matches, so which instrument is meant is unknown; or a
+    USB device couldn't be re-authorized, or authorized again."""
 
 
 def find_usbtmc(
@@ -203,6 +216,211 @@ def is_hub_line(line: str, hub: str) -> bool:
     """Whether a kernel log line is the hub's own (``hub 1-8:1.0: over-current``),
     not one about another device below it."""
     return any(token == hub or token.startswith(hub + ":") for token in line.split())
+
+
+# How long a re-authorization leaves the device deauthorized: the bench's pause
+# (2026-12-13), which recovered every hang it was tried on.
+REAUTHORIZE_PAUSE_S = 2.0
+
+
+@dataclass(frozen=True)
+class UsbDevice:
+    """A USB device as found in sysfs (``find_usb_device``). ``devnum`` is the
+    kernel's number for it on its bus: a replug or power cycle gives a new one, and
+    re-authorizing it doesn't."""
+
+    usb_path: str  # its sysfs name, such as "1-8.1"
+    vid: str
+    pid: str
+    serial: str  # "" when the device has no serial number
+    devnum: int
+
+
+def find_usb_device(
+    vid: str,
+    pids: Iterable[str],
+    usb_serial: str,
+    sysfs_root: Path = Path("/sys"),
+) -> UsbDevice | None:
+    """The one USB device with this VID, any of these PIDs, and this serial number,
+    wherever it is plugged in, whether or not its usbtmc node is there (it isn't
+    while the device is deauthorized).
+
+    IDs compare case-insensitively, the serial exactly. Returns None if nothing
+    matches; raises DiscoveryError if more does.
+    """
+    pids = _pid_tuple(pids)
+    wanted_vid = vid.strip().lower()
+    wanted_pids = {pid.strip().lower() for pid in pids}
+    matches = []
+    for entry in sorted((sysfs_root / "bus" / "usb" / "devices").glob("*")):
+        if ":" in entry.name:  # an interface, not a device
+            continue
+        device = _read_usb_device(entry)
+        if (
+            device is not None
+            and device.vid.lower() == wanted_vid
+            and device.pid.lower() in wanted_pids
+            and device.serial == usb_serial.strip()
+        ):
+            matches.append(device)
+    if len(matches) > 1:
+        found = ", ".join(m.usb_path for m in matches)
+        raise DiscoveryError(
+            f"{len(matches)} USB devices match {_ids(vid, pids)} serial"
+            f" {usb_serial!r}: {found}"
+        )
+    return matches[0] if matches else None
+
+
+def reauthorize(
+    device: UsbDevice,
+    *,
+    sysfs_root: Path = Path("/sys"),
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Deauthorize the device, pause ``REAUTHORIZE_PAUSE_S``, and authorize it again,
+    which resets its link: the kernel re-creates its interfaces and usbtmc node.
+
+    First the device at ``device.usb_path`` must still be ``device`` (its vendor,
+    product, serial and devnum): otherwise DiscoveryError, with nothing written. After
+    the pause it must still be: if it vanished or was replaced, DiscoveryError, and
+    ``authorized`` is still written back to 1 if it's there. So is it if the pause is
+    interrupted. A write that fails raises DiscoveryError naming its errno.
+    """
+    directory = _usb_directory(sysfs_root, device)
+    problem = _not_the_device(device, directory)
+    if problem is not None:
+        raise DiscoveryError(
+            f"refused to re-authorize {device.usb_path}: {problem}; nothing was written"
+        )
+    _write_authorized(directory, "0")
+    try:
+        sleep(REAUTHORIZE_PAUSE_S)
+        problem = _not_the_device(device, directory)
+    except BaseException:
+        _write_back(directory)
+        raise
+    if problem is None:
+        _write_authorized(directory, "1")
+        return
+    raise DiscoveryError(
+        f"{device.usb_path} changed while deauthorized: {problem};"
+        f" {_write_back(directory)}"
+    )
+
+
+def authorize(device: UsbDevice, *, sysfs_root: Path = Path("/sys")) -> None:
+    """Write 1 to the device's ``authorized`` file, after the identity check
+    ``reauthorize`` makes first: a re-authorization the last run started and didn't
+    finish. DiscoveryError, with nothing written, if the device there isn't
+    ``device``; or naming its errno, if the write fails."""
+    directory = _usb_directory(sysfs_root, device)
+    problem = _not_the_device(device, directory)
+    if problem is not None:
+        raise DiscoveryError(
+            f"refused to authorize {device.usb_path}: {problem}; nothing was written"
+        )
+    _write_authorized(directory, "1")
+
+
+@dataclass(frozen=True)
+class SysfsUsb:
+    """The worker's access to its unit's USB device, in the sysfs at ``root``
+    (``/sys``, or a test's tree): find it, see whether its usbtmc node is there,
+    re-authorize it, and finish a re-authorization the last run left half done."""
+
+    root: Path
+
+    def find(self, vid: str, pids: Iterable[str], usb_serial: str) -> UsbDevice | None:
+        return find_usb_device(vid, pids, usb_serial, sysfs_root=self.root)
+
+    def has_node(self, device: UsbDevice) -> bool:
+        """Whether ``device`` is still at its USB path and a usbtmc node is on it."""
+        if _not_the_device(device, _usb_directory(self.root, device)) is not None:
+            return False
+        return any(
+            (entry / "device").resolve().parent.name == device.usb_path
+            for entry in (self.root / "class" / "usbmisc").glob("usbtmc*")
+        )
+
+    def reauthorize(self, device: UsbDevice, *, sleep: Callable[[float], None]) -> None:
+        reauthorize(device, sysfs_root=self.root, sleep=sleep)
+
+    def authorize(self, device: UsbDevice) -> None:
+        authorize(device, sysfs_root=self.root)
+
+
+def _usb_directory(sysfs_root: Path, device: UsbDevice) -> Path:
+    return sysfs_root / "bus" / "usb" / "devices" / device.usb_path
+
+
+def _read_usb_device(directory: Path) -> UsbDevice | None:
+    """The USB device whose sysfs directory this is, or None if it has no vendor,
+    product or devnum, or vanished mid-read."""
+    vid = _read_attribute(directory / "idVendor")
+    pid = _read_attribute(directory / "idProduct")
+    devnum = _read_attribute(directory / "devnum")
+    if vid is None or pid is None or devnum is None:
+        return None
+    serial = _read_attribute(directory / "serial")
+    return UsbDevice(
+        usb_path=directory.name,
+        vid=vid,
+        pid=pid,
+        serial=serial or "",
+        devnum=int(devnum, 10),
+    )
+
+
+def _not_the_device(device: UsbDevice, directory: Path) -> str | None:
+    """Why the device at ``directory`` isn't ``device`` now, or None if it is."""
+    found = _read_usb_device(directory)
+    if found is None:
+        return f"it is gone from {directory}"
+    for what, wanted, now in (
+        ("vendor ID", device.vid.lower(), found.vid.lower()),
+        ("product ID", device.pid.lower(), found.pid.lower()),
+        ("serial", device.serial, found.serial),
+        ("devnum", device.devnum, found.devnum),
+    ):
+        if now != wanted:
+            return f"its {what} is {now!r}, not {wanted!r}"
+    return None
+
+
+def _write_authorized(directory: Path, value: str) -> None:
+    """Write ``value`` to the device's ``authorized`` file, never creating it."""
+    path = directory / "authorized"
+    try:
+        fd = os.open(path, os.O_WRONLY)
+        try:
+            os.write(fd, value.encode())
+        finally:
+            os.close(fd)
+    except OSError as error:
+        name = errno.errorcode.get(error.errno or 0, str(error.errno))
+        hint = (
+            ": the service's group can write it only with Beamfind's udev rule"
+            " installed"
+            if error.errno in (errno.EACCES, errno.EPERM)
+            else ""
+        )
+        raise DiscoveryError(
+            f"couldn't write {value} to {path}: {name} ({error.strerror}){hint}"
+        ) from error
+
+
+def _write_back(directory: Path) -> str:
+    """Authorize the device at ``directory`` again if its file is there, as the
+    clean-up of a re-authorization that went wrong; what happened, in words."""
+    if not (directory / "authorized").exists():
+        return "its authorized file is gone, so nothing was written back"
+    try:
+        _write_authorized(directory, "1")
+    except DiscoveryError as error:
+        return f"writing 1 back failed too: {error}"
+    return "authorized was written back to 1"
 
 
 def _read_attribute(path: Path) -> str | None:

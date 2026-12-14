@@ -1,6 +1,7 @@
 import errno
 import functools
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,14 +10,19 @@ from conftest import BULK, FakeSysfs
 from beamfind.transports import discovery
 from beamfind.transports.base import DeviceGone, TransportError
 from beamfind.transports.discovery import (
+    REAUTHORIZE_PAUSE_S,
     DeviceNode,
     DiscoveryError,
+    SysfsUsb,
+    UsbDevice,
+    find_usb_device,
     find_usbtmc,
     hub_path,
     interface_caps,
     is_hub_line,
     is_on_path,
     open_usbtmc,
+    reauthorize,
 )
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 
@@ -261,3 +267,185 @@ def test_hub_line_excludes_siblings():
     assert is_hub_line("usb 3-2: reset high-speed USB device", "3-2") is True
     assert is_hub_line("usb 3-2.1: reset", "3-2") is False
     assert is_hub_line("usb 3-20: new device", "3-2") is False
+
+
+# USB devices by vendor, product and serial, and re-authorizing one (the scope's
+# recovery after a hang: the kernel removes and re-creates the device's interfaces,
+# so its usbtmc node, and keeps the device, its devnum and its sysfs path).
+
+SCOPE = UsbDevice(usb_path="3-2.1", vid="0699", pid="03a4", serial="C000000", devnum=7)
+SCOPE_PIDS = frozenset({"03a4", "0399"})
+
+
+@pytest.fixture
+def scope_bench(sysfs):
+    """The bench's scope (devnum 7) and a 2230 on one hub."""
+    sysfs.add(0, "3-2.1", vid="0699", pid="03a4", serial="C000000", devnum=7)
+    sysfs.add(1, "3-2.2")  # the 2230
+    return sysfs
+
+
+@pytest.fixture
+def writes(monkeypatch):
+    """Every write to a device's ``authorized`` file, as (usb path, value), in order.
+    The real write still happens."""
+    log: list[tuple[str, str]] = []
+    real = discovery._write_authorized
+
+    def record(directory: Path, value: str) -> None:
+        log.append((directory.name, value))
+        real(directory, value)
+
+    monkeypatch.setattr(discovery, "_write_authorized", record)
+    return log
+
+
+def test_finds_a_usb_device_by_vendor_product_set_and_serial(scope_bench):
+    found = find_usb_device("0699", SCOPE_PIDS, "C000000", sysfs_root=scope_bench.root)
+    assert found == SCOPE
+    assert (
+        find_usb_device(
+            "0699", frozenset({"03A4"}), "C000000", sysfs_root=scope_bench.root
+        )
+        == SCOPE
+    )  # IDs compare case-insensitively
+    # The serial exactly; another product set; another vendor.
+    for vid, pids, serial in (
+        ("0699", SCOPE_PIDS, "c000000"),
+        ("0699", frozenset({"0399"}), "C000000"),
+        ("05e6", SCOPE_PIDS, "C000000"),
+    ):
+        assert find_usb_device(vid, pids, serial, sysfs_root=scope_bench.root) is None
+    with pytest.raises(TypeError, match="pids"):
+        find_usb_device("0699", "03a4", "C000000", sysfs_root=scope_bench.root)
+
+
+def test_finds_a_usb_device_whose_node_is_gone(scope_bench):
+    # Deauthorized, or its node closed and removed: the device itself is still found.
+    scope_bench.remove_node(0, "3-2.1")
+    found = find_usb_device("0699", SCOPE_PIDS, "C000000", sysfs_root=scope_bench.root)
+    assert found == SCOPE
+    assert SysfsUsb(scope_bench.root).has_node(SCOPE) is False
+    scope_bench.add_node(0, "3-2.1")
+    assert SysfsUsb(scope_bench.root).has_node(SCOPE) is True
+
+
+def test_a_usb_device_is_found_by_serial_not_by_port(scope_bench):
+    scope_bench.remove(0, "3-2.1")
+    scope_bench.add(5, "3-2.4", vid="0699", pid="03a4", serial="C000000", devnum=12)
+    found = find_usb_device("0699", SCOPE_PIDS, "C000000", sysfs_root=scope_bench.root)
+    assert found == UsbDevice("3-2.4", "0699", "03a4", "C000000", 12)
+    assert SysfsUsb(scope_bench.root).has_node(SCOPE) is False  # not on 3-2.1 now
+
+
+def test_two_usb_devices_with_one_serial_are_ambiguous(scope_bench):
+    scope_bench.add(2, "3-2.3", vid="0699", pid="0399", serial="C000000")
+    with pytest.raises(DiscoveryError, match="3-2.1.*3-2.3"):
+        find_usb_device("0699", SCOPE_PIDS, "C000000", sysfs_root=scope_bench.root)
+
+
+def test_no_usb_devices_at_all(tmp_path):
+    assert find_usb_device("0699", SCOPE_PIDS, "C000000", sysfs_root=tmp_path) is None
+
+
+def test_reauthorize_writes_zero_then_one_after_identity_check(scope_bench, writes):
+    seen = []
+
+    def sleep(seconds):
+        seen.append((seconds, scope_bench.attribute("3-2.1", "authorized")))
+
+    reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=sleep)
+    assert REAUTHORIZE_PAUSE_S == 2.0
+    assert writes == [("3-2.1", "0"), ("3-2.1", "1")]
+    assert seen == [(2.0, "0")]  # deauthorized for the whole pause
+    assert scope_bench.attribute("3-2.1", "authorized") == "1"
+    assert scope_bench.attribute("3-2.2", "authorized") == "1"  # the 2230 untouched
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        replace(SCOPE, serial="C000001"),
+        replace(SCOPE, pid="0399"),
+        replace(SCOPE, vid="05e6"),
+        replace(SCOPE, devnum=8),  # it re-enumerated since it was found
+        replace(SCOPE, usb_path="3-2.9"),  # nothing there
+    ],
+    ids=["serial", "pid", "vid", "devnum", "gone"],
+)
+def test_reauthorize_refuses_a_mismatched_device(scope_bench, writes, device):
+    with pytest.raises(DiscoveryError, match="nothing was written"):
+        reauthorize(device, sysfs_root=scope_bench.root, sleep=lambda s: None)
+    assert writes == []
+    assert scope_bench.attribute("3-2.1", "authorized") == "1"
+
+
+def test_a_pid_outside_the_set_is_never_found_so_never_reauthorized(scope_bench):
+    found = find_usb_device(
+        "0699", frozenset({"0399"}), "C000000", sysfs_root=scope_bench.root
+    )
+    assert found is None
+
+
+def test_reauthorize_fails_if_device_replaced_during_wait(scope_bench, writes):
+    def replaced(seconds):
+        scope_bench.set_attribute("3-2.1", "serial", "C000099")
+
+    with pytest.raises(DiscoveryError, match="C000099") as raised:
+        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=replaced)
+    assert "written back" in str(raised.value)
+    assert writes == [("3-2.1", "0"), ("3-2.1", "1")]
+    assert scope_bench.attribute("3-2.1", "authorized") == "1"
+
+
+def test_reauthorize_fails_if_device_vanished_during_wait(scope_bench, writes):
+    def unplugged(seconds):
+        scope_bench.remove(0, "3-2.1")
+
+    with pytest.raises(DiscoveryError, match="gone"):
+        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=unplugged)
+    assert writes == [("3-2.1", "0")]  # nothing to write back to
+
+
+def test_an_interrupted_pause_still_writes_one_back(scope_bench, writes):
+    def interrupted(seconds):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=interrupted)
+    assert writes == [("3-2.1", "0"), ("3-2.1", "1")]
+
+
+def test_a_write_error_names_its_errno(scope_bench, monkeypatch):
+    real_open = os.open
+
+    def no_access(path, flags, *args, **kwargs):
+        if Path(path).name == "authorized":
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", no_access)
+    with pytest.raises(DiscoveryError, match="EACCES") as raised:
+        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=lambda s: None)
+    assert "udev rule" in str(raised.value)
+    assert scope_bench.attribute("3-2.1", "authorized") == "1"
+
+
+def test_authorize_finishes_a_half_done_reauthorization(scope_bench, writes):
+    usb = SysfsUsb(scope_bench.root)
+    scope_bench.set_attribute("3-2.1", "authorized", "0")
+    with pytest.raises(DiscoveryError, match="nothing was written"):
+        usb.authorize(replace(SCOPE, serial="C000001"))
+    assert writes == []
+    usb.authorize(SCOPE)
+    assert writes == [("3-2.1", "1")]
+    assert scope_bench.attribute("3-2.1", "authorized") == "1"
+
+
+def test_sysfs_usb_is_the_functions_on_its_root(scope_bench, writes):
+    usb = SysfsUsb(scope_bench.root)
+    assert usb.find("0699", SCOPE_PIDS, "C000000") == SCOPE
+    pauses = []
+    usb.reauthorize(SCOPE, sleep=pauses.append)
+    assert pauses == [2.0]
+    assert writes == [("3-2.1", "0"), ("3-2.1", "1")]

@@ -90,6 +90,7 @@ from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.registry import Registry
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.transports.base import Transport
+from beamfind.transports.discovery import SysfsUsb
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import (
     HAND_BACK_POLL_S,
@@ -387,6 +388,9 @@ class App:
             hand_back_poll_s=self._hand_back_poll_s,
             try_hold=self.try_hold,
             wall=self.wall,
+            # The real sysfs, where a scope's recovery re-authorizes its USB
+            # device; none when simulated, so its quarantine then stands.
+            usb=None if self.simulate else SysfsUsb(Path("/sys")),
         )
 
     def hold(self, unit: str) -> Hold:
