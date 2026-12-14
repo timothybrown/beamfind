@@ -403,6 +403,23 @@ def test_check_mode_bad_config_exits_2(tmp_path, capsys, contents, named):
     assert not (tmp_path / "state").exists()
 
 
+def test_start_up_errors_keep_their_order_and_context(tmp_path, capsys, monkeypatch):
+    """The bench file is read before the test-only variables are looked at, and a
+    unit the App can't build is a start-up error naming the bench file."""
+    monkeypatch.setenv(daemon.KILL_AFTER_ENV, "OUTPut:STATe")
+    missing = tmp_path / "nowhere" / "bench.toml"
+    assert daemon.main(["--check", "--config", str(missing)]) == 2
+    err = capsys.readouterr().err
+    assert f"{missing}: can't read it" in err
+    assert "is ignored without --simulate" not in err
+
+    path = write_bench(tmp_path, driver="nosuch")
+    assert daemon.main(["--check", "--config", str(path)]) == 2
+    err = capsys.readouterr().err
+    ignored = err.index(f"{daemon.KILL_AFTER_ENV} is ignored without --simulate")
+    assert ignored < err.index(f"can't start with {path}: unit supply: ")
+
+
 @pytest.mark.parametrize("mode", [["--check"], ["--simulate"]])
 def test_missing_config_exits_2(tmp_path, capsys, short_socket_path, mode):
     """Review Focus 4: a missing bench file is a ConfigError, "can't read it"; the

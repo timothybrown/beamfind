@@ -103,7 +103,6 @@ import traceback
 from collections.abc import MutableMapping
 from pathlib import Path
 from types import FrameType
-from typing import Any
 
 import anyio
 import anyio.abc
@@ -320,10 +319,11 @@ class _BuildFailed(Exception):
 
 def _build(args: argparse.Namespace) -> tuple[Path, BenchConfig, App]:
     """The bench file, read and checked, and the App built over it (no file is
-    created, no device opened): ``check_bench``'s construction, with the App's
-    other options. Raises _BuildFailed with the message to print."""
+    created, no device opened): what ``check_bench`` runs, with the App's other
+    options. Raises _BuildFailed with the message to print."""
     try:
         config_path = _absolute(args.config)
+        config = load_bench(config_path)
     except ConfigError as e:
         raise _BuildFailed(str(e)) from e
     kill_after = stall_after = None
@@ -335,8 +335,8 @@ def _build(args: argparse.Namespace) -> tuple[Path, BenchConfig, App]:
             if os.environ.get(name):
                 print(f"{PROG}: {name} is ignored without --simulate", file=sys.stderr)
     try:
-        config, app = _checked(
-            config_path,
+        app = _app(
+            config,
             drivers_dir=config_path.parent / DRIVERS_FOLDER,
             simulate=args.simulate,
             sim_state_dir=None if args.sim_state is None else _absolute(args.sim_state),
@@ -344,7 +344,7 @@ def _build(args: argparse.Namespace) -> tuple[Path, BenchConfig, App]:
             sim_stall_after=stall_after,
         )
     except ConfigError as e:
-        raise _BuildFailed(str(e)) from e
+        raise _BuildFailed(f"can't start with {config_path}: {e}") from e
     except Exception as e:
         # A bug in a driver, say: loud, with its traceback.
         raise _BuildFailed(
@@ -361,22 +361,35 @@ def check_bench(path: Path, *, drivers_dir: Path) -> BenchConfig:
     drivers come from ``drivers_dir``, the service's own folder, never one derived
     from ``path``, which may be a temporary file beside a symbolic link's target.
     Raises ConfigError naming the file; a driver's own bug raises as it is."""
-    return _checked(path, drivers_dir=drivers_dir)[0]
-
-
-def _checked(
-    path: Path, *, drivers_dir: Path, **app_options: Any
-) -> tuple[BenchConfig, App]:
-    """``check_bench``'s construction, keeping the App it built: ``_build`` passes
-    the App's other options and runs the service on that App, so the service starts
-    from exactly what ``--check`` checks. A new check of the bench file goes here,
-    so that ``--check``, start-up and the writer all run it."""
     config = load_bench(path)
     try:
-        app = App(config, drivers_dir=drivers_dir, **app_options)
+        _app(config, drivers_dir=drivers_dir)
     except ConfigError as e:
-        raise ConfigError(f"can't start with {path}: {e}") from e
-    return config, app
+        raise ConfigError(f"{path}: {e}") from e
+    return config
+
+
+def _app(
+    config: BenchConfig,
+    *,
+    drivers_dir: Path,
+    simulate: bool = False,
+    sim_state_dir: Path | None = None,
+    sim_kill_after: str | None = None,
+    sim_stall_after: str | None = None,
+) -> App:
+    """The App over ``config``, which creates no file and opens no device: the part
+    of ``--check`` after the bench file's schema. ``check_bench`` and ``_build`` both
+    build it here, so a new check of the bench file goes here (or in
+    ``load_bench``), and ``--check``, start-up and the writer all run it."""
+    return App(
+        config,
+        simulate=simulate,
+        sim_state_dir=sim_state_dir,
+        sim_kill_after=sim_kill_after,
+        sim_stall_after=sim_stall_after,
+        drivers_dir=drivers_dir,
+    )
 
 
 def _absolute(path: Path) -> Path:
