@@ -1695,7 +1695,9 @@ class InstrumentWorker:
         and nothing dropped, replaced or cancelled it meanwhile. Its next run falls
         due ``interval_s`` after this one started. If the sequence raised or met a
         fault, the worker drops the schedule (``on_drop``); one that returned
-        anything else stopped it. A failure here, a bug in the worker, is logged
+        anything else stopped it. AmbiguousIO it raised without the transport, which
+        poisons itself on ambiguous I/O, poisons the transport here, so the
+        driver's recover runs as after any ambiguous I/O. A failure here, a bug in the worker, is logged
         and drops the schedule; the worker keeps serving."""
         with self._lock:
             if not self._queue.empty():  # an item, or a marker, queued meanwhile
@@ -1717,6 +1719,12 @@ class InstrumentWorker:
                 keep = schedule.fn(ctx)
             except BaseException as e:
                 why = f"it raised {_describe(e)}"
+                ambiguous = _find(e, AmbiguousIO)
+                transport = ctx.transport
+                if ambiguous is not None and transport is not None:
+                    if not transport.poisoned:  # raised without the transport
+                        transport.poison(f"{schedule.key} raised {ambiguous}")
+                    ctx._note_fault(ambiguous)  # so recovery runs, as after any
                 raise
             # A fault it caught still ends it. (A lost device also changes the
             # health, which drops every schedule.)

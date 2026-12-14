@@ -530,6 +530,41 @@ async def test_background_ambiguous_io_recovers_like_any_item(make_rig, cause, a
     assert len(rig.transports) == opened  # nothing reopened for it
 
 
+@pytest.mark.parametrize("answer", [Health.OK, Health.QUARANTINED])
+async def test_a_poll_raising_ambiguous_io_itself_is_recovered(make_rig, answer):
+    """AmbiguousIO the poll raises itself, not through the transport (which
+    poisons itself): the worker poisons the transport, naming it, and the driver's
+    recover runs and decides the health, as after any ambiguous I/O."""
+    rig = make_rig()
+    await rig.initialize()
+
+    def recover(ctx, error):
+        if answer is Health.OK:
+            ctx.transport.clear(ctx.deadline)
+        return answer
+
+    rig.driver.hooks["recover"] = recover
+    drops = Drops()
+
+    def poll(ctx) -> bool:
+        ctx.query("source.voltage")
+        raise AmbiguousIO("read", "VOLTAGE?", "the reply was cut short")
+
+    rig.worker.schedule_background(
+        KEY, poll, interval_s=0.25, deadline_s=2.0, on_drop=drops
+    )
+    mark = len(rig.device.received)
+    rig.clock.now += 0.25
+    await wait_until(lambda: len(rig.driver.recovered) == 1)
+    await wait_until(dropped(rig))
+    await quiet(rig)
+    [error] = rig.driver.recovered
+    assert isinstance(error, AmbiguousIO) and "the reply was cut short" in str(error)
+    assert rig.worker.state.health is answer
+    assert rig.device.received[mark:] == [VOLTAGE]
+    assert len(drops.reasons) == 1
+
+
 async def test_cancel_background_is_idempotent(make_rig):
     """Cancelling a key with no schedule does nothing; a poll running when it is
     cancelled finishes, and doesn't run again."""
