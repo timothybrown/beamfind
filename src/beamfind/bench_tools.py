@@ -6,7 +6,8 @@ offers, beside each unit's own tools.
   thread with a time limit. It never queues behind a worker, so it answers while a
   unit is busy, and sends nothing to an instrument. Sessions appear by public ID and
   label, never by token. A unit's outputs come from its last snapshot, whose
-  ``channels`` map gives each output's ``live`` state (the 2230's shape, Task 15):
+  ``channels`` map gives each output's ``live`` state (the Keithley supply's shape,
+  Task 15, with the channels of its layout):
   ``on`` or ``off`` only as last read, ``unknown`` otherwise, so an output is never
   shown off without a reading that says so. "Found on" is each output on with no
   entry in the unit's ``turned_on_by``. Intents with no outcome are reported,
@@ -222,8 +223,9 @@ def _labelled(notes: Iterable[tuple[str, str]]) -> list[str]:
 
 
 def output_names(app: App, unit: str, snapshot: object = None) -> list[str]:
-    """A unit's outputs: the channels the bench file sets limits for (the 2230 must
-    name all three) and any its snapshot names."""
+    """A unit's outputs: the channels the bench file sets limits for (a Keithley
+    supply's name exactly its layout's: CH1 and CH2 on a 2220, CH1 to CH3 on a 2230)
+    and any its snapshot names."""
     names = set(app.config.units[unit].limits)
     channels = snapshot.get("channels") if isinstance(snapshot, dict) else None
     if isinstance(channels, dict):

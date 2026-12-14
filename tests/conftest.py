@@ -81,6 +81,19 @@ def unit_config() -> Callable[..., UnitConfig]:
     return make_unit_config
 
 
+# A two-channel Keithley 2220's limits and wiring: the example bench file's CH1 and
+# CH2, without CH3. ``unit_config(limits=LIMITS_2220, wiring=WIRING_2220)`` is a
+# valid 2220 unit.
+LIMITS_2220 = {
+    "CH1": {"volts": 12.0, "amps": 1.0},
+    "CH2": {"volts": 6.0, "amps": 0.1},
+}
+WIRING_2220 = {
+    "CH1": "10 Ω load through the DMM's A input; DMM V across the load",
+    "CH2": "scope CH2, AC coupled, no load",
+}
+
+
 # A notice that speaks of power-on output. Ruling R45: the 2230-30-1 has no Output
 # Recall setting and always powers up with its outputs off, so none ever does. The
 # one filter every test uses (the final review's F26: it was written three ways).

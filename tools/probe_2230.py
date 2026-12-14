@@ -15,7 +15,9 @@ the probe refuses and opens nothing). It opens the USBTMC device ``05e6:2230`` w
 the unit's ``usb_serial``, and ``*IDN?`` must read, field for field, ``Keithley
 instruments``, ``2230-30-1``, the unit's ``instrument_serial`` and a firmware version:
 ``--firmware VERSION``, or by default one the 2230 driver accepts. ``--dry-run``
-reads no bench file.
+reads no bench file. A 2220, which the driver's table also lists, is refused at its
+``*IDN?``, with nothing more sent: the probe reads CH1 to CH3, so it doesn't cover
+the two-channel models yet.
 
 A run writes its report as JSON to a file (``--report``; by default
 ``probe-2230-<UTC time>.json`` in the working directory) and to stdout, and each record
@@ -85,7 +87,12 @@ from beamfind.catalog.model import (
 from beamfind.catalog.scpi import CommandRefused, parse, render
 from beamfind.config import BenchConfig, ConfigError, UnitConfig, load_bench
 from beamfind.effects import Effect
-from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.instruments.keithley2230 import (
+    KEITHLEY_ROWS,
+    LAYOUT_2230,
+    Keithley2230,
+    SupplyRow,
+)
 from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
@@ -109,8 +116,15 @@ DEFAULT_CONFIG = Path("~/.config/beamfind/bench.toml")
 DRIVER = Keithley2230.model
 
 # The 2230-30-1: its USB IDs, from the driver's table, and the fields of *IDN? that
-# are the same on every one.
-VID, PIDS = Keithley2230.vid, Keithley2230.pids()
+# are the same on every one. The probe reads CH1 to CH3, so it covers only the
+# table's three-channel models: it looks for their product ID alone, and refuses
+# a 2220 at its identity, until it covers the 2220's two channels.
+VID = Keithley2230.vid
+PIDS = tuple(
+    dict.fromkeys(
+        row.pid for row in KEITHLEY_ROWS if row.layout is LAYOUT_2230 and row.pid
+    )
+)
 MAKER, MODEL = "Keithley instruments", "2230-30-1"
 IDN_FIELDS = ("maker", "model", "serial", "firmware")
 # The firmware the driver's table says the bench checked: *IDN? must name one of
@@ -625,6 +639,12 @@ class _Run:
         self.result["identity"] = identity
         self._emit("identity", **identity)
         if not identity["matches"]:
+            if (model := _uncovered(identity)) is not None:
+                raise _Stop(
+                    f"wrong identity: {reply!r} names a {model}, and the probe"
+                    f" doesn't cover model {model} yet: it reads CH1 to CH3, and"
+                    " only the three-channel 2230 models have them"
+                )
             raise _Stop(
                 f"wrong identity: {reply!r} isn't the 2230 asked for"
                 f" ({self.identity.wanted()})"
@@ -1252,8 +1272,8 @@ def _value_read(argument: Argument, reply: str) -> Any:
 
 def _identity(reply: str, wanted: Identity) -> dict[str, Any]:
     """The fields of an ``*IDN?`` reply, and whether they are what ``wanted`` says:
-    a maker and model the driver's table lists (``Keithley2230.row_for``), the
-    serial, and one of its firmware versions."""
+    a maker and model the driver's table lists (``Keithley2230.row_for``) and the
+    probe covers (``_covered``), the serial, and one of its firmware versions."""
     fields = [part.strip() for part in reply.split(",")]
     identity: dict[str, Any] = {"reply": reply}
     row = None
@@ -1261,11 +1281,25 @@ def _identity(reply: str, wanted: Identity) -> dict[str, Any]:
         identity |= dict(zip(IDN_FIELDS, fields))
         row = Keithley2230.row_for(identity["maker"], identity["model"])
     identity["matches"] = (
-        row is not None
+        _covered(row)
         and identity.get("serial") == wanted.serial
         and identity.get("firmware") in wanted.firmware
     )
     return identity
+
+
+def _covered(row: object) -> bool:
+    """Whether the probe covers a row of the driver's table: one of the
+    three-channel 2230 models, whose channels it reads."""
+    return isinstance(row, SupplyRow) and row.layout is LAYOUT_2230
+
+
+def _uncovered(identity: dict[str, Any]) -> str | None:
+    """The model an ``*IDN?`` reply names, if the driver's table lists it but the
+    probe doesn't cover it (a 2220); else None."""
+    model = identity.get("model")
+    row = Keithley2230.row_for(identity.get("maker", ""), model or "")
+    return model if row is not None and not _covered(row) else None
 
 
 def _error_code(reply: str) -> int | None:

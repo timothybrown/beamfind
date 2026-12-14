@@ -530,6 +530,20 @@ def test_identity_accepts_any_firmware_it_is_given(plan):
             assert dev.sent() == ["*IDN?"]
 
 
+def test_a_2220_is_refused_before_any_channel_loop(plan):
+    """The probe still reads CH1 to CH3 and ISUMMARY3, so until it covers the
+    two-channel 2220 a 2220 the driver's table lists is refused at its identity,
+    with nothing but *IDN? sent, and the probe looks only for 05e6:2230."""
+    idn = f"Keithley instruments, 2220-30-1, {SERIAL}, {FIRMWARE}"
+    transport, dev, clock = rig(idn=idn)
+    report, _ = run(transport, clock, plan)
+    assert "the probe doesn't cover model 2220-30-1 yet" in report["stopped"]
+    assert report["identity"]["matches"] is False
+    assert not report["complete"]
+    assert dev.sent() == ["*IDN?"]
+    assert probe.PIDS == ("2230",)
+
+
 def test_default_firmware_is_the_drivers():
     assert probe.DEFAULT_FIRMWARE == CHECKED == frozenset({"1.15-1.03"})
 

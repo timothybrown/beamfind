@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_keithley2230_base as base
+from conftest import LIMITS_2220, WIRING_2220
 from test_keithley2230_base import ALL_OFF, WAIT_S, is_write, panel_on, wait_until
 
 from beamfind.instruments import keithley2230 as k2230
@@ -1043,3 +1044,102 @@ async def test_a_takeover_found_at_connect_stops_its_set_up(make_rig):
     assert rig.sim.channels["CH1"].vlimit_on is False
     assert (rig.sim.remote, rig.state.remote) == (False, "local")
     assert read_only_notice(rig)
+
+
+# The takeover check on a 2220 (design §8)
+
+
+def unit_2220(unit_config):
+    return unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
+
+
+def check_on(channel: str) -> list[str]:
+    """The takeover check selecting ``channel``."""
+    return ["SYSTEM:ERROR?", f"INSTRUMENT:SELECT {channel}", "SYSTEM:ERROR?"]
+
+
+@pytest.mark.parametrize(
+    ("model", "fallback"), [("2220-30-1", "CH1"), ("2230-30-1", "CH3")]
+)
+async def test_the_2220_takeover_check_falls_back_to_ch1(
+    make_rig, unit_config, model, fallback
+):
+    """With no held selection, the check selects a channel that stays selectable in
+    every mode, so a combined mode can't hide the -200 of local mode: CH1 on a 2220
+    (Grok's review: CH2 is ignored in series or parallel), CH3 on a 2230, as before."""
+    unit = unit_2220(unit_config) if model.startswith("2220") else unit_config()
+    rig = await held_rig(make_rig, unit=unit, model=model)
+    rig.driver._held_selection = None  # as after a held framing that couldn't read it
+    mark = len(rig.sim.received)
+    await rig.call("status")
+    assert rig.sent_since(mark)[:3] == check_on(fallback)
+    assert rig.takeovers == []
+    assert (rig.sim.remote, rig.state.remote) == (True, "held")
+    # With the panel taken back (local mode), it reports the takeover.
+    rig.driver._held_selection = None
+    rig.sim.press_menu()
+    mark = len(rig.sim.received)
+    with pytest.raises(ToolError) as caught:
+        await rig.call("configure", CONFIGURE)
+    assert caught.value.what.startswith(TAKEN_BACK)
+    assert rig.sent_since(mark) == check_on(fallback)
+    [(_, detail)] = rig.takeovers
+    assert "-200" in detail and f"INSTRUMENT:SELECT {fallback}" in detail
+    if model.startswith("2220"):
+        assert not [m for m in rig.sim.received if "CH3" in m]
+
+
+async def test_the_2220_takeover_check_selects_the_held_selection(
+    make_rig, unit_config
+):
+    """A 2220 held with CH2 selected: the check selects CH2 and reads SYSTEM:ERROR?,
+    at begin_write and at end_write. 0 keeps the hold; after Menu, -200 reports the
+    takeover. No message names CH3."""
+    # begin_write's check.
+    rig = await held_rig(make_rig, unit=unit_2220(unit_config), model="2220-30-1")
+    mark = len(rig.sim.received)
+    await rig.call("configure", CONFIGURE)
+    assert rig.sent_since(mark)[:4] == [*CHECK_CH2, "SYSTEM:ERROR?"]
+    assert rig.takeovers == []
+    assert (rig.sim.remote, rig.state.remote) == (True, "held")
+    rig.sim.press_menu()
+    mark = len(rig.sim.received)
+    with pytest.raises(ToolError) as caught:
+        await rig.call("configure", CONFIGURE)
+    assert caught.value.what.startswith(TAKEN_BACK)
+    assert rig.sent_since(mark) == CHECK_CH2
+    [(_, detail)] = rig.takeovers
+    assert "-200" in detail and "INSTRUMENT:SELECT CH2" in detail
+    assert not [m for m in rig.sim.received if "CH3" in m]
+
+    # end_write's check: the hold ends during the body (then Menu too), so it checks
+    # before handing the panel back.
+    def ends_hold(menu: bool):
+        def sequence(ctx):
+            with rig.driver.write_sequence(ctx):
+                if menu:
+                    rig.sim.press_menu()
+                rig.hold = "free"
+
+        return sequence
+
+    rig = await held_rig(make_rig, unit=unit_2220(unit_config), model="2220-30-1")
+    mark = len(rig.sim.received)
+    await rig.run(ends_hold(False))
+    sent = rig.sent_since(mark)
+    assert sent[:3] == CHECK_CH2
+    assert sent[-5:] == [*CHECK_CH2, "SYSTEM:LOCAL", "SYSTEM:ERROR?"]
+    assert rig.takeovers == []
+    assert (rig.sim.remote, rig.state.remote) == (False, "local")
+    rig.hold = "held"
+    await rig.call("configure", CONFIGURE)
+    assert (rig.sim.remote, rig.state.remote) == (True, "held")
+    mark = len(rig.sim.received)
+    await rig.run(ends_hold(True))
+    sent = rig.sent_since(mark)
+    assert sent[-3:] == CHECK_CH2
+    assert "SYSTEM:LOCAL" not in sent
+    [(_, detail)] = rig.takeovers
+    assert "-200" in detail and "INSTRUMENT:SELECT CH2" in detail
+    assert (rig.sim.remote, rig.state.remote) == (False, "local")
+    assert not [m for m in rig.sim.received if "CH3" in m]

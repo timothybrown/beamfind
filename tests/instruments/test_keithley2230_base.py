@@ -17,15 +17,23 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from conftest import FakeClock, power_on_notices
+from conftest import (
+    LIMITS_2220,
+    WIRING_2220,
+    FakeClock,
+    FakeSysfs,
+    power_on_notices,
+)
 from pydantic import ValidationError
 
+from beamfind import bench_tools
 from beamfind.bench_tools import SAFE_S, _safe_sequence
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse
-from beamfind.config import ConfigError
+from beamfind.config import ConfigError, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments import keithley2230 as k2230
 from beamfind.instruments.base import (
@@ -34,6 +42,7 @@ from beamfind.instruments.base import (
     ModelRow,
     SafeReport,
     ToolError,
+    check_driver,
 )
 from beamfind.instruments.keithley2230 import (
     ChannelSettings,
@@ -45,7 +54,9 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.kernel import SimKernelPort
+from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
+from beamfind.transports.discovery import find_usbtmc
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import (
     Authority,
@@ -57,6 +68,8 @@ from beamfind.workers import (
 )
 
 pytestmark = pytest.mark.anyio
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "deploy" / "bench.example.toml"
 
 TOKEN = "token-a"
 READER = Authority(TOKEN, "session A", "none")
@@ -301,13 +314,9 @@ def selection_at_each(messages: list[str], start: str) -> list[tuple[str, str]]:
 def test_driver_declaration():
     d = Keithley2230
     assert d.model == "keithley2230"
-    assert d.models == (
-        ModelRow(
-            "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
-        ),
-    )
+    assert d.models is k2230.KEITHLEY_ROWS  # test_the_keithley_table checks it
     assert d.vid == "05e6"
-    assert d.pids() == ("2230",)
+    assert d.pids() == ("2230", "2220")
     assert d.catalog_file == "keithley2230.json"
     assert d.output_bearing is True
     assert d.predicates == frozenset({"selected_channel_live", "named_channel_live"})
@@ -316,12 +325,14 @@ def test_driver_declaration():
     # Ruling R45: the 2230-30-1 always powers up with its outputs off, so there is no
     # power-on notice to give.
     assert not hasattr(d, "POWER_ON_NOTICE")
-    assert d.MODEL_MAX == {
+    # The channels and their ratings are the unit's layout (design §7).
+    assert not hasattr(d, "MODEL_MAX") and not hasattr(d, "CHANNELS")
+    three = k2230.LAYOUT_2230
+    assert {name: three.rating(name) for name in three.channels} == {
         "CH1": (30.0, 1.5),
         "CH2": (30.0, 1.5),
         "CH3": (6.0, 5.0),
     }
-    assert d.CHANNELS == ("CH1", "CH2", "CH3")
     assert d.QUANTUM == 0.001
     assert (d.SETTLE_S, d.OFF_VOLTS) == (0.5, 0.1)
     assert d.ChannelName.__args__ == ("CH1", "CH2", "CH3")
@@ -381,41 +392,302 @@ def test_tool_inputs_are_checked(unit_config):
     assert output_off.model_validate({"channels": ["CH2"]}).channels == ["CH2"]
 
 
-# validate_unit (Review Focus 5)
+# validate_unit and the channel layout (design §7; Review Focus 5)
+
+
+def unit_2220(unit_config, **overrides):
+    """A valid two-channel unit: the example bench file's CH1 and CH2."""
+    return unit_config(limits=LIMITS_2220, wiring=WIRING_2220, **overrides)
+
+
+def unit_for(unit_config, layout, **overrides):
+    """A valid unit whose limits give ``layout``."""
+    if layout is k2230.LAYOUT_2220:
+        return unit_2220(unit_config, **overrides)
+    return unit_config(**overrides)
+
+
+def test_layout_comes_from_the_limits(unit_config):
+    # Design §7: CH1 and CH2 mean the 2220 layout; CH1, CH2 and CH3 the 2230's. The
+    # driver fixes it at construction, from the bench file.
+    assert Keithley2230(unit_2220(unit_config)).layout is k2230.LAYOUT_2220
+    assert Keithley2230(unit_config()).layout is k2230.LAYOUT_2230
+    assert k2230.layout_for(["CH2", "CH1"]) is k2230.LAYOUT_2220
+    assert k2230.layout_for(("CH3", "CH1", "CH2")) is k2230.LAYOUT_2230
+    assert k2230.layout_for(["CH1"]) is None
+    assert k2230.LAYOUTS == (k2230.LAYOUT_2230, k2230.LAYOUT_2220)
+    two, three = k2230.LAYOUT_2220, k2230.LAYOUT_2230
+    assert (three.name, three.channels) == ("three-channel", ("CH1", "CH2", "CH3"))
+    assert three.ratings == ((30.0, 1.5), (30.0, 1.5), (6.0, 5.0))
+    assert (three.toggle_via, three.takeover_via) == ("CH3", "CH3")
+    assert (two.name, two.channels) == ("two-channel", ("CH1", "CH2"))
+    assert two.ratings == ((30.0, 1.5), (30.0, 1.5))
+    assert (two.toggle_via, two.takeover_via) == ("CH2", "CH1")
+    assert three.rating("CH3") == (6.0, 5.0)
+    assert two.rating("CH2") == (30.0, 1.5)
 
 
 @pytest.mark.parametrize(
-    ("channel", "limit", "maximum"),
+    "names",
+    [{"CH1"}, {"CH1", "CH3"}, {"CH1", "CH2", "CH4"}],
+    ids=lambda names: "+".join(sorted(names)),
+)
+def test_other_channel_sets_are_refused(unit_config, names):
+    limits = {name: {"volts": 1.0, "amps": 0.1} for name in names}
+    wiring = {name: "nothing" for name in names}
+    with pytest.raises(ConfigError) as caught:
+        Keithley2230(unit_config(limits=limits, wiring=wiring))
+    text = str(caught.value)
+    # The refusal names both layouts' channels.
+    assert "CH1 and CH2 (a 2220)" in text
+    assert "CH1, CH2 and CH3 (a 2230)" in text
+
+
+@pytest.mark.parametrize(
+    ("layout", "channel", "limit", "maximum"),
     [
-        ("CH3", {"volts": 12.0, "amps": 0.1}, "6.0"),
-        ("CH3", {"volts": 1.0, "amps": 5.5}, "5.0"),
-        ("CH1", {"volts": 30.5, "amps": 0.1}, "30.0"),
-        ("CH2", {"volts": 5.0, "amps": 1.6}, "1.5"),
+        ("three", "CH3", {"volts": 12.0, "amps": 0.1}, "6.0 V"),
+        ("three", "CH3", {"volts": 1.0, "amps": 5.5}, "5.0 A"),
+        ("three", "CH1", {"volts": 30.5, "amps": 0.1}, "30.0 V"),
+        ("three", "CH2", {"volts": 5.0, "amps": 1.6}, "1.5 A"),
+        ("two", "CH1", {"volts": 30.5, "amps": 0.1}, "30.0 V"),
+        ("two", "CH2", {"volts": 5.0, "amps": 1.6}, "1.5 A"),
     ],
 )
-def test_limits_above_model_max_rejected(unit_config, channel, limit, maximum):
-    limits = unit_config().model_dump()["limits"] | {channel: limit}
+def test_limits_above_a_channels_rating_are_refused(
+    unit_config, layout, channel, limit, maximum
+):
+    base = unit_config() if layout == "three" else unit_2220(unit_config)
+    limits = base.model_dump()["limits"] | {channel: limit}
     with pytest.raises(ConfigError, match=rf"{channel}.*{maximum}"):
-        Keithley2230(unit_config(limits=limits))
+        Keithley2230(unit_config(limits=limits, wiring=base.wiring))
 
 
-def test_missing_channel_limit_rejected(unit_config):
-    limits = unit_config().model_dump()["limits"]
-    del limits["CH3"]
-    with pytest.raises(ConfigError, match="CH3"):
-        Keithley2230(unit_config(limits=limits))
-
-
-def test_extra_channel_limit_rejected(unit_config):
-    limits = unit_config().model_dump()["limits"] | {"CH4": {"volts": 1, "amps": 1}}
-    with pytest.raises(ConfigError, match="CH4"):
-        Keithley2230(unit_config(limits=limits))
-
-
-def test_extra_wiring_key_rejected(unit_config):
+def test_wiring_for_a_channel_the_layout_lacks_is_refused(unit_config):
+    # Review Focus 5: wiring naming CH3 on a two-channel bench file is refused at
+    # load, naming the 2220 layout's channels.
+    wiring = WIRING_2220 | {"CH3": "nothing"}
+    with pytest.raises(ConfigError, match=r"CH3.*CH1 and CH2"):
+        Keithley2230(unit_config(limits=LIMITS_2220, wiring=wiring))
+    # And on a three-channel one, wiring for a channel no Keithley has.
     wiring = unit_config().wiring | {"CH4": "nothing"}
-    with pytest.raises(ConfigError, match="CH4"):
+    with pytest.raises(ConfigError, match=r"CH4.*CH1, CH2 and CH3"):
         Keithley2230(unit_config(wiring=wiring))
+
+
+def test_the_example_bench_file_loads_unchanged(tmp_path):
+    bench = load_bench(EXAMPLE).model_copy(update={"state_dir": tmp_path})
+    unit = bench.units["supply"]
+    assert unit.limits.keys() == {"CH1", "CH2", "CH3"}
+    assert Keithley2230(unit).layout is k2230.LAYOUT_2230
+
+
+def test_the_simulator_plays_the_layouts_model(tmp_path, unit_config):
+    # The bench's 2230-30-1 on 1.15-1.03 for a three-channel unit, and a 2220-30-1
+    # for a two-channel one, each with 10 Ω on CH1 and the bench file's serial.
+    three = Keithley2230.simulator(unit_config(), tmp_path / "a.json", None, None)
+    assert (three.model, three.firmware) == ("2230-30-1", "1.15-1.03")
+    assert three.channel_names == ("CH1", "CH2", "CH3")
+    unit = unit_2220(unit_config, usb_serial="7654321", instrument_serial="7654321")
+    two = Keithley2230.simulator(unit, tmp_path / "b.json", None, None)
+    assert (two.model, two.firmware) == ("2220-30-1", "1.01-1.20")
+    assert two.channel_names == ("CH1", "CH2")
+    assert two.loads == {"CH1": 10.0}
+    assert two.serial == "7654321"
+    assert two.state_file == tmp_path / "b.json"
+
+
+# The model table and identity (design §6 and §7)
+
+# The eight *IDN? model names (Global Constraints), in the design's order.
+NAMES_2230 = ("2230-30-1", "2230G-30-1", "2230J-30-1", "2230GJ-30-1")
+NAMES_2220 = ("2220-30-1", "2220G-30-1", "2220J-30-1", "2220GJ-30-1")
+
+
+def test_the_keithley_table():
+    rows = k2230.KEITHLEY_ROWS
+    assert Keithley2230.models is rows
+    assert [row.idn_model for row in rows] == [*NAMES_2230, *NAMES_2220]
+    for row in rows:
+        assert isinstance(row, k2230.SupplyRow)
+        assert isinstance(row, ModelRow)
+        assert row.idn_maker == "Keithley instruments"
+        series = row.idn_model[:4]
+        assert row.pid == series  # 05e6:2230 or 05e6:2220
+        expected = k2230.LAYOUT_2230 if series == "2230" else k2230.LAYOUT_2220
+        assert row.layout is expected
+    assert {row.idn_model for row in rows if row.name_seen} == {
+        "2230-30-1",
+        "2230G-30-1",
+    }
+    checked = {row.idn_model: row.bench_checked for row in rows if row.bench_checked}
+    assert checked == {"2230-30-1": frozenset({"1.15-1.03"})}
+    assert Keithley2230.pids() == ("2230", "2220")
+    check_driver(Keithley2230)  # a table of ModelRow subclasses passes
+
+
+@pytest.mark.parametrize("name", [*NAMES_2230, *NAMES_2220])
+async def test_each_row_identifies(make_rig, unit_config, name):
+    [row] = [row for row in k2230.KEITHLEY_ROWS if row.idn_model == name]
+    rig = make_rig(unit=unit_for(unit_config, row.layout), model=name)
+    await rig.initialize()
+    assert rig.state.health is Health.OK
+    assert rig.state.identity.row is row
+    assert rig.driver.layout is row.layout
+    assert tuple(rig.state.snapshot["channels"]) == row.layout.channels
+
+
+@pytest.mark.parametrize(
+    ("model", "layout", "implied", "has"),
+    [
+        ("2220-30-1", "three", "CH1, CH2 and CH3 (a three-channel", "CH1 and CH2"),
+        ("2230-30-1", "two", "CH1 and CH2 (a two-channel", "CH1, CH2 and CH3"),
+    ],
+)
+async def test_a_layout_mismatch_is_refused_with_nothing_written(
+    make_rig, unit_config, model, layout, implied, has
+):
+    # Design §7: a 2220 under a three-channel bench file, or a 2230 under a
+    # two-channel one, is refused at identity with nothing written, saying which
+    # layout the bench file implies and which model answered.
+    unit = unit_config() if layout == "three" else unit_2220(unit_config)
+    rig = make_rig(unit=unit, model=model)
+    with pytest.raises(ToolError) as caught:
+        await rig.call("status")
+    text = caught.value.what
+    assert implied in text
+    assert f"this unit is a {model}, which has {has}" in text
+    assert caught.value.command == "*IDN?"
+    assert rig.sim.received and set(rig.sim.received) == {"*IDN?"}
+    assert rig.sim.remote is False
+    assert rig.state.identity is None
+
+
+async def test_the_series_2230g_is_refused(make_rig, unit_config):
+    # A 2230G-30-6 (another series, on the same 05e6:2230) isn't in the table: it is
+    # refused at identity, with nothing written.
+    assert "2230" in Keithley2230.pids()
+    assert Keithley2230.row_for("Keithley instruments", "2230G-30-6") is None
+    rig = make_rig(model="2230G-30-6")
+    with pytest.raises(ToolError, match=r"'2230G-30-6' isn't one this driver lists"):
+        await rig.call("status")
+    assert rig.sim.received and set(rig.sim.received) == {"*IDN?"}
+    assert rig.state.identity is None
+
+
+async def test_a_2220s_snapshot_has_no_ch3(make_rig, unit_config):
+    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2"}
+    status = await rig.call("status")
+    assert set(status.channels) == {"CH1", "CH2"}
+    assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2"}
+    assert rig.busy() == []
+    # bench_status names a unit's outputs from its limits and its snapshot.
+    app = SimpleNamespace(
+        config=SimpleNamespace(units={"supply": rig.unit}),
+        workers={"supply": rig.worker},
+        drivers={"supply": rig.driver},
+    )
+    shown = bench_tools._unit_status(app, "supply", {}, {})
+    assert shown.outputs == {"CH1": "off", "CH2": "off"}
+
+
+async def test_a_2220s_start_up_names_no_ch3(make_rig, unit_config):
+    # Design §8: nothing a 2220's start-up (identify, on_connect and its caps) or a
+    # status call sends names CH3, in independent mode.
+    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    await rig.call("status")
+    sent = rig.sim.received
+    assert sent[0] == "*IDN?"
+    assert "VOLTAGE:LIMIT 12" in sent and "VOLTAGE:LIMIT 6" in sent  # its caps
+    assert not [m for m in sent if "CH3" in m.upper() or "ISUM" in m.upper()]
+    # Its selection move goes through CH2, from the panel's CH1.
+    proof = sent.index("*CLS")
+    assert sent[proof + 1 : proof + 7] == [
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:SELECT?",
+        "INSTRUMENT:SELECT CH2",
+        "INSTRUMENT:SELECT?",
+        "INSTRUMENT:SELECT CH1",
+        "INSTRUMENT:SELECT?",
+    ]
+
+
+async def test_two_units_of_the_family_each_get_their_own_layout(
+    tmp_path, unit_config, monkeypatch
+):
+    # Review Focus 2: a 2230 and a 2220 on one bench, each its own unit, each finds
+    # its own device across both product IDs, gets its own layout and identifies as
+    # its own model.
+    sysfs = FakeSysfs(tmp_path / "sys")
+    sysfs.add(0, "3-2.1", pid="2230", serial="1234567", product="2230-30-1")
+    sysfs.add(1, "3-2.2", pid="2220", serial="7654321", product="2220-30-1")
+    sims = {
+        sysfs.dev / "usbtmc0": Sim2230(serial="1234567"),
+        sysfs.dev / "usbtmc1": Sim2230(
+            model="2220-30-1", firmware="1.01-1.20", serial="7654321"
+        ),
+    }
+    searched = []
+
+    def find(*args):
+        searched.append(args)
+        return find_usbtmc(*args, sysfs_root=sysfs.root, dev_root=sysfs.dev)
+
+    monkeypatch.setattr(discovery, "find_usbtmc", find)
+    monkeypatch.setattr(
+        discovery, "FdKernelPort", lambda path: SimKernelPort(sims[path])
+    )
+    psa = Keithley2230(unit_config(name="psa"))
+    psb = Keithley2230(
+        unit_2220(
+            unit_config, name="psb", usb_serial="7654321", instrument_serial="7654321"
+        )
+    )
+    assert (psa.layout, psb.layout) == (k2230.LAYOUT_2230, k2230.LAYOUT_2220)
+    a = await opened_through_discovery(psa, tmp_path / "a")
+    b = await opened_through_discovery(psb, tmp_path / "b")
+    assert searched == [
+        ("05e6", ("2230", "2220"), "1234567"),
+        ("05e6", ("2230", "2220"), "7654321"),
+    ]
+    assert a.state.identity.row.idn_model == "2230-30-1"
+    assert b.state.identity.row.idn_model == "2220-30-1"
+    assert (a.state.identity.serial, b.state.identity.serial) == ("1234567", "7654321")
+    assert tuple(a.state.snapshot["channels"]) == ("CH1", "CH2", "CH3")
+    assert tuple(b.state.snapshot["channels"]) == ("CH1", "CH2")
+    for sim in sims.values():
+        assert sim.received[0] == "*IDN?"
+    two = sims[sysfs.dev / "usbtmc1"].received
+    assert not [m for m in two if "CH3" in m]
+
+
+async def opened_through_discovery(driver: Keithley2230, journal_dir: Path):
+    """A worker that has opened ``driver``'s unit through the driver's own
+    ``open_transport``, as the App wires a real unit, identified it and run its
+    on_connect; stopped again."""
+    journal_dir.mkdir()
+    unit = driver.unit
+    worker = InstrumentWorker(
+        unit,
+        driver,
+        lambda: driver.open_transport(unit),
+        load_catalog(driver.catalog_path()),
+        Journal(journal_dir),
+        admit=lambda authority, unit: None,
+        authorize=lambda *args, **kwargs: None,
+        finished=lambda authority, unit, wrote: None,
+        on_generation=lambda unit, generation: None,
+        kernel_log=lambda usb_path, since: [],
+    )
+    worker.start()
+    try:
+        assert await worker.ensure_identified() == 1
+    finally:
+        assert await worker.stop(WAIT_S)
+    return worker
 
 
 # Verdicts (brief: Readings; make_safe and output_off step 4)
@@ -662,6 +934,54 @@ async def test_begin_and_end_write_frame_a_sequence(make_rig):
     assert rig.sim.remote is False
     assert await rig.run(framed(True)) == []
     assert rig.sim.remote is False
+
+
+def selection_move(rig, panel: str) -> list[str]:
+    """What a write framing sends after its remote proof, with the panel on
+    ``panel``: the selection it reads, the move away, and the move back."""
+
+    def frame(ctx):
+        mark = len(rig.sim.received)
+        with rig.driver.write_sequence(ctx):
+            sent = rig.sent_since(mark)
+        return sent
+
+    rig.sim.panel_select(panel)
+    return rig.run(frame)
+
+
+async def test_a_2220_proves_its_selection_through_ch2(make_rig, unit_config):
+    # Design §8: a 2220 moves the selection through CH2 (from CH2 itself, CH1), each
+    # confirmed, in independent mode.
+    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    for panel, via in (("CH1", "CH2"), ("CH2", "CH1")):
+        sent = await selection_move(rig, panel)
+        proof = sent.index("*CLS")
+        assert sent[proof + 1 :] == [
+            "SYSTEM:ERROR?",
+            "INSTRUMENT:SELECT?",
+            f"INSTRUMENT:SELECT {via}",
+            "INSTRUMENT:SELECT?",
+            f"INSTRUMENT:SELECT {panel}",
+            "INSTRUMENT:SELECT?",
+        ]
+        assert not [m for m in sent if "CH3" in m]
+        assert (rig.sim.remote, rig.sim.selected) == (False, panel)
+    # The 2230's goes through CH3, as before (from CH3 itself, CH1).
+    rig = make_rig()
+    await rig.initialize()
+    for panel, via in (("CH1", "CH3"), ("CH2", "CH3"), ("CH3", "CH1")):
+        sent = await selection_move(rig, panel)
+        proof = sent.index("*CLS")
+        assert sent[proof + 1 :] == [
+            "SYSTEM:ERROR?",
+            "INSTRUMENT:SELECT?",
+            f"INSTRUMENT:SELECT {via}",
+            "INSTRUMENT:SELECT?",
+            f"INSTRUMENT:SELECT {panel}",
+            "INSTRUMENT:SELECT?",
+        ]
 
 
 async def test_begin_write_returns_errors_found_before_the_call(make_rig):
@@ -2059,7 +2379,7 @@ async def test_identity_strips_a_space_before_the_line_end(make_rig):
         if record.get("command") == "*IDN?"
     ]
     assert replies and all(reply.endswith(", 1.15-1.03 ") for reply in replies)
-    [row] = Keithley2230.models
+    row = Keithley2230.row_for("Keithley instruments", "2230-30-1")
     assert rig.state.health is Health.OK
     assert rig.state.identity == Identity(row, "1234567", "1.15-1.03")
     assert rig.state.identity.bench_checked
@@ -2070,7 +2390,7 @@ async def test_recover_refuses_live_clear_on_other_firmware(make_rig):
     rig = make_rig(firmware=firmware)
     await rig.initialize()
     # Identity accepts any firmware; the live clear's evidence names 1.15-1.03.
-    [row] = Keithley2230.models
+    row = Keithley2230.row_for("Keithley instruments", "2230-30-1")
     assert rig.state.identity == Identity(row, "1234567", firmware)
     assert not rig.state.identity.bench_checked
     panel_on(rig.sim, "CH1")
@@ -2544,5 +2864,7 @@ async def test_no_tool_here_energizes(make_rig):
 
 
 def test_module_constants_match_the_class():
-    assert k2230.CHANNELS == Keithley2230.CHANNELS
+    # The channels are each unit's layout, not module constants (design §7).
+    assert not hasattr(k2230, "CHANNELS") and not hasattr(k2230, "MODEL_MAX")
+    assert not hasattr(k2230, "TOGGLE_VIA")
     assert k2230.SEQUENCE_S >= 10  # MEASURE takes 0.66 s a query (bench)

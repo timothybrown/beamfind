@@ -1,8 +1,14 @@
-"""The Keithley 2230-30-1 triple supply (Design 6, 9.3; plan Task 15).
+"""The Keithley 2220 and 2230 supplies (Design 6, 9.3; plan Task 15).
 
 This driver stands between Claude and a live supply, so it fails closed: what it
 can't read is unknown, never guessed, and nothing it can't verify counts as off.
 
+- **Models and channels** (the 2220/2230 design, §6 to §8). ``KEITHLEY_ROWS`` lists
+  the family's eight models, each with its channel ``Layout``: CH1 to CH3 on a 2230,
+  CH1 and CH2 on a 2220. A unit's layout comes from its bench file's limits, fixed
+  when the driver is built (``self.layout``), and ``*IDN?`` must name a model of that
+  layout (``row_problem``), else nothing is written. Every loop over the channels,
+  every channel check and every rating reads the layout.
 - **Write framing** (Global Constraints, 2230 protections). Every sequence that
   touches settings runs inside ``write_sequence``: ``begin_write`` enters remote,
   proves that settings take effect, records the panel's channel selection, drains the
@@ -26,9 +32,10 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
     setting whose refusal shows in the error queue: ``*CLS``, after the queue has
     been drained. In local mode it is refused with -200 and changes nothing; in
     remote mode it clears the (already drained) queue, so ``SYSTEM:ERROR?`` reads 0.
-    The selection is then proven by moving it
-    to CH3 and back (from CH3, CH1), since in local mode a selection is ignored;
-    CH3 is never part of a combined output (ruling R36(b)).
+    The selection is then proven by moving it to the layout's ``toggle_via`` and
+    back (from that channel itself, CH1), since in local mode a selection is
+    ignored: CH3 on a 2230, never part of a combined output (ruling R36(b)), and CH2
+    on a 2220.
   - Reads that need remote (``status``, the start-up snapshot, recovery; owner
     question O1) use the same framing with ``turning_off=True``: they write nothing
     but the selection, which they restore, so a combined mode doesn't stop them;
@@ -153,16 +160,112 @@ from beamfind.workers import (
     UnitState,
 )
 
+# Every channel any model of the family has: the tools' schemas name them all (design
+# §8), and a unit refuses at run time a channel its layout lacks.
 ChannelName = Literal["CH1", "CH2", "CH3"]
-CHANNELS: tuple[ChannelName, ...] = ("CH1", "CH2", "CH3")
 PAIRED_MODES = frozenset({"SERIES", "PARALLEL"})
-# Each channel's rating, (volts, amps): the 2230-30-1 is two 30 V / 1.5 A channels
-# and one 6 V / 5 A channel. The bench file's limits must be within them.
-MODEL_MAX: dict[str, tuple[float, float]] = {
-    "CH1": (30.0, 1.5),
-    "CH2": (30.0, 1.5),
-    "CH3": (6.0, 5.0),
-}
+
+
+@dataclass(frozen=True)
+class Layout:
+    """A supply's channels (design §7): their names, each one's rating as (volts,
+    amps), in the same order, and the two channels the write framing leans on.
+
+    ``toggle_via`` is where begin_write moves the selection to prove it, and back
+    (from that channel itself, CH1). ``takeover_via`` is what the takeover check
+    selects when there is no held selection: a channel that stays selectable in
+    every mode, so a combined mode can't hide the -200 that a selection gets in
+    local mode."""
+
+    name: str
+    channels: tuple[str, ...]
+    ratings: tuple[tuple[float, float], ...]
+    toggle_via: str
+    takeover_via: str
+
+    def rating(self, channel: str) -> tuple[float, float]:
+        """``channel``'s rating, (volts, amps). The bench file's limits must be
+        within it."""
+        return self.ratings[self.channels.index(channel)]
+
+
+# The 2230 models: two 30 V / 1.5 A channels and one 6 V / 5 A channel. CH3 is never
+# part of a combined output (ruling R36(b)), so it serves both purposes.
+LAYOUT_2230 = Layout(
+    "three-channel",
+    ("CH1", "CH2", "CH3"),
+    ((30.0, 1.5), (30.0, 1.5), (6.0, 5.0)),
+    toggle_via="CH3",
+    takeover_via="CH3",
+)
+# The 2220 models: two 30 V / 1.5 A channels. In series or parallel a selection of
+# CH2 is ignored with no error (as on the bench's 2230; assumed for the 2220), so the
+# takeover check falls back to CH1, which stays selectable.
+LAYOUT_2220 = Layout(
+    "two-channel",
+    ("CH1", "CH2"),
+    ((30.0, 1.5), (30.0, 1.5)),
+    toggle_via="CH2",
+    takeover_via="CH1",
+)
+LAYOUTS = (LAYOUT_2230, LAYOUT_2220)
+# The refusal of limits that give no layout: the bench file names the layout.
+NO_LAYOUT = (
+    "a Keithley 2220/2230's limits must name exactly CH1 and CH2 (a 2220) or CH1,"
+    " CH2 and CH3 (a 2230)"
+)
+
+
+def layout_for(names: Iterable[str]) -> Layout | None:
+    """The layout whose channels are exactly ``names`` (a unit's limits), or None."""
+    wanted = set(names)
+    for layout in LAYOUTS:
+        if set(layout.channels) == wanted:
+            return layout
+    return None
+
+
+def _unit_layout(unit: UnitConfig) -> Layout:
+    """The layout the unit's limits give, else ConfigError naming both."""
+    layout = layout_for(unit.limits)
+    if layout is None:
+        named = ", ".join(sorted(unit.limits)) or "none"
+        raise ConfigError(f"unit {unit.name}: {NO_LAYOUT}; they name {named}")
+    return layout
+
+
+def _listed(channels: Iterable[str]) -> str:
+    """Channel names in words: "CH1 and CH2", "CH1, CH2 and CH3"."""
+    names = list(channels)
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+@dataclass(frozen=True)
+class SupplyRow(ModelRow):
+    """A row of the Keithley table: the model's ``layout`` beside ``ModelRow``'s
+    fields."""
+
+    layout: Layout
+
+
+# The family's models (the programmer manual, p. iii; the user manual, pp. 3-4).
+# Names seen on a real unit: the bench's 2230-30-1, and a 2230G-30-1 (on firmware
+# 1.16-1.04); the others follow their pattern. The 2220's product ID isn't confirmed
+# on a unit. G models are served over USB like the others.
+_MAKER = "Keithley instruments"
+_NONE: frozenset[str] = frozenset()
+KEITHLEY_ROWS: tuple[SupplyRow, ...] = (
+    SupplyRow(_MAKER, "2230-30-1", "2230", True, frozenset({"1.15-1.03"}), LAYOUT_2230),
+    SupplyRow(_MAKER, "2230G-30-1", "2230", True, _NONE, LAYOUT_2230),
+    SupplyRow(_MAKER, "2230J-30-1", "2230", False, _NONE, LAYOUT_2230),
+    SupplyRow(_MAKER, "2230GJ-30-1", "2230", False, _NONE, LAYOUT_2230),
+    SupplyRow(_MAKER, "2220-30-1", "2220", False, _NONE, LAYOUT_2220),
+    SupplyRow(_MAKER, "2220G-30-1", "2220", False, _NONE, LAYOUT_2220),
+    SupplyRow(_MAKER, "2220J-30-1", "2220", False, _NONE, LAYOUT_2220),
+    SupplyRow(_MAKER, "2220GJ-30-1", "2220", False, _NONE, LAYOUT_2220),
+)
 # The published setting resolution, 1 mV and 1 mA: what the 2230 holds.
 QUANTUM = 0.001
 # Builder's numbers (Global Constraints), checked in Task 29: the wait before the
@@ -197,9 +300,6 @@ RETRY = "call again; if it keeps happening, check the 2230's front panel"
 STILL_OFF = "bench_safe still turns the outputs off"
 # What still turns a channel off when its own selection fails (ruling R36(d)).
 MASTER_OFF = "supply_output_off() with no channels, or bench_safe, turns the master off"
-# The channel begin_write moves the selection to and back from: never part of a
-# combined output (ruling R36(b)); from CH3 itself, CH1.
-TOGGLE_VIA = "CH3"
 # The notice of an on_connect that only read, on a unit taken back and not
 # re-checked since (final review F13, backlog 3). It stands until the next
 # on_connect, a bench_reclaim included, so it doesn't say whether one is needed:
@@ -778,15 +878,16 @@ def _blank_channel() -> dict[str, Any]:
     return channel
 
 
-def _blank() -> dict[str, Any]:
-    """A snapshot with nothing read: every channel unknown."""
+def _blank(channels: Iterable[str]) -> dict[str, Any]:
+    """A snapshot with nothing read: each of ``channels`` (the unit's layout's)
+    unknown."""
     return {
         "observed_at": None,
         "master": None,
         "combine": None,
         "posetup": None,
         "selected": None,
-        "channels": {ch: _blank_channel() for ch in CHANNELS},
+        "channels": {ch: _blank_channel() for ch in channels},
     }
 
 
@@ -814,26 +915,29 @@ def _simulator(
     kill_after: str | None,
     stall_after: str | None,
 ) -> Sim2230:
-    """The unit's simulated 2230, with the bench's 10 Ω load on CH1 (Design 15),
-    answering *IDN? with the bench file's serial."""
+    """The unit's simulated supply, of its layout: the bench's 2230-30-1 on 1.15-1.03
+    for three channels, a 2220-30-1 on 1.01-1.20 for two; with the bench's 10 Ω load
+    on CH1 (Design 15), answering *IDN? with the bench file's serial."""
+    if _unit_layout(unit) is LAYOUT_2220:
+        model, firmware = "2220-30-1", "1.01-1.20"
+    else:
+        model, firmware = "2230-30-1", "1.15-1.03"
     return Sim2230(
         loads={"CH1": 10.0},
         state_file=state_file,
         kill_after=kill_after,
         stall_after=stall_after,
         serial=unit.instrument_serial,
+        model=model,
+        firmware=firmware,
     )
 
 
 class Keithley2230(Driver):
-    """The Keithley 2230-30-1. See the module docstring."""
+    """The Keithley 2220 and 2230 supplies. See the module docstring."""
 
     model = "keithley2230"
-    models = (
-        ModelRow(
-            "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
-        ),
-    )
+    models = KEITHLEY_ROWS
     vid = "05e6"
     catalog_file = "keithley2230.json"
     family_label = "Keithley 2220/2230"
@@ -848,8 +952,6 @@ class Keithley2230(Driver):
     predicates = frozenset({"selected_channel_live", "named_channel_live"})
     simulator = _simulator
 
-    MODEL_MAX: ClassVar[dict[str, tuple[float, float]]] = MODEL_MAX
-    CHANNELS: ClassVar[tuple[ChannelName, ...]] = CHANNELS
     QUANTUM: ClassVar[float] = QUANTUM
     SETTLE_S: ClassVar[float] = SETTLE_S
     OFF_VOLTS: ClassVar[float] = OFF_VOLTS
@@ -859,6 +961,10 @@ class Keithley2230(Driver):
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
     ) -> None:
         super().__init__(unit, sleep=sleep)
+        # The unit's channels and their ratings, from the bench file's limits
+        # (validate_unit has checked them): fixed for the life of the driver, and
+        # checked against the model *IDN? names (row_problem).
+        self.layout: Layout = _unit_layout(unit)
         # Per write sequence, cleared by begin_write before its first I/O: the
         # selection it found (end_write restores it), the selection last confirmed,
         # and the combine mode it read.
@@ -958,17 +1064,17 @@ class Keithley2230(Driver):
         self._forget_live(local=True)
 
     def _forget_live(
-        self, names: Iterable[str] = CHANNELS, *, local: bool = False
+        self, names: Iterable[str] | None = None, *, local: bool = False
     ) -> None:
         """Forget what this driver knew of when these channels' timers started
-        counting (``LiveSince``): the next reading that sees one live counts from
-        then, never earlier than its count truly started, so set_live's delay
-        counted from it may be early, never late. With ``local`` (the 2230 was, or
-        may have been, in local mode: its panel the user's), what it knew stays as a
-        hint (``_live_hints``: its earliest sighting this stretch, or an earlier
-        hint); otherwise (the channel seen off or unknown, or turned off) the hint
-        goes too."""
-        for name in names:
+        counting (``LiveSince``), every channel of the layout for None: the next
+        reading that sees one live counts from then, never earlier than its count
+        truly started, so set_live's delay counted from it may be early, never late.
+        With ``local`` (the 2230 was, or may have been, in local mode: its panel the
+        user's), what it knew stays as a hint (``_live_hints``: its earliest sighting
+        this stretch, or an earlier hint); otherwise (the channel seen off or
+        unknown, or turned off) the hint goes too."""
+        for name in self.layout.channels if names is None else names:
             self._live_since.pop(name, None)
             first = self._live_first.pop(name, None)
             if not local:
@@ -1002,38 +1108,51 @@ class Keithley2230(Driver):
             self._live_since[name] = LiveSince(clock, False, False, SAW_OFF)
 
     def validate_unit(self, unit: UnitConfig) -> None:
-        """Limits for exactly CH1, CH2 and CH3, each within the channel's rating
-        (Review Focus 5), and wiring only for those channels."""
-        names = set(CHANNELS)
-        missing = sorted(names - unit.limits.keys())
-        extra = sorted(unit.limits.keys() - names)
-        if missing or extra:
-            problems = [f"no limits for {', '.join(missing)}"] if missing else []
-            if extra:
-                problems.append(f"limits for {', '.join(extra)}, which it doesn't have")
-            raise ConfigError(
-                f"unit {unit.name}: the 2230's limits must name exactly CH1, CH2 and"
-                f" CH3: {'; '.join(problems)}"
-            )
-        for channel in CHANNELS:
-            volts_max, amps_max = MODEL_MAX[channel]
+        """Limits for exactly one layout's channels (design §7), CH1 and CH2 (a
+        2220) or CH1, CH2 and CH3 (a 2230), each within its rating (Review Focus 5),
+        and wiring only for those channels."""
+        layout = _unit_layout(unit)
+        for channel in layout.channels:
+            volts_max, amps_max = layout.rating(channel)
             limit = unit.limits[channel]
             if limit.volts > volts_max:
                 raise ConfigError(
                     f"unit {unit.name}: {channel}'s voltage limit, {limit.volts} V, is"
-                    f" above the 2230's maximum for {channel}, {volts_max} V"
+                    f" above {channel}'s rating, {volts_max} V"
                 )
             if limit.amps > amps_max:
                 raise ConfigError(
                     f"unit {unit.name}: {channel}'s current limit, {limit.amps} A, is"
-                    f" above the 2230's maximum for {channel}, {amps_max} A"
+                    f" above {channel}'s rating, {amps_max} A"
                 )
-        extra_wiring = sorted(unit.wiring.keys() - names)
+        extra_wiring = sorted(unit.wiring.keys() - set(layout.channels))
         if extra_wiring:
             raise ConfigError(
-                f"unit {unit.name}: wiring names {', '.join(extra_wiring)}, which the"
-                " 2230 doesn't have: use CH1, CH2 and CH3"
+                f"unit {unit.name}: wiring names {', '.join(extra_wiring)}, which a"
+                f" {layout.name} supply doesn't have: use {_listed(layout.channels)}"
             )
+
+    def _limit(self, channel: str) -> tuple[float, float]:
+        """``channel``'s bench limit, (volts, amps), from the bench file: every read
+        of the unit's limits goes through here."""
+        limit = self.unit.limits[channel]
+        return limit.volts, limit.amps
+
+    def row_problem(self, row: ModelRow) -> str | None:
+        """A model whose channels aren't the bench file's layout (design §7): the
+        identity is refused, with nothing written."""
+        layout = self.layout
+        if isinstance(row, SupplyRow) and row.layout is layout:
+            return None
+        has = (
+            _listed(row.layout.channels)
+            if isinstance(row, SupplyRow)
+            else "no layout this driver knows"
+        )
+        return (
+            f"the bench file's limits name {_listed(layout.channels)} (a {layout.name}"
+            f" supply), but this unit is a {row.idn_model}, which has {has}"
+        )
 
     # Write framing
 
@@ -1171,8 +1290,10 @@ class Keithley2230(Driver):
             if held:
                 self._held_selection = current
             # In local mode a selection is ignored, so reselecting the panel's own
-            # channel would prove nothing: move it away and back, each confirmed.
-            self._select(ctx, TOGGLE_VIA if current != TOGGLE_VIA else "CH1")
+            # channel would prove nothing: move it away and back, each confirmed,
+            # through the layout's toggle channel (from that channel itself, CH1).
+            via = self.layout.toggle_via
+            self._select(ctx, via if current != via else "CH1")
             self._select(ctx, current)
         except ToolError as e:
             if not turning_off:
@@ -1264,17 +1385,18 @@ class Keithley2230(Driver):
 
     def _still_remote(self, ctx: SequenceContext) -> tuple[bool, list[str]]:
         """The takeover check, on a unit Beamfind left in remote: read SYSTEM:ERROR?
-        until 0, select the held selection (CH3 if there is none), and read
-        SYSTEM:ERROR? again. Only 0 means it is still in remote: in local mode the
-        selection is refused with -200 and changes nothing (bench run 1). Otherwise
-        the user took the panel back (its Menu key or its power switch), which it
-        reports (``ctx.report_takeover``). Returns whether it is still in remote,
-        and what the first drain found (errors from before this call).
+        until 0, select the held selection (if there is none, the layout's
+        ``takeover_via``: CH3 on a 2230, CH1 on a 2220), and read SYSTEM:ERROR?
+        again. Only 0 means it is still in remote: in local mode the selection is
+        refused with -200 and changes nothing (bench run 1). Otherwise the user took
+        the panel back (its Menu key or its power switch), which it reports
+        (``ctx.report_takeover``). Returns whether it is still in remote, and what
+        the first drain found (errors from before this call).
 
         It doesn't read the selection back: the error code alone tells remote from
         local, and begin_write confirms the selection right after."""
         found, emptied = self._drain(ctx)
-        channel = self._held_selection or TOGGLE_VIA
+        channel = self._held_selection or self.layout.takeover_via
         ctx.send("instrument.select", {"channel": channel})
         reply = ctx.query("system.error").strip()
         if emptied and _error_code(reply) == 0:
@@ -1406,7 +1528,7 @@ class Keithley2230(Driver):
         self._selected = None
         reply = ctx.query("instrument.select")
         got = reply.strip()
-        self._selected = got if got in CHANNELS else None
+        self._selected = got if got in self.layout.channels else None
         if got != channel:
             # R73: in remote a selection always takes (in a paired mode CH2's is
             # ignored, but then there is no R67 evidence to drop).
@@ -1422,7 +1544,7 @@ class Keithley2230(Driver):
     def _current_selection(self, ctx: SequenceContext) -> str:
         reply = ctx.query("instrument.select")
         current = reply.strip()
-        if current not in CHANNELS:
+        if current not in self.layout.channels:
             raise ToolError(
                 f"INSTRUMENT:SELECT? read {reply!r}, not a channel",
                 unit=self.unit.name,
@@ -1502,7 +1624,7 @@ class Keithley2230(Driver):
     def _read_channels(
         self, ctx: SequenceContext, snap: dict[str, Any], master: bool | None
     ) -> None:
-        for name in CHANNELS:
+        for name in self.layout.channels:
             if name == "CH2" and self._combine in PAIRED_MODES:
                 continue  # it has no independent selection (bench 2026-12-11 16:23Z)
             self._select(ctx, name)
@@ -1578,7 +1700,7 @@ class Keithley2230(Driver):
             cap, cap_on = channel["vlimit"], channel["vlimit_on"]
             if cap is None or cap_on is None:
                 continue
-            limit = cap_volts(self.unit.limits[name].volts)
+            limit = cap_volts(self._limit(name)[0])
             if cap_on and cap <= limit:
                 self._clear(ctx, f"cap-skipped:{name}")
             if not (cap_on and cap < limit):
@@ -1623,7 +1745,7 @@ class Keithley2230(Driver):
         try:
             # Framed as turning off: a combined mode is reported, not refused.
             with self.write_sequence(ctx, turning_off=True) as found:
-                snap = _blank()
+                snap = _blank(self.layout.channels)
                 if found:
                     self._condition(
                         ctx,
@@ -1635,13 +1757,13 @@ class Keithley2230(Driver):
                 snap["combine"] = self._combine
                 snap["master"] = master = _bit(ctx.query("output.state"))
                 snap["posetup"] = _word(ctx.query("system.posetup"))
-                for name in CHANNELS:
+                for name in self.layout.channels:
                     try:
                         self._select(ctx, name)
                         self._read_settings(ctx, master, snap["channels"][name], name)
                     except ToolError:
                         snap["channels"][name] = _blank_channel()  # unknown
-                for name in CHANNELS:
+                for name in self.layout.channels:
                     self._install_cap(ctx, name, snap)
                 errors = self._drain_errors(ctx)
                 if errors:
@@ -1671,13 +1793,13 @@ class Keithley2230(Driver):
         bench 2026-12-11 16:17Z) and sets nothing, so the panel stays the user's.
         Local mode refuses a selection, so the panel's own channel is read in full
         and the others stay unknown. The notice stands until the next on_connect."""
-        snap = _blank()
+        snap = _blank(self.layout.channels)
         try:
             snap["master"] = master = _bit(ctx.query("output.state"))
             snap["combine"] = _combine_mode(ctx.query("instrument.combine"))
             snap["posetup"] = _word(ctx.query("system.posetup"))
             selected = ctx.query("instrument.select").strip()
-            if selected in CHANNELS:
+            if selected in self.layout.channels:
                 snap["selected"] = selected
                 self._read_settings(ctx, master, snap["channels"][selected], selected)
         finally:
@@ -1698,7 +1820,7 @@ class Keithley2230(Driver):
         otherwise leave it, with a notice saying why (ruling R36(a)). The cap is the
         bench limit floored to the 2230's resolution (``cap_volts``, F20)."""
         channel = snap["channels"][name]
-        bench = self.unit.limits[name].volts
+        bench, _ = self._limit(name)
         limit = cap_volts(bench)
         cap, cap_on = channel["vlimit"], channel["vlimit_on"]
         skipped = f"cap-skipped:{name}"
@@ -1776,7 +1898,7 @@ class Keithley2230(Driver):
         snap = None
         try:
             with self._reading(ctx):
-                snap = _blank()
+                snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap, posetup=True)
         finally:
             self._store(ctx, snap)
@@ -1794,7 +1916,7 @@ class Keithley2230(Driver):
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         channels = snapshot.get("channels") or {}
         reasons = []
-        for name in CHANNELS:
+        for name in self.layout.channels:
             entry = channels.get(name)
             live = entry.get("live") if isinstance(entry, dict) else None
             if live == "on":
@@ -1849,10 +1971,10 @@ class Keithley2230(Driver):
                     since=time.strftime("%H:%M:%S"), call=ctx.unit.busy or "a call"
                 ),
             )
-            self._store(ctx, _blank())
+            self._store(ctx, _blank(self.layout.channels))
             return Health.QUARANTINED
         earlier = self._found_selection
-        snap = _blank()
+        snap = _blank(self.layout.channels)
         try:
             transport = ctx.transport
             if transport is None:
@@ -1891,7 +2013,7 @@ class Keithley2230(Driver):
             raise
         except Exception as e:  # noqa: BLE001 - report failed recovery as WEDGED
             ctx.note(f"recovery failed: {type(e).__name__}: {e}")
-            self._store(ctx, _blank())
+            self._store(ctx, _blank(self.layout.channels))
             return Health.WEDGED
         self._store(ctx, snap)
         if not off_verified:
@@ -1932,13 +2054,13 @@ class Keithley2230(Driver):
         master = _bit(ctx.query("output.state"))
         if "selected_channel_live" in wanted:
             selected = ctx.query("instrument.select").strip()
-            if selected in CHANNELS:
+            if selected in self.layout.channels:
                 self._selected = selected
                 live = self._channel_live(ctx, master)
                 if live != "unknown":
                     found["selected_channel_live"] = live == "on"
         channel = parsed.args.get("channel")
-        if "named_channel_live" in wanted and channel in CHANNELS:
+        if "named_channel_live" in wanted and channel in self.layout.channels:
             live = self._on_channel(
                 ctx, channel, lambda: self._channel_live(ctx, master)
             )
@@ -1969,21 +2091,21 @@ class Keithley2230(Driver):
         channel = parsed.args.get("channel")
         if channel is None:
             channel = self._current_selection(ctx)
-        if channel not in CHANNELS:
+        if channel not in self.layout.channels:
             raise ToolError(
                 f"{parsed.text!r} targets {channel!r}, not one of the 2230's channels",
                 unit=self.unit.name,
                 command=parsed.text,
                 next_step=STILL_OFF,
             )
-        limit = self.unit.limits[channel]
+        _, amps_limit = self._limit(channel)
         problems = []
         for arg in safety:
             value = parsed.args[arg.name]
             if arg.unit == "V":
                 ceiling, what = self._volts_ceiling(ctx, channel, parsed.text)
             elif arg.unit == "A":
-                ceiling, what = limit.amps, f"{channel}'s limit, {limit.amps} A"
+                ceiling, what = amps_limit, f"{channel}'s limit, {amps_limit} A"
             else:
                 raise ToolError(
                     f"{parsed.text!r} sets {arg.name}, which the 2230 driver doesn't"
@@ -2010,7 +2132,7 @@ class Keithley2230(Driver):
     ) -> tuple[float, str]:
         """The most ``channel`` may be set to: the bench limit, or the 2230's active
         cap if lower, read now."""
-        bench = self.unit.limits[channel].volts
+        bench, _ = self._limit(channel)
 
         def read_cap() -> tuple[float | None, bool | None]:
             return (
@@ -2042,11 +2164,13 @@ class Keithley2230(Driver):
         self._turning_off = ctx
         try:
             with self.write_sequence(ctx, turning_off=True) as found:
-                snap = _blank()
+                snap = _blank(self.layout.channels)
                 snap["selected"] = self._found_selection
                 snap["combine"] = self._combine
                 not_turned_off: dict[str, str] = {}
-                self._forget_live(CHANNELS if channels is None else channels)
+                self._forget_live(
+                    self.layout.channels if channels is None else channels
+                )
                 if channels is None:
                     ctx.send("output.state", {"state": False})
                 else:
@@ -2095,11 +2219,12 @@ class Keithley2230(Driver):
         combined_volts = None
         if self._combine in PAIRED_MODES:
             combined_volts = _numbers(
-                ctx.query("measure.voltage", {"channel": "ALL"}), len(CHANNELS)
+                ctx.query("measure.voltage", {"channel": "ALL"}),
+                len(self.layout.channels),
             )
         outputs: dict[str, OutputState] = {}
         details: dict[str, str] = {}
-        for index, name in enumerate(CHANNELS):
+        for index, name in enumerate(self.layout.channels):
             channel = snap["channels"][name]
             failed = None
             if name in not_turned_off:
@@ -2161,7 +2286,7 @@ class Keithley2230(Driver):
         snap = None
         try:
             with self.write_sequence(ctx) as found:
-                snap = _blank()
+                snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap)
                 before = {name: _settings(snap["channels"][name]) for name in wanted}
                 plan = self._plan(snap, wanted)
@@ -2171,7 +2296,7 @@ class Keithley2230(Driver):
                     marked["channels"][name] = _blank_channel()
                 self._store(ctx, marked)
                 snap = marked
-                for name in CHANNELS:
+                for name in self.layout.channels:
                     if name not in plan:
                         continue
                     volts, amps, enabled = plan[name]
@@ -2199,7 +2324,7 @@ class Keithley2230(Driver):
                                 ),
                             )
                         ctx.send("output.enable", {"enable": 1})
-                snap = _blank()
+                snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap)
                 after = {name: _settings(snap["channels"][name]) for name in wanted}
         finally:
@@ -2247,7 +2372,7 @@ class Keithley2230(Driver):
                     f"the master is {state}: enabling {name} would turn it on; use"
                     " supply_output_on, which asks the user"
                 )
-            limit = self.unit.limits[name]
+            limit_v, limit_a = self._limit(name)
             volts = amps = None
             if setpoints.volts is not None:
                 volts = quantized(setpoints.volts)
@@ -2259,23 +2384,19 @@ class Keithley2230(Driver):
                     problems.append(
                         f"{name}'s cap couldn't be read, so its voltage isn't changed"
                     )
-                elif cap_on and cap is not None and cap < limit.volts and volts > cap:
+                elif cap_on and cap is not None and cap < limit_v and volts > cap:
                     problems.append(
                         f"{name}: {shown} is above its cap on the 2230, {cap} V"
                     )
-                elif volts > limit.volts:
-                    problems.append(
-                        f"{name}: {shown} is above its limit, {limit.volts} V"
-                    )
+                elif volts > limit_v:
+                    problems.append(f"{name}: {shown} is above its limit, {limit_v} V")
             if setpoints.amps is not None:
                 amps = quantized(setpoints.amps)
-                if amps > limit.amps:
+                if amps > limit_a:
                     shown = f"{amps:g} A"
                     if amps != setpoints.amps:
                         shown += f" ({setpoints.amps:g} at the 2230's 1 mA resolution)"
-                    problems.append(
-                        f"{name}: {shown} is above its limit, {limit.amps} A"
-                    )
+                    problems.append(f"{name}: {shown} is above its limit, {limit_a} A")
             plan[name] = (volts, amps, setpoints.enabled)
         if problems:
             raise ToolError(
@@ -2298,7 +2419,7 @@ class Keithley2230(Driver):
 
     def _framed(self) -> dict[str, Any]:
         """A blank snapshot with what begin_write read: the selection and combine."""
-        snap = _blank()
+        snap = _blank(self.layout.channels)
         snap["selected"] = self._found_selection
         snap["combine"] = self._combine
         return snap
@@ -2310,7 +2431,7 @@ class Keithley2230(Driver):
         energizing write: a channel whose selection fails stays unknown and the
         others are still read. Returns why each that failed did."""
         failed = {}
-        for name in CHANNELS:
+        for name in self.layout.channels:
             try:
                 self._select(ctx, name)
             except ToolError as e:
@@ -2326,12 +2447,12 @@ class Keithley2230(Driver):
         no selection), and its verdict as turning off gives it: on by state; off
         only with its voltage below OFF_VOLTS (rulings R36 and R37); otherwise
         unknown. Returns each verdict's reason."""
-        count = len(CHANNELS)
+        count = len(self.layout.channels)
         everything = {"channel": "ALL"}
         volts = _numbers(ctx.query("measure.voltage", everything), count)
         amps = _numbers(ctx.query("measure.current", everything), count)
         reasons = {}
-        for name, v, a in zip(CHANNELS, volts, amps, strict=True):
+        for name, v, a in zip(self.layout.channels, volts, amps, strict=True):
             channel = snap["channels"][name]
             channel["volts"], channel["amps"] = v, a
             channel["live"], reasons[name] = off_verdict(
@@ -2365,19 +2486,19 @@ class Keithley2230(Driver):
     ) -> list[str]:
         """Why ``name`` can't hold ``volts`` and ``amps``: above the lower of the bench
         file's limit and the 2230's active cap, or a cap that couldn't be read."""
-        limit = self.unit.limits[name]
+        limit_v, limit_a = self._limit(name)
         cap, cap_on = channel["vlimit"], channel["vlimit_on"]
         problems = []
         if cap_on is None or (cap_on and cap is None):
             problems.append(f"{name}'s cap couldn't be read")
-        elif cap_on and cap is not None and cap < limit.volts and volts > cap:
+        elif cap_on and cap is not None and cap < limit_v and volts > cap:
             problems.append(
                 f"{name}: {volts:g} V is above its cap on the 2230, {cap} V"
             )
-        elif volts > limit.volts:
-            problems.append(f"{name}: {volts:g} V is above its limit, {limit.volts} V")
-        if amps > limit.amps:
-            problems.append(f"{name}: {amps:g} A is above its limit, {limit.amps} A")
+        elif volts > limit_v:
+            problems.append(f"{name}: {volts:g} V is above its limit, {limit_v} V")
+        if amps > limit_a:
+            problems.append(f"{name}: {amps:g} A is above its limit, {limit_a} A")
         return problems
 
     def _on_problems(
@@ -2407,7 +2528,7 @@ class Keithley2230(Driver):
                 " and track are refused"
             )
         states = snap["channels"]
-        for name in CHANNELS:
+        for name in self.layout.channels:
             channel = states[name]
             if channel["live"] == "unknown":
                 problems.append(
@@ -2417,8 +2538,12 @@ class Keithley2230(Driver):
                 )
             if channel["vlimit"] is None or channel["vlimit_on"] is None:
                 problems.append(f"{name}'s cap couldn't be read")
-        enabled = {name for name in CHANNELS if states[name]["enabled"] is True}
-        live = [name for name in CHANNELS if name in enabled or name in channels]
+        enabled = {
+            name for name in self.layout.channels if states[name]["enabled"] is True
+        }
+        live = [
+            name for name in self.layout.channels if name in enabled or name in channels
+        ]
         held: dict[str, tuple[float, float]] = {}
         for name in live:
             volts, amps = states[name]["volts_set"], states[name]["amps_set"]
@@ -2464,10 +2589,10 @@ class Keithley2230(Driver):
         if timer_s is not None:
             # After the preparation: the caps installed, the channels asked for
             # enabled and each timer armed (brief step 8).
-            for name in CHANNELS:
+            for name in self.layout.channels:
                 channel = states[name]
                 cap, cap_on = channel["vlimit"], channel["vlimit_on"]
-                limit = self.unit.limits[name].volts
+                limit, _ = self._limit(name)
                 if None not in (cap, cap_on) and not _cap_installed(cap, cap_on, limit):
                     problems.append(
                         f"{name}'s cap reads {_cap_text(cap, cap_on)} after the"
@@ -2620,7 +2745,7 @@ class Keithley2230(Driver):
         where none is installed, so never loosened, then read back; a readback that
         differs refuses (ToolError). A cap installed before is kept. The cap is the
         bench limit floored to the 2230's resolution (``cap_volts``, F20)."""
-        bench = self.unit.limits[name].volts
+        bench, _ = self._limit(name)
         limit = cap_volts(bench)
         cap, cap_on = channel["vlimit"], channel["vlimit_on"]
         if _cap_installed(cap, cap_on, bench):
@@ -2792,10 +2917,10 @@ class Keithley2230(Driver):
         goes live, the caps and the timers have been read back and match."""
         unit = self.unit.name
         self._no_timer_armed(ctx, timer_s)
+        # Every channel expect names, in channel order: one the layout lacks is never
+        # dropped, so it can't match the channels that go live, and is refused.
         stated = {
-            name: (expect[name].volts, expect[name].amps)
-            for name in CHANNELS
-            if name in expect
+            name: (expect[name].volts, expect[name].amps) for name in sorted(expect)
         }
         snap = None
         enabled_here: dict[str, bool] = {}
@@ -2826,14 +2951,14 @@ class Keithley2230(Driver):
                     # 6. The caps, as at connect; then each channel asked for has
                     # its timer armed and is enabled, the master read off just
                     # before.
-                    for name in CHANNELS:
+                    for name in self.layout.channels:
                         self._prepare_cap(ctx, name, snap["channels"][name])
                     was_enabled = {
                         name: snap["channels"][name]["enabled"] is True
                         for name in channels
                     }
                     snap = self._mark_unknown(ctx, snap, channels)
-                    for name in CHANNELS:
+                    for name in self.layout.channels:
                         if name in channels:
                             ctx.check_cancelled()
                             self._prepare_channel(
@@ -2904,7 +3029,7 @@ class Keithley2230(Driver):
                 # 10. The master: every channel reads unknown until read back. The
                 # reply after it is when each channel went live, at the latest
                 # (set_live counts its timer from there; bench 2026-12-12).
-                snap = self._mark_unknown(ctx, snap, CHANNELS)
+                snap = self._mark_unknown(ctx, snap, self.layout.channels)
                 ctx.send("output.state", {"state": True})
                 on = _bit(ctx.query("output.state")) is True
                 lit_at = ctx.clock() if on else None
@@ -2937,7 +3062,7 @@ class Keithley2230(Driver):
         failed = self._read_each(ctx, snap, master)
         reasons = self._read_measured(ctx, snap, master)
         states = snap["channels"]
-        live = {name: states[name]["live"] for name in CHANNELS}
+        live = {name: states[name]["live"] for name in self.layout.channels}
         asked = [live[name] for name in channels]
         if "unknown" in asked:
             status = "unknown"
@@ -2957,7 +3082,7 @@ class Keithley2230(Driver):
                 self._live_since[name] = LiveSince(lit_at, True, True, TURNED_ON)
         ctx.set_outcome(status, {"master": master, "live": live})
         notes = []
-        for name in CHANNELS:
+        for name in self.layout.channels:
             if name in failed:
                 notes.append(
                     f"{name}'s selection failed after the master went on"
@@ -3016,8 +3141,8 @@ class Keithley2230(Driver):
                     )
         return OutputOnResult(
             live=live,
-            measured={name: _measured(states[name]) for name in CHANNELS},
-            timers={name: _timer(states[name]) for name in CHANNELS},
+            measured={name: _measured(states[name]) for name in self.layout.channels},
+            timers={name: _timer(states[name]) for name in self.layout.channels},
             timer_s=timer_s,
             approved_via=ctx.authority.route,
             op_id=op_id,
@@ -3561,10 +3686,13 @@ class Keithley2230(Driver):
         snap = None
         try:
             with self.write_sequence(ctx) as found:
-                snap = _blank()
+                snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap, posetup=True)
                 snap["observed_at"] = time.time()
-                saved = {name: _settings(snap["channels"][name]) for name in CHANNELS}
+                saved = {
+                    name: _settings(snap["channels"][name])
+                    for name in self.layout.channels
+                }
                 op_id = ctx.commit(
                     Effect.DESTRUCTIVE,
                     {
@@ -3615,9 +3743,9 @@ class Keithley2230(Driver):
         snap = None
         try:
             with self._reading(ctx) as found:
-                snap = _blank()
+                snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap, posetup=True)
-                count = len(CHANNELS)
+                count = len(self.layout.channels)
                 all_channels = {"channel": "ALL"}
                 volts = _numbers(ctx.query("measure.voltage", all_channels), count)
                 if self._combine in PAIRED_MODES:
@@ -3628,11 +3756,11 @@ class Keithley2230(Driver):
                         None
                         if name == "CH2"
                         else _number(ctx.query("measure.current", {"channel": name}))
-                        for name in CHANNELS
+                        for name in self.layout.channels
                     ]
                 else:
                     amps = _numbers(ctx.query("measure.current", all_channels), count)
-                for name, v, a in zip(CHANNELS, volts, amps, strict=True):
+                for name, v, a in zip(self.layout.channels, volts, amps, strict=True):
                     snap["channels"][name]["volts"] = v
                     snap["channels"][name]["amps"] = a
         finally:
