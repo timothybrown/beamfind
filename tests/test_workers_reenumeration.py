@@ -12,6 +12,9 @@ new one. Every wait is on the worker's fake clock.
 """
 
 import asyncio
+import errno
+import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -24,11 +27,12 @@ from beamfind.instruments.base import Driver, ModelRow, ToolError, check_driver
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal
 from beamfind.transports import discovery
-from beamfind.transports.base import AmbiguousIO, DeviceGone
+from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
 from beamfind.transports.discovery import DiscoveryError, SysfsUsb, find_usbtmc
 from beamfind.workers import (
     NEXT_STEPS,
     REENUMERATION_NEXT_STEP,
+    REENUMERATION_POLL_S,
     REENUMERATION_WAIT_S,
     Authority,
     Health,
@@ -136,7 +140,13 @@ class Rig:
         self.journal = Journal(tmp_path)
         self.node_back_on_authorize = True
         self.refuse_writes = False
-        self.gone_at_open = False
+        # What the next opens raise, in turn, before any link is made (a node not
+        # yet given to the bench group, or gone again); how many opens were tried;
+        # and whether a link dies as soon as it is opened (the scope unplugged
+        # then).
+        self.fail_opens: list[BaseException] = []
+        self.open_attempts = 0
+        self.gone_after_open = False
         self.during_pause = None  # called during the re-authorization's pause
         if isinstance(self.driver, ScopeDouble):
             self.ids = ("0699", "03a4", "C000000")
@@ -149,7 +159,7 @@ class Rig:
         self.plug(devnum=7)
         real_write = discovery._write_authorized
 
-        def write(directory: Path, value: str) -> None:
+        def write(directory, value: str) -> None:
             if self.refuse_writes:
                 raise DiscoveryError(
                     f"couldn't write {value} to {directory}/authorized: EACCES"
@@ -208,14 +218,20 @@ class Rig:
         self.clock.sleep(seconds)
 
     def open_transport(self) -> ScopeLink:
+        self.open_attempts += 1
         vid, pid, serial = self.ids
         node = find_usbtmc(
             vid, (pid,), serial, sysfs_root=self.sysfs.root, dev_root=self.sysfs.dev
         )
-        if node is None or self.gone_at_open:
+        if node is None:
             raise DeviceGone("no usbtmc node for the scope")
+        if self.fail_opens:
+            raise self.fail_opens.pop(0)
         devnum = int(self.sysfs.attribute(node.usb_path, "devnum"))
-        return ScopeLink(self.scope, devnum, self.driver.idn_reply())
+        link = ScopeLink(self.scope, devnum, self.driver.idn_reply())
+        if self.gone_after_open:
+            self.scope.link += 1
+        return link
 
     async def run(self, fn, *, authority=READER, **options):
         return await self.worker.submit(
@@ -550,9 +566,9 @@ async def test_next_step_text_everywhere(make_rig, next_step):
     error = await rig.hang()  # _fault
     texts = {"fault": error.fault.next_step}
     texts["refusal"] = str(await rig.refused())  # _check_health, _unavailable_text
-    # The device goes away as a power cycle's probe opens it (_lost).
+    # The device goes away just after a power cycle's probe opens it (_lost).
     rig.power_cycle(devnum=8)
-    rig.gone_at_open = True
+    rig.gone_after_open = True
     await rig.refused()
     [texts["went away"]] = [n for n in rig.worker.state.notices if "went away" in n]
     for where, text in texts.items():
@@ -623,6 +639,255 @@ async def test_a_drain_ends_the_wait_but_not_a_started_reauthorization(make_rig)
     assert rig.writes() == [(USB_PATH, "0"), (USB_PATH, "1")]  # its 1 written
     assert rig.polls == []  # and no wait after it
     assert rig.worker.state.health is Health.QUARANTINED
+
+
+async def test_a_drain_during_the_pause_restores_the_device_without_probing(make_rig):
+    """The node comes back as the 1 is written, but the worker is draining by then:
+    the re-authorization finishes, and nothing is probed."""
+    rig = make_rig()
+    await rig.initialize()
+    in_pause, release = threading.Event(), threading.Event()
+
+    def pause():
+        in_pause.set()
+        if not release.wait(WAIT_S):
+            raise RuntimeError("the test never ended the pause")
+
+    rig.during_pause = pause
+    mark = len(rig.events)
+    hung = asyncio.create_task(rig.hang())
+    try:
+        await wait_until(in_pause.is_set)
+        queued = asyncio.create_task(rig.run(query("source.voltage")))
+        await wait_until(lambda: rig.worker.state.queued == 1)
+        rig.worker.drain()
+        with pytest.raises(UnitUnavailable):
+            await queued
+    finally:
+        release.set()
+        await hung
+    assert rig.writes() == [(USB_PATH, "0"), (USB_PATH, "1")]
+    assert rig.since(mark, "open", "send") == [("send", "VOLTAGE?")]
+
+
+# The reset link: what counts as one, and what counts as its probe
+
+
+async def test_a_failed_lookup_never_counts_as_a_reset_link(make_rig, monkeypatch):
+    """The incident's lookup of the device fails once: nothing is re-authorized,
+    and the device the next poll finds is the hung connection's (devnum 7, read as
+    it opened), so it isn't probed."""
+    rig = make_rig()
+    await rig.initialize()
+    find = discovery.find_usb_device
+
+    def fails_once(*args, **kwargs):
+        monkeypatch.setattr(discovery, "find_usb_device", find)
+        raise OSError(errno.EIO, "a sysfs read failed")
+
+    monkeypatch.setattr(discovery, "find_usb_device", fails_once)
+    mark = len(rig.events)
+    error = await rig.hang()
+    assert rig.writes() == []
+    assert rig.since(mark, "open", "send") == [("send", "VOLTAGE?")]
+    assert "couldn't be looked up" in error.fault.tried
+    # A power cycle is still a reset link.
+    rig.power_cycle(devnum=8)
+    assert await rig.run(query("source.voltage")) == "5"
+
+
+async def test_a_probe_counts_against_the_link_it_opened(make_rig, monkeypatch):
+    """A poll sees devnum 8, but the scope is power-cycled again as the probe opens
+    it, so the probe runs on devnum 9: its failure counts against devnum 9, which
+    isn't probed again."""
+    rig = make_rig()
+    rig.refuse_writes = True
+    await rig.initialize()
+    await rig.hang()
+
+    def set_up(ctx):
+        ctx.poison("the set-up's reply made no sense")
+
+    rig.driver.hooks["on_connect"] = set_up
+    rig.power_cycle(devnum=8)
+    open_transport = rig.worker._open_transport
+
+    def power_cycled_at_the_open():
+        monkeypatch.setattr(rig.worker, "_open_transport", open_transport)
+        rig.power_cycle(devnum=9)
+        return open_transport()
+
+    monkeypatch.setattr(rig.worker, "_open_transport", power_cycled_at_the_open)
+    mark = len(rig.events)
+    await rig.refused()
+    await rig.refused()
+    assert rig.since(mark, "open", "send") == [("open", 9), ("send", "*IDN?")]
+
+
+async def test_a_probe_on_a_link_that_isnt_reset_sends_nothing(make_rig, monkeypatch):
+    """A poll sees a reset link, but the link the probe opens reads as the hung
+    connection's devnum: nothing is sent on it, and it isn't counted as probed."""
+    rig = make_rig()
+    rig.refuse_writes = True
+    await rig.initialize()
+    mark = len(rig.events)
+    await rig.hang()
+    rig.power_cycle(devnum=8)
+    real = SysfsUsb.device_at
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            SysfsUsb,
+            "device_at",
+            lambda usb, usb_path: replace(real(usb, usb_path), devnum=7),
+        )
+        await rig.refused()
+    assert rig.since(mark, "send") == [("send", "VOLTAGE?")]
+    assert await rig.run(query("source.voltage")) == "5"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TransportError("no access to /dev/usbtmc0: the service lacks group testgear"),
+        DeviceGone("/dev/usbtmc0 went away as it was opened"),
+    ],
+    ids=["permissions not applied yet", "node flapped"],
+)
+async def test_a_link_that_cant_be_opened_yet_isnt_probed(make_rig, failure):
+    """Just after the 1 is written, udev may not yet have given the new node to the
+    bench group, or the node may flap: a failed open sent nothing, so it isn't the
+    link's probe. The wait polls on, and the next poll's probe passes."""
+    rig = make_rig()
+    await rig.initialize()
+    rig.fail_opens = [failure]
+    mark = len(rig.events)
+    error = await rig.hang()
+    assert rig.worker.state.health is Health.OK
+    assert rig.polls == [REENUMERATION_POLL_S]
+    assert rig.since(mark, "open") == [("open", 7)]
+    assert "testgear" not in error.fault.tried and "went away" not in str(
+        rig.worker.state.notices
+    )
+
+
+async def test_a_link_that_stays_unopenable_is_tried_once_per_call(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    rig.fail_opens = [TransportError("no access: lacks group testgear")] * 1000
+    attempts = rig.open_attempts
+    await rig.hang()
+    # The wait still ends at its 10 s, having tried the link at each poll.
+    assert sum(rig.polls) == REENUMERATION_WAIT_S
+    assert rig.open_attempts - attempts == len(rig.polls) + 1
+    assert rig.worker.state.health is Health.QUARANTINED
+    refusal = str(await rig.refused())
+    assert "couldn't be opened" in refusal and "testgear" in refusal
+    attempts = rig.open_attempts
+    await rig.refused()
+    assert rig.open_attempts - attempts == 1
+    rig.fail_opens = []
+    assert await rig.run(query("source.voltage")) == "5"
+
+
+async def test_a_probe_whose_set_up_met_a_fault_doesnt_pass(make_rig):
+    """The driver's on_connect swallows the ambiguous I/O it met and returns: the
+    probe still fails, and the link counts as probed."""
+    rig = make_rig()
+    await rig.initialize()
+
+    def set_up(ctx):
+        try:
+            ctx.poison("the set-up's reply made no sense")
+        except AmbiguousIO:
+            pass
+
+    rig.driver.hooks["on_connect"] = set_up
+    mark = len(rig.events)
+    await rig.hang()
+    assert rig.worker.state.health is Health.QUARANTINED
+    await rig.refused()
+    assert rig.since(mark, "open") == [("open", 7)]
+
+
+async def test_the_fault_names_the_hung_connections_node(make_rig, monkeypatch):
+    """The probe opens a new node before the hung call's fault report is made: the
+    report names the node, and reads the kernel log from the time, of the
+    connection that hung."""
+    rig = make_rig()
+    kernel_log = []
+    rig.worker._kernel_log = lambda usb_path, since: kernel_log.append(since) or []
+    await rig.initialize()
+    opened_wall = rig.worker._last_good_wall
+    open_transport = rig.worker._open_transport
+
+    def new_node():
+        transport = open_transport()
+        transport.node = "/dev/usbtmc1"
+        return transport
+
+    monkeypatch.setattr(rig.worker, "_open_transport", new_node)
+    error = await rig.hang()
+    assert rig.worker.state.health is Health.OK
+    assert error.fault.node == "/dev/usbtmc0"
+    assert kernel_log == [opened_wall]
+
+
+# A re-authorization whose 1 wasn't written
+
+
+@pytest.mark.parametrize("startup", [False, True], ids=["incident", "start-up"])
+async def test_a_failed_restore_keeps_the_reauthorization_pending(
+    make_rig, monkeypatch, startup
+):
+    """The 1 can't be written, so the device may still be deauthorized: its start
+    stays pending in the journal, for the next start-up to finish."""
+    rig = make_rig()
+    write = discovery._write_authorized
+
+    def ones_fail(directory, value):
+        if value == "1":
+            raise DiscoveryError(f"couldn't write 1 to {directory.name}: EACCES")
+        write(directory, value)
+
+    monkeypatch.setattr(discovery, "_write_authorized", ones_fail)
+    if startup:
+        rig.journal.reauthorize_started(
+            "scope",
+            usb_path=USB_PATH,
+            vid="0699",
+            pid="03a4",
+            serial="C000000",
+            devnum=7,
+        )
+        rig.sysfs.set_attribute(USB_PATH, "authorized", "0")
+        rig.sysfs.remove_node(0, USB_PATH)
+        await rig.initialize()
+    else:
+        await rig.initialize()
+        error = await rig.hang()
+        assert "may still be deauthorized" in error.fault.tried
+    assert rig.sysfs.attribute(USB_PATH, "authorized") == "0"
+    assert rig.journal.reauthorize_pending("scope") is not None
+    assert [r["type"] for r in rig.reauthorizations()] == ["reauthorize_started"]
+    notices = [
+        record["detail"]["notice"]
+        for record in rig.journal.recent_audit(100)
+        if record["type"] == "notice" and "notice" in record["detail"]
+    ]
+    assert any("next start-up" in notice for notice in notices)
+
+
+async def test_startup_finishes_a_reauthorization_with_new_ones_turned_off(make_rig):
+    rig = make_rig()
+    rig.driver.reauthorize_on_quarantine = False
+    rig.journal.reauthorize_started(
+        "scope", usb_path=USB_PATH, vid="0699", pid="03a4", serial="C000000", devnum=7
+    )
+    rig.sysfs.set_attribute(USB_PATH, "authorized", "0")
+    rig.sysfs.remove_node(0, USB_PATH)
+    await rig.initialize()
+    assert rig.writes() == [(USB_PATH, "1")]
+    assert rig.worker.state.health is Health.OK
 
 
 class Quiet(Driver):
