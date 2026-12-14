@@ -44,9 +44,9 @@ App is built once, before the first is accepted (Design 5.1).
   remembers, for each session, when each of its calls that wrote sent its stimulus,
   on ``wall``: the moment just before its last counted write, whether or not it
   committed. ``last_write_elsewhere`` finds the newest on units other than the one
-  asking. They are kept in memory, the newest ``WRITES_KEPT`` for each of the last
-  ``WRITE_SESSIONS_KEPT`` sessions to write: a restart forgets them, and also ends
-  every arm.
+  asking. Each session keeps only its newest stamp on each unit, in memory: that is
+  exact for the lookup, and bounded by the units. A restart forgets them, and also
+  ends every arm.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -64,7 +64,7 @@ import logging
 import math
 import threading
 import time
-from collections import Counter, OrderedDict, deque
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -100,11 +100,6 @@ log = logging.getLogger(__name__)
 # The routes whose commits authorize checks; "none" and "safe" never commit.
 _APPROVED_ROUTES = ("prompt", "arming")
 _FIELDS = (("volts", "V"), ("amps", "A"))
-# Builder's numbers: the stimulus stamps kept for each session, and how many of the
-# sessions that wrote last keep theirs (each Claude Code session and CLI call has
-# its own token, so without the second the memory would grow for months).
-WRITES_KEPT = 64
-WRITE_SESSIONS_KEPT = 64
 
 
 @dataclass(frozen=True)
@@ -190,10 +185,9 @@ class App:
         # are parsed with too (Task 20).
         self.catalogs: dict[str, Catalog] = {}
         self.sims: dict[str, SimDevice] = {}
-        # Each session's newest stimulus stamps, as (unit, stimulus_wall, label), by
-        # its token's SHA-256 so no token is kept; the session that wrote last is
-        # last (``last_write_elsewhere``).
-        self._writes: OrderedDict[str, deque[tuple[str, float, str]]] = OrderedDict()
+        # Each session's newest stimulus stamp on each unit (``last_write_elsewhere``),
+        # unit -> (stimulus_wall, label), by its token's SHA-256: no token is kept.
+        self._writes: dict[str, dict[str, tuple[float, str]]] = {}
         self._writes_lock = threading.Lock()
         self._sim_state_dir = None if sim_state_dir is None else Path(sim_state_dir)
         self._started = False
@@ -559,15 +553,14 @@ class App:
     def _remember_write(
         self, session: str, unit: str, stimulus_wall: float, label: str
     ) -> None:
+        """Keep the stamp if it is the session's newest on the unit: a call that
+        ends later may have sent its stimulus earlier."""
         key = _session_hash(session)
         with self._writes_lock:
-            writes = self._writes.get(key)
-            if writes is None:
-                writes = self._writes[key] = deque(maxlen=WRITES_KEPT)
-            self._writes.move_to_end(key)
-            writes.append((unit, stimulus_wall, label))
-            while len(self._writes) > WRITE_SESSIONS_KEPT:
-                self._writes.popitem(last=False)
+            units = self._writes.setdefault(key, {})
+            kept = units.get(unit)
+            if kept is None or stimulus_wall >= kept[0]:
+                units[unit] = (stimulus_wall, label)
 
     def last_write_elsewhere(
         self, session_key: str, unit: str, since_wall: float
@@ -579,14 +572,13 @@ class App:
         sent its stimulus later. Any thread may call it; it never waits on I/O."""
         key = _session_hash(session_key)
         with self._writes_lock:
-            writes = list(self._writes.get(key, ()))
+            units = dict(self._writes.get(key, {}))
         newest: tuple[str, float, str] | None = None
-        for write in writes:  # oldest first: of two at one time, the later wins
-            other, at, _ = write
+        for other, (at, label) in units.items():
             if other == unit or at < since_wall:
                 continue
-            if newest is None or at >= newest[1]:
-                newest = write
+            if newest is None or at > newest[1]:
+                newest = (other, at, label)
         return newest
 
     def on_generation(self, unit: str, generation: int) -> None:

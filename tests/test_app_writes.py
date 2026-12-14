@@ -374,12 +374,15 @@ async def test_last_write_elsewhere_skips_the_named_unit_and_older_items(rig):
 
 
 async def test_newest_is_by_stimulus_not_by_when_the_item_ended(rig):
-    """A long item that committed early can end after a short one that wrote later:
-    the newest is the later stimulus, whichever item ended last."""
+    """A long item can end after a short one that wrote later: the newest is the
+    later stimulus, whichever item ended last, on two units or on one."""
     app, token = rig.app, rig.session.token
     finish(app, token, "meter", 250.0, "meter_configure")
     finish(app, token, "supply", 200.0, "supply_output_on")
     assert rig.elsewhere("scope") == ("meter", 250.0, "meter_configure")
+    finish(app, token, "meter", 240.0, "meter_output_on")  # ended later, wrote earlier
+    assert rig.elsewhere("scope") == ("meter", 250.0, "meter_configure")
+    assert rig.elsewhere("meter") == ("supply", 200.0, "supply_output_on")
 
 
 async def test_item_label_not_session_label(rig):
@@ -481,23 +484,33 @@ async def test_a_turn_off_is_remembered(rig):
     assert rig.app.leases.snapshot() == []
 
 
-async def test_each_session_keeps_its_newest_writes(rig):
-    """Each session keeps its newest 64 stamps, and the 64 sessions that wrote last
-    keep theirs: memory stays bounded for a service that runs for months, each
-    Claude Code session and CLI call bringing a new token."""
+async def test_many_writes_to_the_asking_unit_hide_nothing(rig):
+    """However many calls the session makes to the scope itself, its older stamp on
+    another unit is still found."""
     app, token = rig.app, rig.session.token
-    finish(app, token, "meter", 1.0, "meter_first")
-    for n in range(64):
-        finish(app, token, "supply", 2.0 + n, f"supply_{n}")
-    assert rig.elsewhere("supply") is None  # meter_first was the oldest of 65
-    assert rig.elsewhere("scope") == ("supply", 65.0, "supply_63")
+    finish(app, token, "meter", 1.0, "meter_configure")
+    for n in range(200):
+        finish(app, token, "scope", 2.0 + n, "scope_configure")
+    assert rig.elsewhere("scope") == ("meter", 1.0, "meter_configure")
 
-    sessions = [srv.new_session(f"session {n}").token for n in range(64)]
-    for n, other in enumerate(sessions):
-        finish(app, other, "supply", 100.0 + n, "supply_configure")
-    assert rig.elsewhere("scope") is None  # 64 sessions wrote since
-    assert app.last_write_elsewhere(sessions[0], "scope", SINCE_EVER) == (
-        "supply",
-        100.0,
-        "supply_configure",
-    )
+
+async def test_an_old_stimulus_ending_late_hides_nothing(rig):
+    """Many calls that sent their stimulus later end first; then an old one ends.
+    The newest on another unit is still found."""
+    app, token = rig.app, rig.session.token
+    finish(app, token, "meter", 500.0, "meter_configure")
+    for n in range(200):
+        finish(app, token, "scope", 600.0 + n, "scope_configure")
+    finish(app, token, "supply", 100.0, "supply_output_on")
+    assert rig.elsewhere("scope") == ("meter", 500.0, "meter_configure")
+
+
+async def test_other_sessions_never_erase_this_sessions_stamps(rig):
+    """Each session's stamps are its own: however many other sessions write (each
+    Claude Code session and CLI call brings a new token), this one's are kept."""
+    app, token = rig.app, rig.session.token
+    finish(app, token, "meter", 1.0, "meter_configure")
+    for n in range(200):
+        other = srv.new_session(f"session {n}").token
+        finish(app, other, "meter", 2.0 + n, "meter_configure")
+    assert rig.elsewhere("scope") == ("meter", 1.0, "meter_configure")
