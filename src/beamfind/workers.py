@@ -104,6 +104,11 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   stops or its owner cancels) is reported to its ``on_drop``, on the worker's
   thread. Ambiguous I/O in it, ``ctx.poison`` included, goes to
   ``driver.recover`` as in any item.
+- **Busy markers** (``ctx.busy``). A long operation that a query mustn't
+  interrupt, such as a scope's transfer, is marked busy in the journal, synced,
+  before it starts, and cleared when it ends. A marker still standing at start-up
+  was left by a run that died inside one: before its first query the worker waits
+  until the marker's time has passed, for at most ``BUSY_WAIT_MAX_S``.
 """
 
 import asyncio
@@ -183,6 +188,9 @@ CLEANUP_S = 5.0
 PREPARE_S = 30.0
 RECOVER_S = 30.0
 OWN_ITEM_S = 30.0
+# The longest start-up waits out a busy marker an earlier run left (``_startup_wait``):
+# a marker that says longer, such as one dated by a wrong clock, gets only this.
+BUSY_WAIT_MAX_S = 180.0
 # How often stop() looks to see whether the running item has finished.
 STOP_POLL_S = 0.01
 # Queued after every item by stop(), so the thread ends once the queue is empty.
@@ -478,6 +486,7 @@ class SequenceContext:
         self._write_wall: float | None = None
         self._send_wall: float | None = None
         self._framing = 0  # how many framing() blocks are open
+        self._busy_reason: str | None = None  # the open busy() block's, if any
         # Remote while held: the unit's mode as the item began, and whether this
         # item has reported a takeover, or found the unit taken back when it
         # decided on a re-check (``_prepare``): it then never keeps remote for a
@@ -679,6 +688,69 @@ class SequenceContext:
             yield
         finally:
             self._framing -= 1
+
+    @contextmanager
+    def busy(self, seconds: float, reason: str) -> Iterator[None]:
+        """Mark the unit busy for up to ``seconds`` around a long operation that a
+        query mustn't interrupt, such as a scope's waveform transfer or setup
+        restore. On entry the journal records, synced, that the unit is busy until
+        ``seconds`` from now on the worker's ``wall`` clock (the App's), with
+        ``reason``; on exit, whether the body returned or raised, that the marker is
+        cleared. Only a service that dies inside leaves the marker standing, and its
+        next start-up then waits it out before anything is sent (``_startup_wait``).
+
+        It sends nothing, counts as no write and takes no lease: what the body
+        sends is checked and counted as it would be outside it.
+
+        - A marker that can't be journaled is a refusal, before the body runs, so
+          nothing goes out unmarked.
+        - A clearing that can't be journaled is a note on the result and a line in
+          the service log, as for any audit record, and the result stands: the
+          marker left standing would only make the next start-up wait it out.
+        - After ambiguous I/O in the body the marker is cleared all the same: the
+          worker's recovery owns the device from there, and nothing more goes out
+          on that connection until it has run; a marker left standing would only
+          hold up the next start-up.
+        - It doesn't nest (RuntimeError): an inner block's clearing would end the
+          outer block's marker while its operation ran."""
+        if (
+            isinstance(seconds, bool)
+            or not isinstance(seconds, int | float)
+            or not (math.isfinite(seconds) and seconds > 0)
+        ):
+            raise ValueError(
+                f"busy takes a positive number of seconds, not {seconds!r}"
+            )
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"busy takes a reason in words, not {reason!r}")
+        if self._busy_reason is not None:
+            raise RuntimeError(
+                f"already inside ctx.busy for {self._busy_reason}: it doesn't nest,"
+                " since the inner block's clearing would end the outer block's marker"
+            )
+        worker = self._worker
+        unit = self.unit.name
+        try:
+            worker._journal.busy(unit, worker._wall() + seconds, reason)
+        except JournalError as e:
+            raise Refused(
+                f"couldn't journal the busy marker for {reason}: {e}; nothing was"
+                " sent for it"
+            ) from e
+        self._busy_reason = reason
+        try:
+            yield
+        finally:
+            self._busy_reason = None
+            try:
+                worker._journal.busy_cleared(unit)
+            except JournalError as e:
+                message = (
+                    f"the audit log couldn't clear the busy marker for {reason}: {e};"
+                    " the next start-up waits it out"
+                )
+                log.error("%s: %s", unit, message)
+                self._notes.append(message)
 
     def send(self, entry_id: str, args: dict | None = None) -> None:
         """Send the entry's set form. A set form that answers (a request) is refused,
@@ -2426,13 +2498,69 @@ class InstrumentWorker:
             raise
 
     def _startup_wait(self) -> float:
-        """Before the first query after the service started: if the journal has an
-        intent for this unit with no outcome, wait the driver's ``startup_wait_s``,
-        so an operation from the earlier run can finish (Design 5.2). Returns the
-        time waited."""
+        """Before the first query after the service started, once (a reopen doesn't
+        wait again), wait for what the earlier run may have left running. Returns the
+        time waited.
+
+        - A busy marker for this unit (``Journal.busy_until``), which a run leaves
+          only if it died inside ``SequenceContext.busy`` or couldn't journal the
+          clearing: until its time has passed on the ``wall`` clock, at most
+          ``BUSY_WAIT_MAX_S``, so nothing, the identity query included, interrupts
+          an operation such as a scope's transfer (``_busy_wait``).
+        - An intent for this unit with no outcome: the driver's ``startup_wait_s``,
+          so an operation from the earlier run can finish (Design 5.2).
+
+        Both count from now, so one sleep, the longer, serves both."""
         if self._startup_waited:
             return 0.0
         self._startup_waited = True
+        wait = max(self._busy_wait(), self._pending_wait())
+        if wait > 0:
+            self._sleep(wait)
+        return wait
+
+    def _busy_wait(self) -> float:
+        """How long the start-up waits for this unit's busy marker: until its
+        ``until_wall`` on the ``wall`` clock, at most ``BUSY_WAIT_MAX_S``; 0 if none
+        stands or its time has passed. A wait is logged and journaled as a notice.
+
+        An audit log that can't be read is logged and not waited on: it is no sign
+        that a marker stands, and the wait would hold up every item on the unit, a
+        turn-off included, for up to ``BUSY_WAIT_MAX_S``. At worst the first query
+        then meets a unit still busy, and its fault goes to recovery as any does."""
+        try:
+            until = self._journal.busy_until(self.unit.name)
+        except Exception as e:  # noqa: BLE001 - unreadable: logged, not waited on
+            log.warning(
+                "%s: couldn't read the busy marker an earlier run may have left (%s);"
+                " not waiting for it",
+                self.unit.name,
+                _describe(e),
+            )
+            return 0.0
+        if until is None:
+            return 0.0
+        left = until - self._wall()
+        if not left > 0:
+            return 0.0
+        wait = min(left, BUSY_WAIT_MAX_S)
+        message = (
+            f"a busy marker an earlier run left says {self.unit.name} may be busy for"
+            f" another {left:.1f} s; waiting {wait:.1f} s before the first query"
+        )
+        log.warning("%s: %s", self.unit.name, message)
+        try:
+            self._journal.event("notice", self.unit.name, {"notice": message})
+        except JournalError as e:
+            log.error(
+                "%s: the audit log couldn't record the busy wait: %s", self.unit.name, e
+            )
+        return wait
+
+    def _pending_wait(self) -> float:
+        """How long the start-up waits for an intent for this unit with no outcome:
+        the driver's ``startup_wait_s``, or 0 if there's none (an unreadable journal
+        counts as one)."""
         wait = float(self._driver.startup_wait_s)
         if wait <= 0:
             return 0.0
@@ -2456,7 +2584,6 @@ class InstrumentWorker:
             self.unit.name,
             wait,
         )
-        self._sleep(wait)
         return wait
 
     def _startup(self, ctx: SequenceContext) -> None:

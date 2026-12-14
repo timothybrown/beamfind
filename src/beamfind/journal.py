@@ -5,7 +5,12 @@ Two append-only JSON Lines files in the state directory:
 - ``intents.jsonl``: an intent, written and synced before every energizing or
   destructive write, and that operation's outcome afterwards.
 - ``audit.jsonl``: every command sent to an instrument, and events such as a call
-  cancelled or refused before its point of no return.
+  cancelled or refused before its point of no return. It also holds the busy
+  markers: a unit marked busy until a wall time around a long operation that a query
+  mustn't interrupt, such as a scope's transfer, and the marker's clearing after it,
+  both synced. A marker still standing (``busy_until``) was left by a run that died
+  during the operation or couldn't journal the clearing, and the next start-up
+  waits it out.
 
 Session tokens are never written: records carry ``public_id(token)`` instead.
 """
@@ -78,7 +83,18 @@ _AUDIT_RECORDS = {
         ("cancelled", "refused", "safe", "notice", "taken_back", "reclaimed"),
         _EVENT_FIELDS,
     ),
+    "busy": {
+        "wall_time": _NUMBER,
+        "unit": _TEXT,
+        "until_wall": _NUMBER,
+        "reason": _TEXT,
+    },
+    "busy_cleared": {"wall_time": _NUMBER, "unit": _TEXT},
 }
+# The busy markers' two kinds. The line of every record of either kind contains
+# _BUSY (in its type), so busy_until parses only the lines that do.
+_BUSY_KINDS = ("busy", "busy_cleared")
+_BUSY = b"busy"
 
 
 def public_id(token: str) -> str:
@@ -333,6 +349,67 @@ class Journal:
 
         with self._lock:
             self._append(self._audit, kind, record, sync=False)
+
+    def busy(self, unit: str, until_wall: float, reason: str) -> None:
+        """Record, durably, that ``unit`` is busy until ``until_wall`` (wall time) with
+        a long operation, ``reason``, that a query mustn't interrupt. It is synced
+        before it returns, so it is on disk before the operation's first byte is
+        asked for. Any failure raises JournalError."""
+
+        def record() -> dict:
+            return {
+                "type": "busy",
+                "wall_time": time.time(),
+                "unit": unit,
+                "until_wall": until_wall,
+                "reason": reason,
+            }
+
+        with self._lock:
+            self._append(self._audit, "busy", record, sync=True)
+
+    def busy_cleared(self, unit: str) -> None:
+        """Record, durably, that ``unit``'s busy marker no longer stands: its operation
+        has ended. Any failure raises JournalError."""
+
+        def record() -> dict:
+            return {"type": "busy_cleared", "wall_time": time.time(), "unit": unit}
+
+        with self._lock:
+            self._append(self._audit, "busy_cleared", record, sync=True)
+
+    def busy_until(self, unit: str) -> float | None:
+        """The ``until_wall`` of ``unit``'s busy marker, if one stands: its newest
+        ``busy`` record, unless a ``busy_cleared`` for the unit comes after it.
+        Otherwise None.
+
+        It reads the audit log back from the end only as far as it must, to the
+        newest of the two for the unit (all of it when there's none), and parses
+        only the lines that contain ``busy``: every record of the two kinds this
+        journal writes does. A bad line among those is skipped and reported, as
+        ``recent_audit`` does. A marker torn by a crash is one: it was never synced,
+        so nothing was sent under it. A log that can't be read raises JournalError.
+        """
+        with self._lock:
+            try:
+                with self._audit.open("rb") as f:
+                    for offset, line in _lines_from_end(f):
+                        if _BUSY not in line:
+                            continue
+                        record = _record(line, _AUDIT_RECORDS)
+                        if record is None:
+                            number = self._audit_line_number(f, offset)
+                            self._report(self._audit, number, len(line))
+                            continue
+                        if record["type"] in _BUSY_KINDS and record["unit"] == unit:
+                            if record["type"] == "busy_cleared":
+                                return None
+                            return float(record["until_wall"])
+            except FileNotFoundError:
+                return None
+            except OSError as e:
+                raise JournalError(f"{self._audit}: can't read it: {e}") from e
+        return None
 
     def recent_audit(self, limit: int) -> list[dict]:
         """The newest ``limit`` audit records, newest last.

@@ -221,12 +221,18 @@ def test_wrong_typed_intent_argument_raises(tmp_path, change):
         (lambda j: j.audit(None, "supply", "*IDN?", None, None), "errors"),
         (lambda j: j.event("mystery", "supply", {}), "type"),
         (lambda j: j.event("notice", "supply", None), "detail"),
+        (lambda j: j.busy(None, 1.0, "a transfer"), "unit"),
+        (lambda j: j.busy("scope", True, "a transfer"), "until_wall"),
+        (lambda j: j.busy("scope", "soon", "a transfer"), "until_wall"),
+        (lambda j: j.busy("scope", 1.0, None), "reason"),
+        (lambda j: j.busy_cleared(None), "unit"),
     ],
     ids=[
         *("intent-label-None", "intent-generation-True", "intent-generation-float"),
         *("intent-unit-None", "intent-detail-None", "outcome-status-None"),
         *("audit-unit-None", "audit-errors-None", "event-unknown-kind"),
-        "event-detail-None",
+        *("event-detail-None", "busy-unit-None", "busy-until-True"),
+        *("busy-until-text", "busy-reason-None", "busy-cleared-unit-None"),
     ],
 )
 def test_record_the_readers_would_skip_is_not_written(tmp_path, write, field):
@@ -266,11 +272,14 @@ def test_every_record_written_is_read_back(tmp_path):
         ):
             journal.event(kind, "supply", {"why": kind}, ops[0], session=session)
             journal.event(kind, None, {}, session=session)
+    journal.busy("scope", 1_800_000_042.5, "the transfer of CH1")
+    journal.busy("scope", 1_800_000_043, "a whole number of seconds")
+    journal.busy_cleared("scope")
 
     assert len(journal.operations()) == len(ops) == 8
     assert len(journal.incomplete()) == 5
     audit_lines = (tmp_path / "audit.jsonl").read_bytes().count(b"\n")
-    assert audit_lines == 2 * (3 + 6 * 2)
+    assert audit_lines == 2 * (3 + 6 * 2) + 3
     assert len(journal.recent_audit(100)) == audit_lines
     assert journal.diagnostics == []
 
@@ -281,6 +290,10 @@ def test_unserialisable_values_raise(tmp_path):
         record_intent(journal, values={"CH1": {"volts": float("nan"), "amps": 0.1}})
     with pytest.raises(JournalError):
         record_intent(journal, detail={"what": object()})
+    for until in (float("nan"), float("inf")):
+        with pytest.raises(JournalError):
+            journal.busy("scope", until, "a transfer")
+    assert not (tmp_path / "audit.jsonl").exists()
 
 
 DEEP = b"[" * 200_000 + b"]" * 200_000  # only a corrupted or hand-edited file
@@ -669,3 +682,123 @@ def test_recent_audit_at_any_block_size(tmp_path, monkeypatch, block):
         f"{path}, line 4: skipped 3 bytes that aren't a record",
         f"{path}, line 6: skipped 4 bytes that aren't a record",
     ]
+
+
+# Busy markers (around a long operation a query mustn't interrupt)
+
+UNTIL = 1_800_000_042.5  # a wall time
+
+
+def test_busy_marker_round_trip(tmp_path):
+    journal = Journal(tmp_path)
+    assert journal.busy_until("scope") is None
+    journal.busy("scope", UNTIL, "the transfer of CH1")
+    assert journal.busy_until("scope") == UNTIL
+    assert journal.busy_until("supply") is None  # another unit's marker
+    # Commands and events after it, even ones that mention "busy", don't end it.
+    journal.audit(None, "scope", "BUSY?", b"busy_cleared\n", [])
+    journal.event("notice", "scope", {"notice": '"type":"busy_cleared"'})
+    assert journal.busy_until("scope") == UNTIL
+    # The newest marker for the unit stands; another unit's doesn't change it.
+    journal.busy("scope", UNTIL + 60, "the restore")
+    journal.busy("supply", UNTIL + 7, "another unit's")
+    assert journal.busy_until("scope") == UNTIL + 60
+    journal.busy_cleared("scope")
+    assert journal.busy_until("scope") is None
+    assert journal.busy_until("supply") == UNTIL + 7
+    # A marker after a clearing stands again.
+    journal.busy("scope", UNTIL + 120, "the transfer of CH2")
+    assert journal.busy_until("scope") == UNTIL + 120
+    # It's read from the file, so a new Journal (the next start-up) sees it.
+    reopened = Journal(tmp_path)
+    assert reopened.busy_until("scope") == UNTIL + 120
+    assert reopened.busy_until("supply") == UNTIL + 7
+    assert reopened.diagnostics == []
+
+
+def test_busy_marker_record_fields(tmp_path):
+    journal = Journal(tmp_path)
+    journal.busy("scope", UNTIL, "the transfer of CH1")
+    journal.busy_cleared("scope")
+    busy, cleared = lines(tmp_path / "audit.jsonl")
+    assert busy == {
+        "type": "busy",
+        "wall_time": busy["wall_time"],
+        "unit": "scope",
+        "until_wall": UNTIL,
+        "reason": "the transfer of CH1",
+    }
+    assert cleared == {
+        "type": "busy_cleared",
+        "wall_time": cleared["wall_time"],
+        "unit": "scope",
+    }
+    assert [r["type"] for r in journal.recent_audit(5)] == ["busy", "busy_cleared"]
+
+
+def test_busy_marker_is_synced(tmp_path, monkeypatch):
+    """The marker is on disk before busy returns, so a crash during the operation
+    it marks still leaves it; its clearing is synced too, so a crash after the
+    operation doesn't leave a marker the next start-up would wait out."""
+    journal = Journal(tmp_path)
+    seen = lines_at_each_fsync(tmp_path / "audit.jsonl", monkeypatch)
+    journal.audit(None, "scope", "DATA:SOURCE?", b"CH1\n", [])
+    assert seen == []  # a command's record isn't synced
+    journal.busy("scope", UNTIL, "the transfer of CH1")
+    assert seen == [2]  # once, after its line was written and flushed
+    journal.busy_cleared("scope")
+    assert seen == [2, 3]
+
+
+def test_busy_marker_fsync_failure_raises(tmp_path, monkeypatch):
+    journal = Journal(tmp_path)
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+    with pytest.raises(JournalError, match="Input/output error"):
+        journal.busy("scope", UNTIL, "the transfer of CH1")
+    with pytest.raises(JournalError, match="Input/output error"):
+        journal.busy_cleared("scope")
+
+
+def test_a_torn_busy_marker_is_no_marker(tmp_path):
+    """A marker torn by a crash was never synced, and nothing is sent under a marker
+    before it is, so it is skipped (and reported) like any bad line."""
+    journal = Journal(tmp_path)
+    journal.busy("scope", UNTIL, "the transfer of CH1")
+    journal.busy_cleared("scope")
+    torn = b'{"type":"busy","wall_time":1800000000.0,"unit":"scope","until_wa'
+    with (tmp_path / "audit.jsonl").open("ab") as f:
+        f.write(torn)
+    reopened = Journal(tmp_path)
+    assert reopened.busy_until("scope") is None
+    (diagnostic,) = reopened.diagnostics
+    assert f"line 3: skipped {len(torn)} bytes" in diagnostic
+    # A bad line doesn't hide an older marker that stands.
+    reopened.busy("supply", UNTIL, "a transfer")
+    with (tmp_path / "audit.jsonl").open("ab") as f:
+        f.write(b'{"type":"busy_cleared","unit":"supply"}\n')  # no wall_time
+    assert reopened.busy_until("supply") == UNTIL
+
+
+def test_busy_until_reads_back_only_to_the_newest_marker(tmp_path, monkeypatch):
+    journal = Journal(tmp_path)
+    journal.audit(None, "scope", "CMD0", None, [])
+    path = tmp_path / "audit.jsonl"
+    template = lines(path)[0]
+    with path.open("ab") as f:
+        for n in range(1, 20000):
+            f.write(json.dumps(template | {"command": f"CMD{n}"}).encode() + b"\n")
+    journal.busy("scope", UNTIL, "the transfer of CH1")
+    for n in range(100):
+        journal.audit(None, "scope", f"LATER{n}", None, [])
+    size = path.stat().st_size
+
+    reads = ReadCounter(monkeypatch)
+    assert journal.busy_until("scope") == UNTIL
+    assert reads.bytes < size / 10
+
+
+def test_busy_until_of_a_missing_or_unreadable_log(tmp_path):
+    assert Journal(tmp_path).busy_until("scope") is None
+    (tmp_path / "audit.jsonl").mkdir()  # can't be read as a file
+    with pytest.raises(JournalError, match="can't read it"):
+        Journal(tmp_path).busy_until("scope")
