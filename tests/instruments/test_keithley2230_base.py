@@ -1192,6 +1192,117 @@ async def test_a_combined_2230_still_moves_through_ch3(make_rig, mode):
     assert status.combine == mode
 
 
+# Channels the model lacks (Task 6; the 2220/2230 design, §8)
+
+LACKS_CH3 = "the 2220 has only CH1 and CH2"
+
+
+async def test_output_off_skips_a_channel_the_model_lacks(make_rig, unit_config):
+    # Design §8, CLAUDE.md: turning off is never blocked by a channel the model
+    # lacks. CH1 is turned off and CH3 is skipped with a note; CH2, not named, stays
+    # live. The report covers every channel of the layout, as it always does, and
+    # says nothing of CH3.
+    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    panel_on(rig.sim, "CH1", "CH2")
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {"channels": ["CH1", "CH3"]})
+    sent = rig.sent_since(mark)
+    assert report.outputs == {"CH1": "off", "CH2": "on"}
+    assert set(report.details) <= {"CH1", "CH2"}
+    skipped = (
+        f"CH3 isn't a channel of this model ({LACKS_CH3}), so there was nothing to"
+        " turn off there"
+    )
+    assert [n for n in report.notes if "CH3" in n] == [skipped]
+    assert not [m for m in sent if "CH3" in m]
+    assert "INSTRUMENT:SELECT CH1" in sent
+    assert "OUTPUT OFF" not in sent  # the master stays on, for CH2
+    assert rig.sim.master is True
+    assert rig.sim.channels["CH1"].enabled is False
+    assert rig.sim.channels["CH2"].enabled is True
+    assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2"}
+
+
+async def test_output_off_naming_only_missing_channels_sends_nothing(
+    make_rig, unit_config
+):
+    # Design §8: a list naming no channel the model has sends nothing, and the
+    # refusal says that bench_safe turns every output off.
+    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    panel_on(rig.sim, "CH1")
+    mark = len(rig.sim.received)
+    with pytest.raises(ToolError) as refused:
+        await rig.call("output_off", {"channels": ["CH3"]})
+    assert LACKS_CH3 in refused.value.what
+    assert "bench_safe turns every output off" in refused.value.next_step
+    assert rig.sent_since(mark) == []
+    assert rig.sim.master is True and rig.sim.channels["CH1"].enabled is True
+
+
+async def test_the_wire_refuses_ch3_on_a_2220(make_rig, unit_config):
+    # Design §8: the driver's send path is a backstop. Whatever sends it, a rendered
+    # command naming a channel outside the layout, by its argument or its infix, is
+    # refused before any byte is written.
+    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+
+    def wire(ctx):
+        found = []
+        for send in (
+            lambda: ctx.send("instrument.select", {"channel": "CH3"}),
+            lambda: ctx.query("measure.voltage", {"channel": "CH3"}),
+            lambda: ctx.query(
+                "status.operation.instrument.isummary.condition", {"x": 3}
+            ),
+        ):
+            mark = len(rig.sim.received)
+            with pytest.raises(ToolError) as refused:
+                send()
+            found.append((refused.value, rig.sent_since(mark)))
+        # What the layout has still goes out (readings the 2230 answers in local).
+        mark = len(rig.sim.received)
+        ctx.query("measure.voltage", {"channel": "CH2"})
+        ctx.query("measure.voltage", {"channel": "ALL"})
+        return found, rig.sent_since(mark)
+
+    found, allowed = await rig.run(wire)
+    for refused, sent in found:
+        assert sent == []
+        assert LACKS_CH3 in refused.what
+    assert [refused.what.split()[0] for refused, _ in found] == [
+        "INSTRUMENT:SELECT",
+        "MEASURE:VOLTAGE?",
+        "STATUS:OPERATION:INSTRUMENT:ISUMMARY{x}:CONDITION?",
+    ]
+    assert allowed == ["MEASURE:VOLTAGE? CH2", "MEASURE:VOLTAGE? ALL"]
+
+
+async def test_a_ch2_query_needs_its_own_framings_combine_read(make_rig):
+    # Design §8: before_query judges by the mode read in this call's own framing.
+    # Once that framing has ended, the mode it read no longer counts.
+    rig = make_rig()
+    await rig.initialize()
+    parsed = parse(rig.catalog, "MEAS:VOLT? CH2")
+
+    def sequence(ctx):
+        with rig.driver.write_sequence(ctx, turning_off=True):
+            rig.driver.before_query(ctx, parsed)  # NONE, read just now
+        with pytest.raises(ToolError) as refused:
+            rig.driver.before_query(ctx, parsed)
+        return refused.value
+
+    refused = await rig.run(sequence)
+    assert "the supply's mode (INSTRUMENT:COMBINE?) wasn't read in this call" in (
+        refused.what
+    )
+    assert rig.driver._combine == "NONE"  # the ended framing's read
+    # Only a query naming CH2 needs it.
+    for text in ("MEAS:VOLT? CH1", "MEAS:VOLT? ALL", "MEAS:CURR? CH3"):
+        assert rig.driver.before_query(None, parse(rig.catalog, text)) is None
+
+
 async def test_begin_write_returns_errors_found_before_the_call(make_rig):
     rig = make_rig()
     await rig.initialize()

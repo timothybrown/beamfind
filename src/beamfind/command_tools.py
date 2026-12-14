@@ -23,7 +23,10 @@ rendered (``catalog.scpi.render``), never the text as typed.
   reason and the closest commands; refused and internal forms, with their reasons; a
   form of the wrong kind or effect class, naming the tool that sends it, if any; and
   a query not verified on the bench where the catalog requires it. These are the
-  same rules ``classify`` reports, so search and the tools agree.
+  same rules ``classify`` reports, so search and the tools agree. Then the unit's
+  driver checks the parsed command (``check_parsed``), before it is queued: a 2220
+  refuses a channel argument or infix naming CH3, which its catalog lists for the
+  whole family.
 - **Each runs as one sequence on the unit's worker, framed by the driver's write
   hooks** (``Driver.write_sequence``): on the 2230 the command goes out in remote
   mode, proven first, and the supply returns to local with the panel's channel
@@ -33,7 +36,11 @@ rendered (``catalog.scpi.render``), never the text as typed.
   because the 2230 answers only a few queries in local mode and its catalog's
   queries were verified in remote (ruling R33, provisionally under owner question
   O1). Every framed 2230 sequence sends ``*CLS``, which clears its status event
-  registers and error queue (ruling R35); the tools' descriptions say so.
+  registers and error queue (ruling R35); the tools' descriptions say so. Inside
+  that framing, just before the query, the driver may refuse it from what the
+  framing read (``before_query``): the 2230 and 2220 refuse a query naming CH2
+  unless INSTRUMENT:COMBINE? read NONE, since in series or parallel the bench's 2230
+  gave it no reply.
 - **command_set and command_live,** in order: the framing (``begin_write``: what it
   finds from before the call becomes notes); a snapshot (``before``); the form's
   live-state conditions, read now (``driver.live_predicates``) and judged by
@@ -223,9 +230,10 @@ def check_form(
 
 
 def _prepared(
-    tool: DirectTool, catalog: Catalog, unit: str, text: str
+    tool: DirectTool, catalog: Catalog, unit: str, text: str, driver: Driver
 ) -> tuple[ParsedCommand, str]:
-    """The command parsed with the unit's catalog and checked for ``tool``, and the
+    """The command parsed with the unit's catalog, checked for ``tool`` and by the
+    unit's driver (``check_parsed``: what its model lacks, such as a channel), and the
     text that will be sent; ToolError (nothing sent) otherwise."""
     try:
         parsed = parse(catalog, text)
@@ -241,6 +249,7 @@ def _prepared(
             next_step=f"{NOTHING_SENT}; {closest}{SEARCH_FIRST}",
         ) from None
     check_form(tool, catalog, parsed, unit)
+    driver.check_parsed(parsed)
     try:
         sent = render(parsed.form, parsed.args)
     except CommandRefused as e:
@@ -569,6 +578,9 @@ def _query_sequence(
         # Framed as the driver's own reads: on the 2230 the query goes out only once
         # remote is proven, and the panel is handed back as it was (ruling R33).
         with driver.write_sequence(ctx, turning_off=True) as found:
+            # What the framing read may make the query unsafe to send (the 2230
+            # gives none to a query naming CH2 in series or parallel).
+            driver.before_query(ctx, parsed)
             reply = ctx.direct(parsed)
             errors = driver.collect_errors(ctx)
         assert reply is not None  # a query's
@@ -654,7 +666,9 @@ def _set_sequence(
 async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
     app = call.app
     unit = _unit(app, args.unit)
-    parsed, sent = _prepared("command_query", app.catalogs[unit], unit, args.command)
+    parsed, sent = _prepared(
+        "command_query", app.catalogs[unit], unit, args.command, app.drivers[unit]
+    )
     return await app.workers[unit].submit(
         _query_sequence(app.drivers[unit], unit, parsed, sent),
         label="command_query",
@@ -667,7 +681,9 @@ async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
 async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
     app = call.app
     unit = _unit(app, args.unit)
-    parsed, sent = _prepared("command_set", app.catalogs[unit], unit, args.command)
+    parsed, sent = _prepared(
+        "command_set", app.catalogs[unit], unit, args.command, app.drivers[unit]
+    )
     return await app.workers[unit].submit(
         _set_sequence(app.drivers[unit], unit, parsed, sent, live=False),
         label="command_set",
@@ -680,7 +696,9 @@ async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
 async def _command_live(call: CallContext, args: CommandArgs) -> LiveResult:
     app = call.app
     unit = _unit(app, args.unit)
-    parsed, sent = _prepared("command_live", app.catalogs[unit], unit, args.command)
+    parsed, sent = _prepared(
+        "command_live", app.catalogs[unit], unit, args.command, app.drivers[unit]
+    )
     result = await app.workers[unit].submit(
         _set_sequence(app.drivers[unit], unit, parsed, sent, live=True),
         label="command_live",

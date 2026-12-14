@@ -198,6 +198,65 @@ def test_output_on_without_timer_s_is_a_validation_error(unit_config):
         specs["supply_output_on"].input_model.model_validate(args)
 
 
+# Channels the model lacks (Task 6; the 2220/2230 design, §8)
+
+ON_CH1 = {"CH1": {"volts": 5.0, "amps": 0.2}}
+AS_IS = {"volts": 1.0, "amps": 0.1}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("configure", {"channels": {"CH3": {"volts": 1.0}}}),
+        ("configure", {"channels": {"CH1": {"volts": 1.0}, "CH3": {"amps": 0.1}}}),
+        ("preview_output_on", {"channels": ["CH1", "CH3"]}),
+        ("output_on", on_args({"CH3": AS_IS})),
+        # A channel counts as named wherever the arguments name it: an expect key
+        # alone (Opus's plan review).
+        ("output_on", on_args(ON_CH1 | {"CH3": AS_IS}, channels=["CH1"])),
+        (
+            "set_live",
+            {
+                "channel": "CH3",
+                "volts": 1.0,
+                "expect_before": AS_IS,
+                "timer_s": TIMER_S,
+            },
+        ),
+    ],
+    ids=[
+        "configure",
+        "configure-with-CH1",
+        "preview_output_on",
+        "output_on",
+        "output_on-expect-only",
+        "set_live",
+    ],
+)
+async def test_typed_tools_refuse_ch3_before_queueing(
+    make_rig, unit_config, tool, arguments
+):
+    # Design §8: the tools' schemas name CH1 to CH3, the whole family's; a 2220
+    # refuses CH3 at run time, before anything is queued. Calls that configure or
+    # energize refuse the whole call, and so does the preview, which would otherwise
+    # drop CH3 unseen; set_live would otherwise select it (Task 4's review).
+    rig = make_rig(unit=base.unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    rig.sim.panel_set("CH1", volts=5, amps=0.2)
+    mark = len(rig.sim.received)
+    audit = len(rig.journal.recent_audit(1000))
+    with pytest.raises(ToolError) as refused:
+        await call(rig, tool, arguments)
+    assert "the 2220 has only CH1 and CH2" in refused.value.what
+    assert "nothing was sent" in refused.value.next_step
+    assert "bench_safe" in refused.value.next_step
+    assert rig.sim.received[mark:] == []  # the worker ran no item
+    assert len(rig.journal.recent_audit(1000)) == audit
+    assert ops(rig) == []
+    assert rig.driver._local_sign is None
+    assert enables(rig) == {"CH1": False, "CH2": False}
+
+
 # The preview (brief: preview_output_on)
 
 

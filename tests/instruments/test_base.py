@@ -889,6 +889,20 @@ def test_base_write_hooks_are_no_ops(unit_config):
     assert ctx.calls == []
 
 
+def test_base_channel_hooks_are_no_ops(unit_config):
+    # Task 6 (the 2220/2230 design, §8): a family whose models lack some channels
+    # its catalog lists refuses them in these three; the base refuses nothing and
+    # sends nothing.
+    catalog = load_catalog(Psu.catalog_path())
+    driver = make_psu(unit_config)
+    ctx = Recording()
+    parsed = parse(catalog, "MEAS:VOLT? CH3")
+    assert driver.check_parsed(parsed) is None
+    assert driver.check_wire(parsed.form, parsed.args) is None
+    assert driver.before_query(ctx, parsed) is None
+    assert ctx.calls == []
+
+
 def test_base_hooks_fail_closed(unit_config):
     catalog = load_catalog(Psu.catalog_path())
     driver = make_psu(unit_config)
@@ -1469,6 +1483,9 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         ("untested", "def untested(self, identity): return None"),
         ("parse_firmware", "def parse_firmware(self, field): return field"),
         ("connection_notes", "async def connection_notes(self, identity): return []"),
+        ("check_parsed", "def check_parsed(self, ctx, parsed): pass"),
+        ("check_wire", "def check_wire(self, form): pass"),
+        ("before_query", "async def before_query(self, ctx, parsed): pass"),
     ],
     ids=[
         "async",
@@ -1481,6 +1498,9 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         "untested as an instance method",
         "parse_firmware as an instance method",
         "async connection_notes",
+        "check_parsed with a context",
+        "check_wire without its arguments",
+        "async before_query",
     ],
 )
 def test_hooks_are_plain_methods_with_the_base_signature(hook, body):

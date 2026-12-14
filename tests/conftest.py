@@ -277,6 +277,9 @@ class FakeDriver:
       default sends ``system.local`` and records the unit's remote mode as local. The
       worker hands back only a unit whose driver has recorded a remote mode, so a
       test whose sequences record none sees no hand-back.
+    - ``check_wire`` (the worker calls it before rendering each command) refuses
+      nothing; ``check_parsed`` and ``before_query``, which the worker never calls,
+      do nothing either. None is recorded in ``calls``.
     - ``untested`` gives the base driver's notice (``untested_notice``, from its
       ``family_label``, ``checked_text`` and ``untested_sentence``) for an identity
       on firmware its row doesn't list, such as a scripted ``*IDN?`` naming another,
@@ -387,6 +390,16 @@ class FakeDriver:
         ctx.record_remote("local")
 
     def observe_reply(self, ctx, entry_id: str, reply: str) -> None:
+        pass
+
+    def check_parsed(self, parsed) -> None:
+        pass
+
+    def check_wire(self, form, args) -> None:
+        if "check_wire" in self.hooks:
+            self.hooks["check_wire"](form, args)
+
+    def before_query(self, ctx, parsed) -> None:
         pass
 
     def snapshot(self, ctx) -> dict:

@@ -7,11 +7,14 @@ catalog as class attributes, implements the hooks the worker and the tools call,
 declares its tools with ``@tool``.
 
 - **Hooks** run on the worker's thread with a ``SequenceContext`` and return plain
-  values, never coroutines. The base versions fail closed: ``recover`` quarantines
-  with no I/O, ``live_predicates`` establishes nothing (which refuses),
-  ``check_limits`` refuses any argument that bears on safety, and an output-bearing
-  driver must implement its own turning off, snapshot, idle hook, error collection
-  and write framing.
+  values, never coroutines; ``check_parsed`` (before a direct command is queued) and
+  ``check_wire`` take no context and do no I/O. The base versions fail closed:
+  ``recover`` quarantines with no I/O, ``live_predicates`` establishes nothing
+  (which refuses), ``check_limits`` refuses any argument that bears on safety, and
+  an output-bearing driver must implement its own turning off, snapshot, idle hook,
+  error collection and write framing. ``check_parsed``, ``check_wire`` and
+  ``before_query`` refuse nothing in the base: they are where a family refuses what
+  its catalog lists but a unit's model lacks, such as a channel.
 - **Tools** are ``async def`` methods declared with ``@tool``. The declaration is the
   only place a tool's effect class comes from: its read-only hint, its mark (the
   user approves each call in Claude Code's prompt) and the units it writes all follow
@@ -34,7 +37,7 @@ import re
 import time
 import typing
 from annotationlib import Format
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +46,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import RESERVED_UNIT_NAMES, UNIT_NAME, ConfigError, UnitConfig
 from beamfind.effects import MARKED_EFFECTS, Effect
@@ -720,6 +724,25 @@ class Driver:
                 next_step="use the unit's typed tools",
             )
 
+    def check_parsed(self, parsed: ParsedCommand) -> None:
+        """Refuse (ToolError) a parsed direct command this unit can't take whatever
+        its state, such as one naming a channel its model lacks. The direct-command
+        tools call it once the catalog has accepted the command, before it is
+        queued: it has no context and does no I/O. The base refuses nothing."""
+
+    def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
+        """Refuse (ToolError) a command about to be sent: ``form`` with ``args``,
+        before it is rendered. The worker calls it first for every command, the
+        driver's own, the worker's and direct ones alike, so a refusal comes before
+        any byte is written. A backstop to ``check_parsed`` and the driver's own
+        checks; no I/O. The base refuses nothing."""
+
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Just before a direct query is sent, inside its framing (command_query):
+        refuse (ToolError) one the instrument's state, as the framing read it, makes
+        unsafe to send, such as one it wouldn't answer. It sends nothing. The base
+        refuses nothing."""
+
     def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """Just before a direct set form is sent, inside its write sequence (Task 20):
         forget what the driver tracks that the command may change, so that
@@ -1046,6 +1069,9 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "emergency_off": (("ctx",), ()),
     "live_predicates": (("ctx", "parsed"), ()),
     "check_limits": (("ctx", "parsed"), ()),
+    "check_parsed": (("parsed",), ()),
+    "check_wire": (("form", "args"), ()),
+    "before_query": (("ctx", "parsed"), ()),
     "before_direct": (("ctx", "parsed"), ()),
     "snapshot": (("ctx",), ()),
     "collect_errors": (("ctx",), ()),

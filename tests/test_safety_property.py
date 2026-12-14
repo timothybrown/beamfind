@@ -1113,7 +1113,9 @@ class Bench(RuleBasedStateMachine):
         if not isinstance(command, str):
             return
         try:
-            _, sent = _prepared(name, self.app.catalogs[UNIT], UNIT, command)
+            _, sent = _prepared(
+                name, self.app.catalogs[UNIT], UNIT, command, self.app.drivers[UNIT]
+            )
         except ToolError:
             return
         self.step.commands.append(sent)

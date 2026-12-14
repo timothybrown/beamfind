@@ -396,8 +396,9 @@ def _find[E: BaseException](error: BaseException | None, kind: type[E]) -> E | N
 class SequenceContext:
     """What a sequence uses to talk to its instrument, on the worker's thread.
 
-    Every command is a catalog form rendered with ``render``, sent with the sequence's
-    deadline, and audited once with the op ID (None before the commit).
+    Every command is a catalog form, checked by the driver (``check_wire``) and
+    rendered with ``render``, sent with the sequence's deadline, and audited once with
+    the op ID (None before the commit).
     """
 
     def __init__(self, worker: InstrumentWorker, item: _Item, deadline: float) -> None:
@@ -797,6 +798,10 @@ class SequenceContext:
             )
 
     def _render(self, form: Form, args: dict | None) -> str:
+        """The text to send for ``form`` with ``args``. The driver checks it first
+        (``check_wire``: every command passes here, whoever sends it), then a
+        FORBIDDEN form is refused, then ``render`` checks the arguments."""
+        self._worker._driver.check_wire(form, args or {})
         if form.effect is Effect.FORBIDDEN:
             raise Refused(f"{form.wire} is forbidden")
         try:

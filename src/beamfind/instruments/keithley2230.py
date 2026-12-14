@@ -8,7 +8,11 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
   CH1 and CH2 on a 2220. A unit's layout comes from its bench file's limits, fixed
   when the driver is built (``self.layout``), and ``*IDN?`` must name a model of that
   layout (``row_problem``), else nothing is written. Every loop over the channels,
-  every channel check and every rating reads the layout.
+  every channel check and every rating reads the layout. A channel the layout lacks
+  (CH3, or ISUMmary3, on a 2220) is refused before anything is queued, by the typed
+  tools and by ``check_parsed`` for direct commands, and again at the wire
+  (``check_wire``), whatever sends it; ``output_off`` skips it with a note, and
+  refuses only a list naming no channel the model has.
 - **Write framing** (Global Constraints, 2230 protections). Every sequence that
   touches settings runs inside ``write_sequence``: ``begin_write`` enters remote,
   proves that settings take effect, records the panel's channel selection, drains the
@@ -125,7 +129,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
@@ -135,6 +139,7 @@ from typing import Annotated, Any, ClassVar, Literal
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from beamfind.arming import NO_TIMER, NO_TIMER_UNDER_GRANT
+from beamfind.catalog.model import ArgType, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
@@ -179,13 +184,15 @@ class Layout:
     (from that channel itself, CH1). ``takeover_via`` is what the takeover check
     selects when there is no held selection: a channel that stays selectable in
     every mode, so a combined mode can't hide the -200 that a selection gets in
-    local mode."""
+    local mode. ``series`` names the models that have it, in a refusal of a channel
+    it lacks ("the 2220 has only CH1 and CH2")."""
 
     name: str
     channels: tuple[str, ...]
     ratings: tuple[tuple[float, float], ...]
     toggle_via: str
     takeover_via: str
+    series: str
 
     def rating(self, channel: str) -> tuple[float, float]:
         """``channel``'s rating, (volts, amps). The bench file's limits must be
@@ -201,6 +208,7 @@ LAYOUT_2230 = Layout(
     ((30.0, 1.5), (30.0, 1.5), (6.0, 5.0)),
     toggle_via="CH3",
     takeover_via="CH3",
+    series="2230",
 )
 # The 2220 models: two 30 V / 1.5 A channels. In series or parallel a selection of
 # CH2 is ignored with no error (as on the bench's 2230; assumed for the 2220), so the
@@ -212,6 +220,7 @@ LAYOUT_2220 = Layout(
     ((30.0, 1.5), (30.0, 1.5)),
     toggle_via="CH2",
     takeover_via="CH1",
+    series="2220",
 )
 LAYOUTS = (LAYOUT_2230, LAYOUT_2220)
 # The refusal of limits that give no layout: the bench file names the layout.
@@ -2077,6 +2086,108 @@ class Keithley2230(Driver):
         self.identify(ctx)
         return self._turn_off(ctx, None)
 
+    # Channels the model lacks (design §8): the tools' schemas and the catalog name
+    # CH1 to CH3, the whole family's, so a 2220 refuses CH3 at run time, before
+    # anything is queued, and again at the wire, whatever sends it.
+
+    def _lacking(self, names: Iterable[str]) -> str:
+        """That a call names channels outside the layout: "it names CH3, and the 2220
+        has only CH1 and CH2"."""
+        return (
+            f"it names {_listed(names)}, and the {self.layout.series} has only"
+            f" {_listed(self.layout.channels)}"
+        )
+
+    def _channel_problem(self, form: Form, args: Mapping[str, Any]) -> str | None:
+        """Why ``form`` with ``args`` would reach a channel the model lacks, or None:
+        a channel argument that isn't one of the layout's channels or ALL, or an
+        infix above the layout's channel count (every infix in this family's catalog
+        numbers a channel: ISUMmary<x> under STATus:OPERation:INSTrument and
+        STATus:QUEStionable:INSTrument). ``check_parsed`` and ``check_wire`` share
+        it, so a direct command and the wire are judged alike."""
+        channels = self.layout.channels
+        named = {"channel"} | {
+            arg.name for arg in form.args if arg.type is ArgType.CHANNEL
+        }
+        for name in sorted(named & args.keys()):
+            if args[name] not in (*channels, "ALL"):
+                return self._lacking([str(args[name])])
+        for name in form.infix_ranges or {}:
+            value = args.get(name)
+            if isinstance(value, int) and value > len(channels):
+                return (
+                    f"its <{name}> is {value}, a channel number, and the"
+                    f" {self.layout.series} has only {_listed(channels)}"
+                )
+        return None
+
+    def _instead(self) -> str:
+        return " or ".join(self.layout.channels)
+
+    def check_parsed(self, parsed: ParsedCommand) -> None:
+        """Refuse a direct command naming a channel the model lacks, by its argument
+        or its infix, as it is parsed: before it is queued, so before any framing,
+        live_predicates or check_limits could select that channel."""
+        problem = self._channel_problem(parsed.form, parsed.args)
+        if problem is not None:
+            raise ToolError(
+                f"{parsed.text!r} wasn't sent: {problem}",
+                unit=self.unit.name,
+                command=parsed.text,
+                next_step=f"nothing was sent; use {self._instead()}; {STILL_OFF}",
+            )
+
+    def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
+        """The backstop at the wire: a command naming a channel the model lacks is
+        refused before it is rendered, whatever sends it (a tool, recovery, a
+        selection being restored, on_connect)."""
+        problem = self._channel_problem(form, args)
+        if problem is not None:
+            raise ToolError(
+                f"{form.wire} wasn't sent: {problem}",
+                unit=self.unit.name,
+                next_step=STILL_OFF,
+            )
+
+    def _refuse_lacking(self, tool: str, named: Iterable[str]) -> None:
+        """Refuse a typed tool's call that names a channel the model lacks anywhere
+        in its arguments, before it is queued: one refuses the whole call."""
+        lacking = [n for n in dict.fromkeys(named) if n not in self.layout.channels]
+        if lacking:
+            raise ToolError(
+                f"{tool} refused: {self._lacking(lacking)}",
+                unit=self.unit.name,
+                next_step=f"nothing was sent; use {self._instead()}; {STILL_OFF}",
+            )
+
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Refuse a direct query naming CH2 unless this call's own framing read
+        INSTRUMENT:COMBINE? as NONE (design §8). In series and parallel the bench's
+        2230 gave MEASURE:VOLTAGE? CH2 no reply (2026-12-11 16:23:51Z), and a read
+        with no reply leaves the connection needing recovery, which quarantines in a
+        combined mode; the 2220 is assumed to behave the same. ALL still reads every
+        channel."""
+        mode = self._combine if self._framing is ctx else None
+        if parsed.args.get("channel") != "CH2" or mode == "NONE":
+            return
+        found = (
+            "the supply's mode (INSTRUMENT:COMBINE?) wasn't read in this call"
+            if mode is None
+            else f"the supply is in {mode} mode"
+        )
+        raise ToolError(
+            f"{parsed.text!r} wasn't sent: {found}, and in series or parallel a query"
+            " naming CH2 gets no reply, which would leave the connection needing"
+            " recovery",
+            unit=self.unit.name,
+            command=parsed.text,
+            next_step=(
+                "nothing was sent; ALL reads every channel (in series or parallel CH1"
+                " carries the combined output), or set the panel back to independent"
+                " outputs to read CH2 on its own"
+            ),
+        )
+
     def live_predicates(
         self, ctx: SequenceContext, parsed: ParsedCommand
     ) -> dict[str, bool]:
@@ -3857,6 +3968,7 @@ class Keithley2230(Driver):
         for values above the bench file's limits or the 2230's cap. Disabling a channel is always allowed. One
         refused channel refuses the call. Reports each channel before and after."""
         wanted = dict(args.channels)
+        self._refuse_lacking("configure", wanted)
         return await self._submit(
             call, "configure", lambda ctx: self._configure(ctx, wanted), writes=True
         )
@@ -3867,12 +3979,34 @@ class Keithley2230(Driver):
         (every channel); with a list, just those channels. Never asks; jumps the
         queue. Reports each channel as off, on or unknown, with its readings."""
         channels = None if args.channels is None else list(args.channels)
+        skipped: list[str] = []
+        if channels is not None:
+            # Turning off is never blocked by a channel the model lacks (design §8):
+            # the layout's channels named are turned off, and the rest are noted.
+            skipped = [n for n in channels if n not in self.layout.channels]
+            channels = [n for n in channels if n in self.layout.channels]
+            if not channels:
+                raise ToolError(
+                    f"output_off sent nothing: {self._lacking(skipped)}",
+                    unit=self.unit.name,
+                    next_step=(
+                        f"nothing was sent; name {self._instead()} to turn that"
+                        " channel off, or leave channels out to turn the master off;"
+                        " bench_safe turns every output off"
+                    ),
+                )
+
+        def turn_off(ctx: SequenceContext) -> SafeReport:
+            for name in skipped:
+                ctx.note(
+                    f"{name} isn't a channel of this model (the {self.layout.series}"
+                    f" has only {_listed(self.layout.channels)}), so there was"
+                    " nothing to turn off there"
+                )
+            return self._turn_off(ctx, channels)
+
         return await self._submit(
-            call,
-            "output_off",
-            lambda ctx: self._turn_off(ctx, channels),
-            writes=True,
-            priority=Priority.SAFE,
+            call, "output_off", turn_off, writes=True, priority=Priority.SAFE
         )
 
     @tool(
@@ -3894,6 +4028,7 @@ class Keithley2230(Driver):
         back as it was, which clears the 2230's status event registers and error
         queue (*CLS)."""
         channels = list(args.channels)
+        self._refuse_lacking("preview_output_on", channels)
         result = await self._submit(
             call,
             "preview_output_on",
@@ -3946,6 +4081,7 @@ class Keithley2230(Driver):
         (*CLS)."""
         channels = list(args.channels)
         expect = dict(args.expect)
+        self._refuse_lacking("output_on", [*channels, *expect])
         return await self._submit(
             call,
             "output_on",
@@ -3982,6 +4118,7 @@ class Keithley2230(Driver):
             raise ToolError(
                 SET_LIVE_DISABLED, unit=self.unit.name, next_step=SET_LIVE_INSTEAD
             )
+        self._refuse_lacking("set_live", [args.channel])
         return await self._submit(
             call,
             "set_live",
