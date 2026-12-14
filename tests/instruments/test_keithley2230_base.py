@@ -3082,6 +3082,39 @@ async def test_a_failing_emergency_route_ends_bounded_and_reported(make_rig):
     assert rig.state.health is Health.OK
 
 
+async def test_a_failed_emergency_clear_leaves_no_mode_evidence(make_rig, monkeypatch):
+    """bench_safe's healthy route reads independent mode, proven in remote, then
+    loses the reply to its selection, and escalates; the emergency route's clear
+    fails, and the ordinary recovery decides on the same item. The mode reading
+    belongs to the framing before the emergency route, which drops it on entry:
+    recovery quarantines with CH1 live, with no clear of its own."""
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH1")
+    clear = SimKernelPort.clear
+    failed: list[int] = []
+
+    def fail_first_clear(port) -> None:
+        if not failed:
+            failed.append(len(rig.sim.received))
+            raise OSError(errno.EPIPE, "Broken pipe")
+        clear(port)
+
+    monkeypatch.setattr(SimKernelPort, "clear", fail_first_clear)
+    rig.sim.ignore_next("INSTRUMENT:SELECT?")
+    mark = len(rig.sim.received)
+    with pytest.raises(Exception, match="USBTMC clear failed") as caught:
+        await bench_safe_item(rig)
+    assert failed, "the emergency route never tried its clear"
+    assert rig.sim.clear_log == []
+    sent = rig.sent_since(mark)
+    assert sent.index("INSTRUMENT:COMBINE?") < sent.index("INSTRUMENT:SELECT?")
+    assert sent[-1] == "INSTRUMENT:SELECT?" and "OUTPUT OFF" not in sent
+    assert ESCALATED in "\n".join(getattr(caught.value, "__notes__", []))
+    assert rig.state.health is Health.QUARANTINED
+    assert rig.sim.live() == {"CH1"}
+
+
 # Error collection (brief: collect_errors)
 
 

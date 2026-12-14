@@ -2076,8 +2076,11 @@ class Keithley2230(Driver):
 
         It also runs as bench_safe's escalation (ruling R76, D3), on the context
         whose make_safe met ambiguous I/O and whose end_write was skipped: that
-        framing is closed first, as recover closes it."""
+        framing is closed first, as recover closes it, and its combine evidence is
+        dropped, so a recovery after this route fails (its clear, say) never clears
+        on a reading taken before it."""
         self._framing = None
+        self._forget_combine()
         transport = ctx.transport
         if transport is None:
             raise ToolError("the transport isn't open", unit=self.unit.name)
