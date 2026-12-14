@@ -1163,6 +1163,50 @@ async def test_wedged_unit_retries_one_reopen(make_rig):
     assert rig.driver.calls[-3:] == ["on_connect", "normal", "collect_errors"]
 
 
+async def test_a_new_generation_never_shows_the_old_connections_state(make_rig):
+    """bench_status reads the cached state without the worker's lock (final review
+    G8). So a new connection drops what was cached about the old one, its snapshot,
+    when that was read, the verified off and the outputs this service turned on,
+    before it bumps the generation: a reader who sees the new generation sees none
+    of the old. A wedged unit's close keeps them until its reopen, so the reopen
+    drops them here; the state records what a reader sees as its generation
+    changes."""
+    rig = make_rig()
+    rig.driver.hooks["recover"] = lambda ctx, error: Health.WEDGED
+    await rig.initialize()
+    with pytest.raises(AmbiguousIO):
+        await rig.run(query("instrument.combine"))
+    state = rig.worker.state
+    assert state.health is Health.WEDGED and not state.connected
+    generation = state.generation
+    # What the old connection left cached.
+    state.snapshot = {"master": True}
+    state.snapshot_at = 1.0
+    state.off_verified = True
+    state.turned_on_by = {"CH1": "an op ID"}
+    seen: list[tuple] = []
+
+    class Watched(type(state)):
+        def __setattr__(self, name, value):
+            if name == "generation" and value != self.generation:
+                seen.append(
+                    (
+                        value,
+                        self.snapshot,
+                        self.snapshot_at,
+                        self.off_verified,
+                        self.turned_on_by,
+                    )
+                )
+            super().__setattr__(name, value)
+
+    state.__class__ = Watched
+    rig.device.stalled = False
+    await rig.run(lambda ctx: None)
+    assert state.health is Health.OK
+    assert seen == [(generation + 1, None, None, False, {})]
+
+
 async def wedge_with(rig: Rig, health: Health) -> None:
     """Make the unit QUARANTINED or WEDGED, with its transport closed."""
     if health is Health.QUARANTINED:

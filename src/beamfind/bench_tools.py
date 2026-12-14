@@ -631,8 +631,12 @@ def _unit_status(
     leases: dict[str, LeaseInfo],
     taken_back: dict[str, dict] | None,
 ) -> UnitStatus:
-    """One unit, from its cached state alone."""
+    """One unit, from its cached state alone, read without the worker's lock. The
+    generation is read before the snapshot: a new connection drops the snapshot
+    before it moves the generation (``InstrumentWorker._open``), so the snapshot
+    shown is never from a connection before the generation shown."""
     state = app.workers[name].state
+    generation = state.generation
     model, firmware = status_identity(state.identity)
     remote, remote_since = _remote(app, name, taken_back)
     driver = app.drivers[name]
@@ -651,7 +655,7 @@ def _unit_status(
         health=state.health,
         health_reason=state.health_reason,
         health_since=state.health_since,
-        generation=state.generation,
+        generation=generation,
         busy=state.busy,
         busy_since=state.busy_since,
         queued=state.queued,

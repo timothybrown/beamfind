@@ -1911,21 +1911,23 @@ class InstrumentWorker:
         self._transport = transport
         self._unidentify()
         self._on_connect_done = False
-        with self._lock:
-            self.state.generation += 1
-            generation = self.state.generation
-            self.state.connection_notes = []
         state = self.state
-        state.connected = True
         # A new connection drops what was cached about the last one (Design 5.2),
         # the record of the channels this service turned on included: a channel
         # live on a new connection counts as found on, since a power cycle with
         # Output Recall on may have brought it back by itself (bench 2026-12-13).
-        # Replaced, not cleared, so a reader never sees it change.
+        # Replaced, not cleared, so a reader never sees it change. Dropped before
+        # the generation moves, so bench_status, which reads the generation first
+        # and without the lock, never pairs the new one with the old snapshot.
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
         state.turned_on_by = {}
+        with self._lock:
+            self.state.generation += 1
+            generation = self.state.generation
+            self.state.connection_notes = []
+        state.connected = True
         self._last_good_wall = time.time()
         try:
             self._on_generation(self.unit.name, generation)

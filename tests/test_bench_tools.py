@@ -36,7 +36,12 @@ from test_server import (
 )
 
 from beamfind.app import App
-from beamfind.bench_tools import BenchSafeResult, BenchStatus, UnitStatus
+from beamfind.bench_tools import (
+    BenchSafeResult,
+    BenchStatus,
+    UnitStatus,
+    _unit_status,
+)
 from beamfind.config import ChannelLimit
 from beamfind.effects import Effect
 from beamfind.instruments.base import SUMMARY_MAX, SafeReport
@@ -1595,6 +1600,31 @@ async def test_status_answers_while_a_worker_is_blocked(mode, app, session):
     assert busy["busy"] == "supply_status"
     assert busy["busy_since"] is not None
     assert not results["status"].is_error
+
+
+async def test_a_units_status_reads_the_generation_before_the_snapshot(app):
+    """bench_status reads each unit's cached state without the worker's lock, and
+    a new connection drops the old snapshot before it bumps the generation. So the
+    generation is read first: a snapshot read after it is never the connection's
+    before that generation (final review G8)."""
+    state = app.workers["supply"].state
+    unwatched = type(state)
+    me = threading.get_ident()
+    reads: list[str] = []
+
+    class Watched(unwatched):
+        def __getattribute__(self, name):
+            if name in ("generation", "snapshot") and threading.get_ident() == me:
+                reads.append(name)
+            return super().__getattribute__(name)
+
+    state.__class__ = Watched
+    try:
+        _unit_status(app, "supply", {}, None)
+    finally:
+        state.__class__ = unwatched
+    assert reads[0] == "generation", reads
+    assert "snapshot" in reads
 
 
 async def test_bench_status_shows_each_units_notices(app, session):

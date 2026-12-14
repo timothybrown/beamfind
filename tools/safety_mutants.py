@@ -200,9 +200,7 @@ _FORGOTTEN = (
     "        state.turned_on_by = {}  # replaced, not cleared, so a reader never sees"
     " it change\n"
 )
-_FORGET_AT_OPEN = (
-    "        state.turned_on_by = {}\n        self._last_good_wall = time.time()\n"
-)
+_FORGET_AT_OPEN = "        state.turned_on_by = {}\n        with self._lock:\n"
 _FORGET_WHEN_GONE = _FORGOTTEN + "        with self._lock:\n"
 _FORGET_AT_REOPEN = _FORGOTTEN + "        ctx._reopened = True\n"
 _RECALL_TEST = (
@@ -587,7 +585,7 @@ MUTANTS = (
             (
                 "src/beamfind/workers.py",
                 _FORGET_AT_OPEN,
-                "        self._last_good_wall = time.time()\n",
+                "        with self._lock:\n",
             ),
             (
                 "src/beamfind/workers.py",
