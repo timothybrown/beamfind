@@ -1915,10 +1915,10 @@ class InstrumentWorker:
         state = self.state
         state.connected = True
         # A new connection drops what was cached about the last one (Design 5.2),
-        # what this service turned on among it: a channel live on a new connection
-        # counts as found on, since a power cycle with Output Recall on may have
-        # brought it back by itself (bench 2026-12-13). Replaced, not cleared, so a
-        # reader never sees it change.
+        # the record of the channels this service turned on included: a channel
+        # live on a new connection counts as found on, since a power cycle with
+        # Output Recall on may have brought it back by itself (bench 2026-12-13).
+        # Replaced, not cleared, so a reader never sees it change.
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
