@@ -265,7 +265,7 @@ sudo install -m 0644 deploy/udev/70-beamfind.rules /etc/udev/rules.d/
 sudo loginctl enable-linger "$USER"
 ```
 
-The rule gives the 2220 and 2230 `/dev/usbtmcN` nodes (and those of the planned Tektronix scope and generator) to group `testgear`, mode 0660.
+The rule gives the 2220 and 2230 `/dev/usbtmcN` nodes (and those of the planned Tektronix scope and generator) to group `testgear`, mode 0660. For the Tektronix MSO/DPO2000 scope family it also lets `testgear` write each scope's USB `authorized` file in sysfs. When a scope stops answering, Beamfind re-authorizes it there once (it writes 0, pauses, then writes 1), which makes the kernel reset its USB link without a power cycle. That part of the rule takes effect when a scope is plugged in or the machine boots.
 
 Then **reboot.** The service runs under your systemd user manager, which picks up a new group only when it restarts: a reboot, or with lingering off, a full logout. The reboot also applies the udev rule. Until then the service can't open the instrument, and says so.
 

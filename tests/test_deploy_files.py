@@ -180,6 +180,60 @@ def test_the_udev_rule_covers_both_product_ids():
         )
 
 
+# The MSO/DPO2000 and 2000B family's USB product IDs (vendor 0699), from the
+# programmer manual's Table 1-2 (p. 1-4).
+SCOPE_PIDS = (
+    "0399",  # DPO2002B
+    "039a",  # MSO2002B
+    "039b",  # DPO2004B
+    "039c",  # MSO2004B
+    "039d",  # DPO2012B
+    "039e",  # MSO2012B
+    "039f",  # DPO2014B
+    "03a0",  # MSO2014B
+    "03a1",  # DPO2022B
+    "03a2",  # MSO2022B
+    "03a3",  # DPO2024B
+    "03a4",  # MSO2024B
+    "0372",  # DPO2012
+    "0373",  # DPO2014
+    "0374",  # DPO2024
+    "0376",  # MSO2012
+    "0377",  # MSO2014
+    "0378",  # MSO2024
+)
+
+
+def test_udev_rule_covers_every_scope_pid():
+    """Each scope's usbtmc node goes to the bench group, and so does write access to
+    its USB device's ``authorized`` file, so the service can re-authorize a hung
+    scope; each exactly once, and nothing of the kind for any other device."""
+    lines = [
+        line
+        for line in (DEPLOY / "udev/70-beamfind.rules")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert len(SCOPE_PIDS) == len(set(SCOPE_PIDS)) == 18
+    for pid in SCOPE_PIDS:
+        node = (
+            'ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*",'
+            f' ATTRS{{idVendor}}=="0699", ATTRS{{idProduct}}=="{pid}",'
+            ' GROUP="testgear", MODE="0660"'
+        )
+        authorized = (
+            'ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device",'
+            f' ATTR{{idVendor}}=="0699", ATTR{{idProduct}}=="{pid}",'
+            ' RUN+="/bin/chgrp testgear /sys%p/authorized",'
+            ' RUN+="/bin/chmod g+w /sys%p/authorized"'
+        )
+        assert lines.count(node) == 1, f"the usbmisc line for 0699:{pid}"
+        assert lines.count(authorized) == 1, f"the authorized line for 0699:{pid}"
+    reauthorizing = [line for line in lines if "authorized" in line]
+    assert len(reauthorizing) == len(SCOPE_PIDS)  # no other device's
+
+
 @pytest.fixture
 def bench_config(tmp_path):
     config = tmp_path / "bench.toml"
