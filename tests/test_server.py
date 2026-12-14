@@ -2041,16 +2041,16 @@ async def test_admit_and_finished_follow_the_route(app, session):
     leaves the automatic lease when it finishes."""
     safe = Authority(session.token, session.label, "safe")
     prompt = Authority(session.token, session.label, "prompt")
-    app.admit(safe, "supply")
+    app.admit(safe, "supply", label="bench_safe")
     assert app.leases.snapshot() == []
-    app.admit(prompt, "supply")
+    app.admit(prompt, "supply", label="supply_configure")
     assert [e["running"] for e in app.leases.snapshot()] == [True]
-    app.finished(prompt, "supply", True, label="test call", stimulus_wall=None)
+    app.finished(prompt, "supply", True, label="supply_configure", stimulus_wall=None)
     [lease] = app.leases.snapshot()
     assert lease["holder_id"] == public_id(session.token)
     assert lease["running"] is False
     with pytest.raises(Refused, match="session's token"):
-        app.admit(Authority(None, "start-up", "none"), "supply")
+        app.admit(Authority(None, "start-up", "none"), "supply", label="start-up")
 
 
 def test_session_info_keeps_its_token_out_of_its_repr():

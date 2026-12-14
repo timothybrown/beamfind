@@ -14,7 +14,7 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   its end and journals the outcome, whatever happens to the caller.
 - **Admission.** A ``writes=True`` item calls ``admit`` (claim the lease) as it leaves
   the queue, and ``finished`` (release it) when it ends, before the next item leaves.
-  ``finished`` also gets the item's own label and when its stimulus went out, on
+  Both get the item's own label, and ``finished`` when its stimulus went out, on
   the worker's ``wall`` clock (the App's): the moment just before its last counted
   write was sent, whether or not it committed; None if it wrote nothing.
 - **Journal failures never skip clean-up.** An audit or event record that can't be
@@ -1110,7 +1110,8 @@ class InstrumentWorker:
         catalog: Catalog,
         journal: Journal,
         *,
-        admit: Callable[[Authority, str], None],
+        # (authority, unit, *, label)
+        admit: Callable[..., None],
         # (authority, unit, generation, effect, values, *, timer_s)
         authorize: Callable[..., None],
         # (authority, unit, wrote, *, label, stimulus_wall)
@@ -1931,7 +1932,7 @@ class InstrumentWorker:
             error = self._check_health(item, ctx)
             if error is None and item.writes:
                 try:
-                    self._admit(item.authority, self.unit.name)
+                    self._admit(item.authority, self.unit.name, label=item.label)
                     admitted = True
                 except BaseException as e:  # noqa: BLE001 - its exception is the refusal (R2)
                     error = e

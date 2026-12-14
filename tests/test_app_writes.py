@@ -6,7 +6,8 @@ call's last counted write, for every call (ruled at the task's review: the
 energizing write is always a counted write, so the stamp is never earlier than the
 real stimulus, and a later one only adds refusals). The worker dates it on
 ``App.wall`` and hands it to ``App.finished`` with the item's own label;
-``App.last_write_elsewhere`` looks it up.
+``App.last_write_elsewhere`` looks it up. Until the call ends its stamp isn't
+there, so ``App.running_elsewhere`` names the session's calls still running.
 
 Each test runs a started App (the example bench, simulated, on one fake clock whose
 wall time is the App's ``wall``) and, beside its supply, a worker for a unit
@@ -17,6 +18,7 @@ the sends around it. One test drives the App's own supply, through the server.
 """
 
 import asyncio
+import threading
 from collections.abc import Callable
 
 import pytest
@@ -27,6 +29,7 @@ from test_workers import ANSWER_ENTRIES, DEFAULT_REPLIES, answer_catalog
 from beamfind.app import App
 from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import Effect
+from beamfind.leases import LeaseHeld
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded
 from beamfind.workers import Authority, InstrumentWorker, Priority
@@ -140,6 +143,9 @@ class Rig:
 
     def elsewhere(self, unit: str = "scope", since_wall: float = SINCE_EVER):
         return self.app.last_write_elsewhere(self.session.token, unit, since_wall)
+
+    def running(self, unit: str = "scope") -> list[tuple[str, str]]:
+        return self.app.running_elsewhere(self.session.token, unit)
 
     async def close(self) -> None:
         for worker in self.workers:
@@ -482,6 +488,84 @@ async def test_a_turn_off_is_remembered(rig):
     off = transport.reached["OUTPUT OFF"] - 0.5
     assert rig.elsewhere() == ("psu", off, "bench_safe")
     assert rig.app.leases.snapshot() == []
+
+
+async def test_a_call_still_running_is_named_until_its_stamp_is_there(rig):
+    """From its admission until it ends, the call is named as running on its unit,
+    to its own session asking about another unit: here held just after its commit,
+    its preparation write sent, with no stamp yet. Once it ends, the stamp is there
+    and it is no longer running, both changed together."""
+    psu, transport = rig.worker()
+    committed, release = threading.Event(), threading.Event()
+
+    def output_on(ctx) -> None:
+        ctx.send("source.voltage", {"volts": 1})
+        ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+        committed.set()
+        assert release.wait(WAIT_S)
+        ctx.send("output.state", {"state": True})
+
+    other = srv.new_session("session B").token
+    call = asyncio.create_task(rig.run(psu, output_on, label="psu_output_on"))
+    try:
+        assert await asyncio.to_thread(committed.wait, WAIT_S)
+        assert rig.running() == [("psu", "psu_output_on")]
+        assert rig.running("psu") == []  # the unit asking is left out
+        assert rig.app.running_elsewhere(other, "scope") == []
+        assert rig.elsewhere() is None
+    finally:
+        release.set()
+    await call
+    assert rig.running() == []
+    on = transport.reached["OUTPUT ON"] - 0.5
+    assert rig.elsewhere() == ("psu", on, "psu_output_on")
+
+
+async def test_a_turn_off_still_running_is_named(rig):
+    """bench_safe's item claims no lease, but it is named as running all the same."""
+    psu, _ = rig.worker()
+    sent, release = threading.Event(), threading.Event()
+
+    def turn_off(ctx) -> None:
+        ctx.send("output.state", {"state": False})
+        sent.set()
+        assert release.wait(WAIT_S)
+
+    call = asyncio.create_task(
+        rig.run(
+            psu,
+            turn_off,
+            label="bench_safe",
+            authority=Authority(rig.session.token, rig.session.label, "safe"),
+            priority=Priority.SAFE,
+            allow_unhealthy=True,
+        )
+    )
+    try:
+        assert await asyncio.to_thread(sent.wait, WAIT_S)
+        assert rig.running() == [("psu", "bench_safe")]
+    finally:
+        release.set()
+    await call
+    assert rig.running() == []
+    assert rig.elsewhere()[2] == "bench_safe"
+
+
+async def test_a_call_refused_admission_is_never_running(rig):
+    """A call whose claim another session's holds is refused as it leaves the
+    queue: it never ran, so it is never named."""
+    psu, transport = rig.worker()
+    other = srv.new_session("session B").token
+    rig.app.leases.claim("psu", other, "session B")
+    with pytest.raises(LeaseHeld):
+        await rig.run(
+            psu,
+            lambda ctx: ctx.send("source.voltage", {"volts": 1}),
+            label="psu_configure",
+        )
+    assert transport.sent == []
+    assert rig.running() == []
+    assert rig.elsewhere() is None
 
 
 async def test_many_writes_to_the_asking_unit_hide_nothing(rig):

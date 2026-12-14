@@ -48,7 +48,10 @@ App is built once, before the first is accepted (Design 5.1).
   exact for the lookup, and bounded by the units. ``forget_writes`` drops them when
   the session ends (the connection layer calls it at the goodbye, and when the
   grace after its last connection ends); a restart forgets them all. Either also
-  ends the session's arms, with its leases.
+  ends the session's arms, with its leases. A call's stamp is there only once it
+  ends, so ``admit`` also records each admitted call as running, bench_safe's
+  included, and ``finished`` clears that as it keeps the stamp, under one lock:
+  ``running_elsewhere`` names the session's calls still running on other units.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -188,8 +191,11 @@ class App:
         self.catalogs: dict[str, Catalog] = {}
         self.sims: dict[str, SimDevice] = {}
         # Each session's newest stimulus stamp on each unit (``last_write_elsewhere``),
-        # unit -> (stimulus_wall, label), by its token's SHA-256: no token is kept.
+        # unit -> (stimulus_wall, label), and the label of each call admitted and
+        # not yet finished, by (session, unit) (``running_elsewhere``): a session
+        # by its token's SHA-256, so no token is kept.
         self._writes: dict[str, dict[str, tuple[float, str]]] = {}
+        self._running: dict[tuple[str, str], str] = {}
         self._writes_lock = threading.Lock()
         self._sim_state_dir = None if sim_state_dir is None else Path(sim_state_dir)
         self._started = False
@@ -447,17 +453,20 @@ class App:
 
     # The worker's callbacks; they run on its thread.
 
-    def admit(self, authority: Authority, unit: str) -> None:
+    def admit(self, authority: Authority, unit: str, *, label: str) -> None:
         """As a writing item leaves the queue: bench_safe's pass; any other claims
         the unit's lease, or is refused (LeaseHeld, or Refused for a session the
-        lease manager can't name)."""
-        if authority.route == "safe":
-            return
-        assert self.leases is not None
-        try:
-            self.leases.claim(unit, authority.session, authority.label)
-        except ValueError as e:
-            raise Refused(str(e)) from e
+        lease manager can't name). One admitted is recorded as running, by its own
+        ``label``, until ``finished`` (``running_elsewhere``)."""
+        if authority.route != "safe":
+            assert self.leases is not None
+            try:
+                self.leases.claim(unit, authority.session, authority.label)
+            except ValueError as e:
+                raise Refused(str(e)) from e
+        if authority.session is not None:
+            with self._writes_lock:
+                self._running[(_session_hash(authority.session), unit)] = label
 
     def authorize(
         self,
@@ -543,22 +552,27 @@ class App:
         the moment just before its last counted write, whether or not it committed;
         None if it wrote nothing. ``label`` is the item's own, such as
         ``supply_output_on``, not the session's. bench_safe's turn-off is remembered
-        too: a trigger it causes is one Beamfind caused."""
+        too: a trigger it causes is one Beamfind caused. The call stops counting as
+        running in the same step."""
         try:
             if authority.route != "safe":
                 assert self.leases is not None
                 self.leases.unclaim(unit, authority.session, authority.label, wrote)
         finally:
-            if authority.session is not None and stimulus_wall is not None:
-                self._remember_write(authority.session, unit, stimulus_wall, label)
+            if authority.session is not None:
+                self._ended(authority.session, unit, stimulus_wall, label)
 
-    def _remember_write(
-        self, session: str, unit: str, stimulus_wall: float, label: str
+    def _ended(
+        self, session: str, unit: str, stimulus_wall: float | None, label: str
     ) -> None:
-        """Keep the stamp if it is the session's newest on the unit: a call that
-        ends later may have sent its stimulus earlier."""
+        """Under one lock, so no reader sees the call neither running nor stamped:
+        it stops running, and its stamp is kept if it is the session's newest on
+        the unit (a call that ends later may have sent its stimulus earlier)."""
         key = _session_hash(session)
         with self._writes_lock:
+            self._running.pop((key, unit), None)
+            if stimulus_wall is None:
+                return
             units = self._writes.setdefault(key, {})
             kept = units.get(unit)
             if kept is None or stimulus_wall >= kept[0]:
@@ -583,9 +597,24 @@ class App:
                 newest = (other, at, label)
         return newest
 
+    def running_elsewhere(self, session_key: str, unit: str) -> list[tuple[str, str]]:
+        """The ``(unit, label)`` of each call by the session whose token is
+        ``session_key`` that was admitted on a unit other than ``unit`` and hasn't
+        finished, bench_safe's included: its stimulus may have gone out already, but
+        its stamp isn't there until it finishes. Any thread may call it; it never
+        waits on I/O."""
+        key = _session_hash(session_key)
+        with self._writes_lock:
+            return sorted(
+                (other, label)
+                for (session, other), label in self._running.items()
+                if session == key and other != unit
+            )
+
     def forget_writes(self, session: str) -> None:
-        """The session has ended: forget its stimulus stamps. In memory; it never
-        raises for a token it doesn't know."""
+        """The session has ended: forget its stimulus stamps. A call of its still
+        running stays named until it finishes. In memory; it never raises for a
+        token it doesn't know."""
         with self._writes_lock:
             self._writes.pop(_session_hash(session), None)
 
@@ -607,7 +636,8 @@ class App:
 
 
 def _session_hash(token: str) -> str:
-    """The name a session's stimulus stamps are kept under: its token's SHA-256."""
+    """The name a session's stamps and running calls are kept under: its token's
+    SHA-256."""
     return hashlib.sha256(token.encode()).hexdigest()
 
 

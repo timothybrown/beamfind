@@ -194,7 +194,7 @@ class Rig:
         self.transports.append(transport)
         return transport
 
-    def _admit(self, authority: Authority, unit: str) -> None:
+    def _admit(self, authority: Authority, unit: str, *, label: str) -> None:
         self.calls.append(("admit", authority.session, unit))
         if self._admit_hook is not None:
             self._admit_hook(authority, unit)

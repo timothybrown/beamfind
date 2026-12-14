@@ -153,7 +153,8 @@ class Bench:
 
     Its callbacks record each call in ``calls``, in order, then run the test's hook.
     ``finished`` also records the label and stimulus time it was given, in
-    ``stimuli``. Given ``clock``, the worker's wall clock is ``clock.wall``.
+    ``stimuli``, and ``admit`` the label, in ``admitted``. Given ``clock``, the
+    worker's wall clock is ``clock.wall``.
     """
 
     def __init__(
@@ -174,6 +175,7 @@ class Bench:
         self.calls: list[tuple] = []
         self.timers: list[float | None] = []  # each authorize's timer_s
         self.stimuli: list[tuple[str, float | None]] = []  # each finished's
+        self.admitted: list[str] = []  # the label each admit was given
         self.transport = transport or FakeTransport(
             DEFAULT_REPLIES | (replies or {}),
             clock=clock.monotonic if clock else None,
@@ -201,8 +203,9 @@ class Bench:
             **timing,
         )
 
-    def _admit(self, authority: Authority, unit: str) -> None:
+    def _admit(self, authority: Authority, unit: str, *, label: str) -> None:
         self.calls.append(("admit", authority.session, unit))
+        self.admitted.append(label)
         if self._hooks["admit"]:
             self._hooks["admit"](authority, unit)
 
@@ -2060,9 +2063,10 @@ async def test_request_refuses_an_energizing_form(make_bench):
 
 
 async def test_finished_gets_the_items_label_and_its_stimulus(make_bench):
-    """``finished`` gets the item's own label and, on the worker's wall clock, the
-    moment just before its last counted write was sent, whether or not it
-    committed; None for an item that wrote nothing (Plan 2's arm watch)."""
+    """``admit`` and ``finished`` get the item's own label, and ``finished``, on the
+    worker's wall clock, the moment just before its last counted write was sent,
+    whether or not it committed; None for an item that wrote nothing (Plan 2's arm
+    watch)."""
     clock = FakeClock()
     bench = make_bench(clock=clock)
 
@@ -2086,6 +2090,7 @@ async def test_finished_gets_the_items_label_and_its_stimulus(make_bench):
         ("supply_status", None),
         ("supply_output_on", clock.wall()),
     ]
+    assert bench.admitted == ["supply_configure", "supply_status", "supply_output_on"]
 
 
 async def test_request_is_not_a_write(make_bench):

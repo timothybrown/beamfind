@@ -64,7 +64,7 @@ async def make_worker(tmp_path, unit_config):
             lambda: rig.transport,
             load_catalog(Keithley2230.catalog_path()),
             rig.journal,
-            admit=lambda *args: None,
+            admit=lambda authority, unit, *, label: None,
             authorize=lambda *args, **kwargs: None,
             finished=ended,
             on_generation=lambda *args: None,

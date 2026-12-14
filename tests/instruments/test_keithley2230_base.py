@@ -141,7 +141,7 @@ class Rig:
             self.open_transport,
             self.catalog,
             self.journal,
-            admit=lambda authority, unit: None,
+            admit=lambda authority, unit, *, label: None,
             authorize=lambda *args, **kwargs: None,
             finished=lambda authority, unit, wrote, *, label, stimulus_wall: None,
             on_generation=lambda unit, generation: None,
