@@ -672,7 +672,8 @@ class SequenceContext:
         ``begin_write`` and ``end_write`` (``Driver.write_sequence``), and a driver's
         own navigation that its framing undoes, such as a channel selection. The set
         forms sent inside it don't count as the caller's write, so they leave no
-        automatic lease, but they are audited as the caller's."""
+        automatic lease, but they are audited as the caller's. An ENERGIZE or
+        DESTRUCTIVE form is refused inside it."""
         self._framing += 1
         try:
             yield
@@ -682,7 +683,8 @@ class SequenceContext:
     def send(self, entry_id: str, args: dict | None = None) -> None:
         """Send the entry's set form. A set form that answers (a request) is refused,
         since its reply would be left unread: ``request`` sends it. A background
-        item, which can't commit, is refused an ENERGIZE or DESTRUCTIVE form."""
+        item, which can't commit, is refused an ENERGIZE or DESTRUCTIVE form, and so
+        is a framing (``_check_not_framed``)."""
         form = self._form(entry_id, "set")
         if is_request("set", form):
             raise Refused(
@@ -693,6 +695,7 @@ class SequenceContext:
                 f"{form.wire} is {form.effect.name}: a background item can't commit,"
                 " so it never sends it"
             )
+        self._check_not_framed(form)
         self._check_cleanup(form)
         self._check_identity(form, "set")
         self._transact(self._render(form, args), None)
@@ -776,7 +779,8 @@ class SequenceContext:
 
         Refuses a command parsed against another catalog, ``internal`` and ``refused``
         forms, an unverified query where the catalog requires verification, and an
-        ENERGIZE or DESTRUCTIVE form before this sequence's commit.
+        ENERGIZE or DESTRUCTIVE form before this sequence's commit or inside a
+        framing.
         """
         entry, form = parsed.entry, parsed.form
         if self._cleaning:
@@ -807,6 +811,7 @@ class SequenceContext:
                 f"{parsed.text!r} is {form.effect.name}: it is sent only after the"
                 " call's commit"
             )
+        self._check_not_framed(form)
         text = self._render(form, parsed.args)
         if parsed.kind == "query":
             return self._read(entry.id, text, form)
@@ -939,6 +944,16 @@ class SequenceContext:
                 " CONFIGURE forms"
             )
 
+    def _check_not_framed(self, form: Form) -> None:
+        """No ENERGIZE or DESTRUCTIVE form inside ``framing()``: what a framing sends
+        isn't counted as the caller's write, and the call's last counted write dates
+        its stimulus, so that write is always counted."""
+        if self._framing and form.effect in MARKED_EFFECTS:
+            raise Refused(
+                f"{form.wire} is {form.effect.name}: what a framing sends isn't the"
+                " caller's write, so it never sends one"
+            )
+
     def _check_identity(self, form: Form, kind: Literal["set", "query"]) -> None:
         """Until the connection is identified, only PASSIVE queries go out: nothing
         that changes the instrument (Design 5.2). Identified means an ``*IDN?``
@@ -1041,9 +1056,9 @@ class SequenceContext:
     def _count_write(self, query: Form | None) -> None:
         """A set form counts as the caller's write, unless the worker sent it. The
         last one counted dates the call's stimulus: the moment its send began, for
-        every call. An energizing write always counts, so the stimulus is never
-        dated before it, and a stray trigger between a call's preparation writes
-        and that write comes before it."""
+        every call. An energizing write always counts (``_check_not_framed``), so
+        the stimulus is never dated before it, and a stray trigger between a call's
+        preparation writes and that write comes before it."""
         if query is None and not (self._worker_io or self._framing):
             self._wrote = True
             self._write_wall = self._send_wall

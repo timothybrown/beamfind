@@ -1485,6 +1485,44 @@ async def test_direct_energizing_form_needs_the_commit(make_bench):
     assert bench.transport.sent == ["VOLTAGE:LIVE 3"]
 
 
+@pytest.mark.parametrize("effect", [Effect.ENERGIZE, Effect.DESTRUCTIVE])
+async def test_a_marked_form_is_refused_inside_framing(make_bench, effect):
+    """What a framing sends isn't the caller's write, so it doesn't count, and an
+    ENERGIZE or DESTRUCTIVE form sent there would leave the call's stimulus dated
+    before it, or not at all (Plan 2's arm watch). send and direct refuse one inside
+    framing, even after the commit, with nothing sent; outside it, it goes."""
+    bench = make_bench()
+    bench.catalog.entry("voltage.live").set.effect = effect
+    live = parse(bench.catalog, "VOLT:LIVE 3")
+
+    def framed_send(ctx) -> None:
+        ctx.commit(effect, {"why": "test"}, {})
+        with ctx.framing():
+            ctx.send("voltage.live", {"volts": 3})
+
+    def framed_direct(ctx) -> None:
+        ctx.commit(effect, {"why": "test"}, {})
+        with ctx.framing():
+            ctx.direct(live)
+
+    for sequence in (framed_send, framed_direct):
+        with pytest.raises(Refused) as refused:
+            await bench.run(sequence)
+        assert refused.value.reason == (
+            f"VOLTAGE:LIVE is {effect.name}: what a framing sends isn't the caller's"
+            " write, so it never sends one"
+        )
+    assert bench.transport.sent == []
+
+    def committed(ctx) -> None:
+        ctx.commit(effect, {"why": "test"}, {})
+        ctx.send("voltage.live", {"volts": 3})
+
+    await bench.run(committed)
+    assert bench.transport.sent == ["VOLTAGE:LIVE 3"]
+    assert bench.calls_to("finished")[-1][-1] is True  # it counted
+
+
 async def test_forbidden_forms_are_never_sent(make_bench):
     bench = make_bench()
     with pytest.raises(Refused, match="forbidden"):
