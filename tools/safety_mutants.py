@@ -26,10 +26,10 @@ A mutant's tests are node IDs, run together once, or groups of them, one per cha
 layout. Each group runs on its own, in a mutated copy of its own, and the mutant is
 CAUGHT only if every group's run is CAUGHT at ``expect``: one layout catching it is
 not enough. A group whose tests all pass makes it survive, a group that reaches no
-verdict is the runner's failure, and the verdict names each group's. A mutant of a
-guard that works per channel names its tests in two groups, the 2230's cases and
-then the 2220's; one of a guard that reads neither the channels nor the layout runs
-its tests once.
+verdict is the runner's failure, and the verdict names each group's. A mutant whose
+tests run on both layouts names them in two groups, the 2230's cases and then the
+2220's, whether or not its guard works per channel; one whose tests don't run per
+layout runs them once.
 
 Run it from the repository root:
 
@@ -226,6 +226,23 @@ _LICENCE_AFTER_A_SIGN = (
     "                self._off_read = ctx  # recover's licence, until this framing's"
     " LOCAL\n"
 )
+# Its regression's cases, a group per layout: the 2230's with and without a hold,
+# then the 2220's. Their ids run layout, mode, relit, with the layout inside a
+# longer id ("2230 after a hold"), so _on_each_layout can't spell them.
+_SIGN_CASES = tuple(
+    f"{mode}-{relit}"
+    for mode in ("SERIES", "PARALLEL", "NONE, Menu in the check")
+    for relit in ("nothing relit", "holder relit")
+)
+_SIGN_TEST = f"{_BASE}::test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear"
+_SIGN_TESTS = (
+    tuple(
+        f"{_SIGN_TEST}[{layout}-{case}]"
+        for layout in ("2230", "2230 after a hold")
+        for case in _SIGN_CASES
+    ),
+    tuple(f"{_SIGN_TEST}[2220 after a hold-{case}]" for case in _SIGN_CASES),
+)
 _LOCAL_TESTS = _on_each_layout(
     (
         "tests/test_remote_hold.py"
@@ -358,9 +375,9 @@ MUTANTS = (
         "an off check that reads every output off grants recovery's off licence"
         " after a sign of local mode, with no remote proof passing since, so"
         " recovery clears the 2230 on a reading the panel may have overtaken",
-        # Judged by the driver's regression in one run, every case on both
-        # layouts: the guard reads neither the channels nor the layout, and the
-        # test's ids carry the layout inside a longer one ("2230 after a hold").
+        # Judged by the driver's regression. The guard reads neither the channels
+        # nor the layout, but its cases span both layouts, and any one failure is
+        # a run's catch, so each layout's cases run as a group of their own.
         None,
         (
             (
@@ -371,7 +388,7 @@ MUTANTS = (
                 ),
             ),
         ),
-        (f"{_BASE}::test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear",),
+        _SIGN_TESTS,
         "assert rig.sim.clear_log == []",
     ),
     Mutant(
