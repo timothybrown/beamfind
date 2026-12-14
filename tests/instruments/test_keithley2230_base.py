@@ -839,7 +839,7 @@ async def test_output_off_after_a_power_cycle_works_first_time(make_rig):
     await rig.initialize()
     generation = rig.state.generation
     panel_on(rig.sim, "CH1")
-    rig.clock.now += SAVE_DELAY_S + 0.5  # saved, so Output Recall brings it back
+    rig.clock.now += SAVE_DELAY_S + 0.5  # the settings saved: the delay isn't the point
     rig.sim.power_cycle()
     assert rig.sim.live() == {"CH1"}
     mark = len(rig.sim.received)

@@ -1920,6 +1920,69 @@ def test_a_turn_off_within_the_save_delay_comes_back(by, ago):
         assert sim.channels["CH1"].timer_deadline == bench.clock.now + 5
 
 
+@pytest.mark.parametrize("recall", [False, True])
+@pytest.mark.parametrize("by", ["master", "enable"])
+def test_a_turn_on_within_the_save_delay_comes_back(by, recall):
+    # The bench hasn't tried turning an output on just before a power loss. With
+    # Output Recall on, the sim brings back each channel live at either end of
+    # SAVE_DELAY_S, so CH1, switched on 1 s before, comes back on, its timer
+    # counting afresh: the stricter guess (SIM_ASSUMPTIONS: saved outputs at
+    # power-up). With Output Recall off, every output comes up off, as settled
+    # (2026-12-11 16:50Z), and the enables are as saved 2 s before.
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = recall
+    if by == "master":
+        bench.remote("CH1")
+        bench.send("OUTPUT:ENABLE 1")
+    else:
+        bench.turn_on("CH2")
+    bench.send("INSTRUMENT:SELECT CH1", "VOLTAGE 5")
+    bench.send("OUTPUT:TIMER:DELAY 5", "OUTPUT:TIMER ON")
+    bench.clock.now += 10
+    if by == "master":
+        bench.send("OUTPUT ON")
+    else:
+        bench.send("INSTRUMENT:SELECT CH1", "OUTPUT:ENABLE 1")
+    assert "CH1" in sim.live()
+    bench.clock.now += 1
+    since = len(sim.transitions)
+    sim.power_cycle()
+    back = {"CH1", "CH2"} if by == "enable" else {"CH1"}
+    assert sim.live() == (back if recall else set())
+    assert sim.master is recall
+    ch1 = sim.channels["CH1"]
+    assert ch1.volts == 5
+    if recall:
+        assert ch1.timer_deadline == bench.clock.now + 5
+        on = [t for t in sim.transitions[since:] if t.field == "live" and t.new]
+        assert {(t.origin, t.channel) for t in on} == {("power", ch) for ch in back}
+    else:
+        assert ch1.enabled is (by == "master")
+
+
+def test_a_channel_live_at_neither_end_of_the_save_delay_stays_off():
+    # With Output Recall on, the master comes back with the channels live at either
+    # end of SAVE_DELAY_S and no others. Here the master was off 2 s before the
+    # power loss and on at it, so it comes back as it was at the loss, with CH2's
+    # enable as it was then: CH2, disabled before the master went on, was never
+    # live, and comes back off.
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = True
+    bench.remote()
+    for ch in ("CH1", "CH2"):
+        bench.send(f"INSTRUMENT:SELECT {ch}", "OUTPUT:ENABLE 1")
+    bench.clock.now += 10
+    bench.send("INSTRUMENT:SELECT CH2", "OUTPUT:ENABLE 0", "OUTPUT ON")
+    assert sim.live() == {"CH1"}
+    bench.clock.now += 1
+    sim.power_cycle()
+    assert sim.live() == {"CH1"}
+    assert sim.master is True
+    assert sim.channels["CH2"].enabled is False
+
+
 @pytest.mark.parametrize("ago", [1.0, 2.5])
 @pytest.mark.parametrize("recall", [False, True])
 def test_settings_changed_within_the_save_delay_come_back_as_saved(recall, ago):
@@ -2289,8 +2352,8 @@ def test_power_on_output_cites_the_bench():
     # the outputs restored, a restored output's timer running and an output its
     # timer turned off staying off, the state saved 1 to 2 s late. What the sim
     # guesses goes in the entries after it, each not yet settled: the save delay's
-    # 2 s, the stricter figure, and the restored timer counting afresh; and the
-    # settings saved just as late.
+    # 2 s, the stricter figure, an output switched on within it coming back too, and
+    # the restored timer counting afresh; and the settings saved just as late.
     power_on = entry("Power-on output:")
     assert "2026-12-11 16:50Z" in power_on and "every output comes up off" in power_on
     assert "2026-12-13" in power_on and "Output Recall" in power_on
@@ -2300,6 +2363,9 @@ def test_power_on_output_cites_the_bench():
     outputs = entry("Saved outputs at power-up:")
     assert "2 s" in outputs and "stricter guess" in outputs
     assert "afresh" in outputs
+    assert "switched on in those 2 s" in outputs and "looser" not in outputs
+    assert "live at neither moment stays off" in outputs
+    assert outputs.endswith("Not yet settled on the bench.")
     settings = entry("Saved settings at power-up:")
     assert "2 s before the power loss" in settings and "stricter guess" in settings
     for setting in ("setpoints", "caps", "enables", "timer arming", "tightened cap"):
