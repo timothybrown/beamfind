@@ -64,6 +64,13 @@ class DiscoveryError(Exception):
         self.deauthorized = deauthorized
 
 
+def serial_matches(found: str | None, usb_serial: str) -> bool:
+    """Whether a device's serial number, as sysfs gives it (None if it has none),
+    is the bench file's: exactly, once the bench file's has the whitespace round it
+    removed. Every check of a device's serial uses this one rule."""
+    return found == usb_serial.strip()
+
+
 def find_usbtmc(
     vid: str,
     pids: Iterable[str],
@@ -74,9 +81,10 @@ def find_usbtmc(
     """The usbtmc node of the one device with this VID, any of these PIDs, and this
     serial number.
 
-    IDs compare case-insensitively, the serial exactly; ``usb_serial=None`` matches
-    any serial. Returns None if nothing matches; raises DiscoveryError if more does,
-    across all the PIDs (the same serial under two of them is ambiguous too).
+    IDs compare case-insensitively, the serial as ``serial_matches`` does;
+    ``usb_serial=None`` matches any serial. Returns None if nothing matches; raises
+    DiscoveryError if more does, across all the PIDs (the same serial under two of
+    them is ambiguous too).
     """
     pids = _pid_tuple(pids)
     wanted_vid = vid.strip().lower()
@@ -91,7 +99,7 @@ def find_usbtmc(
         if found_pid is None or found_pid.lower() not in wanted_pids:
             continue
         found_serial = _read_attribute(usb_device / "serial")
-        if usb_serial is not None and found_serial != usb_serial.strip():
+        if usb_serial is not None and not serial_matches(found_serial, usb_serial):
             continue
         node = DeviceNode(
             path=dev_root / entry.name,
@@ -252,8 +260,8 @@ def find_usb_device(
     wherever it is plugged in, whether or not its usbtmc node is there (it isn't
     while the device is deauthorized).
 
-    IDs compare case-insensitively, the serial exactly. Returns None if nothing
-    matches; raises DiscoveryError if more does.
+    IDs compare case-insensitively, the serial as ``serial_matches`` does. Returns
+    None if nothing matches; raises DiscoveryError if more does.
     """
     pids = _pid_tuple(pids)
     wanted_vid = vid.strip().lower()
@@ -267,7 +275,7 @@ def find_usb_device(
             device is not None
             and device.vid.lower() == wanted_vid
             and device.pid.lower() in wanted_pids
-            and device.serial == usb_serial.strip()
+            and serial_matches(device.serial, usb_serial)
         ):
             matches.append(device)
     if len(matches) > 1:

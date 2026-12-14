@@ -163,6 +163,7 @@ from beamfind.transports.discovery import (
     SysfsUsb,
     UsbDevice,
     hub_path,
+    serial_matches,
 )
 
 if TYPE_CHECKING:
@@ -3051,13 +3052,14 @@ class InstrumentWorker:
 
     def _is_mine(self, device: UsbDevice) -> bool:
         """Whether ``device`` has this unit's USB IDs (its driver's vendor and one
-        of its product IDs) and the bench file's serial."""
+        of its product IDs) and the bench file's serial, matched as discovery
+        matches it (``serial_matches``)."""
         vid = self._vid()
         return (
             vid is not None
             and device.vid.lower() == vid.lower()
             and device.pid.lower() in self._driver.pids()
-            and device.serial == self.unit.usb_serial
+            and serial_matches(device.serial, self.unit.usb_serial)
         )
 
     def _vid(self) -> str | None:

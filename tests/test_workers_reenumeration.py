@@ -127,11 +127,20 @@ class ScopeLink(FakeTransport):
 class Rig:
     """A started worker for unit ``scope`` (or, with ``driver``, any FakeDriver's
     unit) on a FakeScope in a fake sysfs tree, with the kernel's part played on every
-    write to ``authorized``. ``events`` holds, in order: ``("open", devnum)``,
+    write to ``authorized``; ``usb_serial`` is the scope's serial as the bench file
+    gives it. ``events`` holds, in order: ``("open", devnum)``,
     ``("close",)``, ``("send", command)``, ``("authorized", usb_path, value)`` and
     ``("sleep", seconds)`` for every sleep but the wait's polls (``polls``)."""
 
-    def __init__(self, tmp_path: Path, unit_config, monkeypatch, *, driver=None):
+    def __init__(
+        self,
+        tmp_path: Path,
+        unit_config,
+        monkeypatch,
+        *,
+        driver=None,
+        usb_serial: str = "C000000",
+    ):
         self.driver = driver or ScopeDouble()
         self.clock = FakeClock()
         self.events: list[tuple] = []
@@ -152,7 +161,7 @@ class Rig:
         if isinstance(self.driver, ScopeDouble):
             self.ids = ("0699", "03a4", "C000000")
             unit = unit_config(
-                name="scope", usb_serial="C000000", instrument_serial="C000000"
+                name="scope", usb_serial=usb_serial, instrument_serial="C000000"
             )
         else:  # the 2230's double
             self.ids = ("05e6", "2230", "1234567")
@@ -527,6 +536,34 @@ async def test_startup_finishes_a_half_done_reauthorization(make_rig):
     await rig.initialize()
     assert rig.events[:2] == [("authorized", USB_PATH, "1"), ("open", 7)]
     assert rig.worker.state.health is Health.OK
+    assert rig.journal.reauthorize_pending("scope") is None
+    assert "finished" in rig.reauthorizations()[-1]["result"]
+
+
+async def test_the_probe_takes_the_bench_serial_as_discovery_does(make_rig):
+    """A bench serial with spaces round it is the one discovery finds the scope
+    by, so its reset link is the scope's own, and is probed."""
+    rig = make_rig(usb_serial=" C000000 ")
+    await rig.initialize()
+    assert rig.worker.state.health is Health.OK
+    found = find_usbtmc("0699", ("03a4",), " C000000 ", rig.sysfs.root, rig.sysfs.dev)
+    assert found is not None
+    await rig.hang()
+    assert rig.writes() == [(USB_PATH, "0"), (USB_PATH, "1")]
+    assert await rig.run(query("source.voltage")) == "5"
+
+
+async def test_startup_takes_the_bench_serial_as_discovery_does(make_rig):
+    """Start-up finishes a half-done re-authorization of the scope even when the
+    bench serial has spaces round it."""
+    rig = make_rig(usb_serial=" C000000 ")
+    rig.journal.reauthorize_started(
+        "scope", usb_path=USB_PATH, vid="0699", pid="03a4", serial="C000000", devnum=7
+    )
+    rig.sysfs.set_attribute(USB_PATH, "authorized", "0")
+    rig.sysfs.remove_node(0, USB_PATH)
+    await rig.initialize()
+    assert rig.events[:2] == [("authorized", USB_PATH, "1"), ("open", 7)]
     assert rig.journal.reauthorize_pending("scope") is None
     assert "finished" in rig.reauthorizations()[-1]["result"]
 
