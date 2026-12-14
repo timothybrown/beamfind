@@ -509,6 +509,20 @@ def test_no_runtime_text_offers_the_output_key_without_its_caveats():
     assert bare == []
 
 
+def test_paired_2220_framing_docs_do_not_state_unchecked_behavior_as_fact():
+    """That a 2220 ignores a CH2 selection in series or parallel is assumed from
+    the bench's 2230 and isn't checked on a 2220, so begin_write's paragraph on
+    the paired 2220 says so rather than stating it (Sol's re-review of the fix
+    wave; the merged final review's G19)."""
+    paragraphs = inspect.getdoc(Keithley2230.begin_write).split("\n\n")
+    paired_2220 = next(p for p in paragraphs if p.startswith("A 2220 in series"))
+    assert "which the supply ignores" not in paired_2220, (
+        "begin_write states the 2220 ignores CH2 without qualifying the assumption"
+    )
+    assert "assumed" in paired_2220
+    assert "checked on a 2220" in paired_2220
+
+
 def test_the_output_recall_note(unit_config):
     """The note for each connection's first result, on every model the table lists:
     the unit's Output Recall setting may bring outputs back on at power-up, and

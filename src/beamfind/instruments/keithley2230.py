@@ -1242,8 +1242,10 @@ class Keithley2230(Driver):
         selection, a write is refused for the mode before any selection, and a
         turn-off or read skips the move with a note. A skipped move is no sign of
         local mode; one that fails in any other mode still is (ruling R73). In those
-        modes ``_off_check``'s own CH2 selection, which the supply ignores, does
-        count as one (ruling T8a), so recovery there quarantines.
+        modes ``_off_check`` still selects CH2. The bench's 2230 ignores that
+        selection with no error, and a 2220 is assumed to do the same, though that
+        isn't yet checked on a 2220. A selection that doesn't confirm counts as a
+        sign of local mode (ruling T8a), so recovery there quarantines.
 
         **Remote while held** (Design 5.2; Task 31):
 
