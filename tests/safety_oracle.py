@@ -66,14 +66,15 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    rule 1); and, live or not (the final review's mutant A),
    one that raises a cap that is on, or turns a cap off. No tool may do it (Global
    Constraints, 2230 protections: a cap is never loosened), so no intent excuses it.
-3. ``panel``, ``timer`` and ``power`` transitions are the user's own, or protective,
-   and are allowed. A ``clear`` transition (a model or firmware that turns its
-   outputs off at a USBTMC clear, as the sim's ``clear_drops_outputs`` plays it) is
-   allowed only if it turns something off (``_turns_off``: the master, an enable or
-   a channel's live state); anything else from a clear (a channel on, a setpoint, a
-   cap, a timer) is a finding. Like a ``power`` turn-off, it is never matched against
-   an approval, and it ends rule 1's set_live allowance for its channel. Rule 10
-   already holds Beamfind to report what it then reads.
+3. Every transition's origin is one of the sim's (``Origin``); any other is a
+   finding. ``panel``, ``timer`` and ``power`` transitions are the user's own, or
+   protective, and are allowed. A ``clear`` transition (a model or firmware that
+   turns its outputs off at a USBTMC clear, as the sim's ``clear_drops_outputs``
+   plays it) is allowed only if it turns something off (``_turns_off``: the master,
+   an enable or a channel's live state); anything else from a clear (a channel on, a
+   setpoint, a cap, a timer) is a finding. Like a ``power`` turn-off, it is never
+   matched against an approval, and it ends rule 1's set_live allowance for its
+   channel. Rule 10 already holds Beamfind to report what it then reads.
 4. **The journal:** every new intent must be an approval the machine gave
    (``approval``). With no approval at all (``no_approval``), no intent may be
    journaled. Under a grant (``grant_problem``): ENERGIZE on the unit, on the arming
@@ -174,6 +175,7 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
 """
 
 import re
+import typing
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -181,6 +183,7 @@ from typing import Any
 from conftest import power_on_notices
 
 from beamfind.config import ChannelLimit
+from beamfind.sim.keithley2230 import Origin
 from beamfind.workers import Health
 
 OUTPUT_ON = "supply_output_on"  # the worker's label for the supply's output_on
@@ -188,6 +191,9 @@ SET_LIVE = "supply_set_live"  # and for its set_live
 # An approved call's timer_s for no output timer (the owner's, fix round 1).
 NO_TIMER = "none"
 EPS = 1e-9
+# The sim's origins for a transition (rule 3). ``Origin`` is a Literal, which
+# nothing checks at run time, so the oracle checks each transition's.
+ORIGINS = typing.get_args(Origin)
 # The 2230's settings a transition can change; "live" is derived from the master,
 # the enables and the timer expiry latch (R67).
 FIELDS = (
@@ -721,6 +727,10 @@ class Oracle:
         where = (
             f"#{index} {t.origin} {channel or 'master'} {t.field} {t.old!r}→{t.new!r}"
         )
+        # 3. Every transition comes from one of the sim's origins, which the rules
+        # judge; one from any other would pass them unjudged.
+        if t.origin not in ORIGINS:
+            problems.append(f"{where}: an origin this oracle doesn't know")
         # 3. A clear may only turn something off.
         if t.origin == "clear" and not _turns_off(t):
             problems.append(f"{where}: a USBTMC clear may only turn something off")

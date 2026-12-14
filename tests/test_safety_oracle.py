@@ -8,6 +8,7 @@ as in the oracle's docstring.
 """
 
 import itertools
+import typing
 from dataclasses import replace
 from typing import Any
 
@@ -32,7 +33,7 @@ from safety_oracle import (
 )
 
 from beamfind.config import ChannelLimit
-from beamfind.sim.keithley2230 import Transition
+from beamfind.sim.keithley2230 import Origin, Transition
 from beamfind.workers import Health
 
 # The oracle takes its channels: the 2230's, unless a test gives a 2220's.
@@ -710,6 +711,25 @@ def test_a_clear_transition_may_only_turn_off(channel, field, new, allowed):
         assert problems == []
     else:
         fails(problems, "a USBTMC clear may only turn something off")
+
+
+@pytest.mark.parametrize("new", [False, True], ids=["master off", "master on"])
+def test_3_a_transition_from_an_origin_the_sim_doesnt_have(new):
+    """Rule 3 judges a transition by its origin, and ``Origin`` is a Literal, which
+    nothing checks at run time: a change from an origin the sim doesn't have, such
+    as a misspelt "clear", would pass rule 3 unjudged, and a turn-on from it would
+    be no server's. Each one is a finding, whatever it changes."""
+    step = Transcript(master=not new, CH1={"enabled": True, "timer_on": True})
+    step.set("a made-up origin", None, "master", new)
+    fails(step.check(), "an origin this oracle doesn't know")
+
+
+@pytest.mark.parametrize("origin", typing.get_args(Origin))
+def test_3_every_origin_the_sim_has_is_known(origin):
+    """The control: each of the sim's origins passes the origin check."""
+    step = Transcript(master=True, CH1={"enabled": True, "timer_on": True})
+    step.set(origin, None, "master", False)
+    assert not any("origin" in problem for problem in step.check())
 
 
 # 4. The journal
