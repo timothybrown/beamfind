@@ -143,7 +143,7 @@ class Rig:
             self.journal,
             admit=lambda authority, unit: None,
             authorize=lambda *args, **kwargs: None,
-            finished=lambda authority, unit, wrote: None,
+            finished=lambda authority, unit, wrote, *, label, stimulus_wall: None,
             on_generation=lambda unit, generation: None,
             hold=lambda unit: self.hold,
             on_taken_back=self.on_taken_back,

@@ -207,7 +207,15 @@ class Bench:
         if self._hooks["authorize"]:
             self._hooks["authorize"](authority, unit, generation, effect, values)
 
-    def _finished(self, authority: Authority, unit: str, wrote: bool) -> None:
+    def _finished(
+        self,
+        authority: Authority,
+        unit: str,
+        wrote: bool,
+        *,
+        label: str,
+        stimulus_wall: float | None,
+    ) -> None:
         self.calls.append(("finished", authority.session, unit, wrote))
         if self._hooks["finished"]:
             self._hooks["finished"](authority, unit, wrote)

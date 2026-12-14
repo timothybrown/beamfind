@@ -49,7 +49,7 @@ async def make_worker(tmp_path, unit_config):
             journal=Journal(directory),
         )
 
-        def ended(authority, unit, wrote):
+        def ended(authority, unit, wrote, *, label, stimulus_wall):
             rig.finishes.append((authority, unit, wrote))
             if finished is not None:
                 finished(rig)

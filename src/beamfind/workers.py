@@ -14,6 +14,9 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   its end and journals the outcome, whatever happens to the caller.
 - **Admission.** A ``writes=True`` item calls ``admit`` (claim the lease) as it leaves
   the queue, and ``finished`` (release it) when it ends, before the next item leaves.
+  ``finished`` also gets the item's own label and when its stimulus went out, on
+  the worker's ``wall`` clock (the App's): the moment its commit passed, or with no
+  commit, the moment just before its last counted write; None if it wrote nothing.
 - **Journal failures never skip clean-up.** An audit or event record that can't be
   written becomes a note on the result and a line in the service log; the sequence
   goes on, so it still returns the instrument to local. Only the intent is a gate: if
@@ -469,6 +472,12 @@ class SequenceContext:
         self._notes: list[str] = []
         self._outcome: tuple[Status, dict] = ("done", {})
         self._wrote = False  # whether any set form may have reached the instrument
+        # When the stimulus went out, on the worker's wall clock (``_stimulus``):
+        # the moment the commit passed; the moment before the last counted write was
+        # sent; and the moment before the command now being sent was.
+        self._commit_wall: float | None = None
+        self._write_wall: float | None = None
+        self._send_wall: float | None = None
         self._framing = 0  # how many framing() blocks are open
         # Remote while held: the unit's mode as the item began, and whether this
         # item has reported a takeover, or found the unit taken back when it
@@ -876,8 +885,13 @@ class SequenceContext:
         intent is synced outside that lock, and the checks, ``authorize`` included,
         run again after it (final review F4): a refusal then journals the intent's
         outcome as failed, with nothing sent.
+
+        The moment it returns dates the call's stimulus (``finished``): its
+        energizing write follows.
         """
-        return self._worker._commit(self, effect, detail, values, timer_s)
+        op_id = self._worker._commit(self, effect, detail, values, timer_s)
+        self._commit_wall = self._worker._wall()
+        return op_id
 
     def set_outcome(self, status: Status, detail: dict | None = None) -> None:
         """The outcome to journal if the sequence returns normally after its commit.
@@ -998,6 +1012,7 @@ class SequenceContext:
         self._sent = True
         self._skip_errors = False
         self._in_flight = text
+        self._send_wall = self._worker._wall()
         try:
             transport.send(text, deadline)
             self._sends_returned += 1
@@ -1030,9 +1045,20 @@ class SequenceContext:
         return reply
 
     def _count_write(self, query: Form | None) -> None:
-        """A set form counts as the caller's write, unless the worker sent it."""
+        """A set form counts as the caller's write, unless the worker sent it. The
+        last one counted keeps when its send began (``_stimulus``)."""
         if query is None and not (self._worker_io or self._framing):
             self._wrote = True
+            self._write_wall = self._send_wall
+
+    def _stimulus(self) -> float | None:
+        """When the call's stimulus went out, for ``finished``: the moment its commit
+        passed, or with no commit, the moment just before its last counted write;
+        None if it wrote nothing. So a trigger the call caused never comes before
+        it, and a stray one between its preparation writes and its commit does."""
+        if not self._wrote:
+            return None
+        return self._write_wall if self._commit_wall is None else self._commit_wall
 
     def _note_fault(self, error: BaseException) -> None:
         """Remember the first lost device and the first ambiguous I/O, and whether
@@ -1099,7 +1125,8 @@ class InstrumentWorker:
         admit: Callable[[Authority, str], None],
         # (authority, unit, generation, effect, values, *, timer_s)
         authorize: Callable[..., None],
-        finished: Callable[[Authority, str, bool], None],
+        # (authority, unit, wrote, *, label, stimulus_wall)
+        finished: Callable[..., None],
         on_generation: Callable[[str, int], None],
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -1108,6 +1135,7 @@ class InstrumentWorker:
         on_taken_back: Callable[[str, str], list[dict]] = lambda unit, detail: [],
         hand_back_poll_s: float | None = None,
         try_hold: Callable[[str, float], Hold | None] | None = None,
+        wall: Callable[[], float] = time.time,
     ) -> None:
         self.unit = unit
         self.state = UnitState(name=unit.name)
@@ -1122,6 +1150,8 @@ class InstrumentWorker:
         self._on_generation = on_generation
         self._clock = clock
         self._sleep = sleep
+        # The wall clock that dates each call's stimulus (``finished``): the App's.
+        self._wall = wall
         self._kernel_log = kernel_log
         if hand_back_poll_s is not None and not (
             isinstance(hand_back_poll_s, (int, float))
@@ -1960,7 +1990,13 @@ class InstrumentWorker:
                     log.exception("%s: couldn't end start-up", self.unit.name)
             if admitted:
                 try:
-                    self._finished(item.authority, self.unit.name, ctx._wrote)
+                    self._finished(
+                        item.authority,
+                        self.unit.name,
+                        ctx._wrote,
+                        label=item.label,
+                        stimulus_wall=ctx._stimulus(),
+                    )
                 except BaseException as e:
                     message = f"couldn't release the claim on {self.unit.name}: {_describe(e)}"
                     log.exception("%s: %s", self.unit.name, message)

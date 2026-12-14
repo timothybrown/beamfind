@@ -2045,7 +2045,7 @@ async def test_admit_and_finished_follow_the_route(app, session):
     assert app.leases.snapshot() == []
     app.admit(prompt, "supply")
     assert [e["running"] for e in app.leases.snapshot()] == [True]
-    app.finished(prompt, "supply", True)
+    app.finished(prompt, "supply", True, label="test call", stimulus_wall=None)
     [lease] = app.leases.snapshot()
     assert lease["holder_id"] == public_id(session.token)
     assert lease["running"] is False

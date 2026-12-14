@@ -166,8 +166,8 @@ class Rig:
             authorize=lambda *args, **kwargs: self.calls.append(
                 ("authorize", *args[1:4])
             ),
-            finished=lambda authority, unit, wrote: self.calls.append(
-                ("finished", authority.session, unit, wrote)
+            finished=lambda authority, unit, wrote, *, label, stimulus_wall: (
+                self.calls.append(("finished", authority.session, unit, wrote))
             ),
             on_generation=self._on_generation,
             clock=self.clock.monotonic,

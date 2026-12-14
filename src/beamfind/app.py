@@ -28,7 +28,9 @@ App is built once, before the first is accepted (Design 5.1).
 - **Time.** ``monotonic`` and ``sleep`` reach every part that waits or measures time:
   the workers, the drivers, arming, and in simulate mode each transport and simulated
   port. A test's fake clock is then the only clock (Global Constraints). Leases run
-  on ``wall``, the wall clock, because they persist across restarts.
+  on ``wall``, the wall clock, because they persist across restarts, and so do the
+  stimulus stamps below: one wall clock for them and for whatever is compared with
+  them.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
   every open, as a replug would. Simulators are refused without simulate mode: a test
@@ -38,6 +40,13 @@ App is built once, before the first is accepted (Design 5.1).
   final values, ``finished`` ends the claim, and ``on_generation`` ends the grants on
   a replaced connection. ``authorize`` runs under the worker's item lock, so it is
   synchronous and in memory: it never waits on the event loop.
+- **When a call sent its stimulus** (Plan 2's arm watch). ``finished`` also
+  remembers, for each session, when each of its calls that wrote sent its stimulus,
+  on ``wall``: the moment its commit passed, or with no commit, the moment just
+  before its last counted write. ``last_write_elsewhere`` finds the newest on units
+  other than the one asking. They are kept in memory, the newest ``WRITES_KEPT`` for
+  each of the last ``WRITE_SESSIONS_KEPT`` sessions to write: a restart forgets
+  them, and also ends every arm.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -50,10 +59,12 @@ App is built once, before the first is accepted (Design 5.1).
   writes need bench_reclaim.
 """
 
+import hashlib
 import logging
 import math
+import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,6 +100,11 @@ log = logging.getLogger(__name__)
 # The routes whose commits authorize checks; "none" and "safe" never commit.
 _APPROVED_ROUTES = ("prompt", "arming")
 _FIELDS = (("volts", "V"), ("amps", "A"))
+# Builder's numbers: the stimulus stamps kept for each session, and how many of the
+# sessions that wrote last keep theirs (each Claude Code session and CLI call has
+# its own token, so without the second the memory would grow for months).
+WRITES_KEPT = 64
+WRITE_SESSIONS_KEPT = 64
 
 
 @dataclass(frozen=True)
@@ -174,6 +190,11 @@ class App:
         # are parsed with too (Task 20).
         self.catalogs: dict[str, Catalog] = {}
         self.sims: dict[str, SimDevice] = {}
+        # Each session's newest stimulus stamps, as (unit, stimulus_wall, label), by
+        # its token's SHA-256 so no token is kept; the session that wrote last is
+        # last (``last_write_elsewhere``).
+        self._writes: OrderedDict[str, deque[tuple[str, float, str]]] = OrderedDict()
+        self._writes_lock = threading.Lock()
         self._sim_state_dir = None if sim_state_dir is None else Path(sim_state_dir)
         self._started = False
         self._hand_back_poll_s = hand_back_poll_s
@@ -360,6 +381,7 @@ class App:
             on_taken_back=self.on_taken_back,
             hand_back_poll_s=self._hand_back_poll_s,
             try_hold=self.try_hold,
+            wall=self.wall,
         )
 
     def hold(self, unit: str) -> Hold:
@@ -510,13 +532,62 @@ class App:
             if reason is not None:
                 raise Refused(f"the arming grant doesn't cover this call: {reason}")
 
-    def finished(self, authority: Authority, unit: str, wrote: bool) -> None:
+    def finished(
+        self,
+        authority: Authority,
+        unit: str,
+        wrote: bool,
+        *,
+        label: str,
+        stimulus_wall: float | None,
+    ) -> None:
         """When an admitted item ends: end its claim; one that wrote leaves the
-        automatic lease."""
-        if authority.route == "safe":
-            return
-        assert self.leases is not None
-        self.leases.unclaim(unit, authority.session, authority.label, wrote)
+        automatic lease (bench_safe's claims none). Then remember when its stimulus
+        went out, for ``last_write_elsewhere``: ``stimulus_wall``, on ``wall``, is
+        the moment its commit passed, or with no commit, the moment just before its
+        last counted write; None if it wrote nothing. ``label`` is the item's own,
+        such as ``supply_output_on``, not the session's. bench_safe's turn-off is
+        remembered too: a trigger it causes is one Beamfind caused."""
+        try:
+            if authority.route != "safe":
+                assert self.leases is not None
+                self.leases.unclaim(unit, authority.session, authority.label, wrote)
+        finally:
+            if authority.session is not None and stimulus_wall is not None:
+                self._remember_write(authority.session, unit, stimulus_wall, label)
+
+    def _remember_write(
+        self, session: str, unit: str, stimulus_wall: float, label: str
+    ) -> None:
+        key = _session_hash(session)
+        with self._writes_lock:
+            writes = self._writes.get(key)
+            if writes is None:
+                writes = self._writes[key] = deque(maxlen=WRITES_KEPT)
+            self._writes.move_to_end(key)
+            writes.append((unit, stimulus_wall, label))
+            while len(self._writes) > WRITE_SESSIONS_KEPT:
+                self._writes.popitem(last=False)
+
+    def last_write_elsewhere(
+        self, session_key: str, unit: str, since_wall: float
+    ) -> tuple[str, float, str] | None:
+        """The newest ``(unit, stimulus_wall, label)`` that ``finished`` remembered
+        for the session whose token is ``session_key``, on any unit but ``unit``,
+        with ``stimulus_wall`` at or after ``since_wall``; None if there is none.
+        Newest by ``stimulus_wall``: a long call can end after a shorter one that
+        sent its stimulus later. Any thread may call it; it never waits on I/O."""
+        key = _session_hash(session_key)
+        with self._writes_lock:
+            writes = list(self._writes.get(key, ()))
+        newest: tuple[str, float, str] | None = None
+        for write in writes:  # oldest first: of two at one time, the later wins
+            other, at, _ = write
+            if other == unit or at < since_wall:
+                continue
+            if newest is None or at >= newest[1]:
+                newest = write
+        return newest
 
     def on_generation(self, unit: str, generation: int) -> None:
         """A new connection to ``unit``: end the grants covering it, and refuse a
@@ -533,6 +604,11 @@ class App:
             return await anyio.to_thread.run_sync(method, *args)
         except ValueError as e:
             raise Refused(str(e)) from e
+
+
+def _session_hash(token: str) -> str:
+    """The name a session's stimulus stamps are kept under: its token's SHA-256."""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:

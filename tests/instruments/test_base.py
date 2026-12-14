@@ -547,7 +547,7 @@ async def test_base_driver_identifies_under_the_worker(
         Journal(tmp_path),
         admit=lambda authority, unit: None,
         authorize=lambda *args, **kwargs: None,
-        finished=lambda authority, unit, wrote: None,
+        finished=lambda authority, unit, wrote, *, label, stimulus_wall: None,
         on_generation=lambda unit, generation: None,
         kernel_log=lambda usb_path, since: [],
     )
@@ -1039,7 +1039,7 @@ async def test_write_sequence_ends_in_the_cleanup_window(tmp_path, unit_config):
         Journal(tmp_path),
         admit=lambda authority, unit: None,
         authorize=lambda *args, **kwargs: None,
-        finished=lambda authority, unit, wrote: None,
+        finished=lambda authority, unit, wrote, *, label, stimulus_wall: None,
         on_generation=lambda unit, generation: None,
         clock=clock.monotonic,
         sleep=clock.sleep,
