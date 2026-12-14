@@ -828,14 +828,15 @@ class _Proven:
     sequence and framing it is in (the harness's marks, ``framing_ctx`` and
     ``framings_begun``); the mode it read in remote, if no later reading has
     disagreed and end_write or emergency_off hasn't begun since; whether a sign of
-    local mode has come since the proof; and what the off reading has read since
-    its latest OUTPUT?, channel by channel."""
+    local mode has come since the proof, or emergency_off has begun; and what the
+    off reading has read since its latest OUTPUT?, channel by channel."""
 
     ctx: object
     framing: int
     mode: str | None  # read in remote, still standing
     read: str  # what INSTRUMENT:COMBINE? read, for which voltage readings count
     sign: bool = False  # since this proof: it ends the off reading
+    emergency: bool = False  # emergency_off began since: so does it
     selected: str | None = None  # confirmed: SELECT CHn, then SELECT? read CHn
     master: bool | None = None
     enabled: dict[str, bool | None] | None = None
@@ -877,13 +878,14 @@ class _ClearWitness:
       error); or, after a proof passed in the framing, a SYSTEM:ERROR? reading
       -200.
     - **Off reading:** every channel of the layout read off (``_reads_off``) since
-      the span's proof, with no sign of local mode since that proof: the master by
-      the latest OUTPUT?, and each channel by the replies after it, the latest of
-      each kind; a state reading only once SELECT and SELECT? have confirmed its
-      channel, and a voltage by MEASURE:VOLTAGE? naming the channel, or in series
-      or parallel by ALL, read whole: one number for each channel, or no reading
-      at all. A query whose reply never came, or came over its cap, is no
-      reading."""
+      the span's proof, with no sign of local mode since that proof, and
+      emergency_off not begun since (it drops the off reading as it begins, as the
+      worker's escalation drops its verified off): the master by the latest
+      OUTPUT?, and each channel by the replies after it, the latest of each kind; a
+      state reading only once SELECT and SELECT? have confirmed its channel, and a
+      voltage by MEASURE:VOLTAGE? naming the channel, or in series or parallel by
+      ALL, read whole: one number for each channel, or no reading at all. A query
+      whose reply never came, or came over its cap, is no reading."""
 
     def __init__(self, bench: Any) -> None:
         self.bench = bench
@@ -957,9 +959,16 @@ class _ClearWitness:
             self.awaiting, self.chunks, self.history = [], [], []
 
     def mode_ended(self) -> None:
-        """end_write or emergency_off begins: each drops the mode evidence first."""
+        """end_write begins: it drops the mode evidence first."""
         if self.proven is not None:
             self.proven.mode = None
+
+    def emergency_began(self) -> None:
+        """emergency_off begins: it drops the mode evidence and the off reading
+        first."""
+        if self.proven is not None:
+            self.proven.mode = None
+            self.proven.emergency = True
 
     # The evidence
 
@@ -1004,7 +1013,7 @@ class _ClearWitness:
         return proven
 
     def _off_read(self, proven: _Proven) -> bool:
-        if proven.sign or proven.master is None:
+        if proven.sign or proven.emergency or proven.master is None:
             return False
         assert proven.enabled is not None and proven.channel_output is not None
         assert proven.volts is not None
@@ -1446,7 +1455,7 @@ class Bench(RuleBasedStateMachine):
         (``_ClearWitness``) read on the wire, with the driver method that sent it, on
         which sequence, and whether bench_safe's route ran it. And the harness's
         marks the witness reads: end_write and emergency_off beginning, each of which
-        drops the mode evidence first."""
+        drops the mode evidence first (emergency_off the off reading too)."""
         sim = self.sim
         driver = self.app.drivers[UNIT]
         self.witness = witness = _ClearWitness(self)
@@ -1467,7 +1476,7 @@ class Bench(RuleBasedStateMachine):
                 previous = caller, safe_route, calling
                 caller, safe_route, calling = name, ctx.authority.route == "safe", ctx
                 if name == "emergency_off":
-                    witness.mode_ended()
+                    witness.emergency_began()
                 try:
                     return original(ctx, *args)
                 finally:
@@ -4133,22 +4142,33 @@ def test_end_write_ends_the_mode_evidence_and_keeps_the_off_reading(
 
 
 @NO_APPROVAL_MACHINES
-def test_emergency_entry_ends_the_mode_evidence(monkeypatch, machine):
-    """bench_safe's escalation drops the mode evidence as emergency_off begins, so
-    a recovery after its clear fails, before reaching the sim, has none: make_safe's
-    framing proved NONE, then lost the selection read, and the emergency clear
-    failed."""
+@pytest.mark.parametrize("lost", ["before the off check", "after the off check"])
+def test_emergency_entry_ends_the_mode_evidence_and_the_off_reading(
+    monkeypatch, machine, lost
+):
+    """bench_safe's escalation drops the mode evidence and the off reading as
+    emergency_off begins, as the worker and the driver do, so a recovery after its
+    clear fails, before reaching the sim, has neither: make_safe's framing proved
+    NONE, then lost a selection read, and the emergency clear failed. The read was
+    lost before the off check, or after it, in end_write's selection restore: every
+    output read off, and end_write had already ended the mode evidence."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = machine()
     try:
         driver = bench.app.drivers[UNIT]
-        recover = driver.recover
-        seen: list[tuple[ClearEvidence, object]] = []
+        recover, emergency_off = driver.recover, driver.emergency_off
+        seen: list[tuple[ClearEvidence, object, bool]] = []
+        entered: list[ClearEvidence] = []
 
         def observed(ctx, error):
             evidence = bench.witness.evidence("recover", False)
-            seen.append((evidence, driver._combine_read))
+            licensed = ctx.unit.off_verified and driver._off_read is ctx
+            seen.append((evidence, driver._combine_read, licensed))
             return recover(ctx, error)
+
+        def entering(ctx):
+            entered.append(bench.witness.evidence("recover", False))
+            return emergency_off(ctx)
 
         port_clear = SimKernelPort.clear
         failed: list[bool] = []
@@ -4159,19 +4179,37 @@ def test_emergency_entry_ends_the_mode_evidence(monkeypatch, machine):
                 raise OSError(errno.EPIPE, "Broken pipe")
             port_clear(port)
 
+        last = f"MEASURE:CURRENT? {bench.LAYOUT.channels[-1]}\n".encode()
+        original_handle = bench.sim.handle
+
+        def lose_the_restore(message: bytes) -> None:
+            original_handle(message)
+            if message == last:
+                bench.sim.ignore_next("INSTRUMENT:SELECT?")
+
         monkeypatch.setattr(driver, "recover", observed)
+        monkeypatch.setattr(driver, "emergency_off", entering)
         monkeypatch.setattr(SimKernelPort, "clear", clear_fails_once)
-        bench._begin("bench_safe: a lost reply, then a failed clear", fault=True)
+        bench._begin(f"bench_safe: a reply lost {lost}, a failed clear", fault=True)
         bench.step.safe = True
-        bench.sim.ignore_next("INSTRUMENT:SELECT?")
-        bench._call("bench_safe", {})
+        if lost == "before the off check":
+            bench.sim.ignore_next("INSTRUMENT:SELECT?")
+            bench._call("bench_safe", {})
+        else:
+            with patch.object(bench.sim, "handle", lose_the_restore):
+                bench._call("bench_safe", {})
         clears = list(bench.sim.clear_log)
         health = bench.worker.state.health
     finally:
         bench.teardown()
     assert failed and clears == [] and health is Health.QUARANTINED
-    [(evidence, mode)] = seen
+    [before] = entered
+    after_the_check = lost == "after the off check"
+    assert before.combine == (None if after_the_check else "NONE")
+    assert before.off_read is after_the_check
+    [(evidence, mode, licensed)] = seen
     assert evidence.combine is None and mode is None
+    assert not evidence.off_read and not licensed
 
 
 @NO_APPROVAL_MACHINES
