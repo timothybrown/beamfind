@@ -234,10 +234,9 @@ def _without_layout(test: str) -> tuple[str, list[str]]:
 @pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V", "K"])
 def test_mutants_of_per_channel_guards_are_judged_on_each_layout(name):
     """M5, L, D, F, V and K break driver guards that work per channel, or on
-    either layout's identity, so each runs
-    its tests once on each layout, in two groups: the first names only the 2230's
-    cases, the second the same tests' 2220 cases (Opus's plan review). Each group
-    must catch it at its assertion."""
+    either layout's identity, so each runs its tests once on each layout, in two
+    groups: the first names only the 2230's cases, the second the same tests' 2220
+    cases (Opus's plan review). Each group must catch it at its assertion."""
     mutant = safety_mutants.BY_NAME[name]
     assert mutant.machine is None
     three, two = mutant.groups
