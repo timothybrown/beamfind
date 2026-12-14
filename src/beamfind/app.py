@@ -42,11 +42,11 @@ App is built once, before the first is accepted (Design 5.1).
   synchronous and in memory: it never waits on the event loop.
 - **When a call sent its stimulus** (Plan 2's arm watch). ``finished`` also
   remembers, for each session, when each of its calls that wrote sent its stimulus,
-  on ``wall``: the moment its commit passed, or with no commit, the moment just
-  before its last counted write. ``last_write_elsewhere`` finds the newest on units
-  other than the one asking. They are kept in memory, the newest ``WRITES_KEPT`` for
-  each of the last ``WRITE_SESSIONS_KEPT`` sessions to write: a restart forgets
-  them, and also ends every arm.
+  on ``wall``: the moment just before its last counted write, whether or not it
+  committed. ``last_write_elsewhere`` finds the newest on units other than the one
+  asking. They are kept in memory, the newest ``WRITES_KEPT`` for each of the last
+  ``WRITE_SESSIONS_KEPT`` sessions to write: a restart forgets them, and also ends
+  every arm.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -544,10 +544,10 @@ class App:
         """When an admitted item ends: end its claim; one that wrote leaves the
         automatic lease (bench_safe's claims none). Then remember when its stimulus
         went out, for ``last_write_elsewhere``: ``stimulus_wall``, on ``wall``, is
-        the moment its commit passed, or with no commit, the moment just before its
-        last counted write; None if it wrote nothing. ``label`` is the item's own,
-        such as ``supply_output_on``, not the session's. bench_safe's turn-off is
-        remembered too: a trigger it causes is one Beamfind caused."""
+        the moment just before its last counted write, whether or not it committed;
+        None if it wrote nothing. ``label`` is the item's own, such as
+        ``supply_output_on``, not the session's. bench_safe's turn-off is remembered
+        too: a trigger it causes is one Beamfind caused."""
         try:
             if authority.route != "safe":
                 assert self.leases is not None

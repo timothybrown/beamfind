@@ -1,11 +1,12 @@
 """When each session's call to a unit sent its stimulus (Task 5).
 
 The scope's arm watch compares when the scope triggered with when the same
-session's last call to another unit sent its stimulus: the moment that call's
-energizing write was committed, or, for a call with no energizing write, the moment
-just before its last counted write. The worker dates both on ``App.wall`` and hands
-them to ``App.finished`` with the item's own label; ``App.last_write_elsewhere``
-looks them up.
+session's last call to another unit sent its stimulus: the moment just before that
+call's last counted write, for every call (ruled at the task's review: the
+energizing write is always a counted write, so the stamp is never earlier than the
+real stimulus, and a later one only adds refusals). The worker dates it on
+``App.wall`` and hands it to ``App.finished`` with the item's own label;
+``App.last_write_elsewhere`` looks it up.
 
 Each test runs a started App (the example bench, simulated, on one fake clock whose
 wall time is the App's ``wall``) and, beside its supply, a worker for a unit
@@ -21,18 +22,28 @@ from collections.abc import Callable
 import pytest
 import test_server as srv
 from conftest import FakeClock, FakeDriver, FakeTransport
-from test_workers import DEFAULT_REPLIES, answer_catalog
+from test_workers import ANSWER_ENTRIES, DEFAULT_REPLIES, answer_catalog
 
 from beamfind.app import App
 from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import Effect
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.transports.base import AmbiguousIO
+from beamfind.transports.base import AmbiguousIO, DeadlineExceeded
 from beamfind.workers import Authority, InstrumentWorker, Priority
 
 pytestmark = pytest.mark.anyio
 
 CH1 = {"CH1": ChannelLimit(volts=5.0, amps=0.2)}
+# Beside test_workers' answer catalog: a destructive form, as the supply's *SAV.
+SAVE_ENTRY = {
+    "id": "setup.save",
+    "header": "*SAV",
+    "page": "test",
+    "group": "Save and Recall",
+    "description": "A test form: saves the settings over a stored setup.",
+    "pattern": "*SAV",
+    "set": {"wire": "*SAV", "effect": "DESTRUCTIVE"},
+}
 WAIT_S = 10.0
 SINCE_EVER = 0.0
 
@@ -89,7 +100,9 @@ class Rig:
             self.unit_config(name=name),
             FakeDriver(),
             lambda: transport,
-            answer_catalog(queries_require_verification=False),
+            answer_catalog(
+                [*ANSWER_ENTRIES, SAVE_ENTRY], queries_require_verification=False
+            ),
             self.app.journal,
             admit=self.app.admit,
             authorize=self._authorize,
@@ -166,12 +179,11 @@ def finish(app: App, token: str, unit: str, at: float | None, label: str) -> Non
     app.finished(authority, unit, at is not None, label=label, stimulus_wall=at)
 
 
-async def test_stimulus_is_the_commit_time_for_an_energizing_item(rig):
+async def test_stimulus_is_the_energizing_send_not_the_commit(rig):
     """As the supply's output_on does, the item prepares (two CONFIGURE writes),
-    commits, and only later sends its energizing write, then writes once more. The
-    stimulus is the moment the commit passed: after every preparation write and the
-    commit's own checks (each a second here), before the energizing write reached
-    the device, and not moved by the write after it."""
+    commits, and only later sends its energizing write, its last. The stimulus is the
+    moment just before that write's send began, not the commit's, which came
+    earlier."""
     psu, transport = rig.worker()
     committed: list[float] = []
 
@@ -182,22 +194,80 @@ async def test_stimulus_is_the_commit_time_for_an_energizing_item(rig):
         committed.append(rig.clock.wall())
         rig.clock.now += 2.0  # it reads everything again before the master write
         ctx.send("output.state", {"state": True})
+
+    await rig.run(psu, output_on, label="psu_output_on")
+    [commit] = committed
+    on = transport.reached["OUTPUT ON"] - 0.5  # as its send began
+    assert rig.elsewhere() == ("psu", on, "psu_output_on")
+    assert transport.reached['DISPLAY:TEXT "on"'] < commit < on
+
+
+async def test_a_write_after_the_energizing_write_dates_it_later(rig):
+    """A write after the energizing write is the call's last, so it dates the
+    stimulus: later than the real one, which can only add refusals, never
+    earlier."""
+    psu, transport = rig.worker()
+
+    def output_on(ctx) -> None:
+        ctx.send("source.voltage", {"volts": 1})
+        ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+        ctx.send("output.state", {"state": True})
         ctx.send("source.voltage", {"volts": 2})
 
     await rig.run(psu, output_on, label="psu_output_on")
-    [at] = committed
-    assert rig.elsewhere() == ("psu", at, "psu_output_on")
-    reached = transport.reached
-    assert reached["VOLTAGE 1"] < reached['DISPLAY:TEXT "on"'] < at
-    assert at < reached["OUTPUT ON"] < reached["VOLTAGE 2"]
-    assert at == reached['DISPLAY:TEXT "on"'] + 0.5 + 2.0  # both checks were before
+    last = transport.reached["VOLTAGE 2"] - 0.5
+    assert rig.elsewhere() == ("psu", last, "psu_output_on")
+    assert transport.reached["OUTPUT ON"] < last
 
 
-async def test_the_supplys_output_on_is_dated_on_the_apps_wall(rig):
+async def test_a_deadline_between_the_commit_and_its_send(rig):
+    """The deadline passes between the commit and the energizing write, which is
+    never sent: the stimulus is the last preparation write actually sent, never the
+    commit."""
+    psu, transport = rig.worker()
+
+    def output_on(ctx) -> None:
+        ctx.send("source.voltage", {"volts": 1})
+        ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+        # The send begins inside the deadline, which passes before the command
+        # reaches the device.
+        rig.clock.now = ctx.deadline - 0.25
+        ctx.send("output.state", {"state": True})
+
+    with pytest.raises(DeadlineExceeded):
+        await rig.run(psu, output_on, label="psu_output_on")
+    assert "OUTPUT ON" not in transport.sent
+    prepared = transport.reached["VOLTAGE 1"] - 0.5
+    assert rig.elsewhere() == ("psu", prepared, "psu_output_on")
+
+
+async def test_a_destructive_call_is_dated_by_its_send(rig):
+    """A destructive call (the supply's setup_save commits before ``*SAV``) is dated
+    as any other: by its last write's send, here two seconds after its commit."""
+    psu, transport = rig.worker()
+    committed: list[float] = []
+
+    def setup_save(ctx) -> None:
+        ctx.send("source.voltage", {"volts": 1})
+        ctx.commit(Effect.DESTRUCTIVE, {"slot": 1}, {})
+        committed.append(rig.clock.wall())
+        rig.clock.now += 2.0
+        ctx.send("setup.save")
+
+    await rig.run(psu, setup_save, label="psu_setup_save")
+    [commit] = committed
+    saved = transport.reached["*SAV"] - 0.5
+    assert rig.elsewhere() == ("psu", saved, "psu_setup_save")
+    assert saved == commit + 2.0
+
+
+@pytest.mark.parametrize("timer", ["planned", "none"])
+async def test_the_supplys_output_on_is_dated_on_the_apps_wall(rig, timer):
     """End to end on the simulated 2230: the App dates its own workers' calls on its
-    wall clock, and supply_output_on's stimulus comes after every write it prepared
-    with, and no later than its master-output write reached the supply. Each message
-    takes 10 ms of the fake clock here, as on a bus."""
+    wall clock, and supply_output_on's stimulus is the moment its master-output
+    write was sent, after every write before it. With timer_s "none" the call turns
+    each timer off between its commit and that write. Each message takes 10 ms of
+    the fake clock here, as on a bus."""
     reached: list[tuple[bytes, float]] = []
     handle = rig.sim.handle
 
@@ -221,7 +291,7 @@ async def test_the_supplys_output_on_is_dated_on_the_apps_wall(rig):
             {
                 "channels": plan["will_go_live"],
                 "expect": plan["expect"],
-                "timer_s": plan["timer_s"],
+                "timer_s": plan["timer_s"] if timer == "planned" else "none",
             },
         )
     assert not on.is_error, srv.text(on)
@@ -233,7 +303,9 @@ async def test_the_supplys_output_on_is_dated_on_the_apps_wall(rig):
         for message, wall in reached
         if wall < master and b"?" not in message.split(b" ")[0]
     ]
-    assert max(writes) < at <= master
+    assert max(writes) < at == master
+    if timer == "none":
+        assert b"OUTPUT:TIMER OFF\n" in [message for message, _ in reached]
 
 
 async def test_stimulus_is_the_last_write_otherwise(rig):

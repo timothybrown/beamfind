@@ -15,8 +15,8 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
 - **Admission.** A ``writes=True`` item calls ``admit`` (claim the lease) as it leaves
   the queue, and ``finished`` (release it) when it ends, before the next item leaves.
   ``finished`` also gets the item's own label and when its stimulus went out, on
-  the worker's ``wall`` clock (the App's): the moment its commit passed, or with no
-  commit, the moment just before its last counted write; None if it wrote nothing.
+  the worker's ``wall`` clock (the App's): the moment just before its last counted
+  write was sent, whether or not it committed; None if it wrote nothing.
 - **Journal failures never skip clean-up.** An audit or event record that can't be
   written becomes a note on the result and a line in the service log; the sequence
   goes on, so it still returns the instrument to local. Only the intent is a gate: if
@@ -472,10 +472,9 @@ class SequenceContext:
         self._notes: list[str] = []
         self._outcome: tuple[Status, dict] = ("done", {})
         self._wrote = False  # whether any set form may have reached the instrument
-        # When the stimulus went out, on the worker's wall clock (``_stimulus``):
-        # the moment the commit passed; the moment before the last counted write was
-        # sent; and the moment before the command now being sent was.
-        self._commit_wall: float | None = None
+        # On the worker's wall clock: when the last counted write's send began, the
+        # call's stimulus (``finished``), None until one counts; and when the send of
+        # the command now being sent began.
         self._write_wall: float | None = None
         self._send_wall: float | None = None
         self._framing = 0  # how many framing() blocks are open
@@ -885,13 +884,8 @@ class SequenceContext:
         intent is synced outside that lock, and the checks, ``authorize`` included,
         run again after it (final review F4): a refusal then journals the intent's
         outcome as failed, with nothing sent.
-
-        The moment it returns dates the call's stimulus (``finished``): its
-        energizing write follows.
         """
-        op_id = self._worker._commit(self, effect, detail, values, timer_s)
-        self._commit_wall = self._worker._wall()
-        return op_id
+        return self._worker._commit(self, effect, detail, values, timer_s)
 
     def set_outcome(self, status: Status, detail: dict | None = None) -> None:
         """The outcome to journal if the sequence returns normally after its commit.
@@ -1046,19 +1040,13 @@ class SequenceContext:
 
     def _count_write(self, query: Form | None) -> None:
         """A set form counts as the caller's write, unless the worker sent it. The
-        last one counted keeps when its send began (``_stimulus``)."""
+        last one counted dates the call's stimulus: the moment its send began, for
+        every call. An energizing write always counts, so the stimulus is never
+        dated before it, and a stray trigger between a call's preparation writes
+        and that write comes before it."""
         if query is None and not (self._worker_io or self._framing):
             self._wrote = True
             self._write_wall = self._send_wall
-
-    def _stimulus(self) -> float | None:
-        """When the call's stimulus went out, for ``finished``: the moment its commit
-        passed, or with no commit, the moment just before its last counted write;
-        None if it wrote nothing. So a trigger the call caused never comes before
-        it, and a stray one between its preparation writes and its commit does."""
-        if not self._wrote:
-            return None
-        return self._write_wall if self._commit_wall is None else self._commit_wall
 
     def _note_fault(self, error: BaseException) -> None:
         """Remember the first lost device and the first ambiguous I/O, and whether
@@ -1995,7 +1983,7 @@ class InstrumentWorker:
                         self.unit.name,
                         ctx._wrote,
                         label=item.label,
-                        stimulus_wall=ctx._stimulus(),
+                        stimulus_wall=ctx._write_wall,
                     )
                 except BaseException as e:
                     message = f"couldn't release the claim on {self.unit.name}: {_describe(e)}"

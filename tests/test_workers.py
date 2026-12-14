@@ -152,6 +152,8 @@ class Bench:
     FakeDriver.
 
     Its callbacks record each call in ``calls``, in order, then run the test's hook.
+    ``finished`` also records the label and stimulus time it was given, in
+    ``stimuli``. Given ``clock``, the worker's wall clock is ``clock.wall``.
     """
 
     def __init__(
@@ -171,6 +173,7 @@ class Bench:
         self.catalog = catalog or mini_catalog()
         self.calls: list[tuple] = []
         self.timers: list[float | None] = []  # each authorize's timer_s
+        self.stimuli: list[tuple[str, float | None]] = []  # each finished's
         self.transport = transport or FakeTransport(
             DEFAULT_REPLIES | (replies or {}),
             clock=clock.monotonic if clock else None,
@@ -179,7 +182,11 @@ class Bench:
         self.journal_dir = journal_dir
         self.journal = Journal(journal_dir)
         self._hooks = {"admit": admit, "authorize": authorize, "finished": finished}
-        timing = {"clock": clock.monotonic, "sleep": clock.sleep} if clock else {}
+        timing = (
+            {"clock": clock.monotonic, "sleep": clock.sleep, "wall": clock.wall}
+            if clock
+            else {}
+        )
         self.worker = InstrumentWorker(
             unit,
             self.driver,
@@ -217,6 +224,7 @@ class Bench:
         stimulus_wall: float | None,
     ) -> None:
         self.calls.append(("finished", authority.session, unit, wrote))
+        self.stimuli.append((label, stimulus_wall))
         if self._hooks["finished"]:
             self._hooks["finished"](authority, unit, wrote)
 
@@ -2049,6 +2057,35 @@ async def test_request_refuses_an_energizing_form(make_bench):
     with pytest.raises(Refused, match="HARDCOPY is ENERGIZE: request sends only"):
         await bench.run(capture)
     assert bench.transport.sent == []
+
+
+async def test_finished_gets_the_items_label_and_its_stimulus(make_bench):
+    """``finished`` gets the item's own label and, on the worker's wall clock, the
+    moment just before its last counted write was sent, whether or not it
+    committed; None for an item that wrote nothing (Plan 2's arm watch)."""
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+
+    def configure(ctx) -> None:
+        ctx.send("source.voltage", {"volts": 1})
+        clock.now += 5.0
+        ctx.query("source.voltage")
+
+    def output_on(ctx) -> None:
+        ctx.send("source.voltage", {"volts": 1})
+        ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+        clock.now += 2.0
+        ctx.send("output.state", {"state": True})
+
+    await bench.run(configure, label="supply_configure")
+    configured = clock.wall() - 5.0
+    await bench.run(lambda ctx: ctx.query("source.voltage"), label="supply_status")
+    await bench.run(output_on, label="supply_output_on")
+    assert bench.stimuli == [
+        ("supply_configure", configured),
+        ("supply_status", None),
+        ("supply_output_on", clock.wall()),
+    ]
 
 
 async def test_request_is_not_a_write(make_bench):
