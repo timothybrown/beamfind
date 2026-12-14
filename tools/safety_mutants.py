@@ -378,6 +378,8 @@ MUTANTS = (
         "SUPPLY_REOPEN",
         "a prompted or armed call can reopen a stale connection before its first"
         " send returns, carrying the call past the owner's power cycle or replug",
+        # The machines don't draw an approved call that meets a stale descriptor
+        # before its first send, so the deterministic regression judges it.
         None,
         (
             (

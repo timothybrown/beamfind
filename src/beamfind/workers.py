@@ -1612,8 +1612,9 @@ class InstrumentWorker:
         A "prompt" or "arming" call never reopens. The owner may power-cycle or
         replug the device to stop the call between approval and its first send.
         Carrying that call onto a new connection could undo the owner's stop.
-        Route "none" reopens only before any send has returned, so it never resends
-        a command the old connection may already have delivered or answered.
+        Route "none" reopens only before any send has completed: a send that raised
+        may be resent, which is safe because route none only reads, configures or
+        turns off, and the new connection is identified and re-read first.
         Route "safe" can reopen even after a send. Turning off comes first.
         """
         if (
