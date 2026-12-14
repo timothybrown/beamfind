@@ -94,6 +94,39 @@ def test_limit_field_refuses_none_in_words():
         LimitField("load", FieldKind.FIXED, words=("high_z", "none"))
 
 
+@pytest.mark.parametrize(
+    "words",
+    [
+        pytest.param("high_z", id="string"),
+        pytest.param(["high_z"], id="list"),
+        pytest.param(("high_z", ""), id="empty-item"),
+        pytest.param(("high_z", 50), id="non-string-item"),
+    ],
+)
+def test_limit_field_requires_words_tuple_of_nonempty_strings(words):
+    with pytest.raises(
+        LimitsError, match=r"^load: words must be a tuple of non-empty strings$"
+    ):
+        LimitField("load", FieldKind.FIXED, words=words)
+
+
+@pytest.mark.parametrize(
+    "needs_numeric",
+    [
+        pytest.param("volts", id="string"),
+        pytest.param(["volts"], id="list"),
+        pytest.param(("volts", ""), id="empty-item"),
+        pytest.param(("volts", 1), id="non-string-item"),
+    ],
+)
+def test_limit_field_requires_needs_numeric_tuple_of_nonempty_strings(needs_numeric):
+    with pytest.raises(
+        LimitsError,
+        match=r"^supply_volts_cap: needs_numeric must be a tuple of non-empty strings$",
+    ):
+        LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=needs_numeric)
+
+
 def test_policy_spellings():
     for value in (0, 5, 5.5):
         policy = SUPPLY_LIKE.parse("CH1", {"volts": value, "amps": 1})

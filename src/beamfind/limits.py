@@ -35,6 +35,16 @@ class LimitField:
             raise LimitsError(
                 f"{self.name}: unknown field kind {self.kind!r}"
             ) from None
+        for attribute, entries in (
+            ("words", self.words),
+            ("needs_numeric", self.needs_numeric),
+        ):
+            if not isinstance(entries, tuple) or any(
+                not isinstance(entry, str) or not entry for entry in entries
+            ):
+                raise LimitsError(
+                    f"{self.name}: {attribute} must be a tuple of non-empty strings"
+                )
         if self.needs_numeric and kind is not FieldKind.CAP:
             raise LimitsError(f"{self.name}: needs_numeric is only for cap fields")
         if self.words and kind is not FieldKind.FIXED:
