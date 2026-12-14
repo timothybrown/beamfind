@@ -401,6 +401,22 @@ def test_no_text_promises_power_up_off(unit_config):
     assert found == []
 
 
+def test_the_readme_says_the_output_key_toggles():
+    """The panel's Output key toggles the master (the simulator's
+    panel_press_output; Keithley Series 2200 user manual, p. 16), so pressing it
+    with every output already off turns on every enabled channel, as after a
+    timer's expiry or a Beamfind turn-off, which leave the enables set. Every
+    README line that tells the reader to press Output says that it toggles."""
+    press_output = re.compile(
+        r"(?i:\bpress(?:es|ed|ing)?\b)[^.]*?\bOutput\b(?!\**\s+Recall)"
+    )
+    readme = Path(__file__).resolve().parents[2] / "README.md"
+    lines = readme.read_text(encoding="utf-8").splitlines()
+    told = [line for line in lines if press_output.search(line)]
+    assert len(told) >= 2  # the stop action, in "Read this first" and the rules
+    assert [line for line in told if "toggle" not in line] == []
+
+
 def test_the_output_recall_note(unit_config):
     """The note for each connection's first result, on every model the table lists:
     the unit's Output Recall setting may bring outputs back on at power-up, and
