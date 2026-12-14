@@ -38,9 +38,9 @@ rendered (``catalog.scpi.render``), never the text as typed.
   O1). Every framed 2230 sequence sends ``*CLS``, which clears its status event
   registers and error queue (ruling R35); the tools' descriptions say so. Inside
   that framing, just before the query, the driver may refuse it from what the
-  framing read (``before_query``): the 2230 and 2220 refuse a query naming CH2
-  unless INSTRUMENT:COMBINE? read NONE, since in series or parallel the bench's 2230
-  gave it no reply.
+  framing read (``before_query``): the 2230 and 2220 refuse a query naming channel
+  2 unless the framing's INSTRUMENT:COMBINE? read NONE in remote, with no sign of
+  local mode since, as in series or parallel the bench's 2230 gave CH2 no reply.
 - **command_set and command_live,** in order: the framing (``begin_write``: what it
   finds from before the call becomes notes); a snapshot (``before``); the form's
   live-state conditions, read now (``driver.live_predicates``) and judged by

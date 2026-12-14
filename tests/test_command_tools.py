@@ -1461,14 +1461,14 @@ def takes_all(form: Form) -> bool:
 
 
 @asynccontextmanager
-async def started_supply(tmp_path, session, clock, model: str):
-    """A bench with one supply of ``model``'s layout, simulated as that model on
-    ``clock``, started, with ``session``'s connection open."""
+async def started_supply(tmp_path, session, clock, model: str, sim_class=Sim2230):
+    """A bench with one supply of ``model``'s layout, simulated as that model (a
+    ``sim_class``) on ``clock``, started, with ``session``'s connection open."""
     unit = make_unit_config()
     if model.startswith("2220"):
         unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
     config = BenchConfig(units={"supply": unit}, state_dir=tmp_path / "state")
-    sim = Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic, model=model)
+    sim = sim_class(loads={"CH1": 10.0}, clock=clock.monotonic, model=model)
     built = App(
         config,
         simulate=True,
@@ -1596,7 +1596,7 @@ async def test_a_ch2_query_is_refused_in_a_combined_mode(
         refused = await call(built, "command_query", query("supply", "MEAS:VOLT? CH2"))
         assert refused.is_error
         assert f"the supply is in {mode} mode" in text(refused)
-        assert "a query naming CH2 gets no reply" in text(refused)
+        assert "a query naming CH2 may get no reply" in text(refused)
         assert "nothing was sent; ALL reads every channel" in text(refused)
         sent = sim.received[mark:]
         assert "INSTRUMENT:COMBINE?" in sent  # read in this call's own framing
@@ -1622,6 +1622,93 @@ async def test_a_ch2_query_is_refused_when_the_mode_reads_garbled(app):
     mark = len(sim.received)
     refused = await call(app, "command_query", query("supply", "MEAS:VOLT? CH2"))
     assert refused.is_error
-    assert "a query naming CH2 gets no reply" in text(refused)
+    assert "a query naming CH2 may get no reply" in text(refused)
     assert not [m for m in sim.received[mark:] if m.startswith("MEASURE:VOLTAGE?")]
     assert app.workers["supply"].state.health is Health.OK
+
+
+class MenuAndSeriesAfter(Sim2230):
+    """The user presses Menu and sets series at the panel just after the 2230 has
+    handled the next message starting with ``after``, once."""
+
+    after: bytes | None = None
+
+    def handle(self, message: bytes) -> None:
+        super().handle(message)
+        if self.after is not None and message.startswith(self.after):
+            self.after = None
+            self.press_menu()
+            self.panel_combine("SERIES")
+
+
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+async def test_a_ch2_query_is_refused_after_a_local_sign_in_its_framing(
+    tmp_path, session, clock, model
+):
+    # Sol's review of Task 6: the framing read NONE, proven in remote, then the user
+    # pressed Menu and chose series while it checked the selection (just after it
+    # read the panel's). Its selection move failed in local mode: a sign of local
+    # mode (ruling R73), which drops the combine evidence. So the NONE no longer
+    # counts, and the CH2 query is refused rather than wedging the supply.
+    async with started_supply(
+        tmp_path, session, clock, model, sim_class=MenuAndSeriesAfter
+    ) as built:
+        sim = built.sims["supply"]
+        sim.after = b"INSTRUMENT:SELECT?"
+        mark = len(sim.received)
+        refused = await call(built, "command_query", query("supply", "MEAS:VOLT? CH2"))
+        assert refused.is_error
+        assert "this call didn't prove the supply's outputs independent" in text(
+            refused
+        )
+        sent = sim.received[mark:]
+        proof = sent.index("*CLS")
+        assert sent[proof - 1] == "INSTRUMENT:COMBINE?"  # NONE, proven just after
+        assert sent[proof + 1 : proof + 3] == ["SYSTEM:ERROR?", "INSTRUMENT:SELECT?"]
+        assert sim.combine == "SERIES" and sim.after is None  # the user's, then
+        assert not [m for m in sent if m.startswith("MEASURE:VOLTAGE?")]
+        assert not sim.stalled
+        assert built.workers["supply"].state.health is Health.OK
+
+
+def isummary_queries() -> list[Form]:
+    """The ISUMMARY<x> queries a direct command may send, under both status
+    groups."""
+    return [
+        form
+        for tool, form in CHANNEL_FORMS
+        if tool == "command_query" and form.infix_ranges
+    ]
+
+
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+async def test_an_isummary2_query_is_refused_unless_independent_is_proven(
+    tmp_path, session, clock, model
+):
+    # The controller's ruling (T6a), the stricter guess: no bench run shows whether
+    # a query naming channel 2 by its infix is answered in series or parallel, so it
+    # is refused there as a CH2 argument is, and sent once NONE is proven.
+    forms = isummary_queries()
+    assert len(forms) == 4  # CONDITION? and ENABLE?, under both status groups
+    async with started_supply(tmp_path, session, clock, model) as built:
+        sim = built.sims["supply"]
+        sim.panel_combine("SERIES")
+        for form in forms:
+            command = naming(form, "CH2")
+            mark = len(sim.received)
+            refused = await call(built, "command_query", query("supply", command))
+            assert refused.is_error, command
+            assert "the supply is in SERIES mode" in text(refused)
+            assert "a query naming channel 2 may get no reply" in text(refused)
+            assert command not in sim.received[mark:]
+        assert built.workers["supply"].state.health is Health.OK
+        # Channel 1's still goes out in series.
+        one = naming(forms[0], "CH1")
+        read = await call(built, "command_query", query("supply", one))
+        assert not read.is_error, text(read)
+        sim.panel_combine("NONE")
+        for form in forms:
+            command = naming(form, "CH2")
+            result = await call(built, "command_query", query("supply", command))
+            assert not result.is_error, text(result)
+            assert result.structured_content["sent"] == command

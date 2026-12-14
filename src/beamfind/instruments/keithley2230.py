@@ -2161,31 +2161,65 @@ class Keithley2230(Driver):
             )
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        """Refuse a direct query naming CH2 unless this call's own framing read
-        INSTRUMENT:COMBINE? as NONE (design §8). In series and parallel the bench's
-        2230 gave MEASURE:VOLTAGE? CH2 no reply (2026-12-11 16:23:51Z), and a read
-        with no reply leaves the connection needing recovery, which quarantines in a
-        combined mode; the 2220 is assumed to behave the same. ALL still reads every
-        channel."""
-        mode = self._combine if self._framing is ctx else None
-        if parsed.args.get("channel") != "CH2" or mode == "NONE":
-            return
-        found = (
-            "the supply's mode (INSTRUMENT:COMBINE?) wasn't read in this call"
-            if mode is None
-            else f"the supply is in {mode} mode"
+        """Refuse a direct query naming channel 2, by its CH2 argument or by an infix
+        of 2 (ISUMMARY2), unless this call's own open framing holds a combine reading
+        of NONE that still stands (design §8). In series and parallel the bench's 2230
+        gave MEASURE:VOLTAGE? CH2 no reply (2026-12-11 16:23:51Z), and a read with no
+        reply leaves the connection needing recovery, which quarantines in a combined
+        mode; the 2220 is assumed to behave the same, and an infix of 2 is refused
+        too, the stricter guess, since no bench run shows whether it is answered.
+
+        What stands is the reading recovery's clear relies on (rulings R72, R73): read
+        in this framing, proven in remote by the proof after it, and not dropped since
+        by a sign of local mode (``_saw_local``: the panel may have changed the mode),
+        a later reading that disagrees, or the framing's end. The raw ``_combine`` is
+        what was read, not what stands. ALL still reads every channel."""
+        argument = parsed.args.get("channel") == "CH2"
+        infix = any(
+            parsed.args.get(name) == 2 for name in parsed.form.infix_ranges or {}
         )
+        if not (argument or infix) or self._independent_proven(ctx):
+            return
+        read = self._combine_read
+        if (
+            self._framing is ctx
+            and self._local_sign is not ctx
+            and read is not None
+            and read[0] is ctx
+        ):
+            found = f"the supply is in {read[1] or 'an unreadable'} mode"
+        else:
+            found = (
+                "this call didn't prove the supply's outputs independent"
+                " (INSTRUMENT:COMBINE? NONE, read in remote mode, with no sign of local"
+                " mode since)"
+            )
+        if argument:
+            named = "CH2"
+            instead = (
+                "ALL reads every channel (in series or parallel CH1 carries the"
+                " combined output); in independent mode, call again to read CH2 on its"
+                " own"
+            )
+        else:
+            named, instead = "channel 2", "in independent mode, call again"
         raise ToolError(
             f"{parsed.text!r} wasn't sent: {found}, and in series or parallel a query"
-            " naming CH2 gets no reply, which would leave the connection needing"
-            " recovery",
+            f" naming {named} may get no reply (MEASURE:VOLTAGE? CH2 got none on the"
+            " bench), which would leave the connection needing recovery",
             unit=self.unit.name,
             command=parsed.text,
-            next_step=(
-                "nothing was sent; ALL reads every channel (in series or parallel CH1"
-                " carries the combined output), or set the panel back to independent"
-                " outputs to read CH2 on its own"
-            ),
+            next_step=f"nothing was sent; {instead}",
+        )
+
+    def _independent_proven(self, ctx: SequenceContext) -> bool:
+        """Whether this call's open framing holds INSTRUMENT:COMBINE? NONE, proven in
+        remote, with no sign of local mode since: the test recover's clear makes of
+        the same evidence."""
+        return (
+            self._framing is ctx
+            and self._combine_read == (ctx, "NONE")
+            and self._local_sign is not ctx
         )
 
     def live_predicates(

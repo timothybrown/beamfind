@@ -1294,9 +1294,7 @@ async def test_a_ch2_query_needs_its_own_framings_combine_read(make_rig):
         return refused.value
 
     refused = await rig.run(sequence)
-    assert "the supply's mode (INSTRUMENT:COMBINE?) wasn't read in this call" in (
-        refused.what
-    )
+    assert "this call didn't prove the supply's outputs independent" in refused.what
     assert rig.driver._combine == "NONE"  # the ended framing's read
     # Only a query naming CH2 needs it.
     for text in ("MEAS:VOLT? CH1", "MEAS:VOLT? ALL", "MEAS:CURR? CH3"):
