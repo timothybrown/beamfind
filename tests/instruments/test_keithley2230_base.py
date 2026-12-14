@@ -3368,9 +3368,9 @@ async def test_emergency_off_checks_identity_before_any_write(make_rig):
     rig.sim.ignore_next("OUTPUT?")
     with pytest.raises(AmbiguousIO):
         await rig.call("status")
-    rig.sim.serial = "9999999"
+    rig.sim.serial = "7654321"
     mark = len(rig.sim.received)
-    with pytest.raises(ToolError, match="9999999"):
+    with pytest.raises(ToolError, match="7654321"):
         await rig.bench_safe()
     assert rig.sent_since(mark) == ["*IDN?"]
     assert rig.sim.master is True
