@@ -9,6 +9,7 @@ longer than that.
 """
 
 import asyncio
+import queue
 import threading
 
 import pytest
@@ -152,6 +153,99 @@ async def test_background_runs_between_calls(make_rig):
     await second
     await wait_until(lambda: "poll" in order)
     assert order == ["held", "call", "poll"]
+
+
+async def test_a_call_queued_as_a_poll_falls_due_goes_first(make_rig):
+    """The worker's wait on its queue has just timed out with a poll due when a
+    turn-off is queued: the turn-off still runs first, since the poll is claimed
+    under the lock that submitters queue under, and only with nothing queued."""
+    rig = make_rig()
+    await rig.initialize()
+    order: list[str] = []
+    reached, release = threading.Event(), threading.Event()
+    due: list[float] = []  # once set, the first timeout at or after it pauses
+    get = rig.worker._queue.get
+
+    def pausing(block=True, timeout=None):
+        try:
+            return get(block, timeout)
+        except queue.Empty:
+            if due and rig.clock.now >= due[0] and not reached.is_set():
+                reached.set()
+                assert release.wait(WAIT_S)
+            raise
+
+    rig.worker._queue.get = pausing
+
+    def poll(ctx) -> bool:
+        order.append("poll")
+        return True
+
+    await schedule(rig, poll)
+    due.append(rig.clock.now + 0.25)
+    rig.clock.now += 0.25
+    await wait_for(reached)  # timed out, with the poll due
+    call = asyncio.create_task(rig.safe(lambda ctx: order.append("turn-off")))
+    await wait_until(lambda: rig.worker.state.queued == 1)
+    release.set()
+    await call
+    await wait_until(lambda: "poll" in order)
+    assert order == ["turn-off", "poll"]
+
+
+@pytest.mark.parametrize("change", ["cancelled", "replaced"])
+@pytest.mark.parametrize("when", ["before", "during"])
+async def test_a_poll_cancelled_or_replaced_runs_no_more(
+    make_rig, monkeypatch, change, when
+):
+    """Cancelled or replaced after the worker claimed the poll but before it
+    started, the poll doesn't run; while it runs, it finishes. Either way the old
+    schedule never runs again, and a replacement runs on its own schedule."""
+    reached, release = threading.Event(), threading.Event()
+    original = InstrumentWorker._check_health
+
+    def pausing(self, item, ctx):
+        if when == "before" and item.background is not None and not reached.is_set():
+            reached.set()
+            assert release.wait(WAIT_S)
+        return original(self, item, ctx)
+
+    monkeypatch.setattr(InstrumentWorker, "_check_health", pausing)
+    rig = make_rig()
+    await rig.initialize()
+    runs: list[str] = []
+
+    def old(ctx) -> bool:
+        runs.append("old")
+        if when == "during":
+            reached.set()
+            assert release.wait(WAIT_S)
+        ctx.query("source.voltage")
+        return True
+
+    replacement = Poller(rig, None)
+    await schedule(rig, old)
+    mark = len(rig.device.received)
+    rig.clock.now += 0.25
+    await wait_for(reached)
+    if change == "cancelled":
+        rig.worker.cancel_background(KEY)
+    else:
+        rig.worker.schedule_background(
+            KEY, replacement, interval_s=0.25, deadline_s=2.0
+        )
+    release.set()
+    await rig.idle()
+    if when == "before":
+        assert runs == [] and rig.device.received[mark:] == []
+    else:  # it finished
+        await wait_until(lambda: rig.device.received[mark:] == [VOLTAGE])
+        assert runs == ["old"]
+    if change == "replaced":
+        await tick(rig, 0.25, replacement.times, 1)
+    await quiet(rig)
+    assert runs == ([] if when == "before" else ["old"])
+    assert rig.worker.background_scheduled(KEY) is (change == "replaced")
 
 
 async def test_background_scheduled_from_another_thread_wakes_the_worker(make_rig):

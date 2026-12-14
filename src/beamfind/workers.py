@@ -1686,14 +1686,18 @@ class InstrumentWorker:
         return wait, True
 
     def _run_background(self) -> None:
-        """With nothing queued, run the background item due first, if one is due
-        now, and keep its schedule only if its sequence returned True with no fault,
+        """Claim the background item due first, if one is due now and nothing is
+        queued, under the lock that every item is queued under, so whatever was
+        queued by then goes first; then run it, and keep its schedule only if its
+        sequence returned True with no fault,
         and nothing dropped, replaced or cancelled it meanwhile. Its next run falls
         due ``interval_s`` after this one started. If the sequence raised or met a
         fault, the worker drops the schedule (``on_drop``); one that returned
         anything else stopped it. A failure here, a bug in the worker, is logged
         and drops the schedule; the worker keeps serving."""
         with self._lock:
+            if not self._queue.empty():  # an item, or a marker, queued meanwhile
+                return
             schedule = min(
                 self._background.values(), key=lambda s: s.next_due, default=None
             )
@@ -1996,16 +2000,19 @@ class InstrumentWorker:
                         return None, None, False
             elif item.background is not None:
                 # The worker's own recurring item: never opens, identifies or runs
-                # on_connect. Off the connection it was scheduled on, or on one that
-                # isn't identified, set up and OK, it sends nothing and the worker
-                # drops its schedule.
+                # on_connect. Cancelled or replaced since it was claimed, it doesn't
+                # run. Off the connection it was scheduled on, or on one that isn't
+                # identified, set up and OK, it sends nothing and the worker drops
+                # its schedule.
+                schedule = item.background
                 with self._lock:
-                    ready = self._can_run_background(item.background)
-                    if not ready:
+                    current = self._background.get(schedule.key) is schedule
+                    ready = current and self._can_run_background(schedule)
+                    if current and not ready:
                         self._drop_schedule(
-                            item.background,
+                            schedule,
                             "the unit isn't open, identified, set up and OK on"
-                            f" connection {item.background.generation}",
+                            f" connection {schedule.generation}",
                         )
                 if not ready:
                     return None, None, False
