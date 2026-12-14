@@ -543,6 +543,27 @@ class ArmResult(ToolResult):
     seconds_left: float
     expires_at: float = Field(description="Unix time")
 
+    def summary(self) -> str:
+        """Its JSON if that fits; else the grant first and the notes last, so a cut
+        at SUMMARY_MAX takes notes, never the grant's ID, however many notes a
+        first arm over many units carries."""
+        return _summary(
+            self,
+            lambda: {
+                "grant_id": self.grant_id,
+                "label": self.label,
+                "minutes": self.minutes,
+                "seconds_left": self.seconds_left,
+                "expires_at": self.expires_at,
+                "generations": self.generations,
+                "envelope": {
+                    unit: {name: limit.model_dump() for name, limit in channels.items()}
+                    for unit, channels in self.envelope.items()
+                },
+                "notes": self.notes,
+            },
+        )
+
 
 class ArmedCallArgs(ToolInput):
     tool: str = Field(

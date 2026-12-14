@@ -1397,6 +1397,47 @@ async def test_a_bench_arm_whose_grant_fails_internally_leaves_the_notes_pending
     assert recall_notes(status.structured_content["notes"]) == [OUTPUT_RECALL_NOTE]
 
 
+async def test_arm_text_keeps_the_grant_id_with_many_connection_notes(
+    tmp_path, clock, session, unit_config
+):
+    """The text beside bench_arm's result is cut at its bound, and a first arm over
+    many supplies, each on firmware the bench didn't check, carries a long note
+    for each. The grant's ID, which bench_armed_call needs, survives the cut
+    however many notes there are (Sol's re-review of the fix wave)."""
+    names = [f"supply{index}" for index in range(9)]
+    built = App(
+        BenchConfig(
+            units={name: unit_config(name=name) for name in names},
+            state_dir=tmp_path,
+        ),
+        simulate=True,
+        sims={
+            name: Sim2230(firmware=f"2.{index:02d}-1.03", clock=clock.monotonic)
+            for index, name in enumerate(names)
+        },
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        async with connected(built, "legacy", session) as c:
+            result = await c.call_tool(
+                "bench_arm",
+                {
+                    "envelope": {
+                        name: {"CH1": {"volts": 5.0, "amps": 0.5}} for name in names
+                    },
+                    "minutes": 10,
+                    "label": "several supplies",
+                },
+            )
+    assert not result.is_error, text(result)
+    assert len(result.structured_content["notes"]) > len(names)  # each its own
+    assert result.structured_content["grant_id"] in text(result), (
+        "connection notes pushed grant_id out of the arm text summary"
+    )
+
+
 @pytest.mark.parametrize("mode", MODES)
 async def test_generation_change_revokes_unit_grants(mode, app, session):
     worker = app.workers["supply"]
