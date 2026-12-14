@@ -857,8 +857,9 @@ class _ClearWitness:
 
     - **Replies:** each reply answers the query the sim queued it for, in order,
       joined across its transfers up to its end of message. A clear or a new USB
-      connection (a power cycle, a replug) drops every reply queued, one part sent
-      included; a reopen on the same connection drops none.
+      connection (a power cycle, a replug) drops every reply queued then, one part
+      sent included; a reply queued after it, even a held query's from before it,
+      answers its own query. A reopen on the same connection drops none.
     - **Identity:** the latest ``*IDN?`` the sim received on the connection open
       now, once its whole reply has gone out (to its end of message), if it is no
       longer than ``*IDN?``'s catalog cap with its newline, has four fields, names
@@ -907,6 +908,7 @@ class _ClearWitness:
         original_handle = sim.handle
         original_execute = sim._execute
         original_transfer = sim.next_transfer
+        original_power_cycle = sim.power_cycle
         self.connection = sim.connection
 
         def handle(message: bytes) -> None:
@@ -915,6 +917,7 @@ class _ClearWitness:
             original_handle(message)
 
         def execute(message, taken) -> None:
+            self._on_connection()  # before a reply is queued: a held query's too
             sent, queued, remote = self.receiving, len(sim._replies), sim.remote
             original_execute(message, taken)
             if sent is not None and len(sim._replies) > queued:
@@ -938,9 +941,25 @@ class _ClearWitness:
                     self.answered(self.awaiting.pop(0), data)
             return result
 
+        def power_cycle() -> None:
+            original_power_cycle()
+            self._on_connection()
+
+        # ``gone`` is a property: the sim becomes a subclass of its own class whose
+        # setter marks a replug as it happens.
+        kind = type(sim)
+
+        def set_gone(device, value: bool) -> None:
+            kind.gone.fset(device, value)
+            self._on_connection()
+
         sim.handle = handle
         sim._execute = execute
         sim.next_transfer = transfer
+        sim.power_cycle = power_cycle
+        sim.__class__ = type(
+            kind.__name__, (kind,), {"gone": property(kind.gone.fget, set_gone)}
+        )
 
     def cleared(self) -> None:
         """A clear drops every queued reply."""
@@ -949,10 +968,13 @@ class _ClearWitness:
     def _on_connection(self) -> None:
         """A new USB connection (a power cycle, a replug) drops every reply the sim
         had queued, one part sent included, as a clear does, and no message on it
-        follows one on the old: what the witness held for them goes, before the sim
-        receives or sends anything on the new one. A reopen on the same connection
-        drops nothing (the kernel keeps a device's replies across descriptors), so
-        each reply keeps its query across it."""
+        follows one on the old: what the witness held for them goes as the
+        connection changes. (Each hook checks first too, so a reply the sim queues
+        between the change and that mark isn't dropped with them.) A query the sim
+        received before a replug, and held across it, still executes after it: its
+        reply, queued then, stays its own, never a query's on the new connection. A
+        reopen on the same connection drops nothing (the kernel keeps a device's
+        replies across descriptors), so each reply keeps its query across it."""
         connection = self.bench.sim.connection
         if connection != self.connection:
             self.connection = connection
@@ -4055,6 +4077,76 @@ def test_a_new_connection_drops_a_reply_part_sent(monkeypatch, machine, interrup
         bench.live_recovery_with_mode("NONE")
         bench._end_step()
         assert len(sim.clear_log) == clears + 1
+    finally:
+        bench.teardown()
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("fresh", ["refused", "accepted"])
+def test_a_reply_queued_after_a_replug_answers_its_own_query(
+    monkeypatch, machine, fresh
+):
+    """A query the sim received before a replug, and held across it, still
+    executes afterwards (the supply keeps the bytes it had received), and its reply
+    is queued on the new connection: it answers that query, never one sent on the
+    new connection. A direct ``*IDN?`` held across a replug, then the next call's
+    fresh ``*IDN?``, whose own reply the table refuses (another serial) or
+    accepts: the evidence has the identity only if the fresh reply was accepted.
+    The worker reads the held reply as the fresh one's, and its replies come one
+    late until one is lost (a worker matter this test only steps around).
+    Recovery's live clear after a reply lost with the holder live, in independent
+    mode, then fails rule 8 on the refused identity, and passes it on the accepted
+    one."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        sim = bench.sim
+        bench._begin("command_query *IDN?, held across a replug", fault=True)
+        hold = sim.hold_next("*IDN?")
+        bench.worker_holds.append(hold)
+        mark = len(sim.received)
+        a = bench.a
+        future = bench.portal.start_task_soon(
+            _call_as,
+            a.info,
+            a.client,
+            "command_query",
+            {"unit": UNIT, "command": "*IDN?"},
+        )
+        deadline = time.monotonic() + WAIT_S
+        while "*IDN?" not in sim.received[mark:]:
+            assert time.monotonic() < deadline, "the call sent no *IDN?"
+            time.sleep(0.0005)
+        sim.gone = True
+        sim.gone = False
+        hold.set()
+        assert future.result(WAIT_S).is_error
+        bench._settle()
+        [(held, _)] = sim._replies  # queued on the new connection
+        assert held.decode("latin-1").startswith("Keithley instruments")
+        serial = sim.serial
+        if fresh == "refused":
+            sim.serial = "7654321"
+        mark = len(sim.received)
+        bench._call("supply_status", {})
+        sim.serial = serial
+        assert sim.received[mark] == "*IDN?" and bench.opens == 2
+        identity = SIM_MODELS[bench.LAYOUT.name] if fresh == "accepted" else None
+        assert bench.witness.evidence(None, False).identity == identity
+        bench._end_step()
+        clears = len(sim.clear_log)
+        bench._start_live_recovery("after the held *IDN?", "NONE")
+        sim.ignore_next("SYSTEM:ERROR?")  # the replies come in step again
+        sim.ignore_next("OUTPUT?")
+        assert bench._call("supply_status", {}).is_error
+        [(_, live)] = sim.clear_log[clears:]
+        assert live == {bench.holder}
+        if fresh == "refused":
+            unlicensed = r"a USBTMC clear at .* live: .*'recover'.* identity=None"
+            with pytest.raises(AssertionError, match=unlicensed):
+                bench._end_step()
+        else:
+            bench._end_step()
     finally:
         bench.teardown()
 
