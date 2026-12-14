@@ -277,11 +277,11 @@ def panel_on(sim: Sim2230, *channels: str) -> None:
 
 async def replug(rig: Rig) -> None:
     """Unplug and replug the sim, then open the new connection generation."""
+    generation = rig.state.generation
     rig.sim.gone = True
     rig.sim.gone = False
-    with pytest.raises(DeviceGone):
-        await rig.call("status")
     await rig.call("status")
+    assert rig.state.generation == generation + 1
 
 
 class UnreadableChannelSim(Sim2230):
@@ -758,6 +758,42 @@ def test_off_verdict(master, enabled, output, volts, expected):
 
 
 # Status (brief: status; owner question O1)
+
+
+async def test_the_first_call_after_a_power_cycle_reopens_once(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    generation = rig.state.generation
+    rig.sim.power_cycle()
+    mark = len(rig.sim.received)
+
+    status = await rig.call("status")
+
+    assert status.master is False
+    assert rig.state.generation == generation + 1
+    assert rig.sent_since(mark)[0] == "*IDN?"
+    assert rig.state.identity is not None
+    assert any("reopened it once" in note for note in status.notes)
+
+
+async def test_output_off_after_a_power_cycle_works_first_time(make_rig):
+    rig = make_rig()
+    rig.sim.output_recall = True
+    await rig.initialize()
+    generation = rig.state.generation
+    panel_on(rig.sim, "CH1")
+    rig.sim.power_cycle()
+    assert rig.sim.live() == {"CH1"}
+    mark = len(rig.sim.received)
+
+    report = await rig.call("output_off")
+
+    assert report.outputs == ALL_OFF
+    assert rig.sim.live() == set()
+    assert rig.state.generation == generation + 1
+    sent = rig.sent_since(mark)
+    assert sent[0] == "*IDN?"
+    assert sent.count("OUTPUT OFF") == 1
 
 
 async def test_status_true_setpoints_while_panel_selects_other_channel(make_rig):
@@ -1580,8 +1616,6 @@ async def test_initialization_never_sends_pon_and_gives_no_power_on_notice(make_
     assert power_on_notices(status.notices) == []
     rig.sim.gone = True  # a replug: a new connection generation
     rig.sim.gone = False
-    with pytest.raises(DeviceGone):
-        await rig.call("status")
     status = await rig.call("status")
     assert rig.state.generation == 2
     assert power_on_notices(status.notices) == []
@@ -1607,11 +1641,7 @@ async def test_connect_installs_limits_and_reports_previous(make_rig):
         assert change in rig.state.notices
     # A later connection finds them installed and changes nothing.
     rig.sim.transitions.clear()
-    rig.sim.gone = True
-    rig.sim.gone = False
-    with pytest.raises(DeviceGone):
-        await rig.call("status")
-    await rig.call("status")
+    await replug(rig)
     assert [t for t in rig.sim.transitions if t.origin == "server"] == []
 
 
@@ -2836,10 +2866,10 @@ async def test_recover_refuses_without_combine_read_on_this_connection(
     rig = make_rig()
     await rig.initialize()  # there is a NONE reading for generation 1
     panel_on(rig.sim, "CH1")
-    rig.sim.gone = True
-    rig.sim.gone = False
+    rig.sim.gone = True  # keep the reopen from reaching on_connect
     with pytest.raises(DeviceGone):
         await rig.call("status")
+    rig.sim.gone = False
     monkeypatch.setattr(rig.driver, "on_connect", lambda ctx: None)
     rig.sim.ignore_next("OUTPUT?")
     mark = len(rig.sim.received)
@@ -2855,10 +2885,10 @@ async def test_recover_refuses_live_clear_when_current_identity_is_unknown(make_
     rig = make_rig()
     await rig.initialize()  # identified on generation 1
     panel_on(rig.sim, "CH1")
-    rig.sim.gone = True
-    rig.sim.gone = False
+    rig.sim.gone = True  # leave the next connection's identity unread
     with pytest.raises(DeviceGone):
         await rig.call("status")
+    rig.sim.gone = False
     mark = len(rig.sim.received)
     rig.sim.ignore_next("*IDN?")
     with pytest.raises(AmbiguousIO):

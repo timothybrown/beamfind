@@ -1185,6 +1185,63 @@ async def test_an_unset_session_is_an_internal_error(app, session):
 # The App's units and connections
 
 
+@pytest.mark.parametrize("route", ["prompt", "arming"])
+async def test_an_approved_output_on_does_not_reopen_after_a_replug(
+    route, app, session, monkeypatch
+):
+    sim = app.sims["supply"]
+    worker = app.workers["supply"]
+    open_transport = worker._open_transport
+    opens = []
+
+    def record_open():
+        opens.append(sim.connection)
+        return open_transport()
+
+    monkeypatch.setattr(worker, "_open_transport", record_open)
+    arguments = {
+        "channels": ["CH1"],
+        "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
+        "timer_s": 60,
+    }
+    async with connected(app, "legacy", session) as c:
+        configured = await c.call_tool(
+            "supply_configure", {"channels": arguments["expect"]}
+        )
+        assert not configured.is_error, text(configured)
+        tool = "supply_output_on"
+        if route == "arming":
+            grant = await c.call_tool(
+                "bench_arm",
+                {
+                    "envelope": {"supply": {"CH1": {"volts": 5.0, "amps": 0.5}}},
+                    "minutes": 10,
+                    "label": "replug test",
+                },
+            )
+            assert not grant.is_error, text(grant)
+            arguments = {"tool": tool, "arguments": arguments}
+            tool = "bench_armed_call"
+        generation = worker.state.generation
+        sim.power_cycle()
+        mark = len(sim.received)
+
+        result = await c.call_tool(tool, arguments)
+
+        assert result.is_error
+        assert "device was replugged" in text(result)
+        assert opens == []
+        assert worker.state.generation == generation
+        assert sim.received[mark:] == []
+        assert sim.master is False
+        assert app.journal.operations() == []
+        status = await c.call_tool("supply_status")
+        assert not status.is_error, text(status)
+        assert opens == [sim.connection]
+        assert worker.state.generation == generation + 1
+        assert sim.received[mark] == "*IDN?"
+
+
 @pytest.mark.parametrize("mode", MODES)
 async def test_generation_change_revokes_unit_grants(mode, app, session):
     worker = app.workers["supply"]

@@ -199,10 +199,10 @@ async def test_power_cycle_while_held_is_a_takeover_and_a_replug_is_not(make_rig
     assert "*IDN?" in rig.sent_since(mark)  # it reopened
     assert (rig.sim.remote, rig.state.remote) == (True, "held")
     # A power cycle: it comes back in local mode.
+    generation = rig.state.generation
     rig.sim.power_cycle()
-    with pytest.raises(DeviceGone):
-        await rig.call("status")
     await rig.call("status")
+    assert rig.state.generation == generation + 1
     [(_, detail)] = rig.takeovers
     assert "-200" in detail
     assert (rig.sim.remote, rig.state.remote) == (False, "local")
@@ -1033,8 +1033,10 @@ async def test_a_takeover_found_at_connect_stops_its_set_up(make_rig):
     rig = await held_rig(make_rig)  # the panel on CH2
     rig.sim.power_cycle()
     rig.sim.panel_set_vlimit("CH1", 10.5, False)
+    rig.sim.gone = True  # keep the next item's wire log limited to on_connect
     with pytest.raises(DeviceGone):
         await rig.call("status")
+    rig.sim.gone = False
     mark = len(rig.sim.received)
     await rig.run(lambda ctx: None, writes=False)  # opens, identifies, connects
     [(_, detail)] = rig.takeovers

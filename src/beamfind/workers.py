@@ -425,6 +425,7 @@ class SequenceContext:
         # which saves the leases) once the item has answered (R73, M1).
         self._deferred_takeover: str | None = None
         self._sent = False  # whether anything was sent to the instrument
+        self._sends_returned: int = 0
         # Whether the worker leaves the error queue alone at the end (reset by the
         # next command sent).
         self._skip_errors = False
@@ -828,6 +829,7 @@ class SequenceContext:
         self._in_flight = text
         try:
             transport.send(text, deadline)
+            self._sends_returned += 1
         except DeadlineExceeded:
             self._in_flight = None
             raise  # nothing was sent, so there's nothing to audit
@@ -1596,18 +1598,22 @@ class InstrumentWorker:
     def _stale(
         self, item: _Item, ctx: SequenceContext, error: BaseException | None
     ) -> DeviceGone | None:
-        """The DeviceGone a bench_safe item met on a connection opened before it, if
-        it may reopen once within the item: the device was unplugged or power-cycled
-        since (a USB replug), so the old descriptor is dead but the device may be
-        back. Not after any other fault, a cancellation or its one reopen, and not on
-        a connection the item opened itself: then the device is really gone."""
+        """The DeviceGone that permits one reopen within this item. A replug can
+        leave an older descriptor dead while the device is back. bench_safe can
+        try again after a send. An unapproved call can try again only before any
+        send has returned. A query's send counts even if its reply was lost. Prompt
+        and arming approval apply to the original connection."""
         if (
             error is None
-            or item.authority.route != "safe"
             or isinstance(error, Cancelled)
+            or item.authority is HAND_BACK
+            or ctx._reopened
+            or ctx._opened
+            or ctx._ambiguous is not None
         ):
             return None
-        if ctx._reopened or ctx._opened or ctx._ambiguous is not None:
+        route = item.authority.route
+        if route != "safe" and (route != "none" or ctx._sends_returned != 0):
             return None
         return ctx._gone or _find(error, DeviceGone)
 

@@ -472,11 +472,11 @@ async def test_identity_is_kept_for_its_connection(make_rig):
     await rig.run(lambda ctx: None)
     assert state.identity.row is rig.driver.models[0]
     assert state.identity.serial == "1234567"
-    rig.device.gone = True  # a replug: the old descriptor stays dead
-    rig.device.gone = False
+    rig.device.gone = True
     with pytest.raises(DeviceGone):
         await rig.run(query("source.voltage"))
     assert state.identity is None and not state.connected
+    rig.device.gone = False
     await rig.run(lambda ctx: None)
     assert state.generation == 2
     assert state.identity.row is rig.driver.models[0]
@@ -654,8 +654,8 @@ async def test_on_connect_once_per_generation(make_rig):
     assert rig.driver.calls.count("on_connect") == 1
     rig.device.gone = True  # a replug: the old descriptor stays dead
     rig.device.gone = False
-    with pytest.raises(DeviceGone):
-        await rig.run(query("source.voltage"))
+    assert await rig.run(query("source.voltage")) == "5"
+    assert rig.worker.state.generation == 2
     await rig.run(mark(rig.driver, "third"))
     calls = [c for c in rig.driver.calls if c != "collect_errors"]
     assert calls == [
@@ -755,8 +755,7 @@ async def test_ensure_identified_returns_the_generation(make_rig):
     assert rig.calls_to("admit") == []
     rig.device.gone = True
     rig.device.gone = False
-    with pytest.raises(DeviceGone):
-        await rig.run(query("source.voltage"))
+    assert await rig.run(query("source.voltage")) == "5"
     assert await rig.worker.ensure_identified() == 2
 
 
@@ -1405,16 +1404,123 @@ async def test_bench_safe_does_not_reopen_a_connection_it_opened(make_rig):
     assert rig.worker.state.health is Health.QUARANTINED
 
 
-async def test_a_normal_item_does_not_reopen_a_stale_connection(make_rig):
+@pytest.mark.parametrize("route", ["none", "prompt", "arming"])
+async def test_only_a_route_none_item_reopens(make_rig, route):
+    rig = make_rig()
+    await leave_a_stale_connection(rig, Health.OK)
+    opened = len(rig.transports)
+    received = len(rig.device.received)
+    calls = len(rig.driver.calls)
+    state = rig.worker.state
+    authority = Authority(
+        READER.session,
+        READER.label,
+        route,
+        grant_id="grant" if route == "arming" else None,
+    )
+
+    def write(ctx):
+        ctx.send("source.voltage", {"volts": 1})
+        return ctx.unit.generation
+
+    if route == "none":
+        assert await rig.run(write, authority=authority, writes=True) == 2
+        assert len(rig.transports) == opened + 1
+        assert rig.device.received[received:] == [b"*IDN?\n", b"VOLTAGE 1\n"]
+        assert rig.driver.calls[calls:] == ["identify", "on_connect", "collect_errors"]
+        assert state.health is Health.OK and state.identity is not None
+        return
+
+    with pytest.raises(DeviceGone):
+        await rig.run(write, authority=authority, writes=True)
+    assert len(rig.transports) == opened
+    assert rig.device.received[received:] == []
+    assert state.health is Health.ABSENT
+
+
+async def test_a_call_that_sent_something_is_not_retried(make_rig):
     rig = make_rig()
     await rig.initialize()
-    rig.device.gone = True
-    rig.device.gone = False
-    opened = len(rig.transports)
+    received = len(rig.device.received)
+
+    def write_then_query(ctx):
+        ctx.send("source.voltage", {"volts": 1})
+        if ctx.unit.generation == 1:
+            rig.device.gone = True
+            rig.device.gone = False
+        ctx.query("source.voltage")
+
     with pytest.raises(DeviceGone):
+        await rig.run(write_then_query, writes=True)
+    assert len(rig.transports) == 1
+    assert rig.device.received[received:] == [b"VOLTAGE 1\n"]
+    assert await rig.run(query("source.voltage")) == "5"
+    assert rig.worker.state.generation == 2
+    assert rig.device.received[received:] == [b"VOLTAGE 1\n", b"*IDN?\n", b"VOLTAGE?\n"]
+
+
+async def test_a_reopened_call_that_fails_again_reports_the_device_gone(make_rig):
+    def replug_again(unit, generation):
+        if generation == 2:
+            rig.device.gone = True
+            rig.device.gone = False
+
+    rig = make_rig(on_generation=replug_again)
+    await leave_a_stale_connection(rig, Health.OK)
+    with pytest.raises(DeviceGone) as raised:
         await rig.run(query("source.voltage"))
-    assert len(rig.transports) == opened  # no reopen within the item
-    assert rig.worker.state.health is Health.ABSENT
+    assert len(rig.transports) == 2
+    assert len(reopen_notices(rig)) == 1
+    assert raised.value.fault.command == "*IDN?"
+    state = rig.worker.state
+    assert state.health is Health.ABSENT and not state.connected
+    assert await rig.run(query("source.voltage")) == "5"
+    assert state.generation == 3
+
+
+async def test_a_query_sent_before_the_device_went_is_not_replayed(
+    make_rig, monkeypatch
+):
+    rig = make_rig()
+    await rig.initialize()
+    read = rig.ports[-1].read
+    received = len(rig.device.received)
+
+    def replug_before_reply(size):
+        rig.device.gone = True
+        rig.device.gone = False
+        return read(size)
+
+    monkeypatch.setattr(rig.ports[-1], "read", replug_before_reply)
+    with pytest.raises(DeviceGone) as raised:
+        await rig.run(query("source.voltage"))
+    assert raised.value.fault.command == "VOLTAGE?"
+    assert len(rig.transports) == 1
+    assert rig.device.received[received:] == [b"VOLTAGE?\n"]
+    await rig.run(lambda ctx: None)
+    assert rig.worker.state.generation == 2
+    assert rig.device.received[received:] == [b"VOLTAGE?\n", b"*IDN?\n"]
+
+
+async def test_a_hand_back_after_a_replug_opens_nothing(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    received = len(rig.device.received)
+
+    def replug_while_remote(ctx):
+        rig.device.gone = True
+        rig.device.gone = False
+        ctx.record_remote("held")  # the worker queues a hand-back when this item ends
+
+    await rig.run(replug_while_remote)
+    await rig.idle()
+    assert rig.driver.calls.count("hand_back") == 1
+    assert len(rig.transports) == 1
+    assert reopen_notices(rig) == []
+    assert rig.device.received[received:] == []
+    state = rig.worker.state
+    assert state.health is Health.ABSENT and not state.connected
+    assert state.last_error.startswith("hand-back: DeviceGone:")
 
 
 async def test_identity_delegated_only_for_bench_safe_on_an_unhealthy_unit(make_rig):
@@ -1621,7 +1727,11 @@ async def test_health_changes_set_reason_since_and_a_notice(make_rig):
     assert state.health is Health.ABSENT
     assert before <= state.health_since <= time.time()
     assert "test call" in state.health_reason
-    notices = [r for r in rig.journal.recent_audit(100) if r["type"] == "notice"]
+    initialized, reopened, absent = [
+        r for r in rig.journal.recent_audit(100) if r["type"] == "notice"
+    ]
+    assert "reopened it once" in reopened["detail"]["notice"]
+    notices = [initialized, absent]
     assert [(n["detail"]["previous"], n["detail"]["health"]) for n in notices] == [
         ("initializing", "ok"),
         ("ok", "absent"),
@@ -1666,9 +1776,8 @@ async def test_waits_before_first_query_after_an_incomplete_intent(make_rig):
     # Only before the first query: a reopen doesn't wait again.
     rig.device.gone = True
     rig.device.gone = False
-    with pytest.raises(DeviceGone):
-        await rig.run(query("source.voltage"))
-    await rig.run(lambda ctx: None)
+    assert await rig.run(query("source.voltage")) == "5"
+    assert rig.worker.state.generation == 2
     assert sleeps == [(0.2, 0)]
 
 
@@ -1844,10 +1953,10 @@ async def test_untested_notice_stands_for_its_connection(make_rig):
     # A replug, to a unit on the firmware the bench checked.
     rig.device.script[b"*IDN?\n"] = [(IDN, True)]
     rig.device.gone = True
-    rig.device.gone = False
     with pytest.raises(DeviceGone):
         await rig.run(query("source.voltage"))
     assert state.notices == []  # gone with its connection's identity
+    rig.device.gone = False
     await rig.run(lambda ctx: None)
     assert state.generation == 2 and state.identity.bench_checked
     assert state.notices == []
@@ -1927,13 +2036,13 @@ async def test_connection_notes_are_dropped_with_their_connection(make_rig):
     state = rig.worker.state
     assert state.connection_notes == [UNTESTED, note(1)]
     rig.device.gone = True  # a replug: the old descriptor stays dead
-    rig.device.gone = False
     with pytest.raises(DeviceGone) as gone:
         await rig.run(query("source.voltage"))
     # Dropped as the connection closed, before the error was handed over.
     assert UNTESTED not in gone.value.__notes__
     assert note(1) not in gone.value.__notes__
     assert state.connection_notes == []
+    rig.device.gone = False
     result = await rig.run(lambda ctx: Noted())
     assert state.generation == 2
     assert result.notes == [UNTESTED, note(2)]
