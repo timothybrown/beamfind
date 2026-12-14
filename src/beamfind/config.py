@@ -115,6 +115,12 @@ class BenchConfig(_Model):
 
 def load_bench(path: Path) -> BenchConfig:
     """Read and check the bench file. A unit's name is its table key under [units]."""
+    return load_bench_bytes(path)[0]
+
+
+def load_bench_bytes(path: Path) -> tuple[BenchConfig, bytes]:
+    """``load_bench``, also returning the bytes it parsed, from its one read: the
+    hash the service records is of exactly what it loaded."""
     try:
         raw = path.read_bytes()
     except OSError as e:
@@ -139,7 +145,7 @@ def load_bench(path: Path) -> BenchConfig:
     data.setdefault("state_dir", Path.home() / ".local" / "state" / "beamfind")
 
     try:
-        return BenchConfig.model_validate(data)
+        return BenchConfig.model_validate(data), raw
     except ValidationError as e:
         raise ConfigError(f"{path}: {_describe(e)}") from e
 

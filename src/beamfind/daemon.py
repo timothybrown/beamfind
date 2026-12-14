@@ -10,6 +10,8 @@ SIGTERM.
   ``~/.config/beamfind/instruments/``).
 - ``--check`` builds the App (drivers, catalogs and registry), which opens no device
   and creates no file, prints the tool count and exits 0, from any working directory.
+  ``check_bench`` is that check on any path, with the drivers folder given: the
+  bench-file writer checks a changed file with it before writing it.
 - ``--print-permissions`` prints Claude Code's permission rules: every unmarked tool
   allowed by name, ``mcp__beamfind__<name>`` (Design 7.1), never a wildcard.
 - ``--simulate`` runs every unit on its simulator; ``--sim-state DIR`` (with it only)
@@ -101,6 +103,7 @@ import traceback
 from collections.abc import MutableMapping
 from pathlib import Path
 from types import FrameType
+from typing import Any
 
 import anyio
 import anyio.abc
@@ -317,10 +320,10 @@ class _BuildFailed(Exception):
 
 def _build(args: argparse.Namespace) -> tuple[Path, BenchConfig, App]:
     """The bench file, read and checked, and the App built over it (no file is
-    created, no device opened). Raises _BuildFailed with the message to print."""
+    created, no device opened): ``check_bench``'s construction, with the App's
+    other options. Raises _BuildFailed with the message to print."""
     try:
         config_path = _absolute(args.config)
-        config = load_bench(config_path)
     except ConfigError as e:
         raise _BuildFailed(str(e)) from e
     kill_after = stall_after = None
@@ -332,16 +335,16 @@ def _build(args: argparse.Namespace) -> tuple[Path, BenchConfig, App]:
             if os.environ.get(name):
                 print(f"{PROG}: {name} is ignored without --simulate", file=sys.stderr)
     try:
-        app = App(
-            config,
+        config, app = _checked(
+            config_path,
+            drivers_dir=config_path.parent / DRIVERS_FOLDER,
             simulate=args.simulate,
             sim_state_dir=None if args.sim_state is None else _absolute(args.sim_state),
             sim_kill_after=kill_after,
             sim_stall_after=stall_after,
-            drivers_dir=config_path.parent / DRIVERS_FOLDER,
         )
     except ConfigError as e:
-        raise _BuildFailed(f"can't start with {config_path}: {e}") from e
+        raise _BuildFailed(str(e)) from e
     except Exception as e:
         # A bug in a driver, say: loud, with its traceback.
         raise _BuildFailed(
@@ -349,6 +352,31 @@ def _build(args: argparse.Namespace) -> tuple[Path, BenchConfig, App]:
             show_traceback=True,
         ) from e
     return config_path, config, app
+
+
+def check_bench(path: Path, *, drivers_dir: Path) -> BenchConfig:
+    """What ``--check`` runs on the bench file at ``path``: its schema, then the App
+    built over it, which creates no file and opens no device: the drivers, each
+    checking its unit (``validate_unit``), the catalogs and the tool names. Drop-in
+    drivers come from ``drivers_dir``, the service's own folder, never one derived
+    from ``path``, which may be a temporary file beside a symbolic link's target.
+    Raises ConfigError naming the file; a driver's own bug raises as it is."""
+    return _checked(path, drivers_dir=drivers_dir)[0]
+
+
+def _checked(
+    path: Path, *, drivers_dir: Path, **app_options: Any
+) -> tuple[BenchConfig, App]:
+    """``check_bench``'s construction, keeping the App it built: ``_build`` passes
+    the App's other options and runs the service on that App, so the service starts
+    from exactly what ``--check`` checks. A new check of the bench file goes here,
+    so that ``--check``, start-up and the writer all run it."""
+    config = load_bench(path)
+    try:
+        app = App(config, drivers_dir=drivers_dir, **app_options)
+    except ConfigError as e:
+        raise ConfigError(f"can't start with {path}: {e}") from e
+    return config, app
 
 
 def _absolute(path: Path) -> Path:

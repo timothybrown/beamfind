@@ -1,0 +1,782 @@
+"""The bench-file writer (design §8): edits in place, the candidate checked as
+``beamfindd --check`` checks it, the previous version kept, and the file replaced
+durably, only if it is still what the service loaded or last wrote.
+
+Each bench file lives alone in its own folder (``tmp_path/config``), so "no
+temporary file left" is that folder holding the bench file and nothing else. Its
+state directory and the service's drivers folder are elsewhere under ``tmp_path``.
+``check`` is the real ``check_bench`` unless a test names another.
+"""
+
+import difflib
+import errno
+import hashlib
+import json
+import os
+import re
+import signal
+import stat
+import tomllib
+from functools import partial
+from pathlib import Path
+
+import pytest
+import tomlkit
+
+from beamfind.benchfile import (
+    BenchFile,
+    BenchFileChanged,
+    BenchFileRefused,
+    Candidate,
+    RenamedButUnfinished,
+    set_limits,
+    set_wiring,
+)
+from beamfind.config import BenchConfig, ConfigError, load_bench, load_bench_bytes
+from beamfind.daemon import check_bench
+
+EXAMPLE = Path(__file__).parents[1] / "deploy" / "bench.example.toml"
+# An operation ID as the journal makes them (a UUID).
+OP_ID = "019b1c2e-4f5a-7b6c-8d7e-0f1a2b3c4d5e"
+# 2026-12-14T09:30:05Z: the history file's name says so.
+WALL = 1797240605.0
+HISTORY_NAME = f"20261214T093005Z-{OP_ID}.toml"
+UNIT = """\
+[units.supply]
+driver = "keithley2230"
+usb_serial = "1234567"
+instrument_serial = "1234567"
+wiring_date = 2026-12-09
+"""
+DROP_IN = '''\
+from beamfind.instruments.keithley2230 import Keithley2230
+
+
+class Bench2230(Keithley2230):
+    """The 2230's driver under another model name, as a drop-in file."""
+
+    model = "dropin2230"
+'''
+
+
+class Killed(BaseException):
+    """Stands in for SIGKILL: raised by a fake os.kill, past every handler."""
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_bench(tmp_path: Path, body: str | None = None) -> Path:
+    """``body`` (by default the example) as ``tmp_path/config/bench.toml``, with its
+    state_dir at ``tmp_path/state``."""
+    folder = tmp_path / "config"
+    folder.mkdir(exist_ok=True)
+    path = folder / "bench.toml"
+    head = f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n\n"
+    path.write_text(head + (EXAMPLE.read_text() if body is None else body))
+    return path
+
+
+def make_bench_file(path: Path, tmp_path: Path, **kwargs) -> BenchFile:
+    """A writer for ``path``, as the service builds it, having loaded the file."""
+    kwargs.setdefault(
+        "check", partial(check_bench, drivers_dir=tmp_path / "instruments")
+    )
+    bench_file = BenchFile(path, tmp_path / "state", wall=lambda: WALL, **kwargs)
+    bench_file.loaded(path.read_bytes())
+    return bench_file
+
+
+def lower_ch1(doc: tomlkit.TOMLDocument) -> None:
+    set_limits(doc, "supply", "CH1", {"volts": 5.0})
+
+
+def anything(in_force: BenchConfig, candidate: BenchConfig) -> str | None:
+    return None
+
+
+def prepare(bench_file: BenchFile, edit=lower_ch1, *, allowed=anything) -> Candidate:
+    in_force = load_bench(bench_file.path)
+    return bench_file.prepare("limits_lower", edit, in_force=in_force, allowed=allowed)
+
+
+def ignore(config: BenchConfig) -> None:
+    pass
+
+
+def beside(path: Path) -> list[str]:
+    """What the bench file's folder holds."""
+    return sorted(p.name for p in path.parent.iterdir())
+
+
+def history(tmp_path: Path) -> list[str]:
+    folder = tmp_path / "state" / "bench-history"
+    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+
+def changed_lines(before: str, after: str) -> list[str]:
+    """The lines that differ, as difflib's ``-`` and ``+`` lines."""
+    return [
+        line
+        for line in difflib.unified_diff(
+            before.splitlines(), after.splitlines(), lineterm="", n=0
+        )
+        if line[:1] in "-+" and not line.startswith(("---", "+++"))
+    ]
+
+
+def limits(text: str) -> dict:
+    return tomllib.loads(text)["units"]["supply"]["limits"]
+
+
+# Editing in place
+
+HAND_WRITTEN = """\
+# The bench by the window.   Spacing kept as written.
+
+
+[units.supply]      # the 2230
+driver="keithley2230"
+  usb_serial = "1234567"
+instrument_serial =   "1234567"
+wiring_date=2026-12-09
+
+
+[units.supply.limits]
+  CH1={volts=12.0,amps=1.0}     # the motor board
+CH2 = { volts = 6.0,   amps = 0.1 }
+
+# CH3 drives nothing yet.
+CH3 = { volts = 0.0, amps = 0.1 }
+"""
+
+
+@pytest.mark.parametrize("which", ["the example", "hand-written"])
+def test_round_trip_changes_only_edited_lines(which):
+    """Design §8: comments and layout are kept, and only the edited value's line
+    changes, whatever CH1's spelling in the example."""
+    text = EXAMPLE.read_text() if which == "the example" else HAND_WRITTEN
+    doc = tomlkit.parse(text)
+    set_limits(doc, "supply", "CH1", {"volts": 5.0})
+    after = tomlkit.dumps(doc)
+
+    changed = changed_lines(text, after)
+    assert [line[0] for line in changed] == ["-", "+"]
+    expected = tomllib.loads(text)
+    expected["units"]["supply"]["limits"]["CH1"]["volts"] = 5.0
+    assert tomllib.loads(after) == expected
+    if which == "hand-written":
+        assert changed == [
+            "-  CH1={volts=12.0,amps=1.0}     # the motor board",
+            "+  CH1={volts=5.0,amps=1.0}     # the motor board",
+        ]
+
+
+STYLES = {
+    "inline tables": (
+        """
+[units.supply.limits]
+CH1 = { volts = 12.0, amps = 1.0 }  # the load
+CH2 = { volts = 6.0, amps = 0.1 }
+CH3 = { volts = 0.0, amps = 0.1 }
+""",
+        "CH2 = { volts = 6.0, amps = 0.1 }\n",
+        "CH2 = { volts = 5.0, amps = 0.05 }\n",
+    ),
+    "sub-tables": (
+        """
+[units.supply.limits.CH1]
+volts = 12.0  # the load
+amps = 1.0
+
+[units.supply.limits.CH2]
+volts = 6.0   # the scope
+amps = 0.1
+
+[units.supply.limits.CH3]
+volts = 0.0
+amps = 0.1
+""",
+        "volts = 6.0   # the scope\namps = 0.1\n",
+        "volts = 5.0   # the scope\namps = 0.05\n",
+    ),
+    "dotted keys": (
+        """
+[units.supply.limits]
+CH1.volts = 12.0  # the load
+CH1.amps = 1.0
+CH2.volts = 6.0
+CH2.amps = 0.1
+CH3.volts = 0.0
+CH3.amps = 0.1
+""",
+        "CH2.volts = 6.0\nCH2.amps = 0.1\n",
+        "CH2.volts = 5.0\nCH2.amps = 0.05\n",
+    ),
+    "dotted keys in the unit's table": (
+        """limits.CH1 = { volts = 12.0, amps = 1.0 }
+limits.CH2.volts = 6.0
+limits.CH2.amps = 0.1
+limits.CH3 = { volts = 0.0, amps = 0.1 }
+""",
+        "limits.CH2.volts = 6.0\nlimits.CH2.amps = 0.1\n",
+        "limits.CH2.volts = 5.0\nlimits.CH2.amps = 0.05\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_writer_edits_every_table_style(tmp_path, style):
+    """Review Focus 2: limits written as inline tables, sub-tables or dotted keys
+    are each edited where they are, and load to the new values."""
+    limits_text, old, new = STYLES[style]
+    path = write_bench(tmp_path, UNIT + limits_text)
+    original = path.read_text()
+    assert original.count(old) == 1
+    bench_file = make_bench_file(path, tmp_path)
+
+    def edit(doc):
+        set_limits(doc, "supply", "CH2", {"volts": 5.0, "amps": 0.05})
+
+    written = bench_file.commit(prepare(bench_file, edit), OP_ID, publish=ignore)
+
+    assert path.read_text() == original.replace(old, new)
+    assert limits(path.read_text())["CH2"] == {"volts": 5.0, "amps": 0.05}
+    assert written.config == load_bench(path)
+
+
+CAP_ADDED = {
+    "inline tables": (
+        "-CH3 = { volts = 0.0, amps = 0.1 }",
+        "+CH3 = { volts = 0.0, amps = 0.1, supply_volts_cap = true }",
+    ),
+    "sub-tables": ("+supply_volts_cap = true",),
+    "dotted keys": ("+CH3.supply_volts_cap = true",),
+    "dotted keys in the unit's table": (
+        "-limits.CH3 = { volts = 0.0, amps = 0.1 }",
+        "+limits.CH3 = { volts = 0.0, amps = 0.1, supply_volts_cap = true }",
+    ),
+}
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_new_cap_key_is_added(style):
+    """A cap key the channel's table doesn't have is added to that table, in its
+    style (the document only: today's schema has no cap keys to check)."""
+    text = UNIT + STYLES[style][0]
+    doc = tomlkit.parse(text)
+    set_limits(doc, "supply", "CH3", {"supply_volts_cap": True})
+    after = tomlkit.dumps(doc)
+
+    assert changed_lines(text, after) == list(CAP_ADDED[style])
+    assert limits(after) == limits(text) | {
+        "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True}
+    }
+
+
+def test_set_limits_refuses_a_channel_the_file_lacks():
+    doc = tomlkit.parse(UNIT + STYLES["inline tables"][0])
+    for unit, channel in (("supply", "CH4"), ("meter", "CH1")):
+        with pytest.raises(BenchFileRefused) as refused:
+            set_limits(doc, unit, channel, {"volts": 1.0})
+        assert f"{unit} {channel}" in str(refused.value)
+
+
+def test_set_wiring_edits_in_place():
+    """Wiring is edited on its line, a channel without wiring gets a key, a unit
+    without a wiring table gets one, and the text is escaped: it adds no key."""
+    text = UNIT + '\n[units.supply.wiring]\nCH1 = "10 Ω load"   # measured\n'
+    doc = tomlkit.parse(text)
+    set_wiring(doc, "supply", "CH1", "12 V motor driver board")
+    set_wiring(doc, "supply", "CH2", 'scope "CH2" \\ x\nCH3 = "added"')
+    after = tomlkit.dumps(doc)
+    assert changed_lines(text, after) == [
+        '-CH1 = "10 Ω load"   # measured',
+        '+CH1 = "12 V motor driver board"   # measured',
+        '+CH2 = "scope \\"CH2\\" \\\\ x\\nCH3 = \\"added\\""',
+    ]
+    assert tomllib.loads(after)["units"]["supply"]["wiring"] == {
+        "CH1": "12 V motor driver board",
+        "CH2": 'scope "CH2" \\ x\nCH3 = "added"',
+    }
+
+    bare = tomlkit.parse(UNIT)
+    set_wiring(bare, "supply", "CH3", "nothing")
+    assert tomllib.loads(tomlkit.dumps(bare))["units"]["supply"]["wiring"] == {
+        "CH3": "nothing"
+    }
+    with pytest.raises(BenchFileRefused):
+        set_wiring(bare, "meter", "CH1", "nothing")
+
+    inline = '[units]\nsupply = { wiring_date = 2026-12-09, driver = "keithley2230" }\n'
+    doc = tomlkit.parse(inline)
+    set_wiring(doc, "supply", "CH1", "nothing")
+    after = tomlkit.dumps(doc)
+    assert tomllib.loads(after)["units"]["supply"]["wiring"] == {"CH1": "nothing"}
+    assert after.endswith(' wiring = {CH1 = "nothing"} }\n')
+
+
+# Hand edits and the hash
+
+
+def test_refuses_a_changed_file(tmp_path):
+    """Design §8: a hand edit since the service loaded the file refuses every
+    change through Beamfind until a restart loads it."""
+    path = write_bench(tmp_path)
+    bench_file = make_bench_file(path, tmp_path)
+    assert bench_file.unchanged()
+    hand_edited = path.read_text().replace("volts = 6.0", "volts = 7.0")
+    path.write_text(hand_edited)
+
+    assert not bench_file.unchanged()
+    with pytest.raises(BenchFileChanged) as refused:
+        prepare(bench_file)
+    assert str(path) in str(refused.value)
+    assert "beamfind restart" in str(refused.value)
+    assert path.read_text() == hand_edited
+    assert beside(path) == ["bench.toml"]
+
+
+def test_refuses_until_loaded(tmp_path):
+    """A writer that was never told what the service loaded knows nothing to
+    compare with, so it refuses."""
+    path = write_bench(tmp_path)
+    bench_file = BenchFile(
+        path,
+        tmp_path / "state",
+        check=partial(check_bench, drivers_dir=tmp_path / "instruments"),
+        wall=lambda: WALL,
+    )
+    assert not bench_file.unchanged()
+    with pytest.raises(BenchFileChanged):
+        prepare(bench_file)
+
+
+@pytest.mark.parametrize(
+    "when", ["after prepare", "inside check", "while the new file is written"]
+)
+def test_hash_rechecked_just_before_the_rename(tmp_path, monkeypatch, when):
+    """Design §8: the file's hash on disk is checked again under the file lock
+    just before the rename, so a hand edit made at any point is kept."""
+    path = write_bench(tmp_path)
+    hand_edited = path.read_text().replace("volts = 6.0", "volts = 7.0")
+
+    def check(candidate: Path) -> BenchConfig:
+        checked = check_bench(candidate, drivers_dir=tmp_path / "instruments")
+        if when == "inside check":
+            path.write_text(hand_edited)
+        return checked
+
+    bench_file = make_bench_file(path, tmp_path, check=check)
+    candidate = prepare(bench_file)
+    if when == "after prepare":
+        path.write_text(hand_edited)
+    elif when == "while the new file is written":
+        real_fsync = os.fsync
+
+        def fsync(fd: int) -> None:
+            real_fsync(fd)
+            # The new file is beside the bench file: edit the bench file by hand
+            # once it is there.
+            if beside(path) != ["bench.toml"] and path.read_text() != hand_edited:
+                path.write_text(hand_edited)
+
+        monkeypatch.setattr(os, "fsync", fsync)
+
+    with pytest.raises(BenchFileChanged):
+        bench_file.commit(candidate, OP_ID, publish=ignore)
+    assert path.read_text() == hand_edited
+    assert beside(path) == ["bench.toml"]
+    assert history(tmp_path) == []
+    assert not bench_file.unchanged()
+
+
+def test_a_candidate_from_before_another_write_is_refused(tmp_path):
+    """Two changes prepared from one file (two units, say): once one is written,
+    the other was checked against bytes that are gone, so it is refused."""
+    path = write_bench(tmp_path)
+    bench_file = make_bench_file(path, tmp_path)
+
+    def lower_ch2(doc):
+        set_limits(doc, "supply", "CH2", {"volts": 3.0})
+
+    first, second = prepare(bench_file), prepare(bench_file, lower_ch2)
+    bench_file.commit(first, OP_ID, publish=ignore)
+    with pytest.raises(BenchFileChanged) as refused:
+        bench_file.commit(
+            second, "019b1c2e-4f5a-7b6c-8d7e-0f1a2b3c4d5f", publish=ignore
+        )
+    assert "make the change again" in str(refused.value)
+    assert path.read_bytes() == first.text
+    assert history(tmp_path) == [HISTORY_NAME]
+    assert beside(path) == ["bench.toml"]
+    assert bench_file.unchanged()
+
+
+def test_symlink_retarget_refused(tmp_path):
+    """A bench file that is a symbolic link, pointed at another file (even one with
+    the same bytes) after prepare: the change is refused and neither file is
+    touched."""
+    real = tmp_path / "real"
+    real.mkdir()
+    first = write_bench(tmp_path).rename(real / "first.toml")
+    second = real / "second.toml"
+    second.write_bytes(first.read_bytes())
+    path = tmp_path / "config" / "bench.toml"
+    path.symlink_to(first)
+    original = first.read_bytes()
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+
+    path.unlink()
+    path.symlink_to(second)
+    with pytest.raises(BenchFileChanged):
+        bench_file.commit(candidate, OP_ID, publish=ignore)
+    assert first.read_bytes() == second.read_bytes() == original
+    assert sorted(p.name for p in real.iterdir()) == ["first.toml", "second.toml"]
+    assert not bench_file.unchanged()
+
+
+# Checking the candidate
+
+
+def test_failing_candidate_never_written(tmp_path):
+    """A candidate that would fail beamfindd --check (CH1 above its 30 V rating) is
+    refused, naming the field and the bench file, and nothing is written."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    checked = []
+
+    def check(candidate: Path) -> BenchConfig:
+        checked.append(candidate)
+        return check_bench(candidate, drivers_dir=tmp_path / "instruments")
+
+    bench_file = make_bench_file(path, tmp_path, check=check)
+
+    def too_high(doc):
+        set_limits(doc, "supply", "CH1", {"volts": 99.0})
+
+    with pytest.raises(BenchFileRefused) as refused:
+        prepare(bench_file, too_high)
+    message = str(refused.value)
+    assert "CH1" in message
+    assert "99" in message
+    assert str(path) in message
+    [candidate] = checked
+    assert candidate.parent == path.parent  # beside the bench file
+    assert str(candidate) not in message
+    assert path.read_bytes() == original
+    assert beside(path) == ["bench.toml"]
+    assert bench_file.unchanged()
+
+
+def test_allowed_compares_with_the_config_in_force(tmp_path):
+    """``allowed`` is given the configuration in memory, never one re-read from
+    disk, and the checked candidate; a reason from it refuses."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    bench_file = make_bench_file(path, tmp_path)
+    in_force = load_bench(path)
+    seen = []
+
+    def allowed(before: BenchConfig, after: BenchConfig) -> str | None:
+        seen.append((before, after))
+        return None
+
+    candidate = bench_file.prepare(
+        "limits_lower", lower_ch1, in_force=in_force, allowed=allowed
+    )
+    assert len(seen) == 1
+    assert seen[0][0] is in_force
+    assert seen[0][1] is candidate.config
+
+    def refuse(before: BenchConfig, after: BenchConfig) -> str | None:
+        return "only CH2 may change"
+
+    with pytest.raises(BenchFileRefused, match="^only CH2 may change$"):
+        bench_file.prepare("limits_lower", lower_ch1, in_force=in_force, allowed=refuse)
+    assert path.read_bytes() == original
+    assert beside(path) == ["bench.toml"]
+
+
+def test_candidate_carries_what_will_be_written(tmp_path):
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    assert candidate.operation == "limits_lower"
+    assert candidate.sha256_before == sha256(original)
+    assert candidate.sha256_after == sha256(candidate.text)
+    assert limits(candidate.text.decode())["CH1"]["volts"] == 5.0
+    assert candidate.config.state_dir == tmp_path / "state"
+    assert path.read_bytes() == original  # prepare writes nothing
+
+
+def test_check_bench_takes_the_services_drivers_dir(tmp_path):
+    """The candidate is checked with the service's drivers folder, never one beside
+    the candidate's own path (a temporary file beside a symbolic link's target)."""
+    services = tmp_path / "config" / "instruments"
+    services.mkdir(parents=True)
+    (services / "bench2230.py").write_text(DROP_IN)
+    candidate = tmp_path / "elsewhere" / "bench.toml"
+    candidate.parent.mkdir()
+    body = EXAMPLE.read_text().replace(
+        'driver = "keithley2230"', 'driver = "dropin2230"'
+    )
+    candidate.write_text(f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n{body}")
+
+    checked = check_bench(candidate, drivers_dir=services)
+    assert checked.units["supply"].driver == "dropin2230"
+    with pytest.raises(ConfigError, match="'dropin2230'"):
+        check_bench(candidate, drivers_dir=candidate.parent / "instruments")
+
+
+def test_load_bench_bytes_returns_what_it_parsed(tmp_path, monkeypatch):
+    """The bytes returned are the ones parsed, from one read: the file is rewritten
+    right after the first read, so a second read would return other bytes."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    rewritten = original.replace(b"volts = 6.0", b"volts = 7.0")
+    real_read_bytes = Path.read_bytes
+    reads = []
+
+    def read_bytes(self: Path) -> bytes:
+        data = real_read_bytes(self)
+        if self == path:
+            reads.append(data)
+            path.write_bytes(rewritten)
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    config, raw = load_bench_bytes(path)
+    monkeypatch.undo()
+
+    assert raw == original
+    copy = tmp_path / "copy.toml"
+    copy.write_bytes(original)
+    assert config == load_bench(copy)
+    assert len(reads) == 1
+
+
+# Committing
+
+
+def test_written_hash_is_recorded(tmp_path):
+    """After its own write the service's file is the new one: unchanged() holds,
+    and the next change goes ahead from it."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    published = []
+
+    written = bench_file.commit(candidate, OP_ID, publish=published.append)
+
+    assert path.read_bytes() == candidate.text
+    assert written.sha256_before == sha256(original)
+    assert written.sha256_after == sha256(path.read_bytes())
+    assert written.config is candidate.config
+    assert published == [candidate.config]
+    assert written.history == tmp_path / "state" / "bench-history" / HISTORY_NAME
+    assert bench_file.unchanged()
+
+    def raise_ch2(doc):
+        set_limits(doc, "supply", "CH2", {"volts": 9.0})
+
+    second = bench_file.commit(
+        prepare(bench_file, raise_ch2),
+        "019b1c2e-4f5a-7b6c-8d7e-0f1a2b3c4d5f",
+        publish=ignore,
+    )
+    assert second.sha256_before == written.sha256_after
+    assert limits(path.read_text())["CH1"]["volts"] == 5.0
+    assert limits(path.read_text())["CH2"]["volts"] == 9.0
+
+
+def test_on_rename_and_publish_run_after_the_rename(tmp_path):
+    path = write_bench(tmp_path)
+    events = []
+    bench_file = make_bench_file(
+        path,
+        tmp_path,
+        on_rename=lambda op_id: events.append(("renamed", op_id, path.read_bytes())),
+    )
+    candidate = prepare(bench_file)
+
+    def publish(config: BenchConfig) -> None:
+        events.append(("published", config, path.read_bytes()))
+
+    bench_file.commit(candidate, OP_ID, publish=publish)
+    assert events == [
+        ("renamed", OP_ID, candidate.text),
+        ("published", candidate.config, candidate.text),
+    ]
+
+
+def test_symlink_is_written_through(tmp_path):
+    """Design §8: a bench file that is a symbolic link stays one; its target gets
+    the new text."""
+    real = tmp_path / "real"
+    real.mkdir()
+    target = write_bench(tmp_path).rename(real / "bench.toml")
+    path = tmp_path / "config" / "bench.toml"
+    path.symlink_to(target)
+    checked = []
+
+    def check(candidate: Path) -> BenchConfig:
+        checked.append(candidate.parent)
+        return check_bench(candidate, drivers_dir=tmp_path / "instruments")
+
+    bench_file = make_bench_file(path, tmp_path, check=check)
+    candidate = prepare(bench_file)
+    assert checked == [real]  # checked beside the target, not the link
+
+    bench_file.commit(candidate, OP_ID, publish=ignore)
+    assert path.is_symlink()
+    assert path.readlink() == target
+    assert target.read_bytes() == candidate.text
+    assert sorted(p.name for p in real.iterdir()) == ["bench.toml"]
+    assert beside(path) == ["bench.toml"]
+    assert bench_file.unchanged()
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604])
+def test_mode_is_kept(tmp_path, mode):
+    path = write_bench(tmp_path)
+    path.chmod(mode)
+    bench_file = make_bench_file(path, tmp_path)
+    bench_file.commit(prepare(bench_file), OP_ID, publish=ignore)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+
+
+def test_history_is_a_copy(tmp_path, monkeypatch):
+    """Review Focus 4: the previous bytes land in bench-history, named by time and
+    operation ID with no colons, mode 0600, by a copy: a rename into the state
+    directory, which may be on another filesystem, fails."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    state = tmp_path / "state"
+    real_replace = os.replace
+
+    def replace(src, dst, **kwargs) -> None:
+        if any(Path(p).is_relative_to(state) for p in (src, dst)):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    written = bench_file.commit(candidate, OP_ID, publish=ignore)
+
+    assert history(tmp_path) == [HISTORY_NAME]
+    assert ":" not in HISTORY_NAME
+    assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f-]+\.toml", HISTORY_NAME)
+    assert written.history.read_bytes() == original
+    assert stat.S_IMODE(written.history.stat().st_mode) == 0o600
+    assert path.read_bytes() == candidate.text
+
+
+def test_an_op_id_that_isnt_a_file_name_is_refused(tmp_path):
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    for op_id in ("../escape", "a:b", ""):
+        with pytest.raises(ValueError):
+            bench_file.commit(candidate, op_id, publish=ignore)
+    assert path.read_bytes() == original
+    assert history(tmp_path) == []
+
+
+def test_durable(tmp_path, monkeypatch):
+    """Design §8: the new file is synced before the rename, and the folder after
+    it."""
+    path = write_bench(tmp_path)
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        info = os.fstat(fd)
+        events.append(("fsync", info.st_dev, info.st_ino))
+        real_fsync(fd)
+
+    def replace(src, dst, **kwargs) -> None:
+        events.append(("replace", Path(dst)))
+        real_replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    bench_file.commit(candidate, OP_ID, publish=ignore)
+
+    new_file, folder = path.stat(), path.parent.stat()
+    renamed = events.index(("replace", path))
+    synced_file = events.index(("fsync", new_file.st_dev, new_file.st_ino))
+    synced_folder = events.index(("fsync", folder.st_dev, folder.st_ino))
+    assert synced_file < renamed < synced_folder
+
+
+@pytest.mark.parametrize("failing", ["the folder's sync", "publish"])
+def test_after_the_rename_failures_are_reported(tmp_path, monkeypatch, failing):
+    """Once the rename has happened, any later failure is RenamedButUnfinished
+    (the caller freezes the service), and the new file stays in place."""
+    path = write_bench(tmp_path)
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    publish = ignore
+    if failing == "publish":
+
+        def publish(config: BenchConfig) -> None:
+            raise RuntimeError("publish failed")
+
+    else:
+        real_fsync = os.fsync
+        folder = path.parent.stat()
+
+        def fsync(fd: int) -> None:
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) == (folder.st_dev, folder.st_ino):
+                raise OSError(errno.EIO, "Input/output error")
+            real_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", fsync)
+
+    with pytest.raises(RenamedButUnfinished):
+        bench_file.commit(candidate, OP_ID, publish=publish)
+    assert path.read_bytes() == candidate.text
+    assert beside(path) == ["bench.toml"]
+
+
+@pytest.mark.parametrize(
+    ("hook", "at_the_kill"),
+    [("kill_before_rename", "old"), ("kill_after_rename", "new")],
+)
+def test_kill_hooks_kill_at_the_rename(tmp_path, monkeypatch, hook, at_the_kill):
+    """The test-only hooks send this process SIGKILL just before the rename, or
+    just after it."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    bench_file = make_bench_file(path, tmp_path, **{hook: True})
+    candidate = prepare(bench_file)
+    kills = []
+
+    def kill(pid: int, signum: int) -> None:
+        kills.append((pid, signum, path.read_bytes()))
+        raise Killed
+
+    monkeypatch.setattr(os, "kill", kill)
+    with pytest.raises(Killed):
+        bench_file.commit(candidate, OP_ID, publish=ignore)
+    expected = original if at_the_kill == "old" else candidate.text
+    assert kills == [(os.getpid(), signal.SIGKILL, expected)]
+
+
+def test_no_kill_without_the_hooks(tmp_path, monkeypatch):
+    path = write_bench(tmp_path)
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    monkeypatch.setattr(os, "kill", lambda pid, signum: pytest.fail("killed"))
+    bench_file.commit(candidate, OP_ID, publish=ignore)
+    assert path.read_bytes() == candidate.text
