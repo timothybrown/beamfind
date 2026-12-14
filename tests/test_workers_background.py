@@ -288,8 +288,9 @@ async def test_background_stops_when_fn_returns_false(make_rig, ending):
 
 @pytest.mark.parametrize("event", ["generation", "escalation", "recovery"])
 async def test_background_dropped_on_generation_and_quarantine(make_rig, event):
-    """A new connection generation drops the schedule, even with the unit OK (a
-    bench_safe that reopened a stale connection); so does a quarantine, even one a
+    """A new connection generation drops the schedule as it opens, even with the
+    unit OK (a bench_safe that reopened a stale connection); so does a quarantine,
+    even one a
     verified off ends on the same connection (bench_safe's escalation), and one
     recovery decides."""
     rig = make_rig()
@@ -303,13 +304,10 @@ async def test_background_dropped_on_generation_and_quarantine(make_rig, event):
         rig.device.gone = True  # unplugged and plugged back in: the descriptor is stale
         rig.device.gone = False
         assert (await rig.safe(turning_off)).value == "off"  # reopened once
-        calls = len(rig.driver.calls)
-        await rig.run(lambda ctx: None)  # on_connect, on the new connection
-        assert "on_connect" in rig.driver.calls[calls:]
         assert state.health is Health.OK and state.generation == generation + 1
-        assert rig.worker.background_scheduled(KEY)  # until it would run again
-        rig.clock.now += 0.25
-        await wait_until(dropped(rig))
+        # Dropped as the new connection opened, before anything else ran.
+        assert not rig.worker.background_scheduled(KEY)
+        await rig.run(lambda ctx: None)  # on_connect, on the new connection
     elif event == "escalation":
         during = Poller(rig)
 
@@ -698,6 +696,7 @@ async def test_the_queue_wait_is_the_hand_back_poll_or_the_next_item_due(make_ri
 
 # How each way the worker drops a schedule begins its reason.
 DROP_REASONS = {
+    "generation": "a new connection was opened",
     "health": "supply is quarantined",
     "drain": "the service is restarting",
     "not-ready": "the unit isn't open, identified, set up and OK",
@@ -733,7 +732,11 @@ async def test_on_drop_is_called_once_for_each_drop(make_rig, reason):
     rig.worker.schedule_background(
         KEY, poll, interval_s=0.25, deadline_s=2.0, on_drop=drops
     )
-    if reason == "health":
+    if reason == "generation":
+        rig.device.gone = True  # unplugged and plugged back in
+        rig.device.gone = False
+        assert (await rig.safe(turning_off)).value == "off"  # reopened once
+    elif reason == "health":
         await rig.quarantine()
     elif reason == "drain":
         rig.worker.drain()

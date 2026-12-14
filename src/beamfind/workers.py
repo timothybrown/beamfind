@@ -96,10 +96,11 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   opens, identifies, runs on_connect or reopens: it runs only on the connection it
   was scheduled on, open, identified, set up and OK, and otherwise its schedule is
   dropped. The schedule also ends when its sequence returns anything but True or
-  meets a fault, on ``cancel_background``, on a drain and on any health but OK.
-  Each schedule the worker drops (not one its sequence stops or its owner
-  cancels) is reported to its ``on_drop``, on the worker's thread. Ambiguous I/O
-  in it, ``ctx.poison`` included, goes to ``driver.recover`` as in any item.
+  meets a fault, on ``cancel_background``, on a drain, as a new connection opens,
+  and on any health but OK. Each schedule the worker drops (not one its sequence
+  stops or its owner cancels) is reported to its ``on_drop``, on the worker's
+  thread. Ambiguous I/O in it, ``ctx.poison`` included, goes to
+  ``driver.recover`` as in any item.
 """
 
 import asyncio
@@ -1381,7 +1382,8 @@ class InstrumentWorker:
         schedule is dropped. A unit that isn't OK, or a worker draining or stopped,
         drops it here. It is dropped too when ``fn`` returns anything but True,
         raises or meets a fault (ambiguous I/O, which goes to ``driver.recover`` as
-        in any item, or a lost device), on a drain, and on any health but OK.
+        in any item, or a lost device), on a drain, as a new connection opens, and
+        on any health but OK.
 
         Whenever the worker drops the schedule, here included, ``on_drop`` is called
         with a short reason, once, on the worker's thread; a failure in it is
@@ -2349,6 +2351,7 @@ class InstrumentWorker:
         state.off_verified = False
         state.turned_on_by = {}
         with self._lock:
+            self._drop_background("a new connection was opened")
             self.state.generation += 1
             generation = self.state.generation
             self.state.connection_notes = []
