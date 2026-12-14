@@ -854,6 +854,10 @@ class _ClearWitness:
     emergency_off begin. Never from what the driver or the worker recorded (an off
     check's verdict, the identity record, the mode they hold).
 
+    - **Replies:** each reply answers the query the sim queued it for, in order,
+      joined across its transfers up to its end of message. A clear or a new USB
+      connection (a power cycle, a replug) drops every reply queued, one part sent
+      included; a reopen on the same connection drops none.
     - **Identity:** the latest ``*IDN?`` the sim received on the connection open
       now, once its whole reply has gone out (to its end of message), if it is no
       longer than ``*IDN?``'s catalog cap with its newline, has four fields, names
@@ -891,7 +895,8 @@ class _ClearWitness:
         self.signed: tuple[object, int] | None = None  # the framing that saw a sign
         self.receiving: _Sent | None = None
         self.awaiting: list[_Sent] = []  # each reply the sim has queued, in order
-        self.chunks: list[bytes] = []
+        self.chunks: list[bytes] = []  # what has gone out of the oldest, so far
+        self.connection: int | None = None  # the sim's USB connection they were on
 
     # Hooks: the sim receives a message, queues its reply, sends a reply, clears
 
@@ -900,8 +905,10 @@ class _ClearWitness:
         original_handle = sim.handle
         original_execute = sim._execute
         original_transfer = sim.next_transfer
+        self.connection = sim.connection
 
         def handle(message: bytes) -> None:
+            self._on_connection()
             self.received(message.decode("latin-1").removesuffix("\n"))
             original_handle(message)
 
@@ -913,14 +920,16 @@ class _ClearWitness:
                 self.awaiting.append(sent)
 
         def transfer(max_len: int) -> tuple[bytes, bool] | None:
+            self._on_connection()
             queued = len(sim._replies)
             result = original_transfer(max_len)
             if result is None:
                 return result
             self.chunks.append(result[0])
             if result[1]:
-                # The sim drops its queued replies wholesale (a clear, a power
-                # cycle): the reply that went out is the oldest it still held.
+                # Should the sim have dropped replies some other way than a
+                # clear or a new connection, the one that went out is the
+                # oldest it still held.
                 del self.awaiting[: max(0, len(self.awaiting) - queued)]
                 data, self.chunks = b"".join(self.chunks), []
                 if self.awaiting:
@@ -934,6 +943,18 @@ class _ClearWitness:
     def cleared(self) -> None:
         """A clear drops every queued reply."""
         self.awaiting, self.chunks = [], []
+
+    def _on_connection(self) -> None:
+        """A new USB connection (a power cycle, a replug) drops every reply the sim
+        had queued, one part sent included, as a clear does, and no message on it
+        follows one on the old: what the witness held for them goes, before the sim
+        receives or sends anything on the new one. A reopen on the same connection
+        drops nothing (the kernel keeps a device's replies across descriptors), so
+        each reply keeps its query across it."""
+        connection = self.bench.sim.connection
+        if connection != self.connection:
+            self.connection = connection
+            self.awaiting, self.chunks, self.history = [], [], []
 
     def mode_ended(self) -> None:
         """end_write or emergency_off begins: each drops the mode evidence first."""
@@ -3978,6 +3999,98 @@ def test_a_later_idn_reply_the_worker_refuses_withdraws_the_identity(
         assert bench.sim.clear_log == []
     finally:
         bench.teardown()
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("interruption", ["a power cycle", "a replug"])
+def test_a_new_connection_drops_a_reply_part_sent(monkeypatch, machine, interruption):
+    """A new USB connection drops whatever reply the sim was still sending, and so
+    does the witness's reply assembly: a direct ``*IDN?`` whose reply runs past the
+    cap is cut off by a power cycle or a replug just after its first transfer,
+    which ends without an end of message. On the new connection the worker accepts
+    a fresh ``*IDN?``, and so does the witness; recovery's clear for a reply lost
+    with the holder live, in independent mode, then passes rule 8."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        sim = bench.sim
+        firmware = sim.firmware
+        head = len(f"Keithley instruments, {sim.model}, {sim.serial}, \n")
+        sim.firmware = "1." + "0" * (IDN_CAP + 40 - head - 2)
+        transfer = sim.next_transfer
+        cut: list[bytes] = []
+
+        def cut_off(max_len: int) -> tuple[bytes, bool] | None:
+            result = transfer(max_len)
+            if result is not None and not result[1] and not cut:
+                cut.append(result[0])
+                if interruption == "a power cycle":
+                    sim.power_cycle()
+                else:
+                    sim.gone = True
+            return result
+
+        bench._begin(f"command_query *IDN?, cut off by {interruption}", fault=True)
+        generation = bench.worker.state.generation
+        with patch.object(sim, "next_transfer", cut_off):
+            result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        sim.firmware, sim.gone = firmware, False
+        assert result.is_error, result.content
+        assert cut and sim.clear_log == []
+        bench._reconnect(generation)
+        bench._end_step()
+        assert bench.worker.state.identity is not None
+        identity = SIM_MODELS[bench.LAYOUT.name]
+        assert bench.witness.evidence(None, False).identity == identity
+        clears = len(sim.clear_log)
+        bench.live_recovery_with_mode("NONE")
+        bench._end_step()
+        assert len(sim.clear_log) == clears + 1
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("between", ["a power cycle", "a replug", "a reopen"])
+def test_the_witness_keeps_each_reply_with_its_query_as_the_sim_does(between):
+    """Each reply goes with the query the sim queued it for, as long as the sim
+    holds it: the first transfer of an ``*IDN?`` reply past the cap goes out, then
+    the connection opens again and a fresh ``*IDN?`` is answered. A power cycle or a
+    replug drops the rest of the old reply, so the fresh one comes alone; a reopen
+    on the same USB connection drops nothing, so the rest comes first and answers
+    the old ``*IDN?``. Either way the fresh reply names the identity."""
+    clock = FakeClock()
+    sim = Sim2230(clock=clock.monotonic, serial="1234567")
+    bench = SimpleNamespace(
+        LAYOUT=LAYOUT_2230,
+        serial="1234567",
+        opens=1,
+        framings_begun=1,
+        framing_ctx=object(),
+        sim=sim,
+    )
+    witness = _ClearWitness(bench)
+    witness.install()
+    firmware = sim.firmware
+    sim.firmware = "1." + "0" * (IDN_CAP + 40 - len(_idn("1.")))
+    sim.handle(b"*IDN?\n")
+    clock.now += 1.0
+    data, eom = sim.next_transfer(IDN_CAP + 1)
+    assert not eom and len(data) == IDN_CAP + 1
+    sim.firmware = firmware
+    if between == "a power cycle":
+        sim.power_cycle()
+    elif between == "a replug":
+        sim.gone = True
+        sim.gone = False
+    bench.opens += 1
+    sim.handle(b"*IDN?\n")
+    clock.now += 1.0
+    replies: list[bytes] = []
+    while (transfer := sim.next_transfer(IDN_CAP + 1)) is not None:
+        replies.append(transfer[0])
+    assert (len(replies) == 2) is (between == "a reopen")
+    assert replies[-1] == _idn()
+    assert witness.evidence(None, False).identity == ("2230-30-1", "1.15-1.03")
 
 
 @NO_APPROVAL_MACHINES
