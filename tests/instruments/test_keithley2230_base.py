@@ -401,20 +401,42 @@ def test_no_text_promises_power_up_off(unit_config):
     assert found == []
 
 
-def test_the_readme_says_the_output_key_toggles():
-    """The panel's Output key toggles the master (the simulator's
-    panel_press_output; Keithley Series 2200 user manual, p. 16), so pressing it
-    with every output already off turns on every enabled channel, as after a
-    timer's expiry or a Beamfind turn-off, which leave the enables set. Every
-    README line that tells the reader to press Output says that it toggles."""
+def readme_passages() -> list[str]:
+    """The README's paragraphs and list items, each joined into one string."""
+    readme = Path(__file__).resolve().parents[2] / "README.md"
+    passages: list[str] = []
+    current: list[str] = []
+    for line in readme.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or re.match(r"\s*(?:[-*]|\d+\.)\s", line):
+            if current:
+                passages.append(" ".join(current))
+            current = []
+        if line.strip():
+            current.append(line.strip())
+    if current:
+        passages.append(" ".join(current))
+    return passages
+
+
+def test_the_readme_stop_action_is_menu_then_a_lit_output():
+    """The stop action at the panel, in the order the owner set. In REM the panel
+    ignores every key but Menu, so Menu comes first. The Output key turns every
+    enabled channel on or off together (Keithley Series 2200 user manual, p. 7):
+    it toggles, so pressing it with the outputs off, as after a timer's expiry or
+    a Beamfind turn-off, which leave the enables set, turns them on. Every README
+    passage that tells the reader to press Output names the REM and Menu step
+    before it, and says that the key toggles or to press it only while lit."""
     press_output = re.compile(
         r"(?i:\bpress(?:es|ed|ing)?\b)[^.]*?\bOutput\b(?!\**\s+Recall)"
     )
-    readme = Path(__file__).resolve().parents[2] / "README.md"
-    lines = readme.read_text(encoding="utf-8").splitlines()
-    told = [line for line in lines if press_output.search(line)]
+    menu_first = re.compile(r"\bREM\b[^.]*\bMenu\b")
+    told = [p for p in readme_passages() if press_output.search(p)]
     assert len(told) >= 2  # the stop action, in "Read this first" and the rules
-    assert [line for line in told if "toggle" not in line] == []
+    for passage in told:
+        press = press_output.search(passage)
+        menu = menu_first.search(passage)
+        assert menu is not None and menu.start() < press.start(), passage
+        assert "toggle" in passage or re.search(r"\blit\b", passage), passage
 
 
 def test_the_output_recall_note(unit_config):
