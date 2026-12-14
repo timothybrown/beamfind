@@ -1588,8 +1588,9 @@ class Keithley2230(Driver):
         got = reply.strip()
         self._selected = got if got in self.layout.channels else None
         if got != channel:
-            # R73: in remote a selection always takes (in a paired mode CH2's is
-            # ignored, but then there is no R67 evidence to drop).
+            # R73: in remote a selection always takes. In a paired mode CH2's is
+            # ignored: there is no R67 evidence to drop then, but this still
+            # withholds recover's off licence until a remote proof passes again.
             self._saw_local(ctx)
             raise ToolError(
                 f"{NO_SELECTION}: INSTRUMENT:SELECT? read {reply!r} after INSTRUMENT:"
