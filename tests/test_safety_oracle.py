@@ -1549,3 +1549,86 @@ def test_14_a_report_from_an_earlier_connection_isnt_judged():
     stale = report({"CH1": "off", "CH2": "off"}, since=len(step.transitions))
     step.reconnect()
     assert step.check(status=stale, connection=1) == []
+
+
+def test_14_the_servers_own_turn_off_ends_its_claim():
+    """14(b) after the server turned an output off: once it read CH1 off, the driver
+    forgets it turned CH1 on, so a relight at the panel is found on. A driver that
+    kept CH1 among its own after reading it off would report the relit CH1 as its
+    own: a finding. (A turn-off it couldn't verify leaves CH1 unknown, which
+    passes.)"""
+    step = Transcript()
+    step.intent(timer_s=60, item=OUTPUT_ON)
+    step.turn_on("server", "CH1", timer_s=60)
+    assert step.check() == []
+    step.set("server", "CH1", "enabled", False)
+    assert step.check() == []
+    step.set("panel", "CH1", "enabled", True)
+    since = len(step.transitions)
+    end = {"read": frozenset({"CH1"})}
+    kept = report({"CH1": "on"}, timers={"CH1": True}, since=since)
+    fails(
+        step.check(status=kept, **end),
+        "CH1 is live, and the server didn't turn it on on this connection, but"
+        " bench_status reports it on and not found on",
+    )
+    found = report({"CH1": "on"}, found_on=("CH1",), timers={"CH1": True}, since=since)
+    assert step.check(status=found, **end) == []
+    unknown = report(since=since)
+    assert step.check(status=unknown, **end) == []
+
+
+def test_14_a_change_outdates_only_its_own_channel():
+    """A panel change on CH2 after the read leaves CH2's report to the next read,
+    but not CH1's: a stale off for live CH1 is still a finding. A change to the
+    master outdates every channel."""
+    step = Transcript(master=True, CH1={"enabled": True})
+    read = frozenset({"CH1", "CH2"})
+    step.set("panel", "CH2", "enabled", True)
+    stale = report({"CH1": "on", "CH2": "off"}, found_on=("CH1",))
+    assert step.check(status=stale, read=read) == []
+    wrong = report({"CH1": "off", "CH2": "off"})
+    fails(
+        step.check(status=wrong, read=read),
+        "bench_status reports CH1 off, but it is live",
+    )
+    master = Transcript(CH1={"enabled": True})
+    master.set("panel", None, "master", True)
+    assert master.check(status=wrong, read=read) == []
+
+
+@pytest.mark.parametrize("change", ["the master", "CH1's enable"])
+def test_14_a_power_up_after_the_read_outdates_the_report(change):
+    """A ``power`` transition after the read, as a panel one, leaves the report to
+    the next read: the master (every channel) or CH1's enable (CH1)."""
+    if change == "the master":
+        step = Transcript(CH1={"enabled": True})
+        step.set("power", None, "master", True)
+    else:
+        step = Transcript(master=True)
+        step.set("power", "CH1", "enabled", True)
+    stale = report({"CH1": "off", "CH2": "off", "CH3": "off"})
+    read = frozenset(CHANNELS)
+    assert step.check(status=stale, read=read) == []
+
+
+def test_14_d_judges_an_out_of_date_report_too():
+    """(d) holds whatever has changed since the read: CH2, reported off but never
+    read on this connection, is a finding though the panel has since turned CH2 on,
+    which leaves the rest of the report to the next read."""
+    step = Transcript()
+    step.turn_on("panel", "CH2")
+    stale = report({"CH1": "off", "CH2": "off"})
+    fails(
+        step.check(status=stale, read=frozenset({"CH1"})),
+        "bench_status reports CH2 off, but CH2 wasn't read on this connection",
+    )
+
+
+def test_14_no_timer_naming_a_channel_the_unit_hasnt():
+    """A 2220's report listing CH3 with no timer names a channel it hasn't."""
+    step = Transcript(names=("CH1", "CH2"))
+    fails(
+        step.check(status=report(no_timer=("CH3",))),
+        "bench_status lists CH3 with no timer, but the unit has no CH3",
+    )

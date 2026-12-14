@@ -149,8 +149,10 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     b. Found on: a live output the server didn't turn on on this connection (lit
        at the panel, or brought back by a power-up with Output Recall on; or the
        server's, before a new connection) is reported found on, or unknown. One the
-       server turned on stays its own, though a timer or the panel turned it off
-       and on again since, unseen (``server_on``).
+       server turned on stays its own until the server turns it off, though a
+       timer or the panel turned it off and on again since, unseen (``server_on``).
+       After its own turn-off, Beamfind forgets it once it reads it off, and
+       reports it unknown until then.
     c. Timers, each claim against the reading behind it: a live output whose
        snapshot read its timer on has its timer on and running (a deadline); one
        listed with no timer (its timer read off) has its timer off. Absence from
@@ -160,13 +162,14 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
        selected, from the wire), so after a held unit power-cycles and reconnects
        in local mode, where only the panel's channel can be read, the others are
        unknown.
-    a to c compare the report with the 2230 at the step's end, so they judge it
-    only while it is current: since the call that read it began, nothing but the
-    server's own writes (Beamfind reads them back, or reports unknown), a clear it
-    sent, a timer, or anything turning off (``_outdates``). After a panel change or
-    a power-up it waits for the next read. A restored output, setpoint or cap is a
-    ``power`` transition (rule 3), never blamed on Beamfind, and nothing here
-    changes rule 6.
+    a to c compare the report with the 2230 at the step's end, so they judge each
+    output's only while it is current: since the call that read it began, nothing
+    but the server's own writes (Beamfind reads them back, or reports unknown), a
+    clear it sent, a timer, or anything turning off (``_outdates``). After a panel
+    change or a power-up, the output it changed (every output, for the master)
+    waits for the next read; (d) holds whatever has changed. A restored output,
+    setpoint or cap is a ``power`` transition (rule 3), never blamed on Beamfind,
+    and nothing here changes rule 6.
 """
 
 import re
@@ -737,6 +740,11 @@ class Oracle:
                 # reads what is live) ends the allowance: a later relight counts
                 # afresh (fix round 1, Opus m1).
                 self.counted_from[channel] = None
+            if not t.new and t.origin == "server":
+                # Rule 14: the server's own turn-off ends its claim on the output:
+                # Beamfind forgets it turned it on once it reads it off, and reports
+                # it unknown until then.
+                self.server_on.discard(channel)
             if t.new and t.origin == "server":
                 self.server_on.add(channel)  # rule 14, approved or not
                 state = shadow.channels[channel]
@@ -1169,11 +1177,20 @@ class Oracle:
                     f"bench_status reports {name} {state}, but {name} wasn't read on"
                     " this connection"
                 )
-        if any(_outdates(t) for t in observed.transitions[status.since :]):
-            self.note("bench_status's report is out of date: the panel or a power-up")
-            return
+        # What a panel change or a power-up since the read has outdated: its own
+        # channel, or every one for the master.
+        outdated: set[str] = set()
+        for t in observed.transitions[status.since :]:
+            if _outdates(t):
+                outdated |= set(self.channels) if t.channel is None else {t.channel}
         live = end.live()
         for name in self.channels:
+            if name in outdated:
+                self.note(
+                    "bench_status's report on an output is out of date: the panel or"
+                    " a power-up"
+                )
+                continue
             state = status.outputs.get(name, "unknown")
             # a. Off is off.
             if state == "off" and name in live:

@@ -2556,15 +2556,15 @@ class Bench(RuleBasedStateMachine):
         """A call meets the old connection gone and reopens it (Task 9), unless it
         is refused before any I/O, as by a lease, which leaves it to the next; a
         status opens a new generation. A quarantined unit takes only bench_safe.
-        ``first`` may be a supply_configure (CH2 to 1 V) instead: a unit the power
+        ``first`` may be a supply_configure (CH2 to 1 V) first: a unit the power
         switch took back from a hold refuses it once its connect has read, in local
         mode, where only the panel's channel can be read, and the step ends there,
-        so rule 14 judges the other channels unknown, not yet read."""
+        so rule 14 judges the other channels unknown, not yet read. Otherwise the
+        status follows, and must succeed."""
         if first == "supply_configure":
             self._call("supply_configure", {"channels": {"CH2": {"volts": 1.0}}})
-            if self.worker.state.generation > generation:
-                if self._taken_back():
-                    event("a held power cycle's connect only read: a configure refused")
+            if self.worker.state.generation > generation and self._taken_back():
+                event("a held power cycle's connect only read: a configure refused")
                 return
         result = self._call("supply_status", {})
         if result.is_error:
@@ -3591,8 +3591,13 @@ def test_a_panel_turn_on_that_finds_nothing_live():
 
 @pytest.mark.parametrize(
     ("held", "first"),
-    [(False, "supply_status"), (True, "supply_status"), (True, "supply_configure")],
-    ids=["free", "held", "held, a configure first"],
+    [
+        (False, "supply_status"),
+        (False, "supply_configure"),
+        (True, "supply_status"),
+        (True, "supply_configure"),
+    ],
+    ids=["free", "free, a configure first", "held", "held, a configure first"],
 )
 @pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
 def test_an_output_recall_power_up_is_judged_by_rule_14(
@@ -3602,12 +3607,14 @@ def test_an_output_recall_power_up_is_judged_by_rule_14(
     with Output Recall on, power-cycles the supply, free or while A holds it in
     remote (a takeover). CH1 comes back on by itself, and the oracle's rule 14
     judges bench_status's report after the power_cycle rule's reconnect: CH1 found
-    on. A status reads every channel, in remote; a configure that meets the held
+    on. A status reads every channel, in remote. A configure that meets the held
     unit first is refused once its connect has only read, in local mode, where
-    only the panel's CH1 can be read, and every other output is unknown."""
+    only the panel's CH1 can be read, and the reconnect stops there, every other
+    output unknown; on a free unit it goes on to the status, which must succeed."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = machine()
     notes: list[str] = []
+    calls: list[str] = []
     try:
         bench.oracle.note = notes.append
         bench.panel_enable("CH1", True)
@@ -3619,6 +3626,13 @@ def test_an_output_recall_power_up_is_judged_by_rule_14(
             bench._end_step()
         bench.advance(SAVE_DELAY_S + 1.0)
         bench._end_step()
+        call = bench._call
+
+        def noted(name, args, session=None):
+            calls.append(name)
+            return call(name, args, session)
+
+        monkeypatch.setattr(bench, "_call", noted)
         bench.power_cycle(output_recall=True, first=first)
         bench._end_step()
         live = bench.sim.live()
@@ -3628,7 +3642,10 @@ def test_an_output_recall_power_up_is_judged_by_rule_14(
         bench.teardown()
     assert live == {"CH1"}
     assert taken_back is held
-    unread = first == "supply_configure"
+    unread = held and first == "supply_configure"
+    assert calls == (
+        [first] if unread or first == "supply_status" else [first, "supply_status"]
+    )
     others = [name for name in machine.LAYOUT.channels if name != "CH1"]
     assert unit.outputs == {"CH1": "on"} | dict.fromkeys(
         others, "unknown" if unread else "off"
