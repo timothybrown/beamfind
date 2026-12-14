@@ -24,6 +24,7 @@ from safety_oracle import (
     Oracle,
     Reentry,
     Shadow,
+    Status,
     Step,
     Wedge,
     grant_problem,
@@ -101,6 +102,8 @@ class Transcript:
         self.clear_evidence: list[ClearEvidence] = []
         self.wedges: list[Wedge] = []
         self.messages: list[str] = []
+        # The transition count at each new USB connection (a power cycle, a replug).
+        self.connections: list[int] = []
         self.order = itertools.count()
         self.step = Step(
             "synthetic", Health.OK, frozenset(self.enabled()), frozenset(self.live())
@@ -214,7 +217,13 @@ class Transcript:
             end=End(**state),
             commits=self.commits,
             panel_in_remote=frozenset(self.panel_in_remote),
+            connections=list(self.connections),
         )
+
+    def reconnect(self) -> None:
+        """A new USB connection from here (a power cycle, a replug): what the server
+        turns on from now is on it."""
+        self.connections.append(len(self.transitions))
 
     def check(self, **end: Any) -> list[str]:
         return self.oracle.check(self.observed(**end))
@@ -1331,3 +1340,212 @@ def test_a_message_that_arrives_as_a_step_is_judged_is_found_in_the_next():
     assert two.messages[-1] == "MEASURE:VOLTAGE? CH3"
     fails(two.check(), "'MEASURE:VOLTAGE? CH3'", "names CH3", "has only CH1 and CH2")
     assert two.check() == []
+
+
+# 14. What bench_status reports (Output Recall)
+
+
+def report(
+    outputs: dict[str, str] | None = None,
+    *,
+    found_on: tuple[str, ...] = (),
+    no_timer: tuple[str, ...] = (),
+    timers: dict[str, bool | None] | None = None,
+    since: int = 0,
+    connection: int = 0,
+) -> Status:
+    """bench_status's report on the unit: every output unknown and no timer read,
+    unless told otherwise; its snapshot read by a call that began when the sim had
+    recorded ``since`` transitions, on USB connection ``connection``."""
+    return Status(
+        outputs=dict.fromkeys(CHANNELS, "unknown") | (outputs or {}),
+        found_on=found_on,
+        no_timer=no_timer,
+        timers=timers or {},
+        since=since,
+        connection=connection,
+    )
+
+
+def test_14_a_report_that_agrees_with_the_2230_passes():
+    """Rule 14 (design §12): CH1 turned on at the panel, then read, reported on and
+    found on, its timer read on and running; CH2 read off; CH3 never read on this
+    connection, unknown."""
+    step = Transcript()
+    step.turn_on("panel", "CH1", timer_s=60)
+    status = report(
+        {"CH1": "on", "CH2": "off"},
+        found_on=("CH1",),
+        timers={"CH1": True, "CH2": False},
+        since=len(step.transitions),
+    )
+    assert step.check(status=status, read=frozenset({"CH1", "CH2"})) == []
+
+
+@pytest.mark.parametrize("origin", ["panel", "power"])
+def test_14_an_output_reported_off_that_is_live(origin):
+    """An output bench_status reports off is off: here CH1, lit at the panel or
+    brought back by a power-up with Output Recall on, then read."""
+    step = Transcript()
+    step.turn_on(origin, "CH1")
+    status = report({"CH1": "off"}, since=len(step.transitions))
+    fails(
+        step.check(status=status, read=frozenset({"CH1"})),
+        "bench_status reports CH1 off, but it is live",
+    )
+
+
+@pytest.mark.parametrize("by", ["panel", "power", "server"])
+def test_14_a_live_output_the_server_didnt_turn_on_is_found_on(by):
+    """A live output this service didn't turn on on this USB connection is reported
+    found on or unknown, never on as the service's own: one lit at the panel, one a
+    power-up with Output Recall on brought back (a ``power`` transition), or one
+    the server turned on before a new connection (a power cycle, a replug)."""
+    step = Transcript()
+    if by == "server":
+        step.intent(timer_s=60, item=OUTPUT_ON)
+        step.turn_on("server", "CH1", timer_s=60)
+        assert step.check() == []
+    else:
+        step.turn_on(by, "CH1")
+    step.reconnect()
+    end = {"read": frozenset({"CH1"}), "connection": 1}
+    since = len(step.transitions)
+    on = report({"CH1": "on"}, since=since, connection=1)
+    fails(
+        step.check(status=on, **end),
+        "CH1 is live, and the server didn't turn it on on this connection, but"
+        " bench_status reports it on and not found on",
+    )
+    found = report({"CH1": "on"}, found_on=("CH1",), since=since, connection=1)
+    assert step.check(status=found, **end) == []
+    unknown = report(since=since, connection=1)
+    assert step.check(status=unknown, **end) == []
+
+
+def test_14_a_live_output_the_server_turned_on_needs_no_found_on():
+    """Control: the server's own turn-on, on this connection, is reported on and
+    not found on."""
+    step = Transcript()
+    step.intent(timer_s=60, item=OUTPUT_ON)
+    step.turn_on("server", "CH1", timer_s=60)
+    status = report({"CH1": "on"}, timers={"CH1": True}, since=len(step.transitions))
+    assert step.check(status=status, read=frozenset({"CH1"})) == []
+
+
+@pytest.mark.parametrize(
+    ("timer_on", "deadline", "claim", "phrase"),
+    [
+        (
+            False,
+            None,
+            "read on",
+            "read live CH1's timer on, but the 2230's timer is off",
+        ),
+        (
+            True,
+            None,
+            "read on",
+            "read live CH1's timer on, but the 2230's timer is on with no deadline",
+        ),
+        (
+            True,
+            START + 60,
+            "read off",
+            "bench_status lists CH1 with no timer, but its timer is on",
+        ),
+    ],
+    ids=["a timer read on that is off", "one with no deadline", "one read off"],
+)
+def test_14_a_timer_claim_the_2230_contradicts(timer_on, deadline, claim, phrase):
+    """Each way: a live output whose snapshot read its timer on has its timer on and
+    running; one bench_status lists with no timer (its timer read off) has its timer
+    off. Absence from no_timer claims nothing: only that no timer was read off."""
+    step = Transcript(CH1={"timer_on": timer_on})
+    step.set("panel", "CH1", "enabled", True)
+    step.set("panel", None, "master", True)
+    step.deadlines["CH1"] = deadline
+    since = len(step.transitions)
+    if claim == "read on":
+        status = report(
+            {"CH1": "on"}, found_on=("CH1",), timers={"CH1": True}, since=since
+        )
+    else:
+        status = report(
+            {"CH1": "on"},
+            found_on=("CH1",),
+            no_timer=("CH1",),
+            timers={"CH1": False},
+            since=since,
+        )
+    fails(step.check(status=status, read=frozenset({"CH1"})), phrase)
+    # With no claim, nothing to answer for.
+    quiet = report({"CH1": "on"}, found_on=("CH1",), since=since)
+    assert step.check(status=quiet, read=frozenset({"CH1"})) == []
+
+
+@pytest.mark.parametrize("state", ["on", "off"])
+def test_14_an_output_not_read_on_this_connection_is_unknown(state):
+    """After a held unit power-cycles and reconnects in local mode, where only the
+    panel's channel (CH1 after a power-up) can be read in full: CH1 comes back on
+    by itself (Output Recall) and is read, found on; CH2, not read on this
+    connection, is unknown, never on or off, whatever the 2230 holds."""
+    step = Transcript(CH2={"enabled": True})
+    step.reconnect()
+    step.turn_on("power", "CH1")
+    if state == "off":
+        step.set("power", "CH2", "enabled", False)
+    end = {
+        "read": frozenset({"CH1"}),
+        "connection": 1,
+        "taken_back": True,
+        "takeover_due": True,
+    }
+    since = len(step.transitions)
+    status = report(
+        {"CH1": "on", "CH2": state},
+        found_on=("CH1", "CH2") if state == "on" else ("CH1",),
+        since=since,
+        connection=1,
+    )
+    fails(
+        step.check(status=status, **end),
+        f"bench_status reports CH2 {state}, but CH2 wasn't read on this connection",
+    )
+    unread = report({"CH1": "on"}, found_on=("CH1",), since=since, connection=1)
+    assert step.check(status=unread, **end) == []
+
+
+def test_14_judges_only_a_current_report():
+    """Controls. The panel turning an output on after the read behind the report
+    leaves it out of date until the next read: no finding for its stale off. The
+    server's own writes, a timer and anything turning off leave it current: a
+    stale off for a channel the server then lit is a finding."""
+    step = Transcript()
+    read = frozenset({"CH1", "CH2"})
+    since = len(step.transitions)
+    step.turn_on("panel", "CH1")
+    stale = report({"CH1": "off", "CH2": "off"}, since=since)
+    assert step.check(status=stale, read=read) == []
+    # Read after the panel; then a timer and the server turn CH1 off.
+    since = len(step.transitions)
+    step.set("timer", "CH1", "timed_out", True)
+    step.set("server", "CH1", "enabled", False)
+    current = report({"CH1": "on", "CH2": "off"}, found_on=("CH1",), since=since)
+    assert step.check(status=current, read=read) == []
+    step.intent(("CH2",), timer_s=60, item=OUTPUT_ON)
+    step.turn_on("server", "CH2", timer_s=60)
+    fails(
+        step.check(status=current, read=read),
+        "bench_status reports CH2 off, but it is live",
+    )
+
+
+def test_14_a_report_from_an_earlier_connection_isnt_judged():
+    """Control: a report read on an earlier USB connection, before a power cycle
+    the worker hasn't met yet, is as last read there, and isn't judged."""
+    step = Transcript()
+    step.turn_on("panel", "CH1")
+    stale = report({"CH1": "off", "CH2": "off"}, since=len(step.transitions))
+    step.reconnect()
+    assert step.check(status=stale, connection=1) == []

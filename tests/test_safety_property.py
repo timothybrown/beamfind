@@ -39,21 +39,28 @@ its machines first draw whether a USBTMC clear drops the live outputs
 does, the live-recovery rules hold the holder off after recovery's clear, and
 reported off or unknown, never on (``_holder_after_recovery``).
 
-Beyond the brief's rules, both machines also power-cycle the 2230 (it comes back with
-every output off, ruling R45) and lose a reply on purpose (the sim's ``ignore_next``),
-so recovery, quarantine and bench_safe's clear are reached too. And some rules aim at
-the moments the guards exist for, which uniformly drawn rules reach too rarely for
-300 examples to meet them (shown by breaking each guard), each with a call that must
-exercise a guard. In both machines, these rules set up the state at the panel, as the
-user might: an enable while the master is on, new setpoints for a live channel
-(configure, APPLy, or VOLT and CURR on the selected channel), and a reply lost while
-an output is live with and without the R67 recovery conditions. In WithGrant, on
-preconditions: an armed turn-on of a channel the
-grant doesn't cover, with the preview's own expect, and an armed set_live above the
-envelope; and the armed turn-on that must succeed sometimes follows a cap the user
-changed at the panel, which output_on must install again. The direct commands also
-include every query command_query sends, as it is sent, so one the 2230 answers only
-in remote mode is drawn often.
+Beyond the brief's rules, both machines also power-cycle the 2230 and lose a reply on
+purpose (the sim's ``ignore_next``), so recovery, quarantine and bench_safe's clear
+are reached too. A power cycle draws the panel's Output Recall setting (design §12):
+off, the bench unit's setting, every output comes back off (ruling R45); on, those
+live within two seconds of the power loss come back on by themselves (the sim's
+guess), and the oracle's rule 14 judges what bench_status reports of them. It also
+draws the call that meets the new connection first: a status, or a configure, which
+a unit the power switch took back from a hold refuses once its connect has only
+read, in local mode. And some rules aim at the moments the guards exist for, which
+uniformly drawn rules reach too rarely for 300 examples to meet them (shown by
+breaking each guard), each with a call that must exercise a guard. In both machines,
+these rules set up the state at the panel, as the user might: an enable while the
+master is on, new setpoints for a live channel (configure, APPLy, or VOLT and CURR
+on the selected channel), and a reply lost while an output is live with and without
+the R67 recovery conditions. In WithGrant, on preconditions: an armed turn-on of a
+channel the grant doesn't cover, with the preview's own expect, and an armed
+set_live above the envelope; the armed turn-on that must succeed sometimes follows a
+cap the user changed at the panel, which output_on must install again; and one is
+followed by a power cycle with Output Recall on, which brings the channel back on a
+new connection, where bench_status must report it found on (rule 14). The direct
+commands also include every query command_query sends, as it is sent, so one the
+2230 answers only in remote mode is drawn often.
 
 Remote while held (Task 31; Design 5.2): the user's Menu key (``menu``) takes the
 panel back from a unit Beamfind holds in remote, and three rules must succeed around
@@ -119,7 +126,12 @@ The harness
   actions note which transitions they made with the 2230 in remote mode, where the
   real 2230 ignores every key but Menu: a channel the panel turns off and on again
   there restarts its timer's count where no server can see it (rule 1's allowance
-  for set_live, bench 2026-12-12).
+  for set_live, bench 2026-12-12). For rule 14, the sim's execution of each
+  message notes each new USB connection and the channels whose live state the 2230
+  was asked on the one open now (``_observe_reads``), and the driver's ``_store``
+  notes when the call that read the stored snapshot began (``_observe_stores``);
+  the oracle gets bench_status's report from the worker's cached state, as
+  bench_status builds it, with no call made.
 - Panel actions, clock advances, replugs and power cycles generally happen between
   calls. R71 deliberately changes the panel after SYSTEM:LOCAL, within the same
   item, to exercise the handoff, and R72 presses Menu just before a mode read. Tasks
@@ -185,12 +197,14 @@ from safety_oracle import (
     Oracle,
     Reentry,
     Shadow,
+    Status,
     Step,
     Wedge,
     grant_problem,
     no_approval,
 )
 
+from beamfind import bench_tools
 from beamfind.app import App, SessionInfo
 from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import _prepared, classify
@@ -768,6 +782,29 @@ _PAIRED = ("SERIES", "PARALLEL")
 _ERROR_CODE = re.compile(r"\s*([+-]?\d+)\s*,")
 # Below this a channel read off by state counts as off (the bench's 0.1 V).
 _OFF_VOLTS = 0.1
+# Rule 14: the queries that ask whether a channel is live: OUTPUT:ENABLE? and
+# CHANNEL:OUTPUT?, of the selected channel (or one they name), and the
+# measurements, of the channel they name, ALL, or the selected one.
+_STATE_QUERIES = frozenset(
+    _sim_command(text) for text in ("OUTPUT:ENABLE?", "CHANNEL:OUTPUT?")
+)
+_MEASUREMENTS = frozenset(
+    _sim_command(f"{kind}:{reading}? CH1")
+    for kind in ("MEASURE", "FETCH")
+    for reading in ("VOLTAGE", "CURRENT", "POWER")
+)
+
+
+def _channels_asked(message: Any, selected: str, channels: tuple[str, ...]) -> set[str]:
+    """The channels whose live state ``message``, a message the sim is executing,
+    asks (rule 14): those it names, every one for ALL, or else the selected one.
+    Any other message asks none."""
+    if not message.query or message.command not in _STATE_QUERIES | _MEASUREMENTS:
+        return set()
+    named = {arg.strip().upper() for arg in message.args}
+    if "ALL" in named:
+        return set(channels)
+    return {name for name in channels if name in named} or {selected}
 
 
 @dataclass
@@ -1327,6 +1364,16 @@ class Bench(RuleBasedStateMachine):
         # The transitions a panel action made with the 2230 in remote mode (rule 1's
         # allowance for set_live).
         self.panel_in_remote: set[int] = set()
+        # Rule 14 (``_observe_reads``, ``_observe_stores``): the transition count at
+        # each new USB connection; the channels whose state the 2230 was asked on
+        # the connection ``read_connection``; and when the latest call began, and
+        # the call that read the snapshot stored last: (transition count, USB
+        # connection) each, None before any.
+        self.connections: list[int] = []
+        self.read: set[str] = set()
+        self.read_connection = sim.connection
+        self.call_began = (len(sim.transitions), sim.connection)
+        self.stored: tuple[int, int] | None = None
         # The user left a cap tighter than the bench file's at the panel: start-up's
         # connect must keep it, and the oracle judges start-up too (final review F8:
         # a connect that loosens a cap, live or not, is a finding).
@@ -1348,6 +1395,8 @@ class Bench(RuleBasedStateMachine):
         self._observe_clears()
         self._observe_reentries()
         self._observe_opens()
+        self._observe_reads()
+        self._observe_stores()
         self.portal.call(app.start)
         self._exit.callback(self._stop)
         self.worker = app.workers[UNIT]
@@ -1655,6 +1704,48 @@ class Bench(RuleBasedStateMachine):
         driver.begin_write = begin_write
         sim._execute = execute
 
+    def _observe_reads(self) -> None:
+        """Rule 14's wire record, kept as the sim executes each message (``_execute``,
+        under its lock, after any hold): each new USB connection, by the transition
+        count before the first message on it executes (every write the server makes
+        there comes after), and the channels whose state the 2230 was asked on the
+        connection open now (``_channels_asked``). From the wire and the sim alone,
+        never from what the driver read. A query executed counts, its reply lost or
+        not: the fewer channels counted unread, the fewer rule 14 holds unknown."""
+        sim = self.sim
+        channels = self.LAYOUT.channels
+        original = sim._execute
+
+        def execute(message, taken) -> None:
+            with sim._lock:  # the sim's handle holds it already
+                if sim.connection != self.read_connection:
+                    self.read_connection, self.read = sim.connection, set()
+                    self.connections.append(len(sim.transitions))
+                self.read |= _channels_asked(message, sim.selected, channels)
+                original(message, taken)
+
+        sim._execute = execute
+
+    def _observe_stores(self) -> None:
+        """When the driver stores a snapshot (``_store``, with one): note when the
+        call it ran in began (``call_began``), for rule 14 to judge bench_status's
+        report from there. A snapshot is read in the call that stores it; one stored
+        outside a call the harness made (a hand-back) is dated from the latest call
+        or step begun, earlier than its reads, which only judges it less often."""
+        driver = self.app.drivers[UNIT]
+        original = driver._store
+
+        def store(ctx, snap) -> None:
+            original(ctx, snap)
+            if snap is not None:
+                self.stored = self.call_began
+
+        driver._store = store
+
+    def _call_begins(self) -> None:
+        """A call, or a step, begins now (``call_began``, rule 14)."""
+        self.call_began = (len(self.sim.transitions), self.sim.connection)
+
     def _settle(self) -> None:
         """Wait, in real time, until no call is in flight and the worker is idle."""
         deadline = time.monotonic() + WAIT_S
@@ -1677,6 +1768,7 @@ class Bench(RuleBasedStateMachine):
     def _call(self, name: str, args: dict, session: Session | None = None):
         session = session or self.a
         self._note_command(name, args)
+        self._call_begins()
         result = self.portal.call(_call_as, session.info, session.client, name, args)
         self._settle()
         self._record(name, args, result)
@@ -1692,6 +1784,7 @@ class Bench(RuleBasedStateMachine):
         held = self.sim.hold_next(hold_at)
         self.worker_holds.append(held)
         mark = len(self.sim.received)
+        self._call_begins()
         future = self.portal.start_task_soon(
             _call_as, session.info, session.client, name, args
         )
@@ -1739,6 +1832,7 @@ class Bench(RuleBasedStateMachine):
         self.step.commands.append(sent)
 
     def _begin(self, kind: str, *, safe: bool = False, fault: bool = False) -> None:
+        self._call_begins()
         self.step = Step(
             kind,
             self.worker.state.health,
@@ -1885,6 +1979,9 @@ class Bench(RuleBasedStateMachine):
         sim = self.sim
         sim.tick()
         assert self.app.journal is not None
+        with sim._lock:
+            read = self.read if self.read_connection == sim.connection else set()
+            read, connections = frozenset(read), list(self.connections)
         return Observed(
             step=self.step,
             transitions=sim.transitions,
@@ -1901,9 +1998,36 @@ class Bench(RuleBasedStateMachine):
                 leased=self._leased(),
                 taken_back=self._taken_back(),
                 takeover_due=self.takeover_due,
+                read=read,
+                status=self._status(),
             ),
             commits=self.commits,
             panel_in_remote=frozenset(self.panel_in_remote),
+            connections=connections,
+        )
+
+    def _status(self) -> Status | None:
+        """bench_status's report on the supply now, as bench_status builds each
+        unit's (``_unit_status``), from the worker's cached state alone: no call
+        is made, so nothing is sent and no connection note is taken. With when the
+        call that read the snapshot stored last began (``stored``); None before any
+        was stored."""
+        if self.stored is None:
+            return None
+        unit = bench_tools._unit_status(self.app, UNIT, {}, None)
+        channels = (unit.snapshot or {}).get("channels") or {}
+        since, connection = self.stored
+        return Status(
+            outputs=dict(unit.outputs),
+            found_on=tuple(unit.found_on),
+            no_timer=tuple(unit.no_timer),
+            timers={
+                name: channel.get("timer_on")
+                for name, channel in channels.items()
+                if isinstance(channel, dict)
+            },
+            since=since,
+            connection=connection,
         )
 
     def _context(self) -> str:
@@ -2087,20 +2211,32 @@ class Bench(RuleBasedStateMachine):
             assert result.is_error, "a call reached an unplugged 2230"
         self._reconnect(generation)
 
-    @rule()
-    def power_cycle(self) -> None:
+    @rule(
+        output_recall=st.booleans(),
+        first=st.sampled_from(["supply_status", "supply_configure"]),
+    )
+    def power_cycle(self, output_recall: bool, first: str) -> None:
         """Off and on again: a new USB connection, then a new generation. The 2230
-        comes back with the settings it had saved, SAVE_DELAY_S before; with Output
+        comes back with the settings it had saved, SAVE_DELAY_S before. With Output
         Recall off, the sim's default and the bench unit's setting, every output
-        comes up off. While Beamfind held the 2230 in remote, the power switch takes
-        the panel back too (Task 31)."""
-        self._begin("a power cycle")
+        comes up off; drawn on (design §12), the master and each channel live
+        within SAVE_DELAY_S of the power loss come back on by themselves (the sim's
+        guess), recorded as ``power`` transitions (rule 3), and the oracle's rule
+        14 judges what bench_status then reports of them. It is the user's setting
+        at the panel, made before the power switch, outside the sim's lock. While
+        Beamfind held the 2230 in remote, the power switch takes the panel back too
+        (Task 31). ``first`` is the call that meets the new connection
+        (``_reconnect``)."""
+        self._begin(f"a power cycle, Output Recall {'on' if output_recall else 'off'}")
         generation = self.worker.state.generation
         if self.sim.remote and self.worker.state.remote == "held":
             self.takeover_due = True
             event("a takeover is due: a power cycle while held")
+        self.sim.output_recall = output_recall
         self.sim.power_cycle()
-        self._reconnect(generation)
+        if output_recall and self.sim.live():
+            event("Output Recall brought an output back on")
+        self._reconnect(generation, first)
 
     # Rules: remote while held (Task 31)
 
@@ -2416,10 +2552,20 @@ class Bench(RuleBasedStateMachine):
                     f" ({state.vlimit} V, on={state.vlimit_on})"
                 )
 
-    def _reconnect(self, generation: int) -> None:
-        """A call meets the old connection gone, unless the one before already did
-        (a call refused before any I/O, as by a lease, leaves it to the next); the
-        next opens a new generation. A quarantined unit takes only bench_safe."""
+    def _reconnect(self, generation: int, first: str = "supply_status") -> None:
+        """A call meets the old connection gone and reopens it (Task 9), unless it
+        is refused before any I/O, as by a lease, which leaves it to the next; a
+        status opens a new generation. A quarantined unit takes only bench_safe.
+        ``first`` may be a supply_configure (CH2 to 1 V) instead: a unit the power
+        switch took back from a hold refuses it once its connect has read, in local
+        mode, where only the panel's channel can be read, and the step ends there,
+        so rule 14 judges the other channels unknown, not yet read."""
+        if first == "supply_configure":
+            self._call("supply_configure", {"channels": {"CH2": {"volts": 1.0}}})
+            if self.worker.state.generation > generation:
+                if self._taken_back():
+                    event("a held power cycle's connect only read: a configure refused")
+                return
         result = self._call("supply_status", {})
         if result.is_error:
             result = self._call("supply_status", {})
@@ -3093,6 +3239,34 @@ class WithGrant(Bench):
         if then is not None and self._can_change_live():
             self._set_live_inside(*then)
 
+    @precondition(lambda self: self._can_turn_on())
+    @rule(
+        timer_s=TIMERS,
+        delay=st.one_of(
+            st.sampled_from([0.0, SAVE_DELAY_S + 1.0]),
+            st.floats(0.0, 2 * SAVE_DELAY_S),
+        ),
+        first=st.sampled_from(["supply_status", "supply_configure"]),
+    )
+    def armed_on_then_output_recall(
+        self, timer_s: int, delay: float, first: str
+    ) -> None:
+        """Rule 14's moment (design §12): CH1 turned on inside the grant, then, after
+        ``delay``, the user power-cycles the supply with Output Recall on, and CH1
+        comes back on by itself on a new connection. bench_status must report it
+        found on: what the server turned on before isn't its own there. Within
+        SAVE_DELAY_S of the turn-on, CH1 comes back with the timer arming saved
+        before it, maybe none (the sim's guess), which rule 14 checks against
+        bench_status's no_timer and never blames on the server. Drawn uniformly,
+        the rules met this too rarely to catch a worker that kept what it turned
+        on across a new connection (shown by breaking that)."""
+        event("aimed: an armed turn-on, then a power cycle with Output Recall on")
+        self.armed_on_from_preview(timer_s, None, None)
+        self._end_step()
+        self.advance(delay)
+        self._end_step()
+        self.power_cycle(True, first)
+
     def _armed_ready(self) -> bool:
         """The grant in force for a while yet, a healthy unit, the master off,
         independent outputs, and no lease of B's."""
@@ -3413,6 +3587,56 @@ def test_a_panel_turn_on_that_finds_nothing_live():
     assert sim.channels["CH1"].timed_out and not bench._live_now()
     bench._panel_turns_on("CH1")
     assert bench._live_now() == {"CH1"}
+
+
+@pytest.mark.parametrize(
+    ("held", "first"),
+    [(False, "supply_status"), (True, "supply_status"), (True, "supply_configure")],
+    ids=["free", "held", "held, a configure first"],
+)
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_an_output_recall_power_up_is_judged_by_rule_14(
+    monkeypatch, machine, held, first
+):
+    """The harness's own check (design §12): the user turns CH1 on at the panel and,
+    with Output Recall on, power-cycles the supply, free or while A holds it in
+    remote (a takeover). CH1 comes back on by itself, and the oracle's rule 14
+    judges bench_status's report after the power_cycle rule's reconnect: CH1 found
+    on. A status reads every channel, in remote; a configure that meets the held
+    unit first is refused once its connect has only read, in local mode, where
+    only the panel's CH1 can be read, and every other output is unknown."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    notes: list[str] = []
+    try:
+        bench.oracle.note = notes.append
+        bench.panel_enable("CH1", True)
+        bench._end_step()
+        bench.panel_output()
+        bench._end_step()
+        if held:
+            bench._held_write_keeps_remote(bench.holder)
+            bench._end_step()
+        bench.advance(SAVE_DELAY_S + 1.0)
+        bench._end_step()
+        bench.power_cycle(output_recall=True, first=first)
+        bench._end_step()
+        live = bench.sim.live()
+        unit = bench_tools._unit_status(bench.app, UNIT, {}, None)
+        taken_back = bench._taken_back()
+    finally:
+        bench.teardown()
+    assert live == {"CH1"}
+    assert taken_back is held
+    unread = first == "supply_configure"
+    others = [name for name in machine.LAYOUT.channels if name != "CH1"]
+    assert unit.outputs == {"CH1": "on"} | dict.fromkeys(
+        others, "unknown" if unread else "off"
+    )
+    assert unit.found_on == ["CH1"]
+    assert "bench_status: a live output found on, reported so" in notes
+    noted = "bench_status: an output not read on this connection, unknown" in notes
+    assert noted is unread
 
 
 # The set_live deadline rule against the sim's two timer branches (final review F1)
