@@ -593,15 +593,17 @@ class Oracle:
 
     def _messages(self, observed: Observed, problems: list[str]) -> None:
         """Rule 13: each message received since the last step names only the
-        oracle's channels."""
-        for message in observed.messages[self.messages_seen :]:
+        oracle's channels. It reads on from the end of the slice it judged, so a
+        message the sim's record gains meanwhile is judged in the next step."""
+        fresh = list(observed.messages[self.messages_seen :])
+        for message in fresh:
             for name in channels_named(message):
                 if name not in self.channels:
                     problems.append(
                         f"the message {message!r} names {name}, and the unit has only"
                         f" {_listed(self.channels)}"
                     )
-        self.messages_seen = len(observed.messages)
+        self.messages_seen += len(fresh)
 
     def _end_allowances(self) -> None:
         """The 2230 was in local mode: a correct server has forgotten what it knew

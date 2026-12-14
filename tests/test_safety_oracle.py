@@ -1150,3 +1150,32 @@ def test_a_message_naming_a_channel_outside_the_oracles_is_a_finding(message):
     three = Transcript()
     three.messages.append(message)
     assert three.check() == []
+
+
+class ArrivesAsRead(list):
+    """The sim's record of messages, which its worker thread appends to: ``late``
+    arrives just after the oracle takes its slice, as it judges a step."""
+
+    def __init__(self, late: str) -> None:
+        super().__init__()
+        self.late: str | None = late
+
+    def __getitem__(self, index):
+        taken = super().__getitem__(index)
+        if isinstance(index, slice) and self.late is not None:
+            self.append(self.late)
+            self.late = None
+        return taken
+
+
+def test_a_message_that_arrives_as_a_step_is_judged_is_found_in_the_next():
+    """Task 7a's review: rule 13 reads on from where its last slice ended, not from
+    the record's length once it has judged. A clean step whose judging a CH3 message
+    arrives during, on a two-channel oracle: the next step finds it."""
+    two = Transcript(names=TWO_CHANNELS)
+    two.messages = ArrivesAsRead("MEASURE:VOLTAGE? CH3")
+    two.messages += ["*IDN?", "MEASURE:VOLTAGE? CH1"]
+    assert two.check() == []
+    assert two.messages[-1] == "MEASURE:VOLTAGE? CH3"
+    fails(two.check(), "'MEASURE:VOLTAGE? CH3'", "names CH3", "has only CH1 and CH2")
+    assert two.check() == []
