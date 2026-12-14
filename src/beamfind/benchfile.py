@@ -72,6 +72,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import tomlkit
+from tomlkit.container import OutOfOrderTableProxy
 from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import InlineTable, Table, Whitespace
 
@@ -481,9 +482,28 @@ def _scope(
     for key in keys:
         node = node[key]
         rest.append(key)
-        if isinstance(node, Table) and not node.is_super_table():
-            scope, rest = node, []
+        headed = _headed(node)
+        if headed is not None:
+            scope, rest = headed, []
     return scope, rest
+
+
+def _headed(node: object) -> Table | None:
+    """The part of ``node`` under its own header, if it has one: ``node`` itself, or,
+    for a table split across the file (its header and a sub-table's apart, in
+    either order, or with another table between), the part under its header.
+
+    tomlkit gives a split table as an ``OutOfOrderTableProxy``; this reads its
+    parts from ``_tables``, an internal (checked against 0.15, and pyproject keeps
+    tomlkit below 0.16). TOML gives a table one header at most, so at most one
+    part isn't a super table: the others are implied by deeper headers or made by
+    dotted keys."""
+    if isinstance(node, OutOfOrderTableProxy):
+        headed = [part for part in node._tables if not part.is_super_table()]
+        return headed[0] if headed else None
+    if isinstance(node, Table) and not node.is_super_table():
+        return node
+    return None
 
 
 def _set(table: MutableMapping, key: str, value: object) -> None:

@@ -38,7 +38,8 @@ dependencies = [
     "mcp==2.3.0",
     "pydantic>=2",
     "anyio>=4",
-    # Below 0.16: the bench-file writer relies on tomlkit's inline-table internals.
+    # Below 0.16: the bench-file writer relies on tomlkit internals (an inline
+    # table's body, a split table's parts).
     "tomlkit>=0.15.3,<0.16",
 ]
 

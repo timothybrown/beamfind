@@ -362,6 +362,51 @@ def test_set_wiring_on_a_unit_of_dotted_keys(tmp_path, where):
     assert load_bench(path).units["supply"].wiring == {"CH1": "scope"}
 
 
+SUPPLY_LIMITS = """\
+[units.supply.limits]
+CH1 = { volts = 12.0, amps = 1.0 }
+CH2 = { volts = 6.0, amps = 0.1 }
+"""
+SPARE = (
+    (UNIT + "\n" + SUPPLY_LIMITS)
+    .replace("supply", "spare")
+    .replace("1234567", "7654321")
+)
+SPLIT_UNITS = {
+    "its limits first": (f"{SUPPLY_LIMITS}\n{UNIT}", 'wiring.CH1 = "scope"'),
+    "another unit between": (
+        f"{UNIT}\n{SPARE}\n{SUPPLY_LIMITS}",
+        'wiring.CH1 = "scope"',
+    ),
+    "dotted keys after its limits": (
+        SUPPLY_LIMITS
+        + "\n[units]\n"
+        + "".join(f"supply.{line}" for line in UNIT.splitlines(keepends=True)[1:]),
+        'supply.wiring.CH1 = "scope"',
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", SPLIT_UNITS)
+def test_set_wiring_on_a_unit_split_across_the_file(tmp_path, layout):
+    """A unit whose keys and limits sit apart in the file, in either order or with
+    another unit between, gets its wiring in the table that holds the unit's own
+    keys: one more line, and the file loads as before plus the wiring."""
+    body, added = SPLIT_UNITS[layout]
+    path = write_bench(tmp_path, body)
+    original = path.read_text()
+    bench_file = make_bench_file(path, tmp_path)
+
+    def edit(doc):
+        set_wiring(doc, "supply", "CH1", "scope")
+
+    bench_file.commit(prepare(bench_file, edit), OP_ID, publish=ignore)
+    assert changed_lines(original, path.read_text()) == [f"+{added}"]
+    expected = tomllib.loads(original)
+    expected["units"]["supply"]["wiring"] = {"CH1": "scope"}
+    assert tomllib.loads(path.read_text()) == expected
+
+
 INLINE_UNITS = """\
 [units]
 spare = { driver = "keithley2230", usb_serial = "7654321", instrument_serial = "7654321", limits = { CH1 = { volts = 5.0, amps = 0.1 }, CH2 = { volts = 5.0, amps = 0.1 } }, wiring_date = 2026-12-09 }
