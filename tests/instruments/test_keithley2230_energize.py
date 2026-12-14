@@ -84,9 +84,9 @@ async def ready(make_rig, **sim_options):
     return rig
 
 
-async def ready_two(make_rig):
+async def ready_two(make_rig, **options):
     """``ready``, with CH2 at 3 V and 0.05 A too (TWO)."""
-    rig = await ready(make_rig)
+    rig = await ready(make_rig, **options)
     rig.sim.panel_set("CH2", volts=3, amps=0.05)
     return rig
 
@@ -500,8 +500,10 @@ async def test_output_on_refused_in_a_combined_mode(make_rig):
     assert rig.sim.remote is False
 
 
-async def test_timers_set_and_verified_before_master_on(make_rig):
-    rig = await ready_two(make_rig)
+@base.layouts
+async def test_timers_set_and_verified_before_master_on(make_rig, unit_config, layout):
+    # On each layout (mutant M5's groups).
+    rig = await ready_two(make_rig, **base.rig_options(unit_config, layout))
     rig.sim.transitions.clear()
     mark = len(rig.sim.received)
     result = await call(rig, "output_on", on_args(TWO))
@@ -1576,16 +1578,22 @@ async def test_set_live_counts_a_panel_lit_channel_from_when_it_first_saw_it(mak
 
 @pytest.mark.usefixtures("set_live_enabled")
 @pytest.mark.parametrize("from_timer_on", [False, True], ids=["default", "flag"])
+@base.layouts
 async def test_set_live_writes_timer_s_for_a_channel_first_seen_with_its_timer_off(
-    make_rig, from_timer_on
+    make_rig, unit_config, layout, from_timer_on
 ):
     """First seen live with its timer off, a channel's count may run from when it went
     live (the sim's default) or start at set_live's TIMER ON (its flag, the bench's
     untested case): a second under timer_s is due before timer_s after the change
     either way, the second covering the time from the commit to the TIMER ON.
-    Counting from the sighting would be late on the flag's branch."""
+    Counting from the sighting would be late on the flag's branch. On each layout
+    (mutant D's groups)."""
     timer_s = 600
-    rig = await ready(make_rig, timer_on_starts_count=from_timer_on)
+    rig = await ready(
+        make_rig,
+        timer_on_starts_count=from_timer_on,
+        **base.rig_options(unit_config, layout),
+    )
     rig.hold = "held"
     panel_on(rig.sim, "CH1")  # its timer off, as a new sim's is
     went_live = rig.clock.now
@@ -1680,14 +1688,19 @@ async def test_set_live_on_a_channel_live_past_timer_s_before_it_was_seen(
 
 
 @pytest.mark.usefixtures("set_live_enabled")
-async def test_set_live_counts_afresh_once_the_panel_was_the_users(make_rig):
+@base.layouts
+async def test_set_live_counts_afresh_once_the_panel_was_the_users(
+    make_rig, unit_config, layout
+):
     """While the 2230 was in local mode its panel could turn CH1 off and on again
     unseen, restarting its count. So once a call has ended in local, set_live no
     longer counts from the turn-on it confirmed, but from its own reading. (A
     timer_s longer than CH1 has been on since that turn-on: shorter, it would be
-    refused, the turn-on being only a hint now.)"""
+    refused, the turn-on being only a hint now.) On each layout (mutant F's
+    groups)."""
     timer_s = 600
-    rig = await ready(make_rig)  # nobody holds it: every call ends in local
+    # Nobody holds it: every call ends in local.
+    rig = await ready(make_rig, **base.rig_options(unit_config, layout))
     await call(rig, "output_on", on_args(CH1_5V))
     rig.clock.sleep(100)
     rig.sim.panel_press_output()

@@ -17,11 +17,19 @@ error, a broken harness, an error such as a TypeError rather than a failed
 assertion, or a test failing at another assertion) is the runner's failure, never a
 catch.
 
+Both channel layouts are judged, the 2230's three channels and the 2220's two. A
+machine runs once on each, the 2230's and then the 2220's (``MACHINES``), in the
+same mutated copy, and the run is CAUGHT only if both failed on assertions: one
+layout catching it is not enough.
+
 A mutant's tests are node IDs, run together once, or groups of them, one per channel
 layout. Each group runs on its own, in a mutated copy of its own, and the mutant is
 CAUGHT only if every group's run is CAUGHT at ``expect``: one layout catching it is
 not enough. A group whose tests all pass makes it survive, a group that reaches no
-verdict is the runner's failure, and the verdict names each group's.
+verdict is the runner's failure, and the verdict names each group's. A mutant of a
+guard that works per channel names its tests in two groups, the 2230's cases and
+then the 2220's; one of a guard that reads neither the channels nor the layout runs
+its tests once.
 
 Run it from the repository root:
 
@@ -33,11 +41,12 @@ It exits 0 when every mutant run was caught, 1 if one survived, and 2 on a runne
 failure, a usage error or a mutant that no longer applies to the source (its text
 must occur exactly once; ``tests/tools/test_safety_mutants.py`` checks that too, so
 a refactor can't quietly leave one behind). A caught mutant usually takes seconds;
-one that survives runs the machine's full 300 examples, a few minutes.
+one that survives runs each layout's machine for its full 300 examples, minutes.
 ``--max-examples`` (at least 1) lowers that for a quick look.
 """
 
 import argparse
+import functools
 import os
 import shutil
 import subprocess
@@ -50,13 +59,21 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 DRIVER = "src/beamfind/instruments/keithley2230.py"
+# Each machine a mutant names, as it runs on each layout: the 2230's three channels,
+# then the 2220's two (tests/test_safety_property.py's classes).
+MACHINES = {
+    "NoApproval": ("NoApproval", "NoApproval2220"),
+    "WithGrant": ("WithGrant", "WithGrant2220"),
+}
+# Each layout's id among a parametrized test's ids, the 2230's first.
+LAYOUT_IDS = ("2230", "2220")
 
 
 @dataclass(frozen=True)
 class Mutant:
     name: str
     breaks: str  # the guard it breaks
-    machine: str | None  # NoApproval or WithGrant; None when ``tests`` judge it
+    machine: str | None  # NoApproval or WithGrant (``MACHINES``); None for ``tests``
     edits: tuple[tuple[str, str, str], ...]  # (path, old text, new text)
     # The pytest node IDs aimed at it, instead of a machine: run together once, or
     # in groups, one per layout, each of which must catch it (``groups``).
@@ -86,6 +103,14 @@ class Mutant:
         raise ValueError(
             f"{self.name}: tests are node IDs or non-empty groups of them, not both"
         )
+
+
+def _on_each_layout(*tests: str) -> tuple[tuple[str, ...], ...]:
+    """Groups, one per layout, the 2230's first: each of ``tests`` is a node ID with
+    ``{layout}`` where that layout's id goes among its parameters' ids."""
+    return tuple(
+        tuple(test.format(layout=layout) for test in tests) for layout in LAYOUT_IDS
+    )
 
 
 # The guards' text, as the source has it now, and what each mutant puts there.
@@ -162,24 +187,32 @@ _TIMER_OFF_AFTER_COMMIT = (
 )
 _TIMER_OFF_TEST = (
     "tests/test_safety_property.py"
-    "::test_a_refused_no_timer_turn_on_leaves_the_timer_alone"
+    "::test_a_refused_no_timer_turn_on_leaves_the_timer_alone[{layout}]"
 )
 _NO_TIMER_TEST = (
     "tests/test_bench_tools.py::test_an_armed_call_with_no_timer_is_refused"
     "[supply_output_on]"
 )
-_LOCAL_TESTS = (
+_BASE = "tests/instruments/test_keithley2230_base.py"
+_LOCAL_TESTS = _on_each_layout(
     (
         "tests/test_remote_hold.py"
-        "::test_off_read_before_local_doesnt_license_a_clear_after_it"
+        "::test_off_read_before_local_doesnt_license_a_clear_after_it[{layout}]"
     ),
-    (
-        "tests/instruments/test_keithley2230_base.py"
-        "::test_recover_refuses_evidence_from_before_local_in_same_item"
+    *(
+        f"{_BASE}::test_recover_refuses_evidence_from_before_local_in_same_item"
+        f"[{{layout}}-{call}]"
+        for call in (
+            "status",
+            "output_off CH1, another live",
+            "output_off, all read off",
+            "bench_safe, all read off",
+        )
     ),
-    (
-        "tests/instruments/test_keithley2230_base.py"
-        "::test_recover_evidence_ends_before_system_local_is_sent"
+    *(
+        f"{_BASE}::test_recover_evidence_ends_before_system_local_is_sent"
+        f"[{{layout}}-{call}]"
+        for call in ("status", "output_off")
     ),
 )
 
@@ -249,7 +282,7 @@ MUTANTS = (
             ),
             (DRIVER, _TIMER_CHECK, "                if False:\n"),
         ),
-        (_TIMERS_TEST,),
+        _on_each_layout(f"{_TIMERS_TEST}[{{layout}}]"),
         "assert timer_on and delay and enabled",
     ),
     Mutant(
@@ -371,11 +404,9 @@ MUTANTS = (
         # it on the flag's branch, where the count starts at set_live's TIMER ON.
         None,
         ((DRIVER, _COUNT, "        if seen is None:\n"),),
-        (
-            (
-                f"{_ENERGIZE}::test_set_live_writes_timer_s_for_a_channel_first_seen"
-                "_with_its_timer_off[flag]"
-            ),
+        _on_each_layout(
+            f"{_ENERGIZE}::test_set_live_writes_timer_s_for_a_channel_first_seen"
+            "_with_its_timer_off[{layout}-flag]"
         ),
         "assert deadline <= written_at + timer_s",
     ),
@@ -392,7 +423,10 @@ MUTANTS = (
             (DRIVER, _FORGET_AT_BEGIN, ""),
             (DRIVER, _FORGET_AT_LOCAL, ""),
         ),
-        (f"{_ENERGIZE}::test_set_live_counts_afresh_once_the_panel_was_the_users",),
+        _on_each_layout(
+            f"{_ENERGIZE}::test_set_live_counts_afresh_once_the_panel_was_the_users"
+            "[{layout}]"
+        ),
         "assert deadline <= written_at + timer_s",
     ),
     Mutant(
@@ -433,7 +467,7 @@ MUTANTS = (
                 ),
             ),
         ),
-        (_TIMER_OFF_TEST,),
+        _on_each_layout(_TIMER_OFF_TEST),
         "assert problems == []",
     ),
 )
@@ -577,9 +611,10 @@ def _only_assertions(error: BaseException) -> bool:
     return isinstance(error, AssertionError)
 
 
-def judge(run) -> int:
-    """Run ``run()`` and print its verdict line: CAUGHT (exit 1) if it failed on
-    assertions alone, NOT CAUGHT (0) if it passed, ERROR (3) otherwise."""
+def _outcome(run) -> tuple[int, str]:
+    """Run ``run()``: (1, its CAUGHT line) if it failed on assertions alone, (0, its
+    NOT CAUGHT line) if it passed, (3, its ERROR line) otherwise, with the
+    traceback printed."""
     start = time.perf_counter()
     try:
         run()
@@ -587,19 +622,28 @@ def judge(run) -> int:
         took = time.perf_counter() - start
         first = "".join(traceback.format_exception_only(e)).strip().splitlines()[0]
         if _only_assertions(e):
-            print(f"{CAUGHT} {took:.1f} s: {first[:1000]}", flush=True)
-            return 1
-        print(f"ERROR after {took:.1f} s: {first[:1000]}", flush=True)
+            return 1, f"{CAUGHT} {took:.1f} s: {first[:1000]}"
         traceback.print_exc()
-        return 3
-    print(f"{NOT_CAUGHT} {time.perf_counter() - start:.1f} s", flush=True)
-    return 0
+        return 3, f"ERROR after {took:.1f} s: {first[:1000]}"
+    return 0, f"{NOT_CAUGHT} {time.perf_counter() - start:.1f} s"
+
+
+def judge(run) -> int:
+    """Run ``run()`` and print its verdict line: CAUGHT (exit 1) if it failed on
+    assertions alone, NOT CAUGHT (0) if it passed, ERROR (3) otherwise."""
+    code, line = _outcome(run)
+    print(line, flush=True)
+    return code
 
 
 def run_machine(machine: str, state: Path, max_examples: int | None) -> int:
-    """Inside a mutated copy: run one machine without shrinking or the example
-    database. Its setup (imports, settings) isn't judged: a failure there is the
-    runner's (an uncaught exception, no verdict line)."""
+    """Inside a mutated copy: run the machine on each layout (``MACHINES``), the
+    2230's and then the 2220's, without shrinking or the example database, and print
+    the verdict line: CAUGHT (exit 1) only if both runs failed on assertions alone,
+    NOT CAUGHT (0) naming the layouts' machines that passed, ERROR (3) if either
+    failed otherwise. Each run's own line comes first, after its machine's name, and
+    the verdict repeats them. The setup (imports, settings) isn't judged: a failure
+    there is the runner's (an uncaught exception, no verdict line)."""
     import test_safety_property as t
     from hypothesis import Phase, settings
     from hypothesis.stateful import run_state_machine_as_test
@@ -607,8 +651,6 @@ def run_machine(machine: str, state: Path, max_examples: int | None) -> int:
     import beamfind
 
     _check_copy(beamfind, t)
-    state.mkdir(parents=True, exist_ok=True)
-    t.STATE_ROOT = state
     extra = {} if max_examples is None else {"max_examples": max_examples}
     chosen = settings(
         t.SETTINGS,
@@ -617,8 +659,28 @@ def run_machine(machine: str, state: Path, max_examples: int | None) -> int:
         print_blob=False,
         **extra,
     )
-    machine_class = {"NoApproval": t.NoApproval, "WithGrant": t.WithGrant}[machine]
-    return judge(lambda: run_state_machine_as_test(machine_class, settings=chosen))
+    start = time.perf_counter()
+    outcomes: list[tuple[str, int, str]] = []
+    for name in MACHINES[machine]:
+        machine_class = getattr(t, name)
+        t.STATE_ROOT = state / name
+        t.STATE_ROOT.mkdir(parents=True, exist_ok=True)
+        code, line = _outcome(
+            functools.partial(run_state_machine_as_test, machine_class, settings=chosen)
+        )
+        print(f"{name}: {line}", flush=True)
+        outcomes.append((name, code, line))
+    took = time.perf_counter() - start
+    each = "; ".join(f"{name}: {line}" for name, _, line in outcomes)
+    if any(code == 3 for _, code, _ in outcomes):
+        print(f"ERROR after {took:.1f} s: {each}", flush=True)
+        return 3
+    passed = [name for name, code, _ in outcomes if code == 0]
+    if passed:
+        print(f"{NOT_CAUGHT} {took:.1f} s on {', '.join(passed)}: {each}", flush=True)
+        return 0
+    print(f"{CAUGHT} {took:.1f} s on every layout: {each}", flush=True)
+    return 1
 
 
 def _leaves(error: BaseException) -> list[BaseException]:

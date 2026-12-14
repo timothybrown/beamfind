@@ -17,10 +17,11 @@ import anyio
 import anyio.to_thread
 import pytest
 import test_server as srv
-from conftest import FakeClock
+from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
 
 from beamfind.app import App
 from beamfind.config import ChannelLimit
+from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
 from beamfind.leases import LEASES_FILE, UNUSABLE_FILE, UNUSABLE_FILE_CAUSE
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK
@@ -41,16 +42,21 @@ ARM = {
 JOIN_S = 10.0  # real seconds to wait for a stopped worker's thread
 
 
-@pytest.fixture
-def bench(example_config):
-    """``build()`` makes an App on the example bench, its state directory and the
-    one simulated supply, all on ``clock``."""
+def bench_on(config, layout=LAYOUT_2230):
+    """``(build, clock, sim)``: ``build()`` makes an App on ``config`` and the one
+    simulated supply, all on ``clock``. On the 2220's layout the supply's limits and
+    wiring are the example's CH1 and CH2, and the sim plays a 2220-30-1."""
     clock = FakeClock()
-    sim = srv.sim_on(clock)
+    if layout is LAYOUT_2220:
+        unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
+        config = config.model_copy(update={"units": {"supply": unit}})
+        sim = Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic, model="2220-30-1")
+    else:
+        sim = srv.sim_on(clock)
 
     def build() -> App:
         return App(
-            example_config,
+            config,
             simulate=True,
             sims={"supply": sim},
             wall=clock.wall,
@@ -60,6 +66,13 @@ def bench(example_config):
         )
 
     return build, clock, sim
+
+
+@pytest.fixture
+def bench(example_config):
+    """``build()`` makes an App on the example bench, its state directory and the
+    one simulated supply, all on ``clock``."""
+    return bench_on(example_config)
 
 
 async def ok(client, tool: str, args: dict | None = None) -> dict:
@@ -640,14 +653,17 @@ async def test_a_lost_reply_in_bench_safe_on_a_held_unit_still_turns_off(
         assert app.workers["supply"].state.health == "ok"
 
 
-async def test_off_read_before_local_doesnt_license_a_clear_after_it(bench, session):
+@pytest.mark.parametrize("layout", [LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])
+async def test_off_read_before_local_doesnt_license_a_clear_after_it(
+    example_config, session, layout
+):
     """Final review F5 (Sol's C4; the merge's probe c4, ``takenback``): on a unit the
     user took back, with CH1 enabled, supply_output_off reads every output off and
     returns to local. At the SYSTEM:LOCAL, the user selects SERIES at the panel and
     presses Output, and the worker's next SYSTEM:ERROR? is lost. The off reading was
     this framing's, and the panel has been the user's since: recovery quarantines,
-    and never clears with CH1 live."""
-    build, _, sim = bench
+    and never clears with CH1 live. On each layout (mutant L's groups)."""
+    build, _, sim = bench_on(example_config, layout)
     async with (
         srv.running(build(), session) as app,
         srv.connected(app, "legacy", session) as a,

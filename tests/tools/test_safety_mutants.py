@@ -17,9 +17,9 @@ MCP_TIMER_TEST = (
 @pytest.mark.parametrize("mutant", safety_mutants.MUTANTS, ids=lambda m: m.name)
 def test_each_mutant_applies_exactly_once(mutant):
     assert safety_mutants.stale(mutant) is None
-    # Judged by one machine, or by deterministic tests aimed at it: not both. The
-    # tests are node IDs, or groups of them, one per layout.
-    assert (mutant.machine in ("NoApproval", "WithGrant")) != bool(mutant.groups)
+    # Judged by one machine (run on each layout), or by deterministic tests aimed at
+    # it: not both. The tests are node IDs, or groups of them, one per layout.
+    assert (mutant.machine in safety_mutants.MACHINES) != bool(mutant.groups)
     for group in mutant.groups:
         assert group and all("::" in test for test in group), group
 
@@ -90,14 +90,15 @@ def test_mutant_m3_is_judged_by_the_envelope_regression():
 def test_mutant_m5_is_judged_by_the_timers_regression():
     """Backlog 4's review (Sol): a full machine run missed M5, which needs an armed
     turn-on the draws reach only sometimes, so M5 runs the driver's regression for
-    the timers, which catches it every time at the assertion it names."""
+    the timers, which catches it every time at the assertion it names, on each
+    layout (Task 7b)."""
     mutant = safety_mutants.BY_NAME["M5"]
     assert mutant.machine is None
-    [test] = mutant.tests
-    assert test == (
+    test = (
         "tests/instruments/test_keithley2230_energize.py"
         "::test_timers_set_and_verified_before_master_on"
     )
+    assert mutant.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
     assert mutant.expect == "assert timer_on and delay and enabled"
 
 
@@ -116,7 +117,9 @@ def test_mutants_i_and_l_are_judged_by_their_regressions():
     assert path == safety_mutants.DRIVER
     assert "self._off_read is ctx" in old and "_off_read" not in new
     assert local.expect == "assert sim.clear_log == []"
-    assert local.tests[0].startswith("tests/test_remote_hold.py::")
+    # The assertion it names is the first test's, in each layout's group.
+    for group in local.groups:
+        assert group[0].startswith("tests/test_remote_hold.py::")
 
 
 def test_mutants_d_and_f_are_judged_by_set_lives_timer_regressions():
@@ -161,6 +164,134 @@ def test_mutant_v_turns_a_timer_off_before_the_commit():
     assert path == safety_mutants.DRIVER
     assert "only after the commit" in old and "_timer_off" in new
     assert mutant.expect == "assert problems == []"
+
+
+# Both layouts (Task 7b): the machines, and the tests of guards that work per channel
+
+
+def test_each_machine_runs_on_both_layouts():
+    """A mutant judged by a machine runs it on each layout, the 2230's and then the
+    2220's, the second a subclass of the first with nothing changed but its
+    layout."""
+    import test_safety_property as t
+
+    from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
+
+    assert set(safety_mutants.MACHINES) == {"NoApproval", "WithGrant"}
+    for machine, names in safety_mutants.MACHINES.items():
+        three, two = (getattr(t, name) for name in names)
+        assert three is getattr(t, machine)
+        assert (three.LAYOUT, two.LAYOUT) == (LAYOUT_2230, LAYOUT_2220)
+        assert two.__bases__ == (three,)
+        # Its own attributes (hypothesis caches its TestCase there) are the layout.
+        assert {k for k in vars(two) if not k.startswith("_")} == {"LAYOUT"}
+
+
+LAYOUT_IDS = ("2230", "2220")
+
+
+def _ids(test: str) -> tuple[str, list[str]]:
+    """A parametrized node ID's test and its bracketed ids."""
+    path, _, params = test.partition("[")
+    return path, params.removesuffix("]").split("-")
+
+
+def _layout_of(test: str) -> str:
+    """The one layout a parametrized node ID names among its ids."""
+    [layout] = [i for i in _ids(test)[1] if i in LAYOUT_IDS]
+    return layout
+
+
+def _without_layout(test: str) -> tuple[str, list[str]]:
+    path, ids = _ids(test)
+    return path, [i for i in ids if i not in LAYOUT_IDS]
+
+
+@pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V"])
+def test_mutants_of_per_channel_guards_are_judged_on_each_layout(name):
+    """M5, L, D, F and V break driver guards that work per channel, so each runs
+    its tests once on each layout, in two groups: the first names only the 2230's
+    cases, the second the same tests' 2220 cases (Opus's plan review). Each group
+    must catch it at its assertion."""
+    mutant = safety_mutants.BY_NAME[name]
+    assert mutant.machine is None
+    three, two = mutant.groups
+    assert {_layout_of(test) for test in three} == {"2230"}
+    assert {_layout_of(test) for test in two} == {"2220"}
+    assert [_without_layout(t) for t in three] == [_without_layout(t) for t in two]
+
+
+@pytest.mark.parametrize("name", ["M3", "T", "I", "U"])
+def test_mutants_of_guards_outside_the_channels_run_their_tests_once(name):
+    """M3, T, I and U break guards that read neither the channels nor the layout
+    (in app.py, arming.py, workers.py, and U's route checks): one plain run."""
+    mutant = safety_mutants.BY_NAME[name]
+    assert mutant.machine is None
+    assert all(isinstance(test, str) for test in mutant.tests)
+    assert len(mutant.groups) == 1
+
+
+@pytest.fixture
+def layout_runs(monkeypatch):
+    """run_machine inside this checkout, with each machine's run replaced by a stub
+    that fails on an assertion for the classes in ``caught``, raises ``broken``'s
+    error, and passes otherwise; the classes run are recorded."""
+    import hypothesis.stateful
+    import test_safety_property as t
+
+    caught: set[str] = set()
+    broken: dict[str, BaseException] = {}
+    ran: list[str] = []
+
+    def run_state_machine_as_test(machine_class, settings):
+        name = machine_class.__name__
+        ran.append(name)
+        if name in broken:
+            raise broken[name]
+        if name in caught:
+            raise AssertionError(f"after a step: {name}'s finding")
+
+    monkeypatch.setattr(
+        hypothesis.stateful, "run_state_machine_as_test", run_state_machine_as_test
+    )
+    monkeypatch.setattr(t, "STATE_ROOT", None)
+    monkeypatch.chdir(safety_mutants.REPO)
+    return caught, broken, ran
+
+
+def test_a_machine_mutant_is_caught_only_when_both_layouts_catch_it(
+    layout_runs, tmp_path, capsys
+):
+    """The machine runs on both layouts, one after the other, and the run's verdict
+    is CAUGHT only if both failed on assertions: one layout catching it is a
+    survival, and the verdict line names each layout's outcome."""
+    caught, broken, ran = layout_runs
+    caught.add("NoApproval")
+    code = safety_mutants.run_machine("NoApproval", tmp_path, None)
+    assert ran == ["NoApproval", "NoApproval2220"]
+    found, line = verdict(code, capsys.readouterr().out, "")
+    assert not found and line.startswith("NOT CAUGHT after"), line
+    assert "on NoApproval2220" in line and "NoApproval: CAUGHT after" in line, line
+    caught.clear()
+    caught.add("WithGrant2220")
+    ran.clear()
+    code = safety_mutants.run_machine("WithGrant", tmp_path, None)
+    assert ran == ["WithGrant", "WithGrant2220"]
+    found, line = verdict(code, capsys.readouterr().out, "")
+    assert not found and "on WithGrant:" in line, line
+    caught.add("WithGrant")
+    ran.clear()
+    code = safety_mutants.run_machine("WithGrant", tmp_path, None)
+    found, line = verdict(code, capsys.readouterr().out, "")
+    assert found and line.startswith("CAUGHT after"), line
+    assert "WithGrant: CAUGHT" in line and "WithGrant2220: CAUGHT" in line, line
+    # A layout whose run fails off an assertion is the runner's failure.
+    broken["NoApproval2220"] = TypeError("the harness")
+    caught.add("NoApproval")
+    code = safety_mutants.run_machine("NoApproval", tmp_path, None)
+    assert code == 3
+    with pytest.raises(RunnerFailure, match="NoApproval2220: ERROR after"):
+        verdict(code, capsys.readouterr().out, "")
 
 
 def test_every_mutant_judged_by_tests_names_its_assertion():

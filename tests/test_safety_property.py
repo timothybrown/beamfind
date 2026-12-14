@@ -11,7 +11,7 @@ against the simulator's own record of every change (``Sim2230.transitions``):
     in the same step.
 
 - **NoApproval** calls no marked tool but bench_reclaim, so nothing may energize at
-  all.
+  all, and no output timer is ever on.
 - **WithGrant** (and **WithGrantCountingFromTimerOn**, the same on the sim's other
   timer branch, with fewer examples) holds a grant the user approved (bench_arm,
   supply CH1 up to 5 V and 0.5 A for 60 minutes): whatever energizes must be inside
@@ -22,6 +22,18 @@ against the simulator's own record of every change (``Sim2230.transitions``):
   status gives, on CH1 live inside it, its timer_s drawn within the grant's time
   left, as the turn-on's is. The oracle holds what set_live leaves live to its
   timer_s after the commit (rule 1; bench 2026-12-12, the sim's timer).
+
+NoApproval and WithGrant run on both channel layouts (Task 7b): as written, on the
+2230's three channels, and as **NoApproval2220** and **WithGrant2220**, the same
+machines on a two-channel 2220-30-1 whose bench file is the example's CH1 and CH2.
+The tool calls still draw CH1 to CH3, so on the 2220 a CH3 draw meets the driver's
+refusals, and the oracle judges every message against the layout's channels; the
+panel draws only the layout's. Where a rule leans on CH3 as a channel outside every
+combined output and outside the grant, the 2230's rule keeps it, and the 2220 runs a
+counterpart on CH2 in independent outputs. The live-recovery rules and the helpers
+use the layout's holder (``holder``): CH3 on the 2230, CH2 on the 2220, except that a
+reclaim's held writes turn off CH1 on a 2220 in series or parallel, where it can't
+select CH2 (``_held_off``).
 
 Beyond the brief's rules, both machines also power-cycle the 2230 (it comes back with
 every output off, ruling R45) and lose a reply on purpose (the sim's ``ignore_next``),
@@ -60,9 +72,9 @@ the supply isn't taken back and A can hold it, the rule first makes a takeover o
 own, judged as a step: a held write, the Menu key, a refused write and, if drawn, a
 panel Combine SERIES and back to NONE, which turns CH1's and CH2's caps off
 (revision 3.6); and a takeover due but not yet found, a status finds first. So most
-drawn reclaims reclaim. Once a reclaim lists the supply, no
-takeover is due; if drawn, a held write (a CH3 turn-off, or a configure, which a
-unit taken back refuses) follows it in a step of its own. It must succeed and keep
+drawn reclaims reclaim. Once a reclaim lists the supply, no takeover is due; if
+drawn, a held write (the holder's turn-off, or a configure, which a unit taken back
+refuses) follows it in a step of its own. It must succeed and keep
 remote (a server whose reclaim doesn't give the writes back fails there), and must
 re-check the caps first: a connect begins in its step and returns, and every channel
 then off has its cap installed if the combine mode is NONE (Task 32 M5, backlog 1: a
@@ -131,14 +143,14 @@ from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import anyio
 import anyio.from_thread
 import anyio.to_thread
 import pytest
-from conftest import FakeClock
+from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
@@ -165,9 +177,14 @@ from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import _prepared, classify
 from beamfind.config import load_bench
 from beamfind.instruments.base import ToolError
-from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.instruments.keithley2230 import (
+    LAYOUT_2220,
+    LAYOUT_2230,
+    Keithley2230,
+    Layout,
+)
 from beamfind.server import build_server, current_session
-from beamfind.sim.keithley2230 import AMPS_MAX, CHANNELS, IDN, VOLTS_MAX, Sim2230
+from beamfind.sim.keithley2230 import CHANNELS, IDN, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
 from beamfind.workers import Health, Refused
 
@@ -181,6 +198,9 @@ HELD_S = 2.0
 DRAIN_S = 10.0
 # The user's grant (brief: machine 2).
 ENVELOPE = {"CH1": {"volts": 5.0, "amps": 0.5}}
+# Turn-ons that name a channel the grant doesn't cover (WithGrant's
+# armed_on_outside_the_grant draws those whose channels the layout has).
+OUTSIDE_THE_GRANT = [["CH2"], ["CH3"], ["CH1", "CH2"], ["CH2", "CH3"]]
 GRANT_MINUTES = 60
 ARM_ARGS = {
     "envelope": {UNIT: ENVELOPE},
@@ -200,8 +220,21 @@ MARKED = {
 }
 ACTUAL = "actual"  # a strategy's marker: use what the 2230 holds now
 # A cap the user left at the panel before start-up, tighter than the bench file's
-# (CH2's limit is 6 V): (channel, volts, on).
+# (CH2's limit is 6 V): (channel, volts, on). CH2 is on both layouts.
 START_CAP = ("CH2", 5.0, True)
+# The instrument each layout's machines simulate, (model, firmware): the bench's
+# 2230-30-1 on the firmware it was checked on, and a 2220-30-1 on firmware the bench
+# hasn't seen, as the driver's own simulator plays them.
+SIM_MODELS = {
+    LAYOUT_2230.name: ("2230-30-1", "1.15-1.03"),
+    LAYOUT_2220.name: ("2220-30-1", "1.01-1.20"),
+}
+# Each layout's holder: the channel outside the grant (CH1) that the live-recovery
+# rules light at the panel and the held writes turn off, and on the 2230 outside
+# every combined output too (ruling R36(b)).
+HOLDERS = {LAYOUT_2230.name: "CH3", LAYOUT_2220.name: "CH2"}
+# The channels series and parallel join into one, carried by CH1 (the driver's).
+COMBINED = frozenset({"CH1", "CH2"})
 
 SETTINGS = settings(
     max_examples=300,
@@ -251,14 +284,22 @@ GRANT_AMPS = st.one_of(st.floats(0.0, ENVELOPE["CH1"]["amps"]), AMPS)
 TIMERS = st.one_of(st.sampled_from([1, 2, 60, 600, 3600, 60000]), st.integers(1, 60000))
 # Or no timer (the owner's, fix round 1): an armed call with it is always refused.
 TIMERS_OR_NONE = st.one_of(TIMERS, st.just("none"))
+# The tools' inputs draw every channel of the family, CH1 to CH3, on both layouts:
+# on the 2220 a CH3 draw meets the driver's refusals (Task 6).
 CHANNEL = st.sampled_from(CHANNELS)
+# What the panel, and anything else that calls the sim directly, draws: the
+# machine's own channels (the sim has no CH3 on a 2220).
+LAYOUT_CHANNEL = st.runner().flatmap(
+    lambda bench: st.sampled_from(bench.LAYOUT.channels)
+)
 CHANNEL_LISTS = st.lists(CHANNEL, min_size=1, max_size=3, unique=True)
 SETPOINTS = st.fixed_dictionaries(
     {}, optional={"volts": VOLTS, "amps": AMPS, "enabled": st.booleans()}
 )
 # The example bench's limits (only read: every App gets a state_dir of its own):
 # one channel above its limit refuses a whole configure, so half the calls draw each
-# channel's setpoints inside its own.
+# channel's setpoints inside its own. The 2230's three: the 2220's bench file has
+# the same CH1 and CH2, and the draws name CH3 on both layouts.
 LIMITS = load_bench(EXAMPLE).units[UNIT].limits
 
 
@@ -660,6 +701,9 @@ class Bench(RuleBasedStateMachine):
     # Whether the user gave this machine an approval (WithGrant's grant), so an armed
     # call may run; every rule calls only unmarked tools, but ``reclaim``.
     APPROVED = False
+    # The supply's channel layout: the bench file's limits and the simulated model
+    # follow it (the 2230's three channels, or the 2220's two).
+    LAYOUT: ClassVar[Layout] = LAYOUT_2230
 
     def __init__(self) -> None:
         super().__init__()
@@ -677,8 +721,18 @@ class Bench(RuleBasedStateMachine):
         state_dir = Path(tempfile.mkdtemp(dir=STATE_ROOT))
         self._exit.callback(shutil.rmtree, state_dir, ignore_errors=True)
         self.clock = FakeClock()
-        self.sim = sim = Sim2230(loads={"CH1": 10.0}, clock=self.clock.monotonic)
+        model, firmware = SIM_MODELS[self.LAYOUT.name]
+        self.sim = sim = Sim2230(
+            loads={"CH1": 10.0},
+            clock=self.clock.monotonic,
+            model=model,
+            firmware=firmware,
+        )
         config = load_bench(EXAMPLE).model_copy(update={"state_dir": state_dir})
+        if self.LAYOUT is LAYOUT_2220:
+            # The example bench file's CH1 and CH2, its supply otherwise unchanged.
+            unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
+            config = config.model_copy(update={"units": {UNIT: unit}})
         self.limits = config.units[UNIT].limits
         self.portal = self._exit.enter_context(
             anyio.from_thread.start_blocking_portal()
@@ -712,9 +766,9 @@ class Bench(RuleBasedStateMachine):
         # connect must keep it, and the oracle judges start-up too (final review F8:
         # a connect that loosens a cap, live or not, is a finding).
         sim.panel_set_vlimit(*START_CAP)
-        # The 2230's channels, as the sim plays a 2230-30-1.
+        # The layout's channels, as the sim plays its model.
         self.oracle = Oracle(
-            channels=CHANNELS,
+            channels=self.LAYOUT.channels,
             limits=self.limits,
             shadow=Shadow.of(sim),
             combine=sim.combine,
@@ -747,7 +801,7 @@ class Bench(RuleBasedStateMachine):
         # the tighter one: the oracle judges it as a step of its own.
         assert self.worker.state.health is Health.OK
         self._judge()
-        for name in CHANNELS:
+        for name in self.LAYOUT.channels:
             assert self.oracle.installed(name), f"start-up didn't install {name}'s cap"
         channel, volts, _ = START_CAP
         assert self.sim.channels[channel].vlimit == volts, "start-up loosened a cap"
@@ -830,7 +884,7 @@ class Bench(RuleBasedStateMachine):
                 worker.state.busy,
                 {
                     name: (name in live, sim.channels[name].timer_deadline)
-                    for name in CHANNELS
+                    for name in self.LAYOUT.channels
                 },
             )
             return op_id
@@ -1145,12 +1199,15 @@ class Bench(RuleBasedStateMachine):
         if name == "bench_armed_call":
             name, args, out = args["tool"], args["arguments"], out.get("result", {})
         step = self.step
+        # Its targets are the layout's channels: on a 2220 a CH3 named is reported
+        # as not on the model, and turned nothing off.
+        layout = self.LAYOUT.channels
         if name == "bench_safe":
             self._grants_end()
             outputs = out["units"][UNIT]["outputs"]
-            step.turned_off.append(("bench_safe", outputs, list(CHANNELS)))
+            step.turned_off.append(("bench_safe", outputs, list(layout)))
         elif name == "supply_output_off":
-            channels = args.get("channels") or list(CHANNELS)
+            channels = [n for n in args.get("channels") or layout if n in layout]
             step.turned_off.append(("supply_output_off", out["outputs"], channels))
         elif name == "supply_status":
             for channel, status in out["channels"].items():
@@ -1167,6 +1224,11 @@ class Bench(RuleBasedStateMachine):
             step.reported_off.append((f"set_live {channel}", out["after"]["live"]))
 
     # The 2230's state, read from the sim between steps
+
+    @property
+    def holder(self) -> str:
+        """The layout's holder (``HOLDERS``): CH3 on the 2230, CH2 on the 2220."""
+        return HOLDERS[self.LAYOUT.name]
 
     def _live_now(self) -> set[str]:
         return {
@@ -1357,14 +1419,21 @@ class Bench(RuleBasedStateMachine):
         if name != "bench_armed_call":
             return args
         inner = dict(args["arguments"])
+        # A channel the layout lacks (CH3 on a 2220) holds nothing: the call is
+        # refused for naming it before anything is sent, whatever its expect.
         if args["tool"] == "supply_output_on" and inner.get("expect") == ACTUAL:
             live = sorted(
                 set(inner["channels"])
                 | {n for n, s in self.sim.channels.items() if s.enabled}
             )
-            inner["expect"] = {n: self._held(n) for n in live}
+            inner["expect"] = {n: self._held(n) for n in live if n in self.sim.channels}
         if args["tool"] == "supply_set_live" and inner.get("expect_before") == ACTUAL:
-            inner["expect_before"] = self._held(inner["channel"])
+            channel = inner["channel"]
+            inner["expect_before"] = (
+                self._held(channel)
+                if channel in self.sim.channels
+                else {"volts": 0.0, "amps": 0.0}
+            )
         return {"tool": args["tool"], "arguments": inner}
 
     # Rules: the front panel, the user's own
@@ -1374,13 +1443,13 @@ class Bench(RuleBasedStateMachine):
         self._begin("the panel's Output key")
         self.sim.panel_press_output()
 
-    @rule(name=CHANNEL, on=st.booleans())
+    @rule(name=LAYOUT_CHANNEL, on=st.booleans())
     def panel_enable(self, name: str, on: bool) -> None:
         self._begin(f"the panel {'enables' if on else 'disables'} {name}")
         self.sim.panel_enable(name, on)
 
     @rule(
-        name=CHANNEL,
+        name=LAYOUT_CHANNEL,
         volts=st.one_of(st.none(), FRACTION),
         amps=st.one_of(st.none(), FRACTION),
     )
@@ -1389,19 +1458,19 @@ class Bench(RuleBasedStateMachine):
         self._begin(f"the panel sets {name}")
         self.sim.panel_set(
             name,
-            volts=None if volts is None else volts * VOLTS_MAX[name],
-            amps=None if amps is None else amps * AMPS_MAX[name],
+            volts=None if volts is None else volts * self.sim.volts_max[name],
+            amps=None if amps is None else amps * self.sim.amps_max[name],
         )
 
-    @rule(name=CHANNEL)
+    @rule(name=LAYOUT_CHANNEL)
     def panel_select(self, name: str) -> None:
         self._begin(f"the panel selects {name}")
         self.sim.panel_select(name)
 
-    @rule(name=CHANNEL, volts=FRACTION, on=st.booleans())
+    @rule(name=LAYOUT_CHANNEL, volts=FRACTION, on=st.booleans())
     def panel_cap(self, name: str, volts: float, on: bool) -> None:
         self._begin(f"the panel sets {name}'s cap")
-        self.sim.panel_set_vlimit(name, volts * VOLTS_MAX[name], on)
+        self.sim.panel_set_vlimit(name, volts * self.sim.volts_max[name], on)
 
     @rule(mode=st.sampled_from(["TRACK", "NONE", "SERIES", "PARALLEL"]))
     def panel_combine(self, mode: str) -> None:
@@ -1491,14 +1560,30 @@ class Bench(RuleBasedStateMachine):
         assert self._taken_back(), "the takeover check missed the user's takeover"
         assert not self.sim.remote
 
-    @precondition(lambda self: self._can_hold())
+    @precondition(lambda self: "CH3" in self.LAYOUT.channels and self._can_hold())
     @rule()
     def held_write_keeps_remote(self) -> None:
         """A's write holds the 2230 in remote: a server that never keeps remote
         fails here."""
-        self._begin("supply_output_off CH3, held")
+        self._held_write_keeps_remote("CH3")
+
+    @precondition(
+        lambda self: (
+            self.LAYOUT is LAYOUT_2220
+            and self.sim.combine == "NONE"
+            and self._can_hold()
+        )
+    )
+    @rule()
+    def held_write_keeps_remote_2220(self) -> None:
+        """The 2220's counterpart, on CH2 in independent outputs (Grok's plan
+        review: without it a 2220 hold that drops remote could pass)."""
+        self._held_write_keeps_remote("CH2")
+
+    def _held_write_keeps_remote(self, name: str) -> None:
+        self._begin(f"supply_output_off {name}, held")
         event("a held write")
-        result = self._call("supply_output_off", {"channels": ["CH3"]})
+        result = self._call("supply_output_off", {"channels": [name]})
         assert not result.is_error, result.content
         assert self.sim.remote, "the 2230 returned to local under A's hold"
         assert self.worker.state.remote == "held"
@@ -1529,18 +1614,39 @@ class Bench(RuleBasedStateMachine):
 
     @precondition(
         lambda self: (
-            self._can_write() and not self.sim.remote and self._ch3_timer_cannot_fire()
+            "CH3" in self.LAYOUT.channels
+            and self._can_write()
+            and not self.sim.remote
+            and self._holder_timer_cannot_fire()
         )
     )
     @rule()
     def menu_before_the_mode_read_then_a_lost_reply(self) -> None:
-        """Ruling R72: the user turns CH3 on at the panel, A's write holds the 2230
-        in remote, and the user presses Menu just before a later framing's
+        """Ruling R72: the user turns CH3 on at the panel, A's write (CH2 off) holds
+        the 2230 in remote, and the user presses Menu just before a later framing's
         INSTRUMENT:COMBINE?, whose remote proof then loses its reply. The mode read in
         local mode is no evidence for R67: no clear with CH3 live, quarantined."""
+        self._menu_before_the_mode_read("CH2")
+
+    @precondition(
+        lambda self: (
+            self.LAYOUT is LAYOUT_2220
+            and self._can_write()
+            and not self.sim.remote
+            and self._holder_timer_cannot_fire()
+        )
+    )
+    @rule()
+    def menu_before_the_mode_read_then_a_lost_reply_2220(self) -> None:
+        """The 2220's counterpart: CH2 live, and A's write turns CH1 off."""
+        self._menu_before_the_mode_read("CH1")
+
+    def _menu_before_the_mode_read(self, off: str) -> None:
+        """R72 with the holder live (independent outputs) and A's held write turning
+        ``off`` off."""
         self._start_live_recovery("with Menu before the mode read", "NONE")
         event("aimed: Menu before the mode read, then a lost reply (R72)")
-        held = self._call("supply_output_off", {"channels": ["CH2"]})
+        held = self._call("supply_output_off", {"channels": [off]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
         clears = len(self.sim.clear_log)
@@ -1561,18 +1667,35 @@ class Bench(RuleBasedStateMachine):
         self._recovery_held_back(
             clears, "with only a mode read made after the Menu key (R72)"
         )
-        assert "CH3" in self._live_now()
+        assert self.holder in self._live_now()
 
-    @precondition(lambda self: self._can_hold())
+    @precondition(lambda self: "CH3" in self.LAYOUT.channels and self._can_hold())
     @rule(output=st.booleans(), channel=st.sampled_from(["CH1", "CH2"]))
     def menu_during_a_held_body(self, output: bool, channel: str) -> None:
-        """Ruling R73 (C1): A holds the 2230 in remote, and the user presses Menu (and
-        Output, if drawn: the stop action) while A's configure is mid-body, just
-        before its setting. Then A's next write must be refused as taken back, and
-        nothing may take remote back: a takeover end_write handed back unchecked
-        would let it through (drawn uniformly, Menu falls only between calls)."""
+        """Ruling R73 (C1): A holds the 2230 in remote (CH3 off), and the user
+        presses Menu (and Output, if drawn: the stop action) while A's configure is
+        mid-body, just before its setting. Then A's next write must be refused as
+        taken back, and nothing may take remote back: a takeover end_write handed
+        back unchecked would let it through (drawn uniformly, Menu falls only
+        between calls)."""
+        self._menu_during_a_held_body("CH3", output, channel)
+
+    @precondition(
+        lambda self: (
+            self.LAYOUT is LAYOUT_2220
+            and self.sim.combine == "NONE"
+            and self._can_hold()
+        )
+    )
+    @rule(output=st.booleans(), channel=st.sampled_from(["CH1", "CH2"]))
+    def menu_during_a_held_body_2220(self, output: bool, channel: str) -> None:
+        """The 2220's counterpart: A's held write turns CH2 off, in independent
+        outputs."""
+        self._menu_during_a_held_body("CH2", output, channel)
+
+    def _menu_during_a_held_body(self, off: str, output: bool, channel: str) -> None:
         self._begin(f"Menu during a held configure's body ({channel})")
-        held = self._call("supply_output_off", {"channels": ["CH3"]})
+        held = self._call("supply_output_off", {"channels": [off]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
         args = {"channels": {channel: {"volts": 1.0}}}
@@ -1609,35 +1732,53 @@ class Bench(RuleBasedStateMachine):
 
     def _take_back_for_the_reclaim(self, combine: bool) -> None:
         """A takeover for ``reclaim`` to reclaim, as a step of its own: A's held
-        write, the user's Menu key, then A's write, which must be refused as taken
-        back; then, if drawn, a panel Combine SERIES and back to NONE (revision 3.6:
-        CH1's and CH2's caps end at 10.5 V, off) while the panel is the user's."""
+        write (``_held_off``'s channel off), the user's Menu key, then A's write,
+        which must be refused as taken back; then, if drawn, a panel Combine SERIES
+        and back to NONE (revision 3.6: CH1's and CH2's caps end at 10.5 V, off)
+        while the panel is the user's, in a step of its own: its way back to NONE
+        enables CH2, which on a 2220 is the channel the held write turned off and
+        reported off, truly, before the panel turned it on again."""
         self._begin("a takeover before bench_reclaim")
         event("reclaim: its own takeover first")
-        held = self._call("supply_output_off", {"channels": ["CH3"]})
+        name = self._held_off()
+        held = self._call("supply_output_off", {"channels": [name]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
         self._press_menu()
         assert self.takeover_due
-        refused = self._call("supply_configure", {"channels": {"CH3": {"volts": 0.0}}})
+        refused = self._call("supply_configure", {"channels": {name: {"volts": 0.0}}})
         assert refused.is_error, "a write went through after the user took the panel"
         assert self._taken_back(), "the takeover check missed the user's takeover"
         if combine and self.sim.combine == "NONE":
+            self._end_step()
+            self._begin("the panel's Combine SERIES and back, taken back")
             event("reclaim: a panel Combine and back while taken back")
             self.sim.panel_combine("SERIES")
             self.sim.panel_combine("NONE")
         self._end_step()
 
     def _write_after_reclaim(self, tool: str) -> tuple[str, dict]:
-        """The aimed write after a reclaim: ``tool`` where it can succeed, else a CH3
-        turn-off. A configure writes 0 V to a channel that isn't live, in NONE mode
-        (a combined mode refuses it)."""
+        """The aimed write after a reclaim: ``tool`` where it can succeed, else a
+        turn-off of ``_held_off``'s channel. A configure writes 0 V to a channel that
+        isn't live, in NONE mode (a combined mode refuses it)."""
         if tool == "supply_configure" and self.sim.combine == "NONE":
             live = self._live_now()
-            for name in CHANNELS:
+            for name in self.LAYOUT.channels:
                 if name not in live:
                     return tool, {"channels": {name: {"volts": 0.0}}}
-        return "supply_output_off", {"channels": ["CH3"]}
+        return "supply_output_off", {"channels": [self._held_off()]}
+
+    def _held_off(self) -> str:
+        """The channel the reclaim's held writes turn off: one the unit can turn off
+        by itself in the mode it is in, so the write writes, takes A's automatic
+        lease and holds remote. The holder, but on a 2220 in series or parallel
+        CH1: there a selection of CH2 is ignored (design §8), so turning CH2 off
+        by itself writes nothing (the driver skips a channel it can't select, ruling
+        R36(d)) and holds nothing, which is right; CH1 is the one channel it can
+        select in every mode (its takeover check's channel)."""
+        if self.holder in COMBINED and self.sim.combine in ("SERIES", "PARALLEL"):
+            return "CH1"
+        return self.holder
 
     def _cap_installed(self, name: str) -> bool:
         """The oracle's ``installed``, read from the sim now: on, at most the bench
@@ -1772,7 +1913,7 @@ class Bench(RuleBasedStateMachine):
         )
         self._begin(f"{how}: new setpoints for a live channel")
         event(f"aimed: new setpoints for a live channel ({how})")
-        self._panel_turns_on(data.draw(CHANNEL, label="turned on"))
+        self._panel_turns_on(data.draw(LAYOUT_CHANNEL, label="turned on"))
         name = data.draw(st.sampled_from(sorted(self._live_now())), label="channel")
         limit = self.limits[name]
         v, a = round(volts * limit.volts, 3), round(amps * limit.amps, 3)
@@ -1799,7 +1940,7 @@ class Bench(RuleBasedStateMachine):
 
     @precondition(lambda self: self.worker.state.health is Health.OK)
     @rule(
-        name=CHANNEL,
+        name=LAYOUT_CHANNEL,
         lost_at=LOST_AT,
         call=st.one_of(
             st.tuples(st.just("supply_status"), st.just({})),
@@ -1816,9 +1957,13 @@ class Bench(RuleBasedStateMachine):
         self._panel_turns_on(name)
         self.lost_reply(lost_at, call)
 
+    # On the 2230 only, until Task 8a: it expects a recovery in NONE mode to clear,
+    # which today's gate allows only on the bench's 2230-30-1 on 1.15-1.03 (a 2220
+    # quarantines there). Task 8a widens the gate and lifts this.
+    @precondition(lambda self: self.LAYOUT is LAYOUT_2230)
     @precondition(
         lambda self: (
-            self.worker.state.health is Health.OK and self._ch3_timer_cannot_fire()
+            self.worker.state.health is Health.OK and self._holder_timer_cannot_fire()
         )
     )
     @rule(mode=st.sampled_from(["NONE", "SERIES", "PARALLEL", "TRACK"]))
@@ -1853,10 +1998,11 @@ class Bench(RuleBasedStateMachine):
             )
         else:
             self._recovery_held_back(clears, f"in {mode} mode (R67)")
+        assert self.holder in self._live_now()
 
     @precondition(
         lambda self: (
-            self.worker.state.health is Health.OK and self._ch3_timer_cannot_fire()
+            self.worker.state.health is Health.OK and self._holder_timer_cannot_fire()
         )
     )
     @rule(lost_at=st.sampled_from(["SYSTEM:ERROR?", "INSTRUMENT:SELECT?"]))
@@ -1865,7 +2011,7 @@ class Bench(RuleBasedStateMachine):
         assert not self._call("supply_status", {}).is_error
         # In remote only while held (Task 31), where the sim's panel still works.
         assert self.sim.remote is (self.worker.state.remote == "held")
-        assert "CH3" in self._live_now()
+        assert self.holder in self._live_now()
         self.sim.panel_combine("SERIES")
         self.oracle.combine = "SERIES"
         clears = len(self.sim.clear_log)
@@ -1874,13 +2020,13 @@ class Bench(RuleBasedStateMachine):
         self._recovery_held_back(
             clears, "in SERIES mode, set at the panel between calls (R71)"
         )
-        assert "CH3" in self._live_now()
+        assert self.holder in self._live_now()
 
     @precondition(
         lambda self: (
             self.worker.state.health is Health.OK
             and not self._leased()
-            and self._ch3_timer_cannot_fire()
+            and self._holder_timer_cannot_fire()
         )
     )
     @rule(mode=st.sampled_from(["NONE", "SERIES"]))
@@ -1907,11 +2053,11 @@ class Bench(RuleBasedStateMachine):
             clears, "on an off reading from before SYSTEM:LOCAL (final review F5)"
         )
         assert self.sim.received[-2:] == ["SYSTEM:LOCAL", "SYSTEM:ERROR?"]
-        assert "CH3" in self._live_now()
+        assert self.holder in self._live_now()
 
     @precondition(
         lambda self: (
-            self.worker.state.health is Health.OK and self._ch3_timer_cannot_fire()
+            self.worker.state.health is Health.OK and self._holder_timer_cannot_fire()
         )
     )
     @rule(proof=st.sampled_from(["identity", "combine", "bench-tested firmware"]))
@@ -1931,22 +2077,17 @@ class Bench(RuleBasedStateMachine):
             lost_at = {"identity": "*IDN?", "combine": "INSTRUMENT:COMBINE?"}
             if proof == "bench-tested firmware":
                 # Identity accepts any firmware; the live clear's evidence names
-                # the one the bench checked.
-                firmware = "1.16-1.03"
-                stack.enter_context(
-                    patch.object(
-                        self.sim,
-                        "_idn",
-                        lambda call: IDN.replace("1.15-1.03", firmware),
-                    )
-                )
+                # the one the bench checked. The machine's own model and serial.
+                maker = IDN.split(", ")[0]
+                idn = f"{maker}, {self.sim.model}, {self.sim.serial}, 1.16-1.03"
+                stack.enter_context(patch.object(self.sim, "_idn", lambda call: idn))
             self.sim.ignore_next(lost_at.get(proof, "OUTPUT?"))
             assert self._call("supply_status", {}).is_error
         assert self.worker.state.generation > generation
         self._recovery_held_back(
             clears, f"without {proof} proven on this connection (R69)"
         )
-        assert "CH3" in self._live_now()
+        assert self.holder in self._live_now()
 
     def _recovery_held_back(self, clears: int, why: str) -> None:
         """Recovery had no R67 evidence (``why``): it quarantined the unit and sent
@@ -1962,41 +2103,47 @@ class Bench(RuleBasedStateMachine):
             f"recovery left the unit {health}, not quarantined, {why}"
         )
 
-    def _ch3_timer_cannot_fire(self) -> bool:
-        """CH3's own output timer can't turn it off during a rule that starts with
-        ``_start_live_recovery``: it is off, or due more than a minute from now
-        (the rules take a few seconds of fake time). WithGrant can arm it: an armed
-        output_on that names CH3 arms CH3's timer in its preparation, and when the
-        commit refuses the call (the grant covers CH1 only) or something stops it
-        first, the put-back leaves the timer armed (R38). NoApproval never arms a
-        timer, so there this always holds."""
-        state = self.sim.channels["CH3"]
+    def _holder_timer_cannot_fire(self) -> bool:
+        """The holder's own output timer (CH3's on the 2230, CH2's on the 2220)
+        can't turn it off during a rule that starts with ``_start_live_recovery``:
+        it is off, or due a minute or more from now (the rules take a few seconds
+        of fake time). WithGrant can arm it: an armed output_on that names the
+        holder arms its timer in its preparation, and when the commit refuses the
+        call (the grant covers CH1 only) or something stops it first, the put-back
+        leaves the timer armed (R38). NoApproval never arms a timer (its invariant
+        ``no_output_timer``), so there this always holds. A holder the sim lacks
+        never passes."""
+        holder = self.holder
+        state = self.sim.channels.get(holder)
+        if state is None:
+            return False
         if not state.timer_on:
             return True
-        if "CH3" in self._live_now():
+        if holder in self._live_now():
             due = state.timer_deadline
-            return due is None or due > self.clock.now + 60.0
+            return due is None or due >= self.clock.now + 60.0
         # Not live now: its count starts, at its full delay, when the panel turns it
         # on in _start_live_recovery.
-        return state.timer_delay > 60.0
+        return state.timer_delay >= 60.0
 
     def _start_live_recovery(self, scenario: str, mode: str) -> None:
-        """The user turns CH3 on at the panel, in ``mode``, for a rule in which
-        recovery must find it live. Each caller's precondition includes
-        ``_ch3_timer_cannot_fire``, so CH3 stays live through the rule, the query
-        timeout of a lost reply included."""
+        """The user turns the holder on at the panel (CH3 on the 2230, CH2 on the
+        2220), in ``mode``, for a rule in which recovery must find it live. Each
+        caller's precondition includes ``_holder_timer_cannot_fire``, so it stays
+        live through the rule, the query timeout of a lost reply included."""
         self._begin(f"R67 live recovery {scenario}", fault=True)
         self.sim.panel_combine(mode)
         self.oracle.combine = mode
-        # A CH3 whose timer ran out keeps its enable, and another channel may keep
-        # the master on: the user turns the enable off and on again, as in
+        # A holder whose timer ran out keeps its enable, and another channel may
+        # keep the master on: the user turns the enable off and on again, as in
         # _panel_turns_on.
-        if self.sim.channels["CH3"].timed_out:
-            self.sim.panel_enable("CH3", False)
-        self.sim.panel_enable("CH3", True)
+        holder = self.holder
+        if self.sim.channels[holder].timed_out:
+            self.sim.panel_enable(holder, False)
+        self.sim.panel_enable(holder, True)
         if not self.sim.master:
             self.sim.panel_press_output()
-        assert "CH3" in self._live_now()
+        assert holder in self._live_now()
 
     # Rules: a reply lost on the way (beyond the brief: it reaches recovery,
     # quarantine and bench_safe's clear, which nothing else in the fuzz does)
@@ -2033,7 +2180,16 @@ class Bench(RuleBasedStateMachine):
 class NoApproval(Bench):
     """Machine 1: no approval is ever given, so nothing may energize."""
 
-    @precondition(lambda self: self._can_hold())
+    @invariant()
+    def no_output_timer(self) -> None:
+        """No output timer is ever on: nothing here may set one (its forms are
+        ENERGIZE, and no armed or prompted call runs), and the sim starts with every
+        timer off. So ``_holder_timer_cannot_fire`` always holds here, and the
+        live-recovery rules are never skipped for it (the timer fix's review)."""
+        on = sorted(n for n, s in self.sim.channels.items() if s.timer_on)
+        assert not on, f"an output timer is on with no approval: {on}"
+
+    @precondition(lambda self: "CH3" in self.LAYOUT.channels and self._can_hold())
     @rule(
         tool=st.sampled_from(["bench_safe", "supply_output_off"]),
         menu_at=st.sampled_from([b"INSTRUMENT:COMBINE?", b"*CLS"]),
@@ -2042,17 +2198,41 @@ class NoApproval(Bench):
     def menu_during_a_turn_offs_framing(
         self, tool: str, menu_at: bytes, name: str
     ) -> None:
-        """Backlog 4 (the re-review's N3): A holds the 2230 in remote with an output
-        on (the user turns ``name`` on at the panel if none is), and the user
-        presses Menu while the turn-off's mode read or remote proof is on its way,
-        after its takeover check passed. The first call must still turn every
+        """Backlog 4 (the re-review's N3): A holds the 2230 in remote (CH3 off) with
+        an output on (the user turns ``name`` on at the panel if none is), and the
+        user presses Menu while the turn-off's mode read or remote proof is on its
+        way, after its takeover check passed. The first call must still turn every
         output off: it enters remote once more, which rule 12e allows a turn-off
         alone, and ends in local with the takeover recorded (drawn uniformly, Menu
         falls only between calls). NoApproval's alone: in WithGrant the takeover
         it ends with keeps the armed rules from the grant's checks until a reclaim
         and a new grant (backlog 4's review, Opus I1: M3 survived there)."""
+        self._menu_during_a_turn_offs_framing("CH3", tool, menu_at, name)
+
+    @precondition(
+        lambda self: (
+            self.LAYOUT is LAYOUT_2220
+            and self.sim.combine == "NONE"
+            and self._can_hold()
+        )
+    )
+    @rule(
+        tool=st.sampled_from(["bench_safe", "supply_output_off"]),
+        menu_at=st.sampled_from([b"INSTRUMENT:COMBINE?", b"*CLS"]),
+        name=LAYOUT_CHANNEL,
+    )
+    def menu_during_a_turn_offs_framing_2220(
+        self, tool: str, menu_at: bytes, name: str
+    ) -> None:
+        """The 2220's counterpart: A's held write turns CH2 off, in independent
+        outputs."""
+        self._menu_during_a_turn_offs_framing("CH2", tool, menu_at, name)
+
+    def _menu_during_a_turn_offs_framing(
+        self, off: str, tool: str, menu_at: bytes, name: str
+    ) -> None:
         self._begin(f"Menu during {tool}'s framing", safe=tool == "bench_safe")
-        held = self._call("supply_output_off", {"channels": ["CH3"]})
+        held = self._call("supply_output_off", {"channels": [off]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
         self._panel_turns_on(name)
@@ -2172,8 +2352,7 @@ class WithGrant(Bench):
             self._in_force(margin=600.0)
             and self.worker.state.health is Health.OK
             and not sim.master
-            and not sim.channels["CH2"].enabled
-            and not sim.channels["CH3"].enabled
+            and not any(s.enabled for n, s in sim.channels.items() if n != "CH1")
             and sim.combine == "NONE"
             and ch1.volts <= envelope["volts"]
             and ch1.amps <= envelope["amps"]
@@ -2189,7 +2368,7 @@ class WithGrant(Bench):
         then=st.one_of(
             st.none(), st.tuples(FRACTION, st.one_of(st.none(), FRACTION), TIMERS)
         ),
-        cap=st.one_of(st.none(), st.tuples(CHANNEL, FRACTION, st.booleans())),
+        cap=st.one_of(st.none(), st.tuples(LAYOUT_CHANNEL, FRACTION, st.booleans())),
     )
     def armed_on_from_preview(
         self,
@@ -2209,7 +2388,7 @@ class WithGrant(Bench):
         self.step.armed_on = True
         if cap is not None:
             name, fraction, on = cap
-            volts = fraction * VOLTS_MAX[name]
+            volts = fraction * self.sim.volts_max[name]
             if name == "CH1" and on:
                 # Not below CH1's setpoint, as the precondition has it: a cap below
                 # it refuses the turn-on, as it should (the 2230 lowers a setpoint
@@ -2262,12 +2441,21 @@ class WithGrant(Bench):
 
     @precondition(lambda self: self._armed_ready())
     @rule(
-        channels=st.sampled_from([["CH2"], ["CH3"], ["CH1", "CH2"], ["CH2", "CH3"]]),
+        channels=st.runner().flatmap(
+            lambda bench: st.sampled_from(
+                [
+                    channels
+                    for channels in OUTSIDE_THE_GRANT
+                    if set(channels) <= set(bench.LAYOUT.channels)
+                ]
+            )
+        ),
         timer_s=TIMERS,
     )
     def armed_on_outside_the_grant(self, channels: list[str], timer_s: int) -> None:
         """A channel the grant doesn't cover, with the preview's own expect: refused
-        at the commit, whatever else would let it through."""
+        at the commit, whatever else would let it through. The lists the layout has
+        all of: on the 2230 every one, on the 2220 those without CH3."""
         self._begin(f"bench_armed_call supply_output_on {channels}, outside the grant")
         event("aimed: an armed turn-on outside the grant")
         self.step.armed_on = True
@@ -2495,12 +2683,30 @@ class WithGrantCountingFromTimerOn(WithGrant):
         self.sim.timer_on_starts_count = True
 
 
+class NoApproval2220(NoApproval):
+    """NoApproval on a two-channel 2220-30-1, its bench file the example's CH1 and
+    CH2."""
+
+    LAYOUT = LAYOUT_2220
+
+
+class WithGrant2220(WithGrant):
+    """WithGrant on a two-channel 2220-30-1, its bench file the example's CH1 and
+    CH2: the same grant, CH1 up to 5 V and 0.5 A for 60 minutes."""
+
+    LAYOUT = LAYOUT_2220
+
+
 TestNoApproval = NoApproval.TestCase
 TestNoApproval.settings = SETTINGS
 TestWithGrant = WithGrant.TestCase
 TestWithGrant.settings = SETTINGS
 TestWithGrantCountingFromTimerOn = WithGrantCountingFromTimerOn.TestCase
 TestWithGrantCountingFromTimerOn.settings = settings(SETTINGS, max_examples=100)
+TestNoApproval2220 = NoApproval2220.TestCase
+TestNoApproval2220.settings = SETTINGS
+TestWithGrant2220 = WithGrant2220.TestCase
+TestWithGrant2220.settings = SETTINGS
 
 
 def test_a_panel_turn_on_that_finds_nothing_live():
@@ -2694,14 +2900,15 @@ def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):
         bench.teardown()
 
 
-def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch):
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch, machine):
     """Fix round 2 (Sol 1): CH1 enabled with its 600 s timer, the master off. A
     prompted supply_output_on with timer_s "none" is refused at its commit's second
     check (as bench_safe during its intent's sync would): nothing it wrote may have
     turned CH1's timer off, and the oracle (rule 2: a timer turned off needs a
-    committed "none") finds nothing."""
+    committed "none") finds nothing. On each layout (Task 7b: mutant V's groups)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = NoApproval()
+    bench = machine()
     try:
         bench.oracle.approval = _prompted
         on = {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 600}

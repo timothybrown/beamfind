@@ -407,6 +407,23 @@ def unit_for(unit_config, layout, **overrides):
     return unit_config(**overrides)
 
 
+# A test that runs on each layout, its ids "2230" and "2220": the mutation check
+# names each layout's cases in a group of its own (tools/safety_mutants.py).
+layouts = pytest.mark.parametrize(
+    "layout", [k2230.LAYOUT_2230, k2230.LAYOUT_2220], ids=["2230", "2220"]
+)
+# Each layout's channel outside the grant and, on the 2230, outside every combined
+# output: what a test leaves live while it turns CH1 off.
+OTHER = {k2230.LAYOUT_2230.name: "CH3", k2230.LAYOUT_2220.name: "CH2"}
+
+
+def rig_options(unit_config, layout) -> dict:
+    """``make_rig``'s options for a rig of ``layout``: a unit whose limits give it,
+    and the sim playing its base model."""
+    model = "2220-30-1" if layout is k2230.LAYOUT_2220 else "2230-30-1"
+    return {"unit": unit_for(unit_config, layout), "model": model}
+
+
 def test_layout_comes_from_the_limits(unit_config):
     # Design §7: CH1 and CH2 mean the 2220 layout; CH1, CH2 and CH3 the 2230's. The
     # driver fixes it at construction, from the bench file.
@@ -2439,27 +2456,29 @@ async def test_recover_refuses_earlier_combine_after_a_local_mode_gap(
 # the user's, so the evidence its framing read for recover's clear ends there (R71;
 # final review F5): the R67 combine evidence, after a read and after a turn-off that
 # leaves a channel live (R72 m1), and the off evidence, after a turn-off that reads
-# every output off (F5). The call, its arguments, and what is live before it.
+# every output off (F5). The call, its arguments, and whether another channel (the
+# layout's OTHER) is live before it.
 AT_LOCAL = {
-    "status": ("status", {}, ()),
-    "output_off CH1, CH3 live": ("output_off", {"channels": ["CH1"]}, ("CH3",)),
-    "output_off, all read off": ("output_off", {}, ("CH3",)),
-    "bench_safe, all read off": ("bench_safe", None, ("CH3",)),
+    "status": ("status", {}, False),
+    "output_off CH1, another live": ("output_off", {"channels": ["CH1"]}, True),
+    "output_off, all read off": ("output_off", {}, True),
+    "bench_safe, all read off": ("bench_safe", None, True),
 }
 
 
 @pytest.mark.parametrize("call", AT_LOCAL)
+@layouts
 async def test_recover_refuses_evidence_from_before_local_in_same_item(
-    make_rig, monkeypatch, call
+    make_rig, monkeypatch, unit_config, layout, call
 ):
     """At the call's SYSTEM:LOCAL the user selects SERIES and turns CH1 on at the
     panel, and the worker's SYSTEM:ERROR? after it is lost: recover quarantines, and
-    never clears with CH1 live."""
-    tool, args, live = AT_LOCAL[call]
-    rig = make_rig()
+    never clears with CH1 live. On each layout (mutant L's groups)."""
+    tool, args, another = AT_LOCAL[call]
+    rig = make_rig(**rig_options(unit_config, layout))
     await rig.initialize()
-    if live:
-        panel_on(rig.sim, *live)
+    if another:
+        panel_on(rig.sim, OTHER[layout.name])
     original_handle = rig.sim.handle
     changed_mode = False
 
@@ -2477,7 +2496,8 @@ async def test_recover_refuses_evidence_from_before_local_in_same_item(
     mark = len(rig.sim.received)
     # The worker reports the lost error read separately from the completed call.
     if tool == "bench_safe":
-        assert (await bench_safe_item(rig)).outputs == ALL_OFF
+        all_off = dict.fromkeys(layout.channels, "off")
+        assert (await bench_safe_item(rig)).outputs == all_off
     else:
         result = await rig.call(tool, args)
         if tool == "status":
@@ -2492,15 +2512,17 @@ async def test_recover_refuses_evidence_from_before_local_in_same_item(
 
 
 @pytest.mark.parametrize("call", ["status", "output_off"])
+@layouts
 async def test_recover_evidence_ends_before_system_local_is_sent(
-    make_rig, monkeypatch, call
+    make_rig, monkeypatch, unit_config, layout, call
 ):
     """R72 m2 and final review F5: the evidence is dropped before SYSTEM:LOCAL is
     sent, not after. Here LOCAL reaches the 2230, the user selects SERIES and turns
     CH1 on at the panel, and then the write fails (EIO): ambiguous I/O. The framing
     read NONE (status) or every output off (output_off) before it, but the panel has
-    been the user's since: recover quarantines, and never clears with CH1 live."""
-    rig = make_rig()
+    been the user's since: recover quarantines, and never clears with CH1 live. On
+    each layout (mutant L's groups)."""
+    rig = make_rig(**rig_options(unit_config, layout))
     await rig.initialize()
     write = SimKernelPort.write
     failed: list[bytes] = []
