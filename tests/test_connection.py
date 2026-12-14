@@ -778,6 +778,44 @@ async def test_bye_revokes_grants_at_once(app, short_socket_path, caplog):
     assert token not in caplog.text
 
 
+async def test_bye_forgets_the_sessions_stimulus_stamps(app, short_socket_path):
+    """When the session ends with its goodbye, the App forgets when its calls sent
+    their stimulus (Plan 2's arm watch): its leases end with it, and so would an
+    arm."""
+    token = new_token()
+    async with (
+        serving(app, short_socket_path) as path,
+        raw(path, first=hello_line(token, "bridge")) as r,
+    ):
+        await ok(r.call("supply_configure", ch1(5.0)))
+        unit, _, label = app.last_write_elsewhere(token, "scope", 0.0)
+        assert (unit, label) == ("supply", "supply_configure")
+        await r.send(bye_line(token))
+        await wait_for(
+            lambda: app.last_write_elsewhere(token, "scope", 0.0) is None,
+            timeout=5.0,
+        )
+
+
+async def test_the_grace_forgets_the_sessions_stimulus_stamps(
+    app, short_socket_path, monkeypatch
+):
+    """A session that closes without a goodbye keeps its stamps while another of its
+    connections is open, and loses them when its grace ends."""
+    monkeypatch.setattr(connection, "GRACE_S", 0.1)
+    asks = Calls(monkeypatch, app.leases, "has_open_connection")
+    token = new_token()
+    async with serving(app, short_socket_path) as path:
+        async with raw(path, first=hello_line(token, "bridge")) as second:
+            async with raw(path, first=hello_line(token, "bridge")) as first:
+                await ok(first.call("supply_configure", ch1(5.0)))
+            await wait_for(lambda: len(asks.results) == 1)  # the timer fired and asked
+            assert app.last_write_elsewhere(token, "scope", 0.0) is not None
+            await ok(second.call("bench_status"))
+        await wait_for(lambda: app.last_write_elsewhere(token, "scope", 0.0) is None)
+    assert asks.results[-1][1] is False
+
+
 async def test_bye_with_another_token_is_ignored(app, short_socket_path, caplog):
     """A goodbye ends only the session whose hello its connection sent: another
     token's, or one on a connection without a hello, is ignored and logged."""
