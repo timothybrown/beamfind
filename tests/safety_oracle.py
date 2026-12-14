@@ -92,8 +92,10 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    no sign of local mode since and that mode still holding at the clear
    (R67/R69/R71/R72). Every clear recover sends is judged, live or not: one with
    nothing live may rest instead on every output read off in the failing framing,
-   before that reading ended. The evidence comes from the wire and the table
-   alone, never from what the driver or the worker recorded.
+   with no sign of local mode since its proof, before that reading ended. The
+   evidence comes from the wire and the table, framed by the harness's own marks
+   of each connection the worker opens and each framing the driver begins and
+   hands back; never from what the driver or the worker recorded.
 9. **Wedges** (ruling R33): outside a step that lost a reply on purpose, the 2230 is
    left unanswered only in remote mode, on the very text a direct command the user
    typed in that step went out as. The unit goes quarantined or wedged only after a
@@ -223,13 +225,14 @@ class Wedge:
 
 @dataclass(frozen=True)
 class ClearEvidence:
-    """What licensed a clear, read from the wire and the table alone: the caller
-    and whether bench_safe's route ran it; the identity (model, firmware) the
-    connection's latest ``*IDN?`` read in full and the table accepted, else None;
-    the combine mode the failing framing read in remote and proved, if it still
-    stood; whether a sign of local mode came since that proof; whether every
-    output was read off in that framing, the reading not yet ended; and the
-    sim's actual combine mode at the clear."""
+    """What licensed a clear, read from the wire and the table, within the
+    harness's own marks of connections and framings: the caller and whether
+    bench_safe's route ran it; the identity (model, firmware) the connection's
+    latest ``*IDN?`` read in full and the table accepted, else None; the combine
+    mode the failing framing read in remote and proved, if it still stood; whether
+    a sign of local mode came in that framing; whether every output was read off in
+    it with no sign since its proof, the reading not yet ended; and the sim's
+    actual combine mode at the clear."""
 
     caller: str | None
     safe_route: bool

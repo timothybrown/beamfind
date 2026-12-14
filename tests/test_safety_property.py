@@ -98,11 +98,13 @@ The harness
   it only read, the unit being taken back (final review F13, backlog 3); the sim's
   ``on_unanswered_read`` notes each wedge, with the message behind it and whether
   the 2230 was in remote mode. Rule 8's witness (``_ClearWitness``) reads each
-  clear's evidence from the wire and the driver's table alone: the identity the
-  connection's latest ``*IDN?`` read in full and the table accepted, the mode read
-  in remote before the failing framing's remote proof, a sign of local mode since,
-  and every output read off since; with the driver method that sent the clear and
-  the actual mode then.
+  clear's evidence from the wire and the driver's table, within the harness's own
+  marks (each connection the worker opens, each framing begun and the sequence it
+  is on, each end_write and emergency_off begun): the identity the connection's
+  latest ``*IDN?`` read in full and the table accepted, the mode read in remote
+  before the failing framing's remote proof, a sign of local mode in that framing,
+  and every output read off since its proof; with the driver method that sent the
+  clear and the actual mode then.
   The worker's commit notes when each commit passed its second check, after its
   intent (backlog 4's review, Sol 2), with each channel's live state and timer
   deadline then (Sol 2 of the bench follow-up's review). The driver's begin_write, ``_turn_off`` and
@@ -136,6 +138,7 @@ tools/safety_mutants.py``).
 """
 
 import concurrent.futures
+import errno
 import itertools
 import math
 import re
@@ -147,6 +150,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import patch
 
@@ -190,6 +194,7 @@ from beamfind.instruments.keithley2230 import (
 from beamfind.server import build_server, current_session
 from beamfind.sim.keithley2230 import CHANNELS, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
+from beamfind.sim.kernel import SimKernelPort
 from beamfind.workers import Health, Refused
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -733,6 +738,21 @@ _VOLTS = _sim_command("MEASURE:VOLTAGE? CH1")
 _MODE_CHANGES = frozenset(
     _sim_command(text) for text in ("SYSTEM:REMOTE", "SYSTEM:RWLOCK", "SYSTEM:LOCAL")
 )
+# Each query's reply cap, its catalog form's: the worker refuses a reply longer
+# than that, newline included, so it is no reading.
+_CAPS = {
+    command: CATALOG.entry(entry).query.max_bytes
+    for command, entry in (
+        (_IDN, "common.idn"),
+        (_ERROR, "system.error"),
+        (_COMBINE, "instrument.combine"),
+        (_SELECT, "instrument.select"),
+        (_MASTER, "output.state"),
+        (_ENABLE, "output.enable"),
+        (_CHANNEL_OUTPUT, "channel.output"),
+        (_VOLTS, "measure.voltage"),
+    )
+}
 _PAIRED = ("SERIES", "PARALLEL")
 _ERROR_CODE = re.compile(r"\s*([+-]?\d+)\s*,")
 # Below this a channel read off by state counts as off (the bench's 0.1 V).
@@ -759,6 +779,13 @@ class _Sent:
 
     def asks(self, command: object) -> bool:
         return self.command is command and self.query
+
+    def code(self) -> int | None:
+        """A SYSTEM:ERROR? reply's code, if it has one."""
+        if not self.asks(_ERROR) or self.reply is None:
+            return None
+        match = _ERROR_CODE.match(self.reply)
+        return None if match is None else int(match.group(1))
 
 
 def _bit(reply: str | None) -> bool | None:
@@ -796,17 +823,19 @@ def _reads_off(
 @dataclass
 class _Proven:
     """From a remote proof that passed (INSTRUMENT:COMBINE? answered, then *CLS,
-    then SYSTEM:ERROR? reading code 0) in an item's framing, until the sim
-    receives SYSTEM:REMOTE, SYSTEM:RWLOCK or SYSTEM:LOCAL, or another framing
-    begins, or the item ends: the mode it read in remote, if no later reading has
-    disagreed; whether a sign of local mode has come since; and what the off
-    reading has read since its latest OUTPUT?, channel by channel."""
+    then SYSTEM:ERROR? reading code 0) in a framing, until the sim receives
+    SYSTEM:REMOTE, SYSTEM:RWLOCK or SYSTEM:LOCAL, or another framing begins: the
+    sequence and framing it is in (the harness's marks, ``framing_ctx`` and
+    ``framings_begun``); the mode it read in remote, if no later reading has
+    disagreed and end_write or emergency_off hasn't begun since; whether a sign of
+    local mode has come since the proof; and what the off reading has read since
+    its latest OUTPUT?, channel by channel."""
 
-    item: object
+    ctx: object
     framing: int
     mode: str | None  # read in remote, still standing
     read: str  # what INSTRUMENT:COMBINE? read, for which voltage readings count
-    sign: bool = False
+    sign: bool = False  # since this proof: it ends the off reading
     selected: str | None = None  # confirmed: SELECT CHn, then SELECT? read CHn
     master: bool | None = None
     enabled: dict[str, bool | None] | None = None
@@ -818,36 +847,48 @@ class _Proven:
 
 
 class _ClearWitness:
-    """Rule 8's evidence for each USBTMC clear, read from the wire and the table
-    alone: never from what the driver or the worker recorded (an off check's
-    verdict, the identity record, the mode they hold).
+    """Rule 8's evidence for each USBTMC clear, read from the wire and the table,
+    within the harness's own marks: which connection the worker has open (the
+    harness counts each open, ``opens``), which framing the driver has begun and on
+    which sequence (``framings_begun``, ``framing_ctx``), and when its end_write and
+    emergency_off begin. Never from what the driver or the worker recorded (an off
+    check's verdict, the identity record, the mode they hold).
 
-    - **Identity:** the latest ``*IDN?`` the sim received on the connection
-      (``generation``), once its whole reply has gone out, if it has four fields,
-      names a row of the driver's table by maker (case-insensitively) and model,
-      gives the bench file's serial and a firmware field that isn't empty, and the
-      row is the machine's layout. Receiving an ``*IDN?`` withdraws the identity
-      until its reply passes.
-    - **Mode:** what INSTRUMENT:COMBINE? read, in remote, in the clear's item, just
-      before a remote proof that passed (``_Proven``), unless a later reading of it
-      disagreed or was answered in local mode, or the proof's span ended.
-    - **Sign of local mode** since that proof: a SELECT? reading other than the
-      channel the SELECT just before it named, a SYSTEM:ERROR? reading -200, or a
-      SYSTEM:ERROR? reading any error right after a SELECT (a takeover check).
+    - **Identity:** the latest ``*IDN?`` the sim received on the connection open
+      now, once its whole reply has gone out (to its end of message), if it is no
+      longer than ``*IDN?``'s catalog cap with its newline, has four fields, names
+      a row of the driver's table by maker (case-insensitively) and model, gives
+      the bench file's serial and a firmware field that isn't empty, and the row is
+      the machine's layout. Receiving an ``*IDN?`` withdraws the identity until its
+      reply passes.
+    - **Mode:** what INSTRUMENT:COMBINE? read, in remote, in the clear's sequence
+      and framing, just before a remote proof that passed (``_Proven``), unless a
+      later reading of it disagreed or was answered in local mode, the proof's span
+      ended, or end_write or emergency_off began since: both drop it as they begin.
+    - **Sign of local mode**, anywhere in the clear's framing, before its proof or
+      after, through any proof again: a SELECT? reading other than the channel the
+      SELECT just before it named; a takeover check that failed (a SYSTEM:ERROR?
+      right after a SELECT reading any error, or after a drain that didn't reach
+      code 0); a remote proof that failed (SYSTEM:ERROR? after *CLS reading an
+      error); or, after a proof passed in the framing, a SYSTEM:ERROR? reading
+      -200.
     - **Off reading:** every channel of the layout read off (``_reads_off``) since
-      the proof, with no sign of local mode: the master by the latest OUTPUT?, and
-      each channel by the replies after it, the latest of each kind; a state
-      reading only once SELECT and SELECT? have confirmed its channel, and a
-      voltage by MEASURE:VOLTAGE? naming the channel, or in series or parallel by
-      ALL with one number for each channel. A query whose reply never came is no
+      the span's proof, with no sign of local mode since that proof: the master by
+      the latest OUTPUT?, and each channel by the replies after it, the latest of
+      each kind; a state reading only once SELECT and SELECT? have confirmed its
+      channel, and a voltage by MEASURE:VOLTAGE? naming the channel, or in series
+      or parallel by ALL, read whole: one number for each channel, or no reading
+      at all. A query whose reply never came, or came over its cap, is no
       reading."""
 
-    def __init__(self, bench: Bench) -> None:
+    def __init__(self, bench: Any) -> None:
         self.bench = bench
-        self.identities: dict[int, tuple[str, str] | None] = {}
+        self.identities: dict[int, tuple[str, str] | None] = {}  # by bench.opens
         self.latest_idn: dict[int, _Sent] = {}
         self.history: list[_Sent] = []  # the last three received
         self.proven: _Proven | None = None
+        self.proved: tuple[object, int] | None = None  # the framing a proof passed in
+        self.signed: tuple[object, int] | None = None  # the framing that saw a sign
         self.receiving: _Sent | None = None
         self.awaiting: list[_Sent] = []  # each reply the sim has queued, in order
         self.chunks: list[bytes] = []
@@ -883,8 +924,7 @@ class _ClearWitness:
                 del self.awaiting[: max(0, len(self.awaiting) - queued)]
                 data, self.chunks = b"".join(self.chunks), []
                 if self.awaiting:
-                    sent = self.awaiting.pop(0)
-                    self.answered(sent, data.decode("latin-1").removesuffix("\n"))
+                    self.answered(self.awaiting.pop(0), data)
             return result
 
         sim.handle = handle
@@ -895,34 +935,50 @@ class _ClearWitness:
         """A clear drops every queued reply."""
         self.awaiting, self.chunks = [], []
 
+    def mode_ended(self) -> None:
+        """end_write or emergency_off begins: each drops the mode evidence first."""
+        if self.proven is not None:
+            self.proven.mode = None
+
     # The evidence
 
-    def evidence(self, caller: str | None, safe_route: bool) -> ClearEvidence:
-        """What licenses a clear sent now by ``caller``."""
+    def evidence(
+        self, caller: str | None, safe_route: bool, ctx: object = None
+    ) -> ClearEvidence:
+        """What licenses a clear sent now by ``caller`` on ``ctx`` (by default, the
+        sequence of the latest framing)."""
+        if ctx is None:
+            ctx = self.bench.framing_ctx
         proven = self._proven()
+        if proven is not None and proven.ctx is not ctx:
+            proven = None
         return ClearEvidence(
             caller,
             safe_route,
-            self.identities.get(self._generation()),
+            self.identities.get(self.bench.opens),
             None if proven is None else proven.mode,
             self.bench.sim.combine,
-            local_sign=proven is not None and proven.sign,
+            local_sign=proven is not None and self._in(self.signed, proven),
             off_read=proven is not None and self._off_read(proven),
         )
 
-    def _generation(self) -> int:
-        return self.bench.app.workers[UNIT].state.generation
+    def _framing(self) -> tuple[object, int]:
+        return self.bench.framing_ctx, self.bench.framings_begun
+
+    @staticmethod
+    def _in(mark: tuple[object, int] | None, proven: _Proven) -> bool:
+        """Whether ``mark`` is the framing ``proven`` is in."""
+        return mark is not None and mark[0] is proven.ctx and mark[1] == proven.framing
+
+    def _same(self, mark: tuple[object, int] | None) -> bool:
+        """Whether ``mark`` is the framing begun now."""
+        ctx, framing = self._framing()
+        return mark is not None and mark[0] is ctx and mark[1] == framing
 
     def _proven(self) -> _Proven | None:
-        """The proof's span, if it still stands: in the item and framing it began
-        in."""
+        """The proof's span, if it still stands: in the framing it began in."""
         proven = self.proven
-        if proven is None:
-            return None
-        worker = self.bench.app.workers[UNIT]
-        if proven.item is not worker._current or (
-            proven.framing != self.bench.framings_begun
-        ):
+        if proven is None or proven.framing != self.bench.framings_begun:
             return None
         return proven
 
@@ -941,9 +997,13 @@ class _ClearWitness:
             for name in self.bench.LAYOUT.channels
         )
 
-    def _accepted(self, reply: str) -> tuple[str, str] | None:
-        """The identity an ``*IDN?`` reply names, if the table accepts it for this
+    def _accepted(self, data: bytes) -> tuple[str, str] | None:
+        """The identity a whole ``*IDN?`` reply names, newline included, if the
+        worker would take it (its catalog cap) and the table accepts it for this
         machine's unit: (model, firmware)."""
+        if len(data) > _CAPS[_IDN]:
+            return None
+        reply = data.decode("latin-1").removesuffix("\n")
         fields = [field.strip() for field in reply.split(",")]
         if len(fields) != 4:
             return None
@@ -962,6 +1022,14 @@ class _ClearWitness:
             return None
         return model, firmware
 
+    def _sign(self) -> None:
+        """A sign of local mode: it stands for the rest of the framing, and ends the
+        span's off reading."""
+        self.signed = self._framing()
+        proven = self._proven()
+        if proven is not None:
+            proven.sign = True
+
     # What the sim received and answered
 
     def received(self, text: str) -> None:
@@ -972,9 +1040,8 @@ class _ClearWitness:
         self.receiving = sent
         self.history = [*self.history[-2:], sent]
         if sent.asks(_IDN):
-            generation = self._generation()
-            self.identities[generation] = None
-            self.latest_idn[generation] = sent
+            self.identities[self.bench.opens] = None
+            self.latest_idn[self.bench.opens] = sent
         proven = self._proven()
         if not sent.query and sent.command in _MODE_CHANGES:
             self.proven = None
@@ -1000,58 +1067,41 @@ class _ClearWitness:
             elif target == "ALL" and proven.read.upper() in _PAIRED:
                 proven.volts = {}
 
-    def answered(self, sent: _Sent, reply: str) -> None:
-        sent.reply = reply
-        generation = self._generation()
-        if sent.asks(_IDN) and self.latest_idn.get(generation) is sent:
-            self.identities[generation] = self._accepted(reply)
+    def answered(self, sent: _Sent, data: bytes) -> None:
+        """``sent``'s whole reply, ``data``, has gone out, to its end of message."""
+        opens = self.bench.opens
+        if sent.asks(_IDN):
+            if self.latest_idn.get(opens) is sent:
+                self.identities[opens] = self._accepted(data)
             return
+        cap = _CAPS.get(sent.command)
+        if cap is not None and len(data) > cap:
+            return  # the worker refuses it: no reading
+        reply = data.decode("latin-1").removesuffix("\n")
+        sent.reply = reply
         history = self.history
-        before = history[-2] if len(history) >= 2 and history[-1] is sent else None
-        code = None
+        last = bool(history) and history[-1] is sent
+        before = history[-2] if last and len(history) >= 2 else None
+        earlier = history[-3] if last and len(history) >= 3 else None
         if sent.asks(_ERROR):
-            match = _ERROR_CODE.match(reply)
-            code = None if match is None else int(match.group(1))
-            # A remote proof that passed: INSTRUMENT:COMBINE?, *CLS, SYSTEM:ERROR? 0.
-            combine = history[-3] if len(history) >= 3 else None
-            if (
-                code == 0
-                and before is not None
-                and before.sets(_CLS)
-                and combine is not None
-                and combine.asks(_COMBINE)
-                and combine.reply is not None
-            ):
-                worker = self.bench.app.workers[UNIT]
-                read = combine.reply.strip()
-                self.proven = _Proven(
-                    worker._current,
-                    self.bench.framings_begun,
-                    read if combine.remote else None,
-                    read,
-                )
-                return
+            self._error_read(sent, before, earlier)
+            return
         proven = self._proven()
+        if sent.asks(_SELECT) and before is not None and before.sets(_SELECT):
+            wanted = before.args[0] if len(before.args) == 1 else None
+            if reply.strip() != wanted:
+                self._sign()
+                wanted = None
+            if proven is not None:
+                proven.selected = wanted
+            return
         if proven is None:
             return
-        if sent.asks(_ERROR):
-            if code == -200 or (
-                code != 0 and before is not None and before.sets(_SELECT)
-            ):
-                proven.sign = True
-        elif sent.asks(_COMBINE):
+        if sent.asks(_COMBINE):
             if proven.mode is not None and not (
                 sent.remote and reply.strip().upper() == proven.mode.upper()
             ):
                 proven.mode = None
-        elif sent.asks(_SELECT):
-            if before is not None and before.sets(_SELECT):
-                wanted = before.args[0] if len(before.args) == 1 else None
-                if reply.strip() == wanted:
-                    proven.selected = wanted
-                else:
-                    proven.sign = True
-                    proven.selected = None
         elif sent.asks(_MASTER):
             proven.master = _bit(reply)
             proven.forget_readings()
@@ -1067,12 +1117,42 @@ class _ClearWitness:
             if target in channels:
                 proven.volts[target] = _volts(reply)
             elif target == "ALL" and proven.read.upper() in _PAIRED:
-                parts = reply.split(",")
-                if len(parts) == len(channels):
-                    proven.volts = {
-                        name: _volts(part)
-                        for name, part in zip(channels, parts, strict=True)
-                    }
+                # Read whole: one number for each channel, or no reading at all.
+                values = [_volts(part) for part in reply.split(",")]
+                if len(values) == len(channels) and None not in values:
+                    proven.volts = dict(zip(channels, values, strict=True))
+
+    def _error_read(
+        self, sent: _Sent, before: _Sent | None, earlier: _Sent | None
+    ) -> None:
+        """A SYSTEM:ERROR? reply: a remote proof, passed or failed; a takeover check
+        that failed; or a -200 after this framing's proof passed."""
+        code = sent.code()
+        if (
+            before is not None
+            and before.sets(_CLS)
+            and earlier is not None
+            and earlier.asks(_COMBINE)
+            and earlier.reply is not None
+        ):
+            if code != 0:
+                self._sign()  # the proof failed: *CLS was refused in local mode
+                return
+            # A remote proof that passed: INSTRUMENT:COMBINE?, *CLS, SYSTEM:ERROR? 0.
+            ctx, framing = self._framing()
+            read = earlier.reply.strip()
+            self.proved = ctx, framing
+            self.proven = _Proven(ctx, framing, read if earlier.remote else None, read)
+            return
+        if before is not None and before.sets(_SELECT):
+            # The takeover check passes only if the selection left no error and the
+            # drain before it (the SYSTEM:ERROR? just before) reached code 0.
+            unfinished = earlier is not None and earlier.asks(_ERROR)
+            if code != 0 or (unfinished and earlier.code() != 0):
+                self._sign()
+            return
+        if code == -200 and self._same(self.proved):
+            self._sign()
 
 
 class Bench(RuleBasedStateMachine):
@@ -1135,6 +1215,8 @@ class Bench(RuleBasedStateMachine):
         self.wedges: list[Wedge] = []
         self.clear_evidence: list[ClearEvidence] = []
         self.framings_begun = 0  # rule 12e's numbering of the write framings
+        self.framing_ctx: object = None  # the sequence the latest framing is on
+        self.opens = 0  # the connections the worker has opened (rule 8's witness)
         # Remote while held: a takeover the user made (Menu, or the power switch,
         # while Beamfind held the 2230 in remote), and whether the oracle has seen
         # it recorded.
@@ -1165,6 +1247,7 @@ class Bench(RuleBasedStateMachine):
         self._observe_wedges()
         self._observe_clears()
         self._observe_reentries()
+        self._observe_opens()
         self.portal.call(app.start)
         self._exit.callback(self._stop)
         self.worker = app.workers[UNIT]
@@ -1339,8 +1422,10 @@ class Bench(RuleBasedStateMachine):
 
     def _observe_clears(self) -> None:
         """Rule 8's evidence for each USBTMC clear: what the witness
-        (``_ClearWitness``) read on the wire, with the driver method that sent it and
-        whether bench_safe's route ran it."""
+        (``_ClearWitness``) read on the wire, with the driver method that sent it, on
+        which sequence, and whether bench_safe's route ran it. And the harness's
+        marks the witness reads: end_write and emergency_off beginning, each of which
+        drops the mode evidence first."""
         sim = self.sim
         driver = self.app.drivers[UNIT]
         self.witness = witness = _ClearWitness(self)
@@ -1348,27 +1433,58 @@ class Bench(RuleBasedStateMachine):
         original_clear = sim.clear
         caller: str | None = None
         safe_route = False
+        calling: object = None
 
         def clear() -> None:
-            self.clear_evidence.append(witness.evidence(caller, safe_route))
+            self.clear_evidence.append(witness.evidence(caller, safe_route, calling))
             original_clear()
             witness.cleared()
 
         def observe_call(name, original):
             def run(ctx, *args):
-                nonlocal caller, safe_route
-                previous = caller, safe_route
-                caller, safe_route = name, ctx.authority.route == "safe"
+                nonlocal caller, safe_route, calling
+                previous = caller, safe_route, calling
+                caller, safe_route, calling = name, ctx.authority.route == "safe", ctx
+                if name == "emergency_off":
+                    witness.mode_ended()
                 try:
                     return original(ctx, *args)
                 finally:
-                    caller, safe_route = previous
+                    caller, safe_route, calling = previous
 
             return run
+
+        original_end_write = driver.end_write
+
+        def end_write(ctx) -> None:
+            witness.mode_ended()
+            original_end_write(ctx)
 
         sim.clear = clear
         driver.recover = observe_call("recover", driver.recover)
         driver.emergency_off = observe_call("emergency_off", driver.emergency_off)
+        driver.end_write = end_write
+
+    def _observe_opens(self) -> None:
+        """Count each connection the worker opens (``opens``), as it asks for a new
+        transport: rule 8's witness keys the identity by it, a new connection having
+        none until an ``*IDN?`` passes on it. The worker is built at start-up, so
+        the App's factory is wrapped."""
+        app = self.app
+        build_worker = app._worker
+
+        def counting(name, unit):
+            worker = build_worker(name, unit)
+            open_transport = worker._open_transport
+
+            def opened():
+                self.opens += 1
+                return open_transport()
+
+            worker._open_transport = opened
+            return worker
+
+        app._worker = counting
 
     def _observe_reentries(self) -> None:
         """Rule 12e's observations. Each write framing (the driver's begin_write)
@@ -1402,7 +1518,8 @@ class Bench(RuleBasedStateMachine):
             kind = callers[-1] if callers else "a framing"
             what = f"{kind} ({self.app.workers[UNIT].state.busy})"
             current[0] = _Framing(next(numbers), kind == TURN_OFF_FRAMING, what)
-            self.framings_begun = current[0].number  # rule 8's witness reads it
+            # Rule 8's witness reads both.
+            self.framings_begun, self.framing_ctx = current[0].number, ctx
             try:
                 return original_begin(ctx, turning_off=turning_off)
             finally:
@@ -3677,7 +3794,8 @@ def test_the_off_reading_evidence_ends_with_its_framing(monkeypatch, machine):
     off check in bench_safe, which goes on to SYSTEM:LOCAL (no session holds the
     2230 in remote for it), has it until the sim receives SYSTEM:LOCAL, and not
     after; and the next call, which loses a reply before its own proof, sends no
-    clear."""
+    clear. The mode, read NONE and proven in the check's framing, ends sooner, as
+    end_write begins, as the driver's does."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = machine()
     try:
@@ -3703,9 +3821,17 @@ def test_the_off_reading_evidence_ends_with_its_framing(monkeypatch, machine):
         assert bench.worker.state.health is Health.OK
 
         seen: dict[str, ClearEvidence] = {}
+        driver = bench.app.drivers[UNIT]
+        off_check = driver._off_check
+
+        def in_the_check(ctx, snap, not_turned_off):
+            seen["in the check"] = bench.witness.evidence("recover", False)
+            return off_check(ctx, snap, not_turned_off)
+
+        monkeypatch.setattr(driver, "_off_check", in_the_check)
 
         def around_local(message: bytes) -> None:
-            if message == b"SYSTEM:LOCAL\n" and not seen:
+            if message == b"SYSTEM:LOCAL\n" and "before" not in seen:
                 seen["before"] = bench.witness.evidence("recover", False)
                 original_handle(message)
                 seen["after"] = bench.witness.evidence("recover", False)
@@ -3725,5 +3851,360 @@ def test_the_off_reading_evidence_ends_with_its_framing(monkeypatch, machine):
         bench.teardown()
     assert live == frozenset()
     assert lost_before_local.caller == "recover" and lost_before_local.off_read
+    assert seen["in the check"].combine == "NONE"
     assert seen["before"].off_read and not seen["after"].off_read
+    assert seen["before"].combine is None and seen["after"].combine is None
     assert len(clears) == 1 and health is Health.QUARANTINED
+
+
+def _transcript_witness(layout: Layout = LAYOUT_2230) -> _ClearWitness:
+    """A witness fed by hand (``_play``), on a stand-in for the bench: one open
+    connection, and one framing begun on a sequence of its own."""
+    bench = SimpleNamespace(
+        LAYOUT=layout,
+        serial="1234567",
+        opens=1,
+        framings_begun=1,
+        framing_ctx=object(),
+        sim=SimpleNamespace(combine="NONE"),
+    )
+    return _ClearWitness(bench)
+
+
+def _play(witness: _ClearWitness, transcript: list[tuple[str, str | None]]) -> None:
+    """Each message as the sim receives it and, for a query, its whole reply, given
+    in remote mode with its end of message."""
+    for message, reply in transcript:
+        witness.received(message)
+        sent = witness.receiving
+        assert sent is not None
+        if reply is not None:
+            sent.remote = True
+            witness.answered(sent, f"{reply}\n".encode("latin-1"))
+
+
+def _proof(mode: str) -> list[tuple[str, str | None]]:
+    return [
+        ("INSTRUMENT:COMBINE?", mode),
+        ("*CLS", None),
+        ("SYSTEM:ERROR?", '0,"No error"'),
+    ]
+
+
+def _idn(firmware: str = "1.15-1.03", **fields: str) -> bytes:
+    maker = fields.get("maker", "Keithley instruments")
+    model = fields.get("model", "2230-30-1")
+    serial = fields.get("serial", "1234567")
+    return f"{maker}, {model}, {serial}, {firmware}\n".encode("latin-1")
+
+
+IDN_CAP = CATALOG.entry("common.idn").query.max_bytes
+
+
+def _sized(size: int) -> bytes:
+    """An identity the table accepts, ``size`` bytes long with its newline."""
+    short = _idn("1.")
+    return _idn("1." + "0" * (size - len(short)))
+
+
+@pytest.mark.parametrize(
+    ("reply", "accepted"),
+    [
+        (_idn(), ("2230-30-1", "1.15-1.03")),
+        (_idn("1.16-1.04", maker="KEITHLEY INSTRUMENTS"), ("2230-30-1", "1.16-1.04")),
+        (_idn(model="2230G-30-1"), ("2230G-30-1", "1.15-1.03")),
+        (_idn(serial="7654321"), None),
+        (_idn(""), None),
+        (_idn(model="2220-30-1"), None),
+        (_idn(model="2230-30-1X"), None),
+        (b"Keithley instruments, 2230-30-1, 1234567\n", None),
+        (b"Keithley instruments, 2230-30-1, 1234567, 1.15-1.03, extra\n", None),
+        (_sized(IDN_CAP), ("2230-30-1", "1." + "0" * (IDN_CAP - len(_idn("1."))))),
+        (_sized(IDN_CAP + 1), None),
+    ],
+    ids=[
+        "accepted",
+        "maker in capitals",
+        "another row of the layout",
+        "another serial",
+        "no firmware",
+        "the other layout",
+        "no row",
+        "three fields",
+        "five fields",
+        "at the cap",
+        "over the cap",
+    ],
+)
+def test_the_witness_accepts_an_identity_as_the_worker_does(reply, accepted):
+    """An ``*IDN?`` reply names an identity only as the driver's table and the
+    catalog's reply cap allow: four fields, a row for the maker (in any case) and
+    model of the machine's layout, the bench file's serial, a firmware field, and
+    no more bytes than ``*IDN?``'s cap (256) with its newline."""
+    assert _transcript_witness()._accepted(reply) == accepted
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("refusal", ["another serial", "over the cap", "no EOM"])
+def test_a_later_idn_reply_the_worker_refuses_withdraws_the_identity(
+    monkeypatch, machine, refusal
+):
+    """On the connection start-up opened, whose identity the witness accepted, a
+    direct ``*IDN?`` whose reply the worker refuses withdraws it: one naming
+    another serial, one a byte over the cap with its end of message, and one longer
+    still, whose first transfer ends without one."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        opens = bench.opens
+        identity = SIM_MODELS[bench.LAYOUT.name]
+        assert bench.witness.evidence(None, False).identity == identity
+        sim = bench.sim
+        serial, firmware = sim.serial, sim.firmware
+        head = len(f"Keithley instruments, {sim.model}, {serial}, \n")
+        if refusal == "another serial":
+            sim.serial = "7654321"
+        else:
+            size = IDN_CAP + 1 if refusal == "over the cap" else IDN_CAP + 40
+            sim.firmware = "1." + "0" * (size - head - 2)
+        bench._begin(f"command_query *IDN?, {refusal}", fault=True)
+        result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        sim.serial, sim.firmware = serial, firmware
+        assert result.is_error, result.content
+        assert bench.sim.received[-1] == "*IDN?" or refusal == "another serial"
+        assert bench.opens == opens
+        assert bench.worker.state.identity is None
+        assert bench.witness.evidence(None, False).identity is None
+        assert bench.sim.clear_log == []
+    finally:
+        bench.teardown()
+
+
+@NO_APPROVAL_MACHINES
+def test_end_write_ends_the_mode_evidence_and_keeps_the_off_reading(
+    monkeypatch, machine
+):
+    """end_write drops the mode evidence as it begins, held or not, and so does the
+    witness; the off reading stands through it while the 2230 stays in remote, as
+    the driver's licence does. A held turn-off of the holder: the mode read NONE
+    and proven before end_write, and none after it, though the framing's span goes
+    on in remote."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        driver = bench.app.drivers[UNIT]
+        end_write = driver.end_write
+        seen: dict[str, tuple[ClearEvidence, bool, object]] = {}
+
+        def observed(ctx) -> None:
+            evidence = bench.witness.evidence("recover", False)
+            seen["before"] = evidence, driver._off_read is ctx, driver._combine_read
+            end_write(ctx)
+            evidence = bench.witness.evidence("recover", False)
+            seen["after"] = evidence, driver._off_read is ctx, driver._combine_read
+
+        monkeypatch.setattr(driver, "end_write", observed)
+        bench._begin("a held turn-off of the holder")
+        result = bench._call("supply_output_off", {"channels": [bench.holder]})
+        assert not result.is_error, result.content
+        assert bench.sim.remote and bench.worker.state.remote == "held"
+        bench._end_step()
+    finally:
+        bench.teardown()
+    before, off_before, mode_before = seen["before"]
+    after, off_after, mode_after = seen["after"]
+    assert before.combine == "NONE" and mode_before is not None
+    assert after.combine is None and mode_after is None
+    assert (before.off_read, after.off_read) == (off_before, off_after)
+    assert after.off_read == before.off_read
+
+
+@NO_APPROVAL_MACHINES
+def test_emergency_entry_ends_the_mode_evidence(monkeypatch, machine):
+    """bench_safe's escalation drops the mode evidence as emergency_off begins, so
+    a recovery after its clear fails, before reaching the sim, has none: make_safe's
+    framing proved NONE, then lost the selection read, and the emergency clear
+    failed."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        driver = bench.app.drivers[UNIT]
+        recover = driver.recover
+        seen: list[tuple[ClearEvidence, object]] = []
+
+        def observed(ctx, error):
+            evidence = bench.witness.evidence("recover", False)
+            seen.append((evidence, driver._combine_read))
+            return recover(ctx, error)
+
+        port_clear = SimKernelPort.clear
+        failed: list[bool] = []
+
+        def clear_fails_once(port) -> None:
+            if not failed:
+                failed.append(True)
+                raise OSError(errno.EPIPE, "Broken pipe")
+            port_clear(port)
+
+        monkeypatch.setattr(driver, "recover", observed)
+        monkeypatch.setattr(SimKernelPort, "clear", clear_fails_once)
+        bench._begin("bench_safe: a lost reply, then a failed clear", fault=True)
+        bench.step.safe = True
+        bench.sim.ignore_next("INSTRUMENT:SELECT?")
+        bench._call("bench_safe", {})
+        clears = list(bench.sim.clear_log)
+        health = bench.worker.state.health
+    finally:
+        bench.teardown()
+    assert failed and clears == [] and health is Health.QUARANTINED
+    [(evidence, mode)] = seen
+    assert evidence.combine is None and mode is None
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("where", ["takeover check", "proof"])
+def test_a_sign_of_local_mode_carries_through_a_re_proof(monkeypatch, machine, where):
+    """A sign of local mode stands for the rest of its framing, as the driver's
+    does, though the turn-off enters remote and proves it again: after a held write,
+    the user presses Menu between calls (the next turn-off's takeover check fails)
+    or just before the turn-off's ``*CLS`` (its proof fails), and the turn-off
+    enters remote once more. At its off check, after the second proof, the mode it
+    read stands, and so does the sign: no R67 evidence."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        driver = bench.app.drivers[UNIT]
+        bench._begin("a held turn-off of the holder")
+        result = bench._call("supply_output_off", {"channels": [bench.holder]})
+        assert not result.is_error and bench.worker.state.remote == "held"
+        bench._end_step()
+        off_check = driver._off_check
+        seen: list[tuple[ClearEvidence, bool]] = []
+
+        def observed(ctx, snap, not_turned_off):
+            evidence = bench.witness.evidence("recover", False)
+            seen.append((evidence, driver._local_sign is ctx))
+            return off_check(ctx, snap, not_turned_off)
+
+        monkeypatch.setattr(driver, "_off_check", observed)
+        original_handle = bench.sim.handle
+        pressed: list[bool] = []
+
+        def menu_at_the_proof(message: bytes) -> None:
+            if message == b"*CLS\n" and not pressed:
+                pressed.append(True)
+                bench._press_menu()
+            original_handle(message)
+
+        bench._begin(f"Menu at the turn-off's {where}")
+        if where == "takeover check":
+            bench._press_menu()
+            assert not bench._call("supply_output_off", {}).is_error
+        else:
+            with patch.object(bench.sim, "handle", menu_at_the_proof):
+                assert not bench._call("supply_output_off", {}).is_error
+            assert pressed
+        reentered = list(bench.step.reentered)
+        bench._end_step()
+    finally:
+        bench.teardown()
+    [(evidence, sign)] = seen
+    assert sign and evidence.local_sign and evidence.combine == "NONE"
+    assert len(reentered) == (where == "proof")
+
+
+def test_an_all_reading_counts_only_whole():
+    """In series or parallel the off reading takes each channel's voltage from one
+    ``MEASURE:VOLTAGE? ALL``, whole: one with a field that isn't a number is no
+    reading, and a channel's own reading after it fills in only that channel."""
+    tail = [("OUTPUT?", "0"), ("MEASURE:VOLTAGE? ALL", "0, 0, bad")]
+    witness = _transcript_witness()
+    _play(witness, [*_proof("Series"), *tail, ("MEASURE:VOLTAGE? CH3", "0")])
+    assert not witness.evidence("recover", False).off_read
+    whole = _transcript_witness()
+    _play(
+        whole, [*_proof("Series"), ("OUTPUT?", "0"), ("MEASURE:VOLTAGE? ALL", "0,0,0")]
+    )
+    assert whole.evidence("recover", False).off_read
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        [("MEASURE:VOLTAGE? CH2", "5.0")],
+        [("MEASURE:VOLTAGE? CH2", "bad")],
+        [("OUTPUT?", "1")],
+    ],
+    ids=["a voltage", "an unreadable voltage", "the master"],
+)
+def test_a_later_reading_ends_an_off_reading(later):
+    """The latest reading of each kind counts: a later valid voltage of 5 V, or one
+    that doesn't read as a number, or the master read on (which starts the
+    channels' readings again), ends an off reading."""
+    off = [
+        ("OUTPUT?", "0"),
+        ("MEASURE:VOLTAGE? CH1", "0"),
+        ("MEASURE:VOLTAGE? CH2", "0.004"),
+        ("MEASURE:VOLTAGE? CH3", "0"),
+    ]
+    witness = _transcript_witness()
+    _play(witness, [*_proof("NONE"), *off])
+    assert witness.evidence("recover", False).off_read
+    _play(witness, later)
+    assert not witness.evidence("recover", False).off_read
+
+
+_NO_ERROR = '0,"No error"'
+_REFUSED = '-200,"Execution error"'
+
+
+def _takeover_check(drained: str, selected: str) -> list[tuple[str, str | None]]:
+    """The takeover check: a drain's last read, a selection, and the error read."""
+    return [
+        ("SYSTEM:ERROR?", drained),
+        ("INSTRUMENT:SELECT CH3", None),
+        ("SYSTEM:ERROR?", selected),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "sign"),
+    [
+        ([], [], False),
+        (_takeover_check(_NO_ERROR, _NO_ERROR), [], False),
+        (_takeover_check(_NO_ERROR, _REFUSED), [], True),
+        (_takeover_check('-100,"Command error"', _NO_ERROR), [], True),
+        (
+            [
+                ("INSTRUMENT:COMBINE?", "NONE"),
+                ("*CLS", None),
+                ("SYSTEM:ERROR?", _REFUSED),
+                ("SYSTEM:REMOTE", None),
+                ("SYSTEM:ERROR?", _NO_ERROR),
+            ],
+            [],
+            True,
+        ),
+        ([], [("SYSTEM:ERROR?", _REFUSED)], True),
+        ([], [("INSTRUMENT:SELECT CH2", None), ("INSTRUMENT:SELECT?", "CH1")], True),
+        ([], [("INSTRUMENT:SELECT CH2", None), ("INSTRUMENT:SELECT?", "CH2")], False),
+    ],
+    ids=[
+        "none",
+        "a takeover check that passed",
+        "a takeover check refused",
+        "a takeover check whose drain didn't empty",
+        "a proof that failed, then remote again",
+        "a -200 after the proof",
+        "a selection not taken",
+        "a selection taken",
+    ],
+)
+def test_a_sign_of_local_mode_stands_for_its_framing(before, after, sign):
+    """The witness's signs of local mode, each standing for the rest of the framing
+    and through a proof that passes after it, as the driver's ``_saw_local`` does;
+    and a takeover check and a selection that passed, which are none."""
+    witness = _transcript_witness()
+    _play(witness, [*before, *_proof("NONE"), *after])
+    evidence = witness.evidence("recover", False)
+    assert evidence.combine == "NONE" and evidence.local_sign is sign
