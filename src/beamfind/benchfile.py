@@ -27,7 +27,7 @@ file while it runs.
   2. Those bytes are copied to ``bench-history/<time>-<op ID>.toml`` in the state
      directory: mode 0600, a copy, never a rename, since the state directory may be
      on another filesystem. The copy and each folder made for it are synced in
-     their parents.
+     their parents, the history folder's entry on every commit.
   3. The new text is written to a temporary file beside the target, given the
      target's mode (after the write, which can clear the set-user-ID bit), and
      synced.
@@ -394,7 +394,7 @@ class BenchFile:
 
     def _keep(self, data: bytes, op_id: str) -> Path:
         """``data`` copied to the history folder, named by time and ``op_id``, and
-        synced, as is each folder made for it."""
+        synced, as is the history folder's entry and each folder made for it."""
         folder = self.state_dir / HISTORY_FOLDER
         _make_folder(folder)
         stamp = datetime.fromtimestamp(self._wall(), UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -569,18 +569,25 @@ def _write_all(fd: int, data: bytes) -> None:
 
 
 def _make_folder(folder: Path) -> None:
-    """``folder`` and any missing parents, each new one's entry synced in its
-    parent, so it outlives a power cut."""
+    """``folder`` and any missing parents, each one's entry synced in its parent,
+    so it outlives a power cut. ``folder``'s entry is synced every time, made now
+    or not: a try that made it may have failed before syncing it, and the next try
+    finds it there. (A parent made by such a try isn't synced again, but the
+    service makes the state directory at start-up, so in practice only the history
+    folder is made here.)"""
     missing = []
-    while not folder.exists():
-        missing.append(folder)
-        folder = folder.parent
+    above = folder
+    while not above.exists():
+        missing.append(above)
+        above = above.parent
     for new in reversed(missing):
         try:
             new.mkdir(mode=FOLDER_MODE)
         except FileExistsError:
             pass  # made meanwhile; its entry is synced all the same
-        _sync_folder(new.parent)
+        if new != folder:
+            _sync_folder(new.parent)
+    _sync_folder(folder.parent)
 
 
 def _sync_folder(folder: Path) -> None:

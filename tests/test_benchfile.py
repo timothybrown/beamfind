@@ -973,6 +973,51 @@ def test_new_history_folders_are_synced_in_their_parents(
         assert (info.st_dev, info.st_ino) in before_the_rename, parent
 
 
+def test_a_retry_syncs_the_history_folder_a_failed_try_made(tmp_path, monkeypatch):
+    """A try that made the history folder but failed to sync its entry in the state
+    directory leaves the folder there; the next try syncs that entry before its
+    rename all the same."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    state = tmp_path / "state"
+    state.mkdir()
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    info = state.stat()
+    state_syncs = []
+    before_the_rename = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        synced = os.fstat(fd)
+        if (synced.st_dev, synced.st_ino) != (info.st_dev, info.st_ino):
+            real_fsync(fd)
+        elif not state_syncs:
+            state_syncs.append("failed")
+            raise OSError(errno.EIO, "Input/output error")
+        else:
+            real_fsync(fd)
+            state_syncs.append("synced")
+
+    def replace(src, dst, **kwargs) -> None:
+        before_the_rename.extend(state_syncs)
+        real_replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(OSError):
+        bench_file.commit(candidate, OP_ID, publish=ignore)
+    assert path.read_bytes() == original
+    assert beside(path) == ["bench.toml"]
+    assert history(tmp_path) == []
+    assert bench_file.unchanged()
+
+    written = bench_file.commit(candidate, OP_ID, publish=ignore)
+    assert "synced" in before_the_rename
+    assert path.read_bytes() == candidate.text
+    assert written.history.read_bytes() == original
+
+
 def test_durable(tmp_path, monkeypatch):
     """Design §8: the new file is synced before the rename, and the folder after
     it."""
