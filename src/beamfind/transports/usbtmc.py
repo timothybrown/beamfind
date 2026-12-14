@@ -299,6 +299,10 @@ class UsbtmcTransport(Transport):
         self.poisoned = False
         self._why = ""
 
+    def poison(self, reason: str) -> None:
+        self.poisoned = True
+        self._why = reason
+
     def _require_open(self) -> KernelPort:
         if self._port is None:
             raise TransportError("not open")

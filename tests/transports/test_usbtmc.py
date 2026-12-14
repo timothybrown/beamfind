@@ -1,6 +1,7 @@
 import errno
 import fcntl
 import os
+import re
 import signal
 import struct
 from time import monotonic
@@ -151,6 +152,23 @@ def test_timeout_poisons_send_and_receive():
     with pytest.raises(TransportError, match="needs recovery"):
         t.read_stb(deadline=deadline)
     assert (port.write_calls, port.read_calls, port.stb_calls) == (1, 1, 0)
+
+
+def test_poison_refuses_io_with_its_reason_until_cleared():
+    """A driver that can't make sense of a reply poisons the transport itself
+    (``SequenceContext.poison``): it refuses all I/O, giving that reason, until a
+    clear."""
+    t, port, _, clock = make({b"*IDN?\n": [(b"ok\n", True)]})
+    reason = "TRIG:STATE? read 'FOO', which isn't a known state"
+    t.poison(reason)
+    assert t.poisoned
+    deadline = clock.monotonic() + 2
+    with pytest.raises(TransportError, match=re.escape(f"needs recovery: {reason}")):
+        t.send("*IDN?", deadline=deadline)
+    assert port.write_calls == 0
+    t.clear(deadline)
+    assert not t.poisoned
+    assert query(t, clock, "*IDN?") == b"ok"
 
 
 def test_sim_late_reply_reads_empty():

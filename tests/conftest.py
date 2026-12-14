@@ -164,6 +164,7 @@ class FakeTransport(Transport):
     - Given ``clock``, a send after its deadline raises DeadlineExceeded, unsent, as
       UsbtmcTransport does.
     - Opening it clears ``poisoned``, as reopening a UsbtmcTransport does.
+    - ``poison(reason)`` poisons it, keeping the reason in ``why``.
     """
 
     def __init__(
@@ -176,6 +177,7 @@ class FakeTransport(Transport):
         self.usb_path = "1-8.4"
         self.node = "/dev/usbtmc1"
         self.poisoned = False
+        self.why = ""
         self.is_open = False
         self.opened = 0
         self.closed = 0
@@ -252,6 +254,10 @@ class FakeTransport(Transport):
     def clear(self, deadline: float) -> None:
         self.calls.append(("clear", None, deadline))
         self.poisoned = False
+
+    def poison(self, reason: str) -> None:
+        self.poisoned = True
+        self.why = reason
 
     def _usable(self) -> None:
         if not self.is_open:

@@ -24,7 +24,7 @@ from test_workers_health import (
 )
 
 from beamfind.effects import Effect
-from beamfind.transports.base import AmbiguousIO, DeviceGone
+from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
 from beamfind.workers import Health, InstrumentWorker, Refused
 
 pytestmark = pytest.mark.anyio
@@ -297,6 +297,29 @@ async def test_poison_enters_recovery_before_any_send(make_rig):
     assert "clean-up skipped" in notes
     assert "command in flight: VOLTAGE?" in notes
     assert rig.worker.state.health is Health.OK  # recover's answer
+
+
+async def test_poison_gives_the_transport_its_reason(make_rig):
+    """The poisoned transport refuses I/O giving ``poison``'s reason."""
+    rig = make_rig()
+    await rig.initialize()
+    reason = "VOLTAGE? read '5', which isn't a known state"
+    refused: list[str] = []
+
+    def garbled(ctx):
+        ctx.query("source.voltage")
+        try:
+            ctx.poison(reason)
+        except AmbiguousIO:
+            try:
+                ctx.transport.read_stb(ctx.deadline)
+            except TransportError as e:
+                refused.append(str(e))
+            raise
+
+    with pytest.raises(AmbiguousIO):
+        await rig.run(garbled)
+    assert refused == [f"needs recovery: {reason}"]
 
 
 async def test_poison_after_the_commit_leaves_the_outcome_unknown(make_rig):

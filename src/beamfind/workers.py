@@ -642,13 +642,14 @@ class SequenceContext:
 
     def poison(self, reason: str) -> NoReturn:
         """A reply the driver can't make sense of is ambiguous I/O (Global
-        Constraints): mark the transport poisoned and raise AmbiguousIO, naming the
-        last command sent, with ``reason``. Nothing more is sent on the transport,
-        clean-up and the error queue included, before the driver's ``recover``,
-        which then runs as after any ambiguous I/O."""
+        Constraints): poison the transport, which then refuses I/O giving
+        ``reason``, and raise AmbiguousIO, naming the last command sent, with
+        ``reason``. Nothing more is sent on the transport, clean-up and the error
+        queue included, before the driver's ``recover``, which then runs as after
+        any ambiguous I/O."""
         transport = self.transport
         if transport is not None:
-            transport.poisoned = True
+            transport.poison(reason)
         error = AmbiguousIO("read", self._last_sent or "", reason)
         self._note_fault(error)
         raise error
