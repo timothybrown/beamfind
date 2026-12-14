@@ -425,6 +425,8 @@ class SequenceContext:
         # which saves the leases) once the item has answered (R73, M1).
         self._deferred_takeover: str | None = None
         self._sent = False  # whether anything was sent to the instrument
+        # _sent is set before a send. The reopen rule counts only sends that return,
+        # even when a query's reply is lost.
         self._sends_returned: int = 0
         # Whether the worker leaves the error queue alone at the end (reset by the
         # next command sent).
@@ -442,11 +444,12 @@ class SequenceContext:
         self._fault_after_commit = False
         # A bench_safe item on a quarantined or wedged unit: its driver identifies it.
         self._identity_delegated = False
-        # Whether this item opened the transport it is using, and whether a bench_safe
-        # item has used its one reopen after a stale connection, and its one
-        # escalation to the emergency route after ambiguous I/O (ruling R76, D3).
+        # Whether this item opened its transport or used its one reopen of a stale
+        # connection.
         self._opened = False
         self._reopened = False
+        # Whether bench_safe has escalated to the emergency route after ambiguous I/O
+        # (ruling R76, D3).
         self._escalated = False
         self._recovering = False
         # Inside _as_worker(): connection set-up the worker does for itself.
@@ -1599,10 +1602,20 @@ class InstrumentWorker:
         self, item: _Item, ctx: SequenceContext, error: BaseException | None
     ) -> DeviceGone | None:
         """The DeviceGone that permits one reopen within this item. A replug can
-        leave an older descriptor dead while the device is back. bench_safe can
-        try again after a send. An unapproved call can try again only before any
-        send has returned. A query's send counts even if its reply was lost. Prompt
-        and arming approval apply to the original connection."""
+        leave an older descriptor dead while the device is back. Cancellation ends
+        the call. A loss on a descriptor opened or reopened by this item means the
+        device is gone. After ambiguous I/O its state is unknown.
+
+        A hand-back skips _prepare, so even with route "none" and _opened unset it
+        can only use an existing connection to return control to the panel.
+
+        A "prompt" or "arming" call never reopens. The owner may power-cycle or
+        replug the device to stop the call between approval and its first send.
+        Carrying that call onto a new connection could undo the owner's stop.
+        Route "none" reopens only before any send has returned, so it never resends
+        a command the old connection may already have delivered or answered.
+        Route "safe" can reopen even after a send. Turning off comes first.
+        """
         if (
             error is None
             or isinstance(error, Cancelled)
@@ -1613,7 +1626,8 @@ class InstrumentWorker:
         ):
             return None
         route = item.authority.route
-        if route != "safe" and (route != "none" or ctx._sends_returned != 0):
+        may_retry = route == "safe" or (route == "none" and ctx._sends_returned == 0)
+        if not may_retry:
             return None
         return ctx._gone or _find(error, DeviceGone)
 
@@ -1621,10 +1635,11 @@ class InstrumentWorker:
         self, item: _Item, ctx: SequenceContext, gone: DeviceGone
     ) -> None:
         """Close the stale connection and drop what was known about it, as ``_lost``
-        does, but keep the health, so the second attempt is prepared as the first
-        was: a quarantined or wedged unit stays delegated (its emergency_off clears
-        the device and identifies it before any write), and a healthy one is
-        identified by the worker on the new connection. Turning off comes first."""
+        does. Keep the health so the next attempt follows the same preparation
+        rules. The worker identifies the new connection for an ordinary call. For
+        bench_safe on a quarantined or wedged unit, the driver's emergency_off
+        clears the device and identifies it before any write. Turning off comes first.
+        """
         self._close()
         state = self.state
         state.snapshot = None
@@ -1638,8 +1653,8 @@ class InstrumentWorker:
         ctx._stage = "start"
         message = (
             f"{self.unit.name}'s connection was opened before the device was last"
-            f" unplugged or power-cycled ({_describe(gone)}); {item.label} reopened"
-            " it once"
+            f" unplugged or power-cycled ({_describe(gone)}). {item.label} is trying"
+            " to reopen it once"
         )
         log.warning("%s", message)
         ctx.note(message)

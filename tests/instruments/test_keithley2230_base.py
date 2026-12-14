@@ -773,7 +773,7 @@ async def test_the_first_call_after_a_power_cycle_reopens_once(make_rig):
     assert rig.state.generation == generation + 1
     assert rig.sent_since(mark)[0] == "*IDN?"
     assert rig.state.identity is not None
-    assert any("reopened it once" in note for note in status.notes)
+    assert any("is trying to reopen it once" in note for note in status.notes)
 
 
 async def test_output_off_after_a_power_cycle_works_first_time(make_rig):
@@ -1461,7 +1461,7 @@ async def test_bench_safe_reopens_after_a_replug_inside_its_framing(make_rig):
     report = await rig.run(
         rig.driver.make_safe, authority=SAFE, priority=Priority.SAFE, label="bench_safe"
     )
-    assert any("reopened it once" in note for note in report.notes)
+    assert any("is trying to reopen it once" in note for note in report.notes)
     assert report.outputs == ALL_OFF
     assert rig.sim.master is False
     assert rig.sim.remote is False

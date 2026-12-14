@@ -359,7 +359,7 @@ async def test_bench_safe_reopens_a_stale_connection(app, session, health):
         safe = await c.call_tool("bench_safe")
     report = safe_report(safe)
     assert report["outputs"] == ALL_OFF
-    assert any("reopened it once" in note for note in report["notes"])
+    assert any("is trying to reopen it once" in note for note in report["notes"])
     assert worker.state.generation == generation + 1
     assert worker.state.health is Health.OK
     sent = sim.received[mark:]

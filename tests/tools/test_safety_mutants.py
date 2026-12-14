@@ -12,6 +12,9 @@ from tools.safety_mutants import RunnerFailure, judge, verdict
 MCP_TIMER_TEST = (
     "tests/test_bench_tools.py::test_an_armed_timer_longer_than_the_grant_is_refused"
 )
+APPROVED_REOPEN_TEST = (
+    "tests/test_server.py::test_an_approved_output_on_does_not_reopen_after_a_replug"
+)
 
 
 @pytest.mark.parametrize("mutant", safety_mutants.MUTANTS, ids=lambda m: m.name)
@@ -28,7 +31,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
     names = [mutant.name for mutant in safety_mutants.MUTANTS]
     assert names[0] == "A"  # the final review's: a cap loosened on a channel off
     kept = {"M1", "M2", "M3", "M5", "M6", "M7", "M8", "R", "T", "I", "L", "C", "N"}
-    kept |= {"D", "F", "U", "V", "K", "SUPPLY_SIGN"}
+    kept |= {"D", "F", "U", "V", "K", "SUPPLY_SIGN", "SUPPLY_REOPEN"}
     assert kept <= set(names)
     assert len(set(names)) == len(names)
 
@@ -264,6 +267,18 @@ def test_mutant_supply_sign_licenses_an_off_check_after_a_sign_of_local_mode():
     assert mutant.groups == ((test,),)
 
 
+def test_mutant_supply_reopen_allows_approved_routes_before_any_send_returns():
+    mutant = safety_mutants.BY_NAME["SUPPLY_REOPEN"]
+    [(path, old, new)] = mutant.edits
+    assert path == "src/beamfind/workers.py" and mutant.machine is None
+    assert old == 'route == "none" and ctx._sends_returned == 0'
+    assert new == old.replace(
+        'route == "none"', 'route in ("none", "prompt", "arming")'
+    )
+    assert mutant.expect == "assert opens == []"
+    assert mutant.groups == ((APPROVED_REOPEN_TEST,),)
+
+
 @pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V", "K"])
 def test_mutants_of_per_channel_guards_are_judged_on_each_layout(name):
     """M5, L, D, F, V and K break driver guards that work per channel, or on
@@ -402,6 +417,16 @@ def test_mutant_supply_sign_is_caught(monkeypatch, tmp_path, capsys):
     assert "'assert rig.sim.clear_log == []' failed in" in out
     assert "[2230-SERIES-nothing relit]" in out
     assert "[2220 after a hold-NONE, Menu in the check-holder relit]" in out
+
+
+def test_mutant_supply_reopen_is_caught(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["SUPPLY_REOPEN"]) == 0
+    out = capsys.readouterr().out
+    assert "SUPPLY_REOPEN (tests): CAUGHT" in out
+    assert "'assert opens == []' failed in" in out
+    assert f"{APPROVED_REOPEN_TEST}[prompt]" in out
+    assert f"{APPROVED_REOPEN_TEST}[arming]" in out
 
 
 def test_a_mutant_applies_to_a_copy_not_the_repository(tmp_path):

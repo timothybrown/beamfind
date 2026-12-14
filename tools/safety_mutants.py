@@ -360,6 +360,26 @@ MUTANTS = (
         "assert rig.sim.clear_log == []",
     ),
     Mutant(
+        "SUPPLY_REOPEN",
+        "a prompted or armed call can reopen a stale connection before its first"
+        " send returns, carrying the call past the owner's power cycle or replug",
+        None,
+        (
+            (
+                "src/beamfind/workers.py",
+                'route == "none" and ctx._sends_returned == 0',
+                'route in ("none", "prompt", "arming") and ctx._sends_returned == 0',
+            ),
+        ),
+        (
+            (
+                "tests/test_server.py"
+                "::test_an_approved_output_on_does_not_reopen_after_a_replug"
+            ),
+        ),
+        "assert opens == []",
+    ),
+    Mutant(
         "M8",
         "command_set changes a live channel's setpoint",
         "NoApproval",

@@ -1228,9 +1228,9 @@ async def test_an_approved_output_on_does_not_reopen_after_a_replug(
 
         result = await c.call_tool(tool, arguments)
 
+        assert opens == []
         assert result.is_error
         assert "device was replugged" in text(result)
-        assert opens == []
         assert worker.state.generation == generation
         assert sim.received[mark:] == []
         assert sim.master is False
