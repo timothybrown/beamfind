@@ -17,8 +17,11 @@ MCP_TIMER_TEST = (
 @pytest.mark.parametrize("mutant", safety_mutants.MUTANTS, ids=lambda m: m.name)
 def test_each_mutant_applies_exactly_once(mutant):
     assert safety_mutants.stale(mutant) is None
-    # Judged by one machine, or by deterministic tests aimed at it: not both.
-    assert (mutant.machine in ("NoApproval", "WithGrant")) != bool(mutant.tests)
+    # Judged by one machine, or by deterministic tests aimed at it: not both. The
+    # tests are node IDs, or groups of them, one per layout.
+    assert (mutant.machine in ("NoApproval", "WithGrant")) != bool(mutant.groups)
+    for group in mutant.groups:
+        assert group and all("::" in test for test in group), group
 
 
 def test_mutant_a_and_the_scratch_mutants_are_kept():
@@ -162,11 +165,11 @@ def test_mutant_v_turns_a_timer_off_before_the_commit():
 
 def test_every_mutant_judged_by_tests_names_its_assertion():
     """R79: tests judge a mutant only through the assertion it names, which is in
-    the first test it runs."""
+    the first test each group runs."""
     for mutant in safety_mutants.MUTANTS:
         assert (mutant.expect is not None) == bool(mutant.tests), mutant.name
-        if mutant.tests:
-            path = safety_mutants.REPO / mutant.tests[0].split("::")[0]
+        for group in mutant.groups:
+            path = safety_mutants.REPO / group[0].split("::")[0]
             assert mutant.expect in path.read_text(), mutant.name
 
 
@@ -394,3 +397,110 @@ def test_a_run_that_cannot_import_is_a_runner_failure(
     out = capsys.readouterr().out
     assert "BOGUS (" in out and "RUNNER FAILURE" in out
     assert "every mutant was caught" not in out
+
+
+# Per-layout groups: caught only if every layout's tests catch it (Opus's plan review)
+
+_TWO = ("tests/a.py::test_on_the_two_channel_layout",)
+_THREE = (
+    "tests/a.py::test_on_the_three_channel_layout",
+    "tests/b.py::test_also_on_the_three_channel_layout",
+)
+
+
+def _bogus(tests) -> safety_mutants.Mutant:
+    return safety_mutants.Mutant(
+        "BOGUS", "a guard", None, (), tests, "assert refused.is_error"
+    )
+
+
+def test_a_mutants_groups():
+    """A plain tuple of node IDs is one group; groups are kept as they are; a
+    machine's mutant has none; node IDs and groups mixed are refused."""
+    assert _bogus(_TWO + _THREE).groups == (_TWO + _THREE,)
+    assert _bogus((_TWO, _THREE)).groups == (_TWO, _THREE)
+    assert safety_mutants.BY_NAME["A"].groups == ()
+    with pytest.raises(ValueError, match="BOGUS"):
+        _bogus((_TWO[0], _THREE))
+    with pytest.raises(ValueError, match="BOGUS"):
+        _bogus((_TWO, ()))
+
+
+@pytest.fixture
+def group_runs(monkeypatch):
+    """The per-group run replaced by a stub: each group's verdict is the test's to
+    set (True caught, False not, None no verdict); the groups run are recorded."""
+    verdicts: dict[tuple[str, ...], bool | None] = {}
+    runs: list[tuple[str, ...]] = []
+
+    def run_group(mutant, group, max_examples):
+        runs.append(group)
+        caught = verdicts[group]
+        if caught is None:
+            raise RunnerFailure("the run reached no verdict (exit 3):\nERROR after")
+        if caught:
+            return (
+                True,
+                f"CAUGHT after 1.0 s: 'assert refused.is_error' failed in {group[0]}",
+            )
+        return False, "NOT CAUGHT after 2.0 s: 1 passed"
+
+    monkeypatch.setattr(safety_mutants, "run_group", run_group)
+    return verdicts, runs
+
+
+def test_a_grouped_mutant_is_caught_only_when_every_group_catches_it(
+    group_runs, monkeypatch, capsys
+):
+    """Opus's plan review: a mutant named with both layouts' tests counted as caught
+    when any one test failed at its assertion, so one layout catching it was
+    enough. Each group now runs on its own, and the mutant is caught only if every
+    group's run is CAUGHT; the verdict names each group's."""
+    verdicts, runs = group_runs
+    grouped = _bogus((_TWO, _THREE))
+    verdicts[_TWO], verdicts[_THREE] = True, False
+    caught, summary = safety_mutants.run_mutant(grouped, None)
+    assert not caught
+    assert runs == [_TWO, _THREE]
+    second = f"group 2 ({', '.join(_THREE)}): NOT CAUGHT after"
+    assert second in summary, summary
+    assert f"group 1 ({_TWO[0]}): CAUGHT after" in summary, summary
+    assert summary.startswith("NOT CAUGHT in group 2 of 2"), summary
+    # As the check reports it: survived.
+    monkeypatch.setattr(safety_mutants, "BY_NAME", {"BOGUS": grouped})
+    assert safety_mutants.main(["BOGUS"]) == 1
+    out = capsys.readouterr().out
+    assert "BOGUS (tests): SURVIVED" in out and second in out
+    assert "survived: BOGUS" in out and "every mutant was caught" not in out
+    # Caught by the second group alone is no better.
+    runs.clear()
+    verdicts[_TWO], verdicts[_THREE] = False, True
+    caught, summary = safety_mutants.run_mutant(grouped, None)
+    assert not caught and runs == [_TWO, _THREE]
+    assert summary.startswith("NOT CAUGHT in group 1 of 2"), summary
+    # Every group caught it: caught.
+    runs.clear()
+    verdicts[_TWO] = True
+    caught, summary = safety_mutants.run_mutant(grouped, None)
+    assert caught and runs == [_TWO, _THREE]
+    assert summary.startswith("CAUGHT in all 2 groups"), summary
+    assert f"group 2 ({', '.join(_THREE)}): CAUGHT after" in summary, summary
+
+
+def test_a_group_that_reaches_no_verdict_is_a_runner_failure(group_runs):
+    verdicts, runs = group_runs
+    verdicts[_TWO], verdicts[_THREE] = True, None
+    with pytest.raises(RunnerFailure, match=r"group 2 \(tests/a.py::"):
+        safety_mutants.run_mutant(_bogus((_TWO, _THREE)), None)
+    assert runs == [_TWO, _THREE]
+
+
+def test_a_plain_tuple_of_tests_runs_once_as_today(group_runs):
+    """Node IDs not in groups run together once, judged by that run's own line."""
+    verdicts, runs = group_runs
+    verdicts[_TWO + _THREE] = True
+    caught, summary = safety_mutants.run_mutant(_bogus(_TWO + _THREE), None)
+    assert caught and runs == [_TWO + _THREE]
+    assert (
+        summary == f"CAUGHT after 1.0 s: 'assert refused.is_error' failed in {_TWO[0]}"
+    )

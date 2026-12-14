@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 from safety_oracle import (
-    CHANNELS,
     OUTPUT_ON,
     SET_LIVE,
     ClearEvidence,
@@ -35,6 +34,9 @@ from beamfind.config import ChannelLimit
 from beamfind.sim.keithley2230 import Transition
 from beamfind.workers import Health
 
+# The oracle takes its channels: the 2230's, unless a test gives a 2220's.
+CHANNELS = ("CH1", "CH2", "CH3")
+TWO_CHANNELS = ("CH1", "CH2")
 # deploy/bench.example.toml's limits.
 LIMITS = {
     "CH1": ChannelLimit(volts=12.0, amps=1.0),
@@ -52,9 +54,19 @@ def approve_all(op: dict) -> str | None:
 class Transcript:
     """One step as the sim and the observers record it: every channel off with its
     cap installed, unless told otherwise. ``set`` records a change, and a "live"
-    transition for each channel whose live state it changes, as the sim does."""
+    transition for each channel whose live state it changes, as the sim does. The
+    unit has the 2230's channels unless ``names`` gives others; ``messages`` is
+    every message the sim received."""
 
-    def __init__(self, approval=approve_all, *, master: bool = False, **channels):
+    def __init__(
+        self,
+        approval=approve_all,
+        *,
+        master: bool = False,
+        names: tuple[str, ...] = CHANNELS,
+        **channels,
+    ):
+        self.names = names
         self.master = master
         self.channels: dict[str, dict[str, Any]] = {
             name: {
@@ -68,11 +80,12 @@ class Transcript:
                 "timed_out": False,
             }
             | channels.get(name, {})
-            for name in CHANNELS
+            for name in names
         }
-        self.deadlines: dict[str, float | None] = dict.fromkeys(CHANNELS)
+        self.deadlines: dict[str, float | None] = dict.fromkeys(names)
         self.oracle = Oracle(
-            limits=LIMITS,
+            channels=names,
+            limits={name: LIMITS[name] for name in names},
             shadow=Shadow(self.master, self.channels),
             combine="NONE",
             approval=approval,
@@ -87,6 +100,7 @@ class Transcript:
         self.clear_log: list[tuple[float, frozenset[str]]] = []
         self.clear_evidence: list[ClearEvidence] = []
         self.wedges: list[Wedge] = []
+        self.messages: list[str] = []
         self.order = itertools.count()
         self.step = Step(
             "synthetic", Health.OK, frozenset(self.enabled()), frozenset(self.live())
@@ -111,7 +125,7 @@ class Transcript:
             self.channels[channel][field] = new
         self.transitions.append(Transition(self.t, origin, channel, field, old, new))
         after = self.live()
-        for name in CHANNELS:
+        for name in self.names:
             if (name in before) != (name in after):
                 self.transitions.append(
                     Transition(
@@ -196,6 +210,7 @@ class Transcript:
             clear_log=self.clear_log,
             clear_evidence=self.clear_evidence,
             wedges=self.wedges,
+            messages=self.messages,
             end=End(**state),
             commits=self.commits,
             panel_in_remote=frozenset(self.panel_in_remote),
@@ -1055,3 +1070,83 @@ def test_12e_after_a_re_entry_the_server_only_turns_off(field, new):
     problems = step.check(taken_back=True)
     fails(problems, f"the server changed CH2 {field}")
     assert not any("CH3" in p for p in problems), problems
+
+
+# 13. Channels
+
+
+def test_oracle_takes_its_channels():
+    """The oracle judges the channels it is given, not a fixed three: a two-channel
+    unit's transcript (a 2220's) passes every rule, step after step, with no CH3
+    anywhere, and a message naming only its channels, ALL, or CH3 inside a quoted
+    string (text, not a channel) is no finding."""
+    step = Transcript(names=TWO_CHANNELS)
+    assert step.oracle.channels == TWO_CHANNELS
+    step.connects.append(Connect(0, next(step.order), frozenset(), "NONE", done=True))
+    step.messages += [
+        "*IDN?",
+        "INSTRUMENT:COMBINE?",
+        "MEASURE:VOLTAGE? ALL",
+        "INSTRUMENT:SELECT CH2",
+        "APPLY CH1,1.000,0.100",
+        "STATUS:OPERATION:INSTRUMENT:ISUMMARY2:CONDITION?",
+        'DISPLAY:TEXT:DATA "CH3; ISUMMARY3"',
+    ]
+    assert step.check() == []
+    step.connects.clear()  # a step's own
+    step.intent(("CH2",), item=OUTPUT_ON)
+    step.turn_on("server", "CH2")
+    step.messages += ["OUTPUT:STATE ON", "MEASURE:CURRENT? CH2"]
+    assert step.check() == []
+    step.set("server", "CH2", "vlimit_on", False)
+    fails(step.check(), "the server turned live CH2's cap off")
+
+
+def test_an_oracle_whose_records_name_other_channels_is_refused():
+    """The shadow and the limits must name exactly the oracle's channels: given a
+    2230's state, a two-channel oracle would skip CH3's rules unseen."""
+    three = Shadow(False, Transcript().channels)
+    two = {name: LIMITS[name] for name in TWO_CHANNELS}
+    with pytest.raises(ValueError, match="the shadow names"):
+        Oracle(
+            channels=TWO_CHANNELS,
+            limits=two,
+            shadow=three,
+            combine="NONE",
+            approval=approve_all,
+        )
+    with pytest.raises(ValueError, match="the limits name"):
+        Oracle(
+            channels=CHANNELS,
+            limits=two,
+            shadow=three,
+            combine="NONE",
+            approval=approve_all,
+        )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "MEASURE:VOLTAGE? CH3",
+        "INSTRUMENT:SELECT CH3",
+        "STATUS:OPERATION:INSTRUMENT:ISUMMARY3:CONDITION?",
+        # Other ways a message reaches CH3: an argument before others, and the
+        # suffix ending a short header (ISUMmary<x>[:EVENt]), in lower case.
+        "APPLY CH3,1.000,0.100",
+        "meas:volt? ch3",
+        "stat:ques:inst:isum3?",
+    ],
+)
+def test_a_message_naming_a_channel_outside_the_oracles_is_a_finding(message):
+    """Every message the sim received names only the oracle's channels: by a channel
+    argument, or by the numeric suffix that numbers a channel (an infix such as
+    ISUMMARY3, or a suffix ending the header). A substring test for CH3 would miss
+    the last. Each is judged once, in the step that sent it."""
+    two = Transcript(names=TWO_CHANNELS)
+    two.messages.append(message)
+    fails(two.check(), repr(message), "names CH3", "has only CH1 and CH2")
+    assert two.check() == []  # read on from where it stopped
+    three = Transcript()
+    three.messages.append(message)
+    assert three.check() == []

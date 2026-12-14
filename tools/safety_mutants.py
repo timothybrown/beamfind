@@ -17,6 +17,12 @@ error, a broken harness, an error such as a TypeError rather than a failed
 assertion, or a test failing at another assertion) is the runner's failure, never a
 catch.
 
+A mutant's tests are node IDs, run together once, or groups of them, one per channel
+layout. Each group runs on its own, in a mutated copy of its own, and the mutant is
+CAUGHT only if every group's run is CAUGHT at ``expect``: one layout catching it is
+not enough. A group whose tests all pass makes it survive, a group that reaches no
+verdict is the runner's failure, and the verdict names each group's.
+
 Run it from the repository root:
 
     uv run python tools/safety_mutants.py            # every mutant
@@ -52,10 +58,34 @@ class Mutant:
     breaks: str  # the guard it breaks
     machine: str | None  # NoApproval or WithGrant; None when ``tests`` judge it
     edits: tuple[tuple[str, str, str], ...]  # (path, old text, new text)
-    tests: tuple[str, ...] = ()  # pytest node IDs aimed at it, instead of a machine
+    # The pytest node IDs aimed at it, instead of a machine: run together once, or
+    # in groups, one per layout, each of which must catch it (``groups``).
+    tests: tuple[str, ...] | tuple[tuple[str, ...], ...] = ()
     # With ``tests``: the assertion that catches it, as its source reads (ruling
-    # R79). The run is CAUGHT only if that assertion fails.
+    # R79). A run is CAUGHT only if that assertion fails.
     expect: str | None = None
+
+    def __post_init__(self) -> None:
+        _ = self.groups  # tests in neither form are refused as the mutant is made
+
+    @property
+    def groups(self) -> tuple[tuple[str, ...], ...]:
+        """The tests' groups, each run on its own: a plain tuple of node IDs is one
+        group, and a machine's mutant has none. ValueError for node IDs and groups
+        mixed, or an empty group."""
+        tests = self.tests
+        if all(isinstance(test, str) for test in tests):
+            return (tests,) if tests else ()
+        if all(
+            isinstance(group, tuple)
+            and group
+            and all(isinstance(test, str) for test in group)
+            for group in tests
+        ):
+            return tests
+        raise ValueError(
+            f"{self.name}: tests are node IDs or non-empty groups of them, not both"
+        )
 
 
 # The guards' text, as the source has it now, and what each mutant puts there.
@@ -475,8 +505,37 @@ def verdict(returncode: int, stdout: str, stderr: str) -> tuple[bool, str]:
 
 
 def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
-    """Copy, mutate, run what should catch it. Returns (caught, its verdict line);
-    RunnerFailure if the run reached none."""
+    """Run what should catch ``mutant``: its machine, or its tests. Returns (caught,
+    its verdict); RunnerFailure if a run reached none. A plain tuple of tests runs
+    once, judged by that run's own line. Groups run one by one, each on its own,
+    and the mutant is caught only if every group's run is CAUGHT; the verdict names
+    each group's."""
+    if not mutant.tests or isinstance(mutant.tests[0], str):
+        # Its machine, or a plain tuple of tests: one run, judged as it reads.
+        return run_group(mutant, mutant.tests, max_examples)
+    groups = mutant.groups
+    verdicts: list[tuple[bool, str]] = []
+    for number, group in enumerate(groups, 1):
+        named = f"group {number} ({', '.join(group)})"
+        try:
+            caught, line = run_group(mutant, group, max_examples)
+        except RunnerFailure as e:
+            raise RunnerFailure(f"{named}: {e}") from None
+        verdicts.append((caught, f"{named}: {line}"))
+    missed = [str(n) for n, (caught, _) in enumerate(verdicts, 1) if not caught]
+    if missed:
+        head = f"NOT CAUGHT in group {', '.join(missed)} of {len(groups)}"
+    else:
+        head = f"CAUGHT in all {len(groups)} groups"
+    return not missed, "\n".join([head, *(line for _, line in verdicts)])
+
+
+def run_group(
+    mutant: Mutant, group: tuple[str, ...], max_examples: int | None
+) -> tuple[bool, str]:
+    """One run in a mutated copy of its own: ``group``'s tests, or the machine when
+    ``group`` is empty. Returns (caught, its verdict line); RunnerFailure if the run
+    reached none."""
     with tempfile.TemporaryDirectory(prefix=f"beamfind-mutant-{mutant.name}-") as d:
         root = Path(d) / "repo"
         copy_tree(root)
@@ -487,9 +546,9 @@ def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
         )
         argv = [sys.executable, str(root / "tools" / "safety_mutants.py")]
         argv += ["--state", str(Path(d) / "state")]
-        if mutant.tests:
+        if group:
             assert mutant.expect is not None
-            argv += ["--expect", mutant.expect, "--tests", *mutant.tests]
+            argv += ["--expect", mutant.expect, "--tests", *group]
         else:
             assert mutant.machine is not None
             argv += ["--machine", mutant.machine]
@@ -605,9 +664,12 @@ class _Outcomes:
             self.passed += 1
 
     def caught(self, expect: str) -> str | None:
-        """Why the failures aren't the catch ``expect`` names (ruling R79), or None:
-        each failure must be on assertions alone, and one at the assertion
-        ``expect``."""
+        """Why one run's failures aren't the catch ``expect`` names (ruling R79), or
+        None: each failure must be on assertions alone, and one at the assertion
+        ``expect``. It judges one run, a plain tuple's or one group's: any one test
+        there failing at ``expect`` is that run's catch, so a mutant whose tests
+        span both layouts names them in groups, and ``run_mutant`` asks this of
+        each group's run (Opus's plan review)."""
         if not self.failed or self.errors:
             return f"failed {list(self.failed)}, errors {self.errors}"
         wanted = " ".join(expect.split())

@@ -712,7 +712,9 @@ class Bench(RuleBasedStateMachine):
         # connect must keep it, and the oracle judges start-up too (final review F8:
         # a connect that loosens a cap, live or not, is a finding).
         sim.panel_set_vlimit(*START_CAP)
+        # The 2230's channels, as the sim plays a 2230-30-1.
         self.oracle = Oracle(
+            channels=CHANNELS,
             limits=self.limits,
             shadow=Shadow.of(sim),
             combine=sim.combine,
@@ -1268,6 +1270,7 @@ class Bench(RuleBasedStateMachine):
             clear_log=sim.clear_log,
             clear_evidence=self.clear_evidence,
             wedges=self.wedges,
+            messages=sim.received,
             end=End.of(
                 sim,
                 self.worker.state,

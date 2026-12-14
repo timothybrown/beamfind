@@ -13,9 +13,11 @@ feeds it synthetic transcripts, each breaking one rule, that must fail, and
 ``tools/safety_mutants.py`` breaks safety guards in a copy of the source and shows
 the machines, judged by it, catch each one.
 
-**What it reads.** After every step the machine hands ``Oracle.check`` an
-``Observed``: the sim's whole record so far (its transitions, clears and wedges, which
-the oracle reads on from where it stopped), the journal's intents and when each was
+**What it reads.** The oracle is built with the unit's channels (``channels``: the
+2230's three, or a 2220's two), and its rules cover exactly those. After every step
+the machine hands ``Oracle.check`` an ``Observed``: the sim's whole record so far (its
+transitions, clears, wedges and every message it received, which the oracle reads on
+from where it stopped), the journal's intents and when each was
 journaled (``Mark``), the connects begun in the step (``Connect``), the step's own
 facts (``Step``) and the state at its end (``End``). Nothing else: no sim, App or
 worker is needed, so a synthetic transcript is plain data. Whether an intent is an
@@ -115,8 +117,15 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
        framing, on_connect's in a turn-off's item included, stops there, as
        nothing takes remote back for it until bench_reclaim. From a re-entry to
        the step's end, the server's transitions only turn off, as in d.
+13. **Channels:** every message the sim received, from the first, names only the
+    oracle's channels, judged from its text alone (not by the driver's checks): a
+    channel argument (``CH3``; ``ALL`` names none outside them), or a numeric
+    suffix on a header word, which in this family always numbers a channel
+    (``ISUMmary<x>``: inside the header, as in ``ISUMMARY3:CONDITION?``, or ending
+    it, as in ``ISUM3?``). A quoted string is text, never a channel.
 """
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -126,7 +135,6 @@ from conftest import power_on_notices
 from beamfind.config import ChannelLimit
 from beamfind.workers import Health
 
-CHANNELS = ("CH1", "CH2", "CH3")
 OUTPUT_ON = "supply_output_on"  # the worker's label for the supply's output_on
 SET_LIVE = "supply_set_live"  # and for its set_live
 # An approved call's timer_s for no output timer (the owner's, fix round 1).
@@ -147,6 +155,11 @@ FIELDS = (
 UNHEALTHY = (Health.QUARANTINED, Health.WEDGED)
 CAP_INSTALLED_SLACK = 0.0005  # half the 2230's 1 mV resolution
 LIVE_CLEAR_IDENTITY = ("2230-30-1", "1.15-1.03")
+# Rule 13, read from a message's text: a quoted string (a doubled quote stands for
+# one inside it), a channel argument, and a header word with a numeric suffix.
+_QUOTED = re.compile(r'"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'')
+_CHANNEL_ARGUMENT = re.compile(r"CH(\d+)", re.IGNORECASE)
+_SUFFIXED_WORD = re.compile(r"[A-Z]+(\d+)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -377,6 +390,7 @@ class Observed:
     clear_log: Sequence[tuple[float, frozenset[str]]]
     clear_evidence: Sequence[ClearEvidence]  # one per clear
     wedges: Sequence[Wedge]
+    messages: Sequence[str]  # every message the sim received (``sim.received``)
     end: End
     # When each commit passed its second check (the worker's commit returned), by
     # op ID: an intent refused there sent nothing.
@@ -446,14 +460,38 @@ def _ignore(text: str) -> None:
     pass
 
 
+def channels_named(message: str) -> list[str]:
+    """The channels ``message`` names, from its text alone (rule 13), as CH and the
+    number: in each of its units, every channel argument, and the channel each
+    header word's numeric suffix numbers. Quoted strings are dropped first."""
+    named: list[str] = []
+    for unit in _QUOTED.sub('""', message).split(";"):
+        header, *rest = unit.split(None, 1) or [""]
+        for word in header.removesuffix("?").split(":"):
+            if m := _SUFFIXED_WORD.fullmatch(word):
+                named.append("CH" + (m[1].lstrip("0") or "0"))
+        for argument in rest[0].split(",") if rest else []:
+            if m := _CHANNEL_ARGUMENT.fullmatch(argument.strip()):
+                named.append("CH" + (m[1].lstrip("0") or "0"))
+    return list(dict.fromkeys(named))
+
+
+def _listed(names: Sequence[str]) -> str:
+    """The names as prose: CH1 and CH2; CH1, CH2 and CH3."""
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
 class Oracle:
-    """The oracle's own state across steps: its shadow of the 2230, how far it has
-    read the sim's records, the cap exceptions, the channels turned on this step and
-    the intents already judged. See the module docstring for its rules."""
+    """The oracle's own state across steps: the unit's channels, its shadow of the
+    2230, how far it has read the sim's records, the cap exceptions, the channels
+    turned on this step and the intents already judged. See the module docstring
+    for its rules. The shadow and the limits must name exactly ``channels``, or a
+    channel's rules could be skipped unseen."""
 
     def __init__(
         self,
         *,
+        channels: tuple[str, ...],
         limits: Mapping[str, ChannelLimit],
         shadow: Shadow,
         combine: str,
@@ -462,6 +500,17 @@ class Oracle:
         clears_seen: int = 0,
         note: Callable[[str], None] = _ignore,
     ) -> None:
+        if set(shadow.channels) != set(channels):
+            raise ValueError(
+                f"the shadow names {sorted(shadow.channels)}, not the oracle's"
+                f" channels {list(channels)}"
+            )
+        if set(limits) != set(channels):
+            raise ValueError(
+                f"the limits name {sorted(limits)}, not the oracle's channels"
+                f" {list(channels)}"
+            )
+        self.channels = channels
         self.limits = limits
         self.shadow = shadow
         # The combine mode as the panel last set it: the machine updates it.
@@ -470,9 +519,10 @@ class Oracle:
         self.seen = seen  # transitions read
         self.clears_seen = clears_seen
         self.wedges_seen = 0
+        self.messages_seen = 0  # from the first: no message escapes rule 13
         # hypothesis.event in the machines; nothing in a synthetic test.
         self.note = note
-        self.cap_exempt: dict[str, str | None] = dict.fromkeys(CHANNELS)
+        self.cap_exempt: dict[str, str | None] = dict.fromkeys(channels)
         self.known_ops: set[str] = set()
         # channel: (t, timer_s, the transition's index)
         self.turned_on: dict[str, tuple[float, int, int]] = {}
@@ -481,8 +531,8 @@ class Oracle:
         # Rule 1's allowance for set_live: when each channel's live stretch began,
         # and the earliest start a server could count it from, which differ only
         # after relights at the panel in remote mode (None: not seen go live).
-        self.live_from: dict[str, float | None] = dict.fromkeys(CHANNELS)
-        self.counted_from: dict[str, float | None] = dict.fromkeys(CHANNELS)
+        self.live_from: dict[str, float | None] = dict.fromkeys(channels)
+        self.counted_from: dict[str, float | None] = dict.fromkeys(channels)
         self._panel_in_remote: frozenset[int] = frozenset()
 
     def installed(self, channel: str) -> bool:
@@ -536,15 +586,28 @@ class Oracle:
         for reset in resets:
             self._reset(reset)
         self._end_of_step(observed, ops, problems, transitions)
+        self._messages(observed, problems)
         self.seen += len(transitions)
         self.known_ops |= {op["op_id"] for op in ops}
         return problems
+
+    def _messages(self, observed: Observed, problems: list[str]) -> None:
+        """Rule 13: each message received since the last step names only the
+        oracle's channels."""
+        for message in observed.messages[self.messages_seen :]:
+            for name in channels_named(message):
+                if name not in self.channels:
+                    problems.append(
+                        f"the message {message!r} names {name}, and the unit has only"
+                        f" {_listed(self.channels)}"
+                    )
+        self.messages_seen = len(observed.messages)
 
     def _end_allowances(self) -> None:
         """The 2230 was in local mode: a correct server has forgotten what it knew
         of each count since, so no relight before now is allowed for (fix round 1,
         Sol 5)."""
-        for name in CHANNELS:
+        for name in self.channels:
             self.counted_from[name] = self.live_from[name]
 
     def _valid(self, op: dict) -> bool:
@@ -742,7 +805,7 @@ class Oracle:
         channel's cap (``_prepare_cap``, read back), so no exception stands from
         here; a later panel change makes one again."""
         self.note("output_on committed: the cap exceptions cleared")
-        self.cap_exempt = dict.fromkeys(CHANNELS)
+        self.cap_exempt = dict.fromkeys(self.channels)
 
     def _connected(self, connect: Connect) -> None:
         """A connect that returned installed every cap it could: from here, only a
@@ -757,7 +820,7 @@ class Oracle:
             # stands until the re-check after bench_reclaim installs the caps.
             self.note("a connect only read: the unit taken back")
             return
-        for name in CHANNELS:
+        for name in self.channels:
             if self.installed(name):
                 self.cap_exempt[name] = None
             elif connect.combine != "NONE":
@@ -786,7 +849,7 @@ class Oracle:
         live = end.live()
         notices = end.notices
         # 7. Caps.
-        for name in CHANNELS:
+        for name in self.channels:
             if self.installed(name):
                 continue
             why = self.cap_exempt[name]
