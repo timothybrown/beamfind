@@ -668,6 +668,8 @@ def test_2_a_connect_overwriting_a_tighter_cap():
         ("CH1", "vlimit", 13.0, False),
         ("CH1", "vlimit_on", False, False),
         ("CH1", "timer_delay", 3600.0, False),
+        ("CH1", "timer_on", False, False),
+        (None, "master", True, False),
     ],
     ids=[
         "the master off",
@@ -677,14 +679,22 @@ def test_2_a_connect_overwriting_a_tighter_cap():
         "a cap raised",
         "a cap off",
         "a timer",
+        "a timer off",
+        "the master on",
     ],
 )
 def test_a_clear_transition_may_only_turn_off(channel, field, new, allowed):
     """Rule 3: a firmware that drops live outputs at a USBTMC clear records
     "clear" transitions. One that turns the master or an enable off is protective,
     and needs no approval (none is given here); anything else a clear changes (a
-    channel on, a setpoint, a cap, a timer) is a finding."""
-    step = Transcript(no_approval, master=True, CH1={"enabled": True, "timer_on": True})
+    channel on, a setpoint, a cap, a timer) is a finding: a timer turned off
+    loosens a protection, and the master turned on lights CH1 (Task 8b's review).
+    The master starts on, but off for a clear that turns it on."""
+    step = Transcript(
+        no_approval,
+        master=not (field == "master" and new),
+        CH1={"enabled": True, "timer_on": True},
+    )
     step.set("clear", channel, field, new)
     problems = step.check()
     if allowed:
