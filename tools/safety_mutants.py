@@ -267,7 +267,8 @@ _LOCAL_TESTS = _on_each_layout(
 # whose catalog has none, so regressions in the worker's tests judge them.
 _WORKERS = "src/beamfind/workers.py"
 _WORKER_TESTS = "tests/test_workers.py"
-_IDENTITY_GATE = "        if entry_id == IDN_ENTRY:\n"
+# With its raise: the bare test also guards _read's unidentify and _query_reply.
+_IDENTITY_GATE = "        if entry_id == IDN_ENTRY:\n            raise Refused(\n"
 _SEND_REQUEST_GATE = (
     '        if is_request("set", form):\n'
     "            raise Refused(\n"
@@ -643,7 +644,13 @@ MUTANTS = (
         "query_bytes and request send the identity entry, so an *IDN? reply skips"
         " the driver's identity observation",
         None,
-        ((_WORKERS, _IDENTITY_GATE, "        if False:\n"),),
+        (
+            (
+                _WORKERS,
+                _IDENTITY_GATE,
+                "        if False:\n            raise Refused(\n",
+            ),
+        ),
         (f"{_WORKER_TESTS}::test_query_bytes_and_request_refuse_the_identity_entry",),
         "assert identity_sent == []",
     ),
