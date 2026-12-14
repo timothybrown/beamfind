@@ -1904,12 +1904,11 @@ async def test_startup_waits_out_a_busy_marker(make_rig, caplog):
     (notice,) = busy_notices(rig)
     assert "42.5 s" in notice
     assert notice in caplog.text
-    # Once per service run: a reopen doesn't wait again.
+    # Once per service run: a reopen doesn't wait again. The call meets the replug's
+    # dead descriptor before any send returned, so it reopens once within itself.
     rig.journal.busy("supply", rig.clock.wall() + 30.0, "a marker this run left")
     rig.device.gone = True
     rig.device.gone = False
-    with pytest.raises(DeviceGone):
-        await rig.run(query("source.voltage"))
     now = rig.clock.wall()
     await rig.run(query("source.voltage"))
     assert stamped[-2:] == [(now, b"*IDN?\n"), (now, b"VOLTAGE?\n")]
