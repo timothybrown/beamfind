@@ -1914,6 +1914,36 @@ def test_main_shows_a_report_path_reaching_the_home_directory_as_a_tilde(
     assert shown == ["~/probe.json"] * 3
 
 
+def test_main_shows_a_linked_report_path_without_the_serial_it_links_to(
+    monkeypatch, capsys, tmp_path
+):
+    """A report path given through a link is shown as typed: the file it links
+    to, in the home directory and named for the serial, never brings the serial
+    back into the shareable outputs (Sol's check of the follow-up round)."""
+    simulated_bench(monkeypatch)
+    home = tmp_path / "synthetic-home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    destination = home / f"{SERIAL}.json"
+    alias = tmp_path / "report.json"
+    alias.symlink_to(destination)
+    assert (
+        probe.main(["--config", str(bench_file(tmp_path)), "--report", str(alias)]) == 0
+    )
+    out, err = capsys.readouterr()
+    shown = {
+        "file": json.loads(destination.read_text())["report_file"],
+        "stdout": json.loads(out)["report_file"],
+        "progress": next(
+            item["path"]
+            for line in err.splitlines()
+            if (item := json.loads(line))["event"] == "report_written"
+        ),
+    }
+    leaked = [sink for sink, path in shown.items() if SERIAL in path]
+    assert leaked == [], f"serial reintroduced in {leaked}"
+
+
 def test_main_redacts_a_report_write_failure(monkeypatch, capsys, tmp_path):
     simulated_bench(monkeypatch)
     usb_serial = "7654321"

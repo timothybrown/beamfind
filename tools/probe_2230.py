@@ -1767,26 +1767,21 @@ def _home_forms() -> list[str]:
 
 def _shared(value: Any, redact: _SerialRedactor) -> Any:
     """``value`` as it goes into the report or a progress record, which the user
-    may share on a public issue: serials blanked unless kept, and the home
-    directory, which names the user, shown as ``~``. Every form of it is replaced
-    wherever it appears in a string, whatever follows it (a report path, a
-    traceback's file paths, a fault's message); and a string that is a whole
-    absolute path, such as the report's own, written through ``..`` or a link, is
-    shown from ``~`` when its normalised or resolved form lies in the home
-    directory."""
-    value = redact.value(value)
+    may share on a public issue. The home directory, which names the user, is shown
+    as ``~``: every form of it (``_home_forms``) wherever it appears in a string,
+    whatever follows it (a report path, a traceback's file paths, a fault's
+    message), and a string that is a whole absolute path, such as the report's own,
+    written through ``..``, from ``~`` when its normalised form lies in the home
+    directory. Such a path is never resolved through a link: one that doesn't spell
+    out the home directory doesn't name the user, so it is shown as typed. Serials
+    are blanked last, unless kept, so no step before brings one back."""
     forms = _home_forms()
-    if not forms:
-        return value
 
     def from_home(path: str) -> str | None:
-        candidates = [os.path.normpath(path)]
-        with contextlib.suppress(OSError, RuntimeError, ValueError):
-            candidates.append(str(Path(path).resolve()))
-        for candidate in candidates:
-            for form in forms:
-                if candidate == form or candidate.startswith(f"{form}/"):
-                    return "~" + candidate[len(form) :]
+        normal = os.path.normpath(path)
+        for form in forms:
+            if normal == form or normal.startswith(f"{form}/"):
+                return "~" + normal[len(form) :]
         return None
 
     def mask(item: Any) -> Any:
@@ -1804,7 +1799,7 @@ def _shared(value: Any, redact: _SerialRedactor) -> Any:
             return [mask(v) for v in item]
         return item
 
-    return mask(value)
+    return redact.value(mask(value))
 
 
 def _write_report(path: Path, report: dict, redact: _SerialRedactor) -> bool:
