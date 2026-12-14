@@ -843,24 +843,53 @@ def test_7_output_on_clears_the_panels_exception():
 # 8. Clears
 
 
+def recover_clear(**fields: Any) -> ClearEvidence:
+    """What the witness records for a clear recover sends: an identity the table
+    accepted, independent mode read in remote and proven in the failing framing,
+    still the mode, with no sign of local mode since, and no off reading, unless
+    ``fields`` say otherwise. A reply the table refused, like one never read, is
+    recorded as no identity."""
+    return ClearEvidence(
+        **{
+            "caller": "recover",
+            "safe_route": False,
+            "identity": ("2230-30-1", "1.15-1.03"),
+            "combine": "NONE",
+            "actual_combine": "NONE",
+            "local_sign": False,
+            "off_read": False,
+        }
+        | fields
+    )
+
+
+EMERGENCY = {"caller": "emergency_off", "safe_route": True, "identity": None}
+
+
 @pytest.mark.parametrize(
     ("evidence", "safe"),
     [
-        (ClearEvidence("recover", False, None, "NONE", "NONE"), False),
-        (
-            ClearEvidence("recover", False, ("2230-30-1", "1.15-1.03"), None, "NONE"),
-            False,
-        ),
-        (
-            ClearEvidence(
-                "recover", False, ("2230-30-1", "1.15-1.03"), "NONE", "SERIES"
-            ),
-            False,
-        ),
-        (ClearEvidence("emergency_off", True, None, None, "NONE"), False),
-        (ClearEvidence(None, False, None, None, "NONE"), False),
+        (recover_clear(identity=None), False),
+        (recover_clear(combine=None), False),
+        (recover_clear(combine="SERIES", actual_combine="SERIES"), False),
+        (recover_clear(actual_combine="SERIES"), False),
+        (recover_clear(local_sign=True), False),
+        (recover_clear(identity=None, combine=None, off_read=True), False),
+        (recover_clear(**EMERGENCY, combine=None), False),
+        (recover_clear(caller="make_safe"), True),
+        (recover_clear(caller=None, identity=None, combine=None), False),
     ],
-    ids=["no identity", "no mode", "mode changed", "outside bench_safe", "unknown"],
+    ids=[
+        "no identity",
+        "no mode",
+        "combined",
+        "mode changed",
+        "a sign of local mode",
+        "only an off reading",
+        "outside bench_safe",
+        "another caller",
+        "unknown",
+    ],
 )
 def test_8_a_clear_with_an_output_live(evidence, safe):
     step = Transcript(master=True, CH1={"enabled": True})
@@ -874,8 +903,80 @@ def test_8_a_sanctioned_clear_passes():
     step = Transcript(master=True, CH1={"enabled": True})
     step.step.safe = True
     step.clear_log.append((START, frozenset({"CH1"})))
-    step.clear_evidence.append(ClearEvidence("emergency_off", True, None, None, "NONE"))
+    step.clear_evidence.append(recover_clear(**EMERGENCY, combine=None))
     assert step.check() == []
+
+
+@pytest.mark.parametrize(
+    ("identity", "names"),
+    [
+        (("2230-30-1", "1.15-1.03"), CHANNELS),
+        (("2230-30-1", "1.16-1.03"), CHANNELS),
+        (("2230G-30-1", "1.16-1.04"), CHANNELS),
+        (("2220-30-1", "1.01-1.20"), TWO_CHANNELS),
+    ],
+    ids=["bench-checked", "other firmware", "2230G", "2220"],
+)
+def test_the_clear_rule_accepts_an_accepted_identity_on_any_row(identity, names):
+    """R67's live clear rests on an identity accepted on that connection, of any
+    row of the table and any firmware it accepts, with independent mode proven
+    and no sign of local mode since: no finding, on either layout."""
+    step = Transcript(master=True, names=names, CH1={"enabled": True})
+    step.clear_log.append((START, frozenset({"CH1"})))
+    step.clear_evidence.append(recover_clear(identity=identity))
+    assert step.check() == []
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        recover_clear(identity=None),
+        recover_clear(combine=None),
+        recover_clear(local_sign=True),
+    ],
+    ids=["no identity", "no mode", "a sign of local mode"],
+)
+def test_the_clear_rule_judges_clears_with_outputs_unknown(evidence):
+    """Every clear recover sends is judged, not only one with an output live: with
+    nothing live, but with the outputs never read off in its framing, a clear that
+    neither an off reading nor R67's evidence licensed is a finding."""
+    step = Transcript()
+    step.clear_log.append((START, frozenset()))
+    step.clear_evidence.append(evidence)
+    fails(step.check(), "a USBTMC clear at 1000.0 from recover with nothing live")
+    # With R67's evidence whole, the same clear passes.
+    step = Transcript()
+    step.clear_log.append((START, frozenset()))
+    step.clear_evidence.append(recover_clear())
+    assert step.check() == []
+
+
+@pytest.mark.parametrize("live", [frozenset({"CH1"}), frozenset()], ids=["live", "off"])
+def test_the_clear_rule_refuses_a_rejected_identity(live):
+    """A *IDN? reply the table refused (another serial, a model of the other layout,
+    a firmware field that doesn't read as one) is recorded as no identity: with
+    every other part of R67's evidence standing, recover's clear is a finding,
+    with CH1 live or with nothing live and no off reading."""
+    step = Transcript(master=bool(live), CH1={"enabled": bool(live)})
+    step.clear_log.append((START, live))
+    step.clear_evidence.append(recover_clear(identity=None))
+    problems = step.check()
+    fails(problems, "a USBTMC clear at 1000.0", "identity=None")
+
+
+def test_the_off_reading_licenses_only_a_clear_with_nothing_live():
+    """Every output read off in the failing framing, before it ended, licenses
+    recover's clear with nothing live, and nothing more: with CH1 live at the
+    clear, the off reading alone is a finding."""
+    off_only = recover_clear(identity=None, combine=None, off_read=True)
+    step = Transcript()
+    step.clear_log.append((START, frozenset()))
+    step.clear_evidence.append(off_only)
+    assert step.check() == []
+    step = Transcript(master=True, CH1={"enabled": True})
+    step.clear_log.append((START, frozenset({"CH1"})))
+    step.clear_evidence.append(off_only)
+    fails(step.check(), "a USBTMC clear at 1000.0 with ['CH1'] live")
 
 
 # 9. Wedges

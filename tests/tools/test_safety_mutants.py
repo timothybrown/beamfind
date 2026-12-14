@@ -28,7 +28,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
     names = [mutant.name for mutant in safety_mutants.MUTANTS]
     assert names[0] == "A"  # the final review's: a cap loosened on a channel off
     kept = {"M1", "M2", "M3", "M5", "M6", "M7", "M8", "R", "T", "I", "L", "C", "N"}
-    kept |= {"D", "F", "U", "V"}
+    kept |= {"D", "F", "U", "V", "K"}
     assert kept <= set(names)
     assert len(set(names)) == len(names)
 
@@ -139,6 +139,30 @@ def test_mutants_d_and_f_are_judged_by_set_lives_timer_regressions():
     assert f.expect == "assert deadline <= written_at + timer_s"
 
 
+def test_mutants_m7_and_k_break_recoverys_gate():
+    """Recovery's live clear (R67) needs an identity accepted on this connection,
+    independent mode proven in the failing framing, and no sign of local mode. M7
+    drops the whole gate, and the machines catch it on each layout; K drops only
+    the identity condition, which the machines reach only in one draw of a
+    live-recovery rule (a later direct *IDN? whose reply is lost), so the driver's
+    regression judges it on each layout, at its first assertion: no clear."""
+    m7, k = safety_mutants.BY_NAME["M7"], safety_mutants.BY_NAME["K"]
+    [(path, gate, whole)] = m7.edits
+    assert path == safety_mutants.DRIVER and m7.machine == "NoApproval"
+    assert whole == gate.replace("if not off_verified and", "if False and")
+    assert "1.15-1.03" not in m7.breaks and "firmware" not in m7.breaks
+    [(path, old, new)] = k.edits
+    assert path == safety_mutants.DRIVER and old == gate and k.machine is None
+    assert "identity is not None" in old and "identity" not in new
+    assert new == old.replace("identity is not None", "True")
+    assert k.expect == "assert rig.sim.clear_log == []"
+    test = (
+        "tests/instruments/test_keithley2230_base.py"
+        "::test_recover_without_identity_on_this_connection_quarantines"
+    )
+    assert k.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
+
+
 def test_mutant_u_lets_a_grant_cover_no_timer():
     """Fix round 1 (the owner's "none"): arming.covers refuses timer_s "none"; U
     makes it covered, judged by the MCP regression's armed output_on."""
@@ -207,9 +231,10 @@ def _without_layout(test: str) -> tuple[str, list[str]]:
     return path, [i for i in ids if i not in LAYOUT_IDS]
 
 
-@pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V"])
+@pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V", "K"])
 def test_mutants_of_per_channel_guards_are_judged_on_each_layout(name):
-    """M5, L, D, F and V break driver guards that work per channel, so each runs
+    """M5, L, D, F, V and K break driver guards that work per channel, or on
+    either layout's identity, so each runs
     its tests once on each layout, in two groups: the first names only the 2230's
     cases, the second the same tests' 2220 cases (Opus's plan review). Each group
     must catch it at its assertion."""
@@ -323,6 +348,16 @@ def test_mutants_i_and_l_are_caught(monkeypatch, tmp_path, capsys):
     assert "I (tests): CAUGHT" in out and "L (tests): CAUGHT" in out
     assert "'assert on.is_error' failed in" in out
     assert "'assert sim.clear_log == []' failed in" in out
+
+
+def test_mutant_k_is_caught(monkeypatch, tmp_path, capsys):
+    """K, run as the check runs it: a mutated copy, the driver's regression in it,
+    on each layout."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["K"]) == 0
+    out = capsys.readouterr().out
+    assert "K (tests): CAUGHT" in out
+    assert "'assert rig.sim.clear_log == []' failed in" in out
 
 
 def test_a_mutant_applies_to_a_copy_not_the_repository(tmp_path):

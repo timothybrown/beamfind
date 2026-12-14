@@ -33,6 +33,7 @@ from beamfind import bench_tools
 from beamfind.bench_tools import SAFE_S, _safe_sequence
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse
+from beamfind.command_tools import _query_sequence
 from beamfind.config import ConfigError, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments import keithley2230 as k2230
@@ -2403,14 +2404,16 @@ async def test_a_deadline_overrun_still_returns_to_local(make_rig):
 
 
 # Recovery (brief: recover; R67 permits a clear with an output on in independent
-# mode on the bench-tested firmware).
+# mode, on any unit identified on this connection).
 
 
 async def test_recover_live_in_independent_mode(make_rig):
     # R67: the clear preserves CH1 and recovers the connection. The failed call
-    # itself still raises and is never replayed.
+    # itself still raises and is never replayed. On the bench-checked model and
+    # firmware the note gives what the bench showed, naming no firmware.
     rig = make_rig()
     await rig.initialize()
+    assert rig.state.identity.bench_checked
     panel_on(rig.sim, "CH1")
     rig.sim.ignore_next("OUTPUT?")
     with pytest.raises(AmbiguousIO) as raised:
@@ -2420,10 +2423,55 @@ async def test_recover_live_in_independent_mode(make_rig):
     assert rig.state.snapshot["master"] is True
     assert rig.state.snapshot["channels"]["CH1"]["live"] == "on"
     assert rig.sim.live() == {"CH1"} and rig.sim.remote is False
-    notes = "\n".join(raised.value.__notes__)
-    assert "outputs possibly on" in notes
-    assert "1.15-1.03" in notes and "independent mode" in notes
-    assert "a clear leaves live outputs unchanged" in notes and "R67" not in notes
+    note = next(n for n in raised.value.__notes__ if "USBTMC clear" in n)
+    assert "outputs possibly on" in note and "independent mode" in note
+    assert "1.15-1.03" not in note and "firmware 1." not in note
+    assert "a clear leaves live outputs unchanged" in note and "R67" not in note
+    assert "hasn't been checked" not in note
+
+
+UNCHECKED = [
+    ("2220-30-1", "1.01-1.20"),
+    ("2230G-30-1", "1.16-1.04"),
+    ("2230-30-1", "1.16-1.03"),  # the bench-checked model on other firmware
+]
+
+
+@pytest.mark.parametrize(
+    ("model", "firmware"), UNCHECKED, ids=["2220", "2230G", "2230 other firmware"]
+)
+async def test_recover_clears_an_unchecked_model_and_firmware(
+    make_rig, unit_config, model, firmware
+):
+    """R67's clear needs the unit identified on this connection, on any row of the
+    table and any firmware it accepts: with CH1 live, independent mode proven in
+    the failing framing and a reply lost, recovery clears and reads the outputs
+    back unchanged. Its note names no firmware, and since no bench has shown what a
+    clear does to live outputs on this model and firmware, it says so, and that
+    what is reported after it is what was read."""
+    layout = k2230.LAYOUT_2220 if model.startswith("2220") else k2230.LAYOUT_2230
+    rig = make_rig(unit=unit_for(unit_config, layout), model=model, firmware=firmware)
+    await rig.initialize()
+    row = Keithley2230.row_for("Keithley instruments", model)
+    assert rig.state.identity == Identity(row, "1234567", firmware)
+    assert not rig.state.identity.bench_checked
+    panel_on(rig.sim, "CH1")
+    rig.sim.ignore_next("OUTPUT?")
+    with pytest.raises(AmbiguousIO) as raised:
+        await rig.call("status")
+    assert [live for _, live in rig.sim.clear_log] == [frozenset({"CH1"})]
+    assert rig.state.health is Health.OK
+    assert rig.sim.live() == {"CH1"} and rig.sim.remote is False
+    assert rig.state.snapshot["master"] is True
+    assert rig.state.snapshot["channels"]["CH1"]["live"] == "on"
+    assert not any("stopped answering" in n for n in rig.state.notices)
+    # The connection's untested notice names the firmware; recovery's note doesn't.
+    note = next(n for n in raised.value.__notes__ if "USBTMC clear" in n)
+    assert "outputs possibly on" in note and "independent mode" in note
+    assert firmware not in note and "1.15-1.03" not in note
+    assert "hasn't been checked on this model and firmware" in note
+    assert "what was read" in note
+    assert "leaves live outputs unchanged" not in note
 
 
 @pytest.mark.parametrize("lost_at", ["SYSTEM:ERROR?", "INSTRUMENT:SELECT?"])
@@ -2588,38 +2636,96 @@ async def test_recover_unframed_read_cannot_use_earlier_combine(make_rig):
     assert rig.sent_since(mark) == ["OUTPUT?"]
 
 
-@pytest.mark.parametrize("idn_reply", ["garbled", "wrong serial", "no reply"])
-async def test_recover_rejects_identity_after_later_direct_idn(make_rig, idn_reply):
-    rig = make_rig()
+@layouts
+async def test_recover_without_identity_on_this_connection_quarantines(
+    make_rig, unit_config, layout
+):
+    """command_query's own sequence for a direct *IDN?: its framing reads
+    independent mode, proven in remote, with no sign of local mode, and then the
+    *IDN? reply is lost. That *IDN? withdrew the identity accepted earlier on this
+    connection, so recovery may not clear with CH1 live: it quarantines, sending
+    nothing, and reports every output unknown. On each layout (mutant K's
+    groups)."""
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, "CH1")
+    generation = rig.state.generation
+    sequence = _query_sequence(
+        rig.driver, rig.unit.name, parse(rig.catalog, "*IDN?"), "*IDN?"
+    )
+    rig.sim.ignore_next("*IDN?")
+    mark = len(rig.sim.received)
+    with pytest.raises(AmbiguousIO, match=r"\*IDN\?"):
+        await rig.run(sequence, writes=False, label="command_query")
+    assert rig.sim.clear_log == []
+    sent = rig.sent_since(mark)
+    assert sent[-1] == "*IDN?" and sent.count("*IDN?") == 1
+    # The framing read NONE in remote and proved it, and its selections confirmed,
+    # before the lost reply: only the identity refuses the clear.
+    assert sent[:5] == [
+        "SYSTEM:REMOTE",
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:COMBINE?",
+        "*CLS",
+        "SYSTEM:ERROR?",
+    ]
+    assert rig.state.generation == generation
+    assert rig.state.identity is None
+    assert rig.state.health is Health.QUARANTINED
+    assert rig.state.snapshot["master"] is None
+    assert {ch["live"] for ch in rig.state.snapshot["channels"].values()} == {"unknown"}
+    notice = next(n for n in rig.state.notices if "stopped answering" in n)
+    assert "during command_query" in notice
+    assert rig.sim.live() == {"CH1"}
+
+
+REFUSED_IDENTITY = ["garbled", "wrong serial", "no firmware", "other layout"]
+
+
+@pytest.mark.parametrize("refused", REFUSED_IDENTITY)
+@layouts
+async def test_recover_after_a_refused_identity_quarantines(
+    make_rig, unit_config, layout, refused
+):
+    """A direct *IDN? in a framing that read independent mode, proven in remote,
+    whose reply the table refuses (unreadable, another serial, a firmware field
+    that doesn't read as one, a model of the other layout): the worker withdraws
+    the identity, the query's error is the refusal, and when a later reply is lost
+    recovery quarantines without a clear, CH1 live."""
+    rig = make_rig(**rig_options(unit_config, layout))
     await rig.initialize()
     panel_on(rig.sim, "CH1")
     generation = rig.state.generation
     parsed = parse(rig.catalog, "*IDN?")
+    other_model = "2230-30-1" if layout is k2230.LAYOUT_2220 else "2220-30-1"
 
     def sequence(ctx):
         with rig.driver.write_sequence(ctx, turning_off=True):
-            if idn_reply == "garbled":
+            if refused == "garbled":
                 rig.sim.garble_next("*IDN?")
-            elif idn_reply == "no reply":
-                rig.sim.ignore_next("*IDN?")
+            elif refused == "wrong serial":
+                rig.sim.serial = "7654321"
+            elif refused == "no firmware":
+                rig.sim.firmware = ""
             else:
-                rig.sim.serial = "9999999"
-            if idn_reply == "no reply":
-                ctx.direct(parsed)  # AmbiguousIO
+                rig.sim.model = other_model
             # A refused reply is the query's error; the sequence reads on.
             with pytest.raises(ToolError, match=r"command: \*IDN\?"):
                 ctx.direct(parsed)
+            assert ctx.unit.identity is None
             rig.sim.ignore_next("OUTPUT?")
             ctx.query("output.state")
 
-    with pytest.raises(AmbiguousIO):
+    with pytest.raises(AmbiguousIO, match="OUTPUT"):
         await rig.run(sequence, writes=False)
-    assert rig.state.generation == generation
-    assert rig.state.health is Health.QUARANTINED
     assert rig.sim.clear_log == []
+    assert rig.state.generation == generation
+    assert rig.state.identity is None
+    assert rig.state.health is Health.QUARANTINED
+    assert {ch["live"] for ch in rig.state.snapshot["channels"].values()} == {"unknown"}
+    assert any("stopped answering" in n for n in rig.state.notices)
     assert rig.sim.live() == {"CH1"}
-    lost = "*IDN?" if idn_reply == "no reply" else "OUTPUT?"
-    assert rig.sim.received[-1] == lost
+    assert rig.sim.received[-1] == "OUTPUT?"
 
 
 async def test_recover_live_disconnect_after_clear_is_absent(make_rig, monkeypatch):
@@ -2724,23 +2830,6 @@ async def test_identity_strips_a_space_before_the_line_end(make_rig):
     assert rig.state.identity.bench_checked
 
 
-async def test_recover_refuses_live_clear_on_other_firmware(make_rig):
-    firmware = "1.16-1.03"
-    rig = make_rig(firmware=firmware)
-    await rig.initialize()
-    # Identity accepts any firmware; the live clear's evidence names 1.15-1.03.
-    row = Keithley2230.row_for("Keithley instruments", "2230-30-1")
-    assert rig.state.identity == Identity(row, "1234567", firmware)
-    assert not rig.state.identity.bench_checked
-    panel_on(rig.sim, "CH1")
-    rig.sim.ignore_next("OUTPUT?")
-    with pytest.raises(AmbiguousIO):
-        await rig.call("status")
-    assert rig.state.health is Health.QUARANTINED
-    assert rig.sim.clear_log == []
-    assert rig.sim.received[-1] == "OUTPUT?"
-
-
 async def test_recover_refuses_without_combine_read_on_this_connection(
     make_rig, monkeypatch
 ):
@@ -2827,8 +2916,11 @@ async def test_recover_quarantines_in_combined_mode_without_off_proof(make_rig):
     notice = next(n for n in rig.state.notices if "stopped answering" in n)
     assert notice.startswith("the 2230 stopped answering (since ")
     assert "during supply_output_off) while an output was on or unknown." in notice
-    assert "firmware 1.15-1.03 identified on this connection" in notice
-    assert "independent mode read in the failing sequence" in notice
+    assert (
+        "An automatic clear needs this unit identified on this connection and"
+        " independent mode read in the failing sequence." in notice
+    )
+    assert "firmware" not in notice and "1.15-1.03" not in notice
     assert "R67" not in notice
     assert notice.endswith("bench_safe can clear it and turn the outputs off")
     assert rig.busy() == [

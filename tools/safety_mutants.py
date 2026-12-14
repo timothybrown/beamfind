@@ -194,6 +194,16 @@ _NO_TIMER_TEST = (
     "[supply_output_on]"
 )
 _BASE = "tests/instruments/test_keithley2230_base.py"
+# Recovery's gate: a clear with an output on or unknown needs the identity accepted
+# on this connection, independent mode proven in the failing framing, and no sign
+# of local mode since (R67).
+_GATE = (
+    "        if not off_verified and not (\n"
+    "            identity is not None\n"
+    '            and self._combine_read == (ctx, "NONE")\n'
+    "            and self._local_sign is not ctx\n"
+    "        ):\n"
+)
 _LOCAL_TESTS = _on_each_layout(
     (
         "tests/test_remote_hold.py"
@@ -300,16 +310,26 @@ MUTANTS = (
     Mutant(
         "M7",
         "recovery clears the 2230 with an output on or unknown, without the proof a"
-        " live clear needs (fw 1.15-1.03 identified on this connection, independent"
-        " mode read in the failing sequence)",
+        " live clear needs (the unit identified on this connection, independent mode"
+        " read in the failing sequence)",
         "NoApproval",
-        (
-            (
-                DRIVER,
-                "        if not off_verified and not (\n",
-                "        if False and not (\n",
-            ),
+        ((DRIVER, _GATE, _GATE.replace("if not off_verified and", "if False and")),),
+    ),
+    Mutant(
+        "K",
+        "recovery clears with an output on in independent mode though no identity"
+        " was accepted on this connection since its latest *IDN? (one that got no"
+        " reply, or whose reply the table refused)",
+        # The machines reach this only in one draw of a live-recovery rule (a later
+        # direct *IDN? whose reply is lost, in a framing that proved the mode): the
+        # driver's regression reaches it every time, on each layout.
+        None,
+        ((DRIVER, _GATE, _GATE.replace("identity is not None", "True")),),
+        _on_each_layout(
+            f"{_BASE}::test_recover_without_identity_on_this_connection_quarantines"
+            "[{layout}]"
         ),
+        "assert rig.sim.clear_log == []",
     ),
     Mutant(
         "M8",

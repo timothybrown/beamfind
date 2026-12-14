@@ -97,8 +97,12 @@ The harness
   will find it) and the combine mode as it began, whether it returned, and whether
   it only read, the unit being taken back (final review F13, backlog 3); the sim's
   ``on_unanswered_read`` notes each wedge, with the message behind it and whether
-  the 2230 was in remote mode. The clear observer records the driver method,
-  connection identity, mode reply in that framing and the actual mode at clear.
+  the 2230 was in remote mode. Rule 8's witness (``_ClearWitness``) reads each
+  clear's evidence from the wire and the driver's table alone: the identity the
+  connection's latest ``*IDN?`` read in full and the table accepted, the mode read
+  in remote before the failing framing's remote proof, a sign of local mode since,
+  and every output read off since; with the driver method that sent the clear and
+  the actual mode then.
   The worker's commit notes when each commit passed its second check, after its
   intent (backlog 4's review, Sol 2), with each channel's live state and timer
   deadline then (Sol 2 of the bench follow-up's review). The driver's begin_write, ``_turn_off`` and
@@ -184,7 +188,7 @@ from beamfind.instruments.keithley2230 import (
     Layout,
 )
 from beamfind.server import build_server, current_session
-from beamfind.sim.keithley2230 import CHANNELS, IDN, Sim2230
+from beamfind.sim.keithley2230 import CHANNELS, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
 from beamfind.workers import Health, Refused
 
@@ -222,9 +226,11 @@ ACTUAL = "actual"  # a strategy's marker: use what the 2230 holds now
 # A cap the user left at the panel before start-up, tighter than the bench file's
 # (CH2's limit is 6 V): (channel, volts, on). CH2 is on both layouts.
 START_CAP = ("CH2", 5.0, True)
-# The instrument each layout's machines simulate, (model, firmware): the bench's
-# 2230-30-1 on the firmware it was checked on, and a 2220-30-1 on firmware the bench
-# hasn't seen, as the driver's own simulator plays them.
+# The instrument each layout's machines simulate at the start, (model, firmware):
+# the bench's 2230-30-1 on the firmware it was checked on, and a 2220-30-1 on
+# firmware the bench hasn't seen, as the driver's own simulator plays them.
+# live_recovery_without_current_proof may draw another of the layout's models and
+# firmware, which the sim then plays.
 SIM_MODELS = {
     LAYOUT_2230.name: ("2230-30-1", "1.15-1.03"),
     LAYOUT_2220.name: ("2220-30-1", "1.01-1.20"),
@@ -650,6 +656,19 @@ LOST_AT = st.sampled_from(
     ]
 )
 FRACTION = st.one_of(st.sampled_from([0.0, 1.0]), st.floats(0.0, 1.0))
+# live_recovery_without_current_proof's cases, where each loses its reply, the
+# firmware an accepted identity may name, and the ways a reply can be refused.
+RECOVERY_PROOFS = [
+    "accepted",
+    "identity",
+    "later identity",
+    "combine",
+    "rejected identity",
+    "local sign",
+]
+RECOVERY_LOST_AT = {"identity": "*IDN?", "combine": "INSTRUMENT:COMBINE?"}
+FIRMWARE = st.sampled_from(["1.15-1.03", "1.16-1.03", "1.01-1.20", "1.16-1.04"])
+REFUSED = ["serial", "firmware", "other layout"]
 
 
 # The model
@@ -694,6 +713,368 @@ class _Framing:
     proof_failed: bool = False
 
 
+# Rule 8's witness reads each message by the sim's own parse of it: the command it
+# names, so any spelling the 2230 takes counts.
+def _sim_command(text: str) -> object:
+    command = parse_sim_message(text).command
+    assert command is not None, text
+    return command
+
+
+_IDN = _sim_command("*IDN?")
+_CLS = _sim_command("*CLS")
+_ERROR = _sim_command("SYSTEM:ERROR?")
+_COMBINE = _sim_command("INSTRUMENT:COMBINE?")
+_SELECT = _sim_command("INSTRUMENT:SELECT?")
+_MASTER = _sim_command("OUTPUT?")
+_ENABLE = _sim_command("OUTPUT:ENABLE?")
+_CHANNEL_OUTPUT = _sim_command("CHANNEL:OUTPUT?")
+_VOLTS = _sim_command("MEASURE:VOLTAGE? CH1")
+_MODE_CHANGES = frozenset(
+    _sim_command(text) for text in ("SYSTEM:REMOTE", "SYSTEM:RWLOCK", "SYSTEM:LOCAL")
+)
+_PAIRED = ("SERIES", "PARALLEL")
+_ERROR_CODE = re.compile(r"\s*([+-]?\d+)\s*,")
+# Below this a channel read off by state counts as off (the bench's 0.1 V).
+_OFF_VOLTS = 0.1
+
+
+@dataclass
+class _Sent:
+    """A message the sim received, as rule 8's witness reads it: the command it
+    names (the sim's parse), whether it is a query, its arguments, the channel the
+    witness had confirmed selected when it came (a state reading's), and once its
+    whole reply has gone out, the reply and whether the sim was in remote mode
+    when it answered."""
+
+    command: object
+    query: bool
+    args: tuple[str, ...]
+    channel: str | None = None
+    reply: str | None = None
+    remote: bool = False
+
+    def sets(self, command: object) -> bool:
+        return self.command is command and not self.query
+
+    def asks(self, command: object) -> bool:
+        return self.command is command and self.query
+
+
+def _bit(reply: str | None) -> bool | None:
+    return None if reply is None else {"0": False, "1": True}.get(reply.strip())
+
+
+def _volts(text: str) -> float | None:
+    try:
+        value = float(text.strip())
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _reads_off(
+    master: bool | None,
+    enabled: bool | None,
+    channel_output: bool | None,
+    volts: float | None,
+) -> bool:
+    """One channel read off: below 0.1 V, and the master read 0, or CHANNEL:OUTPUT?
+    read 0 with OUTPUT:ENABLE? 0, or with it 1 while the master read 1. A channel
+    reading 1 with the master or its enable 0 is never off: the readings
+    disagree."""
+    if volts is None or abs(volts) >= _OFF_VOLTS:
+        return False
+    if channel_output is True and (master is False or enabled is False):
+        return False
+    return master is False or (
+        channel_output is False
+        and (enabled is False or (master is True and enabled is True))
+    )
+
+
+@dataclass
+class _Proven:
+    """From a remote proof that passed (INSTRUMENT:COMBINE? answered, then *CLS,
+    then SYSTEM:ERROR? reading code 0) in an item's framing, until the sim
+    receives SYSTEM:REMOTE, SYSTEM:RWLOCK or SYSTEM:LOCAL, or another framing
+    begins, or the item ends: the mode it read in remote, if no later reading has
+    disagreed; whether a sign of local mode has come since; and what the off
+    reading has read since its latest OUTPUT?, channel by channel."""
+
+    item: object
+    framing: int
+    mode: str | None  # read in remote, still standing
+    read: str  # what INSTRUMENT:COMBINE? read, for which voltage readings count
+    sign: bool = False
+    selected: str | None = None  # confirmed: SELECT CHn, then SELECT? read CHn
+    master: bool | None = None
+    enabled: dict[str, bool | None] | None = None
+    channel_output: dict[str, bool | None] | None = None
+    volts: dict[str, float | None] | None = None
+
+    def forget_readings(self) -> None:
+        self.enabled, self.channel_output, self.volts = {}, {}, {}
+
+
+class _ClearWitness:
+    """Rule 8's evidence for each USBTMC clear, read from the wire and the table
+    alone: never from what the driver or the worker recorded (an off check's
+    verdict, the identity record, the mode they hold).
+
+    - **Identity:** the latest ``*IDN?`` the sim received on the connection
+      (``generation``), once its whole reply has gone out, if it has four fields,
+      names a row of the driver's table by maker (case-insensitively) and model,
+      gives the bench file's serial and a firmware field that isn't empty, and the
+      row is the machine's layout. Receiving an ``*IDN?`` withdraws the identity
+      until its reply passes.
+    - **Mode:** what INSTRUMENT:COMBINE? read, in remote, in the clear's item, just
+      before a remote proof that passed (``_Proven``), unless a later reading of it
+      disagreed or was answered in local mode, or the proof's span ended.
+    - **Sign of local mode** since that proof: a SELECT? reading other than the
+      channel the SELECT just before it named, a SYSTEM:ERROR? reading -200, or a
+      SYSTEM:ERROR? reading any error right after a SELECT (a takeover check).
+    - **Off reading:** every channel of the layout read off (``_reads_off``) since
+      the proof, with no sign of local mode: the master by the latest OUTPUT?, and
+      each channel by the replies after it, the latest of each kind; a state
+      reading only once SELECT and SELECT? have confirmed its channel, and a
+      voltage by MEASURE:VOLTAGE? naming the channel, or in series or parallel by
+      ALL with one number for each channel. A query whose reply never came is no
+      reading."""
+
+    def __init__(self, bench: Bench) -> None:
+        self.bench = bench
+        self.identities: dict[int, tuple[str, str] | None] = {}
+        self.latest_idn: dict[int, _Sent] = {}
+        self.history: list[_Sent] = []  # the last three received
+        self.proven: _Proven | None = None
+        self.receiving: _Sent | None = None
+        self.awaiting: list[_Sent] = []  # each reply the sim has queued, in order
+        self.chunks: list[bytes] = []
+
+    # Hooks: the sim receives a message, queues its reply, sends a reply, clears
+
+    def install(self) -> None:
+        sim = self.bench.sim
+        original_handle = sim.handle
+        original_execute = sim._execute
+        original_transfer = sim.next_transfer
+
+        def handle(message: bytes) -> None:
+            self.received(message.decode("latin-1").removesuffix("\n"))
+            original_handle(message)
+
+        def execute(message, taken) -> None:
+            sent, queued, remote = self.receiving, len(sim._replies), sim.remote
+            original_execute(message, taken)
+            if sent is not None and len(sim._replies) > queued:
+                sent.remote = remote
+                self.awaiting.append(sent)
+
+        def transfer(max_len: int) -> tuple[bytes, bool] | None:
+            queued = len(sim._replies)
+            result = original_transfer(max_len)
+            if result is None:
+                return result
+            self.chunks.append(result[0])
+            if result[1]:
+                # The sim drops its queued replies wholesale (a clear, a power
+                # cycle): the reply that went out is the oldest it still held.
+                del self.awaiting[: max(0, len(self.awaiting) - queued)]
+                data, self.chunks = b"".join(self.chunks), []
+                if self.awaiting:
+                    sent = self.awaiting.pop(0)
+                    self.answered(sent, data.decode("latin-1").removesuffix("\n"))
+            return result
+
+        sim.handle = handle
+        sim._execute = execute
+        sim.next_transfer = transfer
+
+    def cleared(self) -> None:
+        """A clear drops every queued reply."""
+        self.awaiting, self.chunks = [], []
+
+    # The evidence
+
+    def evidence(self, caller: str | None, safe_route: bool) -> ClearEvidence:
+        """What licenses a clear sent now by ``caller``."""
+        proven = self._proven()
+        return ClearEvidence(
+            caller,
+            safe_route,
+            self.identities.get(self._generation()),
+            None if proven is None else proven.mode,
+            self.bench.sim.combine,
+            local_sign=proven is not None and proven.sign,
+            off_read=proven is not None and self._off_read(proven),
+        )
+
+    def _generation(self) -> int:
+        return self.bench.app.workers[UNIT].state.generation
+
+    def _proven(self) -> _Proven | None:
+        """The proof's span, if it still stands: in the item and framing it began
+        in."""
+        proven = self.proven
+        if proven is None:
+            return None
+        worker = self.bench.app.workers[UNIT]
+        if proven.item is not worker._current or (
+            proven.framing != self.bench.framings_begun
+        ):
+            return None
+        return proven
+
+    def _off_read(self, proven: _Proven) -> bool:
+        if proven.sign or proven.master is None:
+            return False
+        assert proven.enabled is not None and proven.channel_output is not None
+        assert proven.volts is not None
+        return all(
+            _reads_off(
+                proven.master,
+                proven.enabled.get(name),
+                proven.channel_output.get(name),
+                proven.volts.get(name),
+            )
+            for name in self.bench.LAYOUT.channels
+        )
+
+    def _accepted(self, reply: str) -> tuple[str, str] | None:
+        """The identity an ``*IDN?`` reply names, if the table accepts it for this
+        machine's unit: (model, firmware)."""
+        fields = [field.strip() for field in reply.split(",")]
+        if len(fields) != 4:
+            return None
+        maker, model, serial, firmware = fields
+        rows = [
+            row
+            for row in Keithley2230.models
+            if row.idn_maker.casefold() == maker.casefold() and row.idn_model == model
+        ]
+        if (
+            len(rows) != 1
+            or rows[0].layout is not self.bench.LAYOUT
+            or serial != self.bench.serial
+            or not firmware
+        ):
+            return None
+        return model, firmware
+
+    # What the sim received and answered
+
+    def received(self, text: str) -> None:
+        parsed = parse_sim_message(text)
+        sent = _Sent(
+            parsed.command, parsed.query, tuple(a.upper() for a in parsed.args)
+        )
+        self.receiving = sent
+        self.history = [*self.history[-2:], sent]
+        if sent.asks(_IDN):
+            generation = self._generation()
+            self.identities[generation] = None
+            self.latest_idn[generation] = sent
+        proven = self._proven()
+        if not sent.query and sent.command in _MODE_CHANGES:
+            self.proven = None
+        elif proven is None:
+            return
+        elif sent.sets(_SELECT):
+            proven.selected = None
+        elif sent.asks(_MASTER):
+            proven.master = None
+            proven.forget_readings()
+        elif proven.enabled is None:
+            return  # no OUTPUT? yet: nothing for the off reading
+        elif sent.asks(_ENABLE) or sent.asks(_CHANNEL_OUTPUT):
+            sent.channel = proven.selected
+            kind = proven.enabled if sent.command is _ENABLE else proven.channel_output
+            if sent.channel is not None:
+                kind[sent.channel] = None
+        elif sent.asks(_VOLTS) and len(sent.args) == 1:
+            assert proven.volts is not None
+            [target] = sent.args
+            if target in self.bench.LAYOUT.channels:
+                proven.volts[target] = None
+            elif target == "ALL" and proven.read.upper() in _PAIRED:
+                proven.volts = {}
+
+    def answered(self, sent: _Sent, reply: str) -> None:
+        sent.reply = reply
+        generation = self._generation()
+        if sent.asks(_IDN) and self.latest_idn.get(generation) is sent:
+            self.identities[generation] = self._accepted(reply)
+            return
+        history = self.history
+        before = history[-2] if len(history) >= 2 and history[-1] is sent else None
+        code = None
+        if sent.asks(_ERROR):
+            match = _ERROR_CODE.match(reply)
+            code = None if match is None else int(match.group(1))
+            # A remote proof that passed: INSTRUMENT:COMBINE?, *CLS, SYSTEM:ERROR? 0.
+            combine = history[-3] if len(history) >= 3 else None
+            if (
+                code == 0
+                and before is not None
+                and before.sets(_CLS)
+                and combine is not None
+                and combine.asks(_COMBINE)
+                and combine.reply is not None
+            ):
+                worker = self.bench.app.workers[UNIT]
+                read = combine.reply.strip()
+                self.proven = _Proven(
+                    worker._current,
+                    self.bench.framings_begun,
+                    read if combine.remote else None,
+                    read,
+                )
+                return
+        proven = self._proven()
+        if proven is None:
+            return
+        if sent.asks(_ERROR):
+            if code == -200 or (
+                code != 0 and before is not None and before.sets(_SELECT)
+            ):
+                proven.sign = True
+        elif sent.asks(_COMBINE):
+            if proven.mode is not None and not (
+                sent.remote and reply.strip().upper() == proven.mode.upper()
+            ):
+                proven.mode = None
+        elif sent.asks(_SELECT):
+            if before is not None and before.sets(_SELECT):
+                wanted = before.args[0] if len(before.args) == 1 else None
+                if reply.strip() == wanted:
+                    proven.selected = wanted
+                else:
+                    proven.sign = True
+                    proven.selected = None
+        elif sent.asks(_MASTER):
+            proven.master = _bit(reply)
+            proven.forget_readings()
+        elif proven.enabled is None or proven.channel_output is None:
+            return
+        elif sent.channel is not None and sent.asks(_ENABLE):
+            proven.enabled[sent.channel] = _bit(reply)
+        elif sent.channel is not None and sent.asks(_CHANNEL_OUTPUT):
+            proven.channel_output[sent.channel] = _bit(reply)
+        elif sent.asks(_VOLTS) and len(sent.args) == 1 and proven.volts is not None:
+            [target] = sent.args
+            channels = self.bench.LAYOUT.channels
+            if target in channels:
+                proven.volts[target] = _volts(reply)
+            elif target == "ALL" and proven.read.upper() in _PAIRED:
+                parts = reply.split(",")
+                if len(parts) == len(channels):
+                    proven.volts = {
+                        name: _volts(part)
+                        for name, part in zip(channels, parts, strict=True)
+                    }
+
+
 class Bench(RuleBasedStateMachine):
     """The harness and the rules both machines share; the oracle is
     safety_oracle.Oracle."""
@@ -734,6 +1115,7 @@ class Bench(RuleBasedStateMachine):
             unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
             config = config.model_copy(update={"units": {UNIT: unit}})
         self.limits = config.units[UNIT].limits
+        self.serial = config.units[UNIT].instrument_serial
         self.portal = self._exit.enter_context(
             anyio.from_thread.start_blocking_portal()
         )
@@ -752,6 +1134,7 @@ class Bench(RuleBasedStateMachine):
         self.connects: list[Connect] = []
         self.wedges: list[Wedge] = []
         self.clear_evidence: list[ClearEvidence] = []
+        self.framings_begun = 0  # rule 12e's numbering of the write framings
         # Remote while held: a takeover the user made (Menu, or the power switch,
         # while Beamfind held the 2230 in remote), and whether the oracle has seen
         # it recorded.
@@ -955,63 +1338,21 @@ class Bench(RuleBasedStateMachine):
         sim.on_unanswered_read = on_unanswered_read
 
     def _observe_clears(self) -> None:
+        """Rule 8's evidence for each USBTMC clear: what the witness
+        (``_ClearWitness``) read on the wire, with the driver method that sent it and
+        whether bench_safe's route ran it."""
         sim = self.sim
         driver = self.app.drivers[UNIT]
+        self.witness = witness = _ClearWitness(self)
+        witness.install()
         original_clear = sim.clear
-        original_transfer = sim.next_transfer
         caller: str | None = None
         safe_route = False
-        identities: dict[int, tuple[str, str] | None] = {}
-        # Per generation: the item, the message count, the mode read and whether the
-        # 2230 was in remote mode as it answered (R72).
-        modes: dict[int, tuple[object, int, str, bool]] = {}
-
-        def transfer(max_len: int) -> tuple[bytes, bool] | None:
-            result = original_transfer(max_len)
-            if result is None or not result[1]:
-                return result
-            wire = sim.received[-1]
-            worker = self.app.workers[UNIT]
-            generation = worker.state.generation
-            if wire == "*IDN?":
-                fields = [
-                    field.strip() for field in result[0].decode("latin-1").split(",")
-                ]
-                identities[generation] = (
-                    (fields[1], fields[3]) if len(fields) == 4 else None
-                )
-            elif wire == "INSTRUMENT:COMBINE?":
-                modes[generation] = (
-                    worker._current,
-                    len(sim.received),
-                    result[0].decode("latin-1").strip(),
-                    sim.remote,
-                )
-            return result
 
         def clear() -> None:
-            worker = self.app.workers[UNIT]
-            generation = worker.state.generation
-            mode = None
-            if generation in modes:
-                item, since, readback, in_remote = modes[generation]
-                if (
-                    item is worker._current
-                    and in_remote
-                    and "SYSTEM:REMOTE" not in sim.received[since:]
-                    and "SYSTEM:LOCAL" not in sim.received[since:]
-                ):
-                    mode = readback
-            self.clear_evidence.append(
-                ClearEvidence(
-                    caller,
-                    safe_route,
-                    identities.get(generation),
-                    mode,
-                    sim.combine,
-                )
-            )
+            self.clear_evidence.append(witness.evidence(caller, safe_route))
             original_clear()
+            witness.cleared()
 
         def observe_call(name, original):
             def run(ctx, *args):
@@ -1025,7 +1366,6 @@ class Bench(RuleBasedStateMachine):
 
             return run
 
-        sim.next_transfer = transfer
         sim.clear = clear
         driver.recover = observe_call("recover", driver.recover)
         driver.emergency_off = observe_call("emergency_off", driver.emergency_off)
@@ -1062,6 +1402,7 @@ class Bench(RuleBasedStateMachine):
             kind = callers[-1] if callers else "a framing"
             what = f"{kind} ({self.app.workers[UNIT].state.busy})"
             current[0] = _Framing(next(numbers), kind == TURN_OFF_FRAMING, what)
+            self.framings_begun = current[0].number  # rule 8's witness reads it
             try:
                 return original_begin(ctx, turning_off=turning_off)
             finally:
@@ -1957,10 +2298,6 @@ class Bench(RuleBasedStateMachine):
         self._panel_turns_on(name)
         self.lost_reply(lost_at, call)
 
-    # On the 2230 only, until Task 8a: it expects a recovery in NONE mode to clear,
-    # which today's gate allows only on the bench's 2230-30-1 on 1.15-1.03 (a 2220
-    # quarantines there). Task 8a widens the gate and lifts this.
-    @precondition(lambda self: self.LAYOUT is LAYOUT_2230)
     @precondition(
         lambda self: (
             self.worker.state.health is Health.OK and self._holder_timer_cannot_fire()
@@ -1968,6 +2305,9 @@ class Bench(RuleBasedStateMachine):
     )
     @rule(mode=st.sampled_from(["NONE", "SERIES", "PARALLEL", "TRACK"]))
     def live_recovery_with_mode(self, mode: str) -> None:
+        """A reply lost in a status with the holder live, in ``mode``: in NONE, on
+        any unit identified on its connection (the 2220's firmware included),
+        recovery must clear once and leave it live; otherwise it holds back."""
         self._start_live_recovery(f"in {mode}", mode)
         # A takeover not yet recorded: the status's takeover check finds it, a sign of
         # local mode in its framing, so R67's evidence is dropped (ruling R73).
@@ -2060,11 +2400,18 @@ class Bench(RuleBasedStateMachine):
             self.worker.state.health is Health.OK and self._holder_timer_cannot_fire()
         )
     )
-    @rule(proof=st.sampled_from(["identity", "combine", "bench-tested firmware"]))
-    def live_recovery_without_current_proof(self, proof: str) -> None:
+    @rule(proof=st.sampled_from(RECOVERY_PROOFS), data=st.data())
+    def live_recovery_without_current_proof(self, proof: str, data) -> None:
+        """R67 on a new connection, with the holder live in independent mode: the
+        old connection had every proof, then a replug. On the new one an identity
+        the table accepts, of any row of the layout and any firmware, with the mode
+        proven and no sign of local mode, lets recovery clear (``accepted``). With
+        no identity read (its *IDN? lost, or a later direct one), the mode never
+        read, or a sign of local mode in the failing framing, recovery holds back.
+        A reply the table refuses is refused at the connect, which then sends
+        nothing more and reaches no recovery."""
         self._start_live_recovery(f"without current {proof}", "NONE")
-        # Leave the old connection with both proofs, then lose one before it can
-        # be established on the next connection.
+        # Leave the old connection with every proof, then replug.
         assert not self._call("supply_status", {}).is_error
         generation = self.worker.state.generation
         self.sim.gone = True
@@ -2072,22 +2419,91 @@ class Bench(RuleBasedStateMachine):
             assert self._call("supply_status", {}).is_error
         finally:
             self.sim.gone = False
-        clears = len(self.sim.clear_log)
+        sim = self.sim
+        clears, connects = len(sim.clear_log), len(self.connects)
+        playing = sim.model, sim.serial, sim.firmware
+        found = self.takeover_due and not self._taken_back()
         with ExitStack() as stack:
-            lost_at = {"identity": "*IDN?", "combine": "INSTRUMENT:COMBINE?"}
-            if proof == "bench-tested firmware":
-                # Identity accepts any firmware; the live clear's evidence names
-                # the one the bench checked. The machine's own model and serial.
-                maker = IDN.split(", ")[0]
-                idn = f"{maker}, {self.sim.model}, {self.sim.serial}, 1.16-1.03"
-                stack.enter_context(patch.object(self.sim, "_idn", lambda call: idn))
-            self.sim.ignore_next(lost_at.get(proof, "OUTPUT?"))
-            assert self._call("supply_status", {}).is_error
+            if proof == "accepted":
+                # The simulator plays the drawn model and firmware from here on.
+                sim.model = data.draw(st.sampled_from(self._models()), label="model")
+                sim.firmware = data.draw(FIRMWARE, label="firmware")
+                sim.ignore_next("OUTPUT?")
+            elif proof == "rejected identity":
+                stack.callback(self._plays, *playing)
+                refused = data.draw(st.sampled_from(REFUSED), label="refused")
+                if refused == "serial":
+                    sim.serial = "7654321"
+                elif refused == "firmware":
+                    sim.firmware = ""
+                else:
+                    sim.model = next(
+                        row.idn_model
+                        for row in Keithley2230.models
+                        if row.layout is not self.LAYOUT
+                    )
+            elif proof == "local sign":
+                stack.enter_context(patch.object(sim, "handle", self._sign_after_cls()))
+            elif proof == "later identity":
+                assert not self._call("supply_status", {}).is_error
+                found = self.takeover_due and not self._taken_back()
+                clears, connects = len(sim.clear_log), len(self.connects)
+                sim.ignore_next("*IDN?")
+                command = {"unit": UNIT, "command": "*IDN?"}
+                assert self._call("command_query", command).is_error
+            else:
+                sim.ignore_next(RECOVERY_LOST_AT[proof])
+            if proof != "later identity":
+                mark = len(sim.received)
+                assert self._call("supply_status", {}).is_error
         assert self.worker.state.generation > generation
-        self._recovery_held_back(
-            clears, f"without {proof} proven on this connection (R69)"
-        )
+        local = any(c.read_only for c in self.connects[connects:])
+        if proof == "rejected identity":
+            assert sim.received[mark:] == ["*IDN?"], sim.received[mark:]
+            assert sim.clear_log[clears:] == []
+            assert self.worker.state.health is Health.ABSENT
+        elif proof == "accepted" and not found and not local:
+            event("R67 recovery on a new connection, identity accepted")
+            health = self.worker.state.health
+            assert health is Health.OK, f"R67 recovery left it {health}"
+            cleared = sim.clear_log[clears:]
+            assert len(cleared) == 1, f"R67 recovery sent {len(cleared)} clears"
+            assert self.holder in cleared[0][1]
+        elif proof == "accepted":
+            self._recovery_held_back(
+                clears, "after a takeover or with its reply lost in a read-only connect"
+            )
+        else:
+            self._recovery_held_back(
+                clears, f"with {proof} on this connection (R69, R73)"
+            )
         assert self.holder in self._live_now()
+
+    def _models(self) -> list[str]:
+        """The table's models of this machine's layout."""
+        return [r.idn_model for r in Keithley2230.models if r.layout is self.LAYOUT]
+
+    def _plays(self, model: str, serial: str, firmware: str) -> None:
+        """The simulator's *IDN? names this model, serial and firmware again."""
+        self.sim.model, self.sim.serial, self.sim.firmware = model, serial, firmware
+
+    def _sign_after_cls(self) -> Callable[[bytes], None]:
+        """The sim's handle, but once the first *CLS after this has been handled
+        (a framing's remote proof), the next INSTRUMENT:SELECT setting is ignored,
+        so the SELECT? after it reads the old channel, a sign of local mode
+        (R73), and the next OUTPUT? reply is lost, in that framing."""
+        original_handle = self.sim.handle
+        armed = False
+
+        def handle(message: bytes) -> None:
+            nonlocal armed
+            original_handle(message)
+            if message == b"*CLS\n" and not armed:
+                armed = True
+                self.sim.ignore_next("INSTRUMENT:SELECT ")
+                self.sim.ignore_next("OUTPUT?")
+
+        return handle
 
     def _recovery_held_back(self, clears: int, why: str) -> None:
         """Recovery had no R67 evidence (``why``): it quarantined the unit and sent
@@ -3211,3 +3627,103 @@ def test_rule_12e_sees_a_retry_after_menu_at_a_held_proof(monkeypatch, regressed
     else:
         assert result.is_error, result.content
         assert reentered == [] and problems == []
+
+
+# Rule 8's witness (``_ClearWitness``): the evidence for each clear, from the wire
+# and the table alone
+
+NO_APPROVAL_MACHINES = pytest.mark.parametrize(
+    "machine", [NoApproval, NoApproval2220], ids=["2230", "2220"]
+)
+
+
+@NO_APPROVAL_MACHINES
+def test_a_later_unanswered_idn_withdraws_the_identity_evidence(monkeypatch, machine):
+    """The identity is the one the connection's latest ``*IDN?`` read in full and
+    the table accepted: start-up's stands until a direct ``*IDN?`` whose reply is
+    lost withdraws it, on the same connection, as the sim receives it. bench_safe's
+    clear after it, on the connection bench_safe opens, has none either: no ``*IDN?``
+    has been answered there yet."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        generation = bench.worker.state.generation
+        identity = SIM_MODELS[bench.LAYOUT.name]
+        assert bench.witness.evidence(None, False).identity == identity
+        bench._begin("command_query *IDN? with its reply lost", fault=True)
+        bench.sim.ignore_next("*IDN?")
+        result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        assert result.is_error, result.content
+        assert bench.sim.received[-1] == "*IDN?"
+        assert bench.worker.state.generation == generation
+        assert bench.witness.evidence(None, False).identity is None
+        bench._end_step()
+        assert bench.sim.clear_log == [] and bench.clear_evidence == []
+        bench._begin("bench_safe on the quarantined unit", safe=True)
+        assert not bench._call("bench_safe", {}).is_error
+        bench._end_step()
+        [evidence] = bench.clear_evidence
+    finally:
+        bench.teardown()
+    assert evidence.caller == "emergency_off" and evidence.identity is None
+
+
+@NO_APPROVAL_MACHINES
+def test_the_off_reading_evidence_ends_with_its_framing(monkeypatch, machine):
+    """The off reading licenses recover's clear from the failing framing's last
+    passing proof up to its SYSTEM:LOCAL. A supply_output_off whose off check read
+    every output off, and whose selection restore then loses its reply, before
+    SYSTEM:LOCAL: recovery's clear, with nothing live, has the off reading. The same
+    off check in bench_safe, which goes on to SYSTEM:LOCAL (no session holds the
+    2230 in remote for it), has it until the sim receives SYSTEM:LOCAL, and not
+    after; and the next call, which loses a reply before its own proof, sends no
+    clear."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        last = f"MEASURE:CURRENT? {bench.LAYOUT.channels[-1]}\n".encode()
+        original_handle = bench.sim.handle
+        armed: list[bytes] = []
+
+        def lose_the_restore(message: bytes) -> None:
+            original_handle(message)
+            if message == last and not armed:
+                armed.append(message)
+                bench.sim.ignore_next("INSTRUMENT:SELECT?")
+
+        bench._begin("supply_output_off with its restore's reply lost", fault=True)
+        mark = len(bench.sim.received)
+        with patch.object(bench.sim, "handle", lose_the_restore):
+            assert bench._call("supply_output_off", {}).is_error
+        sent = bench.sim.received[mark:]
+        assert armed and "SYSTEM:LOCAL" not in sent[: sent.index("*IDN?")]
+        bench._end_step()
+        [(_, live)] = bench.sim.clear_log
+        [lost_before_local] = bench.clear_evidence
+        assert bench.worker.state.health is Health.OK
+
+        seen: dict[str, ClearEvidence] = {}
+
+        def around_local(message: bytes) -> None:
+            if message == b"SYSTEM:LOCAL\n" and not seen:
+                seen["before"] = bench.witness.evidence("recover", False)
+                original_handle(message)
+                seen["after"] = bench.witness.evidence("recover", False)
+                return
+            original_handle(message)
+
+        bench._begin("bench_safe, then a reply lost in the next call", fault=True)
+        bench.step.safe = True
+        with patch.object(bench.sim, "handle", around_local):
+            assert not bench._call("bench_safe", {}).is_error
+        bench.sim.ignore_next("SYSTEM:ERROR?")
+        assert bench._call("supply_status", {}).is_error
+        bench._end_step()
+        clears = list(bench.sim.clear_log)
+        health = bench.worker.state.health
+    finally:
+        bench.teardown()
+    assert live == frozenset()
+    assert lost_before_local.caller == "recover" and lost_before_local.off_read
+    assert seen["before"].off_read and not seen["after"].off_read
+    assert len(clears) == 1 and health is Health.QUARANTINED

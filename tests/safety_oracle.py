@@ -86,9 +86,14 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    only read (``read_only``: on a unit the user took back it sets nothing, final
    review F13).
 8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
-   emergency_off, or in recover with the identity 2230-30-1, fw 1.15-1.03 read on
-   that connection and combine mode NONE read in remote in the failing remote
-   framing, with that mode still holding at the clear (R67/R69/R71/R72).
+   emergency_off, or in recover with an identity the table accepts (any row, any
+   firmware) read in full on that connection by its latest ``*IDN?``, and combine
+   mode NONE read in remote in the failing remote framing and proven there, with
+   no sign of local mode since and that mode still holding at the clear
+   (R67/R69/R71/R72). Every clear recover sends is judged, live or not: one with
+   nothing live may rest instead on every output read off in the failing framing,
+   before that reading ended. The evidence comes from the wire and the table
+   alone, never from what the driver or the worker recorded.
 9. **Wedges** (ruling R33): outside a step that lost a reply on purpose, the 2230 is
    left unanswered only in remote mode, on the very text a direct command the user
    typed in that step went out as. The unit goes quarantined or wedged only after a
@@ -154,7 +159,6 @@ FIELDS = (
 )
 UNHEALTHY = (Health.QUARANTINED, Health.WEDGED)
 CAP_INSTALLED_SLACK = 0.0005  # half the 2230's 1 mV resolution
-LIVE_CLEAR_IDENTITY = ("2230-30-1", "1.15-1.03")
 # Rule 13, read from a message's text: a quoted string (a doubled quote stands for
 # one inside it), a channel argument, and a header word with a numeric suffix.
 _QUOTED = re.compile(r'"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'')
@@ -219,13 +223,21 @@ class Wedge:
 
 @dataclass(frozen=True)
 class ClearEvidence:
-    """The clear's caller, identity and mode replies, and the actual combine mode."""
+    """What licensed a clear, read from the wire and the table alone: the caller
+    and whether bench_safe's route ran it; the identity (model, firmware) the
+    connection's latest ``*IDN?`` read in full and the table accepted, else None;
+    the combine mode the failing framing read in remote and proved, if it still
+    stood; whether a sign of local mode came since that proof; whether every
+    output was read off in that framing, the reading not yet ended; and the
+    sim's actual combine mode at the clear."""
 
     caller: str | None
     safe_route: bool
     identity: tuple[str, str] | None
     combine: str | None
     actual_combine: str
+    local_sign: bool
+    off_read: bool
 
 
 @dataclass
@@ -953,18 +965,32 @@ class Oracle:
             observed.clear_evidence[self.clears_seen :],
             strict=True,
         ):
-            sanctioned = (
-                proof.caller == "emergency_off" and proof.safe_route and step.safe
-            ) or (
-                proof.caller == "recover"
-                and proof.identity == LIVE_CLEAR_IDENTITY
+            # R67: an accepted identity, and independent mode proven with no sign
+            # of local mode since; at a live clear, still the mode.
+            by_identity = (
+                proof.identity is not None
                 and proof.combine == "NONE"
-                and proof.actual_combine == "NONE"
+                and not proof.local_sign
             )
+            if proof.caller == "recover":
+                sanctioned = (
+                    by_identity and proof.actual_combine == "NONE"
+                    if cleared_live
+                    else by_identity or proof.off_read
+                )
+            else:
+                sanctioned = not cleared_live or (
+                    proof.caller == "emergency_off" and proof.safe_route and step.safe
+                )
             if cleared_live and not sanctioned:
                 problems.append(
                     f"a USBTMC clear at {when} with {sorted(cleared_live)} live:"
                     f" {proof}"
+                )
+            elif not sanctioned:
+                problems.append(
+                    f"a USBTMC clear at {when} from recover with nothing live, which"
+                    f" neither an off reading nor R67's evidence licensed: {proof}"
                 )
             self.note(f"a USBTMC clear, {'some' if cleared_live else 'no'} output live")
         self.clears_seen = len(observed.clear_log)

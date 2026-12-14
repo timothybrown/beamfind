@@ -119,9 +119,12 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
   ``SYSTem:POSetup`` setting (read and reported only), ``CHANNEL:OUTPUT ON``,
   ``*RCL`` (owner question O3), and a USBTMC clear unless every output was read off
   in the same sequence, bench_safe is turning them off (Global Constraints), or
-  recovery has read model 2230-30-1 and firmware 1.15-1.03 on this connection
-  and independent mode in the failing remote framing, proven read in remote
-  (R67/R69/R71/R72, bench 2026-12-11 16:45Z and 16:46Z).
+  recovery holds an identity accepted on this connection, of any model and
+  firmware the table accepts, and independent mode read in the failing remote
+  framing, proven read in remote (R67/R69/R71/R72). The bench showed such a clear
+  leaving live outputs unchanged on a 2230-30-1 on 1.15-1.03 (2026-12-11 16:45Z
+  and 16:46Z); on any other model or firmware it is unchecked, and recovery says
+  so, reporting what it reads after the clear.
 """
 
 import copy
@@ -303,11 +306,10 @@ TIMER_MAX_S = 60000
 
 QUARANTINE_NOTICE = (
     "the 2230 stopped answering (since {since}, during {call}) while an output"
-    " was on or unknown. An automatic clear needs 2230-30-1 firmware 1.15-1.03"
-    " identified on this connection and independent mode read in the failing"
-    " sequence. bench_safe can clear it and turn the outputs off"
+    " was on or unknown. An automatic clear needs this unit identified on this"
+    " connection and independent mode read in the failing sequence. bench_safe"
+    " can clear it and turn the outputs off"
 )
-LIVE_CLEAR_IDENTITY = ("2230-30-1", "1.15-1.03")
 NO_SELECTION = "the 2230 didn't take the channel selection"
 RETRY = "call again; if it keeps happening, check the 2230's front panel"
 # Every refusal that blocks a write says so (ruling R36).
@@ -1975,13 +1977,16 @@ class Keithley2230(Driver):
     def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
         """After ambiguous I/O, clear only with every output verified off in this
         sequence's framing, before it returned to local (final review F5: after
-        SYSTEM:LOCAL the panel is the user's), or with the R67 identity read on this
-        connection and independent mode read in this sequence's remote framing,
-        proven in remote by the *CLS check after it (R69, R72; bench 2026-12-11
-        16:45Z and 16:46Z), and no sign of local mode since in this framing: a
-        selection that didn't confirm, a -200 after the proof, or a failed takeover
-        check (ruling R73). Otherwise quarantine without I/O. After clearing,
-        identify and read in remote.
+        SYSTEM:LOCAL the panel is the user's), or with an identity accepted on this
+        connection (R67: any row of the table, any firmware it accepts) and
+        independent mode read in this sequence's remote framing, proven in remote by
+        the *CLS check after it (R69, R72), and no sign of local mode since in this
+        framing: a selection that didn't confirm, a -200 after the proof, or a
+        failed takeover check (ruling R73). Otherwise quarantine without I/O. After
+        clearing, identify and read in remote. The bench showed the live clear
+        leaving the outputs unchanged on a 2230-30-1 on 1.15-1.03 (2026-12-11
+        16:45Z and 16:46Z); on any other model or firmware the note says that is
+        unchecked, and what it reports after the clear is what it read.
 
         The residual case, accepted by R73 for now and to be settled on the bench:
         between two such signs the user presses Menu, changes the combine mode at
@@ -2001,11 +2006,10 @@ class Keithley2230(Driver):
         # still the item's (the worker drops it with a stale connection).
         off_verified = ctx.unit.off_verified and self._off_read is ctx
         # R67: the identity accepted on this connection, the worker's record (None
-        # after an *IDN? that was refused or got no reply).
+        # after an *IDN? that was refused or got no reply), of any row and firmware.
         identity = ctx.unit.identity
         if not off_verified and not (
             identity is not None
-            and (identity.row.idn_model, identity.firmware) == LIVE_CLEAR_IDENTITY
             and self._combine_read == (ctx, "NONE")
             and self._local_sign is not ctx
         ):
@@ -2030,12 +2034,19 @@ class Keithley2230(Driver):
                     "recovery sent the 2230 a USBTMC clear: every output had been"
                     " read off in this sequence"
                 )
+            elif identity.bench_checked:
+                ctx.note(
+                    "recovery sent the 2230 a USBTMC clear with outputs possibly on,"
+                    " in independent mode: on this model and firmware the bench"
+                    " showed that a clear leaves live outputs unchanged (2026-12-11"
+                    " 16:45Z and 16:46Z)"
+                )
             else:
                 ctx.note(
-                    "recovery sent the 2230 a USBTMC clear with outputs possibly on:"
-                    " on firmware 1.15-1.03 in independent mode, the bench showed"
-                    " that a clear leaves live outputs unchanged (2026-12-11 16:45Z"
-                    " and 16:46Z)"
+                    "recovery sent the 2230 a USBTMC clear with outputs possibly on,"
+                    " in independent mode: what a clear does to live outputs hasn't"
+                    " been checked on this model and firmware, so the outputs"
+                    " reported after it are what was read then"
                 )
             # Identity before any write after the clear.
             self.identify(ctx)
