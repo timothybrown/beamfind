@@ -1859,6 +1859,61 @@ def test_main_shows_the_home_directory_as_a_tilde_in_a_traceback(
         assert str(REPO) not in text
 
 
+def test_main_shows_the_home_directory_as_a_tilde_before_punctuation(
+    monkeypatch, capsys, tmp_path
+):
+    """The home directory is ``~`` wherever it appears in a shareable string,
+    whatever follows it: here a fault's message ends a sentence with it (Sol's
+    re-review of the fix wave)."""
+    simulated_bench(monkeypatch)
+    home = tmp_path / "bench-user"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    path = tmp_path / "probe.json"
+
+    def broken(argument, reply):
+        raise RuntimeError(f"Cannot read the home directory {home}.")
+
+    monkeypatch.setattr(probe, "_value_read", broken)
+    assert (
+        probe.main(["--config", str(bench_file(tmp_path)), "--report", str(path)]) == 1
+    )
+    out, err = capsys.readouterr()
+    shared = {"file": path.read_text(), "stdout": out, "progress": err}
+    leaked = [sink for sink, content in shared.items() if str(home) in content]
+    assert leaked == [], f"home path exposed in {leaked}"
+    assert "Cannot read the home directory ~." in json.loads(out)["traceback"]
+
+
+def test_main_shows_a_report_path_reaching_the_home_directory_as_a_tilde(
+    monkeypatch, capsys, tmp_path
+):
+    """A report path given in a form that isn't normalised, here through ``..``,
+    still reaches the home directory: it is shown as ``~`` too (Sol's re-review
+    of the fix wave)."""
+    simulated_bench(monkeypatch)
+    home = tmp_path / "bench-user"
+    home.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    path = other / ".." / home.name / "probe.json"
+    assert (
+        probe.main(["--config", str(bench_file(tmp_path)), "--report", str(path)]) == 0
+    )
+    out, err = capsys.readouterr()
+    written = next(
+        item["path"]
+        for line in err.splitlines()
+        if (item := json.loads(line))["event"] == "report_written"
+    )
+    shown = [
+        json.loads(path.read_text())["report_file"],
+        json.loads(out)["report_file"],
+        written,
+    ]
+    assert shown == ["~/probe.json"] * 3
+
+
 def test_main_redacts_a_report_write_failure(monkeypatch, capsys, tmp_path):
     simulated_bench(monkeypatch)
     usb_serial = "7654321"

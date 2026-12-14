@@ -1751,24 +1751,53 @@ def _say(text: str, redact: _SerialRedactor) -> None:
     _write_stream(redact.text(text) + "\n", sys.stderr)
 
 
+def _home_forms() -> list[str]:
+    """The home directory as given, normalised and resolved, longest first: each
+    form a shareable string may name it by. None for a home of ``/``, or when it
+    can't be found."""
+    try:
+        home = Path.home()
+    except RuntimeError, KeyError:
+        return []
+    forms = {str(home), os.path.normpath(home)}
+    with contextlib.suppress(OSError, RuntimeError):
+        forms.add(str(home.resolve()))
+    return sorted((form for form in forms if form.rstrip("/")), key=len, reverse=True)
+
+
 def _shared(value: Any, redact: _SerialRedactor) -> Any:
     """``value`` as it goes into the report or a progress record, which the user
     may share on a public issue: serials blanked unless kept, and the home
-    directory, which names the user, shown as ``~`` in every string (a report path
-    or a traceback's file paths)."""
+    directory, which names the user, shown as ``~``. Every form of it is replaced
+    wherever it appears in a string, whatever follows it (a report path, a
+    traceback's file paths, a fault's message); and a string that is a whole
+    absolute path, such as the report's own, written through ``..`` or a link, is
+    shown from ``~`` when its normalised or resolved form lies in the home
+    directory."""
     value = redact.value(value)
-    try:
-        home = str(Path.home())
-    except RuntimeError, KeyError:
+    forms = _home_forms()
+    if not forms:
         return value
-    if home.rstrip("/") == "":
-        return value
-    # Not inside a longer name: a home of /home/user leaves /home/user2 alone.
-    pattern = re.compile(re.escape(home) + r"(?![\w.-])")
+
+    def from_home(path: str) -> str | None:
+        candidates = [os.path.normpath(path)]
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            candidates.append(str(Path(path).resolve()))
+        for candidate in candidates:
+            for form in forms:
+                if candidate == form or candidate.startswith(f"{form}/"):
+                    return "~" + candidate[len(form) :]
+        return None
 
     def mask(item: Any) -> Any:
         if isinstance(item, str):
-            return pattern.sub("~", item)
+            if os.path.isabs(item) and "\n" not in item:
+                shown = from_home(item)
+                if shown is not None:
+                    return shown
+            for form in forms:
+                item = item.replace(form, "~")
+            return item
         if isinstance(item, dict):
             return {mask(k): mask(v) for k, v in item.items()}
         if isinstance(item, (list, tuple)):
