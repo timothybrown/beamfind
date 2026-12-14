@@ -50,9 +50,10 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   record does. The generation's first accepted identity also queues that notice and
   the driver's ``connection_notes`` in ``UnitState.connection_notes``. They go
   first in the first result delivered to a caller who will read them (a result
-  with notes, or an error reported with its notes), or to bench_status
-  (``take_connection_notes``), once; a cancelled call, the worker's own items and
-  anything else leave them pending, and they're dropped with their connection.
+  with notes, or an error reported with its notes), or to bench_status or
+  bench_arm (``take_connection_notes``), once; a cancelled call, the worker's own
+  items and anything else leave them pending, and they're dropped with their
+  connection.
 - **Health.** Start-up is INITIALIZING; a unit that's identified is OK; one that's
   gone, or can't be opened or identified, is ABSENT, and the next call opens it again.
   After ambiguous I/O the sequence stops, and the only further I/O is
@@ -1219,7 +1220,8 @@ class InstrumentWorker:
     def take_connection_notes(self) -> list[str]:
         """The notes pending for the connection's first delivered result, which this
         clears, so each is delivered once: bench_status, which reads cached state
-        without an item, takes them as the worker's own delivery does."""
+        without an item, and bench_arm, whose identify item returns only a
+        generation, take them as the worker's own delivery does."""
         with self._lock:
             notes, self.state.connection_notes = self.state.connection_notes, []
         return notes

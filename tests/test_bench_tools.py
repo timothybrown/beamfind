@@ -1860,13 +1860,21 @@ async def test_a_first_bench_status_on_two_untested_supplies_keeps_what_matters(
     async with running(built, session):
         await settle(built)
         async with Client(server=build_server(built), mode="legacy") as c:
-            # Neither is a unit's result, so neither takes the connections' notes.
+            # bench_reserve isn't a unit's result, so it takes no connection notes.
             reserved = await c.call_tool(
                 "bench_reserve",
                 {"units": ["psa"], "minutes": 10, "purpose": "test", "label": "A"},
             )
             assert not reserved.is_error, text(reserved)
-            await arm(c, {"psa": {"CH1": {"volts": 5.0, "amps": 0.5}}})
+            # The grant is made directly: bench_arm's result would carry psa's.
+            generation = await built.workers["psa"].ensure_identified()
+            built.arming.grant(
+                session.token,
+                session.label,
+                {"psa": {"CH1": ChannelLimit(volts=5.0, amps=0.5)}},
+                10,
+                {"psa": generation},
+            )
             status = await c.call_tool("bench_status")
     full = BenchStatus.model_validate(status.structured_content)
     assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact

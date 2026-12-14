@@ -1197,6 +1197,24 @@ def _arm_refused(app: App) -> Callable[[SessionInfo], str]:
     return end_the_earlier_grant
 
 
+def _connection_notes(app: App, units: Iterable[str]) -> list[str]:
+    """Each unit's notes pending for its connection's first result, which this takes,
+    labelled with the unit as bench_status labels them (``_labelled``)."""
+    return _labelled(
+        (unit, note)
+        for unit in sorted(units)
+        for note in app.workers[unit].take_connection_notes()
+    )
+
+
+def _notes_first[E: BaseException](error: E, notes: list[str]) -> E:
+    """``error`` with ``notes`` ahead of any it carries, as the worker puts a
+    connection's notes first."""
+    if notes:
+        error.__notes__ = [*notes, *getattr(error, "__notes__", ())]
+    return error
+
+
 async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     app = call.app
     session = call.session
@@ -1223,10 +1241,16 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
         try:
             generations[unit] = await app.workers[unit].ensure_identified()
         except Exception as e:
+            _notes_first(e, _connection_notes(app, generations))
             e.add_note(
                 f"bench_arm: {unit} wasn't identified, so nothing was granted; {ENDED}"
             )
             raise
+    # The notes pending for each unit's connection's first result (the 2220/2230
+    # design, §11). An identify item's result is only a generation, so the worker
+    # leaves them pending; this call's result or refusal carries them. Taken here,
+    # with nothing awaited from here to either, so a cancelled call leaves them.
+    notes = _connection_notes(app, generations)
     try:
         grant = app.arming.grant(
             session.token,
@@ -1243,19 +1267,21 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
             # bench_arm of the session began (each starts with one) and none of its
             # grants was made since. The earlier grant has ended (backlog 1's
             # review, Opus Minor 2).
-            raise Refused(f"bench_arm refused: {e}, and {ENDED}") from e
-        # Not "the earlier grant has ended": a newer bench_arm's may stand.
-        raise Refused(f"bench_arm refused: {e}") from e
+            refused = Refused(f"bench_arm refused: {e}, and {ENDED}")
+        else:
+            # Not "the earlier grant has ended": a newer bench_arm's may stand.
+            refused = Refused(f"bench_arm refused: {e}")
+        raise _notes_first(refused, notes) from e
     except (ValueError, TypeError) as e:
-        raise Refused(
-            f"bench_arm refused: {e}. Nothing was granted, and {ENDED}"
-        ) from e
+        refused = Refused(f"bench_arm refused: {e}. Nothing was granted, and {ENDED}")
+        raise _notes_first(refused, notes) from e
     # Nothing awaits from here to the return (final review F10): a cancellation
     # can't land between the grant and the result that carries its ID. A takeover
     # recorded after the grant ends it in on_taken_back.
     left = grant.expires_monotonic - app.monotonic()
     # Public fields only: the Grant itself holds the session's token.
     return ArmResult(
+        notes=notes,
         grant_id=grant.id,
         label=grant.label,
         envelope=grant.envelope,
