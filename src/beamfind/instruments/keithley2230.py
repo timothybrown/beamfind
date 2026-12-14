@@ -35,7 +35,9 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
     The selection is then proven by moving it to the layout's ``toggle_via`` and
     back (from that channel itself, CH1), since in local mode a selection is
     ignored: CH3 on a 2230, never part of a combined output (ruling R36(b)), and CH2
-    on a 2220.
+    on a 2220. In series or parallel a 2220 has only CH1 to select (CH2's selection
+    is ignored with no error), so there the move is skipped: a write is refused for
+    the mode, and a turn-off or read goes on with a note.
   - Reads that need remote (``status``, the start-up snapshot, recovery; owner
     question O1) use the same framing with ``turning_off=True``: they write nothing
     but the selection, which they restore, so a combined mode doesn't stop them;
@@ -164,6 +166,8 @@ from beamfind.workers import (
 # §8), and a unit refuses at run time a channel its layout lacks.
 ChannelName = Literal["CH1", "CH2", "CH3"]
 PAIRED_MODES = frozenset({"SERIES", "PARALLEL"})
+# The channels series and parallel join into one, carried by CH1.
+COMBINED_CHANNELS = frozenset({"CH1", "CH2"})
 
 
 @dataclass(frozen=True)
@@ -200,7 +204,8 @@ LAYOUT_2230 = Layout(
 )
 # The 2220 models: two 30 V / 1.5 A channels. In series or parallel a selection of
 # CH2 is ignored with no error (as on the bench's 2230; assumed for the 2220), so the
-# takeover check falls back to CH1, which stays selectable.
+# takeover check falls back to CH1, which stays selectable, and begin_write skips its
+# move through CH2 there.
 LAYOUT_2220 = Layout(
     "two-channel",
     ("CH1", "CH2"),
@@ -1168,6 +1173,12 @@ class Keithley2230(Driver):
         note, not a refusal (ruling R36(c)): the master's OUTPUT OFF needs no
         selection, and each channel's own selection is verified where it is used.
 
+        A 2220 in series or parallel (its ``toggle_via``, CH2, is one the mode
+        combines) doesn't attempt the move (design §8): after reading the panel's
+        selection, a write is refused for the mode before any selection, and a
+        turn-off or read skips the move with a note. A skipped move is no sign of
+        local mode; one that fails in any other mode still is (ruling R73).
+
         **Remote while held** (Design 5.2; Task 31):
 
         1. On a unit the user took back, a write is refused before any I/O
@@ -1285,16 +1296,36 @@ class Keithley2230(Driver):
         if held:
             ctx.record_remote("held")
         try:
+            # The panel's selection is read first, whatever the mode, so end_write
+            # finds it unmoved after a refusal and a held unit keeps its hold.
             current = self._current_selection(ctx)
             self._found_selection = current
             if held:
                 self._held_selection = current
-            # In local mode a selection is ignored, so reselecting the panel's own
-            # channel would prove nothing: move it away and back, each confirmed,
-            # through the layout's toggle channel (from that channel itself, CH1).
-            via = self.layout.toggle_via
-            self._select(ctx, via if current != via else "CH1")
-            self._select(ctx, current)
+            if (
+                self._combine in PAIRED_MODES
+                and self.layout.toggle_via in COMBINED_CHANNELS
+            ):
+                # Design §8: in series or parallel a selection of CH2 is ignored
+                # with no error (bench 2026-12-11 16:23Z), so a toggle channel that
+                # the mode combines leaves nothing to move to, and the move would
+                # prove nothing (a 2220). The mode was proven in remote above: a
+                # write is refused for it before any selection, and a turn-off or
+                # read skips the move, which is no sign of local mode.
+                if not turning_off:
+                    raise self._combined_refusal(combine_reply, found)
+                ctx.note(
+                    f"in {self._combine} mode the 2220 has only CH1 to select, so the"
+                    " selection move was skipped; OUTPUT OFF needs no selection"
+                )
+            else:
+                # In local mode a selection is ignored, so reselecting the panel's
+                # own channel would prove nothing: move it away and back, each
+                # confirmed, through the layout's toggle channel (from that channel
+                # itself, CH1).
+                via = self.layout.toggle_via
+                self._select(ctx, via if current != via else "CH1")
+                self._select(ctx, current)
         except ToolError as e:
             if not turning_off:
                 raise
@@ -1304,21 +1335,26 @@ class Keithley2230(Driver):
                 " selection, and each channel's selection is verified where it is used"
             )
         if self._combine != "NONE" and not turning_off:
-            raise ToolError(
-                f"the 2230 is in {self._combine or 'an unreadable'} mode"
-                f" (INSTRUMENT:COMBINE? read {combine_reply.strip()!r}): series,"
-                " parallel and track are refused, so only turning outputs off is"
-                " allowed",
-                unit=self.unit.name,
-                command="INSTRUMENT:COMBINE?",
-                errors=found,
-                next_step=(
-                    "set the 2230's panel back to independent outputs;"
-                    " supply_output_off and bench_safe still turn the outputs off"
-                ),
-            )
+            raise self._combined_refusal(combine_reply, found)
         self._framing = ctx
         return found
+
+    def _combined_refusal(self, combine_reply: str, found: list[str]) -> ToolError:
+        """begin_write's refusal of a write in any mode but independent, or in one
+        it couldn't read, with what INSTRUMENT:COMBINE? read and the errors found."""
+        return ToolError(
+            f"the 2230 is in {self._combine or 'an unreadable'} mode"
+            f" (INSTRUMENT:COMBINE? read {combine_reply.strip()!r}): series,"
+            " parallel and track are refused, so only turning outputs off is"
+            " allowed",
+            unit=self.unit.name,
+            command="INSTRUMENT:COMBINE?",
+            errors=found,
+            next_step=(
+                "set the 2230's panel back to independent outputs;"
+                " supply_output_off and bench_safe still turn the outputs off"
+            ),
+        )
 
     def end_write(self, ctx: SequenceContext) -> None:
         """Restore the selection begin_write found, verified. Then, if a session

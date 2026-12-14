@@ -984,6 +984,214 @@ async def test_a_2220_proves_its_selection_through_ch2(make_rig, unit_config):
         ]
 
 
+def skipped_move(mode: str) -> str:
+    """The note of a 2220's framing that skipped its selection move in ``mode``."""
+    return (
+        f"in {mode} mode the 2220 has only CH1 to select, so the selection move was"
+        " skipped; OUTPUT OFF needs no selection"
+    )
+
+
+def framing(rig, *, turning_off: bool):
+    """A write framing (``turning_off`` as given) with nothing in its body: its
+    refusal (None if it passed), what it sent, and whether the driver recorded a
+    sign of local mode in it (ruling R73)."""
+
+    def frame(ctx):
+        mark = len(rig.sim.received)
+        refused = None
+        try:
+            with rig.driver.write_sequence(ctx, turning_off=turning_off):
+                pass
+        except ToolError as e:
+            refused = e
+        return refused, rig.sent_since(mark), rig.driver._local_sign is ctx
+
+    return rig.run(frame)
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+async def test_a_combined_2220_refuses_a_write_naming_the_mode(
+    make_rig, unit_config, mode
+):
+    # Design §8: in series or parallel a 2220 has only CH1 to select (a selection of
+    # CH2 is ignored with no error, as on the bench's 2230), so its move through CH2
+    # could prove nothing. The combined mode, read inside the remote proof, refuses
+    # a write once the panel's selection has been read, before any selection: no
+    # failed selection, and so no sign of local mode.
+    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    rig.sim.panel_combine(mode)
+    mark = len(rig.sim.received)
+    with pytest.raises(ToolError) as refused:
+        await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
+    assert f"in {mode} mode" in refused.value.what
+    assert "INSTRUMENT:COMBINE?" in refused.value.what
+    assert k2230.NO_SELECTION not in str(refused.value)
+    assert "bench_safe" in str(refused.value)
+    sent = rig.sent_since(mark)
+    proof = sent.index("*CLS")
+    assert sent[proof + 1 : sent.index("SYSTEM:LOCAL") + 1] == [
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:SELECT?",  # the panel's selection, read first
+        "SYSTEM:LOCAL",
+    ]
+    assert not [m for m in sent if m.startswith("INSTRUMENT:SELECT ")]
+    assert rig.driver._local_sign is None  # begin_write cleared it; nothing set it
+    assert (rig.sim.remote, rig.sim.selected) == (False, "CH1")
+    assert rig.sim.channels["CH1"].volts == 1.0
+    assert rig.takeovers == []
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+async def test_a_combined_2220_turns_off_and_reads_through_all(
+    make_rig, unit_config, mode
+):
+    # Review Focus 3. Design §8: a 2220 in series or parallel skips the selection
+    # move, with a note (OUTPUT OFF needs no selection). CH1 is read by its own
+    # selection, and CH2 through MEASURE:VOLTAGE? ALL: two values, CH2's repeating
+    # CH1's (SIM_ASSUMPTIONS: two-channel models). A turn-off is judged off from
+    # them.
+    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    panel_on(rig.sim, "CH1")
+    rig.sim.panel_combine(mode)
+    mark = len(rig.sim.received)
+    status = await rig.call("status")
+    sent = rig.sent_since(mark)
+    assert status.combine == mode
+    assert skipped_move(mode) in status.notes
+    assert not [n for n in status.notes if "wasn't proven" in n]
+    assert "INSTRUMENT:SELECT CH1" in sent
+    assert "INSTRUMENT:SELECT CH2" not in sent
+    assert [w for w in sent if w.startswith("MEASURE:VOLTAGE?")] == [
+        "MEASURE:VOLTAGE? ALL",
+    ]
+    assert [w for w in sent if w.startswith("MEASURE:CURRENT?")] == [
+        "MEASURE:CURRENT? CH1",
+    ]
+    assert set(status.channels) == {"CH1", "CH2"}
+    ch1, ch2 = status.channels["CH1"], status.channels["CH2"]
+    assert ch1.live == "on" and ch1.volts == 1.0 and ch1.amps == pytest.approx(0.1)
+    assert ch2.volts == ch1.volts  # ALL's CH2 slot repeats CH1's
+    assert ch2.amps is None
+    assert rig.driver._local_sign is None
+    assert rig.sim.clear_log == [] and not rig.sim.stalled
+
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {})
+    sent = rig.sent_since(mark)
+    proof = sent.index("*CLS")
+    assert sent[proof + 1 : proof + 4] == [
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:SELECT?",
+        "OUTPUT OFF",
+    ]
+    assert [w for w in sent if w.startswith("MEASURE:VOLTAGE?")] == [
+        "MEASURE:VOLTAGE? ALL",
+    ]
+    assert rig.sim.master is False
+    assert report.outputs == {"CH1": "off", "CH2": "off"}
+    assert skipped_move(mode) in report.notes
+    assert not [n for n in report.notes if "wasn't proven" in n]
+    assert "master" in report.details["CH2"]
+    channels = rig.state.snapshot["channels"]
+    assert channels["CH1"]["volts"] == channels["CH2"]["volts"] == 0
+    assert rig.state.off_verified is True
+    assert (rig.sim.remote, rig.sim.selected) == (False, "CH1")
+    assert rig.sim.clear_log == [] and not rig.sim.stalled
+    assert rig.busy() == []
+
+
+async def test_a_held_combined_2220_keeps_its_hold_on_refusal(make_rig, unit_config):
+    # Design §8 (Sol's review): begin_write reads the panel's selection before it
+    # refuses a combined mode, so end_write finds it where it was and a held unit
+    # stays held in remote on it. Twice: the second call's framing starts with the
+    # takeover check on the held selection.
+    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    rig.hold = "held"
+    await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
+    assert (rig.sim.remote, rig.state.remote) == (True, "held")
+    # The simulator's panel works in remote mode too, the worst case.
+    rig.sim.panel_combine("SERIES")
+    for _ in range(2):
+        mark = len(rig.sim.received)
+        with pytest.raises(ToolError, match="SERIES") as refused:
+            await rig.call("configure", {"channels": {"CH1": {"volts": 3.0}}})
+        assert k2230.NO_SELECTION not in str(refused.value)
+        sent = rig.sent_since(mark)
+        assert "SYSTEM:LOCAL" not in sent
+        # Only the takeover check selects, and only the held selection.
+        assert [m for m in sent if m.startswith("INSTRUMENT:SELECT ")] == [
+            "INSTRUMENT:SELECT CH1",
+        ]
+        assert (rig.sim.remote, rig.sim.selected) == (True, "CH1")
+        assert rig.state.remote == "held"
+        assert rig.driver._held_selection == "CH1"
+        assert rig.driver._local_sign is None
+        assert rig.takeovers == []
+    assert rig.sim.channels["CH1"].volts == 2.0
+
+
+@pytest.mark.parametrize(
+    "layout", [k2230.LAYOUT_2220, k2230.LAYOUT_2230], ids=["2220", "2230"]
+)
+@pytest.mark.parametrize("combine", ["independent", "unreadable"])
+async def test_a_failed_selection_in_independent_mode_is_still_a_local_sign(
+    make_rig, unit_config, layout, combine
+):
+    # Design §8, ruling R73: only a proven series or parallel mode skips a 2220's
+    # move. A selection that fails in independent mode, or with the mode unreadable,
+    # is still a sign of local mode, on either model, for a write (refused) and for
+    # a turn-off or read (a note) alike.
+    model = "2220-30-1" if layout is k2230.LAYOUT_2220 else "2230-30-1"
+    rig = make_rig(unit=unit_for(unit_config, layout), model=model)
+    await rig.initialize()
+    for turning_off in (False, True):
+        if combine == "unreadable":
+            rig.sim.garble_next("INSTRUMENT:COMBINE?")
+        rig.sim.ignore_next("INSTRUMENT:SELECT ")  # the move's first selection
+        refused, sent, local_sign = await framing(rig, turning_off=turning_off)
+        assert f"INSTRUMENT:SELECT {layout.toggle_via}" in sent
+        assert local_sign is True
+        if turning_off:
+            assert refused is None
+        else:
+            assert k2230.NO_SELECTION in refused.what
+        assert (rig.sim.remote, rig.sim.selected) == (False, "CH1")
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+async def test_a_combined_2230_still_moves_through_ch3(make_rig, mode):
+    # The 2230 is unchanged: CH3 stays selectable in series and parallel (ruling
+    # R36(b)), so its framing moves the selection through CH3 and back, proven, with
+    # no note, and only then refuses a write for the combined mode.
+    rig = make_rig()
+    await rig.initialize()
+    rig.sim.panel_combine(mode)
+    move = [
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:SELECT?",
+        "INSTRUMENT:SELECT CH3",
+        "INSTRUMENT:SELECT?",
+        "INSTRUMENT:SELECT CH1",
+        "INSTRUMENT:SELECT?",
+    ]
+    for turning_off in (False, True):
+        refused, sent, local_sign = await framing(rig, turning_off=turning_off)
+        proof = sent.index("*CLS")
+        assert sent[proof + 1 :] == [*move, "SYSTEM:LOCAL"]
+        assert local_sign is False
+        if turning_off:
+            assert refused is None
+        else:
+            assert f"in {mode} mode" in refused.what
+    status = await rig.call("status")
+    assert not [n for n in status.notes if "skipped" in n]
+    assert status.combine == mode
+
+
 async def test_begin_write_returns_errors_found_before_the_call(make_rig):
     rig = make_rig()
     await rig.initialize()
