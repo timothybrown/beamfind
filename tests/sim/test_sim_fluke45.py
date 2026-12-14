@@ -735,7 +735,7 @@ def test_rel_and_min_max_fix_the_range_in_use(command):
 
 
 def test_primary_change_clears_the_modifiers():
-    # SIM_ASSUMPTIONS "Primary change" and "RELCLR and MMCLR".
+    # SIM_ASSUMPTIONS "Primary change guesses" and "RELCLR and MMCLR".
     meter = Meter()
     meter.line("REL")
     meter.line("HOLD")
@@ -995,7 +995,7 @@ SETTLED_BY = {
     "Range codes:": None,
     "Wire mode:": None,
     "Modifiers:": None,
-    "RELCLR and MMCLR": None,
+    "RELCLR and MMCLR:": None,
     "Relative base:": None,
     "Compare:": None,
     "Echo:": None,

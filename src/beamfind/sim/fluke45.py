@@ -22,8 +22,8 @@ What it models:
 - **Ctrl-C** (0x03) answers ``=>`` at once, clears a partial line and drops queued
   lines.
 - **Joined commands:** ``;`` runs each command in turn, and their replies come back
-  on one line, joined by ``;``. After an error the rest of the line is dropped. A
-  line with more than two queries replies ``0`` and sets bit 2.
+  on one line, joined by ``;``. After an error the rest of the line is dropped. When
+  more than two queries run before any error, the line replies ``0`` and sets bit 2.
 - **Status:** ``*ESR?`` (read and clear), ``*ESE``, ``*SRE``, ``*STB?``, ``*CLS``,
   ``*OPC`` and ``*OPC?``. Bit 7 is set in a new sim, as at power-up.
 - **State** (``state``, a ``MeterState``): the primary and secondary functions with
@@ -282,19 +282,19 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Modifiers: the commands and their MOD? bits follow the manual (pp. 4-19 to"
         " 4-21 and 4-24). REL, RELSET, MIN, MAX, MNMX and their set forms fix the"
-        " range in use. dB and dB power need a volts function, and dB power a reference of"
-        " 2, 4, 8 or 16 ohms. DBCLR also clears dB power, REL and MIN MAX. COMP turns"
-        " Touch Hold on, and COMPCLR turns both off. HOLDTHRESH takes 1 to 4 and"
-        " DBREF 1 to 21. The sim's own guesses: MIN, MAX and MNMX are one modifier,"
-        " which MOD? shows as 1, 2 or 3, and a value set beyond the function's top"
-        " range is refused. The bench read only MOD? 0, HOLDTHRESH? 1 and DBREF? 1."
-        " Not yet settled on the bench."
+        " range in use. dB and dB power need a volts function, and dB power a"
+        " reference of 2, 4, 8 or 16 ohms. DBCLR also clears dB power, REL and MIN"
+        " MAX. COMP turns Touch Hold on, and COMPCLR turns both off. HOLDTHRESH takes"
+        " 1 to 4 and DBREF 1 to 21. The sim's own guesses: MIN, MAX and MNMX are one"
+        " modifier, which MOD? shows as 1, 2 or 3, and a value set beyond the"
+        " function's top range is refused. The bench read only MOD? 0, HOLDTHRESH? 1"
+        " and DBREF? 1. Not yet settled on the bench."
     ),
     (
-        "RELCLR and MMCLR restore autorange, as does anything else that clears REL or"
-        " MIN MAX (DBCLR, a function change), where the manual says they return to"
-        " the ranging mode set before (pp. 4-20, 4-21): the stricter guess. Not yet"
-        " settled on the bench."
+        "RELCLR and MMCLR: they restore autorange, as does anything else that clears"
+        " REL or MIN MAX (DBCLR, a function change), where the manual says they"
+        " return to the ranging mode set before (pp. 4-20, 4-21): the stricter guess."
+        " Not yet settled on the bench."
     ),
     (
         "Relative base: RELSET? answers the base even with REL off, where the manual"
