@@ -418,25 +418,31 @@ def readme_passages() -> list[str]:
     return passages
 
 
-def test_the_readme_stop_action_is_menu_then_a_lit_output():
+def test_the_readme_stop_action_is_menu_then_output_while_a_display_shows_readings():
     """The stop action at the panel, in the order the owner set. In REM the panel
     ignores every key but Menu, so Menu comes first. The Output key turns every
     enabled channel on or off together (Keithley Series 2200 user manual, p. 7):
     it toggles, so pressing it with the outputs off, as after a timer's expiry or
-    a Beamfind turn-off, which leave the enables set, turns them on. Every README
-    passage that tells the reader to press Output names the REM and Menu step
-    before it, and says that the key toggles or to press it only while lit."""
+    a Beamfind turn-off, which leave the enables set, turns them on. With the
+    outputs off, every channel's display shows OFF (p. 16), so that is the check
+    before pressing it. Every README passage that tells the reader to press Output
+    names the REM and Menu step before it, says that the key toggles, and gives
+    the OFF display check, never a light on the key, which neither the manual
+    nor the bench has shown."""
     press_output = re.compile(
         r"(?i:\bpress(?:es|ed|ing)?\b)[^.]*?\bOutput\b(?!\**\s+Recall)"
     )
     menu_first = re.compile(r"\bREM\b[^.]*\bMenu\b")
+    off_display = re.compile(r"\bdisplay shows\b[^.:;]*\bOFF\b")
     told = [p for p in readme_passages() if press_output.search(p)]
     assert len(told) >= 2  # the stop action, in "Read this first" and the rules
     for passage in told:
         press = press_output.search(passage)
         menu = menu_first.search(passage)
         assert menu is not None and menu.start() < press.start(), passage
-        assert "toggle" in passage or re.search(r"\blit\b", passage), passage
+        assert "toggle" in passage, passage
+        assert off_display.search(passage), passage
+        assert not re.search(r"\blit\b", passage), passage
 
 
 def test_the_output_recall_note(unit_config):
