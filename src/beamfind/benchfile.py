@@ -35,7 +35,9 @@ file while it runs.
      have changed: a hand edit, or a change of permissions, while the new file was
      written is refused.
   5. Immediately before the rename, the path is resolved again and the target's
-     identity compared with the final check's. Then ``os.replace``.
+     identity compared with the final check's, and last that of the file a stat
+     through the path itself finds, so a link pointed elsewhere after the resolve
+     is refused too. Then ``os.replace``.
   6. The folder is synced, then ``on_rename`` and ``publish`` are called, and the new
      hash is recorded.
 
@@ -45,7 +47,7 @@ file while it runs.
   ``RenamedButUnfinished`` (the caller freezes the service).
 
   **What's left:** ``os.replace`` is unconditional, so a hand edit saved in the
-  instant between step 5's comparison and the rename is still overwritten, and no
+  instant between step 5's last stat and the rename is still overwritten, and no
   copy of it is kept. Only an editor that took the file lock could close that
   window.
 - **Test hooks.** ``kill_before_rename`` and ``kill_after_rename`` send this process
@@ -317,13 +319,19 @@ class BenchFile:
 
     def _unmoved(self, seen: _Seen) -> None:
         """Refuse unless the path still resolves to the file ``seen`` read, with
-        the identity it had then."""
+        the identity it had then. The last look is one stat through the path
+        itself, so a link pointed elsewhere after the resolve is caught too."""
         target = self._resolved()
         try:
             info = os.stat(target, follow_symlinks=False)
+            through_path = os.stat(self.path)
         except FileNotFoundError as e:
             raise BenchFileChanged(f"{self.path} is gone; {RESTART}") from e
-        if target != seen.target or _identity(info) != seen.identity:
+        if (
+            target != seen.target
+            or _identity(info) != seen.identity
+            or _identity(through_path) != seen.identity
+        ):
             raise BenchFileChanged(self._while_writing())
 
     def _resolved(self) -> Path:

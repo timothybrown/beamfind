@@ -561,6 +561,49 @@ def test_a_change_after_the_final_read_is_refused(tmp_path, monkeypatch, change)
     assert history(tmp_path) == []
 
 
+def test_a_link_pointed_elsewhere_after_the_last_resolve_is_refused(
+    tmp_path, monkeypatch
+):
+    """The last look before the rename ends with a stat through the bench path
+    itself, so a link pointed at another file just after the path was last
+    resolved is caught too, and neither file is written."""
+    real = tmp_path / "real"
+    real.mkdir()
+    first = write_bench(tmp_path).rename(real / "first.toml")
+    original = first.read_bytes()
+    second = real / "second.toml"
+    other = original.replace(b"volts = 6.0", b"volts = 7.0")
+    second.write_bytes(other)
+    path = tmp_path / "config" / "bench.toml"
+    path.symlink_to(first)
+    published = []
+    bench_file = make_bench_file(path, tmp_path, kill_before_rename=True)
+    candidate = prepare(bench_file)
+    armed, pointed = [], []
+    real_resolve = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        resolved = real_resolve(self, strict=strict)
+        if armed and not pointed and self == path:
+            path.unlink()
+            path.symlink_to(second)
+            pointed.append(True)
+        return resolved
+
+    # The kill-before hook runs after the final read: from there on, the next
+    # resolve of the bench path is the last look's.
+    monkeypatch.setattr(os, "kill", lambda pid, signum: armed.append(True))
+    monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(BenchFileChanged):
+        bench_file.commit(candidate, OP_ID, publish=published.append)
+    assert pointed == [True]
+    assert first.read_bytes() == original
+    assert second.read_bytes() == other
+    assert published == []
+    assert sorted(p.name for p in real.iterdir()) == ["first.toml", "second.toml"]
+    assert history(tmp_path) == []
+
+
 def test_permissions_changed_while_writing_are_kept(tmp_path, monkeypatch):
     """The final check compares the file's mode too: a bench file made private
     while the new version is written isn't given its old mode back."""
