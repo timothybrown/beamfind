@@ -23,6 +23,7 @@ what came before ``timeout``. pyserial itself is imported only by
 import errno
 import grp
 import os
+import termios
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +67,9 @@ _PARITY = {"none": "N", "even": "E", "odd": "O"}  # pyserial's PARITY_* values
 _GONE_ERRNOS = frozenset({errno.ENODEV, errno.ENOENT, errno.ESHUTDOWN})
 # Errors that mean another program holds the port.
 _IN_USE_ERRNOS = frozenset({errno.EBUSY, errno.EAGAIN, errno.EWOULDBLOCK})
+# What a port's I/O raises when it fails. pyserial reconfigures the port whenever a
+# timeout is set, and can let termios.error, which isn't an OSError, through.
+_PORT_ERRORS = (OSError, termios.error)
 
 
 @dataclass(frozen=True)
@@ -196,6 +200,11 @@ def _describe(error: OSError) -> str:
     return f"{name}: {text}" if name else text
 
 
+def _as_oserror(error: Exception) -> OSError:
+    """The error as an OSError; termios.error carries the same (errno, text)."""
+    return error if isinstance(error, OSError) else OSError(*error.args)
+
+
 def _text(line: bytes | bytearray) -> str:
     return bytes(line).decode("ascii", errors="backslashreplace")
 
@@ -287,11 +296,15 @@ class SerialTransport(Transport):
         if self._clock() >= deadline:
             raise DeadlineExceeded("deadline passed; nothing was sent")
         self._command = command
-        self._keep_waiting(port, deadline)
-        remaining = deadline - self._clock()
-        if remaining <= 0:
-            raise DeadlineExceeded("deadline passed while draining; nothing was sent")
-        self._write(port, line, remaining)
+        # From the first I/O on, whatever breaks it off leaves the transport poisoned.
+        self._poison(f"sending {command!r} broke off")
+        try:
+            self._keep_waiting(port, deadline)
+            self._write(port, line, deadline)
+        except DeadlineExceeded:
+            self._unpoison()  # nothing was written; what was read is kept
+            raise
+        self._unpoison()
 
     def receive(self, contract: ReplyContract, deadline: float) -> bytes:
         """Read the reply to the line sent, through its prompt.
@@ -311,6 +324,8 @@ class SerialTransport(Transport):
         # A reply is owed from here on, so failing to read all of it is ambiguous.
         if self._clock() >= end:
             raise self._ambiguous("read", "deadline passed before the reply was read")
+        # Until its prompt is read, whatever breaks it off leaves it poisoned.
+        self._poison(f"reading the reply to {self._command!r} broke off")
         lines: list[bytes] = []
         size = -1  # the length of the reply lines joined by LF
         while True:
@@ -326,6 +341,7 @@ class SerialTransport(Transport):
             size += len(line) + 1
             if size <= contract.max_bytes:
                 lines.append(line)
+        self._unpoison()  # read through to its prompt: the link is in step
         if line in _REFUSALS:
             refused = tuple(_text(each) for each in lines)
             raise InstrumentRefused(self._command, _REFUSALS[line], refused)
@@ -364,8 +380,7 @@ class SerialTransport(Transport):
         self._write_clear_byte(port, framing.clear_byte, deadline)
         if not self._await_ready(port, deadline):
             raise self._ambiguous("read", f"no {READY} by the deadline")
-        self.poisoned = False
-        self._why = ""
+        self._unpoison()
         self.just_cleared = True
 
     def _require_open(self) -> SerialPort:
@@ -404,8 +419,10 @@ class SerialTransport(Transport):
             while True:
                 try:
                     waiting = port.in_waiting
-                except OSError as error:
-                    raise self._failed("read", error, _BEFORE_SEND) from error
+                except _PORT_ERRORS as error:
+                    raise self._failed(
+                        "read", _as_oserror(error), _BEFORE_SEND
+                    ) from error
                 if not waiting:
                     return
                 remaining = deadline - self._clock()
@@ -439,10 +456,11 @@ class SerialTransport(Transport):
     def _write_clear_byte(
         self, port: SerialPort, clear_byte: bytes, deadline: float
     ) -> None:
-        remaining = deadline - self._clock()
-        if remaining <= 0:
-            raise self._ambiguous("read", "deadline passed before the clear byte")
-        self._write(port, clear_byte, remaining)
+        try:
+            self._write(port, clear_byte, deadline)
+        except DeadlineExceeded:
+            detail = "deadline passed before the clear byte was sent"
+            raise self._ambiguous("read", detail) from None
 
     def _await_ready(self, port: SerialPort, deadline: float) -> bool:
         """Read lines until one is exactly ``=>``, dropping those before it."""
@@ -451,12 +469,23 @@ class SerialTransport(Transport):
                 return True
         return False
 
-    def _write(self, port: SerialPort, data: bytes, timeout: float) -> None:
+    def _write(self, port: SerialPort, data: bytes, deadline: float) -> None:
+        """Write ``data`` within ``deadline``. DeadlineExceeded means nothing was
+        written: no time was left, before or after setting the write timeout."""
+        remaining = deadline - self._clock()
+        if remaining <= 0:
+            raise DeadlineExceeded("deadline passed; nothing was written")
         try:
-            port.write_timeout = timeout
+            port.write_timeout = remaining
+        except _PORT_ERRORS as error:
+            raise self._failed("write", _as_oserror(error)) from error
+        # Setting it reconfigures the port, which takes time of its own.
+        if self._clock() >= deadline:
+            raise DeadlineExceeded("deadline passed; nothing was written")
+        try:
             written = port.write(data)
-        except OSError as error:  # pyserial's write timeout is one too
-            raise self._failed("write", error) from error
+        except _PORT_ERRORS as error:  # pyserial's write timeout is an OSError too
+            raise self._failed("write", _as_oserror(error)) from error
         if written != len(data):
             detail = f"short write: {written} of {len(data)} bytes"
             raise self._ambiguous("write", detail)
@@ -472,7 +501,12 @@ class SerialTransport(Transport):
             remaining = end - self._clock()
             if remaining <= 0:
                 return None
-            self._buffer += self._read_chunk(port, remaining)
+            chunk = self._read_chunk(port, remaining)
+            # Setting the read's timeout takes time too, so the read can return
+            # after ``end``; what it brings is too late to count.
+            if self._clock() > end:
+                return None
+            self._buffer += chunk
 
     def _read_chunk(self, port: SerialPort, timeout: float, when: str = "") -> bytes:
         """What is waiting, at once; with nothing waiting, one byte if it comes
@@ -483,8 +517,8 @@ class SerialTransport(Transport):
                 return port.read(min(waiting, READ_CHUNK))
             port.timeout = timeout
             return port.read(1)
-        except OSError as error:
-            raise self._failed("read", error, when) from error
+        except _PORT_ERRORS as error:
+            raise self._failed("read", _as_oserror(error), when) from error
 
     def _failed(
         self, phase: Literal["write", "read"], error: OSError, when: str = ""
@@ -512,6 +546,10 @@ class SerialTransport(Transport):
         self.poisoned = True
         self._why = why
         self.just_cleared = False
+
+    def _unpoison(self) -> None:
+        self.poisoned = False
+        self._why = ""
 
 
 def _clear_name(clear_byte: bytes) -> str:

@@ -13,6 +13,7 @@ import grp
 import os
 import subprocess
 import sys
+import termios
 import types
 from pathlib import Path
 
@@ -66,26 +67,55 @@ class ScriptedSerialPort:
     ``events`` records each write and each read, in order, and ``wrote_at`` the time
     of each write. ``polls`` counts ``in_waiting`` calls; ``pending()`` is the test's
     own look, and isn't counted.
+
+    pyserial reconfigures the port each time ``timeout`` or ``write_timeout`` is
+    set. Here that can take fake time (``slow_setters``, seconds by name) or fail
+    (``broken_setters``, an exception by name).
     """
 
     def __init__(self, clock, answers=None, *, ctrl_c=READY, waiting=b""):
         self.clock = clock
         self.answers = {b"\x03": ctrl_c, **(answers or {})}
-        self.timeout = None
-        self.write_timeout = None
+        self.slow_setters = {}
+        self.broken_setters = {}
+        self._timeout = None
+        self._write_timeout = None
         self.events = []
         self.writes = []
         self.wrote_at = []
         self.polls = 0
         self.closed = False
         self.gone = False  # the cable was unplugged: every call raises ENODEV
-        self.read_error = None  # an OSError every read raises
+        self.read_error = None  # what every read raises
         self.write_blocks = False  # a write waits out write_timeout, then times out
         self.short_write = None  # a write takes only this many bytes
         self._line = []  # (ready_at, seq, data), in time order
         self._seq = 0
         if waiting:
             self.arrive(waiting)
+
+    @property
+    def timeout(self):
+        return self._timeout
+
+    @timeout.setter
+    def timeout(self, value):
+        self._reconfigure("timeout", value)
+
+    @property
+    def write_timeout(self):
+        return self._write_timeout
+
+    @write_timeout.setter
+    def write_timeout(self, value):
+        self._reconfigure("write_timeout", value)
+
+    def _reconfigure(self, name, value):
+        self._check()
+        self.clock.now += self.slow_setters.get(name, 0.0)
+        if name in self.broken_setters:
+            raise self.broken_setters[name]
+        setattr(self, "_" + name, value)
 
     def arrive(self, data, after=0.0):
         self._seq += 1
@@ -297,9 +327,12 @@ def test_lost_port_during_the_open_closes_it():
 
 
 def test_set_reads_its_prompt():
-    t, port, clock = opened({b"VDC\r\n": READY})
+    t, port, clock = opened({b"VDC\r\n": READY, b"FUNC1?\r\n": b"VDC\r\n=>\r\n"})
     assert transact(t, clock, "VDC") == b""
     assert port.writes[-1] == b"VDC\r\n"
+    assert port.pending() == 0  # its => was read, not left behind
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+    assert t._drained == []  # nothing of the set was left for the next send
 
 
 def test_query_returns_reply_lines():
@@ -465,6 +498,39 @@ def test_send_is_bounded_by_its_deadline():
     assert (caught.value.phase, caught.value.command) == ("write", "VDC")
     assert port.write_timeout == pytest.approx(0.5)
     assert clock.now == pytest.approx(deadline)
+    assert t.poisoned
+
+
+def test_slow_reconfiguration_never_sends_after_the_deadline():
+    t, port, clock = opened()
+    port.slow_setters = {"write_timeout": 0.6}
+    deadline = clock.now + 0.5
+    with pytest.raises(DeadlineExceeded):
+        t.send("VDC", deadline=deadline)
+    assert clock.now > deadline
+    assert port.writes == [b"\x03"]
+    assert not t.poisoned  # nothing was written
+
+
+def test_slow_reconfiguration_never_sends_the_clear_byte_late():
+    t, port, clock = opened()
+    poison(t, clock)
+    port.slow_setters = {"write_timeout": 0.6}
+    with pytest.raises(AmbiguousIO):
+        t.clear(deadline=clock.now + 0.5)
+    assert port.writes == [b"\x03", b"MEAS?\r\n"]
+    assert t.poisoned
+
+
+def test_prompt_completed_after_the_deadline_is_not_success():
+    # The read's timeout is set before reconfiguring, so the read can return after
+    # the deadline; the LF that completes => then comes too late to count.
+    t, port, clock = opened({b"VDC\r\n": [(0.1, b"=>\r"), (1.2, b"\n")]})
+    t.send("VDC", deadline=clock.now + 30)
+    port.slow_setters = {"timeout": 0.3}
+    start = clock.now
+    with pytest.raises(AmbiguousIO):
+        t.receive(PROMPT, deadline=start + 30)
     assert t.poisoned
 
 
@@ -634,6 +700,73 @@ def test_failed_drain_before_a_send_says_nothing_was_sent():
     assert caught.value.detail.startswith("emptying the port before sending it: ")
     assert port.writes == [b"\x03"]
     assert t.poisoned
+
+
+def test_termios_error_while_reading_is_ambiguous():
+    # pyserial's reconfiguration can raise termios.error, which isn't an OSError.
+    t, port, clock = opened({b"VDC\r\n": READY})
+    t.send("MEAS?", deadline=clock.now + 30)
+    port.broken_setters = {"timeout": termios.error(errno.EIO, "Input/output error")}
+    with pytest.raises(AmbiguousIO) as caught:
+        t.receive(PROMPT, deadline=clock.now + 30)
+    assert (caught.value.phase, caught.value.command) == ("read", "MEAS?")
+    assert t.poisoned
+    with pytest.raises(TransportError, match="needs recovery"):
+        t.send("VDC", deadline=clock.now + 30)
+    assert port.writes == [b"\x03", b"MEAS?\r\n"]
+
+
+def test_termios_error_while_writing_is_ambiguous():
+    t, port, clock = opened()
+    port.broken_setters = {
+        "write_timeout": termios.error(errno.EIO, "Input/output error")
+    }
+    with pytest.raises(AmbiguousIO) as caught:
+        t.send("VDC", deadline=clock.now + 30)
+    assert caught.value.phase == "write"
+    assert t.poisoned
+
+
+def test_anything_breaking_off_a_reply_leaves_it_poisoned():
+    t, port, clock = opened({b"FUNC1?\r\n": [(0.01, b"VD"), (0.02, b"C\r\n=>\r\n")]})
+    t.send("FUNC1?", deadline=clock.now + 30)
+
+    calls = []
+
+    def broken(size):  # the first read gets part of the reply; the next fails
+        calls.append(size)
+        if len(calls) == 2:
+            raise RuntimeError("not an OSError")
+        return ScriptedSerialPort.read(port, size)
+
+    port.read = broken
+    with pytest.raises(RuntimeError):
+        t.receive(PROMPT, deadline=clock.now + 30)
+    assert t.poisoned
+    with pytest.raises(TransportError, match="needs recovery"):
+        t.send("FUNC1?", deadline=clock.now + 30)
+    assert port.writes == [b"\x03", b"FUNC1?\r\n"]
+
+
+def test_anything_breaking_off_a_send_leaves_it_poisoned():
+    t, port, clock = opened()
+
+    def broken_write(data):
+        raise RuntimeError("not an OSError")
+
+    port.write = broken_write
+    with pytest.raises(RuntimeError):
+        t.send("VDC", deadline=clock.now + 30)
+    assert t.poisoned
+
+    # Broken off while emptying the port first.
+    t, port, clock = opened()
+    port.arrive(b"stale\r\n")
+    port.read_error = RuntimeError("not an OSError")
+    with pytest.raises(RuntimeError):
+        t.send("VDC", deadline=clock.now + 30)
+    assert t.poisoned
+    assert port.writes == [b"\x03"]
 
 
 def test_short_write_is_ambiguous():
