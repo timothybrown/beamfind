@@ -204,6 +204,13 @@ _GATE = (
     "            and self._local_sign is not ctx\n"
     "        ):\n"
 )
+# An off check that reads every output off grants recovery's off licence only with
+# no sign of local mode since the latest remote proof passed.
+_LICENCE_AFTER_A_SIGN = (
+    "            if not self._signed_since_proof:\n"
+    "                self._off_read = ctx  # recover's licence, until this framing's"
+    " LOCAL\n"
+)
 _LOCAL_TESTS = _on_each_layout(
     (
         "tests/test_remote_hold.py"
@@ -329,6 +336,27 @@ MUTANTS = (
             f"{_BASE}::test_recover_without_identity_on_this_connection_quarantines"
             "[{layout}]"
         ),
+        "assert rig.sim.clear_log == []",
+    ),
+    Mutant(
+        "SUPPLY_SIGN",
+        "an off check that reads every output off grants recovery's off licence"
+        " after a sign of local mode, with no remote proof passing since, so"
+        " recovery clears the 2230 on a reading the panel may have overtaken",
+        # Judged by the driver's regression in one run, every case on both
+        # layouts: the guard reads neither the channels nor the layout, and the
+        # test's ids carry the layout inside a longer one ("2230 after a hold").
+        None,
+        (
+            (
+                DRIVER,
+                _LICENCE_AFTER_A_SIGN,
+                _LICENCE_AFTER_A_SIGN.replace(
+                    "if not self._signed_since_proof:", "if True:"
+                ),
+            ),
+        ),
+        (f"{_BASE}::test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear",),
         "assert rig.sim.clear_log == []",
     ),
     Mutant(

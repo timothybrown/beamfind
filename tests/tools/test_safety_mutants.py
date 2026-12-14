@@ -28,7 +28,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
     names = [mutant.name for mutant in safety_mutants.MUTANTS]
     assert names[0] == "A"  # the final review's: a cap loosened on a channel off
     kept = {"M1", "M2", "M3", "M5", "M6", "M7", "M8", "R", "T", "I", "L", "C", "N"}
-    kept |= {"D", "F", "U", "V", "K"}
+    kept |= {"D", "F", "U", "V", "K", "SUPPLY_SIGN"}
     assert kept <= set(names)
     assert len(set(names)) == len(names)
 
@@ -231,6 +231,27 @@ def _without_layout(test: str) -> tuple[str, list[str]]:
     return path, [i for i in ids if i not in LAYOUT_IDS]
 
 
+def test_mutant_supply_sign_licenses_an_off_check_after_a_sign_of_local_mode():
+    """An off check that reads every output off grants recovery's off licence only
+    with no sign of local mode since the latest remote proof passed. SUPPLY_SIGN
+    drops that condition, so the licence is granted regardless; the driver's
+    regression judges it at its first assertion, no clear. The guard reads neither
+    the channels nor the layout, and the test's node IDs carry the layout inside a
+    longer id ("2230 after a hold"), not as an id of its own, so it runs once: one
+    group naming the whole test, every case on both layouts."""
+    mutant = safety_mutants.BY_NAME["SUPPLY_SIGN"]
+    [(path, old, new)] = mutant.edits
+    assert path == safety_mutants.DRIVER and mutant.machine is None
+    assert old.count("\n") == 2 and "self._off_read = ctx" in old
+    assert new == old.replace("if not self._signed_since_proof:", "if True:")
+    assert mutant.expect == "assert rig.sim.clear_log == []"
+    test = (
+        "tests/instruments/test_keithley2230_base.py"
+        "::test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear"
+    )
+    assert mutant.groups == ((test,),)
+
+
 @pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V", "K"])
 def test_mutants_of_per_channel_guards_are_judged_on_each_layout(name):
     """M5, L, D, F, V and K break driver guards that work per channel, or on
@@ -357,6 +378,18 @@ def test_mutant_k_is_caught(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "K (tests): CAUGHT" in out
     assert "'assert rig.sim.clear_log == []' failed in" in out
+
+
+def test_mutant_supply_sign_is_caught(monkeypatch, tmp_path, capsys):
+    """SUPPLY_SIGN, run as the check runs it: a mutated copy, the driver's
+    regression in it, every case on both layouts."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["SUPPLY_SIGN"]) == 0
+    out = capsys.readouterr().out
+    assert "SUPPLY_SIGN (tests): CAUGHT" in out
+    assert "'assert rig.sim.clear_log == []' failed in" in out
+    assert "[2230-SERIES-nothing relit]" in out
+    assert "[2220 after a hold-NONE, Menu in the check-holder relit]" in out
 
 
 def test_a_mutant_applies_to_a_copy_not_the_repository(tmp_path):
