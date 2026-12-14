@@ -97,8 +97,9 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   was scheduled on, open, identified, set up and OK, and otherwise its schedule is
   dropped. The schedule also ends when its sequence returns anything but True or
   meets a fault, on ``cancel_background``, on a drain and on any health but OK.
-  Ambiguous I/O in it, ``ctx.poison`` included, goes to ``driver.recover`` as in
-  any item.
+  Each schedule the worker drops (not one its sequence stops or its owner
+  cancels) is reported to its ``on_drop``, on the worker's thread. Ambiguous I/O
+  in it, ``ctx.poison`` included, goes to ``driver.recover`` as in any item.
 """
 
 import asyncio
@@ -182,8 +183,8 @@ OWN_ITEM_S = 30.0
 STOP_POLL_S = 0.01
 # Queued after every item by stop(), so the thread ends once the queue is empty.
 _STOP_PRIORITY = 99
-# Queued with no item by schedule_background, after every item, so a worker waiting
-# on its queue works out its wait again.
+# Queued with no item, after every item, so a worker waiting on its queue comes round:
+# a new background schedule, or a dropped one to report.
 _WAKE_PRIORITY = 3
 # Start-up goes ahead of every other item, bench_safe's included.
 _STARTUP_PRIORITY = -1
@@ -343,6 +344,8 @@ class _Background:
     deadline_s: float
     generation: int  # the connection it runs on: the unit's when it was scheduled
     next_due: float
+    # Called on the worker's thread, with why, when the worker drops the schedule.
+    on_drop: Callable[[str], None] | None = None
 
 
 @dataclass(eq=False)
@@ -1169,8 +1172,11 @@ class InstrumentWorker:
         # handed back.
         self._hand_back_pending = False
         self._remote_tracked = False
-        # Background items' schedules, by key (``schedule_background``).
+        # Background items' schedules, by key (``schedule_background``), and the
+        # ones the worker dropped, with why, whose on_drop its thread calls next
+        # (``_report_drops``).
         self._background: dict[str, _Background] = {}
+        self._drops: list[tuple[_Background, str]] = []
         # Takeovers recorded on this unit (``_takeover_notice``): bench_reclaim reads
         # the count before its save, and ``reclaimed`` withdraws the notice only if
         # it hasn't moved (backlog 1; final review F11).
@@ -1361,6 +1367,7 @@ class InstrumentWorker:
         *,
         interval_s: float,
         deadline_s: float,
+        on_drop: Callable[[str], None] | None = None,
     ) -> None:
         """Run ``fn`` as the worker's own item (``Priority.JOB``) about every
         ``interval_s`` on the worker's clock, the first ``interval_s`` from now, each
@@ -1374,7 +1381,13 @@ class InstrumentWorker:
         schedule is dropped. A unit that isn't OK, or a worker draining or stopped,
         drops it here. It is dropped too when ``fn`` returns anything but True,
         raises or meets a fault (ambiguous I/O, which goes to ``driver.recover`` as
-        in any item, or a lost device), on a drain, and on any health but OK."""
+        in any item, or a lost device), on a drain, and on any health but OK.
+
+        Whenever the worker drops the schedule, here included, ``on_drop`` is called
+        with a short reason, once, on the worker's thread; a failure in it is
+        logged. It isn't called when ``fn`` stops the schedule (returning anything
+        but True without a fault), on ``cancel_background``, or when scheduling the
+        key again replaces it."""
         for name, value in (("interval_s", interval_s), ("deadline_s", deadline_s)):
             if (
                 isinstance(value, bool)
@@ -1385,25 +1398,34 @@ class InstrumentWorker:
                     f"{name} is a positive number of seconds, not {value!r}"
                 )
         with self._lock:
-            if self.draining or self._stopped or self.state.health is not Health.OK:
-                self._background.pop(key, None)
-                return
-            self._background[key] = _Background(
+            schedule = _Background(
                 key=key,
                 fn=fn,
                 interval_s=interval_s,
                 deadline_s=deadline_s,
                 generation=self.state.generation,
                 next_due=self._clock() + interval_s,
+                on_drop=on_drop,
             )
-            self._seq += 1
-            self._queue.put((_WAKE_PRIORITY, self._seq, None))
+            self._background.pop(key, None)  # replaced: its owner's doing
+            if self.draining or self._stopped:
+                self._dropped(schedule, RESTARTING)
+            elif self.state.health is not Health.OK:
+                self._dropped(schedule, f"{self.unit.name} is {self.state.health}")
+            else:
+                self._background[key] = schedule
+                self._wake()
 
     def cancel_background(self, key: str) -> None:
-        """Drop ``key``'s schedule, if it has one. A run already going finishes
-        first, and isn't followed by another."""
+        """Drop ``key``'s schedule, if it has one, without calling its on_drop. A
+        run already going finishes first, and isn't followed by another."""
         with self._lock:
             self._background.pop(key, None)
+
+    def background_scheduled(self, key: str) -> bool:
+        """Whether ``key`` has a schedule now."""
+        with self._lock:
+            return key in self._background
 
     def mark_taken_back(self, since_epoch: float, *, why: str | None = None) -> None:
         """The standing notice for a takeover recorded before this start (App.start
@@ -1568,7 +1590,7 @@ class InstrumentWorker:
         end."""
         with self._lock:
             self.draining = True
-            self._background.clear()
+            self._drop_background(RESTARTING)
             # A queued hand-back isn't cancelled: it sends nothing while draining,
             # and the stop's own hand-back follows the marker.
             pending = [
@@ -1619,6 +1641,7 @@ class InstrumentWorker:
     def _run(self) -> None:
         try:
             while True:
+                self._report_drops()
                 timeout, background = self._wait()
                 try:
                     priority, _, item = self._queue.get(timeout=timeout)
@@ -1666,8 +1689,10 @@ class InstrumentWorker:
         """With nothing queued, run the background item due first, if one is due
         now, and keep its schedule only if its sequence returned True with no fault,
         and nothing dropped, replaced or cancelled it meanwhile. Its next run falls
-        due ``interval_s`` after this one started. A failure here, a bug in the
-        worker, is logged and ends the schedule; the worker keeps serving."""
+        due ``interval_s`` after this one started. If the sequence raised or met a
+        fault, the worker drops the schedule (``on_drop``); one that returned
+        anything else stopped it. A failure here, a bug in the worker, is logged
+        and drops the schedule; the worker keeps serving."""
         with self._lock:
             schedule = min(
                 self._background.values(), key=lambda s: s.next_due, default=None
@@ -1678,13 +1703,22 @@ class InstrumentWorker:
             schedule.next_due = now + schedule.interval_s
             safe_epoch = self.state.safe_epoch
         kept = False
+        why: str | None = None  # why the worker drops it, if it does
 
         def run(ctx: SequenceContext) -> None:
-            nonlocal kept
-            keep = schedule.fn(ctx)
+            nonlocal kept, why
+            try:
+                keep = schedule.fn(ctx)
+            except BaseException as e:
+                why = f"it raised {_describe(e)}"
+                raise
             # A fault it caught still ends it. (A lost device also changes the
-            # health, which ends every schedule.)
-            kept = keep is True and ctx._ambiguous is None and ctx._gone is None
+            # health, which drops every schedule.)
+            fault = ctx._ambiguous or ctx._gone
+            if fault is not None:
+                why = f"it met {_describe(fault)}"
+            else:
+                kept = keep is True
 
         item = _Item(
             fn=run,
@@ -1701,14 +1735,64 @@ class InstrumentWorker:
         )
         try:
             self._run_item(item)
-        except Exception:  # a bug in the worker: logged, and the schedule ends
+        except BaseException as e:  # a bug in the worker: keep serving
             log.exception(
                 "%s: the worker failed running %s", self.unit.name, schedule.key
             )
-            kept = False
+            kept, why = False, f"the worker failed running it: {_describe(e)}"
         with self._lock:
-            if not kept and self._background.get(schedule.key) is schedule:
-                del self._background[schedule.key]
+            if why is not None:
+                self._drop_schedule(schedule, why)
+            elif not kept and self._background.get(schedule.key) is schedule:
+                del self._background[schedule.key]  # its sequence stopped it
+
+    def _drop_background(self, why: str) -> None:
+        """With the lock held: the worker drops every schedule, for ``why``."""
+        for schedule in self._background.values():
+            self._dropped(schedule, why)
+        self._background.clear()
+
+    def _drop_schedule(self, schedule: _Background, why: str) -> None:
+        """With the lock held: the worker drops ``schedule``, for ``why``, if it is
+        still its key's schedule (not cancelled, replaced or dropped already)."""
+        if self._background.get(schedule.key) is schedule:
+            del self._background[schedule.key]
+            self._dropped(schedule, why)
+
+    def _dropped(self, schedule: _Background, why: str) -> None:
+        """With the lock held: report a schedule the worker dropped. Its on_drop is
+        called on the worker's thread (``_report_drops``), which a wake marker
+        brings round if none is due already."""
+        if not self._drops:
+            self._wake()
+        self._drops.append((schedule, why))
+
+    def _wake(self) -> None:
+        """With the lock held: queue a marker that brings the worker's thread
+        round, to report drops and work out its wait again."""
+        self._seq += 1
+        self._queue.put((_WAKE_PRIORITY, self._seq, None))
+
+    def _report_drops(self) -> None:
+        """On the worker's thread: log each schedule the worker dropped and call
+        its on_drop with why. A failure in on_drop is logged; the worker keeps
+        serving."""
+        with self._lock:
+            drops, self._drops = self._drops, []
+        for schedule, why in drops:
+            log.info(
+                "%s: dropped background item %s: %s", self.unit.name, schedule.key, why
+            )
+            if schedule.on_drop is None:
+                continue
+            try:
+                schedule.on_drop(why)
+            except BaseException:  # its owner's bug: keep serving
+                log.exception(
+                    "%s: on_drop failed for background item %s",
+                    self.unit.name,
+                    schedule.key,
+                )
 
     def _can_run_background(self, schedule: _Background) -> bool:
         """With the lock held: whether a background item may run on the open
@@ -1730,6 +1814,7 @@ class InstrumentWorker:
         """stop()'s marker has left the queue: refuse what's left. Every item sorts
         before the marker, so only a submit that raced it can have left one; under
         the lock, a later submit sees ``_stopped`` and refuses itself."""
+        self._report_drops()  # the drain's
         left: list[_Item] = []
         with self._lock:
             self._stopped = True
@@ -1818,7 +1903,9 @@ class InstrumentWorker:
             if error is None:
                 result, error, ran = self._attempt(item, ctx)
                 # A background item never reopens: its schedule ends instead.
-                gone = None if item.background else self._stale(item, ctx, error)
+                gone = None
+                if item.background is None:
+                    gone = self._stale(item, ctx, error)
                 if gone is not None:
                     # Outside the except clause that caught it, so a failure of the
                     # second attempt isn't chained to the stale connection's.
@@ -1910,18 +1997,17 @@ class InstrumentWorker:
             elif item.background is not None:
                 # The worker's own recurring item: never opens, identifies or runs
                 # on_connect. Off the connection it was scheduled on, or on one that
-                # isn't identified, set up and OK, it sends nothing and its schedule
-                # is dropped (``_run_background``).
+                # isn't identified, set up and OK, it sends nothing and the worker
+                # drops its schedule.
                 with self._lock:
-                    fit = self._can_run_background(item.background)
-                if not fit:
-                    log.info(
-                        "%s: dropped background item %s: the unit isn't open,"
-                        " identified, set up and OK on connection %d",
-                        self.unit.name,
-                        item.label,
-                        item.background.generation,
-                    )
+                    ready = self._can_run_background(item.background)
+                    if not ready:
+                        self._drop_schedule(
+                            item.background,
+                            "the unit isn't open, identified, set up and OK on"
+                            f" connection {item.background.generation}",
+                        )
+                if not ready:
                     return None, None, False
             else:
                 self._prepare(item, ctx)
@@ -2683,7 +2769,7 @@ class InstrumentWorker:
         state.health_reason = reason
         state.health_since = time.time()
         if health is not Health.OK:
-            self._background.clear()
+            self._drop_background(f"{state.name} is {health}")
         return True, previous
 
     def _unavailable_text(self) -> str:

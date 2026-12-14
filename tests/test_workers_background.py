@@ -100,9 +100,21 @@ async def quiet(rig: Rig, seconds: float = 1.0) -> None:
     await rig.idle()
 
 
-def scheduled(rig: Rig) -> set[str]:
-    with rig.worker._lock:
-        return set(rig.worker._background)
+def dropped(rig: Rig, key: str = KEY):
+    """Whether ``key`` has no schedule now, for ``wait_until``."""
+    return lambda: not rig.worker.background_scheduled(key)
+
+
+class Drops:
+    """An on_drop that records each reason, and the thread it was called on."""
+
+    def __init__(self) -> None:
+        self.reasons: list[str] = []
+        self.threads: list[str] = []
+
+    def __call__(self, why: str) -> None:
+        self.reasons.append(why)
+        self.threads.append(threading.current_thread().name)
 
 
 async def test_background_runs_between_calls(make_rig):
@@ -172,7 +184,7 @@ async def test_background_stops_when_fn_returns_false(make_rig, ending):
     await schedule(rig, poll)
     for n in range(1, 4):
         await tick(rig, 0.25, runs, n)
-    await wait_until(lambda: KEY not in scheduled(rig))
+    await wait_until(dropped(rig))
     await quiet(rig)
     assert len(runs) == 3
     if ending == "raises":
@@ -201,9 +213,9 @@ async def test_background_dropped_on_generation_and_quarantine(make_rig, event):
         await rig.run(lambda ctx: None)  # on_connect, on the new connection
         assert "on_connect" in rig.driver.calls[calls:]
         assert state.health is Health.OK and state.generation == generation + 1
-        assert KEY in scheduled(rig)  # until it would run again
+        assert rig.worker.background_scheduled(KEY)  # until it would run again
         rig.clock.now += 0.25
-        await wait_until(lambda: KEY not in scheduled(rig))
+        await wait_until(dropped(rig))
     elif event == "escalation":
         during = Poller(rig)
 
@@ -219,18 +231,19 @@ async def test_background_dropped_on_generation_and_quarantine(make_rig, event):
         assert (await rig.safe(escalating)).value == "off"
         # The verified off ended the quarantine, on the same connection.
         assert state.health is Health.OK and state.generation == generation
-        assert scheduled(rig) == set()
-        await quiet(rig)
-        assert during.times == []
     else:
         await rig.quarantine()
-        assert KEY not in scheduled(rig)
+        assert not rig.worker.background_scheduled(KEY)
         assert await rig.safe() == "off"
         assert state.health is Health.OK
     mark = len(rig.device.received)
     await quiet(rig)
-    assert len(poller.times) == 1
     assert rig.device.received[mark:] == []
+    assert len(poller.times) == 1
+    assert not rig.worker.background_scheduled(KEY)
+    if event == "escalation":
+        assert not rig.worker.background_scheduled("during")
+        assert during.times == []
 
 
 async def test_background_claims_no_lease_and_collects_no_errors(make_rig):
@@ -295,7 +308,7 @@ async def test_a_background_item_sends_no_marked_form(make_rig):
     assert refusals == [
         "OUTPUT is ENERGIZE: a background item can't commit, so it never sends it"
     ]
-    assert KEY not in scheduled(rig)
+    await wait_until(dropped(rig))
 
 
 async def test_poison_enters_recovery_before_any_send(make_rig):
@@ -417,7 +430,7 @@ async def test_background_ambiguous_io_recovers_like_any_item(make_rig, cause, a
     if cause != "swallowed":
         assert state.last_error is not None
         assert state.last_error.startswith(f"{KEY}: AmbiguousIO")
-    assert KEY not in scheduled(rig)
+    await wait_until(dropped(rig))
     sent = VOLTAGE if cause == "poison" else b"INSTRUMENT:COMBINE?\n"
     await quiet(rig)
     assert len(runs) == 1
@@ -452,7 +465,7 @@ async def test_cancel_background_is_idempotent(make_rig):
     await wait_until(lambda: runs == ["start", "end"])
     await rig.idle()
     assert rig.device.received[mark:] == [VOLTAGE]  # it finished after the cancel
-    assert KEY not in scheduled(rig)
+    assert not rig.worker.background_scheduled(KEY)
     await quiet(rig)
     assert runs == ["start", "end"]
 
@@ -485,12 +498,12 @@ async def test_background_on_a_gone_device_is_dropped_with_no_reopen(
         rig.device.gone = True  # unplugged, and found gone by a call
         with pytest.raises(DeviceGone):
             await rig.run(query("source.voltage"))
-        assert KEY not in scheduled(rig)
+        assert not rig.worker.background_scheduled(KEY)
     mark, opened = len(rig.device.received), len(rig.transports)
     rig.clock.now += 0.25
     if gone == "stale":
         await wait_until(lambda: len(poller.times) == 1)
-    await wait_until(lambda: KEY not in scheduled(rig))
+    await wait_until(dropped(rig))
     await quiet(rig)
     state = rig.worker.state
     assert len(poller.times) == (1 if gone == "stale" else 0)
@@ -517,7 +530,7 @@ async def test_background_on_a_unit_not_ready_never_sets_it_up(make_rig, unit):
     poller = Poller(rig)
     rig.worker.schedule_background(KEY, poller, interval_s=0.25, deadline_s=2.0)
     rig.clock.now += 0.25
-    await wait_until(lambda: KEY not in scheduled(rig))
+    await wait_until(dropped(rig))
     await quiet(rig)
     assert poller.times == []
     assert len(rig.transports) == opened
@@ -545,9 +558,9 @@ async def test_background_dropped_on_drain(make_rig):
     poller = Poller(rig)
     await schedule(rig, poller)
     rig.worker.drain()
-    assert scheduled(rig) == set()
+    assert not rig.worker.background_scheduled(KEY)
     rig.worker.schedule_background(KEY, poller, interval_s=0.25, deadline_s=2.0)
-    assert scheduled(rig) == set()
+    assert not rig.worker.background_scheduled(KEY)
     await quiet(rig)
     assert poller.times == []
     assert (await rig.safe(turning_off)).value == "off"
@@ -560,7 +573,7 @@ async def test_schedule_background_checks_its_numbers(make_rig, value):
         numbers = {"interval_s": 0.25, "deadline_s": 2.0} | {name: value}
         with pytest.raises(ValueError, match=name):
             rig.worker.schedule_background(KEY, Poller(rig), **numbers)
-    assert scheduled(rig) == set()
+    assert not rig.worker.background_scheduled(KEY)
 
 
 async def test_the_queue_wait_is_the_hand_back_poll_or_the_next_item_due(make_rig):
@@ -587,3 +600,101 @@ async def test_the_queue_wait_is_the_hand_back_poll_or_the_next_item_due(make_ri
     await schedule(rig, Poller(rig, None), interval_s=0.25)
     await wait_until(lambda: 0.25 in waits)
     assert set(waits[: waits.index(0.25)]) == {5.0}
+
+
+# How each way the worker drops a schedule begins its reason.
+DROP_REASONS = {
+    "health": "supply is quarantined",
+    "drain": "the service is restarting",
+    "not-ready": "the unit isn't open, identified, set up and OK",
+    "fault": "it raised AmbiguousIO",
+    "raised": "it raised RuntimeError: a bug in the poll",
+    "absent": "supply is absent",
+}
+
+
+@pytest.mark.parametrize("reason", list(DROP_REASONS))
+async def test_on_drop_is_called_once_for_each_drop(make_rig, reason):
+    """Each way the worker drops a schedule reports it to on_drop, once, with a
+    short reason, on the worker's thread."""
+    says = DROP_REASONS[reason]
+    rig = make_rig()
+    drops = Drops()
+    if reason == "not-ready":
+
+        def failing(ctx):
+            raise RuntimeError("on_connect failed")
+
+        rig.driver.hooks["on_connect"] = failing
+
+    def poll(ctx) -> bool:
+        if reason == "fault":
+            ctx.query("instrument.combine")  # never answered; recover says OK
+        elif reason == "raised":
+            raise RuntimeError("a bug in the poll")
+        return True
+
+    if reason != "absent":
+        await rig.initialize()
+    rig.worker.schedule_background(
+        KEY, poll, interval_s=0.25, deadline_s=2.0, on_drop=drops
+    )
+    if reason == "health":
+        await rig.quarantine()
+    elif reason == "drain":
+        rig.worker.drain()
+    else:
+        rig.clock.now += 0.25
+    await wait_until(lambda: drops.reasons)
+    await quiet(rig)
+    [why] = drops.reasons
+    assert why.startswith(says)
+    assert drops.threads == ["worker-supply"]
+    assert not rig.worker.background_scheduled(KEY)
+
+
+@pytest.mark.parametrize("ending", ["returns-false", "cancelled", "replaced"])
+async def test_on_drop_is_not_called_when_its_owner_ends_it(make_rig, ending):
+    """A sequence that stops its schedule, a cancel and a replacement aren't the
+    worker's drops."""
+    rig = make_rig()
+    await rig.initialize()
+    drops = Drops()
+    runs: list[float] = []
+
+    def poll(ctx) -> bool:
+        runs.append(rig.clock.now)
+        return ending != "returns-false"
+
+    rig.worker.schedule_background(
+        KEY, poll, interval_s=0.25, deadline_s=2.0, on_drop=drops
+    )
+    if ending == "returns-false":
+        await tick(rig, 0.25, runs, 1)
+        await wait_until(dropped(rig))
+    elif ending == "cancelled":
+        rig.worker.cancel_background(KEY)
+    else:
+        rig.worker.schedule_background(
+            KEY, Poller(rig, None), interval_s=0.25, deadline_s=2.0
+        )
+    await quiet(rig)
+    assert drops.reasons == []
+
+
+async def test_a_failing_on_drop_is_logged_and_the_worker_goes_on(make_rig, caplog):
+    rig = make_rig()
+    await rig.initialize()
+
+    def failing(why: str) -> None:
+        raise RuntimeError("a bug in on_drop")
+
+    rig.worker.schedule_background(
+        KEY, Poller(rig), interval_s=0.25, deadline_s=2.0, on_drop=failing
+    )
+    rig.worker.drain()  # drops it; bench_safe's items are still taken
+    await wait_until(
+        lambda: any("on_drop failed" in r.getMessage() for r in caplog.records)
+    )
+    assert (await rig.safe(turning_off)).value == "off"
+    assert rig.worker._thread is not None and rig.worker._thread.is_alive()
