@@ -190,10 +190,13 @@ class App:
         self.catalogs: dict[str, Catalog] = {}
         self.sims: dict[str, SimDevice] = {}
         # Each session's newest stimulus stamp on each unit (``last_write_elsewhere``),
-        # unit -> (stimulus_wall, label), and the label of each call admitted and
-        # not yet finished, by (session, unit) (``running_elsewhere``): a session
-        # by its token's SHA-256, so no token is kept.
-        self._writes: dict[str, dict[str, tuple[float, str]]] = {}
+        # unit -> (stimulus_wall, recorded, label), where ``recorded`` counts the
+        # stamps kept, so that of two at one time the later one wins; and the label
+        # of each call admitted and not yet finished, by (session, unit)
+        # (``running_elsewhere``). A session is kept by its token's SHA-256, so no
+        # token is kept.
+        self._writes: dict[str, dict[str, tuple[float, int, str]]] = {}
+        self._recorded = 0
         self._running: dict[tuple[str, str], str] = {}
         self._writes_lock = threading.Lock()
         self._sim_state_dir = None if sim_state_dir is None else Path(sim_state_dir)
@@ -575,7 +578,8 @@ class App:
             units = self._writes.setdefault(key, {})
             kept = units.get(unit)
             if kept is None or stimulus_wall >= kept[0]:
-                units[unit] = (stimulus_wall, label)
+                self._recorded += 1
+                units[unit] = (stimulus_wall, self._recorded, label)
 
     def last_write_elsewhere(
         self, session_key: str, unit: str, since_wall: float
@@ -584,17 +588,20 @@ class App:
         for the session whose token is ``session_key``, on any unit but ``unit``,
         with ``stimulus_wall`` at or after ``since_wall``; None if there is none.
         Newest by ``stimulus_wall``: a long call can end after a shorter one that
-        sent its stimulus later. Any thread may call it; it never waits on I/O."""
+        sent its stimulus later. Of two at one time, the one recorded later. Any
+        thread may call it; it never waits on I/O."""
         key = _session_hash(session_key)
         with self._writes_lock:
             units = dict(self._writes.get(key, {}))
-        newest: tuple[str, float, str] | None = None
-        for other, (at, label) in units.items():
-            if other == unit or at < since_wall:
-                continue
-            if newest is None or at > newest[1]:
-                newest = (other, at, label)
-        return newest
+        found = [
+            (at, recorded, other, label)
+            for other, (at, recorded, label) in units.items()
+            if other != unit and at >= since_wall
+        ]
+        if not found:
+            return None
+        at, _, other, label = max(found)
+        return other, at, label
 
     def running_elsewhere(self, session_key: str, unit: str) -> list[tuple[str, str]]:
         """The ``(unit, label)`` of each call by the session whose token is

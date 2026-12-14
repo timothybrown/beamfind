@@ -568,6 +568,17 @@ async def test_a_call_refused_admission_is_never_running(rig):
     assert rig.elsewhere() is None
 
 
+async def test_on_a_tie_the_stamp_recorded_last_wins(rig):
+    """Two stamps on other units at one time: the one recorded last is the newest,
+    whichever unit was written first."""
+    app, token = rig.app, rig.session.token
+    finish(app, token, "meter", 100.0, "meter_configure")
+    finish(app, token, "supply", 100.0, "supply_configure")
+    assert rig.elsewhere("scope") == ("supply", 100.0, "supply_configure")
+    finish(app, token, "meter", 100.0, "meter_output_on")
+    assert rig.elsewhere("scope") == ("meter", 100.0, "meter_output_on")
+
+
 async def test_many_writes_to_the_asking_unit_hide_nothing(rig):
     """However many calls the session makes to the scope itself, its older stamp on
     another unit is still found."""
