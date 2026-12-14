@@ -18,6 +18,8 @@ import re
 
 import pytest
 from conftest import FakeClock
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from beamfind.sim.fluke45 import SIM_ASSUMPTIONS, SimDMM4020, SimEvent
 from beamfind.sim.serial_port import BLOCK_LIMIT_S, SimSerialPort
@@ -159,6 +161,44 @@ def test_port_read_with_no_timeout_waits_but_never_hangs():
     with pytest.raises(AssertionError, match="no timeout"):
         meter.port.read(1)
     assert meter.clock.now - start == pytest.approx(BLOCK_LIMIT_S, abs=0.02)
+
+
+class LateLine:
+    """A SimLineDevice that sends ``data`` at ``due`` and hears nothing."""
+
+    gone = False
+
+    def __init__(self, due: float, data: bytes) -> None:
+        self.due = due
+        self.data = data
+
+    def receive_bytes(self, data: bytes, now: float) -> None:
+        pass
+
+    def output(self, now: float) -> bytes:
+        if now < self.due or not self.data:
+            return b""
+        data, self.data = self.data, b""
+        return data
+
+    def line_settings_match(self, settings: LineSettings) -> bool:
+        return True
+
+
+@pytest.mark.parametrize(("due_s", "read"), [(0.015, b""), (0.005, b"x")])
+def test_port_read_takes_only_what_came_by_its_deadline(due_s, read):
+    # A 10 ms read whose sleep wakes 10 ms late: a byte due after the deadline waits
+    # for the next read; one due before it comes back.
+    clock = FakeClock()
+
+    def late_sleep(seconds: float) -> None:
+        clock.sleep(seconds + 0.01)
+
+    device = LateLine(clock.now + due_s, b"x")
+    port = SimSerialPort(device, SETTINGS, clock=clock.monotonic, sleep=late_sleep)
+    port.timeout = 0.01
+    assert port.read(1) == read
+    assert port.in_waiting == 1 - len(read)
 
 
 def test_port_counts_the_ctrl_c_bytes_the_meter_sees():
@@ -317,7 +357,8 @@ def test_partial_line_completed_by_later_bytes_runs():
 
 
 def test_ctrl_c_clears_partial_line_and_answers_prompt():
-    # Run 1: Ctrl-C answers => at once, clears a partial line and changes nothing.
+    # Run 1: Ctrl-C answers => at once and clears a partial line. SIM_ASSUMPTIONS
+    # "Link guesses": it changes no setting.
     meter = Meter()
     meter.line("RATE M")
     assert meter.write(b"*ID") == b""
@@ -350,6 +391,7 @@ def test_semicolon_runs_each_and_joins_replies():
 
 
 def test_command_before_an_error_still_runs():
+    # Run 1 for a query before an error; SIM_ASSUMPTIONS "Link guesses" for a set.
     meter = Meter()
     meter.esr()
     assert meter.line("VAC;FOO") == ["?>"]
@@ -378,6 +420,20 @@ def test_many_queries_in_one_line_reply_zero():
     assert meter.esr() == 0
     assert meter.line("VDC;*IDN?;SERIAL?;FUNC1?") == ["0", "=>"]
     assert meter.ask("FUNC1?") == "VDC"  # its commands still ran
+
+
+def test_queries_after_an_error_do_not_count():
+    # Run 1: the rest of a line is dropped after an error, so the queries after it
+    # neither answer nor count toward the query limit.
+    meter = Meter()
+    meter.esr()
+    assert meter.line("*IDN?;FOO;SERIAL?;*OPC?") == [IDENTITY, "?>"]
+    assert meter.esr() == COMMAND_ERROR
+    assert meter.line("*IDN?;SERIAL?;FUNC2?;*OPC?") == [f"{IDENTITY};1234567", "!>"]
+    assert meter.esr() == EXECUTION_ERROR
+    # Three that ran before the error still overflow (SIM_ASSUMPTIONS "Query count").
+    assert meter.line("*IDN?;SERIAL?;*OPC?;FOO") == ["0", "?>"]
+    assert meter.esr() == QUERY_ERROR | COMMAND_ERROR
 
 
 def test_command_and_execution_errors_set_esr_bits():
@@ -442,7 +498,7 @@ def test_func2_without_secondary_is_execution_error():
 
 def test_secondary_range():
     # SIM_ASSUMPTIONS "Secondary range": the primary's range for the same function
-    # (p. 3-8), otherwise the secondary's top range (run 1: VAC 5, FREQ 4).
+    # (p. 3-6), otherwise the secondary's top range (run 1: VAC 5, FREQ 4).
     meter = Meter()
     meter.line("VAC")
     meter.line("FREQ2")
@@ -486,15 +542,22 @@ def test_secondary_pairing_matches_the_bench():
         assert meter.line(f"{secondary}2") == [prompt], (primary, secondary)
 
 
-def test_primary_change_keeps_a_secondary_it_pairs_with():
-    # SIM_ASSUMPTIONS "Primary change".
-    meter = Meter()
-    meter.line("VDC")
-    meter.line("VAC2")
-    meter.line("ADC")
-    assert meter.ask("FUNC2?") == "VAC"
-    meter.line("OHMS")
-    assert meter.line("FUNC2?") == ["!>"]
+def test_primary_change_turns_the_secondary_off():
+    # Run 3: with DC volts and a DC current secondary, ADC as the primary left one
+    # value in VAL?. SIM_ASSUMPTIONS "Primary change guesses" for the other cases,
+    # a secondary the new primary pairs with and the same function included.
+    for primary, secondary, then in [
+        ("VDC", "ADC", "ADC"),
+        ("VDC", "VAC", "ADC"),
+        ("VDC", "VAC", "VAC"),
+        ("VDC", "VAC", "VDC"),
+        ("OHMS", "OHMS", "OHMS"),
+    ]:
+        meter = Meter()
+        meter.line(primary)
+        assert meter.line(f"{secondary}2") == ["=>"]
+        assert meter.line(then) == ["=>"]
+        assert meter.line("FUNC2?") == ["!>"], (primary, secondary, then)
 
 
 def test_primary_change_keeps_the_ranging_mode_and_range():
@@ -514,8 +577,10 @@ def test_primary_change_keeps_the_ranging_mode_and_range():
 
 @pytest.mark.parametrize("function", ["CONT", "DIODE"])
 def test_continuity_and_diode_are_fixed_range_fast(function):
-    # Run 3: range 1, fixed, rate F; AUTO, RANGE and secondaries refused; RATE? reads
-    # the earlier rate again after leaving.
+    # Run 3: both read range 1, AUTO? 0 and rate F; continuity refused AUTO, RANGE 2
+    # and a VAC secondary, and diode a VDC secondary. SIM_ASSUMPTIONS "Continuity
+    # and diode guesses" for the rest: each refusal in both, and the rate, range
+    # and ranging mode set before coming back on leaving.
     meter = Meter()
     meter.line("RATE M")
     assert meter.line(function) == ["=>"]
@@ -527,7 +592,6 @@ def test_continuity_and_diode_are_fixed_range_fast(function):
     for refused in ("AUTO", "RANGE 2", "VAC2", "VDC2"):
         assert meter.line(refused) == ["!>"], refused
         assert meter.esr() == EXECUTION_ERROR
-    # SIM_ASSUMPTIONS "Also refused in continuity and diode".
     for refused in ("RATE S", "FIXED", "REL", "HOLD", "COMP"):
         assert meter.line(refused) == ["!>"], refused
     meter.line("VDC")
@@ -652,6 +716,24 @@ def test_modifiers_set_their_bits_and_fix_the_range():
     assert meter.line("DB") == ["!>"]  # dB only in a volts function
 
 
+@pytest.mark.parametrize(
+    "command",
+    ["REL", "RELSET 0.1", "MIN", "MAX", "MNMX", "MINSET 0.1", "MAXSET 0.1"]
+    + ["MNMXSET 0.2, 0.1", "FIXED"],
+)
+def test_rel_and_min_max_fix_the_range_in_use(command):
+    # They fix the range autorange has in use (p. 4-20, 4-21), not the one fixed
+    # before autorange came back on.
+    meter = Meter()
+    meter.line("RANGE 5")
+    meter.line("AUTO")
+    in_use = meter.ask("RANGE1?")
+    assert in_use != "5"
+    assert meter.line(command) == ["=>"]
+    assert meter.ask("AUTO?") == "0"
+    assert meter.ask("RANGE1?") == in_use
+
+
 def test_primary_change_clears_the_modifiers():
     # SIM_ASSUMPTIONS "Primary change" and "RELCLR and MMCLR".
     meter = Meter()
@@ -659,6 +741,72 @@ def test_primary_change_clears_the_modifiers():
     meter.line("HOLD")
     meter.line("VAC")
     assert meter.ask("MOD?") == "0" and meter.ask("AUTO?") == "1"
+
+
+def test_number_arguments_stay_within_the_protocol():
+    # A number too big for a float is refused like any out-of-range value, and a
+    # tiny one is answered back in the meter's form.
+    meter = Meter()
+    meter.esr()
+    for line in ("COMPHI 1E999", "COMPLO -1E999", "RELSET 1E999", "MNMXSET 1E999,0"):
+        assert meter.line(line) == ["!>"], line
+        assert meter.esr() == EXECUTION_ERROR
+    assert meter.sim.state.compare_hi == 0.0 and meter.sim.state.modifiers == 0
+    assert meter.line("RELSET 5E-324") == ["=>"]
+    assert float(meter.ask("RELSET?")) == pytest.approx(5e-324)
+    assert meter.line("RELSET -0.05") == ["=>"]
+    assert meter.ask("RELSET?") == "-50.E-3"
+    assert meter.line("RELSET 1E-999") == ["=>"]
+    assert meter.ask("RELSET?") == "+0.E+0"
+
+
+# Every header the meter knows, a few it doesn't, and arguments of every shape:
+# whole numbers, floats (inf, nan and the smallest included), wild exponents, junk.
+HEADERS = [
+    *PRIMARIES,
+    *(f"{secondary}2" for secondary in PAIRS),
+    *("CLR2", "AUTO", "FIXED", "RANGE", "RATE", "TRIGGER", "FORMAT", "PRINT"),
+    *("WIRE2", "WIRE4", "*ESE", "*SRE", "*CLS", "*OPC", "REL", "RELSET", "RELCLR"),
+    *("MIN", "MAX", "MNMX", "MINSET", "MAXSET", "MNMXSET", "MMCLR", "HOLD"),
+    *("HOLDCLR", "HOLDTHRESH", "DB", "DBPOWER", "DBCLR", "DBREF", "COMP"),
+    *("COMPCLR", "COMPHI", "COMPLO", "*IDN?", "SERIAL?", "*ESR?", "*ESE?"),
+    *("*SRE?", "*STB?", "*OPC?", "FUNC1?", "FUNC2?", "RANGE1?", "RANGE2?"),
+    *("AUTO?", "RATE?", "TRIGGER?", "FORMAT?", "MOD?", "HOLDTHRESH?", "DBREF?"),
+    *("RELSET?", "COMP?", "COMPHI?", "VAL?", "*RST", "FOO"),
+]
+ARGUMENTS = st.one_of(
+    st.just(""),
+    st.integers(-(10**30), 10**30).map(str),
+    st.floats().map(lambda value: repr(value).upper()),
+    st.builds("{}E{}".format, st.integers(-999, 999), st.integers(-999, 999)),
+    st.sampled_from(["5E-324", "-5E-324", "1E-320", "1E308", "1E999", "-1E999"]),
+    st.text(alphabet="0123456789+-.,E XSMF?", max_size=10),
+)
+COMMANDS = st.builds(
+    lambda header, args: f"{header} {args}" if args else header,
+    st.sampled_from(HEADERS),
+    ARGUMENTS,
+)
+READ_BACK = [header for header in HEADERS if header.endswith("?")]
+LINES = st.one_of(
+    st.lists(COMMANDS, min_size=1, max_size=4).map(";".join),
+    st.binary(max_size=30).map(lambda raw: raw.translate(None, b"\x03\r\n")),
+)
+
+
+@settings(max_examples=300, deadline=None)
+@given(st.lists(LINES, min_size=1, max_size=6))
+@example(["RELSET 5E-324", "MINSET -5E-324"])
+@example(["COMPHI 1E999", "RELSET 1E999", "MNMXSET 1E308, -1E999"])
+def test_any_line_gets_exactly_one_prompt(sent):
+    # Whatever a line holds, the meter answers it within the protocol: reply lines,
+    # then one prompt. Nothing escapes as an exception, then or when the state it
+    # left is read back.
+    meter = Meter()
+    for line in [*sent, *READ_BACK]:
+        answer = meter.line(line)
+        assert answer and answer[-1] in ("=>", "?>", "!>"), (line, answer)
+        assert sum(each in ("=>", "?>", "!>") for each in answer) == 1, (line, answer)
 
 
 def test_comp_query_refused_with_compare_off():
@@ -830,6 +978,7 @@ SETTLED_BY = {
     "Line length:": None,
     "Ctrl-C:": "2026-12-13 run 1",
     "Joined commands:": "2026-12-13 run 1",
+    "Link guesses:": None,
     "Query count:": None,
     "Prompts:": "2026-12-13 runs 1 and 3",
     "Status byte:": None,
@@ -839,9 +988,10 @@ SETTLED_BY = {
     "A new sim:": "2026-12-13 run 1",
     "Secondary pairs:": None,
     "Secondary range:": None,
-    "Primary change:": None,
+    "Primary change:": "2026-12-13 run 3",
+    "Primary change guesses:": None,
     "Continuity and diode:": "2026-12-13 run 3",
-    "Also refused in continuity and diode:": None,
+    "Continuity and diode guesses:": None,
     "Range codes:": None,
     "Wire mode:": None,
     "Modifiers:": None,

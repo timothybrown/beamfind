@@ -29,8 +29,9 @@ What it models:
 - **State** (``state``, a ``MeterState``): the primary and secondary functions with
   the secondary pairing rules, the range code and autorange, the rate, trigger type,
   format, modifiers and their values, the print rate, the wire mode, echo, the line
-  settings, the serial and the status registers. Continuity and diode run at a
-  fixed range and rate F.
+  settings, the serial and the status registers. A primary function command turns
+  the secondary off and clears the modifiers. Continuity and diode run at a fixed
+  range and rate F.
 
 Not built yet: readings (``VAL?``, ``MEAS?`` and their timing), ``*TRG``, ``*RST``,
 ``REMS`` and ``LOCS``, the front panel, the current jacks, ``SAVE`` and ``CALL``,
@@ -64,6 +65,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Literal
 
 from beamfind.sim._fluke45_tables import (
@@ -121,11 +123,11 @@ _REAL = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)(E[+-]?\d+)?")
 SIM_ASSUMPTIONS: list[str] = [
     (
         "Line framing: CR, LF and CR LF each end a line, and lower case is"
-        " accepted. A partial line waits for its terminator however long, and later"
-        " bytes complete it (*ID, then N? two seconds later, ran as *IDN?). Lines"
-        " sent together queue and run in order, though the manual says a second"
-        " string is discarded (p. 4-9). An empty line gets =>, and every line the"
-        " meter sends ends in CR LF. Settled on the bench (2026-12-13 runs 1 and 2)."
+        " accepted. A partial line waited two seconds for its terminator, and the"
+        " later bytes completed it (*ID, then N?, ran as *IDN?). Lines sent together"
+        " queue and run in order, though the manual says a second string is"
+        " discarded (p. 4-9). An empty line gets =>, and every line the meter sends"
+        " ends in CR LF. Settled on the bench (2026-12-13 runs 1 and 2)."
     ),
     (
         "Parsing: the sim strips spaces around each command (trailing spaces worked"
@@ -145,24 +147,33 @@ SIM_ASSUMPTIONS: list[str] = [
         " bench."
     ),
     (
-        "Ctrl-C: the byte 0x03 answers => at once and changes no setting. It clears"
-        " a partial line, drops the lines queued behind it, and leaves the link in"
-        " step; Ctrl-C then CR LF gives two prompts. Settled on the bench (2026-12-13"
-        " run 1)."
+        "Ctrl-C: the byte 0x03 answers => at once. It clears a partial line and"
+        " drops the lines queued behind it: a *TRG sent while a MEAS? waited never"
+        " answered. *IDN? answered as usual after it, and Ctrl-C then CR LF gives"
+        " two prompts. Settled on the bench (2026-12-13 run 1)."
     ),
     (
         "Joined commands: ; runs each command in turn, and their replies come back"
-        " on one line joined by ; (*IDN?;SERIAL?). A command before an error still"
-        " runs, and its reply comes first (*IDN?;FOO); after an error the rest of the"
-        " line is dropped (FOO;*IDN? gave only ?>). A comma is no separator."
-        " Settled on the bench (2026-12-13 run 1)."
+        " on one line joined by ; (*IDN?;SERIAL?, and VDC;*OPC?;VAL?). A query"
+        " before an error still answers, its reply before the ?> (*IDN?;FOO); after"
+        " an error the rest of the line is dropped (FOO;*IDN? gave only ?>). A comma"
+        " is no separator. Settled on the bench (2026-12-13 run 1)."
+    ),
+    (
+        "Link guesses: the sim keeps a partial line however long it waits, where the"
+        " bench saw two seconds. A Ctrl-C changes no setting, though the bench read"
+        " none after one before setting it again. A set before an error on its line"
+        " still takes effect, as a query before one still answers. Not yet settled on"
+        " the bench."
     ),
     (
         "Query count: two queries in a line are answered (*IDN?;SERIAL? and"
         " VDC;*OPC?;VAL?), and a line of nine *IDN? replied 0 with => and set *ESR?"
-        " bit 2 (2026-12-13 runs 1 and 2). The sim does the same for any line with more than two queries, the"
-        " stricter guess, and still runs its commands in turn. The bench didn't look"
-        " for the threshold between two and nine. Not yet settled on the bench."
+        " bit 2 (2026-12-13 runs 1 and 2). The sim does the same whenever more than"
+        " two of a line's queries run, the stricter guess. Queries after an error"
+        " don't run, so they don't count, and the line's commands still run in turn."
+        " The bench didn't look for the threshold between two and nine. Not yet"
+        " settled on the bench."
     ),
     (
         "Prompts: => when a line ran; ?> with *ESR? bit 5 for an unknown command or"
@@ -209,36 +220,47 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Secondary pairs: a secondary pairs only with the primaries the manual's"
         " table of combinations allows (p. A-2), and AC+DC takes none (p. 4-18). The"
-        " bench confirmed VAC on VDC, FREQ on VAC, VAC on FREQ and OHMS on OHMS, and"
-        " refused FREQ on VDC, VDC on OHMS and any secondary in continuity or diode;"
-        " ADC on VDC worked on 2026-12-09. The other pairs follow the table, untried."
-        " Not yet settled on the bench."
+        " bench confirmed VAC on VDC, FREQ on VAC, VAC on FREQ, OHMS on OHMS and ADC"
+        " on VDC, and refused FREQ on VDC, VDC on OHMS, VAC in continuity and VDC in"
+        " diode (2026-12-13 runs 1 and 3; ADC on VDC on 2026-12-09 too). The other"
+        " pairs follow the table, untried. Not yet settled on the bench."
     ),
     (
         "Secondary range: RANGE2? gives the primary's range when both displays show"
         " the same function (p. 3-6), and otherwise the secondary function's top"
         " range. A VAC secondary read 5 and a FREQ secondary 4 just after selection"
-        " (2026-12-13 run 1), and an ADC secondary 6 (2026-12-09); whether one later"
-        " moves off its top range is untried. Not yet settled on the bench."
+        " (2026-12-13 run 1). An ADC secondary read 6 on 2026-12-09, but 5 in run 3"
+        " with the lead in the 10 A jack, where autorange picks the 2 A range; the"
+        " sim's current secondaries take their top range whatever the jack. Whether"
+        " a secondary later moves off its starting range is untried. Not yet settled"
+        " on the bench."
     ),
     (
-        "Primary change: a primary function command clears every modifier, as a"
-        " function key does at the panel (p. 3-18). It keeps a secondary the new"
-        " function pairs with and drops one it can't. It keeps the ranging mode and"
+        "Primary change: with a DC volts primary and a DC current secondary, ADC as"
+        " the primary turned the secondary off: VAL? then gave one value where it"
+        " had given two. Settled on the bench (2026-12-13 run 3)."
+    ),
+    (
+        "Primary change guesses: every primary function command turns the"
+        " secondary off, as a function key does at the panel (p. 3-9): the stricter"
+        " guess beyond the one case the bench tried. It clears every modifier, as a"
+        " function key does once one is on (p. 3-18). It keeps the ranging mode and"
         " range code (VDC to VAC kept manual range 5 in run 2, in the Fluke 45"
         " mode), and takes the new function's top range where that code doesn't"
         " exist. Not yet settled on the bench."
     ),
     (
-        "Continuity and diode: both run on range 1, fixed, at rate F: RANGE1? reads"
-        " 1, AUTO? 0 and RATE? F there, and RATE? reads the earlier rate again after"
-        " leaving. AUTO, RANGE and any secondary are refused there with !>. Settled"
-        " on the bench (2026-12-13 run 3)."
+        "Continuity and diode: both read RANGE1? 1, AUTO? 0 and RATE? F. In"
+        " continuity AUTO, RANGE 2 and a VAC secondary were refused with !>, and in"
+        " diode a VDC secondary was. Settled on the bench (2026-12-13 run 3)."
     ),
     (
-        "Also refused in continuity and diode: RATE, FIXED and every command that"
-        " enters a modifier, the stricter guesses. The range and ranging mode set"
-        " before come back on leaving. Not yet settled on the bench."
+        "Continuity and diode guesses: the sim refuses AUTO, RANGE and every"
+        " secondary in both, and RATE, FIXED and every command that enters a"
+        " modifier, the stricter guesses. Leaving either brings back the rate, range"
+        " and ranging mode set before: the bench read rate S before diode and after"
+        " it, which can't tell a restored rate from a reset one. Not yet settled on"
+        " the bench."
     ),
     (
         "Range codes: RANGE takes the codes of the manual's range table (p. 4-22): 1"
@@ -260,7 +282,7 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Modifiers: the commands and their MOD? bits follow the manual (pp. 4-19 to"
         " 4-21 and 4-24). REL, RELSET, MIN, MAX, MNMX and their set forms fix the"
-        " range. dB and dB power need a volts function, and dB power a reference of"
+        " range in use. dB and dB power need a volts function, and dB power a reference of"
         " 2, 4, 8 or 16 ohms. DBCLR also clears dB power, REL and MIN MAX. COMP turns"
         " Touch Hold on, and COMPCLR turns both off. HOLDTHRESH takes 1 to 4 and"
         " DBREF 1 to 21. The sim's own guesses: MIN, MAX and MNMX are one modifier,"
@@ -370,12 +392,15 @@ def _shown(data: bytes | bytearray) -> str:
 
 
 def _number(value: float) -> str:
-    """``value`` in the meter's engineering form: ``+1.5E+0``, ``+0.E+0``."""
+    """A finite ``value`` in the meter's engineering form: ``+1.5E+0``,
+    ``+50.E-3``, ``+0.E+0``, to six significant digits."""
     if value == 0:
         return "+0.E+0"
-    exponent = 3 * math.floor(math.log10(abs(value)) / 3)
-    mantissa = f"{value / 10**exponent:+.5f}".rstrip("0")
-    return f"{mantissa}E{exponent:+d}"
+    digits, _, exponent_text = f"{value:+.5e}".partition("e")
+    exponent = int(exponent_text)
+    shift = exponent % 3  # to a multiple of 3, as the meter writes its exponents
+    mantissa = f"{Decimal(digits).scaleb(shift):+f}".rstrip("0")
+    return f"{mantissa}E{exponent - shift:+d}"
 
 
 class SimDMM4020:
@@ -550,8 +575,7 @@ class SimDMM4020:
                 break
             if reply is not None:
                 replies.append(reply)
-        queries = [c for c in commands if c.partition(" ")[0].endswith("?")]
-        if len(queries) > MAX_QUERIES:
+        if len(replies) > MAX_QUERIES:  # the queries that ran, up to any error
             replies = ["0"]
             self._set("esr", self.state.esr | QYE, t)
         self._answer(line, replies, prompt, t, fault)
@@ -760,9 +784,8 @@ class SimDMM4020:
     def _primary(self, function: str, t: float) -> None:
         state = self.state
         self._set("function", function, t)
+        self._set("secondary", None, t)
         self._leave(state.modifiers, t)
-        if state.secondary is not None and function not in PAIRS[state.secondary]:
-            self._set("secondary", None, t)
         codes = RANGES.get(function)
         if codes is not None and state.range_code > len(codes):
             self._set("range_code", len(codes), t)
@@ -784,6 +807,10 @@ class SimDMM4020:
 
     def _fixed(self, t: float) -> None:
         self._not_fixed_range()
+        self._fix_range(t)
+
+    def _fix_range(self, t: float) -> None:
+        """Leave autorange, fixing the range it has in use."""
         if self.state.autorange:
             self._set("range_code", self._autorange_code(t), t)
             self._set("autorange", False, t)
@@ -811,9 +838,9 @@ class SimDMM4020:
 
     def _enter(self, bits: int, t: float) -> None:
         self._not_fixed_range()
-        self._set("modifiers", self.state.modifiers | bits, t)
         if bits & FIXES_RANGE:
-            self._set("autorange", False, t)
+            self._fix_range(t)
+        self._set("modifiers", self.state.modifiers | bits, t)
 
     def _leave(self, bits: int, t: float) -> None:
         """Clear the modifiers in ``bits``; leaving the last that fixed the range
@@ -843,8 +870,8 @@ class SimDMM4020:
             value = self._present_value(t)
             self._set("minimum", value, t)
             self._set("maximum", value, t)
+        self._fix_range(t)
         self._set("modifiers", (self.state.modifiers & ~MINMAX) | bits, t)
-        self._set("autorange", False, t)
 
     def _min_max_set(self, bits: int, args: str, t: float) -> None:
         self._not_fixed_range()
@@ -858,8 +885,8 @@ class SimDMM4020:
         else:
             field = "minimum" if bits == MIN else "maximum"
             self._set(field, self._within_range(_real(args)), t)
+        self._fix_range(t)
         self._set("modifiers", (self.state.modifiers & ~MINMAX) | bits, t)
-        self._set("autorange", False, t)
 
     def _within_range(self, value: float) -> float:
         if abs(value) > RANGES[self.state.function][-1]:
@@ -888,7 +915,11 @@ def _whole(args: str, allowed: range | frozenset[int]) -> int:
 
 
 def _real(args: str) -> float:
-    """A number argument: an integer, a real, or a real with an exponent (p. 4-8)."""
+    """A number argument: an integer, a real, or a real with an exponent (p. 4-8).
+    One too big for a float is an execution error, like any out-of-range value."""
     if not _REAL.fullmatch(args):
         raise _execution_error()
-    return float(args)
+    value = float(args)
+    if not math.isfinite(value):
+        raise _execution_error()
+    return value

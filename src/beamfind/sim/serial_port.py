@@ -6,7 +6,8 @@ the real ``SerialTransport``, as ``SimKernelPort`` does for USBTMC. What it mode
 
 - **Reads follow pyserial's rules:** ``read(n)`` returns once ``n`` bytes have come,
   or with what came before ``timeout`` runs out (0: at once). While it waits it
-  sleeps in steps of up to 10 ms, on ``sleep``, which must advance ``clock``.
+  sleeps in steps of up to 10 ms, on ``sleep``, which must advance ``clock``. A
+  sleep that wakes late never brings bytes that came after the deadline.
   ``in_waiting`` counts the bytes already there, and ``reset_input_buffer`` drops
   them. It opens with ``timeout`` and ``write_timeout`` at 0, as
   ``open_serial_port`` does.
@@ -99,7 +100,8 @@ class SimSerialPort:
         start = self._clock()
         end = None if self.timeout is None else start + self.timeout
         while True:
-            self._take_output()
+            # Only what arrived by the deadline, however late the sleep woke.
+            self._take_output(end)
             if len(self._received) >= size:
                 break
             now = self._clock()
@@ -123,10 +125,11 @@ class SimSerialPort:
     def close(self) -> None:
         self.closed = True
 
-    def _take_output(self) -> None:
-        """Move what the device has sent by now into the port; on mismatched line
-        settings it is lost."""
-        data = self.device.output(self._clock())
+    def _take_output(self, until: float | None = None) -> None:
+        """Move what the device has sent by now, or by ``until`` if that is earlier,
+        into the port; on mismatched line settings it is lost."""
+        now = self._clock()
+        data = self.device.output(now if until is None else min(now, until))
         if self._linked():
             self._received += data
 
