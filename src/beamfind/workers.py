@@ -1372,7 +1372,8 @@ class InstrumentWorker:
     ) -> None:
         """Run ``fn`` as the worker's own item (``Priority.JOB``) about every
         ``interval_s`` on the worker's clock, the first ``interval_s`` from now, each
-        run with a deadline of ``deadline_s``, whenever the queue holds nothing else
+        run with a deadline of ``deadline_s`` (at most ``OWN_ITEM_S``, as for the
+        worker's own items), whenever the queue holds nothing else
         then: a call queued meanwhile goes first. Scheduling ``key`` again replaces
         its schedule. It may be called from any thread, a sequence's included.
 
@@ -1399,6 +1400,11 @@ class InstrumentWorker:
                 raise ValueError(
                     f"{name} is a positive number of seconds, not {value!r}"
                 )
+        if deadline_s > OWN_ITEM_S:
+            raise ValueError(
+                f"deadline_s is at most {OWN_ITEM_S:g} s, as for the worker's own"
+                f" items, not {deadline_s!r}"
+            )
         with self._lock:
             schedule = _Background(
                 key=key,
@@ -1675,13 +1681,14 @@ class InstrumentWorker:
     def _wait(self) -> tuple[float | None, bool]:
         """How long the worker waits on its queue, and whether that wait ends when a
         background item falls due: ``hand_back_poll_s``, or, if it is sooner, the
-        next background item's due time on the worker's clock. With no background
-        item, the hand-back poll's wait, as it always was."""
+        next background item's due time on the worker's clock, capped at the longest
+        wait the platform allows (a wait that ends early is worked out again). With
+        no background item, the hand-back poll's wait, as it always was."""
         with self._lock:
             due = min((s.next_due for s in self._background.values()), default=None)
         if due is None:
             return self._hand_back_poll_s, False
-        wait = max(0.0, due - self._clock())
+        wait = min(max(0.0, due - self._clock()), threading.TIMEOUT_MAX)
         poll = self._hand_back_poll_s
         if poll is not None and poll < wait:
             return poll, False

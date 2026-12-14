@@ -703,6 +703,31 @@ async def test_schedule_background_checks_its_numbers(make_rig, value):
     assert not rig.worker.background_scheduled(KEY)
 
 
+async def test_a_background_deadline_is_at_most_the_workers_own_items(make_rig):
+    """Its deadline is at most the 30 s the worker's own items get."""
+    rig = make_rig()
+    await rig.initialize()
+    with pytest.raises(ValueError, match="deadline_s is at most 30 s"):
+        rig.worker.schedule_background(
+            KEY, Poller(rig), interval_s=0.25, deadline_s=30.5
+        )
+    assert not rig.worker.background_scheduled(KEY)
+    rig.worker.schedule_background(KEY, Poller(rig), interval_s=0.25, deadline_s=30.0)
+    assert rig.worker.background_scheduled(KEY)
+
+
+async def test_a_long_interval_never_stops_the_worker(make_rig):
+    """An interval longer than the longest wait the platform allows (with no idle
+    hand-back poll to cut it short) doesn't end the worker's thread: each wait on
+    its queue is capped, and worked out again when it ends."""
+    rig = make_rig()
+    await rig.initialize()
+    await schedule(rig, Poller(rig), interval_s=threading.TIMEOUT_MAX * 100)
+    reply = await asyncio.wait_for(rig.run(query("source.voltage")), WAIT_S)
+    assert reply == "5"
+    assert rig.worker._thread is not None and rig.worker._thread.is_alive()
+
+
 async def test_the_queue_wait_is_the_hand_back_poll_or_the_next_item_due(make_rig):
     """With no background item the worker waits on its queue for the hand-back
     poll, as before; with one, until it falls due, if that's sooner."""
