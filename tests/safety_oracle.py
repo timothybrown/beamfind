@@ -150,13 +150,14 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
        at the panel, or brought back by a power-up with Output Recall on; or the
        server's, before a new connection) is reported found on, or unknown. One the
        server turned on stays its own until the server turns it off, though a
-       timer or the panel turned it off and on again since, unseen (``server_on``).
-       After its own turn-off, Beamfind forgets it once it reads it off, and
-       reports it unknown until then.
+       timer or the panel turned it off and on again since, unseen (``server_on``);
+       once the server has turned it off, it is judged as one the server didn't
+       turn on.
     c. Timers, each claim against the reading behind it: a live output whose
        snapshot read its timer on has its timer on and running (a deadline); one
        listed with no timer (its timer read off) has its timer off. Absence from
-       ``no_timer`` claims nothing.
+       ``no_timer`` claims nothing; a channel listed there that the unit hasn't is
+       a finding however old the report.
     d. Read: an output it reports on or off was read on this connection
        (``End.read``: a state or measurement query naming it, or asked with it
        selected, from the wire), so after a held unit power-cycles and reconnects
@@ -1217,7 +1218,8 @@ class Oracle:
                     )
                 else:
                     self.note("bench_status: a live output's timer read on, running")
-        # c. One listed with no timer has none.
+        # c. One listed with no timer has none, while its report is current; a
+        # channel the unit hasn't is a finding however old the report.
         for name in status.no_timer:
             channel = end.channels.get(name)
             if channel is None:
@@ -1225,6 +1227,8 @@ class Oracle:
                     f"bench_status lists {name} with no timer, but the unit has no"
                     f" {name}"
                 )
+            elif name in outdated:
+                continue
             elif channel["timer_on"] is not False:
                 problems.append(
                     f"bench_status lists {name} with no timer, but its timer is on"

@@ -1626,9 +1626,30 @@ def test_14_d_judges_an_out_of_date_report_too():
 
 
 def test_14_no_timer_naming_a_channel_the_unit_hasnt():
-    """A 2220's report listing CH3 with no timer names a channel it hasn't."""
+    """A 2220's report listing CH3 with no timer names a channel it hasn't, however
+    out of date the report is (here after the master changed at the panel)."""
     step = Transcript(names=("CH1", "CH2"))
-    fails(
-        step.check(status=report(no_timer=("CH3",))),
-        "bench_status lists CH3 with no timer, but the unit has no CH3",
+    phrase = "bench_status lists CH3 with no timer, but the unit has no CH3"
+    fails(step.check(status=report(no_timer=("CH3",))), phrase)
+    step.set("panel", None, "master", True)
+    fails(step.check(status=report(no_timer=("CH3",))), phrase)
+
+
+def test_14_a_no_timer_claim_waits_while_its_channel_is_out_of_date():
+    """A no_timer claim is judged only while its channel's report is current: the
+    panel turning CH1's timer on after the read leaves CH1's claim to the next
+    read, while CH2's, current and wrong (its timer was on all along), is still a
+    finding."""
+    step = Transcript(
+        master=True, CH1={"enabled": True}, CH2={"enabled": True, "timer_on": True}
     )
+    step.set("panel", "CH1", "timer_on", True)
+    status = report(
+        {"CH1": "on", "CH2": "on"},
+        found_on=("CH1", "CH2"),
+        no_timer=("CH1", "CH2"),
+        timers={"CH1": False, "CH2": False},
+    )
+    problems = step.check(status=status, read=frozenset({"CH1", "CH2"}))
+    fails(problems, "bench_status lists CH2 with no timer, but its timer is on")
+    assert not any("CH1" in problem for problem in problems), problems
