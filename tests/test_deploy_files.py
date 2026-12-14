@@ -17,6 +17,7 @@ import pytest
 from beamfind import daemon
 from beamfind.app import App
 from beamfind.config import load_bench
+from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.registry import REQUIRES_USER_INTERACTION
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
@@ -167,13 +168,16 @@ def test_the_udev_rule_covers_both_product_ids():
         line
         for line in lines
         if not line.lstrip().startswith("#")
-        and 'ATTRS{idVendor}=="05e6"' in line
+        and f'ATTRS{{idVendor}}=="{Keithley2230.vid}"' in line
         and 'ATTRS{idProduct}=="2230"' in line
     )
-    rule_2220 = rule_2230.replace(
-        'ATTRS{idProduct}=="2230"', 'ATTRS{idProduct}=="2220"'
-    )
-    assert rule_2220 in lines
+    for pid in Keithley2230.pids():
+        expected = rule_2230.replace(
+            'ATTRS{idProduct}=="2230"', f'ATTRS{{idProduct}}=="{pid}"'
+        )
+        assert expected in lines, (
+            f"Missing matching udev rule for {Keithley2230.vid}:{pid}"
+        )
 
 
 @pytest.fixture
