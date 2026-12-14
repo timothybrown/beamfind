@@ -632,12 +632,14 @@ async def test_background_on_a_gone_device_is_dropped_with_no_reopen(
         await wait_until(lambda: len(poller.times) == 1)
     await wait_until(dropped(rig))
     await quiet(rig)
+    # First what W breaks: a route "none" call reopens once before any send has
+    # returned, so a background item past the guard would reopen too.
+    assert KEY not in reached
+    assert len(rig.transports) == opened
     state = rig.worker.state
     assert len(poller.times) == (1 if gone == "stale" else 0)
     assert state.health is Health.ABSENT and not state.connected
     assert rig.device.received[mark:] == []
-    assert len(rig.transports) == opened
-    assert KEY not in reached
 
 
 @pytest.mark.parametrize("unit", ["absent", "not-set-up"])
