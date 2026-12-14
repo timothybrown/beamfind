@@ -128,13 +128,13 @@ def test_limit_field_requires_needs_numeric_tuple_of_nonempty_strings(needs_nume
 
 
 def test_policy_spellings():
-    for value in (0, 5, 5.5):
+    for value in (0, 5, 5.5, 2**53 + 2):
         policy = SUPPLY_LIKE.parse("CH1", {"volts": value, "amps": 1})
         assert type(policy["volts"]) is float
         assert policy["volts"] == value
     assert SUPPLY_LIKE.parse("CH1", {"volts": "none", "amps": 1})["volts"] is NONE
 
-    for value in ("None", "NONE", ""):
+    for value in ("None", "NONE", "", " none", "none "):
         with pytest.raises(LimitsError, match=r'^CH1\.volts: .*"none"'):
             SUPPLY_LIKE.parse("CH1", {"volts": value, "amps": 1})
     for value in (None, True, float("nan"), float("inf")):
@@ -145,6 +145,29 @@ def test_policy_spellings():
 def test_policy_refuses_an_integer_that_overflows_float():
     with pytest.raises(LimitsError, match=r"^CH1\.volts: expected a finite number$"):
         SUPPLY_LIKE.parse("CH1", {"volts": 10**400, "amps": 1})
+
+
+def test_partial_ceiling_raise_is_not_hidden_by_amp_tightening():
+    before = SUPPLY_LIKE.parse("CH1", {"volts": 2**53, "amps": 5})
+    assert before["volts"] == 2**53
+    with pytest.raises(LimitsError, match=r"^CH1\.volts: .*exact"):
+        SUPPLY_LIKE.parse_partial("CH1", {"volts": 2**53 + 1, "amps": 4})
+
+
+@pytest.mark.parametrize(
+    ("field", "old", "new"),
+    [
+        ("high", 2**53, 2**53 + 1),
+        ("low", -(2**53), -(2**53) - 1),
+        ("load", 2**53, 2**53 + 1),
+    ],
+)
+def test_complete_policies_do_not_hide_inexact_integer_changes(field, old, new):
+    table = {"high": 1, "low": -1, "load": 50, "level_cap": False}
+    before = TOY_GENERATOR.parse_complete("CH1", table | {field: old})
+    assert before[field] == old
+    with pytest.raises(LimitsError, match=rf"^CH1\.{field}: .*exact"):
+        TOY_GENERATOR.parse_complete("CH1", table | {field: new})
 
 
 def test_caps_are_strict_booleans():
@@ -206,10 +229,10 @@ def test_cap_the_instrument_lacks_is_refused(value, parser):
 def test_cap_needs_a_number():
     with pytest.raises(LimitsError, match=r"^CH1\.supply_volts_cap: .*volts"):
         SUPPLY_LIKE.parse("CH1", {"volts": "none", "amps": 1, "supply_volts_cap": True})
-    with pytest.raises(LimitsError, match=r"^CH1\.level_cap: .*low"):
-        TOY_GENERATOR.parse(
-            "CH1", {"high": 1, "low": "none", "load": "high_z", "level_cap": True}
-        )
+    table = {"high": 1, "low": -1, "load": "high_z", "level_cap": True}
+    for field in ("low", "high"):
+        with pytest.raises(LimitsError, match=rf"^CH1\.level_cap: .*{field}"):
+            TOY_GENERATOR.parse("CH1", table | {field: "none"})
 
 
 def test_minimum():
@@ -239,7 +262,7 @@ def test_fixed_field_words():
         with pytest.raises(LimitsError, match=r"^CH1\.load: "):
             TOY_GENERATOR.parse("CH1", table | {"load": value})
     assert TOY_GENERATOR.direction("load", "high_z", "high_z") == "same"
-    assert TOY_GENERATOR.direction("load", 50, "high_z") == "changed"
+    assert TOY_GENERATOR.direction("load", fifty["load"], "high_z") == "changed"
     with pytest.raises(
         LimitsError,
         match=r"^CH1\.load: a fixed field changes only by adding the unit again or by a hand edit",
@@ -283,16 +306,18 @@ def test_merge_checks_the_whole_channel():
     ],
 )
 def test_direction_ceiling(old, new, expected):
-    assert SUPPLY_LIKE.direction("volts", old, new) == expected
+    before = SUPPLY_LIKE.parse_partial("CH1", {"volts": old})
+    after = SUPPLY_LIKE.parse_partial("CH1", {"volts": new})
+    assert SUPPLY_LIKE.direction("volts", before["volts"], after["volts"]) == expected
 
 
 @pytest.mark.parametrize(
     ("old", "new", "expected"),
     [
-        (-5, -2, "tighter"),
-        (-2, -5, "looser"),
-        ("none", -5, "tighter"),
-        (-5, "none", "looser"),
+        (-5.0, -2.0, "tighter"),
+        (-2.0, -5.0, "looser"),
+        ("none", -5.0, "tighter"),
+        (-5.0, "none", "looser"),
     ],
 )
 def test_direction_floor(old, new, expected):
@@ -311,7 +336,26 @@ def test_direction_refuses_unknown_field():
 
 def test_direction_refuses_unexpected_bound_spelling():
     with pytest.raises(LimitsError, match=r'^volts: expected a number or "none"$'):
-        SUPPLY_LIKE.direction("volts", 5, "None")
+        SUPPLY_LIKE.direction("volts", 5.0, "None")
+
+
+@pytest.mark.parametrize(
+    ("field", "old", "new"),
+    [
+        ("high", True, 1.0),
+        ("low", -5.0, -5),
+        ("high", NONE, "None"),
+        ("low", float("nan"), NONE),
+        ("high", float("inf"), float("inf")),
+        ("load", "open", "open"),
+        ("load", "high_z", True),
+        ("level_cap", 1.0, True),
+        ("level_cap", True, 1.0),
+    ],
+)
+def test_direction_validates_operands_before_comparing(field, old, new):
+    with pytest.raises(LimitsError, match=rf"^{field}: "):
+        TOY_GENERATOR.direction(field, old, new)
 
 
 def test_direction_refuses_unknown_kind():
@@ -335,6 +379,46 @@ def test_classify():
         classify(SUPPLY_LIKE, {"CH1": before}, {"CH1": mixed})
     assert "CH1.volts" in str(error.value)
     assert "CH1.amps" in str(error.value)
+
+
+def test_classify_refuses_float_in_place_of_enabled_cap():
+    before = SUPPLY_LIKE.parse("CH1", {"volts": 5, "amps": 1, "supply_volts_cap": True})
+    after = MappingProxyType({**before, "volts": 4.0, "supply_volts_cap": 1.0})
+    with pytest.raises(LimitsError, match=r"^CH1\.supply_volts_cap: "):
+        classify(SUPPLY_LIKE, {"CH1": before}, {"CH1": after})
+
+
+def test_classify_refuses_a_required_field_missing_on_both_sides():
+    before = MappingProxyType({"volts": 5.0, "supply_volts_cap": False})
+    after = MappingProxyType({"volts": 4.0, "supply_volts_cap": False})
+    with pytest.raises(LimitsError, match=r"^CH1\.amps: "):
+        classify(SUPPLY_LIKE, {"CH1": before}, {"CH1": after})
+
+
+@pytest.mark.parametrize("field", ["voltage", "supply_amps_cap"])
+def test_classify_refuses_extra_fields_present_on_both_sides(field):
+    policy = SUPPLY_LIKE.parse("CH1", {"volts": 5, "amps": 1})
+    extra = MappingProxyType({**policy, field: False})
+    with pytest.raises(LimitsError, match=rf"^CH1\.{field}: "):
+        classify(SUPPLY_LIKE, {"CH1": extra}, {"CH1": extra})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("high", "None"),
+        ("high", True),
+        ("low", float("nan")),
+        ("load", 50),
+        ("load", "none"),
+    ],
+)
+def test_classify_refuses_malformed_policy_values_on_either_side(field, value):
+    valid = TOY_GENERATOR.parse("CH1", {"high": "none", "low": -1, "load": 50})
+    invalid = MappingProxyType({**valid, field: value})
+    for before, after in ((valid, invalid), (invalid, valid)):
+        with pytest.raises(LimitsError, match=rf"^CH1\.{field}: "):
+            classify(TOY_GENERATOR, {"CH1": before}, {"CH1": after})
 
 
 def test_classify_refuses_mixed_directions_across_channels():
@@ -364,8 +448,9 @@ def test_classify_refuses_mismatched_channel_sets():
 def test_classify_refuses_mismatched_field_sets(missing_from):
     policy = SUPPLY_LIKE.parse("CH1", {"volts": 5, "amps": 1})
     tables = {"before": {"CH1": policy}, "after": {"CH1": policy}}
-    tables[missing_from]["CH1"] = {"volts": 5.0, "amps": 1.0}
+    tables[missing_from]["CH1"] = {"volts": 5.0}
     with pytest.raises(
-        LimitsError, match=r"^CH1: before and after must name the same fields$"
+        LimitsError,
+        match=r"^CH1\.amps, CH1\.supply_volts_cap: before and after must name the same fields$",
     ):
         classify(SUPPLY_LIKE, tables["before"], tables["after"])

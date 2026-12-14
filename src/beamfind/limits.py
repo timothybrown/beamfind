@@ -150,58 +150,85 @@ class LimitsModel:
         self, field: str, old: PolicyValue, new: PolicyValue
     ) -> Literal["tighter", "looser", "same", "changed"]:
         """Compare parsed values, treating an unbounded limit as the loosest."""
-        kind = next((item.kind for item in self.fields if item.name == field), None)
-        if kind is None:
+        declared = next((item for item in self.fields if item.name == field), None)
+        if declared is None:
             raise LimitsError(f"{field}: unknown limit field")
-        if kind is FieldKind.FIXED:
-            return "same" if old == new else "changed"
-        if kind is FieldKind.CAP:
-            if old == new:
-                return "same"
-            return "tighter" if new is True else "looser"
-        if kind is FieldKind.CEILING:
-            is_tighter = lt
-        elif kind is FieldKind.FLOOR:
-            is_tighter = gt
-        else:
-            raise LimitsError(f"{field}: unknown field kind {kind!r}")
+        _validate_policy_value(field, declared, old)
+        _validate_policy_value(field, declared, new)
+        return _compare_values(field, declared.kind, old, new)
 
+
+def _compare_values(
+    path: str, kind: FieldKind, old: PolicyValue, new: PolicyValue
+) -> Literal["tighter", "looser", "same", "changed"]:
+    if kind is FieldKind.FIXED:
+        return "same" if old == new else "changed"
+    if kind is FieldKind.CAP:
         if old == new:
             return "same"
-        if old == NONE:
-            return "tighter"
-        if new == NONE:
-            return "looser"
-        if isinstance(old, str) or isinstance(new, str):
-            raise LimitsError(f'{field}: expected a number or "none"')
-        return "tighter" if is_tighter(new, old) else "looser"
+        return "tighter" if new is True else "looser"
+    if kind is FieldKind.CEILING:
+        is_tighter = lt
+    elif kind is FieldKind.FLOOR:
+        is_tighter = gt
+    else:
+        raise LimitsError(f"{path}: unknown field kind {kind!r}")
+
+    if old == new:
+        return "same"
+    if old == NONE:
+        return "tighter"
+    if new == NONE:
+        return "looser"
+    return "tighter" if is_tighter(new, old) else "looser"
 
 
 def _parse_value(path: str, field: LimitField, value: object) -> PolicyValue:
-    if field.kind is FieldKind.CAP:
-        if isinstance(value, bool):
-            return value
-        raise LimitsError(f"{path}: expected a boolean")
-
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if (
+        field.kind is not FieldKind.CAP
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    ):
         try:
             number = float(value)
         except OverflowError:
             raise LimitsError(f"{path}: expected a finite number") from None
-        if not isfinite(number):
+        if isinstance(value, int) and number != value:
+            raise LimitsError(
+                f"{path}: expected an integer representable exactly as a float"
+            )
+        value = number
+
+    parsed = _validate_policy_value(path, field, value)
+    if (
+        isinstance(parsed, float)
+        and field.minimum is not None
+        and parsed < field.minimum
+    ):
+        raise LimitsError(f"{path}: expected a number at least {field.minimum}")
+    return parsed
+
+
+def _validate_policy_value(path: str, field: LimitField, value: object) -> PolicyValue:
+    kind = field.kind
+    if kind is FieldKind.CAP:
+        if isinstance(value, bool):
+            return value
+        raise LimitsError(f"{path}: expected a boolean")
+    if kind is FieldKind.CEILING or kind is FieldKind.FLOOR:
+        words = (NONE,)
+    elif kind is FieldKind.FIXED:
+        words = field.words
+    else:
+        raise LimitsError(f"{path}: unknown field kind {kind!r}")
+
+    if isinstance(value, float):
+        if not isfinite(value):
             raise LimitsError(f"{path}: expected a finite number")
-        if field.minimum is not None and value < field.minimum:
-            raise LimitsError(f"{path}: expected a number at least {field.minimum}")
-        return number
-
-    if field.kind in (FieldKind.CEILING, FieldKind.FLOOR):
-        if isinstance(value, str) and value == NONE:
-            return NONE
-        raise LimitsError(f'{path}: expected a number or "none"')
-
-    if isinstance(value, str) and value in field.words:
         return value
-    expected = "a number" + "".join(f' or "{word}"' for word in field.words)
+    if isinstance(value, str) and value in words:
+        return value if kind is FieldKind.FIXED else NONE
+    expected = "a number" + "".join(f' or "{word}"' for word in words)
     raise LimitsError(f"{path}: expected {expected}")
 
 
@@ -215,15 +242,31 @@ def classify(
         channels = ", ".join(sorted(before.keys() ^ after.keys()))
         raise LimitsError(f"{channels}: before and after must name the same channels")
 
+    fields = {
+        field.name: field
+        for field in model.fields
+        if field.kind is not FieldKind.CAP or field.name in model.caps
+    }
+    for channel, policy in before.items():
+        new_policy = after[channel]
+        if differences := policy.keys() ^ new_policy.keys():
+            paths = ", ".join(sorted(f"{channel}.{name}" for name in differences))
+            raise LimitsError(f"{paths}: before and after must name the same fields")
+        if differences := policy.keys() ^ fields.keys():
+            paths = ", ".join(sorted(f"{channel}.{name}" for name in differences))
+            raise LimitsError(f"{paths}: missing or unexpected policy fields")
+        for name, field in fields.items():
+            path = f"{channel}.{name}"
+            _validate_policy_value(path, field, policy[name])
+            _validate_policy_value(path, field, new_policy[name])
+
     tighter: list[str] = []
     looser: list[str] = []
     for channel, policy in before.items():
         new_policy = after[channel]
-        if policy.keys() != new_policy.keys():
-            raise LimitsError(f"{channel}: before and after must name the same fields")
         for name, old in policy.items():
-            direction = model.direction(name, old, new_policy[name])
             path = f"{channel}.{name}"
+            direction = _compare_values(path, fields[name].kind, old, new_policy[name])
             if direction == "changed":
                 raise LimitsError(
                     f"{path}: a fixed field changes only by adding the unit again or by a hand edit"
