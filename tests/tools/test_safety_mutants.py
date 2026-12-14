@@ -31,9 +31,32 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
     names = [mutant.name for mutant in safety_mutants.MUTANTS]
     assert names[0] == "A"  # the final review's: a cap loosened on a channel off
     kept = {"M1", "M2", "M3", "M5", "M6", "M7", "M8", "R", "T", "I", "L", "C", "N"}
-    kept |= {"D", "F", "U", "V", "K", "SUPPLY_SIGN", "SUPPLY_REOPEN"}
+    kept |= {"D", "F", "U", "V", "K", "SUPPLY_SIGN", "SUPPLY_REOPEN", "E1"}
     assert kept <= set(names)
     assert len(set(names)) == len(names)
+
+
+def test_mutant_e1_keeps_what_was_turned_on_across_a_new_connection():
+    """Output Recall (the oracle's rule 14(b)): a new USB connection forgets which
+    outputs this service turned on, so one a power-up brings back is reported found
+    on. E1 removes the three resets: at an open, once the device is found gone, and
+    at a reopen. WithGrant's aimed rule met it only by chance (one full run of 300
+    examples on the 2220 missed it): the property test's regression, that rule run
+    once with a status or a configure first, aims at it on each layout."""
+    mutant = safety_mutants.BY_NAME["E1"]
+    assert mutant.machine is None and mutant.expect == "assert problems == []"
+    test = (
+        "tests/test_safety_property.py"
+        "::test_a_server_turn_on_brought_back_by_output_recall_is_found_on"
+    )
+    assert mutant.groups == tuple(
+        (f"{test}[{layout}-status]", f"{test}[{layout}-configure]")
+        for layout in safety_mutants.LAYOUT_IDS
+    )
+    assert len(mutant.edits) == 3
+    for path, old, new in mutant.edits:
+        assert path == "src/beamfind/workers.py"
+        assert "state.turned_on_by = {}" in old and "turned_on_by" not in new
 
 
 def test_mutant_r_removes_the_takeovers_re_check_mark():

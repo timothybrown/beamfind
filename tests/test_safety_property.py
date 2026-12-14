@@ -3639,6 +3639,37 @@ def test_an_output_recall_power_up_is_judged_by_rule_14(
     assert noted is unread
 
 
+@pytest.mark.parametrize(
+    "first", ["supply_status", "supply_configure"], ids=["status", "configure"]
+)
+@pytest.mark.parametrize("machine", [WithGrant, WithGrant2220], ids=["2230", "2220"])
+def test_a_server_turn_on_brought_back_by_output_recall_is_found_on(
+    monkeypatch, machine, first
+):
+    """Rule 14(b) (design §12): CH1 turned on inside the grant, then, SAVE_DELAY_S
+    later, the user power-cycles the supply with Output Recall on, and CH1 comes
+    back on by itself on a new connection, with a status or a configure meeting it
+    first. What the server turned on before isn't its own there: bench_status
+    reports CH1 found on, and the oracle finds nothing. WithGrant's aimed rule
+    (``armed_on_then_output_recall``), run once on each layout: the mutation
+    check's E1, a worker that keeps what it turned on across a new connection,
+    fails it at the oracle's verdict every time, where the machines met it only by
+    chance."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        bench.armed_on_then_output_recall(600, SAVE_DELAY_S + 1.0, first)
+        bench._settle()
+        problems = bench.oracle.check(bench._observed())
+        live = bench.sim.live()
+        unit = bench_tools._unit_status(bench.app, UNIT, {}, None)
+    finally:
+        bench.teardown()
+    assert problems == []
+    assert live == {"CH1"}
+    assert unit.outputs["CH1"] == "on" and unit.found_on == ["CH1"]
+
+
 # The set_live deadline rule against the sim's two timer branches (final review F1)
 
 

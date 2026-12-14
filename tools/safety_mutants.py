@@ -194,6 +194,21 @@ _NO_TIMER_TEST = (
     "[supply_output_on]"
 )
 _BASE = "tests/instruments/test_keithley2230_base.py"
+# What a new connection forgets: which outputs this service turned on, at an open,
+# once the device is found gone, and at a reopen (the oracle's rule 14(b)).
+_FORGOTTEN = (
+    "        state.turned_on_by = {}  # replaced, not cleared, so a reader never sees"
+    " it change\n"
+)
+_FORGET_AT_OPEN = (
+    "        state.turned_on_by = {}\n        self._last_good_wall = time.time()\n"
+)
+_FORGET_WHEN_GONE = _FORGOTTEN + "        with self._lock:\n"
+_FORGET_AT_REOPEN = _FORGOTTEN + "        ctx._reopened = True\n"
+_RECALL_TEST = (
+    "tests/test_safety_property.py"
+    "::test_a_server_turn_on_brought_back_by_output_recall_is_found_on"
+)
 # Recovery's gate: a clear with an output on or unknown needs the identity accepted
 # on this connection, independent mode proven in the failing framing, and no sign
 # of local mode since (R67).
@@ -536,6 +551,40 @@ MUTANTS = (
             ),
         ),
         _on_each_layout(_TIMER_OFF_TEST),
+        "assert problems == []",
+    ),
+    Mutant(
+        "E1",
+        "a new connection keeps the outputs this service turned on before it, so"
+        " one a power-up with Output Recall on brings back is reported as its own,"
+        " not found on",
+        # The oracle's rule 14(b) catches it when WithGrant's aimed rule
+        # (armed_on_then_output_recall) power-cycles with Output Recall on after an
+        # armed turn-on, but the machine meets that only by chance, and one full run
+        # of 300 examples on the 2220 missed it: the regression runs that rule once,
+        # with a status or a configure first, and the oracle judges it.
+        None,
+        (
+            (
+                "src/beamfind/workers.py",
+                _FORGET_AT_OPEN,
+                "        self._last_good_wall = time.time()\n",
+            ),
+            (
+                "src/beamfind/workers.py",
+                _FORGET_WHEN_GONE,
+                "        with self._lock:\n",
+            ),
+            (
+                "src/beamfind/workers.py",
+                _FORGET_AT_REOPEN,
+                "        ctx._reopened = True\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RECALL_TEST}[{{layout}}-status]",
+            f"{_RECALL_TEST}[{{layout}}-configure]",
+        ),
         "assert problems == []",
     ),
 )
