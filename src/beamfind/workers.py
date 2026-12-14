@@ -669,11 +669,17 @@ class SequenceContext:
 
     def send(self, entry_id: str, args: dict | None = None) -> None:
         """Send the entry's set form. A set form that answers (a request) is refused,
-        since its reply would be left unread: ``request`` sends it."""
+        since its reply would be left unread: ``request`` sends it. A background
+        item, which can't commit, is refused an ENERGIZE or DESTRUCTIVE form."""
         form = self._form(entry_id, "set")
         if is_request("set", form):
             raise Refused(
                 f"{form.wire} answers: send it with request, which reads the reply"
+            )
+        if self._item.background is not None and form.effect in MARKED_EFFECTS:
+            raise Refused(
+                f"{form.wire} is {form.effect.name}: a background item can't commit,"
+                " so it never sends it"
             )
         self._check_cleanup(form)
         self._check_identity(form, "set")

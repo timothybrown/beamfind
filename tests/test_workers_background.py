@@ -34,6 +34,7 @@ KEY = "watch"
 # most), so a background item that was due would have run.
 QUIET_S = 0.4
 VOLTAGE = b"VOLTAGE?\n"
+DISPLAY = b'DISPLAY:TEXT "armed"\n'
 
 
 @pytest.fixture
@@ -264,6 +265,37 @@ async def test_background_claims_no_lease_and_collects_no_errors(make_rig):
     # An ordinary read does read the error queue after it.
     await rig.run(query("source.voltage"))
     assert rig.device.received[-2:] == [VOLTAGE, b"SYSTEM:ERROR?\n"]
+
+
+async def test_a_background_item_sends_no_marked_form(make_rig):
+    """A background item can't commit, so an ENERGIZE or DESTRUCTIVE set form is
+    refused before any I/O, and the schedule ends; a CONFIGURE write still goes
+    out (an arm's clean-up at the lease's end needs it)."""
+    rig = make_rig()
+    await rig.initialize()
+    runs: list[str] = []
+    refusals: list[str] = []
+
+    def writing(ctx) -> bool:
+        runs.append("ran")
+        ctx.send("display.text", {"text": "armed"})
+        try:
+            ctx.send("output.state", {"state": True})
+        except Refused as e:
+            refusals.append(e.reason)
+            raise
+        return True
+
+    await schedule(rig, writing)
+    mark = len(rig.device.received)
+    rig.clock.now += 0.25
+    await wait_until(lambda: runs)
+    await quiet(rig)
+    assert rig.device.received[mark:] == [DISPLAY]
+    assert refusals == [
+        "OUTPUT is ENERGIZE: a background item can't commit, so it never sends it"
+    ]
+    assert KEY not in scheduled(rig)
 
 
 async def test_poison_enters_recovery_before_any_send(make_rig):
