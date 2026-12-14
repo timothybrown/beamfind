@@ -24,8 +24,9 @@ A run writes its report as JSON to a file (``--report``; by default
 ``probe-2230-<UTC time>.json`` in the working directory) and to stdout, and each record
 as it is made, one JSON line each, to stderr. A dropped link costs neither the file
 nor the clean-up. Serial numbers are blanked as ``<serial>`` unless ``--keep-serials``
-is given. It exits 0 when every item ran, 1 when it stopped, and 130 when interrupted
-(after handing the panel back if safe, and with the report written).
+is given, and the home directory shows as ``~``. It exits 0 when every item ran, 1
+when it stopped, and 130 when interrupted (after handing the panel back if safe, and
+with the report written).
 
 **Safety.** Run it with the master output off and the panel left alone.
 
@@ -1697,7 +1698,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def progress(record: dict) -> None:
         # A failure here (a dropped ssh link) is recorded by the run, not raised.
-        print(json.dumps(redact.value(record)), file=sys.stderr, flush=True)
+        print(json.dumps(_shared(record, redact)), file=sys.stderr, flush=True)
 
     report: dict[str, Any] = {
         "probe": DRIVER,
@@ -1750,21 +1751,48 @@ def _say(text: str, redact: _SerialRedactor) -> None:
     _write_stream(redact.text(text) + "\n", sys.stderr)
 
 
+def _shared(value: Any, redact: _SerialRedactor) -> Any:
+    """``value`` as it goes into the report or a progress record, which the user
+    may share on a public issue: serials blanked unless kept, and the home
+    directory, which names the user, shown as ``~`` in every string (a report path
+    or a traceback's file paths)."""
+    value = redact.value(value)
+    try:
+        home = str(Path.home())
+    except RuntimeError, KeyError:
+        return value
+    if home.rstrip("/") == "":
+        return value
+    # Not inside a longer name: a home of /home/user leaves /home/user2 alone.
+    pattern = re.compile(re.escape(home) + r"(?![\w.-])")
+
+    def mask(item: Any) -> Any:
+        if isinstance(item, str):
+            return pattern.sub("~", item)
+        if isinstance(item, dict):
+            return {mask(k): mask(v) for k, v in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [mask(v) for v in item]
+        return item
+
+    return mask(value)
+
+
 def _write_report(path: Path, report: dict, redact: _SerialRedactor) -> bool:
     try:
-        path.write_text(json.dumps(redact.value(report), indent=2) + "\n")
+        path.write_text(json.dumps(_shared(report, redact), indent=2) + "\n")
     except OSError as error:
         target = report["report_file"]
         reason = error.strerror or type(error).__name__
         _say(f"probe: couldn't write the report to {target}: {reason}", redact)
         return False
     record = {"event": "report_written", "path": report["report_file"]}
-    _write_stream(json.dumps(redact.value(record)) + "\n", sys.stderr)
+    _write_stream(json.dumps(_shared(record, redact)) + "\n", sys.stderr)
     return True
 
 
 def _print_report(report: dict, redact: _SerialRedactor) -> None:
-    _write_stream(json.dumps(redact.value(report), indent=2) + "\n", sys.stdout)
+    _write_stream(json.dumps(_shared(report, redact), indent=2) + "\n", sys.stdout)
 
 
 if __name__ == "__main__":

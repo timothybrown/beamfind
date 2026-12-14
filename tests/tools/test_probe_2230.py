@@ -1807,6 +1807,7 @@ def test_the_probe_refuses_injected_ch3_items_on_a_2220(
 
 def test_main_writes_the_report_to_a_file(monkeypatch, capsys, tmp_path):
     simulated_bench(monkeypatch)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")  # not the report's
     path = tmp_path / "probe.json"
     assert (
         probe.main(["--config", str(bench_file(tmp_path)), "--report", str(path)]) == 0
@@ -1815,6 +1816,47 @@ def test_main_writes_the_report_to_a_file(monkeypatch, capsys, tmp_path):
     assert json.loads(path.read_text()) == json.loads(out)
     assert json.loads(out)["report_file"] == str(path)
     assert str(path) in err
+
+
+def test_main_shows_the_home_directory_as_a_tilde(monkeypatch, capsys, tmp_path):
+    """The report is for sharing on a public issue, so the home directory, which
+    names the user, is ``~`` in the report file, on stdout and in the progress."""
+    simulated_bench(monkeypatch)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = tmp_path / "probe.json"
+    assert (
+        probe.main(["--config", str(bench_file(tmp_path)), "--report", str(path)]) == 0
+    )
+    out, err = capsys.readouterr()
+    written = path.read_text()
+    assert json.loads(written)["report_file"] == "~/probe.json"
+    assert json.loads(out)["report_file"] == "~/probe.json"
+    assert "~/probe.json" in err
+    for text in (written, out, err):
+        assert str(tmp_path) not in text
+
+
+def test_main_shows_the_home_directory_as_a_tilde_in_a_traceback(
+    monkeypatch, capsys, tmp_path
+):
+    """A fault in the probe puts its traceback in the report, and the traceback's
+    file paths lie under the home directory."""
+    simulated_bench(monkeypatch)
+
+    def broken(argument, reply):
+        raise RuntimeError("a fault in the probe")
+
+    monkeypatch.setattr(probe, "_value_read", broken)
+    monkeypatch.setattr(Path, "home", lambda: REPO)
+    path = tmp_path / "probe.json"
+    assert (
+        probe.main(["--config", str(bench_file(tmp_path)), "--report", str(path)]) == 1
+    )
+    out, err = capsys.readouterr()
+    written = path.read_text()
+    assert "~/tools/probe_2230.py" in json.loads(written)["traceback"]
+    for text in (written, out, err):
+        assert str(REPO) not in text
 
 
 def test_main_redacts_a_report_write_failure(monkeypatch, capsys, tmp_path):

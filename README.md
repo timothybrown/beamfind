@@ -68,7 +68,7 @@ Every model and firmware combination outside the one checked on the bench gets t
 
 > Not yet checked on a bench: Beamfind's Keithley 2220/2230 driver has been checked only with a 2230-30-1 on firmware 1.15-1.03; this unit is model 2230G-30-1 on firmware 1.16-1.04. It should work, but watch the first outputs you turn on. If it works, or if you hit a bug, please say so at github.com/timothybrown/beamfind/issues.
 
-If your supply is running an untested combination, run the [bench probe](DEVELOPMENT.md#checks) first, with the outputs off. Use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Share the probe report with serials blanked. The probe does this by default.
+If your supply is running an untested combination, run the [bench probe](DEVELOPMENT.md#checks) first, with the outputs off. Use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Share the probe report with serials blanked and your home directory shown as `~`. The probe does both by default.
 
 The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't find your 2220, include its `idProduct` from `/sys/bus/usb/devices/` in your bug report.
 
