@@ -9,7 +9,7 @@ Beamfind lets Claude Code read and drive the bench instruments on your Linux lab
 
 It's an MCP (Model Context Protocol) server. A service on the lab machine owns the instruments, and Claude Code on the same machine reaches it through a small bridge. Claude Code on another computer can reach it over ssh too. Settings and readings are ordinary tool calls. Turning an output on, or changing what a live output delivers, needs your approval in Claude Code's own permission prompt: for each call, or once for an arming grant with a bounded envelope and time limit.
 
-Version 0.1.0 is a preview. It supports one instrument, the Keithley 2230-30-1 triple power supply.
+Version 0.1.0 is a preview. It supports the Keithley 2220/2230 power supply family.
 
 > [!WARNING]
 > **Beamfind is safe to use only with Claude Code.** Its approval prompts depend on Claude Code honoring the `_meta["anthropic/requiresUserInteraction"]` mark on each tool that can energize something. Another MCP client may ignore that mark and run those tools with no prompt at all, because the server takes a marked call as one the user approved. Don't connect any other client.
@@ -19,8 +19,12 @@ Version 0.1.0 is a preview. It supports one instrument, the Keithley 2230-30-1 t
 - **This software can turn on power outputs.** On an approved call it switches a bench supply on, into whatever you have connected.
 - **It is no substitute for hardware protection:** current limits set for the load, fuses, and a load that can take the supply's full output if something goes wrong.
 - **You are responsible for what's connected,** for the limits in your bench file, and for every approval you give.
-- **Know your instrument's stop action before you turn anything on.** For the 2230: press **Output**. If the display shows **REM** (remote mode: a computer has control, and the panel ignores every key but Menu), press **Menu** first, which returns the panel to local control, then **Output**. The power switch always cuts the outputs, and the 2230 always powers up with its outputs off.
+- **Know your instrument's stop action before you turn anything on.** Press **Output** on the supply. If the display shows **REM**, press **Menu** first to return control to the panel, then **Output**. The power switch cuts every output at once. Keep Output Recall off and check the outputs after power-up.
 - **No warranty.** Beamfind is provided "as is", under the Apache-2.0 license (sections 7 and 8), with no warranty of any kind and no liability for damage to equipment or anything else.
+
+With Output Recall off, the supply powers up with its outputs off. This note appears once, in the first result on each connection. See the Keithley Series 2200 user manual, p. 20, for the setting.
+
+> If Output Recall is on (Menu > User Settings), outputs that were on when the supply lost power, or were turned off a second or two before, come back on when it powers up; Beamfind can't read that setting.
 
 ## Contents
 
@@ -43,12 +47,29 @@ To work on Beamfind itself (the checks, deploying a change, writing a driver), s
 
 ## Status and supported instruments
 
-**Supported:** the Keithley 2230-30-1 triple supply (CH1 and CH2 30 V, 1.5 A; CH3 6 V, 5 A), over USBTMC (USB Test and Measurement Class, the USB standard for instruments; Linux's `usbtmc` kernel driver gives each one a `/dev/usbtmcN` node).
+The Keithley 2220/2230 driver uses USBTMC (USB Test and Measurement Class). Linux's `usbtmc` driver gives each supply a `/dev/usbtmcN` node.
 
-- **Firmware 1.15-1.03 only.** Beamfind checks the instrument's identity before it writes anything, and refuses any other firmware. Each query it sends was verified on a 2230 with that firmware, because an unsupported or misspelled query can lock up the 2230's USB interface until it's cleared.
-- **Independent mode only.** Series, parallel and track are refused.
-- **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`, which this firmware doesn't implement.
-- **Other 2230 firmware.** A 2230 on other firmware would need the bench probe (`tools/probe_2230.py`, in [DEVELOPMENT.md](DEVELOPMENT.md)) run against it, and the catalog's verification and the driver's firmware list updated to match. That's a change to the safety-relevant code, reviewed like any other; there's no promise it would be accepted. Open an issue first.
+| Model | Channels | CH1 and CH2 (each) | CH3 | Bench-checked firmware |
+|---|---:|---|---|---|
+| `2220-30-1` | 2 | 30 V, 1.5 A | — | — |
+| `2220G-30-1` | 2 | 30 V, 1.5 A | — | — |
+| `2220J-30-1` | 2 | 30 V, 1.5 A | — | — |
+| `2220GJ-30-1` | 2 | 30 V, 1.5 A | — | — |
+| `2230-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | `1.15-1.03` |
+| `2230G-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | — |
+| `2230J-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | — |
+| `2230GJ-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | — |
+
+Beamfind accepts any firmware version on a listed model. It sends only queries whose exact text was verified on the bench. A supply that doesn't answer a query may lock up its USB interface until cleared.
+
+Every model and firmware combination outside the one checked on the bench gets the untested notice. For example:
+
+> Not yet checked on a bench: Beamfind's Keithley 2220/2230 driver has been checked only with a 2230-30-1 on firmware 1.15-1.03; this unit is model 2230G-30-1 on firmware 1.16-1.04. It should work, but watch the first outputs you turn on. If it works, or if you hit a bug, please say so at github.com/timothybrown/beamfind/issues.
+
+If your supply is running an untested combination, run the [bench probe](DEVELOPMENT.md#checks) first, with the outputs off. Use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Share the probe report with serials blanked. The probe does this by default.
+
+- **Use independent mode to energize.** `bench_safe` can turn off outputs in combined modes too.
+- **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`.
 
 **Tested setup:**
 - **Lab machine:** Arch Linux, kernel 7.2, Python 3.14 as a uv-managed interpreter that the deploy fetches.
@@ -107,7 +128,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 
 - **Voltage caps.** At connect, and again before every output-on, the service installs each channel's voltage limit from the bench file in the 2230 as its own maximum (`VOLTage:LIMit`, with its state on). It only ever tightens a cap. A tighter cap already set on the 2230 is kept and reported. A live channel's cap isn't touched until the channel is off.
 - **A dead-man timer on every output-on, unless you approve none.** Each turn-on arms the 2230's own output timer for each channel it turns on, 1 to 60,000 s, and reads it back before the master switch goes on. The approval prompt shows it. If the service crashes, the connection drops or a session forgets an output, the 2230 turns the output off itself when the timer runs out. `timer_s` `"none"` turns the channels' timers off instead, so they stay on until something turns them off. It's spelled out in the prompt, only a prompt can approve it (never an arming grant), and `bench_status` lists under `no_timer` each output its last reading found on with its timer off.
-- **Outputs left on stay on** if the service crashes or a connection drops. The timer is the backstop; an output with no timer has none.
+- **A crash or dropped connection doesn't turn off outputs by itself.** The timer is the backstop for any output left on.
 
 ### Turning off is never blocked
 
@@ -125,7 +146,8 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 
 ### Identity, journal and crashes
 
-- **Identity before any write.** On each new connection, `*IDN?` must name the maker, model, serial number and firmware the driver and bench file expect. A replug or power cycle is a new connection: cached state and arming grants for that unit are dropped, and no write is ever replayed on it.
+- **Identity before any write.** On each new connection, `*IDN?` must give a listed maker and model, the bench file's instrument serial, and a firmware version. The model's layout must match the configured channels. A replug or power cycle drops the unit's cached state and arming grants. A call that needs no approval can reopen a dead connection once and try again if none of its sends completed. `bench_safe` can also reopen after a send. A call approved by a prompt or an arming grant never reopens.
+- **After a lost reply,** Beamfind can clear the USB connection if it verified all outputs off in the failed sequence and still had control of the panel. With outputs possibly on, it needs an accepted identity on that connection and an independent-mode reading confirmed in remote mode in that sequence, with no sign of a panel takeover. If it found CH1 and CH2 combined in series or parallel and outputs may be on, it sets the unit aside. `bench_safe` can still clear it and turn the outputs off. A clear left live outputs on during the bench checks. Another model or firmware might turn them off, so Beamfind reads the outputs again after an automatic clear.
 - **The intent journal and audit log** live in the state directory (`~/.local/state/beamfind/`): `intents.jsonl` records each energizing or destructive call before and after, and `audit.jsonl` every command sent to an instrument, with its session, reply and errors. Session tokens are never written.
 - **After a restart** the service reads the journal and the instruments, reports outputs it finds on that it didn't turn on, and reports any intent left without an outcome. Nothing is replayed.
 
@@ -153,7 +175,7 @@ On the 2230 today, every form that could energize is either refused or sent only
 
 These are the rules the project is developed under. Adapt them to your bench.
 
-- **Know the stop action before you turn anything on.** For the 2230: Output; if the display shows REM, Menu first, then Output; the power switch always works.
+- **Know the stop action before you turn anything on.** Press Output. If the display shows REM, press Menu first, then Output. The power switch cuts every output at once. Keep Output Recall off and check the outputs after power-up.
 - **Approve every output-on yourself, at the bench or within reach of it.** Read the prompt: the channels, volts, amps and timer in the arguments are what will happen.
 - **Never let an agent answer its own approval prompts.** Don't give an agent control of the terminal or desktop where Claude Code runs while it can reach the bench.
 - **Set the bench file's limits to what's connected,** not to what the supply can deliver. A channel with nothing on it can have 0 V.
@@ -179,7 +201,7 @@ flowchart LR
         cli["beamfind CLI"]
         kern["usbtmc kernel driver<br/>/dev/usbtmcN"]
     end
-    psu["Keithley 2230"]
+    psu["Keithley 2220/2230"]
     cc -->|"stdio over ssh"| bridge
     ccl -->|"stdio"| bridge
     bridge -->|"Unix socket"| sock
@@ -239,7 +261,7 @@ sudo install -m 0644 deploy/udev/70-beamfind.rules /etc/udev/rules.d/
 sudo loginctl enable-linger "$USER"
 ```
 
-The rule gives the 2230's `/dev/usbtmcN` node (and those of the planned Tektronix scope and generator) to group `testgear`, mode 0660.
+The rule gives the 2220 and 2230 `/dev/usbtmcN` nodes (and those of the planned Tektronix scope and generator) to group `testgear`, mode 0660.
 
 Then **reboot.** The service runs under your systemd user manager, which picks up a new group only when it restarts: a reboot, or with lingering off, a full logout. The reboot also applies the udev rule. Until then the service can't open the instrument, and says so.
 
@@ -328,6 +350,8 @@ beamfind restart
 
 `install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle: no lease, no output on and no call running. An instrument that's switched off or unplugged is never idle, so `restart` then needs `--force`; check the bench first.
 
+After upgrading to this version, reinstall the udev rule with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). Then reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger`, to apply it.
+
 ### What lives where on the lab machine
 
 | Path | What |
@@ -371,9 +395,9 @@ CH3 = "nothing"
 ```
 
 - **Units.** Each instrument is a unit, named by its table key: 2 to 16 lowercase letters and digits, starting with a letter, and not `bench`, `capture`, `command` or `job`. Its tools are named `<unit>_<tool>`, so this unit's are `supply_status`, `supply_output_on` and so on.
-- **Serials.** `usb_serial` is what the USB device reports; `instrument_serial` is the third field of the instrument's `*IDN?` reply. To find the USB serial: `for d in /sys/bus/usb/devices/*; do [ "$(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null)" = 05e6:2230 ] && cat $d/serial; done`
-- **Limits.** The 2230's limits must name exactly CH1, CH2 and CH3, each within the channel's rating. Set them to what each channel's wiring and load can safely take. The server refuses any setpoint above them. The voltage limit is also installed in the 2230 as its own cap. The current limit is enforced by the server, which never sets a channel's current limit above it.
-- **Raising a limit.** Beamfind never loosens a cap on the instrument. If you raise a voltage limit in the bench file, a tighter cap already on the 2230 stays, and the status says so; change it on the instrument itself if you mean to.
+- **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230) cat "$d/serial" ;; esac; done`.
+- **Limits.** List exactly the channels your supply has. Keep CH1, CH2 and CH3 for a 2230 as shown above. For a 2220, remove CH3 from the limits and wiring. Set each limit within the channel's rating and to what its wiring and load can safely take. The server refuses any setpoint above the limits. It also installs the voltage limit in the supply as its own cap and enforces the current limit itself.
+- **Raising a limit.** Beamfind never loosens a cap on the instrument. If you raise a voltage limit in the bench file, a tighter cap already on the supply stays and the status says so. Change it on the instrument itself if you mean to.
 - **Wiring** is your description of each channel's connections, in your own words. `fixture_revision` and `wiring_date` are your record of which setup the limits and wiring describe. The service checks their form and acts on none of them. Update all of them, and the limits, whenever you rewire.
 - **`socket_path`** (optional, top level) is used only when the service runs without socket activation, as with the simulator.
 
@@ -432,7 +456,7 @@ bench_armed_call(tool="supply_output_on", arguments={"channels": ["CH1"], "expec
 
 ## The simulator
 
-`beamfindd --simulate` runs every unit on its simulator instead of the instrument. The simulated 2230 has a 10 Ω load on CH1 and nothing on CH2 or CH3. It needs no hardware and runs on macOS and Linux, so it's the way to try Beamfind before connecting it to anything.
+`beamfindd --simulate` runs every unit on its simulator. The example bench file selects the three-channel 2230. Remove CH3 from the limits and wiring to use the two-channel 2220. Both have a 10 Ω load on CH1 and nothing on the other channels. The simulator runs on macOS and Linux without hardware.
 
 ```sh
 uv sync
@@ -455,20 +479,22 @@ claude mcp add-json beamfind-sim '{"type": "stdio", "command": "uv", "args": ["r
 
 **What the simulator is, and isn't.** It follows what the real 2230 showed on the bench wherever the bench has spoken, and the programmer manual elsewhere. Where it has to guess, it guesses the stricter way: it never accepts what the supply might refuse. Each behavior it models is listed in `SIM_ASSUMPTIONS` (`src/beamfind/sim/keithley2230.py`), with what it assumes and whether the bench has settled it. Its front panel also works in remote mode, unlike the real one, so tests cover the worst case. Its readings are exact, with no noise or settling.
 
+The simulator uses a 2 s save delay. With Output Recall on, it restores every output that was live at any point in the last 2 s before power loss.
+
 ## How thoroughly it's tested
 
 Beamfind switches power into real circuits, so the testing is meant to be thorough, and its limits are stated as plainly.
 
-- **About 2,500 automated tests.** They cover the drivers, the catalog and its parser, the simulator, the workers, leases, arming, the journal, the MCP server, the bridge, the command line and the deploy scripts (run in a fake home directory).
+- **Automated tests** cover the drivers, the catalog and its parser, the simulator, the workers, leases, arming, the journal, the MCP server, the bridge, the command line and the deploy scripts (run in a fake home directory).
 - **A safety property test.** Two Hypothesis state machines drive a whole simulated service through the MCP SDK's client, with random sequences of tool calls, direct commands, front-panel presses, replugs, power cycles, lost replies, canceled calls and clock jumps: 300 sequences of up to 40 steps each, every run. One never approves anything that could energize; the other holds an arming grant, and whatever energizes must stay inside it. The grant machine runs a second time, 100 sequences, on the simulator's other reading of an untested timer case: whether a channel that went live with its timer off counts from when it went live or from when its timer was turned on. After every step an oracle checks the simulator's record of every change the server made: no output goes live, no live setpoint changes and no protection is loosened without a matching approval journaled in the same step, and every setpoint stays within the bench file's limits. The oracle itself is tested with synthetic records that break each of its rules (`tests/safety_oracle.py`, `tests/test_safety_oracle.py`).
 - **End-to-end crash and restart tests.** The service runs as a real process on a simulated 2230 whose state outlives it, with the real bridge and an MCP client, in both MCP protocol eras. The tests kill the service between an output-on and its readback, power-cycle the supply while the service is down, restart it under the bridge, and drop the client mid-call, then check that the journal, the instrument and `bench_status` tell the same story (`tests/e2e/`).
-- **A simulator held to the bench.** Each 2230 query the catalog allows was sent to the real instrument by the bench probe, and the simulator answers the way the bench did, including which queries answer in local mode. `SIM_ASSUMPTIONS` lists every behavior it models: 34, of which the bench has settled 9, and 25 are still assumptions.
-- **Mutation checks of the safety steps.** `tools/safety_mutants.py` breaks 18 safety guards in a copy of the source, one at a time, and shows the tests catch every one. Among them: an output-on that skips its approval check, a turn-on that doesn't arm the channel's timer, a turn-off that leaves the master on, a recovery that clears the supply with an output on, and an arming grant that lets a call turn a timer off. A test fails if a code change leaves a mutant with nothing to break, so the check can't quietly go stale.
+- **A simulator held to the bench.** Each query the catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the bench unit did, including in local mode. `SIM_ASSUMPTIONS` lists 39 behaviors. The bench has settled 9 and 30 are still assumptions.
+- **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 21 mutations to a copy of the source, one at a time, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, and using an arming grant to turn a timer off. A test fails if a code change leaves a mutant with nothing to break.
 - **Independent review.** Each implementation task was reviewed separately before it merged, and the finished code had three independent final reviews, each by a different AI model, merged into one round of fixes.
-- **Verified on the real 2230** (firmware 1.15-1.03, independent mode):
+- **Verified on a real 2230-30-1 running firmware 1.15-1.03:**
   - **The bench probe:** every query the catalog now allows answered; 60 command forms carry a `verified_on_bench` mark, and the server sends no 2230 query without one.
   - **The first approved output-on:** CH1 at 1 V and 0.2 A into a 10 Ω load with a 120 s timer read back 0.999 V and 97.5 mA, and a separate meter agreed. `supply_output_off` verified it off. A denied prompt sent nothing to the supply.
-  - **Experiments with someone at the panel:** which queries answer in local mode; that an armed timer counts from when its channel went live, and that neither a setpoint change nor rewriting the timer (its delay, or off and on) restarts the count, while a delay shorter than the time already live turns the channel off at once; that a timer's expiry turns its own channel off and keeps its enable, and setpoint writes don't turn it back on; that an armed timer doesn't start when the master turns on, and by its timing starts when its own channel goes live; that a USB clear leaves a live output untouched and the supply in remote; that a power cycle brings it back with every output off; that combining channels at the panel turns their caps off, and the service puts them back.
+  - **Experiments with someone at the panel** showed which queries answer in local mode. An armed timer counts from when its channel went live. Changing a setpoint or rewriting an armed timer leaves the count running. If its delay is shorter than the time already live, the channel turns off at once. Timer expiry turns its own channel off and keeps its enable. Setpoint writes leave it off. A USB clear left a live output untouched and the supply in remote. The power-up output state depended on Output Recall. Combining channels at the panel turned their caps off and the service put them back.
   - **Taking the panel back,** end to end: Menu during a hold, writes refused, `bench_safe` still turning off, `bench_reclaim`'s prompt, the caps re-checked, and the panel handed back.
 
 **The limits of that evidence:**
@@ -479,10 +505,10 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 ## Limitations
 
 - **Linux only** for the service. Development and tests run on macOS and Linux.
-- **One instrument model,** on one firmware, in independent mode.
+- **Bench checks cover one model and firmware combination.** The other combinations have the untested notice above.
 - **Built for one bench and one user,** with Claude Code on the lab machine itself or reaching it over trusted ssh. Anyone who can log in as the service's user can reach the instruments directly.
 - **Claude Code only,** for the approval prompts.
-- **Strict identity checks:** a unit whose serial or firmware doesn't match the bench file is refused.
+- **Strict identity checks.** The unit's maker and model must be listed, its layout and serial must match the bench file, and it must report a firmware version.
 - **A dead-man timer runs 1 to 60,000 s** (about 16.7 hours). An output that must stay on longer needs `timer_s` `"none"`, approved in the prompt, and then no timer turns it off: you have to. A channel turned on at the panel runs with whatever timer settings the 2230 already holds, which may be left from an earlier Beamfind call; Beamfind sets none for it until an approved `supply_set_live` does.
 - **Limits change only by editing the bench file** and restarting the service.
 - **The 2230's panel is locked while a session holds it** (REM), by design. Menu takes it back.

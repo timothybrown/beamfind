@@ -385,13 +385,14 @@ def strings(value) -> list[str]:
 
 def test_no_text_promises_power_up_off(unit_config):
     """The supply powers up with its outputs off only while its Output Recall setting
-    is off, and Beamfind can't read that setting (Instruments, 2026-12-13). So no
-    text says it always does: not the catalog, the driver's docstrings and comments,
-    its tools' descriptions and schemas, or the simulator's docstrings and comments
-    (its class docstring and its output_recall comment among them)."""
+    is off, and Beamfind can't read that setting (Instruments, 2026-12-13). Scan
+    the README, catalog, driver, simulator and tool descriptions and schemas
+    for unconditional promises about power-up."""
     promise = re.compile(r"always powers? up", re.IGNORECASE)
     texts = strings(json.loads(Keithley2230.catalog_path().read_text()))
     texts += [inspect.getsource(k2230), inspect.getsource(sim_k2230)]
+    readme = Path(__file__).resolve().parents[2] / "README.md"
+    texts += readme.read_text(encoding="utf-8").splitlines()
     for spec in Keithley2230(unit_config()).tool_specs("supply"):
         texts += [spec.title, spec.description]
         texts += strings(spec.input_model.model_json_schema())

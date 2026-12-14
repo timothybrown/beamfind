@@ -160,6 +160,22 @@ def write_executable(path, script):
     path.chmod(0o755)
 
 
+def test_the_udev_rule_covers_both_product_ids():
+    rules = (DEPLOY / "udev/70-beamfind.rules").read_text(encoding="utf-8")
+    lines = rules.splitlines()
+    rule_2230 = next(
+        line
+        for line in lines
+        if not line.lstrip().startswith("#")
+        and 'ATTRS{idVendor}=="05e6"' in line
+        and 'ATTRS{idProduct}=="2230"' in line
+    )
+    rule_2220 = rule_2230.replace(
+        'ATTRS{idProduct}=="2230"', 'ATTRS{idProduct}=="2220"'
+    )
+    assert rule_2220 in lines
+
+
 @pytest.fixture
 def bench_config(tmp_path):
     config = tmp_path / "bench.toml"

@@ -4,7 +4,7 @@
 # product ID, to group testgear with mode 0660, so the Beamfind service can open it
 # whether or not anyone is logged in at the machine's console. In order: the
 # Tektronix MSO2024B (0699:03a4), the Tektronix AFG2021 (0699:0349) and the
-# Keithley 2230-30-1 (05e6:2230).
+# Keithley 2230 (05e6:2230) and 2220 (05e6:2220) families.
 #
 # Install it as /etc/udev/rules.d/70-beamfind.rules, then reload the rules
 # (udevadm control --reload, then udevadm trigger) or replug the instruments.
@@ -19,3 +19,4 @@
 ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*", ATTRS{idVendor}=="0699", ATTRS{idProduct}=="03a4", GROUP="testgear", MODE="0660"
 ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*", ATTRS{idVendor}=="0699", ATTRS{idProduct}=="0349", GROUP="testgear", MODE="0660"
 ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*", ATTRS{idVendor}=="05e6", ATTRS{idProduct}=="2230", GROUP="testgear", MODE="0660"
+ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*", ATTRS{idVendor}=="05e6", ATTRS{idProduct}=="2220", GROUP="testgear", MODE="0660"
