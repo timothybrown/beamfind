@@ -13,6 +13,7 @@ new one. Every wait is on the worker's fake clock.
 
 import asyncio
 import errno
+import os
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -162,7 +163,7 @@ class Rig:
         def write(directory, value: str) -> None:
             if self.refuse_writes:
                 raise DiscoveryError(
-                    f"couldn't write {value} to {directory}/authorized: EACCES"
+                    f"couldn't write {value} to {directory.name}/authorized: EACCES"
                 )
             real_write(directory, value)
             self.events.append(("authorized", directory.name, value))
@@ -789,6 +790,100 @@ async def test_a_link_that_stays_unopenable_is_tried_once_per_call(make_rig):
     assert await rig.run(query("source.voltage")) == "5"
 
 
+async def test_a_failed_scan_without_a_baseline_never_counts_as_a_reset_link(
+    make_rig, monkeypatch
+):
+    """The connection's link couldn't be read as it opened, and the incident's scan
+    of the USB devices fails (which ``Path.glob`` reads as no devices at all):
+    nothing is re-authorized, and the device a later poll finds is taken as the
+    dead link, not a reset one. A power cycle still ends the quarantine."""
+    rig = make_rig()
+    with monkeypatch.context() as patch:
+
+        def unreadable(usb, usb_path):
+            raise OSError(errno.EIO, "a sysfs read failed")
+
+        patch.setattr(SysfsUsb, "device_at", unreadable)
+        await rig.initialize()
+    devices = rig.sysfs.root / "bus" / "usb" / "devices"
+    scandir = os.scandir
+
+    def fails_once(path):
+        if Path(path) == devices:
+            monkeypatch.setattr(os, "scandir", scandir)
+            raise OSError(errno.EIO, "the scan of the USB devices failed")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", fails_once)
+    mark = len(rig.events)
+    await rig.hang()
+    assert rig.writes() == []
+    assert rig.since(mark, "open", "send") == [("send", "VOLTAGE?")]
+    await rig.refused()
+    assert rig.since(mark, "open", "send") == [("send", "VOLTAGE?")]
+    rig.power_cycle(devnum=8)
+    assert await rig.run(query("source.voltage")) == "5"
+
+
+async def test_a_different_device_on_the_node_gets_nothing_sent(make_rig, monkeypatch):
+    """The node the probe opens turns out to belong to another instrument (a 2230
+    plugged in where the scope was): its IDs and serial aren't the scope's, so
+    nothing is sent to it."""
+    rig = make_rig()
+    rig.refuse_writes = True
+    await rig.initialize()
+    await rig.hang()
+    rig.power_cycle(devnum=8)
+    open_transport = rig.worker._open_transport
+    other = FakeScope([])
+
+    def another_device_on_the_node():
+        assert open_transport().devnum == 8
+        rig.sysfs.remove(0, USB_PATH)
+        rig.sysfs.add(0, USB_PATH, vid="05e6", pid="2230", serial="1234567", devnum=9)
+        return ScopeLink(other, 9, "KEITHLEY,MODEL 2230,1234567,1.0")
+
+    monkeypatch.setattr(rig.worker, "_open_transport", another_device_on_the_node)
+    refusal = await rig.refused()
+    assert [event for event in other.events if event[0] == "send"] == []
+    assert "05e6:2230" in str(refusal)
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "later-call"])
+async def test_a_drain_during_the_probes_open_sends_nothing(
+    make_rig, monkeypatch, inline
+):
+    rig = make_rig()
+    await rig.initialize()
+    if not inline:
+        rig.refuse_writes = True
+        await rig.hang()
+        rig.power_cycle(devnum=8)
+    open_transport = rig.worker._open_transport
+
+    def drained_during_the_open():
+        transport = open_transport()
+        open_link = transport.open
+
+        def open_then_drain():
+            open_link()
+            rig.worker.drain()
+
+        transport.open = open_then_drain
+        return transport
+
+    monkeypatch.setattr(rig.worker, "_open_transport", drained_during_the_open)
+    mark = len(rig.events)
+    if inline:
+        await rig.hang()
+        assert rig.writes() == [(USB_PATH, "0"), (USB_PATH, "1")]
+    else:
+        with pytest.raises(UnitUnavailable):
+            await rig.run(query("source.voltage"))
+    assert rig.since(mark, "send") == ([("send", "VOLTAGE?")] if inline else [])
+    assert rig.worker.draining and rig.worker.state.health is Health.QUARANTINED
+
+
 async def test_a_probe_whose_set_up_met_a_fault_doesnt_pass(make_rig):
     """The driver's on_connect swallows the ambiguous I/O it met and returns: the
     probe still fails, and the link counts as probed."""
@@ -875,6 +970,68 @@ async def test_a_failed_restore_keeps_the_reauthorization_pending(
         if record["type"] == "notice" and "notice" in record["detail"]
     ]
     assert any("next start-up" in notice for notice in notices)
+
+
+async def test_a_failed_check_after_the_pause_keeps_the_reauthorization_pending(
+    make_rig, monkeypatch
+):
+    """The identity check after the pause can't read the device, and writing 1 back
+    fails too: the device may still be deauthorized, so its start stays pending."""
+    rig = make_rig()
+    await rig.initialize()
+    write, read_at = discovery._write_authorized, discovery._read_at
+    ones = []
+
+    def ones_fail(directory, value):
+        if value == "1":
+            ones.append(value)
+            raise DiscoveryError(f"couldn't write 1 to {directory.name}: EACCES")
+        write(directory, value)
+
+    def second_check_fails(directory, name):
+        if rig.writes() == [(USB_PATH, "0")]:
+            raise OSError(errno.EIO, "the check after the pause couldn't read it")
+        return read_at(directory, name)
+
+    monkeypatch.setattr(discovery, "_write_authorized", ones_fail)
+    monkeypatch.setattr(discovery, "_read_at", second_check_fails)
+    error = await rig.hang()
+    assert ones == ["1"]
+    assert rig.sysfs.attribute(USB_PATH, "authorized") == "0"
+    assert rig.journal.reauthorize_pending("scope") is not None
+    assert "may still be deauthorized" in error.fault.tried
+
+
+async def test_a_start_up_that_cant_read_the_device_keeps_the_reauthorization_pending(
+    make_rig, monkeypatch
+):
+    """Start-up can't open the device's sysfs directory, so it couldn't try the
+    repair: the start stays pending for a later run, with a notice."""
+    rig = make_rig()
+    rig.journal.reauthorize_started(
+        "scope", usb_path=USB_PATH, vid="0699", pid="03a4", serial="C000000", devnum=7
+    )
+    rig.sysfs.set_attribute(USB_PATH, "authorized", "0")
+    rig.sysfs.remove_node(0, USB_PATH)
+    port = rig.sysfs.root / "bus" / "usb" / "devices" / USB_PATH
+    real_open = os.open
+
+    def fails_once(path, flags, *args, **kwargs):
+        if Path(path) == port and flags & os.O_DIRECTORY:
+            monkeypatch.setattr(os, "open", real_open)
+            raise OSError(errno.EIO, "the device's directory couldn't be opened")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", fails_once)
+    await rig.initialize()
+    assert rig.sysfs.attribute(USB_PATH, "authorized") == "0"
+    assert rig.journal.reauthorize_pending("scope") is not None
+    notices = [
+        record["detail"]["notice"]
+        for record in rig.journal.recent_audit(100)
+        if record["type"] == "notice" and "notice" in record["detail"]
+    ]
+    assert any("couldn't be finished" in notice for notice in notices)
 
 
 async def test_startup_finishes_a_reauthorization_with_new_ones_turned_off(make_rig):

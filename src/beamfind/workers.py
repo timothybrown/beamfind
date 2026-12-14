@@ -71,15 +71,16 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   start and end journaled, synced, so start-up can finish one a dead run left half
   done); and the worker waits up to ``REENUMERATION_WAIT_S`` for the link to be
   reset: a usbtmc node on the device, whose USB path and devnum aren't those of
-  the faulted connection (read as it opened), as after a replug or power cycle, or
-  which this incident's re-authorization completed on. A reset link gets one
-  probe (open, identify, on_connect), during the wait or at a later call, counted
-  against the link it actually opened; an open that fails sends nothing and isn't
-  one. Only an on_connect that completes with no fault makes the unit OK and ends
-  the incident. Nothing else reaches the device meanwhile: every call, bench_safe's
-  included, is refused unless it finds a reset link to probe, and a draining
-  worker probes nothing. For such a unit a wedge is a quarantine, and the texts
-  give the driver's ``quarantine_next_step``.
+  the faulted connection (read as it opened, or failing that, the first device
+  found), as after a replug or power cycle, or which this incident's
+  re-authorization completed on. A reset link gets one probe (open, identify,
+  on_connect), during the wait or at a later call, counted against the link it
+  actually opened, and only once that link reads as this unit's; an open that
+  fails sends nothing and isn't one. Only an on_connect that completes with no
+  fault makes the unit OK and ends the incident. Nothing else reaches the device
+  meanwhile: every call, bench_safe's included, is refused unless it finds a reset
+  link to probe, and a draining worker probes nothing. For such a unit a wedge is
+  a quarantine, and the texts give the driver's ``quarantine_next_step``.
 - **Transport faults** (Design 13) are reported in the error's notes and as its
   ``fault``: the unit, device node, USB path, command in flight, what recovery tried,
   the kernel's lines about the device and its hub, and the next step.
@@ -284,10 +285,10 @@ class QuarantineIncident:
     is on the device and either its USB path and devnum differ from ``device``'s,
     or ``reset_by_reauthorization``: this incident's re-authorization completed
     (identity checked before and after, 0 and 1 both written) on ``device``, and no
-    probe has used it yet. With no ``device`` known, only a device found after one
-    was gone (``device_gone``: the lookup as the incident began found none) counts;
-    after a failed lookup, nothing does. ``reauthorized`` says the incident made
-    its one attempt, and ``reauthorization`` how it went, in words. ``outcome`` is
+    probe has used it yet. With no ``device`` known, the first device a poll finds
+    is taken as the dead link, since it may be the hung one: only a later change
+    of USB path or devnum is a reset. ``reauthorized`` says the incident made its
+    one attempt, and ``reauthorization`` how it went, in words. ``outcome`` is
     where its recovery stands, in words, for the refusals and the notice."""
 
     id: int
@@ -297,7 +298,6 @@ class QuarantineIncident:
     outcome: str | None
     reset_by_reauthorization: bool = False
     reauthorization: str | None = None
-    device_gone: bool = False
 
 
 @dataclass(frozen=True)
@@ -3043,12 +3043,22 @@ class InstrumentWorker:
             device=faulted or found,
             reauthorized=False,
             outcome=None,
-            device_gone=faulted is None and found is None and failure is None,
         )
         if self._driver.reauthorize_on_quarantine:
             incident = self._reauthorize(incident, found, failure)
         self._set_incident(incident)
-        return self._incident_outcome(incident, self._wait_and_probe(incident, ctx))
+        return self._incident_outcome(incident, self._wait_and_probe(ctx))
+
+    def _is_mine(self, device: UsbDevice) -> bool:
+        """Whether ``device`` has this unit's USB IDs (its driver's vendor and one
+        of its product IDs) and the bench file's serial."""
+        vid = self._vid()
+        return (
+            vid is not None
+            and device.vid.lower() == vid.lower()
+            and device.pid.lower() in self._driver.pids()
+            and device.serial == self.unit.usb_serial
+        )
 
     def _vid(self) -> str | None:
         """The driver's USB vendor ID: None when it lists no USB IDs, as a driver
@@ -3174,9 +3184,7 @@ class InstrumentWorker:
                 e,
             )
 
-    def _wait_and_probe(
-        self, incident: QuarantineIncident, ctx: SequenceContext
-    ) -> str:
+    def _wait_and_probe(self, ctx: SequenceContext) -> str:
         """Wait up to ``REENUMERATION_WAIT_S`` on the worker's clock for a reset link,
         looking every ``REENUMERATION_POLL_S``, and probe it. A link whose open
         fails, before anything is sent, isn't probed: the wait looks again. A drain
@@ -3184,7 +3192,7 @@ class InstrumentWorker:
         happened, in words, the latest step of the incident's outcome."""
         if self._usb is None:
             text = "its USB link can't be watched without USB access"
-            self._incident_stands(incident, text)
+            self._incident_stands(self._current_incident(), text)
             return text
         end = self._clock() + REENUMERATION_WAIT_S
         unprobed: str | None = None
@@ -3197,7 +3205,7 @@ class InstrumentWorker:
                     " stopping"
                 )
                 break
-            device = self._reset_link(incident)
+            incident, device = self._reset_link()
             if device is not None:
                 probed, text = self._probe(incident, device, ctx)
                 if probed:
@@ -3214,34 +3222,53 @@ class InstrumentWorker:
                 )
                 break
             self._sleep(min(REENUMERATION_POLL_S, left))
-        self._incident_stands(incident, text)
+        self._incident_stands(self._current_incident(), text)
         return text
 
-    def _reset_link(self, incident: QuarantineIncident) -> UsbDevice | None:
-        """The unit's USB device, if its link is reset: a usbtmc node is on it, and
-        it is a reset link (``_is_reset``). None if the lookup fails."""
+    def _current_incident(self) -> QuarantineIncident:
+        """The incident under way, as last stored (``_set_incident``)."""
+        with self._lock:
+            incident = self._incident
+        assert incident is not None
+        return incident
+
+    def _reset_link(self) -> tuple[QuarantineIncident, UsbDevice | None]:
+        """The incident under way, and the unit's USB device if its link is reset:
+        a usbtmc node is on it, and it is a reset link (``_is_reset``); otherwise
+        None, as when the lookup fails. With no dead link known yet, the device
+        found is taken as it, and isn't reset."""
+        incident = self._current_incident()
         usb = self._usb
         device, _ = self._find_device()
         if usb is None or device is None:
-            return None
+            return incident, None
+        if incident.device is None:
+            incident = replace(incident, device=device)
+            self._set_incident(incident)
+            log.warning(
+                "%s: no dead link was known, so %s, the device found now, is taken as"
+                " it",
+                self.unit.name,
+                _link_text(device),
+            )
+            return incident, None
         try:
             if not usb.has_node(device):
-                return None
+                return incident, None
         except Exception as e:  # noqa: BLE001 - no node seen
             log.warning("%s: couldn't look for its usbtmc node: %s", self.unit.name, e)
-            return None
-        return device if self._is_reset(incident, device) else None
+            return incident, None
+        return incident, (device if self._is_reset(incident, device) else None)
 
     @staticmethod
     def _is_reset(incident: QuarantineIncident, device: UsbDevice) -> bool:
         """Whether ``device``'s link is a reset one (``QuarantineIncident``): its USB
         path and devnum aren't the dead link's, or this incident's
         re-authorization completed on the dead link and no probe has used it. With
-        no dead link known, only a device that was gone when the incident began
-        counts."""
+        no dead link known, nothing is."""
         dead = incident.device
         if dead is None:
-            return incident.device_gone
+            return False
         if _same_link(device, dead):
             return incident.reset_by_reauthorization and device == dead
         return True
@@ -3254,7 +3281,7 @@ class InstrumentWorker:
             draining = self.draining
         if incident is None or draining:
             return
-        device = self._reset_link(incident)
+        incident, device = self._reset_link()
         if device is None:
             return
         probed, text = self._probe(incident, device, ctx)
@@ -3270,14 +3297,16 @@ class InstrumentWorker:
         identify and on_connect. Returns whether it was probed, and what happened,
         in words.
 
-        It isn't probed, with nothing sent, if the worker is draining, if the open
-        fails (udev may not yet have given a new node to the bench group), or if the
-        link it opened, read as it opened, isn't a reset one (``device`` was
-        replugged meanwhile). Otherwise the probe counts against the link it opened:
-        only an on_connect that completes, with no fault met on the way, makes the
-        unit OK, under the new connection's generation, and ends the incident.
-        Anything else closes the connection and leaves the unit quarantined, with
-        that link counted as probed: only a new devnum gets the next probe. The item
+        It isn't probed, with nothing sent, if the worker is draining, before or
+        once the open returns; if the open fails (udev may not yet have given a new
+        node to the bench group); or if the link it opened, read as it opened, isn't
+        a reset one (``device`` was replugged meanwhile) or isn't this unit's (its
+        vendor, one of the driver's product IDs and the bench serial). Otherwise the
+        probe counts against the link it opened: only an on_connect that completes,
+        with no fault met on the way, makes the unit OK, under the new connection's
+        generation, and ends the incident. Anything else closes the connection and
+        leaves the unit quarantined, with that link counted as probed: only a new
+        devnum gets the next probe. The item
         it runs in (``ctx``) gets the outcome as a note."""
         with self._lock:
             draining = self.draining
@@ -3306,15 +3335,29 @@ class InstrumentWorker:
                 f"its reset USB link ({_link_text(device)}) couldn't be opened"
                 f" ({_describe(e)})"
             )
+        with self._lock:
+            draining = self.draining
         opened = self._link
-        if opened is None or not self._is_reset(incident, opened):
-            self._close()
-            which = (
-                "couldn't be read"
-                if opened is None
-                else f"is {_link_text(opened)}, which isn't a reset link"
+        if draining:
+            why = "the service began stopping as its reset USB link was opened"
+        elif opened is None:
+            why = "the USB link opened for its probe couldn't be read"
+        elif not self._is_mine(opened):
+            why = (
+                f"the USB link opened for its probe ({_link_text(opened)}) is another"
+                f" device's: {opened.vid}:{opened.pid}, serial {opened.serial!r}"
             )
-            return False, f"the USB link opened for its probe {which}"
+        elif not self._is_reset(incident, opened):
+            why = (
+                f"the USB link opened for its probe is {_link_text(opened)}, which"
+                " isn't a reset link"
+            )
+        else:
+            why = None
+        if why is not None:
+            self._close()
+            return False, why
+        assert opened is not None
         link = _link_text(opened)
         try:
             pctx.deadline += self._startup_wait()
@@ -3346,12 +3389,7 @@ class InstrumentWorker:
             )
             ctx.note(f"{self.unit.name} stays quarantined: {latest}")
             self._incident_stands(
-                replace(
-                    incident,
-                    device=opened,
-                    reset_by_reauthorization=False,
-                    device_gone=False,
-                ),
+                replace(incident, device=opened, reset_by_reauthorization=False),
                 latest,
             )
             return True, latest
@@ -3414,8 +3452,8 @@ class InstrumentWorker:
         with the device deauthorized, so write 1 to its ``authorized`` file again,
         if the device there is still the one journaled and is this unit's. Its end
         is journaled then, so this happens once; but if the 1 couldn't be written,
-        the start stays pending for the next start-up. Without USB access it is left
-        for a run with it."""
+        or the device couldn't even be read to try, the start stays pending for the
+        next start-up. Without USB access it is left for a run with it."""
         name = self.unit.name
         try:
             pending = self._journal.reauthorize_pending(name)
@@ -3442,14 +3480,7 @@ class InstrumentWorker:
             serial=pending["serial"],
             devnum=pending["devnum"],
         )
-        vid = self._vid()
-        mine = (
-            vid is not None
-            and device.vid.lower() == vid.lower()
-            and device.pid.lower() in self._driver.pids()
-            and device.serial == self.unit.usb_serial
-        )
-        if not mine:
+        if not self._is_mine(device):
             result = (
                 f"not finished at start-up: the device it names ({device.usb_path}) has"
                 f" IDs {device.vid}:{device.pid} and serial {device.serial!r}, which"
@@ -3458,15 +3489,14 @@ class InstrumentWorker:
         else:
             try:
                 self._usb.authorize(device)
-            except Exception as e:  # noqa: BLE001 - reported
-                if getattr(e, "deauthorized", False):
-                    self._journal_notice(
-                        "A re-authorization an earlier run left half done couldn't be"
-                        f" finished at start-up: {e}; its start stays in the journal,"
-                        " so the next start-up writes 1 again"
-                    )
+            except DiscoveryError as e:
+                if e.deauthorized:
+                    self._keep_pending(str(e))
                     return
                 result = f"not finished at start-up: {e}"
+            except Exception as e:  # noqa: BLE001 - it couldn't try: kept pending
+                self._keep_pending(_describe(e))
+                return
             else:
                 result = (
                     f"finished at start-up: 1 written to the authorized file of its USB"
@@ -3475,6 +3505,16 @@ class InstrumentWorker:
         self._end_reauthorization(result)
         self._journal_notice(
             f"A re-authorization an earlier run left half done was {result}"
+        )
+
+    def _keep_pending(self, why: str) -> None:
+        """A start-up couldn't finish a re-authorization an earlier run left half
+        done, and the device may still be deauthorized: its start stays pending in
+        the journal, for a later start-up."""
+        self._journal_notice(
+            "A re-authorization an earlier run left half done couldn't be finished at"
+            f" start-up: {why}; its start stays in the journal, so the next start-up"
+            " tries again"
         )
 
     def _fault(
