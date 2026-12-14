@@ -36,8 +36,6 @@ FIXTURES = Path(__file__).with_name("fixtures")
 
 ENABLE7 = "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle7"
 NO_COLON = "[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]"
-# The headers the scope's typed tools use, until the catalog (Task 10) lists them.
-TYPED_TOOLS_HEADERS = ["ACQuire:STATE", "WAVFrm?", "HARDCopy", "SET?", "TRIGger:STATE?"]
 
 
 def fixture(name: str) -> str:
@@ -164,7 +162,11 @@ def test_tek_group_tables_parse_synthetic_tables():
 
 
 def test_tek_index_has_the_typed_tools_headers():
-    assert set(TYPED_TOOLS_HEADERS) <= set(headers(index_entries(TEK)))
+    # Every header the scope's catalog uses, the typed tools' and the refusals'.
+    catalog = json.loads((CATALOGS / f"{TEK}.json").read_text(encoding="utf-8"))
+    used = {entry["header"] for entry in catalog["entries"]}
+    assert {"ACQuire:STATE", "WAVFrm?", "HARDCopy", "SET?", "TRIGger:STATE?"} <= used
+    assert used <= set(headers(index_entries(TEK)))
 
 
 @pytest.mark.parametrize("model", INDEXED)

@@ -1,0 +1,1275 @@
+{
+  "model": "tek_mso2000",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "predicates": [],
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2-172",
+      "group": "Miscellaneous",
+      "description": "Reads the identity: maker, model, serial number, and the firmware after FV: (v1.56 on the bench). Query only.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "common.esr",
+      "header": "*ESR?",
+      "page": "2-147",
+      "group": "Status and Error",
+      "description": "Reads the Standard Event Status Register, which clears it (NR1). Query only. The worker reads it after each call: a read that clears isn't passive.",
+      "pattern": "*ESR",
+      "query": {
+        "wire": "*ESR?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "events.all",
+      "header": "ALLEv?",
+      "page": "2-67",
+      "group": "Status and Error",
+      "description": "Reads and removes every queued event as code and message pairs; an empty queue reads 0,\"No events to report - queue empty\". Query only.",
+      "pattern": "ALLEv",
+      "query": {
+        "wire": "ALLEv?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 4096,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "sent or read only by the worker"
+      }
+    },
+    {
+      "id": "header",
+      "header": "HEADer",
+      "page": "2-166",
+      "group": "Miscellaneous",
+      "description": "Turns response headers on or off, or reads the setting (0 on the bench). Replies to common commands never carry one.",
+      "pattern": "HEADer",
+      "set": {
+        "wire": "HEADer",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["ON", "OFF"]}],
+        "internal": "the server keeps response headers off, setting them at the start of every sequence"
+      },
+      "query": {
+        "wire": "HEADer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "the server keeps response headers off, setting them at the start of every sequence"
+      }
+    },
+    {
+      "id": "lock",
+      "header": "LOCk",
+      "page": "2-172",
+      "group": "Miscellaneous",
+      "description": "Locks or unlocks every front-panel control, or reads the lock (NON on the bench). The panel itself has no control for it.",
+      "pattern": "LOCk",
+      "set": {
+        "wire": "LOCk",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "state", "type": "enum", "values": ["ALL", "NONe"]}],
+        "refused": "LOCk ALL disables every front-panel control, and nothing on the panel can undo it (p. 2-172); the server unlocks a locked panel itself"
+      },
+      "query": {
+        "wire": "LOCk?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "the server reads the panel lock at connect and unlocks a locked panel"
+      }
+    },
+    {
+      "id": "unlock",
+      "header": "UNLock",
+      "page": "2-348",
+      "group": "Miscellaneous",
+      "description": "Unlocks every front-panel control, as LOCk NONe does. No query form.",
+      "pattern": "UNLock",
+      "set": {
+        "wire": "UNLock",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["ALL"]}],
+        "internal": "the server reads the panel lock at connect and unlocks a locked panel"
+      }
+    },
+    {
+      "id": "acquire.state",
+      "header": "ACQuire:STATE",
+      "page": "2-61",
+      "group": "Acquisition",
+      "description": "Starts (RUN) or stops (STOP) acquisition, or reads it (1 or 0). RUN during a single sequence restarts it and drops what it had.",
+      "pattern": "ACQuire:STATE",
+      "set": {
+        "wire": "ACQuire:STATE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["RUN", "STOP"]}],
+        "internal": "use scope_configure (run), scope_capture or scope_arm"
+      },
+      "query": {
+        "wire": "ACQuire:STATE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "use scope_status"
+      }
+    },
+    {
+      "id": "acquire.stopafter",
+      "header": "ACQuire:STOPAfter",
+      "page": "2-63",
+      "group": "Acquisition",
+      "description": "Makes the next RUN continuous (RUNSTop) or a single sequence (SEQuence), or reads it (RUNST on the bench).",
+      "pattern": "ACQuire:STOPAfter",
+      "set": {
+        "wire": "ACQuire:STOPAfter",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["RUNSTop", "SEQuence"]}],
+        "internal": "use scope_configure (run), scope_capture or scope_arm"
+      },
+      "query": {
+        "wire": "ACQuire:STOPAfter?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "only the capture tools read it, in their own sequences"
+      }
+    },
+    {
+      "id": "acquire.mode",
+      "header": "ACQuire:MODe",
+      "page": "2-59",
+      "group": "Acquisition",
+      "description": "Sets or reads the acquisition mode: SAMple, or AVErage over ACQuire:NUMAVg acquisitions (SAM on the bench).",
+      "pattern": "ACQuire:MODe",
+      "set": {
+        "wire": "ACQuire:MODe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["SAMple", "AVErage"]}]
+      },
+      "query": {
+        "wire": "ACQuire:MODe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "acquire.numavg",
+      "header": "ACQuire:NUMAVg",
+      "page": "2-61",
+      "group": "Acquisition",
+      "description": "Sets or reads how many acquisitions an average takes: a power of two from 2 to 512.",
+      "pattern": "ACQuire:NUMAVg",
+      "set": {
+        "wire": "ACQuire:NUMAVg",
+        "effect": "CONFIGURE",
+        "args": [{"name": "count", "type": "int", "min": 2, "max": 512}]
+      },
+      "query": {
+        "wire": "ACQuire:NUMAVg?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "acquire.numacq",
+      "header": "ACQuire:NUMACq?",
+      "page": "2-60",
+      "group": "Acquisition",
+      "description": "Reads the acquisition count. On the bench a Single zeroed it at its start, and settings changed while stopped could zero it. Query only.",
+      "pattern": "ACQuire:NUMACq",
+      "query": {
+        "wire": "ACQuire:NUMACq?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "use scope_status"
+      }
+    },
+    {
+      "id": "trigger.state",
+      "header": "TRIGger:STATE?",
+      "page": "2-347",
+      "group": "Trigger",
+      "description": "Reads the trigger state: one of ARMED, READY, TRIGGER, SAVE or AUTO (the bench also read SAV and TRIG). Query only.",
+      "pattern": "TRIGger:STATE",
+      "query": {
+        "wire": "TRIGger:STATE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "use scope_status"
+      }
+    },
+    {
+      "id": "trigger.force",
+      "header": "TRIGger",
+      "page": "2-294",
+      "group": "Trigger",
+      "description": "TRIGger FORCe makes the scope trigger. The manual has it act only in READY; on the bench one sent while ARMED acted once the fill ended.",
+      "pattern": "TRIGger",
+      "set": {
+        "wire": "TRIGger",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["FORCe"]}],
+        "internal": "scope_capture and scope_fetch force a trigger when asked (if_no_trigger)"
+      }
+    },
+    {
+      "id": "trigger.type",
+      "header": "TRIGger:A:TYPe",
+      "page": "2-341",
+      "group": "Trigger",
+      "description": "Sets or reads the A trigger type. The catalog sets EDGe only; a read reports any type set at the panel (EDG on the bench).",
+      "pattern": "TRIGger:A:TYPe",
+      "set": {
+        "wire": "TRIGger:A:TYPe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["EDGe"]}]
+      },
+      "query": {
+        "wire": "TRIGger:A:TYPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "trigger.mode",
+      "header": "TRIGger:A:MODe",
+      "page": "2-326",
+      "group": "Trigger",
+      "description": "Sets or reads the A trigger mode: AUTO triggers by itself when no trigger comes in time, NORMal waits for one.",
+      "pattern": "TRIGger:A:MODe",
+      "set": {
+        "wire": "TRIGger:A:MODe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["AUTO", "NORMal"]}]
+      },
+      "query": {
+        "wire": "TRIGger:A:MODe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger:A:EDGE:SOUrce",
+      "page": "2-314",
+      "group": "Trigger",
+      "description": "Sets or reads the edge trigger source: CH1 to CH4 or LINE. AUX isn't offered: no bench scope has an AUX input, so its level query can't be verified.",
+      "pattern": "TRIGger:A:EDGE:SOUrce",
+      "set": {
+        "wire": "TRIGger:A:EDGE:SOUrce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": ["CH1", "CH2", "CH3", "CH4", "LINE"]
+          }
+        ]
+      },
+      "query": {
+        "wire": "TRIGger:A:EDGE:SOUrce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "trigger.slope",
+      "header": "TRIGger:A:EDGE:SLOpe",
+      "page": "2-314",
+      "group": "Trigger",
+      "description": "Sets or reads the edge trigger slope: RISe or FALL (RIS on the bench).",
+      "pattern": "TRIGger:A:EDGE:SLOpe",
+      "set": {
+        "wire": "TRIGger:A:EDGE:SLOpe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "slope", "type": "enum", "values": ["RISe", "FALL"]}]
+      },
+      "query": {
+        "wire": "TRIGger:A:EDGE:SLOpe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "trigger.level",
+      "header": "TRIGger:A:LEVel:CH<x>",
+      "page": "2-317",
+      "group": "Trigger",
+      "description": "Sets or reads the A trigger level for channel <x> in volts; each channel keeps its own. Plain numbers only, not TTL or ECL.",
+      "pattern": "TRIGger:A:LEVel:CH<x>",
+      "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "TRIGger:A:LEVel:CH{x}",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "nr3": true}]
+      },
+      "query": {
+        "wire": "TRIGger:A:LEVel:CH{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "trigger.holdoff",
+      "header": "TRIGger:A:HOLDoff:TIMe",
+      "page": "2-315",
+      "group": "Trigger",
+      "description": "Sets or reads the A trigger holdoff in seconds: 20 ns to 8 s.",
+      "pattern": "TRIGger:A:HOLDoff:TIMe",
+      "set": {
+        "wire": "TRIGger:A:HOLDoff:TIMe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "min": 2e-08,
+            "max": 8.0,
+            "nr3": true
+          }
+        ]
+      },
+      "query": {
+        "wire": "TRIGger:A:HOLDoff:TIMe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "select",
+      "header": "SELect:CH<x>",
+      "page": "2-285",
+      "group": "Vertical",
+      "description": "Turns channel <x> on or off, or reads it (0 or 1). The manual says it resets the acquisition; on the bench, ON while stopped kept the record, zeroing NUMACq.",
+      "pattern": "SELect:CH<x>",
+      "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "SELect:CH{x}",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["ON", "OFF"]}]
+      },
+      "query": {
+        "wire": "SELect:CH{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "channel.scale",
+      "header": "CH<x>:SCAle",
+      "page": "2-108",
+      "group": "Vertical",
+      "description": "Sets or reads channel <x>'s volts per division; the scope keeps three significant digits.",
+      "pattern": "CH<x>:SCAle",
+      "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "CH{x}:SCAle",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts_per_div", "type": "number", "unit": "V", "nr3": true}]
+      },
+      "query": {
+        "wire": "CH{x}:SCAle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "channel.offset",
+      "header": "CH<x>:OFFSet",
+      "page": "2-102",
+      "group": "Vertical",
+      "description": "Sets or reads channel <x>'s offset in volts. At 1x the range is +/-1 V for 2 to 200 mV/div, and +/-25 V for 202 mV to 5 V/div.",
+      "pattern": "CH<x>:OFFSet",
+      "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "CH{x}:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "nr3": true}]
+      },
+      "query": {
+        "wire": "CH{x}:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "channel.coupling",
+      "header": "CH<x>:COUPling",
+      "page": "2-99",
+      "group": "Vertical",
+      "description": "Sets or reads channel <x>'s input coupling: AC, DC or GND, which shows a flat line at ground.",
+      "pattern": "CH<x>:COUPling",
+      "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "CH{x}:COUPling",
+        "effect": "CONFIGURE",
+        "args": [{"name": "coupling", "type": "enum", "values": ["AC", "DC", "GND"]}]
+      },
+      "query": {
+        "wire": "CH{x}:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "channel.gain",
+      "header": "CH<x>:PRObe:GAIN",
+      "page": "2-105",
+      "group": "Vertical",
+      "description": "Sets or reads channel <x>'s probe gain, output over input: 0.1 for a 10x probe, so the probe ratio is its inverse.",
+      "pattern": "CH<x>:PRObe:GAIN",
+      "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "CH{x}:PRObe:GAIN",
+        "effect": "CONFIGURE",
+        "args": [{"name": "gain", "type": "number", "nr3": true}]
+      },
+      "query": {
+        "wire": "CH{x}:PRObe:GAIN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "channel.probe_type",
+      "header": "CH<x>:PRObe:ID:TYPE?",
+      "page": "2-107",
+      "group": "Vertical",
+      "description": "Reads the type of probe on channel <x>. With BNC cables and no probes, every channel read \"No Probe Detected\" on the bench. Query only.",
+      "pattern": "CH<x>:PRObe:ID:TYPE",
+      "infixes": {"x": [1, 4]},
+      "query": {
+        "wire": "CH{x}:PRObe:ID:TYPE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "channel.bandwidth",
+      "header": "CH<x>:BANdwidth",
+      "page": "2-99",
+      "group": "Vertical",
+      "description": "Limits channel <x> to 20 MHz (TWEnty) or not at all (FULl); the query reads a frequency, such as 20.0000E+6 on the bench.",
+      "pattern": "CH<x>:BANdwidth",
+      "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "CH{x}:BANdwidth",
+        "effect": "CONFIGURE",
+        "args": [{"name": "limit", "type": "enum", "values": ["TWEnty", "FULl"]}]
+      },
+      "query": {
+        "wire": "CH{x}:BANdwidth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "horizontal.scale",
+      "header": "HORizontal:SCAle",
+      "page": "2-170",
+      "group": "Horizontal",
+      "description": "Sets or reads the time per division in seconds; the range, 2 ns to 100 s, varies by model.",
+      "pattern": "HORizontal:SCAle",
+      "set": {
+        "wire": "HORizontal:SCAle",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "seconds_per_div", "type": "number", "unit": "s", "nr3": true}
+        ]
+      },
+      "query": {
+        "wire": "HORizontal:SCAle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "horizontal.delay_mode",
+      "header": "HORizontal:DELay:MODe",
+      "page": "2-167",
+      "group": "Horizontal",
+      "description": "Turns horizontal delay on or off, or reads it (0 or 1). When on, HORizontal:DELay:TIMe places the waveform.",
+      "pattern": "HORizontal:DELay:MODe",
+      "set": {
+        "wire": "HORizontal:DELay:MODe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["ON", "OFF"]}]
+      },
+      "query": {
+        "wire": "HORizontal:DELay:MODe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "horizontal.delay",
+      "header": "HORizontal:DELay:TIMe",
+      "page": "2-168",
+      "group": "Horizontal",
+      "description": "Sets or reads the horizontal delay in seconds.",
+      "pattern": "HORizontal:DELay:TIMe",
+      "set": {
+        "wire": "HORizontal:DELay:TIMe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "nr3": true}]
+      },
+      "query": {
+        "wire": "HORizontal:DELay:TIMe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "horizontal.record",
+      "header": "HORizontal:RECOrdlength",
+      "page": "2-169",
+      "group": "Horizontal",
+      "description": "Sets the record length, 100000 or 1000000 points. The query reads the actual length, which can be longer: 125000 for 100000 on the bench.",
+      "pattern": "HORizontal:RECOrdlength",
+      "set": {
+        "wire": "HORizontal:RECOrdlength",
+        "effect": "CONFIGURE",
+        "args": [{"name": "points", "type": "enum", "values": ["100000", "1000000"]}]
+      },
+      "query": {
+        "wire": "HORizontal:RECOrdlength?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "data.source",
+      "header": "DATa:SOUrce",
+      "page": "2-129",
+      "group": "Waveform Transfer",
+      "description": "Sets or reads the waveform a transfer sends: CH1 to CH4 here. On the bench, a WFMOutpre query for a channel that was off hung the link.",
+      "pattern": "DATa:SOUrce",
+      "set": {
+        "wire": "DATa:SOUrce",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "source", "type": "channel", "values": ["CH1", "CH2", "CH3", "CH4"]}
+        ],
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      },
+      "query": {
+        "wire": "DATa:SOUrce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "data.composition",
+      "header": "DATa:COMPosition",
+      "page": "2-126",
+      "group": "Waveform Transfer",
+      "description": "Sets or reads the data a transfer returns: COMPOSITE_YT (sample data) or SINGULAR_YT (16-bit averaged data).",
+      "pattern": "DATa:COMPosition",
+      "set": {
+        "wire": "DATa:COMPosition",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "composition",
+            "type": "enum",
+            "values": ["COMPOSITE_YT", "SINGULAR_YT"]
+          }
+        ],
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      },
+      "query": {
+        "wire": "DATa:COMPosition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "data.available",
+      "header": "DATa:COMPosition:AVAILable?",
+      "page": "2-126",
+      "group": "Waveform Transfer",
+      "description": "Lists the data types the current settings can return, such as COMPOSITE_YT,COMPOSITE_ENV on the bench. Query only.",
+      "pattern": "DATa:COMPosition:AVAILable",
+      "query": {
+        "wire": "DATa:COMPosition:AVAILable?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "data.resolution",
+      "header": "DATa:RESOlution",
+      "page": "2-129",
+      "group": "Waveform Transfer",
+      "description": "Makes transfers send the full acquired record (FULL), not a reduced one.",
+      "pattern": "DATa:RESOlution",
+      "set": {
+        "wire": "DATa:RESOlution",
+        "effect": "CONFIGURE",
+        "args": [{"name": "resolution", "type": "enum", "values": ["FULL"]}],
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "data.encoding",
+      "header": "DATa:ENCdg",
+      "page": "2-127",
+      "group": "Waveform Transfer",
+      "description": "Sets the transfer encoding: RIBinary is signed integers, most significant byte first.",
+      "pattern": "DATa:ENCdg",
+      "set": {
+        "wire": "DATa:ENCdg",
+        "effect": "CONFIGURE",
+        "args": [{"name": "encoding", "type": "enum", "values": ["RIBinary"]}],
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "data.width",
+      "header": "DATa:WIDth",
+      "page": "2-133",
+      "group": "Waveform Transfer",
+      "description": "Sets the bytes per transferred point: 1 or 2.",
+      "pattern": "DATa:WIDth",
+      "set": {
+        "wire": "DATa:WIDth",
+        "effect": "CONFIGURE",
+        "args": [{"name": "bytes", "type": "enum", "values": ["1", "2"]}],
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "data.start",
+      "header": "DATa:STARt",
+      "page": "2-131",
+      "group": "Waveform Transfer",
+      "description": "Sets the first point a transfer sends, counting from 1.",
+      "pattern": "DATa:STARt",
+      "set": {
+        "wire": "DATa:STARt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "point", "type": "int", "min": 1}],
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "data.stop",
+      "header": "DATa:STOP",
+      "page": "2-132",
+      "group": "Waveform Transfer",
+      "description": "Sets the last point a transfer sends. Past the record's end it sends the whole record (bench: 2,000,000 asked, 1,250,000 sent).",
+      "pattern": "DATa:STOP",
+      "set": {
+        "wire": "DATa:STOP",
+        "effect": "CONFIGURE",
+        "args": [{"name": "point", "type": "int", "min": 1}],
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "waveform",
+      "header": "WAVFrm?",
+      "page": "2-352",
+      "group": "Waveform Transfer",
+      "description": "Reads the DATa:SOUrce waveform's preamble, then its curve as a definite-length block. Query only.",
+      "pattern": "WAVFrm",
+      "query": {
+        "wire": "WAVFrm?",
+        "effect": "PASSIVE",
+        "reply": "binary",
+        "max_bytes": 2700000,
+        "deadline_s": 30.0,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "wfm.record",
+      "header": "WFMOutpre:RECOrdlength?",
+      "page": "2-369",
+      "group": "Waveform Transfer",
+      "description": "Reads the record length of the DATa:SOUrce waveform. Query only.",
+      "pattern": "WFMOutpre:RECOrdlength",
+      "query": {
+        "wire": "WFMOutpre:RECOrdlength?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "wfm.filter",
+      "header": "WFMOutpre:FILTERFreq?",
+      "page": "2-367",
+      "group": "Waveform Transfer",
+      "description": "Reads the FilterVu frequency applied to the DATa:SOUrce waveform at the current DATa:RESOlution. Query only.",
+      "pattern": "WFMOutpre:FILTERFreq",
+      "query": {
+        "wire": "WFMOutpre:FILTERFreq?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+      }
+    },
+    {
+      "id": "setup.read",
+      "header": "SET?",
+      "page": "2-288",
+      "group": "Miscellaneous",
+      "description": "Reads the settings as a learn string. On v1.56 it starts with *RST, has no :SET prefix and is about 9.1 kB (bench). Query only.",
+      "pattern": "SET",
+      "query": {
+        "wire": "SET?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 65536,
+        "deadline_s": 15.0,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "use scope_setup_snapshot"
+      }
+    },
+    {
+      "id": "setup.restore",
+      "header": "*RST",
+      "page": "2-234",
+      "group": "Status and Error",
+      "description": "Sends a learn string back as one message, as SET? wrote it, so it starts with *RST. On its own, *RST resets the settings and isn't sent.",
+      "pattern": "*RST",
+      "set": {
+        "wire": "*RST",
+        "effect": "CONFIGURE",
+        "args": [{"name": "text", "type": "string", "max_len": 65536}],
+        "raw": true,
+        "internal": "use scope_setup_restore: it sends only a checked learn string from its own store"
+      }
+    },
+    {
+      "id": "image.format",
+      "header": "SAVe:IMAGe:FILEFormat",
+      "page": "2-236",
+      "group": "Save and Recall",
+      "description": "Sets or reads the screen image format: PNG, BMP or TIFf. HARDCopy START sends the screen in it.",
+      "pattern": "SAVe:IMAGe:FILEFormat",
+      "set": {
+        "wire": "SAVe:IMAGe:FILEFormat",
+        "effect": "CONFIGURE",
+        "args": [{"name": "format", "type": "enum", "values": ["PNG", "BMP", "TIFf"]}],
+        "internal": "use scope_screenshot"
+      },
+      "query": {
+        "wire": "SAVe:IMAGe:FILEFormat?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "use scope_screenshot"
+      }
+    },
+    {
+      "id": "image.inksaver",
+      "header": "HARDCopy:INKSaver",
+      "page": "2-165",
+      "group": "Hard Copy",
+      "description": "Turns the ink saver on or off, or reads it (1 or 0 on the bench); when on, screen images have a white background.",
+      "pattern": "HARDCopy:INKSaver",
+      "set": {
+        "wire": "HARDCopy:INKSaver",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["ON", "OFF"]}],
+        "internal": "use scope_screenshot"
+      },
+      "query": {
+        "wire": "HARDCopy:INKSaver?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "use scope_screenshot"
+      }
+    },
+    {
+      "id": "image.capture",
+      "header": "HARDCopy",
+      "page": "2-164",
+      "group": "Hard Copy",
+      "description": "HARDCopy START sends the screen in the SAVe:IMAGe:FILEFormat format. On the bench a PNG came back bare, with no block header, and a final LF.",
+      "pattern": "HARDCopy",
+      "set": {
+        "wire": "HARDCopy",
+        "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["START"]}],
+        "reply": "binary",
+        "max_bytes": 1048576,
+        "deadline_s": 10.0,
+        "verified_on_bench": "2026-12-13 fw v1.56",
+        "internal": "use scope_screenshot"
+      }
+    },
+    {
+      "id": "teksecure",
+      "header": "TEKSecure",
+      "page": "2-291",
+      "group": "Miscellaneous",
+      "description": "Erases every stored waveform and setup, overwriting what was saved.",
+      "pattern": "TEKSecure",
+      "refused": "it erases the scope's saved setups and waveforms: Beamfind never sends it"
+    },
+    {
+      "id": "usbdevice.configure",
+      "header": "USBDevice:CONFigure",
+      "page": "2-349",
+      "group": "PictBridge",
+      "description": "Sets the rear USB port's role: disabled, an image device for PictBridge printers (IMAge), or USBTMC.",
+      "pattern": "USBDevice:CONFigure",
+      "refused": "any role but USBTMC would cut the USB link Beamfind reaches the scope over"
+    },
+    {
+      "id": "probe.command",
+      "header": "CH<x>:PRObe:COMMAND",
+      "page": "2-104",
+      "group": "Vertical",
+      "description": "Sends a setting, as two strings, to an active probe on channel <x>; the manual's example turns a probe's output on.",
+      "pattern": "CH<x>:PRObe:COMMAND",
+      "infixes": {"x": [1, 4]},
+      "refused": "probe commands act on the probe itself and could energize what it touches: Beamfind never sends them"
+    },
+    {
+      "id": "auxin.probe.command",
+      "header": "AUXin:PRObe:COMMAND",
+      "page": "2-69",
+      "group": "Vertical",
+      "description": "Sends a setting, as two strings, to an active probe on the Aux input, as CH<x>:PRObe:COMMAND does.",
+      "pattern": "AUXin:PRObe:COMMAND",
+      "refused": "probe commands act on the probe itself and could energize what it touches: Beamfind never sends them"
+    },
+    {
+      "id": "probe.degauss",
+      "header": "CH<x>:PRObe:DEGAUss",
+      "page": "2-104",
+      "group": "Vertical",
+      "description": "Degausses and zeroes a TekVPI current probe on channel <x>.",
+      "pattern": "CH<x>:PRObe:DEGAUss",
+      "infixes": {"x": [1, 4]},
+      "refused": "probe commands act on the probe itself and could energize what it touches: Beamfind never sends them"
+    },
+    {
+      "id": "probe.autozero",
+      "header": "CH<x>:PRObe:AUTOZero",
+      "page": "2-103",
+      "group": "Vertical",
+      "description": "Zeroes a TekVPI probe on channel <x>.",
+      "pattern": "CH<x>:PRObe:AUTOZero",
+      "infixes": {"x": [1, 4]},
+      "refused": "probe commands act on the probe itself and could energize what it touches: Beamfind never sends them"
+    },
+    {
+      "id": "probe.signal",
+      "header": "CH<x>:PRObe:SIGnal",
+      "page": "2-107",
+      "group": "Vertical",
+      "description": "Sets or reads the input bypass, BYPass or PASS, of a TekVPI probe on channel <x> that has one.",
+      "pattern": "CH<x>:PRObe:SIGnal",
+      "infixes": {"x": [1, 4]},
+      "refused": "probe commands act on the probe itself and could energize what it touches: Beamfind never sends them"
+    },
+    {
+      "id": "common.opc",
+      "header": "*OPC",
+      "page": "2-220",
+      "group": "Status and Error",
+      "description": "*OPC sets the operation-complete bit once pending operations end; *OPC? answers 1, but only then.",
+      "pattern": "*OPC",
+      "refused": "*OPC? answers only once pending operations end, which can outlast a read deadline; *OPC changes the event status the worker reads"
+    },
+    {
+      "id": "common.wai",
+      "header": "*WAI",
+      "page": "2-352",
+      "group": "Status and Error",
+      "description": "Holds every later command until pending operations end.",
+      "pattern": "*WAI",
+      "refused": "it holds every later command, so their replies could miss their deadlines"
+    },
+    {
+      "id": "common.cal",
+      "header": "*CAL?",
+      "page": "2-95",
+      "group": "Calibration and Diagnostic",
+      "description": "Runs a self-calibration, which can take minutes with no other command run meanwhile, then answers 0 or 1.",
+      "pattern": "*CAL",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "calibrate.factory",
+      "header": "CALibrate:FACtory",
+      "page": "2-95",
+      "group": "Calibration and Diagnostic",
+      "description": "Starts, steps and stops the factory calibration.",
+      "pattern": "CALibrate:FACtory",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "calibrate.factory.status",
+      "header": "CALibrate:FACtory:STATus?",
+      "page": "2-96",
+      "group": "Calibration and Diagnostic",
+      "description": "Reads the factory calibration status kept in nonvolatile memory.",
+      "pattern": "CALibrate:FACtory:STATus",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "calibrate.internal",
+      "header": "CALibrate:INTERNal",
+      "page": "2-96",
+      "group": "Calibration and Diagnostic",
+      "description": "Begins a signal path compensation.",
+      "pattern": "CALibrate:INTERNal",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "calibrate.internal.start",
+      "header": "CALibrate:INTERNal:STARt",
+      "page": "2-96",
+      "group": "Calibration and Diagnostic",
+      "description": "Begins the scope's own signal path calibration.",
+      "pattern": "CALibrate:INTERNal:STARt",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "calibrate.internal.status",
+      "header": "CALibrate:INTERNal:STATus?",
+      "page": "2-97",
+      "group": "Calibration and Diagnostic",
+      "description": "Reads the status of the last signal path calibration.",
+      "pattern": "CALibrate:INTERNal:STATus",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "calibrate.results",
+      "header": "CALibrate:RESults?",
+      "page": "2-97",
+      "group": "Calibration and Diagnostic",
+      "description": "Reads the internal and factory calibration status without calibrating.",
+      "pattern": "CALibrate:RESults",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "calibrate.results.factory",
+      "header": "CALibrate:RESults:FACtory?",
+      "page": "2-98",
+      "group": "Calibration and Diagnostic",
+      "description": "Reads the internal and factory calibration status without calibrating, as CALibrate:RESults? does.",
+      "pattern": "CALibrate:RESults:FACtory",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "calibrate.results.spc",
+      "header": "CALibrate:RESults:SPC?",
+      "page": "2-98",
+      "group": "Calibration and Diagnostic",
+      "description": "Reads the signal path calibration's status without starting one.",
+      "pattern": "CALibrate:RESults:SPC",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "calibrate.temperature",
+      "header": "CALibrate:TEMPerature?",
+      "page": "2-98",
+      "group": "Calibration and Diagnostic",
+      "description": "Always reads 0: this family doesn't record its temperature.",
+      "pattern": "CALibrate:TEMPerature",
+      "refused": "calibration is never run or read from here"
+    },
+    {
+      "id": "filesystem.format",
+      "header": "FILESystem:FORMat",
+      "page": "2-157",
+      "group": "File System",
+      "description": "Formats a storage drive, losing everything on it.",
+      "pattern": "FILESystem:FORMat",
+      "refused": "it erases a storage drive"
+    },
+    {
+      "id": "alias",
+      "header": "ALIas",
+      "page": "2-63",
+      "group": "Alias",
+      "description": "Turns alias expansion on or off, or reads it.",
+      "pattern": "ALIas",
+      "refused": "an alias would run commands the catalog never checked"
+    },
+    {
+      "id": "alias.catalog",
+      "header": "ALIas:CATalog?",
+      "page": "2-64",
+      "group": "Alias",
+      "description": "Lists the defined alias names.",
+      "pattern": "ALIas:CATalog",
+      "refused": "an alias would run commands the catalog never checked"
+    },
+    {
+      "id": "alias.define",
+      "header": "ALIas:DEFine",
+      "page": "2-64",
+      "group": "Alias",
+      "description": "Defines an alias: a name that stands for a sequence of commands.",
+      "pattern": "ALIas:DEFine",
+      "refused": "an alias would run commands the catalog never checked"
+    },
+    {
+      "id": "alias.delete",
+      "header": "ALIas:DELEte",
+      "page": "2-65",
+      "group": "Alias",
+      "description": "Deletes the named alias.",
+      "pattern": "ALIas:DELEte",
+      "refused": "an alias would run commands the catalog never checked"
+    },
+    {
+      "id": "alias.delete.all",
+      "header": "ALIas:DELEte:ALL",
+      "page": "2-65",
+      "group": "Alias",
+      "description": "Deletes every alias.",
+      "pattern": "ALIas:DELEte:ALL",
+      "refused": "an alias would run commands the catalog never checked"
+    },
+    {
+      "id": "alias.delete.name",
+      "header": "ALIas:DELEte[:NAMe]",
+      "page": "2-66",
+      "group": "Alias",
+      "description": "Deletes the named alias, as ALIas:DELEte does.",
+      "pattern": "ALIas:DELEte[:NAMe]",
+      "refused": "an alias would run commands the catalog never checked"
+    },
+    {
+      "id": "alias.state",
+      "header": "ALIas[:STATE]",
+      "page": "2-66",
+      "group": "Alias",
+      "description": "Turns alias expansion on or off, or reads it, as ALIas does.",
+      "pattern": "ALIas[:STATE]",
+      "refused": "an alias would run commands the catalog never checked"
+    },
+    {
+      "id": "common.ddt",
+      "header": "*DDT",
+      "page": "2-134",
+      "group": "Miscellaneous",
+      "description": "Defines the commands run when the scope receives *TRG or a GET message.",
+      "pattern": "*DDT",
+      "refused": "it defines commands, never checked by the catalog, to run on a trigger"
+    },
+    {
+      "id": "fpanel.press",
+      "header": "FPAnel:PRESS",
+      "page": "2-161",
+      "group": "Miscellaneous",
+      "description": "Presses a front-panel button remotely.",
+      "pattern": "FPAnel:PRESS",
+      "refused": "remote button presses and knob turns are forbidden"
+    },
+    {
+      "id": "fpanel.turn",
+      "header": "FPAnel:TURN",
+      "page": "2-163",
+      "group": "Miscellaneous",
+      "description": "Turns a front-panel knob remotely.",
+      "pattern": "FPAnel:TURN",
+      "refused": "remote button presses and knob turns are forbidden"
+    },
+    {
+      "id": "password",
+      "header": "PASSWord",
+      "page": "2-221",
+      "group": "Miscellaneous",
+      "description": "Enters the password that enables *PUD and NEWpass; without one, disables them.",
+      "pattern": "PASSWord",
+      "refused": "password commands are forbidden"
+    },
+    {
+      "id": "filesystem.readfile",
+      "header": "FILESystem:READFile",
+      "page": "2-158",
+      "group": "File System",
+      "description": "Sends the contents of a named file to the interface.",
+      "pattern": "FILESystem:READFile",
+      "refused": "it answers with a file's bytes in a framing the manual doesn't state (p. 2-158), and a direct set's reply is never read"
+    },
+    {
+      "id": "ethernet.dhcpbootp",
+      "header": "ETHERnet:DHCPbootp",
+      "page": "2-147",
+      "group": "Ethernet",
+      "description": "Sets or reads whether the scope looks up a DHCP or BOOTP server as its network starts.",
+      "pattern": "ETHERnet:DHCPbootp",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "ethernet.dns.ipaddress",
+      "header": "ETHERnet:DNS:IPADDress",
+      "page": "2-148",
+      "group": "Ethernet",
+      "description": "Sets or reads the DNS server's IP address.",
+      "pattern": "ETHERnet:DNS:IPADDress",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "ethernet.domainname",
+      "header": "ETHERnet:DOMAINname",
+      "page": "2-148",
+      "group": "Ethernet",
+      "description": "Sets or reads the network domain name.",
+      "pattern": "ETHERnet:DOMAINname",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "ethernet.gateway.ipaddress",
+      "header": "ETHERnet:GATEWay:IPADDress",
+      "page": "2-149",
+      "group": "Ethernet",
+      "description": "Sets or reads the gateway's IP address.",
+      "pattern": "ETHERnet:GATEWay:IPADDress",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "ethernet.httpport",
+      "header": "ETHERnet:HTTPPort",
+      "page": "2-149",
+      "group": "Ethernet",
+      "description": "Sets or reads the HTTP port.",
+      "pattern": "ETHERnet:HTTPPort",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "ethernet.ipaddress",
+      "header": "ETHERnet:IPADDress",
+      "page": "2-150",
+      "group": "Ethernet",
+      "description": "Sets or reads the scope's IP address.",
+      "pattern": "ETHERnet:IPADDress",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "ethernet.name",
+      "header": "ETHERnet:NAME",
+      "page": "2-150",
+      "group": "Ethernet",
+      "description": "Sets or reads the scope's network name.",
+      "pattern": "ETHERnet:NAME",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "ethernet.password",
+      "header": "ETHERnet:PASSWord",
+      "page": "2-151",
+      "group": "Ethernet",
+      "description": "Sets or reads the password a web browser must give.",
+      "pattern": "ETHERnet:PASSWord",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "ethernet.ping",
+      "header": "ETHERnet:PING",
+      "page": "2-151",
+      "group": "Ethernet",
+      "description": "Pings the gateway.",
+      "pattern": "ETHERnet:PING",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "ethernet.subnetmask",
+      "header": "ETHERnet:SUBNETMask",
+      "page": "2-152",
+      "group": "Ethernet",
+      "description": "Sets or reads the subnet mask.",
+      "pattern": "ETHERnet:SUBNETMask",
+      "refused": "the scope's network settings aren't changed or read from here: Beamfind reaches it over USB"
+    },
+    {
+      "id": "common.tst",
+      "header": "*TST?",
+      "page": "2-348",
+      "group": "Miscellaneous",
+      "description": "Runs a self-test of the interface and answers 0 (always, the manual says). Query only.",
+      "pattern": "*TST",
+      "refused": "it runs a self-test, which may disturb the acquisition; the bench has never run one, so the state it leaves is unknown"
+    }
+  ]
+}
