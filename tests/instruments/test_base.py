@@ -13,11 +13,12 @@ import re
 import sys
 import time
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import FakeClock, FakeDriver, FakeTransport
+from conftest import FakeClock, FakeDriver, FakeSysfs, FakeTransport, ScriptedDevice
 from pydantic import BaseModel, RootModel, ValidationError
 
 from beamfind.catalog.model import load_catalog
@@ -27,8 +28,11 @@ from beamfind.effects import Effect
 from beamfind.instruments import base, loader
 from beamfind.instruments.base import (
     CATALOG_DIR,
+    IDENTITY_NEXT_STEP,
     CallContext,
     Driver,
+    Identity,
+    ModelRow,
     SafeReport,
     ToolError,
     ToolInput,
@@ -39,13 +43,19 @@ from beamfind.instruments.base import (
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, TransportError
-from beamfind.transports.usbtmc import StbMode
+from beamfind.transports.discovery import find_usbtmc
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import Authority, Health, InstrumentWorker, UnitState
 
 pytestmark = pytest.mark.anyio
 
 IDN = "Keithley instruments, 2230-30-1, 1234567, 1.15-1.03"
+PSU_ROW = ModelRow(
+    "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
+)
 WORKERS = Path(__file__).parents[2] / "src" / "beamfind" / "workers.py"
 
 
@@ -65,12 +75,12 @@ class Psu(Driver):
     """A driver for these tests, with a tool of each effect but FORBIDDEN."""
 
     model = "testpsu"
-    idn_maker = "Keithley instruments"
-    idn_model = "2230-30-1"
-    firmware = frozenset({"1.15-1.03"})
+    models = (PSU_ROW,)
     vid = "05e6"
-    pid = "2230"
     catalog_file = "keithley2230.json"
+    family_label = "test PSU"
+    checked_text = "a 2230-30-1 on firmware 1.15-1.03"
+    untested_sentence = "It should work."
 
     @tool(name="status", title="Status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: NoArgs) -> Reading:
@@ -212,6 +222,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
     Driver,
+    ModelRow,
     ToolInput,
     ToolResult,
     tool,
@@ -228,12 +239,12 @@ class Done(ToolResult):
 
 class CLASS(Driver):
     model = "MODEL"
-    idn_maker = "Maker"
-    idn_model = "Model"
-    firmware = frozenset({"1.0"})
+    models = (ModelRow("Maker", "Model", "abcd", True, frozenset({"1.0"})),)
     vid = "1234"
-    pid = "abcd"
     catalog_file = "keithley2230.json"
+    family_label = "Maker"
+    checked_text = "a Model on firmware 1.0"
+    untested_sentence = "It should work."
 
     @tool(name="read", title="Read", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: NoArgs) -> Done:
@@ -433,45 +444,57 @@ def test_safe_report():
 
 
 @pytest.mark.parametrize(
-    ("reply", "expected", "found"),
+    ("reply", "named"),
     [
         (
             "Tektronix, 2230-30-1, 1234567, 1.15-1.03",
-            "Keithley instruments",
-            "Tektronix",
+            ("maker", "'Keithley instruments'", "'Tektronix'"),
         ),
         (
             "Keithley instruments, 2231A-30-3, 1234567, 1.15-1.03",
-            "2230-30-1",
-            "2231A-30-3",
+            ("model", "'2231A-30-3'", "isn't one this driver lists"),
         ),
-        ("Keithley instruments, 2230-30-1, 7654321, 1.15-1.03", "1234567", "7654321"),
         (
-            "Keithley instruments, 2230-30-1, 1234567, 1.16-1.03",
-            "1.15-1.03",
-            "1.16-1.03",
+            "Keithley instruments, 2230-30-1, 7654321, 1.15-1.03",
+            ("serial", "'1234567'", "'7654321'"),
         ),
+        ("Keithley instruments, 2230-30-1, 1234567, ", ("firmware", "''")),
     ],
     ids=["maker", "model", "serial", "firmware"],
 )
-def test_identify_checks_all_four_fields(reply, expected, found, unit_config):
+def test_identify_checks_all_four_fields(reply, named, unit_config):
     ctx = Recording({"common.idn": reply})
     with pytest.raises(ToolError) as caught:
         make_psu(unit_config).identify(ctx)
     text = str(caught.value)
-    assert repr(expected) in text
-    assert repr(found) in text
+    for part in named:
+        assert part in text
     assert caught.value.unit == "supply"
+    assert caught.value.command == "*IDN?"
+    assert caught.value.next_step == IDENTITY_NEXT_STEP
     assert ctx.calls == [("query", "common.idn")]
 
 
 def test_identify_accepts_the_instrument(unit_config):
     driver = make_psu(unit_config)
-    driver.identify(Recording({"common.idn": IDN}))
+    identity = driver.identify(Recording({"common.idn": IDN}))
+    assert identity == Identity(PSU_ROW, "1234567", "1.15-1.03")
+    assert identity.bench_checked
     # The maker compares case-insensitively; spaces around each field don't count.
-    driver.identify(
-        Recording({"common.idn": "KEITHLEY INSTRUMENTS,2230-30-1,1234567,1.15-1.03"})
+    assert (
+        driver.identify(
+            Recording(
+                {"common.idn": "KEITHLEY INSTRUMENTS,2230-30-1,1234567,1.15-1.03"}
+            )
+        )
+        == identity
     )
+    # Any firmware is accepted, and kept: only the bench-checked one says so.
+    other = driver.identify(
+        Recording({"common.idn": IDN.replace("1.15-1.03", "1.16-1.04")})
+    )
+    assert other == Identity(PSU_ROW, "1234567", "1.16-1.04")
+    assert not other.bench_checked
 
 
 @pytest.mark.parametrize(
@@ -517,12 +540,366 @@ async def test_base_driver_identifies_under_the_worker(
     assert worker.state.health is health
 
 
+# The model table: a made-up family, so the mechanism isn't shaped to one driver
+
+ROWS = (
+    ModelRow("Acme", "PSU-1", "1234", True, frozenset({"2.0"})),
+    ModelRow("ACME", "PSU-1G", "1234", False, frozenset()),
+    ModelRow("Acme", "PSU-S", None, False, frozenset()),
+)
+
+
+class Fam(Psu):
+    model = "testfam"
+    models = ROWS
+    vid = "abcd"
+    family_label = "Acme PSU"
+    checked_text = "a PSU-1 on firmware 2.0"
+    untested_sentence = "It should work, but check its first readings."
+
+
+def make_fam(unit_config, cls: type[Fam] = Fam) -> Fam:
+    return cls(unit_config(driver="testfam"))
+
+
+def test_row_for_folds_the_maker_and_matches_the_model_exactly():
+    assert Fam.row_for("acme", "PSU-1") is ROWS[0]
+    assert Fam.row_for("Acme", "PSU-1G") is ROWS[1]
+    assert Fam.row_for("Acme", "psu-1") is None
+    assert Fam.row_for("Acme", "PSU-2") is None
+    assert Fam.row_for("Acme Corp", "PSU-1") is None
+
+
+def test_rows_for_pid_and_pids():
+    assert Fam.rows_for_pid("1234") == ROWS[:2]
+    assert Fam.rows_for_pid("5678") == ()
+    assert Fam.pids() == ("1234",)
+
+    class Hex(Fam):
+        models = (
+            ModelRow("Acme", "PSU-H", "ABCD", True, frozenset()),
+            ModelRow("Acme", "PSU-HG", "abcd", True, frozenset()),
+            ModelRow("Acme", "PSU-J", "1234", True, frozenset()),
+        )
+
+    # Compared lower-case; deduplicated, in table order.
+    assert Hex.rows_for_pid("aBcD") == Hex.models[:2]
+    assert Hex.pids() == ("abcd", "1234")
+
+
+def test_identity_accepts_any_firmware_and_keeps_the_row(unit_config):
+    identity = make_fam(unit_config).check_identity("Acme, PSU-1G, 1234567, 9.9")
+    assert identity == Identity(ROWS[1], "1234567", "9.9")
+    assert not identity.bench_checked
+    checked = make_fam(unit_config).check_identity("acme,PSU-1,1234567,2.0")
+    assert checked == Identity(ROWS[0], "1234567", "2.0")
+    assert checked.bench_checked
+
+
+def test_identity_strips_each_field(unit_config):
+    # A line reply loses only its LF on the way here, so a reply that ends with a
+    # space before the LF (as the MSO2024B's *IDN? does) arrives with the space.
+    fam = make_fam(unit_config)
+    expected = Identity(ROWS[0], "1234567", "2.0")
+    assert fam.check_identity("Acme, PSU-1, 1234567, 2.0 ") == expected
+    assert fam.check_identity("Acme, PSU-1, 1234567, 2.0 \n") == expected
+    assert fam.check_identity(" Acme ,\tPSU-1 ,  1234567 ,2.0") == expected
+
+
+def test_identity_names_an_unlisted_model(unit_config):  # Review Focus 1
+    ctx = Recording({"common.idn": "Acme, PSU-1A, 1234567, 2.0"})
+    with pytest.raises(
+        ToolError, match=r"model.*'PSU-1A'.*isn't one this driver lists"
+    ) as caught:
+        make_fam(unit_config).identify(ctx)
+    assert caught.value.command == "*IDN?"
+    assert caught.value.next_step == IDENTITY_NEXT_STEP
+    assert ctx.calls == [("query", "common.idn")]  # nothing written
+
+
+def test_identity_refuses_unparsable_firmware_and_row_problems(unit_config):
+    # The base: the field stripped, refused when empty.
+    assert make_fam(unit_config).parse_firmware(" 2.0 ") == "2.0"
+    assert make_fam(unit_config).parse_firmware("  ") is None
+    with pytest.raises(ToolError, match="firmware"):
+        make_fam(unit_config).check_identity("Acme, PSU-1, 1234567,  ")
+
+    class Picky(Fam):
+        @classmethod
+        def parse_firmware(cls, field: str) -> str | None:
+            version = field.removeprefix("FV:")
+            return version if version != field and version else None
+
+        def row_problem(self, row: ModelRow) -> str | None:
+            if row.name_seen:
+                return None
+            return f"layout: the bench file can't serve a {row.idn_model}"
+
+    picky = make_fam(unit_config, Picky)
+    assert picky.check_identity("Acme, PSU-1, 1234567, FV:2.0") == Identity(
+        ROWS[0], "1234567", "2.0"
+    )
+    with pytest.raises(ToolError, match=r"firmware.*'2\.0'"):
+        picky.check_identity("Acme, PSU-1, 1234567, 2.0")
+    with pytest.raises(ToolError, match="can't serve a PSU-1G"):
+        picky.check_identity("Acme, PSU-1G, 1234567, FV:2.0")
+    # Every field that failed is named, in one refusal.
+    with pytest.raises(ToolError) as caught:
+        picky.check_identity("Acme, PSU-1G, 7654321, 2.0")
+    text = str(caught.value)
+    assert "'7654321'" in text
+    assert "firmware" in text
+    assert "can't serve a PSU-1G" in text
+
+
+def test_a_table_may_have_no_bench_checked_row_or_usb_ids():
+    class Unchecked(Psu):
+        models = (replace(PSU_ROW, bench_checked=frozenset()),)
+        checked_text = None
+
+    check_driver(Unchecked)
+
+    class OverSerial(Psu):
+        models = (replace(PSU_ROW, pid=None),)
+        vid = None
+
+    check_driver(OverSerial)
+    assert OverSerial.pids() == ()
+
+
+# The untested notice and the notes for a connection
+
+ACME_UNTESTED = (
+    "Not yet checked on a bench: Beamfind's Acme PSU driver has been checked only"
+    " with a PSU-1 on firmware 2.0; this unit is model PSU-1G on firmware 9.9. It"
+    " should work, but check its first readings. If it works, or if you hit a bug,"
+    " please say so at github.com/timothybrown/beamfind/issues."
+)
+
+
+class UncheckedFam(Fam):
+    """The Acme family before any of its models was checked on a bench."""
+
+    models = tuple(replace(row, bench_checked=frozenset()) for row in ROWS)
+    checked_text = None
+
+
+def test_untested_notice_text(unit_config):
+    identity = Identity(ROWS[1], "1234567", "9.9")
+    assert make_fam(unit_config).untested(identity) == ACME_UNTESTED
+    assert (
+        base.untested_notice(
+            family="Acme PSU",
+            checked="a PSU-1 on firmware 2.0",
+            identity=identity,
+            sentence="It should work, but check its first readings.",
+        )
+        == ACME_UNTESTED
+    )
+    # The driver's checked model on firmware the bench didn't check is untested too.
+    other = Identity(ROWS[0], "1234567", "2.1")
+    assert make_fam(unit_config).untested(other) == ACME_UNTESTED.replace(
+        "model PSU-1G on firmware 9.9", "model PSU-1 on firmware 2.1"
+    )
+
+
+def test_untested_notice_takes_a_model_name():
+    identity = Identity(ROWS[1], "1234567", "9.9")
+    for checked, frame in (
+        (
+            "a PSU-1 on firmware 2.0",
+            "has been checked only with a PSU-1 on firmware 2.0",
+        ),
+        (None, "hasn't been checked on any unit yet"),
+    ):
+        kwargs = {
+            "family": "Acme PSU",
+            "checked": checked,
+            "identity": identity,
+            "sentence": "It should work, but check its first readings.",
+        }
+        named = base.untested_notice(**kwargs, model_name="Acme PSU One")
+        assert frame in named
+        assert "this unit is model Acme PSU One on firmware 9.9" in named
+        assert "this unit is model PSU-1G" not in named
+        # Without a model name, the notice names the model the unit's IDN gave.
+        plain = base.untested_notice(**kwargs)
+        assert "this unit is model PSU-1G on firmware 9.9" in plain
+        assert plain == base.untested_notice(**kwargs, model_name=None)
+        assert plain == named.replace("Acme PSU One", "PSU-1G")
+
+
+def test_untested_notice_for_a_family_with_no_checked_row(unit_config):
+    identity = Identity(UncheckedFam.models[1], "1234567", "9.9")
+    assert make_fam(unit_config, UncheckedFam).untested(identity) == (
+        "Not yet checked on a bench: Beamfind's Acme PSU driver hasn't been checked on"
+        " any unit yet; this unit is model PSU-1G on firmware 9.9. It should work,"
+        " but check its first readings. If it works, or if you hit a bug, please say"
+        " so at github.com/timothybrown/beamfind/issues."
+    )
+
+
+def test_untested_is_none_for_a_bench_checked_identity(unit_config):
+    fam = make_fam(unit_config)
+    assert fam.untested(Identity(ROWS[0], "1234567", "2.0")) is None
+    # The base driver has no notes for a connection.
+    assert fam.connection_notes(Identity(ROWS[1], "1234567", "9.9")) == []
+
+
+def test_checked_text_is_checked():
+    check_driver(Fam)
+    check_driver(UncheckedFam)
+
+    class TwoFirmwares(Fam):
+        models = (replace(ROWS[0], bench_checked=frozenset({"2.0", "2.1"})), ROWS[1])
+        checked_text = "a PSU-1 on firmware 2.0 or 2.1"
+
+    class TwoRows(Fam):
+        models = (ROWS[0], replace(ROWS[1], bench_checked=frozenset({"3.0"})))
+        checked_text = "a PSU-1 on firmware 2.0, or a PSU-1G on firmware 3.0"
+
+    check_driver(TwoFirmwares)
+    check_driver(TwoRows)
+    refused = [
+        (Fam, "a PSU on firmware 2.0", "'PSU-1'"),  # leaves out the model
+        (Fam, "a PSU-1 on firmware 2", "'2.0'"),  # leaves out the firmware
+        (TwoFirmwares, "a PSU-1 on firmware 2.0", "'2.1'"),
+        (TwoRows, "a PSU-1 on firmware 2.0", "'PSU-1G'"),
+        (UncheckedFam, "a PSU-1 on firmware 2.0", "no row"),
+        (Fam, None, "'PSU-1'"),
+    ]
+    for cls, text, named in refused:
+        bad = type("Bad", (cls,), {"checked_text": text})
+        with pytest.raises(TypeError, match="checked_text") as caught:
+            check_driver(bad)
+        assert named in str(caught.value), (text, str(caught.value))
+
+
+SERIAL_ROWS = (
+    ModelRow("Acme", "SER-1", None, False, frozenset()),
+    ModelRow("Acme", "SER-2", None, True, frozenset()),
+)
+
+
+def acme_device(idn: bytes) -> ScriptedDevice:
+    """A simulated instrument that answers ``*IDN?`` with ``idn``."""
+    return ScriptedDevice({b"*IDN?\n": [(idn + b"\n", True)]})
+
+
+async def identified(driver: Driver, tmp_path: Path) -> InstrumentWorker:
+    """A worker that has opened ``driver``'s unit through the driver's own
+    ``open_transport``, as the App wires a real unit, and identified it."""
+    unit = driver.unit
+    worker = InstrumentWorker(
+        unit,
+        driver,
+        lambda: driver.open_transport(unit),
+        load_catalog(driver.catalog_path()),
+        Journal(tmp_path),
+        admit=lambda authority, unit: None,
+        authorize=lambda *args, **kwargs: None,
+        finished=lambda authority, unit, wrote: None,
+        on_generation=lambda unit, generation: None,
+        kernel_log=lambda usb_path, since: [],
+    )
+    worker.start()
+    try:
+        assert await worker.ensure_identified() == 1
+    finally:
+        assert await worker.stop(5.0)
+    return worker
+
+
+async def test_a_made_up_family_opens_through_its_own_open_transport(
+    tmp_path, unit_config, monkeypatch
+):
+    """The model table's mechanism isn't shaped to the Keithley: a family behind a
+    USB-serial cable (no product IDs, no vendor ID) opens through its own
+    ``open_transport``, is identified from its own table and stands its own notice,
+    and USB discovery is never asked."""
+    searched = []
+    monkeypatch.setattr(
+        discovery, "find_usbtmc", lambda *args, **kwargs: searched.append(args)
+    )
+    device = acme_device(b"Acme, SER-2, 1234567, 3.1")
+
+    class OverSerial(Driver):
+        model = "testserial"
+        models = SERIAL_ROWS
+        vid = None
+        catalog_file = "keithley2230.json"
+        family_label = "Acme serial"
+        checked_text = None
+        untested_sentence = "Watch its first readings."
+
+        @classmethod
+        def open_transport(cls, unit):
+            return UsbtmcTransport(lambda: SimKernelPort(device), StbMode.NONE)
+
+    check_driver(OverSerial)
+    worker = await identified(OverSerial(unit_config(driver="testserial")), tmp_path)
+    assert worker.state.identity == Identity(SERIAL_ROWS[1], "1234567", "3.1")
+    notice = (
+        "Not yet checked on a bench: Beamfind's Acme serial driver hasn't been checked"
+        " on any unit yet; this unit is model SER-2 on firmware 3.1. Watch its"
+        " first readings. If it works, or if you hit a bug, please say so at"
+        " github.com/timothybrown/beamfind/issues."
+    )
+    assert worker.state.notices == [notice]
+    assert device.received == [b"*IDN?\n"]
+    assert searched == []
+
+
+async def test_a_made_up_usb_family_is_found_by_its_own_product_ids(
+    tmp_path, unit_config, monkeypatch
+):
+    """The base ``open_transport`` searches for the family's own vendor and product
+    IDs, not the Keithley's: a Keithley 2230 with the same USB serial on the same
+    bus isn't the one it opens."""
+    sysfs = FakeSysfs(tmp_path / "sys")
+    sysfs.add(0, "3-2.1", vid="abcd", pid="1234", product="PSU-1G")
+    sysfs.add(1, "3-2.2")  # a Keithley 2230, serial 1234567 too
+    searched = []
+
+    def find(*args):
+        searched.append(args)
+        return find_usbtmc(*args, sysfs_root=sysfs.root, dev_root=sysfs.dev)
+
+    device = acme_device(b"Acme, PSU-1G, 1234567, 9.9")
+    opened = []
+    monkeypatch.setattr(discovery, "find_usbtmc", find)
+    monkeypatch.setattr(
+        discovery,
+        "FdKernelPort",
+        lambda path: opened.append(path) or SimKernelPort(device),
+    )
+    worker = await identified(make_fam(unit_config), tmp_path)
+    assert searched == [("abcd", ("1234",), "1234567")]
+    assert opened == [sysfs.dev / "usbtmc0"]
+    assert worker.state.identity == Identity(ROWS[1], "1234567", "9.9")
+    assert worker.state.notices == [ACME_UNTESTED]
+
+
 def test_base_write_hooks_are_no_ops(unit_config):
     ctx = Recording()
     driver = make_psu(unit_config)
     assert driver.begin_write(ctx) == []
     assert driver.begin_write(ctx, turning_off=True) == []
     assert driver.end_write(ctx) is None
+    assert ctx.calls == []
+
+
+def test_base_channel_hooks_are_no_ops(unit_config):
+    # Task 6 (the 2220/2230 design, §8): a family whose models lack some channels
+    # its catalog lists refuses them in these three; the base refuses nothing and
+    # sends nothing.
+    catalog = load_catalog(Psu.catalog_path())
+    driver = make_psu(unit_config)
+    ctx = Recording()
+    parsed = parse(catalog, "MEAS:VOLT? CH3")
+    assert driver.check_parsed(parsed) is None
+    assert driver.check_wire(parsed.form, parsed.args) is None
+    assert driver.before_query(ctx, parsed) is None
     assert ctx.calls == []
 
 
@@ -717,7 +1094,21 @@ def test_open_transport_finds_the_instrument(monkeypatch, unit_config):
     )
     unit = unit_config(driver="testpsu", usb_serial="X1")
     assert Psu.open_transport(unit) == "transport"
-    assert opened == [("05e6", "2230", "X1", StbMode.NONE)]
+    assert opened == [("05e6", ("2230",), "X1", StbMode.NONE)]
+
+    class Several(Psu):
+        models = (PSU_ROW, replace(PSU_ROW, idn_model="2220-30-1", pid="2220"))
+
+    assert Several.open_transport(unit) == "transport"
+    assert opened[-1] == ("05e6", ("2230", "2220"), "X1", StbMode.NONE)
+
+    class OverSerial(Psu):
+        models = (replace(PSU_ROW, pid=None),)
+        vid = None
+
+    with pytest.raises(NotImplementedError, match="no USB IDs"):
+        OverSerial.open_transport(unit)
+    assert len(opened) == 2
 
 
 # Catalog paths
@@ -996,12 +1387,21 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
     [
         ("model", "Bad Model"),
         ("model", ""),
-        ("idn_maker", ""),
-        ("idn_model", " 2230"),
-        ("firmware", {"1.15-1.03"}),
-        ("firmware", frozenset()),
+        ("models", ()),
+        ("models", [PSU_ROW]),
+        ("models", (("Keithley instruments", "2230-30-1", "2230", True, frozenset()),)),
+        ("models", (PSU_ROW, replace(PSU_ROW, idn_maker="KEITHLEY INSTRUMENTS"))),
+        ("models", (replace(PSU_ROW, idn_maker=""),)),
+        ("models", (replace(PSU_ROW, idn_model=" 2230"),)),
+        ("models", (replace(PSU_ROW, idn_model="2230,30"),)),
+        ("models", (replace(PSU_ROW, pid="22301"),)),
+        ("models", (replace(PSU_ROW, pid="223g"),)),
+        ("models", (replace(PSU_ROW, pid=2230),)),
+        ("models", (replace(PSU_ROW, name_seen=1),)),
+        ("models", (replace(PSU_ROW, bench_checked={"1.15-1.03"}),)),
+        ("models", (replace(PSU_ROW, bench_checked=frozenset({" 1.15"})),)),
         ("vid", "05e"),
-        ("pid", "22301"),
+        ("vid", None),  # a row has a pid
         ("catalog_file", "../keithley2230.json"),
         ("catalog_file", "/etc/keithley2230.json"),
         ("catalog_file", "keithley2230.toml"),
@@ -1011,6 +1411,12 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("startup_wait_s", math.nan),
         ("startup_wait_s", True),
         ("predicates", ["selected_channel_live"]),
+        ("family_label", ""),
+        ("family_label", None),
+        ("untested_sentence", " "),
+        ("untested_sentence", None),
+        ("checked_text", ""),
+        ("checked_text", 2230),
     ],
 )
 def test_class_attributes_are_checked(attribute, value):
@@ -1020,15 +1426,26 @@ def test_class_attributes_are_checked(attribute, value):
 
 
 def test_missing_class_attribute_is_named():
-    attributes = {
-        name: getattr(Psu, name)
-        for name in ("model", "idn_maker", "idn_model", "firmware", "vid")
-    }
-    without_pid = type("NoPid", (Driver,), {**attributes, "catalog_file": "x.json"})
-    with pytest.raises(TypeError, match="pid"):
-        check_driver(without_pid)
+    attributes = {name: getattr(Psu, name) for name in ("model", "vid")}
+    without_models = type(
+        "NoModels", (Driver,), {**attributes, "catalog_file": "x.json"}
+    )
+    with pytest.raises(TypeError, match="models"):
+        check_driver(without_models)
     with pytest.raises(TypeError, match="model"):
         check_driver(Driver)
+    # The untested notice's parts are required too: none has a default, since a
+    # family's checked models and firmware can't be derived from its table.
+    required = ("family_label", "untested_sentence", "checked_text")
+    complete = {
+        name: getattr(Psu, name)
+        for name in ("model", "models", "vid", "catalog_file", *required)
+    }
+    check_driver(type("Complete", (Driver,), complete))
+    for name in required:
+        without = {key: value for key, value in complete.items() if key != name}
+        with pytest.raises(TypeError, match=f"{name}.*missing"):
+            check_driver(type("Without", (Driver,), without))
 
 
 def test_a_simulator_must_be_callable():
@@ -1062,6 +1479,13 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         ("begin_write", "def begin_write(self, ctx, *, turning_off): return []"),
         ("snapshot", "snapshot = staticmethod(lambda ctx: {})"),
         ("collect_errors", "collect_errors = []"),
+        ("untested", "def untested(self): return None"),
+        ("untested", "def untested(self, identity): return None"),
+        ("parse_firmware", "def parse_firmware(self, field): return field"),
+        ("connection_notes", "async def connection_notes(self, identity): return []"),
+        ("check_parsed", "def check_parsed(self, ctx, parsed): pass"),
+        ("check_wire", "def check_wire(self, form): pass"),
+        ("before_query", "async def before_query(self, ctx, parsed): pass"),
     ],
     ids=[
         "async",
@@ -1070,6 +1494,13 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         "turning_off required",
         "staticmethod",
         "not callable",
+        "untested without the identity",
+        "untested as an instance method",
+        "parse_firmware as an instance method",
+        "async connection_notes",
+        "check_parsed with a context",
+        "check_wire without its arguments",
+        "async before_query",
     ],
 )
 def test_hooks_are_plain_methods_with_the_base_signature(hook, body):
@@ -1078,6 +1509,40 @@ def test_hooks_are_plain_methods_with_the_base_signature(hook, body):
     bad = type("Bad", (Psu,), {"model": "bad", hook: namespace[hook]})
     with pytest.raises(TypeError, match=hook):
         check_driver(bad)
+
+
+def test_the_class_hooks_are_classmethods_and_run_without_an_instance():
+    identity = Identity(ROWS[1], "1234567", "9.9")
+    assert Fam.untested(identity) == ACME_UNTESTED
+    assert Fam.untested(Identity(ROWS[0], "1234567", "2.0")) is None
+    assert Fam.parse_firmware(" 2.0 ") == "2.0"
+    assert Fam.parse_firmware("  ") is None
+
+    class Picky(Fam):
+        @classmethod
+        def parse_firmware(cls, field: str) -> str | None:
+            return field.removeprefix("FV:") or None
+
+        @classmethod
+        def untested(cls, identity: Identity) -> str | None:
+            return f"untested {identity.firmware}"
+
+    check_driver(Picky)
+    assert Picky.parse_firmware("FV:2.0") == "2.0"
+    assert Picky.untested(identity) == "untested 9.9"
+    # A class hook must also be a classmethod that takes the base's parameters.
+    for body in (
+        "@classmethod\ndef untested(cls): return None",
+        "@classmethod\ndef parse_firmware(cls): return None",
+        "@classmethod\nasync def untested(cls, identity): return None",
+        "@staticmethod\ndef untested(identity): return None",
+    ):
+        namespace = {}
+        exec(body, namespace)  # noqa: S102 - test fixtures
+        [hook] = [name for name in ("untested", "parse_firmware") if name in namespace]
+        bad = type("Bad", (Psu,), {"model": "bad", hook: namespace[hook]})
+        with pytest.raises(TypeError, match=hook):
+            check_driver(bad)
 
 
 def test_tool_spec_derives_read_only_and_mark():
@@ -1287,6 +1752,11 @@ def test_entry_point_drivers_load_and_cannot_shadow(monkeypatch, tmp_path):
 # The worker's driver double keeps to the base
 
 
+def _after_self(function):
+    names = list(inspect.signature(function).parameters)
+    return names[1:] if names[:1] in (["self"], ["cls"]) else names
+
+
 def test_fake_driver_conforms_to_the_base():
     called = set(re.findall(r"_driver\.(\w+)", WORKERS.read_text()))
     assert called, "the worker calls no hooks?"
@@ -1294,9 +1764,9 @@ def test_fake_driver_conforms_to_the_base():
         assert hasattr(Driver, name), f"the worker calls {name}, which Driver lacks"
         fake = getattr(FakeDriver, name, None)
         if callable(fake):
-            assert list(inspect.signature(fake).parameters) == list(
-                inspect.signature(getattr(Driver, name)).parameters
-            ), name
+            # A classmethod on the Driver comes bound (no cls); the fake keeps its
+            # instance state, so compare what follows self or cls.
+            assert _after_self(fake) == _after_self(getattr(Driver, name)), name
 
 
 def test_local_key_requires_hand_back(unit_config):

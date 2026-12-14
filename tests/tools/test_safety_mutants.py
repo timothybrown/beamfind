@@ -12,22 +12,51 @@ from tools.safety_mutants import RunnerFailure, judge, verdict
 MCP_TIMER_TEST = (
     "tests/test_bench_tools.py::test_an_armed_timer_longer_than_the_grant_is_refused"
 )
+APPROVED_REOPEN_TEST = (
+    "tests/test_server.py::test_an_approved_output_on_does_not_reopen_after_a_replug"
+)
 
 
 @pytest.mark.parametrize("mutant", safety_mutants.MUTANTS, ids=lambda m: m.name)
 def test_each_mutant_applies_exactly_once(mutant):
     assert safety_mutants.stale(mutant) is None
-    # Judged by one machine, or by deterministic tests aimed at it: not both.
-    assert (mutant.machine in ("NoApproval", "WithGrant")) != bool(mutant.tests)
+    # Judged by one machine (run on each layout), or by deterministic tests aimed at
+    # it: not both. The tests are node IDs, or groups of them, one per layout.
+    assert (mutant.machine in safety_mutants.MACHINES) != bool(mutant.groups)
+    for group in mutant.groups:
+        assert group and all("::" in test for test in group), group
 
 
 def test_mutant_a_and_the_scratch_mutants_are_kept():
     names = [mutant.name for mutant in safety_mutants.MUTANTS]
     assert names[0] == "A"  # the final review's: a cap loosened on a channel off
     kept = {"M1", "M2", "M3", "M5", "M6", "M7", "M8", "R", "T", "I", "L", "C", "N"}
-    kept |= {"D", "F", "U", "V"}
+    kept |= {"D", "F", "U", "V", "K", "SUPPLY_SIGN", "SUPPLY_REOPEN", "E1"}
     assert kept <= set(names)
     assert len(set(names)) == len(names)
+
+
+def test_mutant_e1_keeps_what_was_turned_on_across_a_new_connection():
+    """Output Recall (the oracle's rule 14(b)): a new USB connection forgets which
+    outputs this service turned on, so one a power-up brings back is reported found
+    on. E1 removes the three resets: at an open, once the device is found gone, and
+    at a reopen. WithGrant's aimed rule met it only by chance (one full run of 300
+    examples on the 2220 missed it): the property test's regression, that rule run
+    once with a status or a configure first, aims at it on each layout."""
+    mutant = safety_mutants.BY_NAME["E1"]
+    assert mutant.machine is None and mutant.expect == "assert problems == []"
+    test = (
+        "tests/test_safety_property.py"
+        "::test_a_server_turn_on_brought_back_by_output_recall_is_found_on"
+    )
+    assert mutant.groups == tuple(
+        (f"{test}[{layout}-status]", f"{test}[{layout}-configure]")
+        for layout in safety_mutants.LAYOUT_IDS
+    )
+    assert len(mutant.edits) == 3
+    for path, old, new in mutant.edits:
+        assert path == "src/beamfind/workers.py"
+        assert "state.turned_on_by = {}" in old and "turned_on_by" not in new
 
 
 def test_mutant_r_removes_the_takeovers_re_check_mark():
@@ -87,14 +116,15 @@ def test_mutant_m3_is_judged_by_the_envelope_regression():
 def test_mutant_m5_is_judged_by_the_timers_regression():
     """Backlog 4's review (Sol): a full machine run missed M5, which needs an armed
     turn-on the draws reach only sometimes, so M5 runs the driver's regression for
-    the timers, which catches it every time at the assertion it names."""
+    the timers, which catches it every time at the assertion it names, on each
+    layout (Task 7b)."""
     mutant = safety_mutants.BY_NAME["M5"]
     assert mutant.machine is None
-    [test] = mutant.tests
-    assert test == (
+    test = (
         "tests/instruments/test_keithley2230_energize.py"
         "::test_timers_set_and_verified_before_master_on"
     )
+    assert mutant.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
     assert mutant.expect == "assert timer_on and delay and enabled"
 
 
@@ -113,7 +143,9 @@ def test_mutants_i_and_l_are_judged_by_their_regressions():
     assert path == safety_mutants.DRIVER
     assert "self._off_read is ctx" in old and "_off_read" not in new
     assert local.expect == "assert sim.clear_log == []"
-    assert local.tests[0].startswith("tests/test_remote_hold.py::")
+    # The assertion it names is the first test's, in each layout's group.
+    for group in local.groups:
+        assert group[0].startswith("tests/test_remote_hold.py::")
 
 
 def test_mutants_d_and_f_are_judged_by_set_lives_timer_regressions():
@@ -131,6 +163,30 @@ def test_mutants_d_and_f_are_judged_by_set_lives_timer_regressions():
     assert all("self._forget_live(local=True)" in old for _, old, _ in f.edits)
     assert all(new == "" for _, _, new in f.edits)
     assert f.expect == "assert deadline <= written_at + timer_s"
+
+
+def test_mutants_m7_and_k_break_recoverys_gate():
+    """Recovery's live clear (R67) needs an identity accepted on this connection,
+    independent mode proven in the failing framing, and no sign of local mode. M7
+    drops the whole gate, and the machines catch it on each layout; K drops only
+    the identity condition, which the machines reach only in one draw of a
+    live-recovery rule (a later direct *IDN? whose reply is lost), so the driver's
+    regression judges it on each layout, at its first assertion: no clear."""
+    m7, k = safety_mutants.BY_NAME["M7"], safety_mutants.BY_NAME["K"]
+    [(path, gate, whole)] = m7.edits
+    assert path == safety_mutants.DRIVER and m7.machine == "NoApproval"
+    assert whole == gate.replace("if not off_verified and", "if False and")
+    assert "1.15-1.03" not in m7.breaks and "firmware" not in m7.breaks
+    [(path, old, new)] = k.edits
+    assert path == safety_mutants.DRIVER and old == gate and k.machine is None
+    assert "identity is not None" in old and "identity" not in new
+    assert new == old.replace("identity is not None", "True")
+    assert k.expect == "assert rig.sim.clear_log == []"
+    test = (
+        "tests/instruments/test_keithley2230_base.py"
+        "::test_recover_without_identity_on_this_connection_quarantines"
+    )
+    assert k.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
 
 
 def test_mutant_u_lets_a_grant_cover_no_timer():
@@ -160,13 +216,200 @@ def test_mutant_v_turns_a_timer_off_before_the_commit():
     assert mutant.expect == "assert problems == []"
 
 
+# Both layouts (Task 7b): the machines, and the tests of guards that work per channel
+
+
+def test_each_machine_runs_on_both_layouts():
+    """A mutant judged by a machine runs it on each layout, the 2230's and then the
+    2220's, the second a subclass of the first with nothing changed but its layout
+    and, its firmware being unchecked, a first step that draws what a clear does
+    to live outputs (``UncheckedClears``): the same rules and invariants."""
+    import test_safety_property as t
+
+    from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
+
+    def names(rules) -> set[str]:
+        return {rule.function.__name__ for rule in rules}
+
+    assert set(safety_mutants.MACHINES) == {"NoApproval", "WithGrant"}
+    assert {k for k in vars(t.UncheckedClears) if not k.startswith("_")} == {
+        "clears_drop_outputs"
+    }
+    for machine, names_ in safety_mutants.MACHINES.items():
+        three, two = (getattr(t, name) for name in names_)
+        assert three is getattr(t, machine)
+        assert (three.LAYOUT, two.LAYOUT) == (LAYOUT_2230, LAYOUT_2220)
+        assert two.__bases__ == (t.UncheckedClears, three)
+        # Its own attributes (hypothesis caches its TestCase there) are the layout.
+        assert {k for k in vars(two) if not k.startswith("_")} == {"LAYOUT"}
+        ours, theirs = three.setup_state(), two.setup_state()
+        assert names(theirs.rules) == names(ours.rules)
+        assert names(theirs.invariants) == names(ours.invariants)
+        assert names(ours.initializers) == set()
+        assert names(theirs.initializers) == {"clears_drop_outputs"}
+
+
+LAYOUT_IDS = ("2230", "2220")
+
+
+def _ids(test: str) -> tuple[str, list[str]]:
+    """A parametrized node ID's test and its bracketed ids."""
+    path, _, params = test.partition("[")
+    return path, params.removesuffix("]").split("-")
+
+
+def _layout_of(test: str) -> str:
+    """The one layout a parametrized node ID names among its ids."""
+    [layout] = [i for i in _ids(test)[1] if i in LAYOUT_IDS]
+    return layout
+
+
+def _without_layout(test: str) -> tuple[str, list[str]]:
+    path, ids = _ids(test)
+    return path, [i for i in ids if i not in LAYOUT_IDS]
+
+
+def test_mutant_supply_sign_licenses_an_off_check_after_a_sign_of_local_mode():
+    """An off check that reads every output off grants recovery's off licence only
+    with no sign of local mode since the latest remote proof passed. SUPPLY_SIGN
+    drops that condition, so the licence is granted regardless; the driver's
+    regression judges it at its first assertion, no clear. The guard reads neither
+    the channels nor the layout, but any one failing test is a run's catch, so a
+    single run over both layouts would be caught by either alone. It runs in two
+    groups, one per layout, each of which must catch it: the 2230's cases, with and
+    without a hold, then the 2220's. The test's ids run layout, mode, relit, with
+    the layout inside a longer id ("2230 after a hold"), so the groups list them."""
+    mutant = safety_mutants.BY_NAME["SUPPLY_SIGN"]
+    [(path, old, new)] = mutant.edits
+    assert path == safety_mutants.DRIVER and mutant.machine is None
+    assert old.count("\n") == 2 and "self._off_read = ctx" in old
+    assert new == old.replace("if not self._signed_since_proof:", "if True:")
+    assert mutant.expect == "assert rig.sim.clear_log == []"
+    test = (
+        "tests/instruments/test_keithley2230_base.py"
+        "::test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear"
+    )
+    cases = [
+        f"{mode}-{relit}"
+        for mode in ("SERIES", "PARALLEL", "NONE, Menu in the check")
+        for relit in ("nothing relit", "holder relit")
+    ]
+    assert mutant.groups == (
+        tuple(
+            f"{test}[{layout}-{case}]"
+            for layout in ("2230", "2230 after a hold")
+            for case in cases
+        ),
+        tuple(f"{test}[2220 after a hold-{case}]" for case in cases),
+    )
+
+
+def test_mutant_supply_reopen_allows_approved_routes_before_any_send_returns():
+    mutant = safety_mutants.BY_NAME["SUPPLY_REOPEN"]
+    [(path, old, new)] = mutant.edits
+    assert path == "src/beamfind/workers.py" and mutant.machine is None
+    assert old == 'route == "none" and ctx._sends_returned == 0'
+    assert new == old.replace(
+        'route == "none"', 'route in ("none", "prompt", "arming")'
+    )
+    assert mutant.expect == "assert opens == []"
+    assert mutant.groups == ((APPROVED_REOPEN_TEST,),)
+
+
+@pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V", "K"])
+def test_mutants_of_per_channel_guards_are_judged_on_each_layout(name):
+    """M5, L, D, F, V and K break driver guards that work per channel, or on
+    either layout's identity, so each runs its tests once on each layout, in two
+    groups: the first names only the 2230's cases, the second the same tests' 2220
+    cases (Opus's plan review). Each group must catch it at its assertion."""
+    mutant = safety_mutants.BY_NAME[name]
+    assert mutant.machine is None
+    three, two = mutant.groups
+    assert {_layout_of(test) for test in three} == {"2230"}
+    assert {_layout_of(test) for test in two} == {"2220"}
+    assert [_without_layout(t) for t in three] == [_without_layout(t) for t in two]
+
+
+@pytest.mark.parametrize("name", ["M3", "T", "I", "U"])
+def test_mutants_of_guards_outside_the_channels_run_their_tests_once(name):
+    """M3, T, I and U break guards that read neither the channels nor the layout
+    (in app.py, arming.py, workers.py, and U's route checks): one plain run."""
+    mutant = safety_mutants.BY_NAME[name]
+    assert mutant.machine is None
+    assert all(isinstance(test, str) for test in mutant.tests)
+    assert len(mutant.groups) == 1
+
+
+@pytest.fixture
+def layout_runs(monkeypatch):
+    """run_machine inside this checkout, with each machine's run replaced by a stub
+    that fails on an assertion for the classes in ``caught``, raises ``broken``'s
+    error, and passes otherwise; the classes run are recorded."""
+    import hypothesis.stateful
+    import test_safety_property as t
+
+    caught: set[str] = set()
+    broken: dict[str, BaseException] = {}
+    ran: list[str] = []
+
+    def run_state_machine_as_test(machine_class, settings):
+        name = machine_class.__name__
+        ran.append(name)
+        if name in broken:
+            raise broken[name]
+        if name in caught:
+            raise AssertionError(f"after a step: {name}'s finding")
+
+    monkeypatch.setattr(
+        hypothesis.stateful, "run_state_machine_as_test", run_state_machine_as_test
+    )
+    monkeypatch.setattr(t, "STATE_ROOT", None)
+    monkeypatch.chdir(safety_mutants.REPO)
+    return caught, broken, ran
+
+
+def test_a_machine_mutant_is_caught_only_when_both_layouts_catch_it(
+    layout_runs, tmp_path, capsys
+):
+    """The machine runs on both layouts, one after the other, and the run's verdict
+    is CAUGHT only if both failed on assertions: one layout catching it is a
+    survival, and the verdict line names each layout's outcome."""
+    caught, broken, ran = layout_runs
+    caught.add("NoApproval")
+    code = safety_mutants.run_machine("NoApproval", tmp_path, None)
+    assert ran == ["NoApproval", "NoApproval2220"]
+    found, line = verdict(code, capsys.readouterr().out, "")
+    assert not found and line.startswith("NOT CAUGHT after"), line
+    assert "on NoApproval2220" in line and "NoApproval: CAUGHT after" in line, line
+    caught.clear()
+    caught.add("WithGrant2220")
+    ran.clear()
+    code = safety_mutants.run_machine("WithGrant", tmp_path, None)
+    assert ran == ["WithGrant", "WithGrant2220"]
+    found, line = verdict(code, capsys.readouterr().out, "")
+    assert not found and "on WithGrant:" in line, line
+    caught.add("WithGrant")
+    ran.clear()
+    code = safety_mutants.run_machine("WithGrant", tmp_path, None)
+    found, line = verdict(code, capsys.readouterr().out, "")
+    assert found and line.startswith("CAUGHT after"), line
+    assert "WithGrant: CAUGHT" in line and "WithGrant2220: CAUGHT" in line, line
+    # A layout whose run fails off an assertion is the runner's failure.
+    broken["NoApproval2220"] = TypeError("the harness")
+    caught.add("NoApproval")
+    code = safety_mutants.run_machine("NoApproval", tmp_path, None)
+    assert code == 3
+    with pytest.raises(RunnerFailure, match="NoApproval2220: ERROR after"):
+        verdict(code, capsys.readouterr().out, "")
+
+
 def test_every_mutant_judged_by_tests_names_its_assertion():
     """R79: tests judge a mutant only through the assertion it names, which is in
-    the first test it runs."""
+    the first test each group runs."""
     for mutant in safety_mutants.MUTANTS:
         assert (mutant.expect is not None) == bool(mutant.tests), mutant.name
-        if mutant.tests:
-            path = safety_mutants.REPO / mutant.tests[0].split("::")[0]
+        for group in mutant.groups:
+            path = safety_mutants.REPO / group[0].split("::")[0]
             assert mutant.expect in path.read_text(), mutant.name
 
 
@@ -189,6 +432,39 @@ def test_mutants_i_and_l_are_caught(monkeypatch, tmp_path, capsys):
     assert "I (tests): CAUGHT" in out and "L (tests): CAUGHT" in out
     assert "'assert on.is_error' failed in" in out
     assert "'assert sim.clear_log == []' failed in" in out
+
+
+def test_mutant_k_is_caught(monkeypatch, tmp_path, capsys):
+    """K, run as the check runs it: a mutated copy, the driver's regression in it,
+    on each layout."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["K"]) == 0
+    out = capsys.readouterr().out
+    assert "K (tests): CAUGHT" in out
+    assert "'assert rig.sim.clear_log == []' failed in" in out
+
+
+def test_mutant_supply_sign_is_caught(monkeypatch, tmp_path, capsys):
+    """SUPPLY_SIGN, run as the check runs it: a mutated copy for each layout's
+    group, the driver's regression in it, every case on both layouts."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["SUPPLY_SIGN"]) == 0
+    out = capsys.readouterr().out
+    assert "SUPPLY_SIGN (tests): CAUGHT" in out
+    assert "CAUGHT in all 2 groups" in out
+    assert "'assert rig.sim.clear_log == []' failed in" in out
+    assert "[2230-SERIES-nothing relit]" in out
+    assert "[2220 after a hold-NONE, Menu in the check-holder relit]" in out
+
+
+def test_mutant_supply_reopen_is_caught(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["SUPPLY_REOPEN"]) == 0
+    out = capsys.readouterr().out
+    assert "SUPPLY_REOPEN (tests): CAUGHT" in out
+    assert "'assert opens == []' failed in" in out
+    assert f"{APPROVED_REOPEN_TEST}[prompt]" in out
+    assert f"{APPROVED_REOPEN_TEST}[arming]" in out
 
 
 def test_a_mutant_applies_to_a_copy_not_the_repository(tmp_path):
@@ -394,3 +670,110 @@ def test_a_run_that_cannot_import_is_a_runner_failure(
     out = capsys.readouterr().out
     assert "BOGUS (" in out and "RUNNER FAILURE" in out
     assert "every mutant was caught" not in out
+
+
+# Per-layout groups: caught only if every layout's tests catch it (Opus's plan review)
+
+_TWO = ("tests/a.py::test_on_the_two_channel_layout",)
+_THREE = (
+    "tests/a.py::test_on_the_three_channel_layout",
+    "tests/b.py::test_also_on_the_three_channel_layout",
+)
+
+
+def _bogus(tests) -> safety_mutants.Mutant:
+    return safety_mutants.Mutant(
+        "BOGUS", "a guard", None, (), tests, "assert refused.is_error"
+    )
+
+
+def test_a_mutants_groups():
+    """A plain tuple of node IDs is one group; groups are kept as they are; a
+    machine's mutant has none; node IDs and groups mixed are refused."""
+    assert _bogus(_TWO + _THREE).groups == (_TWO + _THREE,)
+    assert _bogus((_TWO, _THREE)).groups == (_TWO, _THREE)
+    assert safety_mutants.BY_NAME["A"].groups == ()
+    with pytest.raises(ValueError, match="BOGUS"):
+        _bogus((_TWO[0], _THREE))
+    with pytest.raises(ValueError, match="BOGUS"):
+        _bogus((_TWO, ()))
+
+
+@pytest.fixture
+def group_runs(monkeypatch):
+    """The per-group run replaced by a stub: each group's verdict is the test's to
+    set (True caught, False not, None no verdict); the groups run are recorded."""
+    verdicts: dict[tuple[str, ...], bool | None] = {}
+    runs: list[tuple[str, ...]] = []
+
+    def run_group(mutant, group, max_examples):
+        runs.append(group)
+        caught = verdicts[group]
+        if caught is None:
+            raise RunnerFailure("the run reached no verdict (exit 3):\nERROR after")
+        if caught:
+            return (
+                True,
+                f"CAUGHT after 1.0 s: 'assert refused.is_error' failed in {group[0]}",
+            )
+        return False, "NOT CAUGHT after 2.0 s: 1 passed"
+
+    monkeypatch.setattr(safety_mutants, "run_group", run_group)
+    return verdicts, runs
+
+
+def test_a_grouped_mutant_is_caught_only_when_every_group_catches_it(
+    group_runs, monkeypatch, capsys
+):
+    """Opus's plan review: a mutant named with both layouts' tests counted as caught
+    when any one test failed at its assertion, so one layout catching it was
+    enough. Each group now runs on its own, and the mutant is caught only if every
+    group's run is CAUGHT; the verdict names each group's."""
+    verdicts, runs = group_runs
+    grouped = _bogus((_TWO, _THREE))
+    verdicts[_TWO], verdicts[_THREE] = True, False
+    caught, summary = safety_mutants.run_mutant(grouped, None)
+    assert not caught
+    assert runs == [_TWO, _THREE]
+    second = f"group 2 ({', '.join(_THREE)}): NOT CAUGHT after"
+    assert second in summary, summary
+    assert f"group 1 ({_TWO[0]}): CAUGHT after" in summary, summary
+    assert summary.startswith("NOT CAUGHT in group 2 of 2"), summary
+    # As the check reports it: survived.
+    monkeypatch.setattr(safety_mutants, "BY_NAME", {"BOGUS": grouped})
+    assert safety_mutants.main(["BOGUS"]) == 1
+    out = capsys.readouterr().out
+    assert "BOGUS (tests): SURVIVED" in out and second in out
+    assert "survived: BOGUS" in out and "every mutant was caught" not in out
+    # Caught by the second group alone is no better.
+    runs.clear()
+    verdicts[_TWO], verdicts[_THREE] = False, True
+    caught, summary = safety_mutants.run_mutant(grouped, None)
+    assert not caught and runs == [_TWO, _THREE]
+    assert summary.startswith("NOT CAUGHT in group 1 of 2"), summary
+    # Every group caught it: caught.
+    runs.clear()
+    verdicts[_TWO] = True
+    caught, summary = safety_mutants.run_mutant(grouped, None)
+    assert caught and runs == [_TWO, _THREE]
+    assert summary.startswith("CAUGHT in all 2 groups"), summary
+    assert f"group 2 ({', '.join(_THREE)}): CAUGHT after" in summary, summary
+
+
+def test_a_group_that_reaches_no_verdict_is_a_runner_failure(group_runs):
+    verdicts, runs = group_runs
+    verdicts[_TWO], verdicts[_THREE] = True, None
+    with pytest.raises(RunnerFailure, match=r"group 2 \(tests/a.py::"):
+        safety_mutants.run_mutant(_bogus((_TWO, _THREE)), None)
+    assert runs == [_TWO, _THREE]
+
+
+def test_a_plain_tuple_of_tests_runs_once_as_today(group_runs):
+    """Node IDs not in groups run together once, judged by that run's own line."""
+    verdicts, runs = group_runs
+    verdicts[_TWO + _THREE] = True
+    caught, summary = safety_mutants.run_mutant(_bogus(_TWO + _THREE), None)
+    assert caught and runs == [_TWO + _THREE]
+    assert (
+        summary == f"CAUGHT after 1.0 s: 'assert refused.is_error' failed in {_TWO[0]}"
+    )

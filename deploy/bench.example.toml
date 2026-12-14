@@ -24,10 +24,11 @@ wiring_date = 2026-12-09        # when the wiring below was declared; required
 # them, for a whole number and a TOML date, and acts on neither. Update both
 # whenever you rewire, along with the wiring and limits.
 
-# Enforced by the server and installed in the 2230 as VOLTage:LIMit. Set each
-# channel's limits to what its wiring and load can safely take, not to what the
-# instrument can deliver. The 2230's limits must name exactly CH1, CH2 and CH3,
-# each within its channel's rating (CH1 and CH2: 30 V, 1.5 A; CH3: 6 V, 5 A).
+# The server enforces these limits and installs the voltage caps as VOLTage:LIMit.
+# Set each channel's limits to what its wiring and load can safely take, within
+# the channel's rating. CH1 and CH2 are each rated 30 V and 1.5 A on both layouts.
+# A 2220 has CH1 and CH2. A 2230 adds CH3, rated 6 V and 5 A. This example uses
+# the 2230 layout. For a 2220, remove CH3 from both the limits and wiring below.
 [units.supply.limits]
 CH1 = { volts = 12.0, amps = 1.0 }
 CH2 = { volts = 6.0, amps = 0.1 }

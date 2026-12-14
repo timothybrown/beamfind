@@ -1,6 +1,6 @@
 # Beamfind
 
-Beamfind is an MCP server that lets Claude Code drive USB bench instruments on a Linux lab machine. Today it drives one instrument, the Keithley 2230-30-1 supply. Anything that can energize something asks the user first, in Claude Code's own permission prompt. Read `README.md` first, especially the safety model and the bench safety rules.
+Beamfind is an MCP server that lets Claude Code drive USB bench instruments on a Linux lab machine. Today it drives one instrument family, the Keithley 2220/2230 supplies. Anything that can energize something asks the user first, in Claude Code's own permission prompt. Read `README.md` first, especially the safety model and the bench safety rules.
 
 ## Layout
 

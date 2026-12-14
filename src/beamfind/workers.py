@@ -24,8 +24,18 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
 - **Opening and identity** (Design 5.2). An item that finds the transport closed opens
   a new one (``open_transport()``, then ``.open()``; a closed one is never reused).
   Each open is a new connection generation, announced to ``on_generation``. Then
-  ``driver.identify`` runs, and until it has passed nothing but PASSIVE queries goes
-  out on that connection. ``driver.on_connect`` runs once per generation, before the
+  ``driver.identify`` runs. Only PASSIVE queries go out on a connection until an
+  ``*IDN?`` reply on it is accepted (``driver.check_identity``): that reply is the
+  connection's one identity record, ``UnitState.identity``, which every later
+  ``*IDN?`` reply replaces. In the worker's own identify the gate opens only once
+  identify's return has been checked against that record; elsewhere (a recheck, or
+  a driver's emergency_off identifying in its own sequence) the accepted reply
+  opens it. An ``*IDN?`` read that fails once sent (refused, unusable, oversized,
+  no reply) drops the record and leaves the connection unidentified, so nothing
+  more is written on it until a fresh reply is accepted; a refused reply is the
+  query's error. One whose deadline passed before it was sent changes nothing. A
+  new connection starts with no record.
+  ``driver.on_connect`` runs once per generation, before the
   first item that isn't a bench_safe item. A bench_safe item on a quarantined or
   wedged unit runs neither: its driver's ``emergency_off`` clears the device and
   identifies it before writing (ledger ruling R1), so turning off comes first. A
@@ -33,6 +43,17 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   within its own deadline, to that emergency route (ruling R76, D3, amending R1):
   the ordinary recovery is skipped and the unit quarantined, and a verified off
   ends the quarantine.
+- **The untested notice and the connection's notes.** Whenever an identity is
+  accepted and the write gate opens, wherever that happens, the driver's untested
+  notice for it (``untested``: a model and firmware it wasn't checked with on a
+  bench) stands among the unit's notices, in place of any other, and goes when the
+  record does. The generation's first accepted identity also queues that notice and
+  the driver's ``connection_notes`` in ``UnitState.connection_notes``. They go
+  first in the first result delivered to a caller who will read them (a result
+  with notes, or an error reported with its notes), or to bench_status or
+  bench_arm (``take_connection_notes``), once; a cancelled call, the worker's own
+  items and anything else leave them pending, and they're dropped with their
+  connection.
 - **Health.** Start-up is INITIALIZING; a unit that's identified is OK; one that's
   gone, or can't be opened or identified, is ABSENT, and the next call opens it again.
   After ambiguous I/O the sequence stops, and the only further I/O is
@@ -88,6 +109,7 @@ from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.journal import Journal, JournalError
 from beamfind.kernlog import JOURNALCTL_TIMEOUT_S, kernel_lines
+from beamfind.leases import LeaseHeld
 from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
@@ -96,10 +118,10 @@ from beamfind.transports.base import (
     Transport,
     TransportError,
 )
-from beamfind.transports.discovery import hub_path
+from beamfind.transports.discovery import DiscoveryError, hub_path
 
 if TYPE_CHECKING:
-    from beamfind.instruments.base import Driver
+    from beamfind.instruments.base import Driver, Identity
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +131,9 @@ RemoteMode = Literal["local", "held", "unknown"]
 Status = Literal["done", "failed", "unknown"]
 STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 
+# The catalog entry for IEEE 488.2's *IDN?, in every catalog: the worker keeps the
+# identity record from its replies (``UnitState.identity``).
+IDN_ENTRY = "common.idn"
 RESTARTING = "the service is restarting"
 STOPPED_DURING_CALL = "the service stopped during the call"
 CALLER_GONE = "the caller went away"
@@ -123,6 +148,9 @@ TAKEN_BACK = "the user took the panel back"
 TREATED_AS_TAKEN_BACK = "treated as taken back"
 # The beginnings of a takeover's notice: one stands at a time.
 _TAKEOVER_NOTICES = (TAKEN_BACK, TREATED_AS_TAKEN_BACK)
+# How the untested notice begins (``Driver.untested``): one stands at a time, for the
+# identity accepted on the connection.
+UNTESTED = "Not yet checked on a bench:"
 # Builder's number: how often an idle worker asks whether a unit it left in remote is
 # still held.
 HAND_BACK_POLL_S = 5.0
@@ -217,6 +245,9 @@ class UnitState:
     name: str
     connected: bool = False
     generation: int = 0
+    # The identity the driver accepted on this connection, from its latest *IDN?
+    # reply; None until one passes, and from a refused reply or one that didn't come.
+    identity: Identity | None = None
     health: Health = Health.ABSENT
     health_reason: str | None = None
     health_since: float | None = None  # wall time
@@ -230,10 +261,14 @@ class UnitState:
     # sequence starts and at commit.
     off_verified: bool = False
     # channel -> the op ID of this instance's output-on that turned it on; cleared
-    # when the channel is seen off.
+    # when the channel is seen off, and at every new connection.
     turned_on_by: dict[str, str] = field(default_factory=dict)
     # Connect-time changes and other reports for status and bench_status.
     notices: list[str] = field(default_factory=list)
+    # Notes for the first result delivered on this connection, such as the untested
+    # notice: queued as its first identity is accepted, taken by the first caller
+    # who will read them (``take_connection_notes``), dropped with the connection.
+    connection_notes: list[str] = field(default_factory=list)
     safe_epoch: int = 0
     # Whether the driver left the unit in remote under a session's hold ("held"),
     # returned it to local ("local"), or may have left it in remote ("unknown"); only
@@ -362,8 +397,9 @@ def _find[E: BaseException](error: BaseException | None, kind: type[E]) -> E | N
 class SequenceContext:
     """What a sequence uses to talk to its instrument, on the worker's thread.
 
-    Every command is a catalog form rendered with ``render``, sent with the sequence's
-    deadline, and audited once with the op ID (None before the commit).
+    Every command is a catalog form, checked by the driver (``check_wire``) and
+    rendered with ``render``, sent with the sequence's deadline, and audited once with
+    the op ID (None before the commit).
     """
 
     def __init__(self, worker: InstrumentWorker, item: _Item, deadline: float) -> None:
@@ -390,6 +426,9 @@ class SequenceContext:
         # which saves the leases) once the item has answered (R73, M1).
         self._deferred_takeover: str | None = None
         self._sent = False  # whether anything was sent to the instrument
+        # _sent is set before a send. The reopen rule counts only sends that return,
+        # even when a query's reply is lost.
+        self._sends_returned: int = 0
         # Whether the worker leaves the error queue alone at the end (reset by the
         # next command sent).
         self._skip_errors = False
@@ -406,11 +445,12 @@ class SequenceContext:
         self._fault_after_commit = False
         # A bench_safe item on a quarantined or wedged unit: its driver identifies it.
         self._identity_delegated = False
-        # Whether this item opened the transport it is using, and whether a bench_safe
-        # item has used its one reopen after a stale connection, and its one
-        # escalation to the emergency route after ambiguous I/O (ruling R76, D3).
+        # Whether this item opened its transport or used its one reopen of a stale
+        # connection.
         self._opened = False
         self._reopened = False
+        # Whether bench_safe has escalated to the emergency route after ambiguous I/O
+        # (ruling R76, D3).
         self._escalated = False
         self._recovering = False
         # Inside _as_worker(): connection set-up the worker does for itself.
@@ -572,9 +612,7 @@ class SequenceContext:
         self._check_cleanup(form)
         self._check_identity(form, "query")
         self._check_verified(form)
-        reply = self._transact(self._render(form, args), form)
-        assert reply is not None
-        return self._query_reply(entry_id, reply)
+        return self._read(entry_id, self._render(form, args), form)
 
     def direct(self, parsed: ParsedCommand) -> str | None:
         """Send a parsed direct command; return its reply, or None for a set.
@@ -608,11 +646,32 @@ class SequenceContext:
                 " call's commit"
             )
         text = self._render(form, parsed.args)
-        reply = self._transact(text, form if parsed.kind == "query" else None)
-        return None if reply is None else self._query_reply(entry.id, reply)
+        if parsed.kind == "query":
+            return self._read(entry.id, text, form)
+        self._transact(text, None)
+        return None
+
+    def _read(self, entry_id: str, text: str, form: Form) -> str:
+        """Send a query and read its reply. An ``*IDN?`` read that fails once sent,
+        however it fails, leaves the connection unidentified: there is no reply to
+        accept. One whose deadline passed before it was sent (DeadlineExceeded:
+        nothing went out) leaves the identity as it was, so clean-up can still
+        return the instrument to local."""
+        try:
+            reply = self._transact(text, form)
+        except DeadlineExceeded:
+            raise
+        except BaseException:
+            if entry_id == IDN_ENTRY:
+                self._worker._unidentify()
+            raise
+        assert reply is not None
+        return self._query_reply(entry_id, reply)
 
     def _query_reply(self, entry_id: str, reply: bytes) -> str:
         text = reply.decode("latin-1")
+        if entry_id == IDN_ENTRY:
+            self._worker._observe_identity(self, text)
         self._worker._driver.observe_reply(self, entry_id, text)
         return text
 
@@ -717,9 +776,14 @@ class SequenceContext:
             )
 
     def _check_identity(self, form: Form, kind: Literal["set", "query"]) -> None:
-        """Until identity has passed on this connection, only PASSIVE queries go out:
-        nothing that changes the instrument (Design 5.2)."""
-        if self._worker._identified or self._identity_delegated:
+        """Until the connection is identified, only PASSIVE queries go out: nothing
+        that changes the instrument (Design 5.2). Identified means an ``*IDN?``
+        reply accepted on this connection (the identity record), and in the
+        worker's own identify, identify's return confirmed against it
+        (``_confirm_identity``). That holds on every route: a bench_safe item whose
+        identity is delegated goes to the driver's emergency_off, which identifies
+        the device before its first write."""
+        if self._worker._identified and self.unit.identity is not None:
             return
         if kind == "query" and form.effect is Effect.PASSIVE:
             return
@@ -739,6 +803,10 @@ class SequenceContext:
             )
 
     def _render(self, form: Form, args: dict | None) -> str:
+        """The text to send for ``form`` with ``args``. The driver checks it first
+        (``check_wire``: every command passes here, whoever sends it), then a
+        FORBIDDEN form is refused, then ``render`` checks the arguments."""
+        self._worker._driver.check_wire(form, args or {})
         if form.effect is Effect.FORBIDDEN:
             raise Refused(f"{form.wire} is forbidden")
         try:
@@ -765,6 +833,7 @@ class SequenceContext:
         self._in_flight = text
         try:
             transport.send(text, deadline)
+            self._sends_returned += 1
         except DeadlineExceeded:
             self._in_flight = None
             raise  # nothing was sent, so there's nothing to audit
@@ -899,9 +968,11 @@ class InstrumentWorker:
         self._hand_back_poll_s = hand_back_poll_s
         self._transport: Transport | None = None
         # The open connection: whether identify has passed on it, and whether
-        # on_connect has run. The worker thread alone changes them.
+        # on_connect has run; and the generation whose notes for its first result
+        # were queued (``_accepted``). The worker thread alone changes them.
         self._identified = False
         self._on_connect_done = False
+        self._notes_queued: int | None = None
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -1145,6 +1216,15 @@ class InstrumentWorker:
             ]
             self._takeover_why = None
             return True
+
+    def take_connection_notes(self) -> list[str]:
+        """The notes pending for the connection's first delivered result, which this
+        clears, so each is delivered once: bench_status, which reads cached state
+        without an item, and bench_arm, whose identify item returns only a
+        generation, take them as the worker's own delivery does."""
+        with self._lock:
+            notes, self.state.connection_notes = self.state.connection_notes, []
+        return notes
 
     def _lookup_hold(self, *, block: bool) -> Hold | None:
         """``hold`` for this unit; without ``block``, ``try_hold`` (if given), which
@@ -1523,18 +1603,34 @@ class InstrumentWorker:
     def _stale(
         self, item: _Item, ctx: SequenceContext, error: BaseException | None
     ) -> DeviceGone | None:
-        """The DeviceGone a bench_safe item met on a connection opened before it, if
-        it may reopen once within the item: the device was unplugged or power-cycled
-        since (a USB replug), so the old descriptor is dead but the device may be
-        back. Not after any other fault, a cancellation or its one reopen, and not on
-        a connection the item opened itself: then the device is really gone."""
+        """The DeviceGone that permits one reopen within this item. A replug can
+        leave an older descriptor dead while the device is back. Cancellation ends
+        the call. A loss on a descriptor opened or reopened by this item means the
+        device is gone. After ambiguous I/O its state is unknown.
+
+        A hand-back skips _prepare, so even with route "none" and _opened unset it
+        can only use an existing connection to return control to the panel.
+
+        A "prompt" or "arming" call never reopens. The owner may power-cycle or
+        replug the device to stop the call between approval and its first send.
+        Carrying that call onto a new connection could undo the owner's stop.
+        Route "none" reopens only before any send has completed: a send that raised
+        may be resent, which is safe because route none only reads, configures or
+        turns off, and the new connection is identified and re-read first.
+        Route "safe" can reopen even after a send. Turning off comes first.
+        """
         if (
             error is None
-            or item.authority.route != "safe"
             or isinstance(error, Cancelled)
+            or item.authority is HAND_BACK
+            or ctx._reopened
+            or ctx._opened
+            or ctx._ambiguous is not None
         ):
             return None
-        if ctx._reopened or ctx._opened or ctx._ambiguous is not None:
+        route = item.authority.route
+        may_retry = route == "safe" or (route == "none" and ctx._sends_returned == 0)
+        if not may_retry:
             return None
         return ctx._gone or _find(error, DeviceGone)
 
@@ -1542,10 +1638,11 @@ class InstrumentWorker:
         self, item: _Item, ctx: SequenceContext, gone: DeviceGone
     ) -> None:
         """Close the stale connection and drop what was known about it, as ``_lost``
-        does, but keep the health, so the second attempt is prepared as the first
-        was: a quarantined or wedged unit stays delegated (its emergency_off clears
-        the device and identifies it before any write), and a healthy one is
-        identified by the worker on the new connection. Turning off comes first."""
+        does. Keep the health so the next attempt follows the same preparation
+        rules. The worker identifies the new connection for an ordinary call. For
+        bench_safe on a quarantined or wedged unit, the driver's emergency_off
+        clears the device and identifies it before any write. Turning off comes first.
+        """
         self._close()
         state = self.state
         state.snapshot = None
@@ -1559,8 +1656,8 @@ class InstrumentWorker:
         ctx._stage = "start"
         message = (
             f"{self.unit.name}'s connection was opened before the device was last"
-            f" unplugged or power-cycled ({_describe(gone)}); {item.label} reopened"
-            " it once"
+            f" unplugged or power-cycled ({_describe(gone)}). {item.label} is trying"
+            " to reopen it once"
         )
         log.warning("%s", message)
         ctx.note(message)
@@ -1719,8 +1816,8 @@ class InstrumentWorker:
             if not self._identified:
                 ctx._stage = "identify"
                 with ctx._as_worker():
-                    self._driver.identify(ctx)
-                self._identified = True
+                    identity = self._driver.identify(ctx)
+                self._confirm_identity(identity)
                 # Identified: OK, from ABSENT, from WEDGED (this call's reopen
                 # attempt), and from whatever an item racing start-up left. Start-up
                 # itself stays INITIALIZING until it ends. A quarantined unit never
@@ -1812,16 +1909,25 @@ class InstrumentWorker:
                 log.warning("%s: closing a failed open: %s", self.unit.name, e)
             raise
         self._transport = transport
-        self._identified = self._on_connect_done = False
-        with self._lock:
-            self.state.generation += 1
-            generation = self.state.generation
+        self._unidentify()
+        self._on_connect_done = False
         state = self.state
-        state.connected = True
-        # A new connection drops what was cached about the last one (Design 5.2).
+        # A new connection drops what was cached about the last one (Design 5.2),
+        # the record of the channels this service turned on included: a channel
+        # live on a new connection counts as found on, since a power cycle with
+        # Output Recall on may have brought it back by itself (bench 2026-12-13).
+        # Replaced, not cleared, so a reader never sees it change. Dropped before
+        # the generation moves, so bench_status, which reads the generation first
+        # and without the lock, never pairs the new one with the old snapshot.
         state.snapshot = None
         state.snapshot_at = None
         state.off_verified = False
+        state.turned_on_by = {}
+        with self._lock:
+            self.state.generation += 1
+            generation = self.state.generation
+            self.state.connection_notes = []
+        state.connected = True
         self._last_good_wall = time.time()
         try:
             self._on_generation(self.unit.name, generation)
@@ -1892,10 +1998,98 @@ class InstrumentWorker:
     def _generation(self, ctx: SequenceContext) -> int:
         return self.state.generation
 
+    def _observe_identity(self, ctx: SequenceContext, reply: str) -> None:
+        """An ``*IDN?`` reply on the open connection, from any query: the driver's
+        identify, a direct query, recovery's or emergency_off's. Accepted, it
+        replaces the identity record, the only way the record is set, and
+        identifies the connection, except in the worker's own identify (the
+        ``identify`` stage), where ``_confirm_identity`` does that once it has
+        checked identify's return. Refused (any failure of the check counts), the
+        connection is unidentified (``_unidentify``) and the refusal is raised, so
+        the call fails with it, naming the fields that failed, rather than with
+        what that leaves refused."""
+        try:
+            identity = self._driver.check_identity(reply)
+        except Exception as e:
+            if self._identified:  # an identify that fails reports itself
+                log.warning(
+                    "%s: *IDN? read %r, which its identity check refuses (%s): the"
+                    " connection is unidentified until it passes again",
+                    self.unit.name,
+                    reply,
+                    _describe(e),
+                )
+            self._unidentify()
+            raise
+        self.state.identity = identity
+        if ctx._stage != "identify":
+            self._identified = True
+            self._accepted(identity)
+
+    def _confirm_identity(self, identity: Identity | None) -> None:
+        """After the driver's identify: the connection is identified, and the write
+        gate opens, only if the latest ``*IDN?`` reply on it was accepted (the
+        record, which only ``_observe_identity`` sets) and identify returned that
+        same identity. Until then nothing but PASSIVE queries went out, identify's
+        own included. Anything else is refused, with nothing written."""
+        record = self.state.identity
+        if record is not None and identity == record:
+            self._identified = True
+            self._accepted(record)
+            return
+        self._unidentify()
+        latest = "wasn't accepted" if record is None else f"names {record!r}"
+        raise Refused(
+            f"{self.unit.name}'s identity wasn't confirmed on this connection: its"
+            f" driver's identify gave {identity!r}, but the latest *IDN? reply"
+            f" {latest}; nothing was written"
+        )
+
+    def _accepted(self, identity: Identity) -> None:
+        """The connection is identified as ``identity``: the record is set and the
+        write gate open, wherever that happened (the worker's identify, a re-check,
+        recovery's, a delegated emergency_off). The driver's untested notice for it
+        stands, in place of any other. On the generation's first accepted identity
+        only, that notice and the driver's notes for the connection are queued for
+        its first delivered result (``_deliver``, ``take_connection_notes``): one
+        accepted again on the same connection queues nothing."""
+        notice = self._driver.untested(identity)
+        self._stand_untested(notice)
+        generation = self.state.generation
+        if self._notes_queued == generation:
+            return
+        self._notes_queued = generation
+        notes = [] if notice is None else [notice]
+        notes += self._driver.connection_notes(identity)
+        with self._lock:
+            self.state.connection_notes = notes
+
+    def _stand_untested(self, notice: str | None) -> None:
+        """Make ``notice`` the unit's one standing untested notice, or with None,
+        withdraw it. The list is replaced, not changed, and only if it changes."""
+        with self._lock:
+            notices = self.state.notices
+            kept = [n for n in notices if not n.startswith(UNTESTED) or n == notice]
+            if notice is not None and notice not in kept:
+                kept.append(notice)
+            if kept != notices:
+                self.state.notices = kept
+
+    def _unidentify(self) -> None:
+        """No accepted identity on this connection: the record goes, with its
+        untested notice, and nothing more is written on it until a fresh ``*IDN?``
+        reply is accepted."""
+        self.state.identity = None
+        self._identified = False
+        self._stand_untested(None)
+
     def _close(self) -> None:
         transport, self._transport = self._transport, None
-        self._identified = self._on_connect_done = False
+        self._unidentify()
+        self._on_connect_done = False
         self.state.connected = False
+        with self._lock:
+            self.state.connection_notes = []
         self._withdraw_connect_notice()
         if transport is not None:
             try:
@@ -2456,10 +2650,12 @@ class InstrumentWorker:
         """Read the instrument's error queue once, unless the transport is poisoned or
         the device has gone. Returns what stopped the read, if anything.
 
-        After a bench_safe sequence that the worker didn't identify for (on a
-        quarantined or wedged unit), only one that returned normally has passed its
-        own identity check; after a failed one the queue isn't read, since the
-        device's identity is unknown and reading it removes entries."""
+        The read passes the write gate like any other: reading the queue removes
+        entries, so a form that isn't PASSIVE (the 2230's) is refused, and the
+        refusal returned, unless the connection is identified (an ``*IDN?`` reply
+        accepted on it). After a failed bench_safe sequence that the worker didn't
+        identify for (on a quarantined or wedged unit), the queue isn't read at all:
+        the device's identity may be unknown."""
         transport = self._transport
         if transport is None or transport.poisoned or ctx._gone is not None:
             return None
@@ -2488,7 +2684,26 @@ class InstrumentWorker:
         notes: list[str],
         cancelled: bool,
     ) -> None:
-        """Attach the notes and hand the result or error to the caller."""
+        """Attach the notes and hand the result or error to the caller.
+
+        The notes pending for the connection's first result go first, and only to a
+        caller who will read them: an item with a caller, not cancelled, whose
+        result has a ``notes`` list or whose error the caller is shown with its notes
+        (``_reported``). Otherwise they stay pending for the next."""
+        if (
+            item.future is not None
+            and not cancelled
+            and (
+                isinstance(getattr(result, "notes", None), list)
+                if error is None
+                else _reported(error)
+            )
+        ):
+            pending = self.take_connection_notes()
+            if error is None:
+                result.notes[:0] = pending
+            else:
+                notes = [*pending, *notes]
         if notes:
             if cancelled:
                 log.info(
@@ -2680,3 +2895,26 @@ def _attach(error: BaseException, fault: TransportFault) -> None:
         error.fault = fault  # type: ignore[attr-defined]
     except AttributeError:
         pass
+
+
+def _reported_errors() -> tuple[type[Exception], ...]:
+    """The failures the caller is shown as they are, with their notes: the server's
+    (and bench_safe's) ``REPORTED``. Any other is an internal error to the caller,
+    its text and notes kept for the service log."""
+    # Imported here: the driver base imports this module.
+    from beamfind.instruments.base import ToolError
+
+    return (
+        ToolError,
+        LeaseHeld,
+        UnitUnavailable,
+        Refused,
+        Cancelled,
+        TransportError,
+        DiscoveryError,
+    )
+
+
+def _reported(error: BaseException) -> bool:
+    """Whether the caller is shown ``error`` with its notes (``_reported_errors``)."""
+    return isinstance(error, _reported_errors())

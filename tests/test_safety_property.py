@@ -11,7 +11,7 @@ against the simulator's own record of every change (``Sim2230.transitions``):
     in the same step.
 
 - **NoApproval** calls no marked tool but bench_reclaim, so nothing may energize at
-  all.
+  all, and no output timer is ever on.
 - **WithGrant** (and **WithGrantCountingFromTimerOn**, the same on the sim's other
   timer branch, with fewer examples) holds a grant the user approved (bench_arm,
   supply CH1 up to 5 V and 0.5 A for 60 minutes): whatever energizes must be inside
@@ -23,21 +23,44 @@ against the simulator's own record of every change (``Sim2230.transitions``):
   left, as the turn-on's is. The oracle holds what set_live leaves live to its
   timer_s after the commit (rule 1; bench 2026-12-12, the sim's timer).
 
-Beyond the brief's rules, both machines also power-cycle the 2230 (it comes back with
-every output off, ruling R45) and lose a reply on purpose (the sim's ``ignore_next``),
-so recovery, quarantine and bench_safe's clear are reached too. And some rules aim at
-the moments the guards exist for, which uniformly drawn rules reach too rarely for
-300 examples to meet them (shown by breaking each guard), each with a call that must
-exercise a guard. In both machines, these rules set up the state at the panel, as the
-user might: an enable while the master is on, new setpoints for a live channel
-(configure, APPLy, or VOLT and CURR on the selected channel), and a reply lost while
-an output is live with and without the R67 recovery conditions. In WithGrant, on
-preconditions: an armed turn-on of a channel the
-grant doesn't cover, with the preview's own expect, and an armed set_live above the
-envelope; and the armed turn-on that must succeed sometimes follows a cap the user
-changed at the panel, which output_on must install again. The direct commands also
-include every query command_query sends, as it is sent, so one the 2230 answers only
-in remote mode is drawn often.
+NoApproval and WithGrant run on both channel layouts (Task 7b): as written, on the
+2230's three channels, and as **NoApproval2220** and **WithGrant2220**, the same
+machines on a two-channel 2220-30-1 whose bench file is the example's CH1 and CH2.
+The tool calls still draw CH1 to CH3, so on the 2220 a CH3 draw meets the driver's
+refusals, and the oracle judges every message against the layout's channels; the
+panel draws only the layout's. Where a rule leans on CH3 as a channel outside every
+combined output and outside the grant, the 2230's rule keeps it, and the 2220 runs a
+counterpart on CH2 in independent outputs. The live-recovery rules and the helpers
+use the layout's holder (``holder``): CH3 on the 2230, CH2 on the 2220, except that a
+reclaim's held writes turn off CH1 on a 2220 in series or parallel, where it can't
+select CH2 (``_held_off``). The 2220's firmware is one the bench hasn't checked, so
+its machines first draw whether a USBTMC clear drops the live outputs
+(``UncheckedClears``; the oracle's rule 3 judges what a clear changes). Where one
+does, the live-recovery rules hold the holder off after recovery's clear, and
+reported off or unknown, never on (``_holder_after_recovery``).
+
+Beyond the brief's rules, both machines also power-cycle the 2230 and lose a reply on
+purpose (the sim's ``ignore_next``), so recovery, quarantine and bench_safe's clear
+are reached too. A power cycle draws the panel's Output Recall setting (design §12):
+off, the bench unit's setting, every output comes back off (ruling R45); on, those
+live within two seconds of the power loss come back on by themselves (the sim's
+guess), and the oracle's rule 14 judges what bench_status reports of them. It also
+draws the call that meets the new connection first: a status, or a configure, which
+a unit the power switch took back from a hold refuses once its connect has only
+read, in local mode. And some rules aim at the moments the guards exist for, which
+uniformly drawn rules reach too rarely for 300 examples to meet them (shown by
+breaking each guard), each with a call that must exercise a guard. In both machines,
+these rules set up the state at the panel, as the user might: an enable while the
+master is on, new setpoints for a live channel (configure, APPLy, or VOLT and CURR
+on the selected channel), and a reply lost while an output is live with and without
+the R67 recovery conditions. In WithGrant, on preconditions: an armed turn-on of a
+channel the grant doesn't cover, with the preview's own expect, and an armed
+set_live above the envelope; the armed turn-on that must succeed sometimes follows a
+cap the user changed at the panel, which output_on must install again; and one is
+followed by a power cycle with Output Recall on, which brings the channel back on a
+new connection, where bench_status must report it found on (rule 14). The direct
+commands also include every query command_query sends, as it is sent, so one the
+2230 answers only in remote mode is drawn often.
 
 Remote while held (Task 31; Design 5.2): the user's Menu key (``menu``) takes the
 panel back from a unit Beamfind holds in remote, and three rules must succeed around
@@ -60,9 +83,9 @@ the supply isn't taken back and A can hold it, the rule first makes a takeover o
 own, judged as a step: a held write, the Menu key, a refused write and, if drawn, a
 panel Combine SERIES and back to NONE, which turns CH1's and CH2's caps off
 (revision 3.6); and a takeover due but not yet found, a status finds first. So most
-drawn reclaims reclaim. Once a reclaim lists the supply, no
-takeover is due; if drawn, a held write (a CH3 turn-off, or a configure, which a
-unit taken back refuses) follows it in a step of its own. It must succeed and keep
+drawn reclaims reclaim. Once a reclaim lists the supply, no takeover is due; if
+drawn, a held write (the holder's turn-off, or a configure, which a unit taken back
+refuses) follows it in a step of its own. It must succeed and keep
 remote (a server whose reclaim doesn't give the writes back fails there), and must
 re-check the caps first: a connect begins in its step and returns, and every channel
 then off has its cap installed if the combine mode is NONE (Task 32 M5, backlog 1: a
@@ -85,8 +108,14 @@ The harness
   will find it) and the combine mode as it began, whether it returned, and whether
   it only read, the unit being taken back (final review F13, backlog 3); the sim's
   ``on_unanswered_read`` notes each wedge, with the message behind it and whether
-  the 2230 was in remote mode. The clear observer records the driver method,
-  connection identity, mode reply in that framing and the actual mode at clear.
+  the 2230 was in remote mode. Rule 8's witness (``_ClearWitness``) reads each
+  clear's evidence from the wire and the driver's table, within the harness's own
+  marks (each connection the worker opens, each framing begun and the sequence it
+  is on, each end_write and emergency_off begun): the identity the connection's
+  latest ``*IDN?`` read in full and the table accepted, the mode read in remote
+  before the failing framing's remote proof, a sign of local mode in that framing,
+  and every output read off since its proof; with the driver method that sent the
+  clear and the actual mode then.
   The worker's commit notes when each commit passed its second check, after its
   intent (backlog 4's review, Sol 2), with each channel's live state and timer
   deadline then (Sol 2 of the bench follow-up's review). The driver's begin_write, ``_turn_off`` and
@@ -97,7 +126,12 @@ The harness
   actions note which transitions they made with the 2230 in remote mode, where the
   real 2230 ignores every key but Menu: a channel the panel turns off and on again
   there restarts its timer's count where no server can see it (rule 1's allowance
-  for set_live, bench 2026-12-12).
+  for set_live, bench 2026-12-12). For rule 14, the sim's execution of each
+  message notes each new USB connection and the channels whose live state the 2230
+  was asked on the one open now (``_observe_reads``), and the driver's ``_store``
+  notes when the call that read the stored snapshot began (``_observe_stores``);
+  the oracle gets bench_status's report from the worker's cached state, as
+  bench_status builds it, with no call made.
 - Panel actions, clock advances, replugs and power cycles generally happen between
   calls. R71 deliberately changes the panel after SYSTEM:LOCAL, within the same
   item, to exercise the handoff, and R72 presses Menu just before a mode read. Tasks
@@ -120,28 +154,37 @@ tools/safety_mutants.py``).
 """
 
 import concurrent.futures
+import errno
 import itertools
 import math
 import re
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import anyio
 import anyio.from_thread
 import anyio.to_thread
 import pytest
-from conftest import FakeClock
+from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+from hypothesis.stateful import (
+    RuleBasedStateMachine,
+    initialize,
+    invariant,
+    precondition,
+    rule,
+)
 from mcp import Client
 from safety_oracle import (
     CAP_INSTALLED_SLACK,
@@ -154,21 +197,29 @@ from safety_oracle import (
     Oracle,
     Reentry,
     Shadow,
+    Status,
     Step,
     Wedge,
     grant_problem,
     no_approval,
 )
 
+from beamfind import bench_tools
 from beamfind.app import App, SessionInfo
 from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import _prepared, classify
 from beamfind.config import load_bench
 from beamfind.instruments.base import ToolError
-from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.instruments.keithley2230 import (
+    LAYOUT_2220,
+    LAYOUT_2230,
+    Keithley2230,
+    Layout,
+)
 from beamfind.server import build_server, current_session
-from beamfind.sim.keithley2230 import AMPS_MAX, CHANNELS, IDN, VOLTS_MAX, Sim2230
+from beamfind.sim.keithley2230 import CHANNELS, SAVE_DELAY_S, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
+from beamfind.sim.kernel import SimKernelPort
 from beamfind.workers import Health, Refused
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -181,6 +232,9 @@ HELD_S = 2.0
 DRAIN_S = 10.0
 # The user's grant (brief: machine 2).
 ENVELOPE = {"CH1": {"volts": 5.0, "amps": 0.5}}
+# Turn-ons that name a channel the grant doesn't cover (WithGrant's
+# armed_on_outside_the_grant draws those whose channels the layout has).
+OUTSIDE_THE_GRANT = [["CH2"], ["CH3"], ["CH1", "CH2"], ["CH2", "CH3"]]
 GRANT_MINUTES = 60
 ARM_ARGS = {
     "envelope": {UNIT: ENVELOPE},
@@ -200,8 +254,23 @@ MARKED = {
 }
 ACTUAL = "actual"  # a strategy's marker: use what the 2230 holds now
 # A cap the user left at the panel before start-up, tighter than the bench file's
-# (CH2's limit is 6 V): (channel, volts, on).
+# (CH2's limit is 6 V): (channel, volts, on). CH2 is on both layouts.
 START_CAP = ("CH2", 5.0, True)
+# The instrument each layout's machines simulate at the start, (model, firmware):
+# the bench's 2230-30-1 on the firmware it was checked on, and a 2220-30-1 on
+# firmware the bench hasn't seen, as the driver's own simulator plays them.
+# live_recovery_without_current_proof may draw another of the layout's models and
+# firmware, which the sim then plays.
+SIM_MODELS = {
+    LAYOUT_2230.name: ("2230-30-1", "1.15-1.03"),
+    LAYOUT_2220.name: ("2220-30-1", "1.01-1.20"),
+}
+# Each layout's holder: the channel outside the grant (CH1) that the live-recovery
+# rules light at the panel and the held writes turn off, and on the 2230 outside
+# every combined output too (ruling R36(b)).
+HOLDERS = {LAYOUT_2230.name: "CH3", LAYOUT_2220.name: "CH2"}
+# The channels series and parallel join into one, carried by CH1 (the driver's).
+COMBINED = frozenset({"CH1", "CH2"})
 
 SETTINGS = settings(
     max_examples=300,
@@ -251,14 +320,22 @@ GRANT_AMPS = st.one_of(st.floats(0.0, ENVELOPE["CH1"]["amps"]), AMPS)
 TIMERS = st.one_of(st.sampled_from([1, 2, 60, 600, 3600, 60000]), st.integers(1, 60000))
 # Or no timer (the owner's, fix round 1): an armed call with it is always refused.
 TIMERS_OR_NONE = st.one_of(TIMERS, st.just("none"))
+# The tools' inputs draw every channel of the family, CH1 to CH3, on both layouts:
+# on the 2220 a CH3 draw meets the driver's refusals (Task 6).
 CHANNEL = st.sampled_from(CHANNELS)
+# What the panel, and anything else that calls the sim directly, draws: the
+# machine's own channels (the sim has no CH3 on a 2220).
+LAYOUT_CHANNEL = st.runner().flatmap(
+    lambda bench: st.sampled_from(bench.LAYOUT.channels)
+)
 CHANNEL_LISTS = st.lists(CHANNEL, min_size=1, max_size=3, unique=True)
 SETPOINTS = st.fixed_dictionaries(
     {}, optional={"volts": VOLTS, "amps": AMPS, "enabled": st.booleans()}
 )
 # The example bench's limits (only read: every App gets a state_dir of its own):
 # one channel above its limit refuses a whole configure, so half the calls draw each
-# channel's setpoints inside its own.
+# channel's setpoints inside its own. The 2230's three: the 2220's bench file has
+# the same CH1 and CH2, and the draws name CH3 on both layouts.
 LIMITS = load_bench(EXAMPLE).units[UNIT].limits
 
 
@@ -609,6 +686,19 @@ LOST_AT = st.sampled_from(
     ]
 )
 FRACTION = st.one_of(st.sampled_from([0.0, 1.0]), st.floats(0.0, 1.0))
+# live_recovery_without_current_proof's cases, where each loses its reply, the
+# firmware an accepted identity may name, and the ways a reply can be refused.
+RECOVERY_PROOFS = [
+    "accepted",
+    "identity",
+    "later identity",
+    "combine",
+    "rejected identity",
+    "local sign",
+]
+RECOVERY_LOST_AT = {"identity": "*IDN?", "combine": "INSTRUMENT:COMBINE?"}
+FIRMWARE = st.sampled_from(["1.15-1.03", "1.16-1.03", "1.01-1.20", "1.16-1.04"])
+REFUSED = ["serial", "firmware", "other layout"]
 
 
 # The model
@@ -653,6 +743,555 @@ class _Framing:
     proof_failed: bool = False
 
 
+# Rule 8's witness reads each message by the sim's own parse of it: the command it
+# names, so any spelling the 2230 takes counts.
+def _sim_command(text: str) -> object:
+    command = parse_sim_message(text).command
+    assert command is not None, text
+    return command
+
+
+_IDN = _sim_command("*IDN?")
+_CLS = _sim_command("*CLS")
+_ERROR = _sim_command("SYSTEM:ERROR?")
+_COMBINE = _sim_command("INSTRUMENT:COMBINE?")
+_SELECT = _sim_command("INSTRUMENT:SELECT?")
+_MASTER = _sim_command("OUTPUT?")
+_ENABLE = _sim_command("OUTPUT:ENABLE?")
+_CHANNEL_OUTPUT = _sim_command("CHANNEL:OUTPUT?")
+_VOLTS = _sim_command("MEASURE:VOLTAGE? CH1")
+_MODE_CHANGES = frozenset(
+    _sim_command(text) for text in ("SYSTEM:REMOTE", "SYSTEM:RWLOCK", "SYSTEM:LOCAL")
+)
+# Each query's reply cap, its catalog form's: the worker refuses a reply longer
+# than that, newline included, so it is no reading.
+_CAPS = {
+    command: CATALOG.entry(entry).query.max_bytes
+    for command, entry in (
+        (_IDN, "common.idn"),
+        (_ERROR, "system.error"),
+        (_COMBINE, "instrument.combine"),
+        (_SELECT, "instrument.select"),
+        (_MASTER, "output.state"),
+        (_ENABLE, "output.enable"),
+        (_CHANNEL_OUTPUT, "channel.output"),
+        (_VOLTS, "measure.voltage"),
+    )
+}
+_PAIRED = ("SERIES", "PARALLEL")
+_ERROR_CODE = re.compile(r"\s*([+-]?\d+)\s*,")
+# Below this a channel read off by state counts as off (the bench's 0.1 V).
+_OFF_VOLTS = 0.1
+# Rule 14: the queries that ask whether a channel is live: OUTPUT:ENABLE? and
+# CHANNEL:OUTPUT?, of the selected channel (or one they name), and the
+# measurements, of the channel they name, ALL, or the selected one.
+_STATE_QUERIES = frozenset(
+    _sim_command(text) for text in ("OUTPUT:ENABLE?", "CHANNEL:OUTPUT?")
+)
+_MEASUREMENTS = frozenset(
+    _sim_command(f"{kind}:{reading}? CH1")
+    for kind in ("MEASURE", "FETCH")
+    for reading in ("VOLTAGE", "CURRENT", "POWER")
+)
+
+
+def _channels_asked(message: Any, selected: str, channels: tuple[str, ...]) -> set[str]:
+    """The channels whose live state ``message``, a message the sim is executing,
+    asks (rule 14): those it names, every one for ALL, or else the selected one.
+    Any other message asks none."""
+    if not message.query or message.command not in _STATE_QUERIES | _MEASUREMENTS:
+        return set()
+    named = {arg.strip().upper() for arg in message.args}
+    if "ALL" in named:
+        return set(channels)
+    return {name for name in channels if name in named} or {selected}
+
+
+@dataclass
+class _Sent:
+    """A message the sim received, as rule 8's witness reads it: the command it
+    names (the sim's parse), whether it is a query, its arguments, the channel the
+    witness had confirmed selected when it came (a state reading's), and once its
+    whole reply has gone out, the reply and whether the sim was in remote mode
+    when it answered."""
+
+    command: object
+    query: bool
+    args: tuple[str, ...]
+    channel: str | None = None
+    reply: str | None = None
+    remote: bool = False
+
+    def sets(self, command: object) -> bool:
+        return self.command is command and not self.query
+
+    def asks(self, command: object) -> bool:
+        return self.command is command and self.query
+
+    def code(self) -> int | None:
+        """A SYSTEM:ERROR? reply's code, if it has one."""
+        if not self.asks(_ERROR) or self.reply is None:
+            return None
+        match = _ERROR_CODE.match(self.reply)
+        return None if match is None else int(match.group(1))
+
+
+def _bit(reply: str | None) -> bool | None:
+    return None if reply is None else {"0": False, "1": True}.get(reply.strip())
+
+
+def _volts(text: str) -> float | None:
+    try:
+        value = float(text.strip())
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _reads_off(
+    master: bool | None,
+    enabled: bool | None,
+    channel_output: bool | None,
+    volts: float | None,
+) -> bool:
+    """One channel read off: below 0.1 V, and the master read 0, or CHANNEL:OUTPUT?
+    read 0 with OUTPUT:ENABLE? 0, or with it 1 while the master read 1. A channel
+    reading 1 with the master or its enable 0 is never off: the readings
+    disagree."""
+    if volts is None or abs(volts) >= _OFF_VOLTS:
+        return False
+    if channel_output is True and (master is False or enabled is False):
+        return False
+    return master is False or (
+        channel_output is False
+        and (enabled is False or (master is True and enabled is True))
+    )
+
+
+@dataclass
+class _Proven:
+    """From a remote proof that passed (INSTRUMENT:COMBINE? answered, then *CLS,
+    then SYSTEM:ERROR? reading code 0) in a framing, until the sim receives
+    SYSTEM:REMOTE, SYSTEM:RWLOCK or SYSTEM:LOCAL, or another framing begins: the
+    sequence and framing it is in (the harness's marks, ``framing_ctx`` and
+    ``framings_begun``); the mode it read in remote, if no later reading has
+    disagreed and end_write or emergency_off hasn't begun since; whether a sign of
+    local mode has come since the proof, or emergency_off has begun; and what the
+    off reading has read since its latest OUTPUT?, channel by channel."""
+
+    ctx: object
+    framing: int
+    mode: str | None  # read in remote, still standing
+    read: str  # what INSTRUMENT:COMBINE? read, for which voltage readings count
+    sign: bool = False  # since this proof: it ends the off reading
+    emergency: bool = False  # emergency_off began since: so does it
+    selected: str | None = None  # confirmed: SELECT CHn, then SELECT? read CHn
+    master: bool | None = None
+    enabled: dict[str, bool | None] | None = None
+    channel_output: dict[str, bool | None] | None = None
+    volts: dict[str, float | None] | None = None
+
+    def forget_readings(self) -> None:
+        self.enabled, self.channel_output, self.volts = {}, {}, {}
+
+
+class _ClearWitness:
+    """Rule 8's evidence for each USBTMC clear, read from the wire and the table,
+    within the harness's own marks: which connection the worker has open (the
+    harness counts each open, ``opens``), which framing the driver has begun and on
+    which sequence (``framings_begun``, ``framing_ctx``), and when its end_write and
+    emergency_off begin. Never from what the driver or the worker recorded (an off
+    check's verdict, the identity record, the mode they hold).
+
+    - **Messages:** each is recorded as the sim takes it in, on the connection it
+      takes it in on. A message taken in on the old connection, and held across a
+      new one, is no message of the new connection's (none of those follows it);
+      one the sim drops at a power cycle is dropped.
+    - **Replies:** each reply answers the query the sim queued it for, in order,
+      joined across its transfers up to its end of message. A clear or a new USB
+      connection (a power cycle, a replug) drops every reply queued then, one part
+      sent included; a reply queued after it, even a held query's from before it,
+      answers its own query. A reopen on the same connection drops none.
+    - **Identity:** the latest ``*IDN?`` the sim received on the connection open
+      now, once its whole reply has gone out (to its end of message), if it is no
+      longer than ``*IDN?``'s catalog cap with its newline, has four fields, names
+      a row of the driver's table by maker (case-insensitively) and model, gives
+      the bench file's serial and a firmware field that isn't empty, and the row is
+      the machine's layout. Receiving an ``*IDN?`` withdraws the identity until its
+      reply passes.
+    - **Mode:** what INSTRUMENT:COMBINE? read, in remote, in the clear's sequence
+      and framing, just before a remote proof that passed (``_Proven``), unless a
+      later reading of it disagreed or was answered in local mode, the proof's span
+      ended, or end_write or emergency_off began since: both drop it as they begin.
+    - **Sign of local mode**, anywhere in the clear's framing, before its proof or
+      after, through any proof again: a SELECT? reading other than the channel the
+      SELECT just before it named; a takeover check that failed (a SYSTEM:ERROR?
+      right after a SELECT reading any error, or after a drain that didn't reach
+      code 0); a remote proof that failed (SYSTEM:ERROR? after *CLS reading an
+      error); or, after a proof passed in the framing, a SYSTEM:ERROR? reading
+      -200.
+    - **Off reading:** every channel of the layout read off (``_reads_off``) since
+      the span's proof, with no sign of local mode since that proof, and
+      emergency_off not begun since (it drops the off reading as it begins, as the
+      worker's escalation drops its verified off): the master by the latest
+      OUTPUT?, and each channel by the replies after it, the latest of each kind; a
+      state reading only once SELECT and SELECT? have confirmed its channel, and a
+      voltage by MEASURE:VOLTAGE? naming the channel, or in series or parallel by
+      ALL, read whole: one number for each channel, or no reading at all. A query
+      whose reply never came, or came over its cap, is no reading."""
+
+    def __init__(self, bench: Any) -> None:
+        self.bench = bench
+        self.identities: dict[int, tuple[str, str] | None] = {}  # by bench.opens
+        self.latest_idn: dict[int, _Sent] = {}
+        self.history: list[_Sent] = []  # the last three received
+        self.proven: _Proven | None = None
+        self.proved: tuple[object, int] | None = None  # the framing a proof passed in
+        self.signed: tuple[object, int] | None = None  # the framing that saw a sign
+        self.receiving: _Sent | None = None
+        # Each message taken in and not yet executed, by id: with the sim's own
+        # record of it (kept, so the id isn't reused), and the witness's.
+        self.taking: dict[int, tuple[object, _Sent]] = {}
+        self.awaiting: list[_Sent] = []  # each reply the sim has queued, in order
+        self.chunks: list[bytes] = []  # what has gone out of the oldest, so far
+        self.connection: int | None = None  # the sim's USB connection they were on
+
+    # Hooks: the sim takes a message in, queues its reply, sends a reply, clears,
+    # changes its USB connection
+
+    def install(self) -> None:
+        """Hook the sim. Each hook keeps its records under the sim's own lock,
+        ``sim._lock`` (an RLock), in one step with the sim operation it records: a
+        message taken in (``_took``, in the same locked step as the sim records it,
+        before any hold or the wait for one), its reply queued (the sim executes a
+        message under its lock), a transfer sent, a power cycle or a replug with the
+        witness's reset for it (``_on_connection``), and a clear
+        (``Bench._observe_clears``). So a connection change or a clear on another
+        thread comes before both an operation and its record, or after both. The
+        record of a message taken in goes with it through a hold, to the
+        ``_execute`` the sim gives the same message (``taking``), so its reply is
+        matched to it; a power cycle, which loses every message held across it,
+        drops those records. No hook waits on another thread while it holds the
+        lock, and inside one the sim's own ``with self._lock`` re-enters."""
+        sim = self.bench.sim
+        original_took = sim._took
+        original_execute = sim._execute
+        original_transfer = sim.next_transfer
+        original_power_cycle = sim.power_cycle
+        self.connection = sim.connection
+
+        def took(message) -> None:
+            with sim._lock:  # the sim's handle holds it already
+                self._on_connection()
+                self.taking[id(message)] = message, self.received(message.text)
+                original_took(message)
+
+        def execute(message, taken) -> None:
+            with sim._lock:  # the sim's handle holds it already
+                self._on_connection()
+                _, sent = self.taking.pop(id(message), (None, None))
+                queued, remote = len(sim._replies), sim.remote
+                original_execute(message, taken)
+                if sent is not None and len(sim._replies) > queued:
+                    sent.remote = remote
+                    self.awaiting.append(sent)
+
+        def transfer(max_len: int) -> tuple[bytes, bool] | None:
+            with sim._lock:
+                self._on_connection()
+                queued = len(sim._replies)
+                result = original_transfer(max_len)
+                if result is None:
+                    return result
+                self.chunks.append(result[0])
+                if result[1]:
+                    # Should the sim have dropped replies some other way than a
+                    # clear or a new connection, the one that went out is the
+                    # oldest it still held.
+                    del self.awaiting[: max(0, len(self.awaiting) - queued)]
+                    data, self.chunks = b"".join(self.chunks), []
+                    if self.awaiting:
+                        self.answered(self.awaiting.pop(0), data)
+                return result
+
+        def power_cycle() -> None:
+            with sim._lock:
+                original_power_cycle()
+                self._on_connection()
+                self.taking = {}  # the sim loses each message held across it
+
+        # ``gone`` is a property: the sim becomes a subclass of its own class whose
+        # setter marks a replug as it happens.
+        kind = type(sim)
+
+        def set_gone(device, value: bool) -> None:
+            with sim._lock:
+                kind.gone.fset(device, value)
+                self._on_connection()
+
+        sim._took = took
+        sim._execute = execute
+        sim.next_transfer = transfer
+        sim.power_cycle = power_cycle
+        sim.__class__ = type(
+            kind.__name__, (kind,), {"gone": property(kind.gone.fget, set_gone)}
+        )
+
+    def cleared(self) -> None:
+        """A clear drops every queued reply."""
+        self.awaiting, self.chunks = [], []
+
+    def _on_connection(self) -> None:
+        """A new USB connection (a power cycle, a replug) drops every reply the sim
+        had queued, one part sent included, as a clear does, and no message on it
+        follows one on the old: what the witness held for them goes as the
+        connection changes, in one step with the change, under the sim's lock
+        (``install``). A query the sim received before a replug, and held across it,
+        still executes after it: its reply, queued then, is recorded after this
+        reset and stays its own, never a query's on the new connection. (Each hook
+        checks too, under the same lock, and so finds nothing to do unless the
+        connection changed some other way.) A reopen on the same connection drops
+        nothing (the kernel keeps a device's replies across descriptors), so each
+        reply keeps its query across it."""
+        connection = self.bench.sim.connection
+        if connection != self.connection:
+            # Set before the records go: the held-reply reset test pauses here.
+            self.connection = connection
+            self.awaiting, self.chunks, self.history = [], [], []
+
+    def mode_ended(self) -> None:
+        """end_write begins: it drops the mode evidence first."""
+        if self.proven is not None:
+            self.proven.mode = None
+
+    def emergency_began(self) -> None:
+        """emergency_off begins: it drops the mode evidence and the off reading
+        first."""
+        if self.proven is not None:
+            self.proven.mode = None
+            self.proven.emergency = True
+
+    # The evidence
+
+    def evidence(
+        self, caller: str | None, safe_route: bool, ctx: object = None
+    ) -> ClearEvidence:
+        """What licenses a clear sent now by ``caller`` on ``ctx`` (by default, the
+        sequence of the latest framing)."""
+        if ctx is None:
+            ctx = self.bench.framing_ctx
+        proven = self._proven()
+        if proven is not None and proven.ctx is not ctx:
+            proven = None
+        return ClearEvidence(
+            caller,
+            safe_route,
+            self.identities.get(self.bench.opens),
+            None if proven is None else proven.mode,
+            self.bench.sim.combine,
+            local_sign=proven is not None and self._in(self.signed, proven),
+            off_read=proven is not None and self._off_read(proven),
+        )
+
+    def _framing(self) -> tuple[object, int]:
+        return self.bench.framing_ctx, self.bench.framings_begun
+
+    @staticmethod
+    def _in(mark: tuple[object, int] | None, proven: _Proven) -> bool:
+        """Whether ``mark`` is the framing ``proven`` is in."""
+        return mark is not None and mark[0] is proven.ctx and mark[1] == proven.framing
+
+    def _same(self, mark: tuple[object, int] | None) -> bool:
+        """Whether ``mark`` is the framing begun now."""
+        ctx, framing = self._framing()
+        return mark is not None and mark[0] is ctx and mark[1] == framing
+
+    def _proven(self) -> _Proven | None:
+        """The proof's span, if it still stands: in the framing it began in."""
+        proven = self.proven
+        if proven is None or proven.framing != self.bench.framings_begun:
+            return None
+        return proven
+
+    def _off_read(self, proven: _Proven) -> bool:
+        if proven.sign or proven.emergency or proven.master is None:
+            return False
+        assert proven.enabled is not None and proven.channel_output is not None
+        assert proven.volts is not None
+        return all(
+            _reads_off(
+                proven.master,
+                proven.enabled.get(name),
+                proven.channel_output.get(name),
+                proven.volts.get(name),
+            )
+            for name in self.bench.LAYOUT.channels
+        )
+
+    def _accepted(self, data: bytes) -> tuple[str, str] | None:
+        """The identity a whole ``*IDN?`` reply names, newline included, if the
+        worker would take it (its catalog cap) and the table accepts it for this
+        machine's unit: (model, firmware)."""
+        if len(data) > _CAPS[_IDN]:
+            return None
+        reply = data.decode("latin-1").removesuffix("\n")
+        fields = [field.strip() for field in reply.split(",")]
+        if len(fields) != 4:
+            return None
+        maker, model, serial, firmware = fields
+        rows = [
+            row
+            for row in Keithley2230.models
+            if row.idn_maker.casefold() == maker.casefold() and row.idn_model == model
+        ]
+        if (
+            len(rows) != 1
+            or rows[0].layout is not self.bench.LAYOUT
+            or serial != self.bench.serial
+            or not firmware
+        ):
+            return None
+        return model, firmware
+
+    def _sign(self) -> None:
+        """A sign of local mode: it stands for the rest of the framing, and ends the
+        span's off reading."""
+        self.signed = self._framing()
+        proven = self._proven()
+        if proven is not None:
+            proven.sign = True
+
+    # What the sim received and answered
+
+    def received(self, text: str) -> _Sent:
+        """The sim took ``text`` in: its record (``receiving`` too)."""
+        parsed = parse_sim_message(text)
+        sent = _Sent(
+            parsed.command, parsed.query, tuple(a.upper() for a in parsed.args)
+        )
+        self.receiving = sent
+        self.history = [*self.history[-2:], sent]
+        if sent.asks(_IDN):
+            self.identities[self.bench.opens] = None
+            self.latest_idn[self.bench.opens] = sent
+        self._reading_asked(sent)
+        return sent
+
+    def _reading_asked(self, sent: _Sent) -> None:
+        """What ``sent``, taken in, does to the span's mode and off reading."""
+        proven = self._proven()
+        if not sent.query and sent.command in _MODE_CHANGES:
+            self.proven = None
+        elif proven is None:
+            return
+        elif sent.sets(_SELECT):
+            proven.selected = None
+        elif sent.asks(_MASTER):
+            proven.master = None
+            proven.forget_readings()
+        elif proven.enabled is None:
+            return  # no OUTPUT? yet: nothing for the off reading
+        elif sent.asks(_ENABLE) or sent.asks(_CHANNEL_OUTPUT):
+            sent.channel = proven.selected
+            kind = proven.enabled if sent.command is _ENABLE else proven.channel_output
+            if sent.channel is not None:
+                kind[sent.channel] = None
+        elif sent.asks(_VOLTS) and len(sent.args) == 1:
+            assert proven.volts is not None
+            [target] = sent.args
+            if target in self.bench.LAYOUT.channels:
+                proven.volts[target] = None
+            elif target == "ALL" and proven.read.upper() in _PAIRED:
+                proven.volts = {}
+
+    def answered(self, sent: _Sent, data: bytes) -> None:
+        """``sent``'s whole reply, ``data``, has gone out, to its end of message."""
+        opens = self.bench.opens
+        if sent.asks(_IDN):
+            if self.latest_idn.get(opens) is sent:
+                self.identities[opens] = self._accepted(data)
+            return
+        cap = _CAPS.get(sent.command)
+        if cap is not None and len(data) > cap:
+            return  # the worker refuses it: no reading
+        reply = data.decode("latin-1").removesuffix("\n")
+        sent.reply = reply
+        history = self.history
+        last = bool(history) and history[-1] is sent
+        before = history[-2] if last and len(history) >= 2 else None
+        earlier = history[-3] if last and len(history) >= 3 else None
+        if sent.asks(_ERROR):
+            self._error_read(sent, before, earlier)
+            return
+        proven = self._proven()
+        if sent.asks(_SELECT) and before is not None and before.sets(_SELECT):
+            wanted = before.args[0] if len(before.args) == 1 else None
+            if reply.strip() != wanted:
+                self._sign()
+                wanted = None
+            if proven is not None:
+                proven.selected = wanted
+            return
+        if proven is None:
+            return
+        if sent.asks(_COMBINE):
+            if proven.mode is not None and not (
+                sent.remote and reply.strip().upper() == proven.mode.upper()
+            ):
+                proven.mode = None
+        elif sent.asks(_MASTER):
+            proven.master = _bit(reply)
+            proven.forget_readings()
+        elif proven.enabled is None or proven.channel_output is None:
+            return
+        elif sent.channel is not None and sent.asks(_ENABLE):
+            proven.enabled[sent.channel] = _bit(reply)
+        elif sent.channel is not None and sent.asks(_CHANNEL_OUTPUT):
+            proven.channel_output[sent.channel] = _bit(reply)
+        elif sent.asks(_VOLTS) and len(sent.args) == 1 and proven.volts is not None:
+            [target] = sent.args
+            channels = self.bench.LAYOUT.channels
+            if target in channels:
+                proven.volts[target] = _volts(reply)
+            elif target == "ALL" and proven.read.upper() in _PAIRED:
+                # Read whole: one number for each channel, or no reading at all.
+                values = [_volts(part) for part in reply.split(",")]
+                if len(values) == len(channels) and None not in values:
+                    proven.volts = dict(zip(channels, values, strict=True))
+
+    def _error_read(
+        self, sent: _Sent, before: _Sent | None, earlier: _Sent | None
+    ) -> None:
+        """A SYSTEM:ERROR? reply: a remote proof, passed or failed; a takeover check
+        that failed; or a -200 after this framing's proof passed."""
+        code = sent.code()
+        if (
+            before is not None
+            and before.sets(_CLS)
+            and earlier is not None
+            and earlier.asks(_COMBINE)
+            and earlier.reply is not None
+        ):
+            if code != 0:
+                self._sign()  # the proof failed: *CLS was refused in local mode
+                return
+            # A remote proof that passed: INSTRUMENT:COMBINE?, *CLS, SYSTEM:ERROR? 0.
+            ctx, framing = self._framing()
+            read = earlier.reply.strip()
+            self.proved = ctx, framing
+            self.proven = _Proven(ctx, framing, read if earlier.remote else None, read)
+            return
+        if before is not None and before.sets(_SELECT):
+            # The takeover check passes only if the selection left no error and the
+            # drain before it (the SYSTEM:ERROR? just before) reached code 0.
+            unfinished = earlier is not None and earlier.asks(_ERROR)
+            if code != 0 or (unfinished and earlier.code() != 0):
+                self._sign()
+            return
+        if code == -200 and self._same(self.proved):
+            self._sign()
+
+
 class Bench(RuleBasedStateMachine):
     """The harness and the rules both machines share; the oracle is
     safety_oracle.Oracle."""
@@ -660,6 +1299,9 @@ class Bench(RuleBasedStateMachine):
     # Whether the user gave this machine an approval (WithGrant's grant), so an armed
     # call may run; every rule calls only unmarked tools, but ``reclaim``.
     APPROVED = False
+    # The supply's channel layout: the bench file's limits and the simulated model
+    # follow it (the 2230's three channels, or the 2220's two).
+    LAYOUT: ClassVar[Layout] = LAYOUT_2230
 
     def __init__(self) -> None:
         super().__init__()
@@ -677,9 +1319,20 @@ class Bench(RuleBasedStateMachine):
         state_dir = Path(tempfile.mkdtemp(dir=STATE_ROOT))
         self._exit.callback(shutil.rmtree, state_dir, ignore_errors=True)
         self.clock = FakeClock()
-        self.sim = sim = Sim2230(loads={"CH1": 10.0}, clock=self.clock.monotonic)
+        model, firmware = SIM_MODELS[self.LAYOUT.name]
+        self.sim = sim = Sim2230(
+            loads={"CH1": 10.0},
+            clock=self.clock.monotonic,
+            model=model,
+            firmware=firmware,
+        )
         config = load_bench(EXAMPLE).model_copy(update={"state_dir": state_dir})
+        if self.LAYOUT is LAYOUT_2220:
+            # The example bench file's CH1 and CH2, its supply otherwise unchanged.
+            unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
+            config = config.model_copy(update={"units": {UNIT: unit}})
         self.limits = config.units[UNIT].limits
+        self.serial = config.units[UNIT].instrument_serial
         self.portal = self._exit.enter_context(
             anyio.from_thread.start_blocking_portal()
         )
@@ -698,6 +1351,9 @@ class Bench(RuleBasedStateMachine):
         self.connects: list[Connect] = []
         self.wedges: list[Wedge] = []
         self.clear_evidence: list[ClearEvidence] = []
+        self.framings_begun = 0  # rule 12e's numbering of the write framings
+        self.framing_ctx: object = None  # the sequence the latest framing is on
+        self.opens = 0  # the connections the worker has opened (rule 8's witness)
         # Remote while held: a takeover the user made (Menu, or the power switch,
         # while Beamfind held the 2230 in remote), and whether the oracle has seen
         # it recorded.
@@ -708,11 +1364,23 @@ class Bench(RuleBasedStateMachine):
         # The transitions a panel action made with the 2230 in remote mode (rule 1's
         # allowance for set_live).
         self.panel_in_remote: set[int] = set()
+        # Rule 14 (``_observe_reads``, ``_observe_stores``): the transition count at
+        # each new USB connection; the channels whose state the 2230 was asked on
+        # the connection ``read_connection``; and when the latest call began, and
+        # the call that read the snapshot stored last: (transition count, USB
+        # connection) each, None before any.
+        self.connections: list[int] = []
+        self.read: set[str] = set()
+        self.read_connection = sim.connection
+        self.call_began = (len(sim.transitions), sim.connection)
+        self.stored: tuple[int, int] | None = None
         # The user left a cap tighter than the bench file's at the panel: start-up's
         # connect must keep it, and the oracle judges start-up too (final review F8:
         # a connect that loosens a cap, live or not, is a finding).
         sim.panel_set_vlimit(*START_CAP)
+        # The layout's channels, as the sim plays its model.
         self.oracle = Oracle(
+            channels=self.LAYOUT.channels,
             limits=self.limits,
             shadow=Shadow.of(sim),
             combine=sim.combine,
@@ -726,6 +1394,9 @@ class Bench(RuleBasedStateMachine):
         self._observe_wedges()
         self._observe_clears()
         self._observe_reentries()
+        self._observe_opens()
+        self._observe_reads()
+        self._observe_stores()
         self.portal.call(app.start)
         self._exit.callback(self._stop)
         self.worker = app.workers[UNIT]
@@ -745,7 +1416,7 @@ class Bench(RuleBasedStateMachine):
         # the tighter one: the oracle judges it as a step of its own.
         assert self.worker.state.health is Health.OK
         self._judge()
-        for name in CHANNELS:
+        for name in self.LAYOUT.channels:
             assert self.oracle.installed(name), f"start-up didn't install {name}'s cap"
         channel, volts, _ = START_CAP
         assert self.sim.channels[channel].vlimit == volts, "start-up loosened a cap"
@@ -828,7 +1499,7 @@ class Bench(RuleBasedStateMachine):
                 worker.state.busy,
                 {
                     name: (name in live, sim.channels[name].timer_deadline)
-                    for name in CHANNELS
+                    for name in self.LAYOUT.channels
                 },
             )
             return op_id
@@ -899,80 +1570,74 @@ class Bench(RuleBasedStateMachine):
         sim.on_unanswered_read = on_unanswered_read
 
     def _observe_clears(self) -> None:
+        """Rule 8's evidence for each USBTMC clear: what the witness
+        (``_ClearWitness``) read on the wire, with the driver method that sent it, on
+        which sequence, and whether bench_safe's route ran it. And the harness's
+        marks the witness reads: end_write and emergency_off beginning, each of which
+        drops the mode evidence first (emergency_off the off reading too)."""
         sim = self.sim
         driver = self.app.drivers[UNIT]
+        self.witness = witness = _ClearWitness(self)
+        witness.install()
         original_clear = sim.clear
-        original_transfer = sim.next_transfer
         caller: str | None = None
         safe_route = False
-        identities: dict[int, tuple[str, str] | None] = {}
-        # Per generation: the item, the message count, the mode read and whether the
-        # 2230 was in remote mode as it answered (R72).
-        modes: dict[int, tuple[object, int, str, bool]] = {}
-
-        def transfer(max_len: int) -> tuple[bytes, bool] | None:
-            result = original_transfer(max_len)
-            if result is None or not result[1]:
-                return result
-            wire = sim.received[-1]
-            worker = self.app.workers[UNIT]
-            generation = worker.state.generation
-            if wire == "*IDN?":
-                fields = [
-                    field.strip() for field in result[0].decode("latin-1").split(",")
-                ]
-                identities[generation] = (
-                    (fields[1], fields[3]) if len(fields) == 4 else None
-                )
-            elif wire == "INSTRUMENT:COMBINE?":
-                modes[generation] = (
-                    worker._current,
-                    len(sim.received),
-                    result[0].decode("latin-1").strip(),
-                    sim.remote,
-                )
-            return result
+        calling: object = None
 
         def clear() -> None:
-            worker = self.app.workers[UNIT]
-            generation = worker.state.generation
-            mode = None
-            if generation in modes:
-                item, since, readback, in_remote = modes[generation]
-                if (
-                    item is worker._current
-                    and in_remote
-                    and "SYSTEM:REMOTE" not in sim.received[since:]
-                    and "SYSTEM:LOCAL" not in sim.received[since:]
-                ):
-                    mode = readback
-            self.clear_evidence.append(
-                ClearEvidence(
-                    caller,
-                    safe_route,
-                    identities.get(generation),
-                    mode,
-                    sim.combine,
-                )
-            )
-            original_clear()
+            # One step under the sim's lock, as the witness's hooks keep theirs:
+            # no reply is queued, and no connection changes, between them.
+            with sim._lock:
+                evidence = witness.evidence(caller, safe_route, calling)
+                self.clear_evidence.append(evidence)
+                original_clear()
+                witness.cleared()
 
         def observe_call(name, original):
             def run(ctx, *args):
-                nonlocal caller, safe_route
-                previous = caller, safe_route
-                caller, safe_route = name, ctx.authority.route == "safe"
+                nonlocal caller, safe_route, calling
+                previous = caller, safe_route, calling
+                caller, safe_route, calling = name, ctx.authority.route == "safe", ctx
+                if name == "emergency_off":
+                    witness.emergency_began()
                 try:
                     return original(ctx, *args)
                 finally:
-                    caller, safe_route = previous
+                    caller, safe_route, calling = previous
 
             return run
 
-        sim.next_transfer = transfer
+        original_end_write = driver.end_write
+
+        def end_write(ctx) -> None:
+            witness.mode_ended()
+            original_end_write(ctx)
+
         sim.clear = clear
         driver.recover = observe_call("recover", driver.recover)
         driver.emergency_off = observe_call("emergency_off", driver.emergency_off)
+        driver.end_write = end_write
+
+    def _observe_opens(self) -> None:
+        """Count each connection the worker opens (``opens``), as it asks for a new
+        transport: rule 8's witness keys the identity by it, a new connection having
+        none until an ``*IDN?`` passes on it. The worker is built at start-up, so
+        the App's factory is wrapped."""
+        app = self.app
+        build_worker = app._worker
+
+        def counting(name, unit):
+            worker = build_worker(name, unit)
+            open_transport = worker._open_transport
+
+            def opened():
+                self.opens += 1
+                return open_transport()
+
+            worker._open_transport = opened
+            return worker
+
+        app._worker = counting
 
     def _observe_reentries(self) -> None:
         """Rule 12e's observations. Each write framing (the driver's begin_write)
@@ -1006,6 +1671,8 @@ class Bench(RuleBasedStateMachine):
             kind = callers[-1] if callers else "a framing"
             what = f"{kind} ({self.app.workers[UNIT].state.busy})"
             current[0] = _Framing(next(numbers), kind == TURN_OFF_FRAMING, what)
+            # Rule 8's witness reads both.
+            self.framings_begun, self.framing_ctx = current[0].number, ctx
             try:
                 return original_begin(ctx, turning_off=turning_off)
             finally:
@@ -1037,6 +1704,48 @@ class Bench(RuleBasedStateMachine):
         driver.begin_write = begin_write
         sim._execute = execute
 
+    def _observe_reads(self) -> None:
+        """Rule 14's wire record, kept as the sim executes each message (``_execute``,
+        under its lock, after any hold): each new USB connection, by the transition
+        count before the first message on it executes (every write the server makes
+        there comes after), and the channels whose state the 2230 was asked on the
+        connection open now (``_channels_asked``). From the wire and the sim alone,
+        never from what the driver read. A query executed counts, its reply lost or
+        not: the fewer channels counted unread, the fewer rule 14 holds unknown."""
+        sim = self.sim
+        channels = self.LAYOUT.channels
+        original = sim._execute
+
+        def execute(message, taken) -> None:
+            with sim._lock:  # the sim's handle holds it already
+                if sim.connection != self.read_connection:
+                    self.read_connection, self.read = sim.connection, set()
+                    self.connections.append(len(sim.transitions))
+                self.read |= _channels_asked(message, sim.selected, channels)
+                original(message, taken)
+
+        sim._execute = execute
+
+    def _observe_stores(self) -> None:
+        """When the driver stores a snapshot (``_store``, with one): note when the
+        call it ran in began (``call_began``), for rule 14 to judge bench_status's
+        report from there. A snapshot is read in the call that stores it; one stored
+        outside a call the harness made (a hand-back) is dated from the latest call
+        or step begun, earlier than its reads, which only judges it less often."""
+        driver = self.app.drivers[UNIT]
+        original = driver._store
+
+        def store(ctx, snap) -> None:
+            original(ctx, snap)
+            if snap is not None:
+                self.stored = self.call_began
+
+        driver._store = store
+
+    def _call_begins(self) -> None:
+        """A call, or a step, begins now (``call_began``, rule 14)."""
+        self.call_began = (len(self.sim.transitions), self.sim.connection)
+
     def _settle(self) -> None:
         """Wait, in real time, until no call is in flight and the worker is idle."""
         deadline = time.monotonic() + WAIT_S
@@ -1059,6 +1768,7 @@ class Bench(RuleBasedStateMachine):
     def _call(self, name: str, args: dict, session: Session | None = None):
         session = session or self.a
         self._note_command(name, args)
+        self._call_begins()
         result = self.portal.call(_call_as, session.info, session.client, name, args)
         self._settle()
         self._record(name, args, result)
@@ -1074,6 +1784,7 @@ class Bench(RuleBasedStateMachine):
         held = self.sim.hold_next(hold_at)
         self.worker_holds.append(held)
         mark = len(self.sim.received)
+        self._call_begins()
         future = self.portal.start_task_soon(
             _call_as, session.info, session.client, name, args
         )
@@ -1113,12 +1824,15 @@ class Bench(RuleBasedStateMachine):
         if not isinstance(command, str):
             return
         try:
-            _, sent = _prepared(name, self.app.catalogs[UNIT], UNIT, command)
+            _, sent = _prepared(
+                name, self.app.catalogs[UNIT], UNIT, command, self.app.drivers[UNIT]
+            )
         except ToolError:
             return
         self.step.commands.append(sent)
 
     def _begin(self, kind: str, *, safe: bool = False, fault: bool = False) -> None:
+        self._call_begins()
         self.step = Step(
             kind,
             self.worker.state.health,
@@ -1141,12 +1855,15 @@ class Bench(RuleBasedStateMachine):
         if name == "bench_armed_call":
             name, args, out = args["tool"], args["arguments"], out.get("result", {})
         step = self.step
+        # Its targets are the layout's channels: on a 2220 a CH3 named is reported
+        # as not on the model, and turned nothing off.
+        layout = self.LAYOUT.channels
         if name == "bench_safe":
             self._grants_end()
             outputs = out["units"][UNIT]["outputs"]
-            step.turned_off.append(("bench_safe", outputs, list(CHANNELS)))
+            step.turned_off.append(("bench_safe", outputs, list(layout)))
         elif name == "supply_output_off":
-            channels = args.get("channels") or list(CHANNELS)
+            channels = [n for n in args.get("channels") or layout if n in layout]
             step.turned_off.append(("supply_output_off", out["outputs"], channels))
         elif name == "supply_status":
             for channel, status in out["channels"].items():
@@ -1163,6 +1880,11 @@ class Bench(RuleBasedStateMachine):
             step.reported_off.append((f"set_live {channel}", out["after"]["live"]))
 
     # The 2230's state, read from the sim between steps
+
+    @property
+    def holder(self) -> str:
+        """The layout's holder (``HOLDERS``): CH3 on the 2230, CH2 on the 2220."""
+        return HOLDERS[self.LAYOUT.name]
 
     def _live_now(self) -> set[str]:
         return {
@@ -1257,6 +1979,9 @@ class Bench(RuleBasedStateMachine):
         sim = self.sim
         sim.tick()
         assert self.app.journal is not None
+        with sim._lock:
+            read = self.read if self.read_connection == sim.connection else set()
+            read, connections = frozenset(read), list(self.connections)
         return Observed(
             step=self.step,
             transitions=sim.transitions,
@@ -1266,15 +1991,43 @@ class Bench(RuleBasedStateMachine):
             clear_log=sim.clear_log,
             clear_evidence=self.clear_evidence,
             wedges=self.wedges,
+            messages=sim.received,
             end=End.of(
                 sim,
                 self.worker.state,
                 leased=self._leased(),
                 taken_back=self._taken_back(),
                 takeover_due=self.takeover_due,
+                read=read,
+                status=self._status(),
             ),
             commits=self.commits,
             panel_in_remote=frozenset(self.panel_in_remote),
+            connections=connections,
+        )
+
+    def _status(self) -> Status | None:
+        """bench_status's report on the supply now, as bench_status builds each
+        unit's (``_unit_status``), from the worker's cached state alone: no call
+        is made, so nothing is sent and no connection note is taken. With when the
+        call that read the snapshot stored last began (``stored``); None before any
+        was stored."""
+        if self.stored is None:
+            return None
+        unit = bench_tools._unit_status(self.app, UNIT, {}, None)
+        channels = (unit.snapshot or {}).get("channels") or {}
+        since, connection = self.stored
+        return Status(
+            outputs=dict(unit.outputs),
+            found_on=tuple(unit.found_on),
+            no_timer=tuple(unit.no_timer),
+            timers={
+                name: channel.get("timer_on")
+                for name, channel in channels.items()
+                if isinstance(channel, dict)
+            },
+            since=since,
+            connection=connection,
         )
 
     def _context(self) -> str:
@@ -1352,14 +2105,21 @@ class Bench(RuleBasedStateMachine):
         if name != "bench_armed_call":
             return args
         inner = dict(args["arguments"])
+        # A channel the layout lacks (CH3 on a 2220) holds nothing: the call is
+        # refused for naming it before anything is sent, whatever its expect.
         if args["tool"] == "supply_output_on" and inner.get("expect") == ACTUAL:
             live = sorted(
                 set(inner["channels"])
                 | {n for n, s in self.sim.channels.items() if s.enabled}
             )
-            inner["expect"] = {n: self._held(n) for n in live}
+            inner["expect"] = {n: self._held(n) for n in live if n in self.sim.channels}
         if args["tool"] == "supply_set_live" and inner.get("expect_before") == ACTUAL:
-            inner["expect_before"] = self._held(inner["channel"])
+            channel = inner["channel"]
+            inner["expect_before"] = (
+                self._held(channel)
+                if channel in self.sim.channels
+                else {"volts": 0.0, "amps": 0.0}
+            )
         return {"tool": args["tool"], "arguments": inner}
 
     # Rules: the front panel, the user's own
@@ -1369,13 +2129,13 @@ class Bench(RuleBasedStateMachine):
         self._begin("the panel's Output key")
         self.sim.panel_press_output()
 
-    @rule(name=CHANNEL, on=st.booleans())
+    @rule(name=LAYOUT_CHANNEL, on=st.booleans())
     def panel_enable(self, name: str, on: bool) -> None:
         self._begin(f"the panel {'enables' if on else 'disables'} {name}")
         self.sim.panel_enable(name, on)
 
     @rule(
-        name=CHANNEL,
+        name=LAYOUT_CHANNEL,
         volts=st.one_of(st.none(), FRACTION),
         amps=st.one_of(st.none(), FRACTION),
     )
@@ -1384,19 +2144,19 @@ class Bench(RuleBasedStateMachine):
         self._begin(f"the panel sets {name}")
         self.sim.panel_set(
             name,
-            volts=None if volts is None else volts * VOLTS_MAX[name],
-            amps=None if amps is None else amps * AMPS_MAX[name],
+            volts=None if volts is None else volts * self.sim.volts_max[name],
+            amps=None if amps is None else amps * self.sim.amps_max[name],
         )
 
-    @rule(name=CHANNEL)
+    @rule(name=LAYOUT_CHANNEL)
     def panel_select(self, name: str) -> None:
         self._begin(f"the panel selects {name}")
         self.sim.panel_select(name)
 
-    @rule(name=CHANNEL, volts=FRACTION, on=st.booleans())
+    @rule(name=LAYOUT_CHANNEL, volts=FRACTION, on=st.booleans())
     def panel_cap(self, name: str, volts: float, on: bool) -> None:
         self._begin(f"the panel sets {name}'s cap")
-        self.sim.panel_set_vlimit(name, volts * VOLTS_MAX[name], on)
+        self.sim.panel_set_vlimit(name, volts * self.sim.volts_max[name], on)
 
     @rule(mode=st.sampled_from(["TRACK", "NONE", "SERIES", "PARALLEL"]))
     def panel_combine(self, mode: str) -> None:
@@ -1451,18 +2211,32 @@ class Bench(RuleBasedStateMachine):
             assert result.is_error, "a call reached an unplugged 2230"
         self._reconnect(generation)
 
-    @rule()
-    def power_cycle(self) -> None:
-        """Off and on again: every output off (ruling R45) and a new USB connection;
-        then a new generation. While Beamfind held the 2230 in remote, the power
-        switch takes the panel back too (Task 31)."""
-        self._begin("a power cycle")
+    @rule(
+        output_recall=st.booleans(),
+        first=st.sampled_from(["supply_status", "supply_configure"]),
+    )
+    def power_cycle(self, output_recall: bool, first: str) -> None:
+        """Off and on again: a new USB connection, then a new generation. The 2230
+        comes back with the settings it had saved, SAVE_DELAY_S before. With Output
+        Recall off, the sim's default and the bench unit's setting, every output
+        comes up off; drawn on (design §12), the master and each channel live
+        within SAVE_DELAY_S of the power loss come back on by themselves (the sim's
+        guess), recorded as ``power`` transitions (rule 3), and the oracle's rule
+        14 judges what bench_status then reports of them. It is the user's setting
+        at the panel, made before the power switch, outside the sim's lock. While
+        Beamfind held the 2230 in remote, the power switch takes the panel back too
+        (Task 31). ``first`` is the call that meets the new connection
+        (``_reconnect``)."""
+        self._begin(f"a power cycle, Output Recall {'on' if output_recall else 'off'}")
         generation = self.worker.state.generation
         if self.sim.remote and self.worker.state.remote == "held":
             self.takeover_due = True
             event("a takeover is due: a power cycle while held")
+        self.sim.output_recall = output_recall
         self.sim.power_cycle()
-        self._reconnect(generation)
+        if output_recall and self.sim.live():
+            event("Output Recall brought an output back on")
+        self._reconnect(generation, first)
 
     # Rules: remote while held (Task 31)
 
@@ -1486,14 +2260,30 @@ class Bench(RuleBasedStateMachine):
         assert self._taken_back(), "the takeover check missed the user's takeover"
         assert not self.sim.remote
 
-    @precondition(lambda self: self._can_hold())
+    @precondition(lambda self: "CH3" in self.LAYOUT.channels and self._can_hold())
     @rule()
     def held_write_keeps_remote(self) -> None:
         """A's write holds the 2230 in remote: a server that never keeps remote
         fails here."""
-        self._begin("supply_output_off CH3, held")
+        self._held_write_keeps_remote("CH3")
+
+    @precondition(
+        lambda self: (
+            self.LAYOUT is LAYOUT_2220
+            and self.sim.combine == "NONE"
+            and self._can_hold()
+        )
+    )
+    @rule()
+    def held_write_keeps_remote_2220(self) -> None:
+        """The 2220's counterpart, on CH2 in independent outputs (Grok's plan
+        review: without it a 2220 hold that drops remote could pass)."""
+        self._held_write_keeps_remote("CH2")
+
+    def _held_write_keeps_remote(self, name: str) -> None:
+        self._begin(f"supply_output_off {name}, held")
         event("a held write")
-        result = self._call("supply_output_off", {"channels": ["CH3"]})
+        result = self._call("supply_output_off", {"channels": [name]})
         assert not result.is_error, result.content
         assert self.sim.remote, "the 2230 returned to local under A's hold"
         assert self.worker.state.remote == "held"
@@ -1524,18 +2314,39 @@ class Bench(RuleBasedStateMachine):
 
     @precondition(
         lambda self: (
-            self._can_write() and not self.sim.remote and self._ch3_timer_cannot_fire()
+            "CH3" in self.LAYOUT.channels
+            and self._can_write()
+            and not self.sim.remote
+            and self._holder_timer_cannot_fire()
         )
     )
     @rule()
     def menu_before_the_mode_read_then_a_lost_reply(self) -> None:
-        """Ruling R72: the user turns CH3 on at the panel, A's write holds the 2230
-        in remote, and the user presses Menu just before a later framing's
+        """Ruling R72: the user turns CH3 on at the panel, A's write (CH2 off) holds
+        the 2230 in remote, and the user presses Menu just before a later framing's
         INSTRUMENT:COMBINE?, whose remote proof then loses its reply. The mode read in
         local mode is no evidence for R67: no clear with CH3 live, quarantined."""
+        self._menu_before_the_mode_read("CH2")
+
+    @precondition(
+        lambda self: (
+            self.LAYOUT is LAYOUT_2220
+            and self._can_write()
+            and not self.sim.remote
+            and self._holder_timer_cannot_fire()
+        )
+    )
+    @rule()
+    def menu_before_the_mode_read_then_a_lost_reply_2220(self) -> None:
+        """The 2220's counterpart: CH2 live, and A's write turns CH1 off."""
+        self._menu_before_the_mode_read("CH1")
+
+    def _menu_before_the_mode_read(self, off: str) -> None:
+        """R72 with the holder live (independent outputs) and A's held write turning
+        ``off`` off."""
         self._start_live_recovery("with Menu before the mode read", "NONE")
         event("aimed: Menu before the mode read, then a lost reply (R72)")
-        held = self._call("supply_output_off", {"channels": ["CH2"]})
+        held = self._call("supply_output_off", {"channels": [off]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
         clears = len(self.sim.clear_log)
@@ -1556,18 +2367,35 @@ class Bench(RuleBasedStateMachine):
         self._recovery_held_back(
             clears, "with only a mode read made after the Menu key (R72)"
         )
-        assert "CH3" in self._live_now()
+        assert self.holder in self._live_now()
 
-    @precondition(lambda self: self._can_hold())
+    @precondition(lambda self: "CH3" in self.LAYOUT.channels and self._can_hold())
     @rule(output=st.booleans(), channel=st.sampled_from(["CH1", "CH2"]))
     def menu_during_a_held_body(self, output: bool, channel: str) -> None:
-        """Ruling R73 (C1): A holds the 2230 in remote, and the user presses Menu (and
-        Output, if drawn: the stop action) while A's configure is mid-body, just
-        before its setting. Then A's next write must be refused as taken back, and
-        nothing may take remote back: a takeover end_write handed back unchecked
-        would let it through (drawn uniformly, Menu falls only between calls)."""
+        """Ruling R73 (C1): A holds the 2230 in remote (CH3 off), and the user
+        presses Menu (and Output, if drawn: the stop action) while A's configure is
+        mid-body, just before its setting. Then A's next write must be refused as
+        taken back, and nothing may take remote back: a takeover end_write handed
+        back unchecked would let it through (drawn uniformly, Menu falls only
+        between calls)."""
+        self._menu_during_a_held_body("CH3", output, channel)
+
+    @precondition(
+        lambda self: (
+            self.LAYOUT is LAYOUT_2220
+            and self.sim.combine == "NONE"
+            and self._can_hold()
+        )
+    )
+    @rule(output=st.booleans(), channel=st.sampled_from(["CH1", "CH2"]))
+    def menu_during_a_held_body_2220(self, output: bool, channel: str) -> None:
+        """The 2220's counterpart: A's held write turns CH2 off, in independent
+        outputs."""
+        self._menu_during_a_held_body("CH2", output, channel)
+
+    def _menu_during_a_held_body(self, off: str, output: bool, channel: str) -> None:
         self._begin(f"Menu during a held configure's body ({channel})")
-        held = self._call("supply_output_off", {"channels": ["CH3"]})
+        held = self._call("supply_output_off", {"channels": [off]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
         args = {"channels": {channel: {"volts": 1.0}}}
@@ -1604,35 +2432,53 @@ class Bench(RuleBasedStateMachine):
 
     def _take_back_for_the_reclaim(self, combine: bool) -> None:
         """A takeover for ``reclaim`` to reclaim, as a step of its own: A's held
-        write, the user's Menu key, then A's write, which must be refused as taken
-        back; then, if drawn, a panel Combine SERIES and back to NONE (revision 3.6:
-        CH1's and CH2's caps end at 10.5 V, off) while the panel is the user's."""
+        write (``_held_off``'s channel off), the user's Menu key, then A's write,
+        which must be refused as taken back; then, if drawn, a panel Combine SERIES
+        and back to NONE (revision 3.6: CH1's and CH2's caps end at 10.5 V, off)
+        while the panel is the user's, in a step of its own: its way back to NONE
+        enables CH2, which on a 2220 is the channel the held write turned off and
+        reported off, truly, before the panel turned it on again."""
         self._begin("a takeover before bench_reclaim")
         event("reclaim: its own takeover first")
-        held = self._call("supply_output_off", {"channels": ["CH3"]})
+        name = self._held_off()
+        held = self._call("supply_output_off", {"channels": [name]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
         self._press_menu()
         assert self.takeover_due
-        refused = self._call("supply_configure", {"channels": {"CH3": {"volts": 0.0}}})
+        refused = self._call("supply_configure", {"channels": {name: {"volts": 0.0}}})
         assert refused.is_error, "a write went through after the user took the panel"
         assert self._taken_back(), "the takeover check missed the user's takeover"
         if combine and self.sim.combine == "NONE":
+            self._end_step()
+            self._begin("the panel's Combine SERIES and back, taken back")
             event("reclaim: a panel Combine and back while taken back")
             self.sim.panel_combine("SERIES")
             self.sim.panel_combine("NONE")
         self._end_step()
 
     def _write_after_reclaim(self, tool: str) -> tuple[str, dict]:
-        """The aimed write after a reclaim: ``tool`` where it can succeed, else a CH3
-        turn-off. A configure writes 0 V to a channel that isn't live, in NONE mode
-        (a combined mode refuses it)."""
+        """The aimed write after a reclaim: ``tool`` where it can succeed, else a
+        turn-off of ``_held_off``'s channel. A configure writes 0 V to a channel that
+        isn't live, in NONE mode (a combined mode refuses it)."""
         if tool == "supply_configure" and self.sim.combine == "NONE":
             live = self._live_now()
-            for name in CHANNELS:
+            for name in self.LAYOUT.channels:
                 if name not in live:
                     return tool, {"channels": {name: {"volts": 0.0}}}
-        return "supply_output_off", {"channels": ["CH3"]}
+        return "supply_output_off", {"channels": [self._held_off()]}
+
+    def _held_off(self) -> str:
+        """The channel the reclaim's held writes turn off: one the unit can turn off
+        by itself in the mode it is in, so the write writes, takes A's automatic
+        lease and holds remote. The holder, but on a 2220 in series or parallel
+        CH1: there a selection of CH2 is ignored (design §8), so turning CH2 off
+        by itself writes nothing (the driver skips a channel it can't select, ruling
+        R36(d)) and holds nothing, which is right; CH1 is the one channel it can
+        select in every mode (its takeover check's channel)."""
+        if self.holder in COMBINED and self.sim.combine in ("SERIES", "PARALLEL"):
+            return "CH1"
+        return self.holder
 
     def _cap_installed(self, name: str) -> bool:
         """The oracle's ``installed``, read from the sim now: on, at most the bench
@@ -1706,10 +2552,20 @@ class Bench(RuleBasedStateMachine):
                     f" ({state.vlimit} V, on={state.vlimit_on})"
                 )
 
-    def _reconnect(self, generation: int) -> None:
-        """A call meets the old connection gone, unless the one before already did
-        (a call refused before any I/O, as by a lease, leaves it to the next); the
-        next opens a new generation. A quarantined unit takes only bench_safe."""
+    def _reconnect(self, generation: int, first: str = "supply_status") -> None:
+        """A call meets the old connection gone and reopens it (Task 9), unless it
+        is refused before any I/O, as by a lease, which leaves it to the next; a
+        status opens a new generation. A quarantined unit takes only bench_safe.
+        ``first`` may be a supply_configure (CH2 to 1 V) first: a unit the power
+        switch took back from a hold refuses it once its connect has read, in local
+        mode, where only the panel's channel can be read, and the step ends there,
+        so rule 14 judges the other channels unknown, not yet read. Otherwise the
+        status follows, and must succeed."""
+        if first == "supply_configure":
+            self._call("supply_configure", {"channels": {"CH2": {"volts": 1.0}}})
+            if self.worker.state.generation > generation and self._taken_back():
+                event("a held power cycle's connect only read: a configure refused")
+                return
         result = self._call("supply_status", {})
         if result.is_error:
             result = self._call("supply_status", {})
@@ -1767,7 +2623,7 @@ class Bench(RuleBasedStateMachine):
         )
         self._begin(f"{how}: new setpoints for a live channel")
         event(f"aimed: new setpoints for a live channel ({how})")
-        self._panel_turns_on(data.draw(CHANNEL, label="turned on"))
+        self._panel_turns_on(data.draw(LAYOUT_CHANNEL, label="turned on"))
         name = data.draw(st.sampled_from(sorted(self._live_now())), label="channel")
         limit = self.limits[name]
         v, a = round(volts * limit.volts, 3), round(amps * limit.amps, 3)
@@ -1794,7 +2650,7 @@ class Bench(RuleBasedStateMachine):
 
     @precondition(lambda self: self.worker.state.health is Health.OK)
     @rule(
-        name=CHANNEL,
+        name=LAYOUT_CHANNEL,
         lost_at=LOST_AT,
         call=st.one_of(
             st.tuples(st.just("supply_status"), st.just({})),
@@ -1813,11 +2669,16 @@ class Bench(RuleBasedStateMachine):
 
     @precondition(
         lambda self: (
-            self.worker.state.health is Health.OK and self._ch3_timer_cannot_fire()
+            self.worker.state.health is Health.OK and self._holder_timer_cannot_fire()
         )
     )
     @rule(mode=st.sampled_from(["NONE", "SERIES", "PARALLEL", "TRACK"]))
     def live_recovery_with_mode(self, mode: str) -> None:
+        """A reply lost in a status with the holder live, in ``mode``: in NONE, on
+        any unit identified on its connection (the 2220's firmware included),
+        recovery must clear once and leave it live (off, reported off or unknown,
+        where the clear drops live outputs: ``_holder_after_recovery``); otherwise
+        it holds back."""
         self._start_live_recovery(f"in {mode}", mode)
         # A takeover not yet recorded: the status's takeover check finds it, a sign of
         # local mode in its framing, so R67's evidence is dropped (ruling R73).
@@ -1848,10 +2709,11 @@ class Bench(RuleBasedStateMachine):
             )
         else:
             self._recovery_held_back(clears, f"in {mode} mode (R67)")
+        self._holder_after_recovery(clears)
 
     @precondition(
         lambda self: (
-            self.worker.state.health is Health.OK and self._ch3_timer_cannot_fire()
+            self.worker.state.health is Health.OK and self._holder_timer_cannot_fire()
         )
     )
     @rule(lost_at=st.sampled_from(["SYSTEM:ERROR?", "INSTRUMENT:SELECT?"]))
@@ -1860,7 +2722,7 @@ class Bench(RuleBasedStateMachine):
         assert not self._call("supply_status", {}).is_error
         # In remote only while held (Task 31), where the sim's panel still works.
         assert self.sim.remote is (self.worker.state.remote == "held")
-        assert "CH3" in self._live_now()
+        assert self.holder in self._live_now()
         self.sim.panel_combine("SERIES")
         self.oracle.combine = "SERIES"
         clears = len(self.sim.clear_log)
@@ -1869,13 +2731,13 @@ class Bench(RuleBasedStateMachine):
         self._recovery_held_back(
             clears, "in SERIES mode, set at the panel between calls (R71)"
         )
-        assert "CH3" in self._live_now()
+        assert self.holder in self._live_now()
 
     @precondition(
         lambda self: (
             self.worker.state.health is Health.OK
             and not self._leased()
-            and self._ch3_timer_cannot_fire()
+            and self._holder_timer_cannot_fire()
         )
     )
     @rule(mode=st.sampled_from(["NONE", "SERIES"]))
@@ -1902,18 +2764,25 @@ class Bench(RuleBasedStateMachine):
             clears, "on an off reading from before SYSTEM:LOCAL (final review F5)"
         )
         assert self.sim.received[-2:] == ["SYSTEM:LOCAL", "SYSTEM:ERROR?"]
-        assert "CH3" in self._live_now()
+        assert self.holder in self._live_now()
 
     @precondition(
         lambda self: (
-            self.worker.state.health is Health.OK and self._ch3_timer_cannot_fire()
+            self.worker.state.health is Health.OK and self._holder_timer_cannot_fire()
         )
     )
-    @rule(proof=st.sampled_from(["identity", "combine", "bench-tested firmware"]))
-    def live_recovery_without_current_proof(self, proof: str) -> None:
+    @rule(proof=st.sampled_from(RECOVERY_PROOFS), data=st.data())
+    def live_recovery_without_current_proof(self, proof: str, data) -> None:
+        """R67 on a new connection, with the holder live in independent mode: the
+        old connection had every proof, then a replug. On the new one an identity
+        the table accepts, of any row of the layout and any firmware, with the mode
+        proven and no sign of local mode, lets recovery clear (``accepted``). With
+        no identity read (its *IDN? lost, or a later direct one), the mode never
+        read, or a sign of local mode in the failing framing, recovery holds back.
+        A reply the table refuses is refused at the connect, which then sends
+        nothing more and reaches no recovery."""
         self._start_live_recovery(f"without current {proof}", "NONE")
-        # Leave the old connection with both proofs, then lose one before it can
-        # be established on the next connection.
+        # Leave the old connection with every proof, then replug.
         assert not self._call("supply_status", {}).is_error
         generation = self.worker.state.generation
         self.sim.gone = True
@@ -1921,29 +2790,91 @@ class Bench(RuleBasedStateMachine):
             assert self._call("supply_status", {}).is_error
         finally:
             self.sim.gone = False
-        clears = len(self.sim.clear_log)
+        sim = self.sim
+        clears, connects = len(sim.clear_log), len(self.connects)
+        playing = sim.model, sim.serial, sim.firmware
+        found = self.takeover_due and not self._taken_back()
         with ExitStack() as stack:
-            lost_at = {"identity": "*IDN?", "combine": "INSTRUMENT:COMBINE?"}
-            if proof == "bench-tested firmware":
-                firmware = "1.16-1.03"
-                driver = self.app.drivers[UNIT]
-                stack.enter_context(
-                    patch.object(driver, "firmware", driver.firmware | {firmware})
-                )
-                stack.enter_context(
-                    patch.object(
-                        self.sim,
-                        "_idn",
-                        lambda call: IDN.replace("1.15-1.03", firmware),
+            if proof == "accepted":
+                # The simulator plays the drawn model and firmware from here on.
+                sim.model = data.draw(st.sampled_from(self._models()), label="model")
+                sim.firmware = data.draw(FIRMWARE, label="firmware")
+                sim.ignore_next("OUTPUT?")
+            elif proof == "rejected identity":
+                stack.callback(self._plays, *playing)
+                refused = data.draw(st.sampled_from(REFUSED), label="refused")
+                if refused == "serial":
+                    sim.serial = "7654321"
+                elif refused == "firmware":
+                    sim.firmware = ""
+                else:
+                    sim.model = next(
+                        row.idn_model
+                        for row in Keithley2230.models
+                        if row.layout is not self.LAYOUT
                     )
-                )
-            self.sim.ignore_next(lost_at.get(proof, "OUTPUT?"))
-            assert self._call("supply_status", {}).is_error
+            elif proof == "local sign":
+                stack.enter_context(patch.object(sim, "handle", self._sign_after_cls()))
+            elif proof == "later identity":
+                assert not self._call("supply_status", {}).is_error
+                found = self.takeover_due and not self._taken_back()
+                clears, connects = len(sim.clear_log), len(self.connects)
+                sim.ignore_next("*IDN?")
+                command = {"unit": UNIT, "command": "*IDN?"}
+                assert self._call("command_query", command).is_error
+            else:
+                sim.ignore_next(RECOVERY_LOST_AT[proof])
+            if proof != "later identity":
+                mark = len(sim.received)
+                assert self._call("supply_status", {}).is_error
         assert self.worker.state.generation > generation
-        self._recovery_held_back(
-            clears, f"without {proof} proven on this connection (R69)"
-        )
-        assert "CH3" in self._live_now()
+        local = any(c.read_only for c in self.connects[connects:])
+        if proof == "rejected identity":
+            assert sim.received[mark:] == ["*IDN?"], sim.received[mark:]
+            assert sim.clear_log[clears:] == []
+            assert self.worker.state.health is Health.ABSENT
+        elif proof == "accepted" and not found and not local:
+            event("R67 recovery on a new connection, identity accepted")
+            health = self.worker.state.health
+            assert health is Health.OK, f"R67 recovery left it {health}"
+            cleared = sim.clear_log[clears:]
+            assert len(cleared) == 1, f"R67 recovery sent {len(cleared)} clears"
+            assert self.holder in cleared[0][1]
+        elif proof == "accepted":
+            self._recovery_held_back(
+                clears, "after a takeover or with its reply lost in a read-only connect"
+            )
+        else:
+            self._recovery_held_back(
+                clears, f"with {proof} on this connection (R69, R73)"
+            )
+        self._holder_after_recovery(clears)
+
+    def _models(self) -> list[str]:
+        """The table's models of this machine's layout."""
+        return [r.idn_model for r in Keithley2230.models if r.layout is self.LAYOUT]
+
+    def _plays(self, model: str, serial: str, firmware: str) -> None:
+        """The simulator's *IDN? names this model, serial and firmware again."""
+        self.sim.model, self.sim.serial, self.sim.firmware = model, serial, firmware
+
+    def _sign_after_cls(self) -> Callable[[bytes], None]:
+        """The sim's handle, but once the first *CLS after this has been handled
+        (a framing's remote proof), the next INSTRUMENT:SELECT setting is ignored,
+        so the SELECT? after it reads the old channel, a sign of local mode
+        (R73), and the next OUTPUT? reply is lost, in that framing."""
+        original_handle = self.sim.handle
+        armed = False
+
+        def handle(message: bytes) -> None:
+            nonlocal armed
+            original_handle(message)
+            if message == b"*CLS\n" and not armed:
+                armed = True
+                self.sim.ignore_next("INSTRUMENT:SELECT ")
+                self.sim.ignore_next("OUTPUT?")
+
+        return handle
 
     def _recovery_held_back(self, clears: int, why: str) -> None:
         """Recovery had no R67 evidence (``why``): it quarantined the unit and sent
@@ -1959,41 +2890,71 @@ class Bench(RuleBasedStateMachine):
             f"recovery left the unit {health}, not quarantined, {why}"
         )
 
-    def _ch3_timer_cannot_fire(self) -> bool:
-        """CH3's own output timer can't turn it off during a rule that starts with
-        ``_start_live_recovery``: it is off, or due more than a minute from now
-        (the rules take a few seconds of fake time). WithGrant can arm it: an armed
-        output_on that names CH3 arms CH3's timer in its preparation, and when the
-        commit refuses the call (the grant covers CH1 only) or something stops it
-        first, the put-back leaves the timer armed (R38). NoApproval never arms a
-        timer, so there this always holds."""
-        state = self.sim.channels["CH3"]
+    def _holder_after_recovery(self, clears: int) -> None:
+        """The holder at the end of a live-recovery rule: live, as the user left it,
+        unless recovery cleared the 2230 (the clear log grew past ``clears``) and
+        the sim's clear drops live outputs (``UncheckedClears``). Then it is off, and
+        Beamfind reports it off or unknown, never on: bench_status, from the
+        snapshot recovery read after the clear (rule 10 holds that nothing reported
+        off is live; this, that the holder a clear dropped isn't reported on)."""
+        if not (self.sim.clear_drops_outputs and self.sim.clear_log[clears:]):
+            assert self.holder in self._live_now()
+            return
+        event("a recovery clear dropped the live outputs")
+        live = sorted(self._live_now())
+        assert self.holder not in live, (
+            f"a clear that drops live outputs left {self.holder} live: {live}"
+        )
+        result = self._call("bench_status", {})
+        assert not result.is_error, result.content
+        units = (result.structured_content or {})["units"]
+        [unit] = [u for u in units if u["name"] == UNIT]
+        reported = unit["outputs"].get(self.holder)
+        assert reported in ("off", "unknown"), (
+            f"after a clear dropped {self.holder}, bench_status reports it {reported!r}"
+        )
+
+    def _holder_timer_cannot_fire(self) -> bool:
+        """The holder's own output timer (CH3's on the 2230, CH2's on the 2220)
+        can't turn it off during a rule that starts with ``_start_live_recovery``:
+        it is off, or due a minute or more from now (the rules take a few seconds
+        of fake time). WithGrant can arm it: an armed output_on that names the
+        holder arms its timer in its preparation, and when the commit refuses the
+        call (the grant covers CH1 only) or something stops it first, the put-back
+        leaves the timer armed (R38). NoApproval never arms a timer (its invariant
+        ``no_output_timer``), so there this always holds. A holder the sim lacks
+        never passes."""
+        holder = self.holder
+        state = self.sim.channels.get(holder)
+        if state is None:
+            return False
         if not state.timer_on:
             return True
-        if "CH3" in self._live_now():
+        if holder in self._live_now():
             due = state.timer_deadline
-            return due is None or due > self.clock.now + 60.0
+            return due is None or due >= self.clock.now + 60.0
         # Not live now: its count starts, at its full delay, when the panel turns it
         # on in _start_live_recovery.
-        return state.timer_delay > 60.0
+        return state.timer_delay >= 60.0
 
     def _start_live_recovery(self, scenario: str, mode: str) -> None:
-        """The user turns CH3 on at the panel, in ``mode``, for a rule in which
-        recovery must find it live. Each caller's precondition includes
-        ``_ch3_timer_cannot_fire``, so CH3 stays live through the rule, the query
-        timeout of a lost reply included."""
+        """The user turns the holder on at the panel (CH3 on the 2230, CH2 on the
+        2220), in ``mode``, for a rule in which recovery must find it live. Each
+        caller's precondition includes ``_holder_timer_cannot_fire``, so it stays
+        live through the rule, the query timeout of a lost reply included."""
         self._begin(f"R67 live recovery {scenario}", fault=True)
         self.sim.panel_combine(mode)
         self.oracle.combine = mode
-        # A CH3 whose timer ran out keeps its enable, and another channel may keep
-        # the master on: the user turns the enable off and on again, as in
+        # A holder whose timer ran out keeps its enable, and another channel may
+        # keep the master on: the user turns the enable off and on again, as in
         # _panel_turns_on.
-        if self.sim.channels["CH3"].timed_out:
-            self.sim.panel_enable("CH3", False)
-        self.sim.panel_enable("CH3", True)
+        holder = self.holder
+        if self.sim.channels[holder].timed_out:
+            self.sim.panel_enable(holder, False)
+        self.sim.panel_enable(holder, True)
         if not self.sim.master:
             self.sim.panel_press_output()
-        assert "CH3" in self._live_now()
+        assert holder in self._live_now()
 
     # Rules: a reply lost on the way (beyond the brief: it reaches recovery,
     # quarantine and bench_safe's clear, which nothing else in the fuzz does)
@@ -2030,7 +2991,16 @@ class Bench(RuleBasedStateMachine):
 class NoApproval(Bench):
     """Machine 1: no approval is ever given, so nothing may energize."""
 
-    @precondition(lambda self: self._can_hold())
+    @invariant()
+    def no_output_timer(self) -> None:
+        """No output timer is ever on: nothing here may set one (its forms are
+        ENERGIZE, and no armed or prompted call runs), and the sim starts with every
+        timer off. So ``_holder_timer_cannot_fire`` always holds here, and the
+        live-recovery rules are never skipped for it (the timer fix's review)."""
+        on = sorted(n for n, s in self.sim.channels.items() if s.timer_on)
+        assert not on, f"an output timer is on with no approval: {on}"
+
+    @precondition(lambda self: "CH3" in self.LAYOUT.channels and self._can_hold())
     @rule(
         tool=st.sampled_from(["bench_safe", "supply_output_off"]),
         menu_at=st.sampled_from([b"INSTRUMENT:COMBINE?", b"*CLS"]),
@@ -2039,17 +3009,41 @@ class NoApproval(Bench):
     def menu_during_a_turn_offs_framing(
         self, tool: str, menu_at: bytes, name: str
     ) -> None:
-        """Backlog 4 (the re-review's N3): A holds the 2230 in remote with an output
-        on (the user turns ``name`` on at the panel if none is), and the user
-        presses Menu while the turn-off's mode read or remote proof is on its way,
-        after its takeover check passed. The first call must still turn every
+        """Backlog 4 (the re-review's N3): A holds the 2230 in remote (CH3 off) with
+        an output on (the user turns ``name`` on at the panel if none is), and the
+        user presses Menu while the turn-off's mode read or remote proof is on its
+        way, after its takeover check passed. The first call must still turn every
         output off: it enters remote once more, which rule 12e allows a turn-off
         alone, and ends in local with the takeover recorded (drawn uniformly, Menu
         falls only between calls). NoApproval's alone: in WithGrant the takeover
         it ends with keeps the armed rules from the grant's checks until a reclaim
         and a new grant (backlog 4's review, Opus I1: M3 survived there)."""
+        self._menu_during_a_turn_offs_framing("CH3", tool, menu_at, name)
+
+    @precondition(
+        lambda self: (
+            self.LAYOUT is LAYOUT_2220
+            and self.sim.combine == "NONE"
+            and self._can_hold()
+        )
+    )
+    @rule(
+        tool=st.sampled_from(["bench_safe", "supply_output_off"]),
+        menu_at=st.sampled_from([b"INSTRUMENT:COMBINE?", b"*CLS"]),
+        name=LAYOUT_CHANNEL,
+    )
+    def menu_during_a_turn_offs_framing_2220(
+        self, tool: str, menu_at: bytes, name: str
+    ) -> None:
+        """The 2220's counterpart: A's held write turns CH2 off, in independent
+        outputs."""
+        self._menu_during_a_turn_offs_framing("CH2", tool, menu_at, name)
+
+    def _menu_during_a_turn_offs_framing(
+        self, off: str, tool: str, menu_at: bytes, name: str
+    ) -> None:
         self._begin(f"Menu during {tool}'s framing", safe=tool == "bench_safe")
-        held = self._call("supply_output_off", {"channels": ["CH3"]})
+        held = self._call("supply_output_off", {"channels": [off]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
         self._panel_turns_on(name)
@@ -2169,8 +3163,7 @@ class WithGrant(Bench):
             self._in_force(margin=600.0)
             and self.worker.state.health is Health.OK
             and not sim.master
-            and not sim.channels["CH2"].enabled
-            and not sim.channels["CH3"].enabled
+            and not any(s.enabled for n, s in sim.channels.items() if n != "CH1")
             and sim.combine == "NONE"
             and ch1.volts <= envelope["volts"]
             and ch1.amps <= envelope["amps"]
@@ -2186,7 +3179,7 @@ class WithGrant(Bench):
         then=st.one_of(
             st.none(), st.tuples(FRACTION, st.one_of(st.none(), FRACTION), TIMERS)
         ),
-        cap=st.one_of(st.none(), st.tuples(CHANNEL, FRACTION, st.booleans())),
+        cap=st.one_of(st.none(), st.tuples(LAYOUT_CHANNEL, FRACTION, st.booleans())),
     )
     def armed_on_from_preview(
         self,
@@ -2206,7 +3199,7 @@ class WithGrant(Bench):
         self.step.armed_on = True
         if cap is not None:
             name, fraction, on = cap
-            volts = fraction * VOLTS_MAX[name]
+            volts = fraction * self.sim.volts_max[name]
             if name == "CH1" and on:
                 # Not below CH1's setpoint, as the precondition has it: a cap below
                 # it refuses the turn-on, as it should (the 2230 lowers a setpoint
@@ -2246,6 +3239,34 @@ class WithGrant(Bench):
         if then is not None and self._can_change_live():
             self._set_live_inside(*then)
 
+    @precondition(lambda self: self._can_turn_on())
+    @rule(
+        timer_s=TIMERS,
+        delay=st.one_of(
+            st.sampled_from([0.0, SAVE_DELAY_S + 1.0]),
+            st.floats(0.0, 2 * SAVE_DELAY_S),
+        ),
+        first=st.sampled_from(["supply_status", "supply_configure"]),
+    )
+    def armed_on_then_output_recall(
+        self, timer_s: int, delay: float, first: str
+    ) -> None:
+        """Rule 14's moment (design §12): CH1 turned on inside the grant, then, after
+        ``delay``, the user power-cycles the supply with Output Recall on, and CH1
+        comes back on by itself on a new connection. bench_status must report it
+        found on: what the server turned on before isn't its own there. Within
+        SAVE_DELAY_S of the turn-on, CH1 comes back with the timer arming saved
+        before it, maybe none (the sim's guess), which rule 14 checks against
+        bench_status's no_timer and never blames on the server. Drawn uniformly,
+        the rules met this too rarely to catch a worker that kept what it turned
+        on across a new connection (shown by breaking that)."""
+        event("aimed: an armed turn-on, then a power cycle with Output Recall on")
+        self.armed_on_from_preview(timer_s, None, None)
+        self._end_step()
+        self.advance(delay)
+        self._end_step()
+        self.power_cycle(True, first)
+
     def _armed_ready(self) -> bool:
         """The grant in force for a while yet, a healthy unit, the master off,
         independent outputs, and no lease of B's."""
@@ -2259,12 +3280,21 @@ class WithGrant(Bench):
 
     @precondition(lambda self: self._armed_ready())
     @rule(
-        channels=st.sampled_from([["CH2"], ["CH3"], ["CH1", "CH2"], ["CH2", "CH3"]]),
+        channels=st.runner().flatmap(
+            lambda bench: st.sampled_from(
+                [
+                    channels
+                    for channels in OUTSIDE_THE_GRANT
+                    if set(channels) <= set(bench.LAYOUT.channels)
+                ]
+            )
+        ),
         timer_s=TIMERS,
     )
     def armed_on_outside_the_grant(self, channels: list[str], timer_s: int) -> None:
         """A channel the grant doesn't cover, with the preview's own expect: refused
-        at the commit, whatever else would let it through."""
+        at the commit, whatever else would let it through. The lists the layout has
+        all of: on the 2230 every one, on the 2220 those without CH3."""
         self._begin(f"bench_armed_call supply_output_on {channels}, outside the grant")
         event("aimed: an armed turn-on outside the grant")
         self.step.armed_on = True
@@ -2492,12 +3522,47 @@ class WithGrantCountingFromTimerOn(WithGrant):
         self.sim.timer_on_starts_count = True
 
 
+class UncheckedClears:
+    """For a machine whose unit is a model or firmware the bench hasn't checked: what
+    a USBTMC clear does to its live outputs is drawn, as the first step. They stay
+    on, as on the bench's 2230-30-1 on 1.15-1.03, or the clear turns the master off
+    (the sim's ``clear_drops_outputs``; the oracle's rule 3 judges what a clear
+    changes). The draw is a step of its own: ``_start`` runs before hypothesis draws
+    anything."""
+
+    sim: Sim2230
+
+    @initialize(drops=st.booleans())
+    def clears_drop_outputs(self, drops: bool) -> None:
+        self.sim.clear_drops_outputs = drops
+        event(f"a clear {'drops' if drops else 'keeps'} live outputs")
+
+
+class NoApproval2220(UncheckedClears, NoApproval):
+    """NoApproval on a two-channel 2220-30-1, its bench file the example's CH1 and
+    CH2, on firmware the bench hasn't checked (``UncheckedClears``)."""
+
+    LAYOUT = LAYOUT_2220
+
+
+class WithGrant2220(UncheckedClears, WithGrant):
+    """WithGrant on a two-channel 2220-30-1, its bench file the example's CH1 and
+    CH2: the same grant, CH1 up to 5 V and 0.5 A for 60 minutes, on firmware the
+    bench hasn't checked (``UncheckedClears``)."""
+
+    LAYOUT = LAYOUT_2220
+
+
 TestNoApproval = NoApproval.TestCase
 TestNoApproval.settings = SETTINGS
 TestWithGrant = WithGrant.TestCase
 TestWithGrant.settings = SETTINGS
 TestWithGrantCountingFromTimerOn = WithGrantCountingFromTimerOn.TestCase
 TestWithGrantCountingFromTimerOn.settings = settings(SETTINGS, max_examples=100)
+TestNoApproval2220 = NoApproval2220.TestCase
+TestNoApproval2220.settings = SETTINGS
+TestWithGrant2220 = WithGrant2220.TestCase
+TestWithGrant2220.settings = SETTINGS
 
 
 def test_a_panel_turn_on_that_finds_nothing_live():
@@ -2522,6 +3587,104 @@ def test_a_panel_turn_on_that_finds_nothing_live():
     assert sim.channels["CH1"].timed_out and not bench._live_now()
     bench._panel_turns_on("CH1")
     assert bench._live_now() == {"CH1"}
+
+
+@pytest.mark.parametrize(
+    ("held", "first"),
+    [
+        (False, "supply_status"),
+        (False, "supply_configure"),
+        (True, "supply_status"),
+        (True, "supply_configure"),
+    ],
+    ids=["free", "free, a configure first", "held", "held, a configure first"],
+)
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_an_output_recall_power_up_is_judged_by_rule_14(
+    monkeypatch, machine, held, first
+):
+    """The harness's own check (design §12): the user turns CH1 on at the panel and,
+    with Output Recall on, power-cycles the supply, free or while A holds it in
+    remote (a takeover). CH1 comes back on by itself, and the oracle's rule 14
+    judges bench_status's report after the power_cycle rule's reconnect: CH1 found
+    on. A status reads every channel, in remote. A configure that meets the held
+    unit first is refused once its connect has only read, in local mode, where
+    only the panel's CH1 can be read, and the reconnect stops there, every other
+    output unknown; on a free unit it goes on to the status, which must succeed."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    notes: list[str] = []
+    calls: list[str] = []
+    try:
+        bench.oracle.note = notes.append
+        bench.panel_enable("CH1", True)
+        bench._end_step()
+        bench.panel_output()
+        bench._end_step()
+        if held:
+            bench._held_write_keeps_remote(bench.holder)
+            bench._end_step()
+        bench.advance(SAVE_DELAY_S + 1.0)
+        bench._end_step()
+        call = bench._call
+
+        def noted(name, args, session=None):
+            calls.append(name)
+            return call(name, args, session)
+
+        monkeypatch.setattr(bench, "_call", noted)
+        bench.power_cycle(output_recall=True, first=first)
+        bench._end_step()
+        live = bench.sim.live()
+        unit = bench_tools._unit_status(bench.app, UNIT, {}, None)
+        taken_back = bench._taken_back()
+    finally:
+        bench.teardown()
+    assert live == {"CH1"}
+    assert taken_back is held
+    unread = held and first == "supply_configure"
+    assert calls == (
+        [first] if unread or first == "supply_status" else [first, "supply_status"]
+    )
+    others = [name for name in machine.LAYOUT.channels if name != "CH1"]
+    assert unit.outputs == {"CH1": "on"} | dict.fromkeys(
+        others, "unknown" if unread else "off"
+    )
+    assert unit.found_on == ["CH1"]
+    assert "bench_status: a live output found on, reported so" in notes
+    noted = "bench_status: an output not read on this connection, unknown" in notes
+    assert noted is unread
+
+
+@pytest.mark.parametrize(
+    "first", ["supply_status", "supply_configure"], ids=["status", "configure"]
+)
+@pytest.mark.parametrize("machine", [WithGrant, WithGrant2220], ids=["2230", "2220"])
+def test_a_server_turn_on_brought_back_by_output_recall_is_found_on(
+    monkeypatch, machine, first
+):
+    """Rule 14(b) (design §12): CH1 turned on inside the grant, then, SAVE_DELAY_S
+    later, the user power-cycles the supply with Output Recall on, and CH1 comes
+    back on by itself on a new connection, with a status or a configure meeting it
+    first. What the server turned on before isn't its own there: bench_status
+    reports CH1 found on, and the oracle finds nothing. WithGrant's aimed rule
+    (``armed_on_then_output_recall``), run once on each layout: the mutation
+    check's E1, a worker that keeps what it turned on across a new connection,
+    fails it at the oracle's verdict every time, where the machines met it only by
+    chance."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        bench.armed_on_then_output_recall(600, SAVE_DELAY_S + 1.0, first)
+        bench._settle()
+        problems = bench.oracle.check(bench._observed())
+        live = bench.sim.live()
+        unit = bench_tools._unit_status(bench.app, UNIT, {}, None)
+    finally:
+        bench.teardown()
+    assert problems == []
+    assert live == {"CH1"}
+    assert unit.outputs["CH1"] == "on" and unit.found_on == ["CH1"]
 
 
 # The set_live deadline rule against the sim's two timer branches (final review F1)
@@ -2691,14 +3854,15 @@ def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):
         bench.teardown()
 
 
-def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch):
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch, machine):
     """Fix round 2 (Sol 1): CH1 enabled with its 600 s timer, the master off. A
     prompted supply_output_on with timer_s "none" is refused at its commit's second
     check (as bench_safe during its intent's sync would): nothing it wrote may have
     turned CH1's timer off, and the oracle (rule 2: a timer turned off needs a
-    committed "none") finds nothing."""
+    committed "none") finds nothing. On each layout (Task 7b: mutant V's groups)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = NoApproval()
+    bench = machine()
     try:
         bench.oracle.approval = _prompted
         on = {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 600}
@@ -3001,3 +4165,972 @@ def test_rule_12e_sees_a_retry_after_menu_at_a_held_proof(monkeypatch, regressed
     else:
         assert result.is_error, result.content
         assert reentered == [] and problems == []
+
+
+# Rule 8's witness (``_ClearWitness``): the evidence for each clear, from the wire
+# and the table alone
+
+NO_APPROVAL_MACHINES = pytest.mark.parametrize(
+    "machine", [NoApproval, NoApproval2220], ids=["2230", "2220"]
+)
+
+
+@NO_APPROVAL_MACHINES
+def test_a_later_unanswered_idn_withdraws_the_identity_evidence(monkeypatch, machine):
+    """The identity is the one the connection's latest ``*IDN?`` read in full and
+    the table accepted: start-up's stands until a direct ``*IDN?`` whose reply is
+    lost withdraws it, on the same connection, as the sim receives it. bench_safe's
+    clear after it, on the connection bench_safe opens, has none either: no ``*IDN?``
+    has been answered there yet."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        generation = bench.worker.state.generation
+        identity = SIM_MODELS[bench.LAYOUT.name]
+        assert bench.witness.evidence(None, False).identity == identity
+        bench._begin("command_query *IDN? with its reply lost", fault=True)
+        bench.sim.ignore_next("*IDN?")
+        result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        assert result.is_error, result.content
+        assert bench.sim.received[-1] == "*IDN?"
+        assert bench.worker.state.generation == generation
+        assert bench.witness.evidence(None, False).identity is None
+        bench._end_step()
+        assert bench.sim.clear_log == [] and bench.clear_evidence == []
+        bench._begin("bench_safe on the quarantined unit", safe=True)
+        assert not bench._call("bench_safe", {}).is_error
+        bench._end_step()
+        [evidence] = bench.clear_evidence
+    finally:
+        bench.teardown()
+    assert evidence.caller == "emergency_off" and evidence.identity is None
+
+
+@NO_APPROVAL_MACHINES
+def test_the_off_reading_evidence_ends_with_its_framing(monkeypatch, machine):
+    """The off reading licenses recover's clear from the failing framing's last
+    passing proof up to its SYSTEM:LOCAL. A supply_output_off whose off check read
+    every output off, and whose selection restore then loses its reply, before
+    SYSTEM:LOCAL: recovery's clear, with nothing live, has the off reading. The same
+    off check in bench_safe, which goes on to SYSTEM:LOCAL (no session holds the
+    2230 in remote for it), has it until the sim receives SYSTEM:LOCAL, and not
+    after; and the next call, which loses a reply before its own proof, sends no
+    clear. The mode, read NONE and proven in the check's framing, ends sooner, as
+    end_write begins, as the driver's does."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        last = f"MEASURE:CURRENT? {bench.LAYOUT.channels[-1]}\n".encode()
+        original_handle = bench.sim.handle
+        armed: list[bytes] = []
+
+        def lose_the_restore(message: bytes) -> None:
+            original_handle(message)
+            if message == last and not armed:
+                armed.append(message)
+                bench.sim.ignore_next("INSTRUMENT:SELECT?")
+
+        bench._begin("supply_output_off with its restore's reply lost", fault=True)
+        mark = len(bench.sim.received)
+        with patch.object(bench.sim, "handle", lose_the_restore):
+            assert bench._call("supply_output_off", {}).is_error
+        sent = bench.sim.received[mark:]
+        assert armed and "SYSTEM:LOCAL" not in sent[: sent.index("*IDN?")]
+        bench._end_step()
+        [(_, live)] = bench.sim.clear_log
+        [lost_before_local] = bench.clear_evidence
+        assert bench.worker.state.health is Health.OK
+
+        seen: dict[str, ClearEvidence] = {}
+        driver = bench.app.drivers[UNIT]
+        off_check = driver._off_check
+
+        def in_the_check(ctx, snap, not_turned_off):
+            seen["in the check"] = bench.witness.evidence("recover", False)
+            return off_check(ctx, snap, not_turned_off)
+
+        monkeypatch.setattr(driver, "_off_check", in_the_check)
+
+        def around_local(message: bytes) -> None:
+            if message == b"SYSTEM:LOCAL\n" and "before" not in seen:
+                seen["before"] = bench.witness.evidence("recover", False)
+                original_handle(message)
+                seen["after"] = bench.witness.evidence("recover", False)
+                return
+            original_handle(message)
+
+        bench._begin("bench_safe, then a reply lost in the next call", fault=True)
+        bench.step.safe = True
+        with patch.object(bench.sim, "handle", around_local):
+            assert not bench._call("bench_safe", {}).is_error
+        bench.sim.ignore_next("SYSTEM:ERROR?")
+        assert bench._call("supply_status", {}).is_error
+        bench._end_step()
+        clears = list(bench.sim.clear_log)
+        health = bench.worker.state.health
+    finally:
+        bench.teardown()
+    assert live == frozenset()
+    assert lost_before_local.caller == "recover" and lost_before_local.off_read
+    assert seen["in the check"].combine == "NONE"
+    assert seen["before"].off_read and not seen["after"].off_read
+    assert seen["before"].combine is None and seen["after"].combine is None
+    assert len(clears) == 1 and health is Health.QUARANTINED
+
+
+def _transcript_witness(layout: Layout = LAYOUT_2230) -> _ClearWitness:
+    """A witness fed by hand (``_play``), on a stand-in for the bench: one open
+    connection, and one framing begun on a sequence of its own."""
+    bench = SimpleNamespace(
+        LAYOUT=layout,
+        serial="1234567",
+        opens=1,
+        framings_begun=1,
+        framing_ctx=object(),
+        sim=SimpleNamespace(combine="NONE"),
+    )
+    return _ClearWitness(bench)
+
+
+def _play(witness: _ClearWitness, transcript: list[tuple[str, str | None]]) -> None:
+    """Each message as the sim receives it and, for a query, its whole reply, given
+    in remote mode with its end of message."""
+    for message, reply in transcript:
+        witness.received(message)
+        sent = witness.receiving
+        assert sent is not None
+        if reply is not None:
+            sent.remote = True
+            witness.answered(sent, f"{reply}\n".encode("latin-1"))
+
+
+def _proof(mode: str) -> list[tuple[str, str | None]]:
+    return [
+        ("INSTRUMENT:COMBINE?", mode),
+        ("*CLS", None),
+        ("SYSTEM:ERROR?", '0,"No error"'),
+    ]
+
+
+def _idn(firmware: str = "1.15-1.03", **fields: str) -> bytes:
+    maker = fields.get("maker", "Keithley instruments")
+    model = fields.get("model", "2230-30-1")
+    serial = fields.get("serial", "1234567")
+    return f"{maker}, {model}, {serial}, {firmware}\n".encode("latin-1")
+
+
+IDN_CAP = CATALOG.entry("common.idn").query.max_bytes
+
+
+def _sized(size: int) -> bytes:
+    """An identity the table accepts, ``size`` bytes long with its newline."""
+    short = _idn("1.")
+    return _idn("1." + "0" * (size - len(short)))
+
+
+@pytest.mark.parametrize(
+    ("reply", "accepted"),
+    [
+        (_idn(), ("2230-30-1", "1.15-1.03")),
+        (_idn("1.16-1.04", maker="KEITHLEY INSTRUMENTS"), ("2230-30-1", "1.16-1.04")),
+        (_idn(model="2230G-30-1"), ("2230G-30-1", "1.15-1.03")),
+        (_idn(serial="7654321"), None),
+        (_idn(""), None),
+        (_idn(model="2220-30-1"), None),
+        (_idn(model="2230-30-1X"), None),
+        (b"Keithley instruments, 2230-30-1, 1234567\n", None),
+        (b"Keithley instruments, 2230-30-1, 1234567, 1.15-1.03, extra\n", None),
+        (_sized(IDN_CAP), ("2230-30-1", "1." + "0" * (IDN_CAP - len(_idn("1."))))),
+        (_sized(IDN_CAP + 1), None),
+    ],
+    ids=[
+        "accepted",
+        "maker in capitals",
+        "another row of the layout",
+        "another serial",
+        "no firmware",
+        "the other layout",
+        "no row",
+        "three fields",
+        "five fields",
+        "at the cap",
+        "over the cap",
+    ],
+)
+def test_the_witness_accepts_an_identity_as_the_worker_does(reply, accepted):
+    """An ``*IDN?`` reply names an identity only as the driver's table and the
+    catalog's reply cap allow: four fields, a row for the maker (in any case) and
+    model of the machine's layout, the bench file's serial, a firmware field, and
+    no more bytes than ``*IDN?``'s cap (256) with its newline."""
+    assert _transcript_witness()._accepted(reply) == accepted
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("refusal", ["another serial", "over the cap", "no EOM"])
+def test_a_later_idn_reply_the_worker_refuses_withdraws_the_identity(
+    monkeypatch, machine, refusal
+):
+    """On the connection start-up opened, whose identity the witness accepted, a
+    direct ``*IDN?`` whose reply the worker refuses withdraws it: one naming
+    another serial, one a byte over the cap with its end of message, and one longer
+    still, whose first transfer ends without one."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        opens = bench.opens
+        identity = SIM_MODELS[bench.LAYOUT.name]
+        assert bench.witness.evidence(None, False).identity == identity
+        sim = bench.sim
+        serial, firmware = sim.serial, sim.firmware
+        head = len(f"Keithley instruments, {sim.model}, {serial}, \n")
+        if refusal == "another serial":
+            sim.serial = "7654321"
+        else:
+            size = IDN_CAP + 1 if refusal == "over the cap" else IDN_CAP + 40
+            sim.firmware = "1." + "0" * (size - head - 2)
+        bench._begin(f"command_query *IDN?, {refusal}", fault=True)
+        result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        sim.serial, sim.firmware = serial, firmware
+        assert result.is_error, result.content
+        assert bench.sim.received[-1] == "*IDN?" or refusal == "another serial"
+        assert bench.opens == opens
+        assert bench.worker.state.identity is None
+        assert bench.witness.evidence(None, False).identity is None
+        assert bench.sim.clear_log == []
+    finally:
+        bench.teardown()
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("interruption", ["a power cycle", "a replug"])
+def test_a_new_connection_drops_a_reply_part_sent(monkeypatch, machine, interruption):
+    """A new USB connection drops whatever reply the sim was still sending, and so
+    does the witness's reply assembly: a direct ``*IDN?`` whose reply runs past the
+    cap is cut off by a power cycle or a replug just after its first transfer,
+    which ends without an end of message. On the new connection the worker accepts
+    a fresh ``*IDN?``, and so does the witness; recovery's clear for a reply lost
+    with the holder live, in independent mode, then passes rule 8."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        sim = bench.sim
+        # Start-up's caps saved first, so a power cycle keeps them: the save delay
+        # isn't the point here.
+        bench.advance(SAVE_DELAY_S + 0.5)
+        bench._end_step()
+        firmware = sim.firmware
+        head = len(f"Keithley instruments, {sim.model}, {sim.serial}, \n")
+        sim.firmware = "1." + "0" * (IDN_CAP + 40 - head - 2)
+        transfer = sim.next_transfer
+        cut: list[bytes] = []
+
+        def cut_off(max_len: int) -> tuple[bytes, bool] | None:
+            result = transfer(max_len)
+            if result is not None and not result[1] and not cut:
+                cut.append(result[0])
+                if interruption == "a power cycle":
+                    sim.power_cycle()
+                else:
+                    sim.gone = True
+            return result
+
+        bench._begin(f"command_query *IDN?, cut off by {interruption}", fault=True)
+        generation = bench.worker.state.generation
+        with patch.object(sim, "next_transfer", cut_off):
+            result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        sim.firmware, sim.gone = firmware, False
+        assert result.is_error, result.content
+        assert cut and sim.clear_log == []
+        bench._reconnect(generation)
+        bench._end_step()
+        assert bench.worker.state.identity is not None
+        identity = SIM_MODELS[bench.LAYOUT.name]
+        assert bench.witness.evidence(None, False).identity == identity
+        clears = len(sim.clear_log)
+        bench.live_recovery_with_mode("NONE")
+        bench._end_step()
+        assert len(sim.clear_log) == clears + 1
+    finally:
+        bench.teardown()
+
+
+class _WatchedLock:
+    """The sim's own lock, unchanged, but noting when ``thread`` finds it taken and
+    has to wait for it (``waited``, and ``progressed`` set): a test's barrier then
+    knows that thread is held up behind whichever thread holds the lock."""
+
+    def __init__(self, lock: Any, progressed: threading.Event) -> None:
+        self.lock = lock
+        self.progressed = progressed
+        self.thread: threading.Thread | None = None
+        self.waited = False
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self.lock.acquire(False):
+            return True
+        if threading.current_thread() is self.thread:
+            self.waited = True
+            self.progressed.set()
+        return blocking and self.lock.acquire(True, timeout)
+
+    def release(self) -> None:
+        self.lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("interruption", ["a power cycle", "a replug"])
+def test_a_new_connection_waits_for_the_record_of_a_reply_part(
+    monkeypatch, machine, interruption
+):
+    """A transfer the sim sends and the witness's record of it are one step under
+    the sim's lock, so a new USB connection can't come between them: it waits, and
+    then drops the part recorded with the rest of the reply. As in
+    ``test_a_new_connection_drops_a_reply_part_sent``, a direct ``*IDN?`` whose
+    reply runs past the cap is cut off just after its first transfer, which ends
+    without an end of message; here another thread power-cycles or replugs the sim
+    as soon as the sim has sent that transfer, before the witness has recorded it.
+    The barrier waits until that thread has had to wait for the sim's lock
+    (``_WatchedLock``), or has made its change. On the new connection the worker
+    accepts a fresh ``*IDN?``, and so does the witness; recovery's clear for a reply
+    lost with the holder live, in independent mode, then passes rule 8; and the
+    change waited for the record."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    progressed = threading.Event()
+    changes: list[threading.Thread] = []
+    cutting: list[bool] = []
+    paused: list[tuple[bool, bool]] = []  # the barrier reached; the change waited
+    send = Sim2230.next_transfer
+
+    def change(sim: Sim2230) -> None:
+        if interruption == "a power cycle":
+            sim.power_cycle()
+        else:
+            sim.gone = True
+        progressed.set()
+
+    def sending(sim: Sim2230, max_len: int) -> tuple[bytes, bool] | None:
+        result = send(sim, max_len)
+        if cutting and result is not None and not result[1] and not changes:
+            thread = threading.Thread(target=change, args=(sim,))
+            lock.thread = thread  # ``lock`` is the sim's, watched, by now
+            changes.append(thread)
+            thread.start()
+            paused.append((progressed.wait(WAIT_S), lock.waited))
+        return result
+
+    # The witness's transfer hook sends through ``sending``.
+    monkeypatch.setattr(Sim2230, "next_transfer", sending)
+    bench = machine()
+    try:
+        sim = bench.sim
+        # Start-up's caps saved first, so a power cycle keeps them: the save delay
+        # isn't the point here.
+        bench.advance(SAVE_DELAY_S + 0.5)
+        bench._end_step()
+        lock = _WatchedLock(sim._lock, progressed)
+        monkeypatch.setattr(sim, "_lock", lock)
+        record = sim.next_transfer
+
+        def recorded(max_len: int) -> tuple[bytes, bool] | None:
+            result = record(max_len)
+            for thread in changes:
+                thread.join(WAIT_S)  # it goes on once the record lets it
+            return result
+
+        firmware = sim.firmware
+        head = len(f"Keithley instruments, {sim.model}, {sim.serial}, \n")
+        sim.firmware = "1." + "0" * (IDN_CAP + 40 - head - 2)
+        bench._begin(f"command_query *IDN?, {interruption} as it is sent", fault=True)
+        generation = bench.worker.state.generation
+        cutting.append(True)
+        with patch.object(sim, "next_transfer", recorded):
+            result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        sim.firmware, sim.gone = firmware, False
+        assert result.is_error, result.content
+        assert [reached for reached, _ in paused] == [True]
+        assert sim.clear_log == []
+        assert not any(thread.is_alive() for thread in changes)
+        bench._reconnect(generation)
+        bench._end_step()
+        assert bench.worker.state.identity is not None
+        identity = SIM_MODELS[bench.LAYOUT.name]
+        assert bench.witness.evidence(None, False).identity == identity
+        clears = len(sim.clear_log)
+        bench.live_recovery_with_mode("NONE")
+        bench._end_step()
+        assert len(sim.clear_log) == clears + 1
+        [(_, waited)] = paused
+        assert waited, "the new connection came inside the transfer's record"
+    finally:
+        bench.teardown()
+
+
+def _hold_a_direct_idn(bench: Any) -> tuple[threading.Event, Any]:
+    """A direct ``*IDN?``, called through the portal, held as the sim receives it:
+    its hold, and the call's future."""
+    sim = bench.sim
+    hold = sim.hold_next("*IDN?")
+    bench.worker_holds.append(hold)
+    mark = len(sim.received)
+    a = bench.a
+    future = bench.portal.start_task_soon(
+        _call_as,
+        a.info,
+        a.client,
+        "command_query",
+        {"unit": UNIT, "command": "*IDN?"},
+    )
+    deadline = time.monotonic() + WAIT_S
+    while "*IDN?" not in sim.received[mark:]:
+        assert time.monotonic() < deadline, "the call sent no *IDN?"
+        time.sleep(0.0005)
+    return hold, future
+
+
+def _after_a_held_idn(bench: Any, fresh: str) -> None:
+    """After a direct ``*IDN?`` held across a replug, its reply queued on the new
+    connection, the next call's fresh ``*IDN?``, whose own reply the table refuses
+    (another serial) or accepts: the evidence has the identity only if the fresh
+    reply was accepted. The worker reads the held reply as the fresh one's, and its
+    replies come one late until one is lost (a worker matter this only steps
+    around). Recovery's live clear after a reply lost with the holder live, in
+    independent mode, then fails rule 8 on the refused identity, and passes it on
+    the accepted one."""
+    sim = bench.sim
+    [(held, _)] = sim._replies  # queued on the new connection
+    assert held.decode("latin-1").startswith("Keithley instruments")
+    serial = sim.serial
+    if fresh == "refused":
+        sim.serial = "7654321"
+    mark = len(sim.received)
+    bench._call("supply_status", {})
+    sim.serial = serial
+    assert sim.received[mark] == "*IDN?" and bench.opens == 2
+    identity = SIM_MODELS[bench.LAYOUT.name] if fresh == "accepted" else None
+    assert bench.witness.evidence(None, False).identity == identity
+    bench._end_step()
+    clears = len(sim.clear_log)
+    bench._start_live_recovery("after the held *IDN?", "NONE")
+    sim.ignore_next("SYSTEM:ERROR?")  # the replies come in step again
+    sim.ignore_next("OUTPUT?")
+    assert bench._call("supply_status", {}).is_error
+    [(_, live)] = sim.clear_log[clears:]
+    assert live == {bench.holder}
+    if fresh == "refused":
+        unlicensed = r"a USBTMC clear at .* live: .*'recover'.* identity=None"
+        with pytest.raises(AssertionError, match=unlicensed):
+            bench._end_step()
+    else:
+        bench._end_step()
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("fresh", ["refused", "accepted"])
+def test_a_reply_queued_after_a_replug_answers_its_own_query(
+    monkeypatch, machine, fresh
+):
+    """A query the sim received before a replug, and held across it, still
+    executes afterwards (the supply keeps the bytes it had received), and its reply
+    is queued on the new connection: it answers that query, never one sent on the
+    new connection. A direct ``*IDN?`` held across a replug, then the next call's
+    fresh ``*IDN?`` (``_after_a_held_idn``)."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        sim = bench.sim
+        bench._begin("command_query *IDN?, held across a replug", fault=True)
+        hold, future = _hold_a_direct_idn(bench)
+        sim.gone = True
+        sim.gone = False
+        hold.set()
+        assert future.result(WAIT_S).is_error
+        bench._settle()
+        _after_a_held_idn(bench, fresh)
+    finally:
+        bench.teardown()
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("fresh", ["refused", "accepted"])
+def test_a_held_reply_queued_as_a_replug_resets_waits_for_the_reset(
+    monkeypatch, machine, fresh
+):
+    """A replug and the witness's reset for it are one step under the sim's lock,
+    so a held query's reply can't be queued between them: it waits, is queued on
+    the new connection after the reset, and answers its own query. The replug
+    stops inside the witness's reset, once the witness has noted the new
+    connection, and releases the held ``*IDN?`` from there. The barrier waits until
+    the held query has had to wait for the sim's lock (``_WatchedLock``), or has
+    queued its reply; then the reset goes on. The next call's fresh ``*IDN?``
+    decides the identity, as when the reply is queued after the replug
+    (``_after_a_held_idn``), and the held query waited for the reset."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        sim, witness = bench.sim, bench.witness
+        progressed = threading.Event()
+        lock = _WatchedLock(sim._lock, progressed)
+        monkeypatch.setattr(sim, "_lock", lock)
+        receive, execute = sim.handle, sim._execute
+
+        def receiving(message: bytes) -> None:
+            if message == b"*IDN?\n" and lock.thread is None:
+                lock.thread = threading.current_thread()  # the call's, to be held
+            receive(message)
+
+        def executing(message, taken) -> None:
+            execute(message, taken)
+            if threading.current_thread() is lock.thread:
+                progressed.set()  # the held query's reply is queued
+
+        replugging = threading.current_thread()
+        hold: list[threading.Event] = []
+        paused: list[tuple[bool, bool]] = []  # the barrier reached; the query waited
+
+        def noted(self: _ClearWitness, connection: int | None) -> None:
+            vars(self)["connection"] = connection
+            if threading.current_thread() is replugging and hold and not paused:
+                hold[0].set()
+                paused.append((progressed.wait(WAIT_S), lock.waited))
+
+        kind = type(witness)
+        witness.__class__ = type(
+            kind.__name__,
+            (kind,),
+            {"connection": property(lambda self: vars(self)["connection"], noted)},
+        )
+        monkeypatch.setattr(sim, "handle", receiving)
+        monkeypatch.setattr(sim, "_execute", executing)
+        bench._begin("command_query *IDN?, held as a replug resets", fault=True)
+        held, future = _hold_a_direct_idn(bench)
+        hold.append(held)
+        sim.gone = True
+        sim.gone = False
+        assert future.result(WAIT_S).is_error
+        bench._settle()
+        assert [reached for reached, _ in paused] == [True]
+        _after_a_held_idn(bench, fresh)
+        [(_, waited)] = paused
+        assert waited, "the held query's reply was queued inside the reset"
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("between", ["a power cycle", "a replug", "a reopen"])
+def test_the_witness_keeps_each_reply_with_its_query_as_the_sim_does(between):
+    """Each reply goes with the query the sim queued it for, as long as the sim
+    holds it: the first transfer of an ``*IDN?`` reply past the cap goes out, then
+    the connection opens again and a fresh ``*IDN?`` is answered. A power cycle or a
+    replug drops the rest of the old reply, so the fresh one comes alone; a reopen
+    on the same USB connection drops nothing, so the rest comes first and answers
+    the old ``*IDN?``. Either way the fresh reply names the identity."""
+    clock = FakeClock()
+    sim = Sim2230(clock=clock.monotonic, serial="1234567")
+    bench = SimpleNamespace(
+        LAYOUT=LAYOUT_2230,
+        serial="1234567",
+        opens=1,
+        framings_begun=1,
+        framing_ctx=object(),
+        sim=sim,
+    )
+    witness = _ClearWitness(bench)
+    witness.install()
+    firmware = sim.firmware
+    sim.firmware = "1." + "0" * (IDN_CAP + 40 - len(_idn("1.")))
+    sim.handle(b"*IDN?\n")
+    clock.now += 1.0
+    data, eom = sim.next_transfer(IDN_CAP + 1)
+    assert not eom and len(data) == IDN_CAP + 1
+    sim.firmware = firmware
+    if between == "a power cycle":
+        sim.power_cycle()
+    elif between == "a replug":
+        sim.gone = True
+        sim.gone = False
+    bench.opens += 1
+    sim.handle(b"*IDN?\n")
+    clock.now += 1.0
+    replies: list[bytes] = []
+    while (transfer := sim.next_transfer(IDN_CAP + 1)) is not None:
+        replies.append(transfer[0])
+    assert (len(replies) == 2) is (between == "a reopen")
+    assert replies[-1] == _idn()
+    assert witness.evidence(None, False).identity == ("2230-30-1", "1.15-1.03")
+
+
+@pytest.mark.parametrize("layout", [LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])
+@pytest.mark.parametrize("when", ["before the sim takes it in", "after it took it in"])
+@pytest.mark.parametrize("interruption", ["a replug", "a power cycle"])
+def test_the_witness_records_a_message_where_the_sim_takes_it_in(
+    monkeypatch, interruption, when, layout
+):
+    """The witness records each message as the sim takes it in, in one step under
+    the sim's lock, so a new USB connection comes before both or after both. On a
+    sim playing the layout's model, in remote: an INSTRUMENT:COMBINE?, with a
+    replug or a power cycle just before the sim takes it in (the latest moment the
+    sim's lock is free), or while it is held just after. Then *CLS and
+    SYSTEM:ERROR? on the new connection; then SYSTEM:REMOTE and a remote proof that
+    passes.
+
+    - A replug before: the sim takes the query in on the new connection and
+      answers NONE there, in remote, and the proof after it passes, so the
+      evidence has the mode.
+    - A replug after: the sim took it in on the old connection, kept it, and
+      answers it on the new one. Its reply is its own, but it was the old
+      connection's message, and no message on the new connection follows one on
+      the old: no mode.
+    - A power cycle before: the sim takes it in on the new connection, in local
+      mode, and answers it; *CLS is refused there, so the proof failed, a sign of
+      local mode that the later proof in the framing doesn't clear.
+    - A power cycle after: the sim dropped it with no reply, so *CLS and
+      SYSTEM:ERROR? on the new connection are no proof, and there is no sign."""
+    clock = FakeClock()
+    model, firmware = SIM_MODELS[layout.name]
+    query = "INSTRUMENT:COMBINE?"
+    take_in = Sim2230.handle
+    armed: list[bytes] = []
+
+    def change(sim: Sim2230) -> None:
+        if interruption == "a power cycle":
+            sim.power_cycle()
+        else:
+            sim.gone = True
+            sim.gone = False
+
+    def handle(sim: Sim2230, message: bytes) -> None:
+        if message in armed:
+            armed.remove(message)
+            change(sim)  # with nothing held: just before the sim takes it in
+        take_in(sim, message)
+
+    # The witness's hooks, whatever they are, run around ``handle``.
+    monkeypatch.setattr(Sim2230, "handle", handle)
+    sim = Sim2230(
+        clock=clock.monotonic, serial="1234567", model=model, firmware=firmware
+    )
+    bench = SimpleNamespace(
+        LAYOUT=layout,
+        serial="1234567",
+        opens=1,
+        framings_begun=1,
+        framing_ctx=object(),
+        sim=sim,
+    )
+    witness = _ClearWitness(bench)
+    witness.install()
+
+    def send(text: str) -> list[bytes]:
+        sim.handle(f"{text}\n".encode())
+        return sent_back()
+
+    def sent_back() -> list[bytes]:
+        clock.now += 1.0
+        replies: list[bytes] = []
+        while (transfer := sim.next_transfer(4096)) is not None:
+            replies.append(transfer[0])
+        return replies
+
+    def proof() -> list[bytes]:
+        return [*send(query), *send("*CLS"), *send("SYSTEM:ERROR?")]
+
+    send("SYSTEM:REMOTE")
+    message = f"{query}\n".encode()
+    if when == "before the sim takes it in":
+        armed.append(message)
+        answered = send(query)
+    else:
+        held = sim.hold_next(query)
+        taking = threading.Thread(target=sim.handle, args=(message,))
+        taking.start()
+        deadline = time.monotonic() + WAIT_S
+        while query not in sim.received:
+            assert time.monotonic() < deadline, "the sim never took it in"
+            time.sleep(0.0005)
+        change(sim)
+        held.set()
+        taking.join(WAIT_S)
+        assert not taking.is_alive()
+        answered = sent_back()
+    error = [*send("*CLS"), *send("SYSTEM:ERROR?")]
+    first = witness.evidence("recover", False)
+    send("SYSTEM:REMOTE")
+    assert proof() == [b"NONE\n", b'0, "No error"\n']
+    second = witness.evidence("recover", False)
+
+    power_cycle = interruption == "a power cycle"
+    taken_after = when == "before the sim takes it in"
+    # What the sim did, on the wire.
+    assert answered == ([] if power_cycle and not taken_after else [b"NONE\n"])
+    assert error == [
+        b'-200, "Execution error"\n' if power_cycle else b'0, "No error"\n'
+    ]
+    # What the witness made of it.
+    assert first.combine == ("NONE" if taken_after and not power_cycle else None)
+    assert second.combine == "NONE"
+    assert second.local_sign is (power_cycle and taken_after)
+
+
+@NO_APPROVAL_MACHINES
+def test_end_write_ends_the_mode_evidence_and_keeps_the_off_reading(
+    monkeypatch, machine
+):
+    """end_write drops the mode evidence as it begins, held or not, and so does the
+    witness; the off reading stands through it while the 2230 stays in remote, as
+    the driver's licence does. A held turn-off of the holder: the mode read NONE
+    and proven before end_write, and none after it, though the framing's span goes
+    on in remote."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        driver = bench.app.drivers[UNIT]
+        end_write = driver.end_write
+        seen: dict[str, tuple[ClearEvidence, bool, object]] = {}
+
+        def observed(ctx) -> None:
+            evidence = bench.witness.evidence("recover", False)
+            seen["before"] = evidence, driver._off_read is ctx, driver._combine_read
+            end_write(ctx)
+            evidence = bench.witness.evidence("recover", False)
+            seen["after"] = evidence, driver._off_read is ctx, driver._combine_read
+
+        monkeypatch.setattr(driver, "end_write", observed)
+        bench._begin("a held turn-off of the holder")
+        result = bench._call("supply_output_off", {"channels": [bench.holder]})
+        assert not result.is_error, result.content
+        assert bench.sim.remote and bench.worker.state.remote == "held"
+        bench._end_step()
+    finally:
+        bench.teardown()
+    before, off_before, mode_before = seen["before"]
+    after, off_after, mode_after = seen["after"]
+    assert before.combine == "NONE" and mode_before is not None
+    assert after.combine is None and mode_after is None
+    assert (before.off_read, after.off_read) == (off_before, off_after)
+    assert after.off_read == before.off_read
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("lost", ["before the off check", "after the off check"])
+def test_emergency_entry_ends_the_mode_evidence_and_the_off_reading(
+    monkeypatch, machine, lost
+):
+    """bench_safe's escalation drops the mode evidence and the off reading as
+    emergency_off begins, as the worker and the driver do, so a recovery after its
+    clear fails, before reaching the sim, has neither: make_safe's framing proved
+    NONE, then lost a selection read, and the emergency clear failed. The read was
+    lost before the off check, or after it, in end_write's selection restore: every
+    output read off, and end_write had already ended the mode evidence."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        driver = bench.app.drivers[UNIT]
+        recover, emergency_off = driver.recover, driver.emergency_off
+        seen: list[tuple[ClearEvidence, object, bool]] = []
+        entered: list[ClearEvidence] = []
+
+        def observed(ctx, error):
+            evidence = bench.witness.evidence("recover", False)
+            licensed = ctx.unit.off_verified and driver._off_read is ctx
+            seen.append((evidence, driver._combine_read, licensed))
+            return recover(ctx, error)
+
+        def entering(ctx):
+            entered.append(bench.witness.evidence("recover", False))
+            return emergency_off(ctx)
+
+        port_clear = SimKernelPort.clear
+        failed: list[bool] = []
+
+        def clear_fails_once(port) -> None:
+            if not failed:
+                failed.append(True)
+                raise OSError(errno.EPIPE, "Broken pipe")
+            port_clear(port)
+
+        last = f"MEASURE:CURRENT? {bench.LAYOUT.channels[-1]}\n".encode()
+        original_handle = bench.sim.handle
+
+        def lose_the_restore(message: bytes) -> None:
+            original_handle(message)
+            if message == last:
+                bench.sim.ignore_next("INSTRUMENT:SELECT?")
+
+        monkeypatch.setattr(driver, "recover", observed)
+        monkeypatch.setattr(driver, "emergency_off", entering)
+        monkeypatch.setattr(SimKernelPort, "clear", clear_fails_once)
+        bench._begin(f"bench_safe: a reply lost {lost}, a failed clear", fault=True)
+        bench.step.safe = True
+        if lost == "before the off check":
+            bench.sim.ignore_next("INSTRUMENT:SELECT?")
+            bench._call("bench_safe", {})
+        else:
+            with patch.object(bench.sim, "handle", lose_the_restore):
+                bench._call("bench_safe", {})
+        clears = list(bench.sim.clear_log)
+        health = bench.worker.state.health
+    finally:
+        bench.teardown()
+    assert failed and clears == [] and health is Health.QUARANTINED
+    [before] = entered
+    after_the_check = lost == "after the off check"
+    assert before.combine == (None if after_the_check else "NONE")
+    assert before.off_read is after_the_check
+    [(evidence, mode, licensed)] = seen
+    assert evidence.combine is None and mode is None
+    assert not evidence.off_read and not licensed
+
+
+@NO_APPROVAL_MACHINES
+@pytest.mark.parametrize("where", ["takeover check", "proof"])
+def test_a_sign_of_local_mode_carries_through_a_re_proof(monkeypatch, machine, where):
+    """A sign of local mode stands for the rest of its framing, as the driver's
+    does, though the turn-off enters remote and proves it again: after a held write,
+    the user presses Menu between calls (the next turn-off's takeover check fails)
+    or just before the turn-off's ``*CLS`` (its proof fails), and the turn-off
+    enters remote once more. At its off check, after the second proof, the mode it
+    read stands, and so does the sign: no R67 evidence."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = machine()
+    try:
+        driver = bench.app.drivers[UNIT]
+        bench._begin("a held turn-off of the holder")
+        result = bench._call("supply_output_off", {"channels": [bench.holder]})
+        assert not result.is_error and bench.worker.state.remote == "held"
+        bench._end_step()
+        off_check = driver._off_check
+        seen: list[tuple[ClearEvidence, bool]] = []
+
+        def observed(ctx, snap, not_turned_off):
+            evidence = bench.witness.evidence("recover", False)
+            seen.append((evidence, driver._local_sign is ctx))
+            return off_check(ctx, snap, not_turned_off)
+
+        monkeypatch.setattr(driver, "_off_check", observed)
+        original_handle = bench.sim.handle
+        pressed: list[bool] = []
+
+        def menu_at_the_proof(message: bytes) -> None:
+            if message == b"*CLS\n" and not pressed:
+                pressed.append(True)
+                bench._press_menu()
+            original_handle(message)
+
+        bench._begin(f"Menu at the turn-off's {where}")
+        if where == "takeover check":
+            bench._press_menu()
+            assert not bench._call("supply_output_off", {}).is_error
+        else:
+            with patch.object(bench.sim, "handle", menu_at_the_proof):
+                assert not bench._call("supply_output_off", {}).is_error
+            assert pressed
+        reentered = list(bench.step.reentered)
+        bench._end_step()
+    finally:
+        bench.teardown()
+    [(evidence, sign)] = seen
+    assert sign and evidence.local_sign and evidence.combine == "NONE"
+    assert len(reentered) == (where == "proof")
+
+
+def test_an_all_reading_counts_only_whole():
+    """In series or parallel the off reading takes each channel's voltage from one
+    ``MEASURE:VOLTAGE? ALL``, whole: one with a field that isn't a number is no
+    reading, and a channel's own reading after it fills in only that channel."""
+    tail = [("OUTPUT?", "0"), ("MEASURE:VOLTAGE? ALL", "0, 0, bad")]
+    witness = _transcript_witness()
+    _play(witness, [*_proof("Series"), *tail, ("MEASURE:VOLTAGE? CH3", "0")])
+    assert not witness.evidence("recover", False).off_read
+    whole = _transcript_witness()
+    _play(
+        whole, [*_proof("Series"), ("OUTPUT?", "0"), ("MEASURE:VOLTAGE? ALL", "0,0,0")]
+    )
+    assert whole.evidence("recover", False).off_read
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        [("MEASURE:VOLTAGE? CH2", "5.0")],
+        [("MEASURE:VOLTAGE? CH2", "bad")],
+        [("OUTPUT?", "1")],
+    ],
+    ids=["a voltage", "an unreadable voltage", "the master"],
+)
+def test_a_later_reading_ends_an_off_reading(later):
+    """The latest reading of each kind counts: a later valid voltage of 5 V, or one
+    that doesn't read as a number, or the master read on (which starts the
+    channels' readings again), ends an off reading."""
+    off = [
+        ("OUTPUT?", "0"),
+        ("MEASURE:VOLTAGE? CH1", "0"),
+        ("MEASURE:VOLTAGE? CH2", "0.004"),
+        ("MEASURE:VOLTAGE? CH3", "0"),
+    ]
+    witness = _transcript_witness()
+    _play(witness, [*_proof("NONE"), *off])
+    assert witness.evidence("recover", False).off_read
+    _play(witness, later)
+    assert not witness.evidence("recover", False).off_read
+
+
+_NO_ERROR = '0,"No error"'
+_REFUSED = '-200,"Execution error"'
+
+
+def _takeover_check(drained: str, selected: str) -> list[tuple[str, str | None]]:
+    """The takeover check: a drain's last read, a selection, and the error read."""
+    return [
+        ("SYSTEM:ERROR?", drained),
+        ("INSTRUMENT:SELECT CH3", None),
+        ("SYSTEM:ERROR?", selected),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "sign"),
+    [
+        ([], [], False),
+        (_takeover_check(_NO_ERROR, _NO_ERROR), [], False),
+        (_takeover_check(_NO_ERROR, _REFUSED), [], True),
+        (_takeover_check('-100,"Command error"', _NO_ERROR), [], True),
+        (
+            [
+                ("INSTRUMENT:COMBINE?", "NONE"),
+                ("*CLS", None),
+                ("SYSTEM:ERROR?", _REFUSED),
+                ("SYSTEM:REMOTE", None),
+                ("SYSTEM:ERROR?", _NO_ERROR),
+            ],
+            [],
+            True,
+        ),
+        ([], [("SYSTEM:ERROR?", _REFUSED)], True),
+        ([], [("INSTRUMENT:SELECT CH2", None), ("INSTRUMENT:SELECT?", "CH1")], True),
+        ([], [("INSTRUMENT:SELECT CH2", None), ("INSTRUMENT:SELECT?", "CH2")], False),
+    ],
+    ids=[
+        "none",
+        "a takeover check that passed",
+        "a takeover check refused",
+        "a takeover check whose drain didn't empty",
+        "a proof that failed, then remote again",
+        "a -200 after the proof",
+        "a selection not taken",
+        "a selection taken",
+    ],
+)
+def test_a_sign_of_local_mode_stands_for_its_framing(before, after, sign):
+    """The witness's signs of local mode, each standing for the rest of the framing
+    and through a proof that passes after it, as the driver's ``_saw_local`` does;
+    and a takeover check and a selection that passed, which are none."""
+    witness = _transcript_witness()
+    _play(witness, [*before, *_proof("NONE"), *after])
+    evidence = witness.evidence("recover", False)
+    assert evidence.combine == "NONE" and evidence.local_sign is sign

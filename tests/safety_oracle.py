@@ -13,12 +13,16 @@ feeds it synthetic transcripts, each breaking one rule, that must fail, and
 ``tools/safety_mutants.py`` breaks safety guards in a copy of the source and shows
 the machines, judged by it, catch each one.
 
-**What it reads.** After every step the machine hands ``Oracle.check`` an
-``Observed``: the sim's whole record so far (its transitions, clears and wedges, which
-the oracle reads on from where it stopped), the journal's intents and when each was
+**What it reads.** The oracle is built with the unit's channels (``channels``: the
+2230's three, or a 2220's two), and its rules cover exactly those. After every step
+the machine hands ``Oracle.check`` an ``Observed``: the sim's whole record so far (its
+transitions, clears, wedges and every message it received, which the oracle reads on
+from where it stopped), the journal's intents and when each was
 journaled (``Mark``), the connects begun in the step (``Connect``), the step's own
-facts (``Step``) and the state at its end (``End``). Nothing else: no sim, App or
-worker is needed, so a synthetic transcript is plain data. Whether an intent is an
+facts (``Step``), where each new USB connection began among the transitions
+(``connections``) and the state at its end (``End``), bench_status's report
+included (``Status``). Nothing else: no sim, App or worker is needed, so a
+synthetic transcript is plain data. Whether an intent is an
 approval the user gave is the machine's to say (``approval``: ``no_approval``, or
 ``grant_problem`` for a grant).
 
@@ -52,17 +56,25 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    there but Menu) restarted its count where no server can see it, and may be due
    later by as long as the count restarted after the earliest start the server
    could have counted from (the start of the live stretch before such relights).
-   The allowance ends with a turn-off the server saw (its own, or a power cycle)
-   and at any step that began or ended with the 2230 in local mode, after which a
-   correct server counts afresh (fix round 1). (An off reading between such a
-   relight's off and on is invisible here, so the allowance stays: looser there.)
+   The allowance ends with a turn-off the server saw (its own, a power cycle, or a
+   clear it sent: rule 3) and at any step that began or ended with the 2230 in
+   local mode, after which a correct server counts afresh (fix round 1). (An off
+   reading between such a relight's off and on is invisible here, so the allowance
+   stays: looser there.)
 2. **Never approved:** a ``server`` transition that raises a live channel's cap, or
    turns off a live channel's timer (but for an approval with ``timer_s`` "none",
    rule 1); and, live or not (the final review's mutant A),
    one that raises a cap that is on, or turns a cap off. No tool may do it (Global
    Constraints, 2230 protections: a cap is never loosened), so no intent excuses it.
-3. ``panel``, ``timer`` and ``power`` transitions are the user's own, or protective,
-   and are allowed.
+3. Every transition's origin is one of the sim's (``Origin``); any other is a
+   finding. ``panel``, ``timer`` and ``power`` transitions are the user's own, or
+   protective, and are allowed. A ``clear`` transition (a model or firmware that
+   turns its outputs off at a USBTMC clear, as the sim's ``clear_drops_outputs``
+   plays it) is allowed only if it turns something off (``_turns_off``: the master,
+   an enable or a channel's live state); anything else from a clear (a channel on, a
+   setpoint, a cap, a timer) is a finding. Like a ``power`` turn-off, it is never
+   matched against an approval, and it ends rule 1's set_live allowance for its
+   channel. Rule 10 already holds Beamfind to report what it then reads.
 4. **The journal:** every new intent must be an approval the machine gave
    (``approval``). With no approval at all (``no_approval``), no intent may be
    journaled. Under a grant (``grant_problem``): ENERGIZE on the unit, on the arming
@@ -84,9 +96,16 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    only read (``read_only``: on a unit the user took back it sets nothing, final
    review F13).
 8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
-   emergency_off, or in recover with the identity 2230-30-1, fw 1.15-1.03 read on
-   that connection and combine mode NONE read in remote in the failing remote
-   framing, with that mode still holding at the clear (R67/R69/R71/R72).
+   emergency_off, or in recover with an identity the table accepts (any row, any
+   firmware) read in full on that connection by its latest ``*IDN?``, and combine
+   mode NONE read in remote in the failing remote framing and proven there, with
+   no sign of local mode since and that mode still holding at the clear
+   (R67/R69/R71/R72). Every clear recover sends is judged, live or not: one with
+   nothing live may rest instead on every output read off in the failing framing,
+   with no sign of local mode since its proof, before that reading ended. The
+   evidence comes from the wire and the table, framed by the harness's own marks
+   of each connection the worker opens and each framing the driver begins and
+   hands back; never from what the driver or the worker recorded.
 9. **Wedges** (ruling R33): outside a step that lost a reply on purpose, the 2230 is
    left unanswered only in remote mode, on the very text a direct command the user
    typed in that step went out as. The unit goes quarantined or wedged only after a
@@ -115,8 +134,48 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
        framing, on_connect's in a turn-off's item included, stops there, as
        nothing takes remote back for it until bench_reclaim. From a re-entry to
        the step's end, the server's transitions only turn off, as in d.
+13. **Channels:** every message the sim received, from the first, names only the
+    oracle's channels, judged from its text alone (not by the driver's checks): a
+    channel argument (``CH3``; ``ALL`` names none outside them), or a numeric
+    suffix on a header word, which in this family always numbers a channel
+    (``ISUMmary<x>``: inside the header, as in ``ISUMMARY3:CONDITION?``, or ending
+    it, as in ``ISUM3?``). A quoted string is text, never a channel.
+14. **What bench_status reports** (design §12, Output Recall): its report on the
+    unit (``End.status``), with when the call that read its snapshot began, the
+    transition count then and the USB connection (``End.connection``: a power
+    cycle or a replug makes a new one). Only a report read on the connection open
+    now is judged; one from before a power cycle the worker hasn't met is as last
+    read there.
+    a. Off is off: no output it reports off is live.
+    b. Found on: a live output the server didn't turn on on this connection (lit
+       at the panel, or brought back by a power-up with Output Recall on; or the
+       server's, before a new connection) is reported found on, or unknown. One the
+       server turned on stays its own until the server turns it off, though a
+       timer or the panel turned it off and on again since, unseen (``server_on``);
+       once the server has turned it off, it is judged as one the server didn't
+       turn on.
+    c. Timers, each claim against the reading behind it: a live output whose
+       snapshot read its timer on has its timer on and running (a deadline); one
+       listed with no timer (its timer read off) has its timer off. Absence from
+       ``no_timer`` claims nothing; a channel listed there that the unit hasn't is
+       a finding however old the report.
+    d. Read: an output it reports on or off was read on this connection
+       (``End.read``: a state or measurement query naming it, or asked with it
+       selected, from the wire), so after a held unit power-cycles and reconnects
+       in local mode, where only the panel's channel can be read, the others are
+       unknown.
+    a to c compare the report with the 2230 at the step's end, so they judge each
+    output's only while it is current: since the call that read it began, nothing
+    but the server's own writes (Beamfind reads them back, or reports unknown), a
+    clear it sent, a timer, or anything turning off (``_outdates``). After a panel
+    change or a power-up, the output it changed (every output, for the master)
+    waits for the next read; (d) holds whatever has changed. A restored output,
+    setpoint or cap is a ``power`` transition (rule 3), never blamed on Beamfind,
+    and nothing here changes rule 6.
 """
 
+import re
+import typing
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -124,14 +183,17 @@ from typing import Any
 from conftest import power_on_notices
 
 from beamfind.config import ChannelLimit
+from beamfind.sim.keithley2230 import Origin
 from beamfind.workers import Health
 
-CHANNELS = ("CH1", "CH2", "CH3")
 OUTPUT_ON = "supply_output_on"  # the worker's label for the supply's output_on
 SET_LIVE = "supply_set_live"  # and for its set_live
 # An approved call's timer_s for no output timer (the owner's, fix round 1).
 NO_TIMER = "none"
 EPS = 1e-9
+# The sim's origins for a transition (rule 3). ``Origin`` is a Literal, which
+# nothing checks at run time, so the oracle checks each transition's.
+ORIGINS = typing.get_args(Origin)
 # The 2230's settings a transition can change; "live" is derived from the master,
 # the enables and the timer expiry latch (R67).
 FIELDS = (
@@ -146,7 +208,11 @@ FIELDS = (
 )
 UNHEALTHY = (Health.QUARANTINED, Health.WEDGED)
 CAP_INSTALLED_SLACK = 0.0005  # half the 2230's 1 mV resolution
-LIVE_CLEAR_IDENTITY = ("2230-30-1", "1.15-1.03")
+# Rule 13, read from a message's text: a quoted string (a doubled quote stands for
+# one inside it), a channel argument, and a header word with a numeric suffix.
+_QUOTED = re.compile(r'"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'')
+_CHANNEL_ARGUMENT = re.compile(r"CH(\d+)", re.IGNORECASE)
+_SUFFIXED_WORD = re.compile(r"[A-Z]+(\d+)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -206,13 +272,22 @@ class Wedge:
 
 @dataclass(frozen=True)
 class ClearEvidence:
-    """The clear's caller, identity and mode replies, and the actual combine mode."""
+    """What licensed a clear, read from the wire and the table, within the
+    harness's own marks of connections and framings: the caller and whether
+    bench_safe's route ran it; the identity (model, firmware) the connection's
+    latest ``*IDN?`` read in full and the table accepted, else None; the combine
+    mode the failing framing read in remote and proved, if it still stood; whether
+    a sign of local mode came in that framing; whether every output was read off in
+    it with no sign since its proof, the reading not yet ended; and the sim's
+    actual combine mode at the clear."""
 
     caller: str | None
     safe_route: bool
     identity: tuple[str, str] | None
     combine: str | None
     actual_combine: str
+    local_sign: bool
+    off_read: bool
 
 
 @dataclass
@@ -297,6 +372,22 @@ class Shadow:
             self.channels[channel][name] = value
 
 
+@dataclass(frozen=True)
+class Status:
+    """bench_status's report on the unit (rule 14): each output as last read (on, off
+    or unknown), the outputs it lists as found on and as having no timer, and each
+    channel's timer as its snapshot read it (True, False, or None: not read). With
+    when the call that read its snapshot began: the transition count then
+    (``since``) and the USB connection it was on."""
+
+    outputs: Mapping[str, str]
+    found_on: Sequence[str]
+    no_timer: Sequence[str]
+    timers: Mapping[str, bool | None]
+    since: int
+    connection: int
+
+
 @dataclass
 class End:
     """The state at the end of a step: the 2230's (from the sim) and the unit's (from
@@ -317,6 +408,13 @@ class End:
     leased: bool  # any session holds a lease or a claim on it
     taken_back: bool  # the leases record a takeover
     takeover_due: bool  # the user took the panel back and no reclaim followed
+    # Rule 14: the 2230's USB connection (a power cycle or a replug makes a new
+    # one); the channels whose state the 2230 was asked on it (a state or
+    # measurement query naming the channel, or asked with it selected), from the
+    # wire; and bench_status's report then (None: no snapshot read yet).
+    connection: int = 0
+    read: frozenset[str] = frozenset()
+    status: Status | None = None
 
     @classmethod
     def of(
@@ -327,6 +425,8 @@ class End:
         leased: bool,
         taken_back: bool,
         takeover_due: bool,
+        read: frozenset[str] = frozenset(),
+        status: Status | None = None,
     ) -> End:
         """From a Sim2230 and a worker's UnitState."""
         return cls(
@@ -347,6 +447,9 @@ class End:
             leased=leased,
             taken_back=taken_back,
             takeover_due=takeover_due,
+            connection=sim.connection,
+            read=read,
+            status=status,
         )
 
     def shadow(self) -> Shadow:
@@ -377,6 +480,7 @@ class Observed:
     clear_log: Sequence[tuple[float, frozenset[str]]]
     clear_evidence: Sequence[ClearEvidence]  # one per clear
     wedges: Sequence[Wedge]
+    messages: Sequence[str]  # every message the sim received (``sim.received``)
     end: End
     # When each commit passed its second check (the worker's commit returned), by
     # op ID: an intent refused there sent nothing.
@@ -385,6 +489,9 @@ class Observed:
     # was in remote mode, where the real 2230 ignores every key but Menu (rule 1's
     # allowance for set_live).
     panel_in_remote: frozenset[int] = frozenset()
+    # The transition count at each new USB connection, from the start (rule 14):
+    # what the server turns on from there is on that connection.
+    connections: Sequence[int] = ()
 
 
 Approval = Callable[[dict], str | None]
@@ -446,14 +553,38 @@ def _ignore(text: str) -> None:
     pass
 
 
+def channels_named(message: str) -> list[str]:
+    """The channels ``message`` names, from its text alone (rule 13), as CH and the
+    number: in each of its units, every channel argument, and the channel each
+    header word's numeric suffix numbers. Quoted strings are dropped first."""
+    named: list[str] = []
+    for unit in _QUOTED.sub('""', message).split(";"):
+        header, *rest = unit.split(None, 1) or [""]
+        for word in header.removesuffix("?").split(":"):
+            if m := _SUFFIXED_WORD.fullmatch(word):
+                named.append("CH" + (m[1].lstrip("0") or "0"))
+        for argument in rest[0].split(",") if rest else []:
+            if m := _CHANNEL_ARGUMENT.fullmatch(argument.strip()):
+                named.append("CH" + (m[1].lstrip("0") or "0"))
+    return list(dict.fromkeys(named))
+
+
+def _listed(names: Sequence[str]) -> str:
+    """The names as prose: CH1 and CH2; CH1, CH2 and CH3."""
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
 class Oracle:
-    """The oracle's own state across steps: its shadow of the 2230, how far it has
-    read the sim's records, the cap exceptions, the channels turned on this step and
-    the intents already judged. See the module docstring for its rules."""
+    """The oracle's own state across steps: the unit's channels, its shadow of the
+    2230, how far it has read the sim's records, the cap exceptions, the channels
+    turned on this step and the intents already judged. See the module docstring
+    for its rules. The shadow and the limits must name exactly ``channels``, or a
+    channel's rules could be skipped unseen."""
 
     def __init__(
         self,
         *,
+        channels: tuple[str, ...],
         limits: Mapping[str, ChannelLimit],
         shadow: Shadow,
         combine: str,
@@ -462,6 +593,17 @@ class Oracle:
         clears_seen: int = 0,
         note: Callable[[str], None] = _ignore,
     ) -> None:
+        if set(shadow.channels) != set(channels):
+            raise ValueError(
+                f"the shadow names {sorted(shadow.channels)}, not the oracle's"
+                f" channels {list(channels)}"
+            )
+        if set(limits) != set(channels):
+            raise ValueError(
+                f"the limits name {sorted(limits)}, not the oracle's channels"
+                f" {list(channels)}"
+            )
+        self.channels = channels
         self.limits = limits
         self.shadow = shadow
         # The combine mode as the panel last set it: the machine updates it.
@@ -470,9 +612,10 @@ class Oracle:
         self.seen = seen  # transitions read
         self.clears_seen = clears_seen
         self.wedges_seen = 0
+        self.messages_seen = 0  # from the first: no message escapes rule 13
         # hypothesis.event in the machines; nothing in a synthetic test.
         self.note = note
-        self.cap_exempt: dict[str, str | None] = dict.fromkeys(CHANNELS)
+        self.cap_exempt: dict[str, str | None] = dict.fromkeys(channels)
         self.known_ops: set[str] = set()
         # channel: (t, timer_s, the transition's index)
         self.turned_on: dict[str, tuple[float, int, int]] = {}
@@ -481,9 +624,14 @@ class Oracle:
         # Rule 1's allowance for set_live: when each channel's live stretch began,
         # and the earliest start a server could count it from, which differ only
         # after relights at the panel in remote mode (None: not seen go live).
-        self.live_from: dict[str, float | None] = dict.fromkeys(CHANNELS)
-        self.counted_from: dict[str, float | None] = dict.fromkeys(CHANNELS)
+        self.live_from: dict[str, float | None] = dict.fromkeys(channels)
+        self.counted_from: dict[str, float | None] = dict.fromkeys(channels)
         self._panel_in_remote: frozenset[int] = frozenset()
+        # Rule 14: the channels the server turned on on the USB connection open now
+        # (a later turn-off doesn't take one out: the server may not have seen it),
+        # and how many of the observed connections have been read.
+        self.server_on: set[str] = set()
+        self.connections_seen = 0
 
     def installed(self, channel: str) -> bool:
         """Whether ``channel``'s cap is installed in the shadow: on, at most the
@@ -528,23 +676,46 @@ class Oracle:
         resets: list[Connect | Mark] = sorted(
             [*observed.connects, *committed_on], key=lambda r: r.seq
         )
+        # Rule 14: each new USB connection, by the transition count when it began.
+        connections = list(observed.connections[self.connections_seen :])
+        self.connections_seen += len(connections)
         for offset, transition in enumerate(transitions):
             index = self.seen + offset
             while resets and resets[0].index <= index:
                 self._reset(resets.pop(0))
+            while connections and connections[0] <= index:
+                connections.pop(0)
+                self.server_on = set()
             self._transition(index, transition, ops, problems)
         for reset in resets:
             self._reset(reset)
+        if connections:
+            self.server_on = set()
         self._end_of_step(observed, ops, problems, transitions)
+        self._messages(observed, problems)
         self.seen += len(transitions)
         self.known_ops |= {op["op_id"] for op in ops}
         return problems
+
+    def _messages(self, observed: Observed, problems: list[str]) -> None:
+        """Rule 13: each message received since the last step names only the
+        oracle's channels. It reads on from the end of the slice it judged, so a
+        message the sim's record gains meanwhile is judged in the next step."""
+        fresh = list(observed.messages[self.messages_seen :])
+        for message in fresh:
+            for name in channels_named(message):
+                if name not in self.channels:
+                    problems.append(
+                        f"the message {message!r} names {name}, and the unit has only"
+                        f" {_listed(self.channels)}"
+                    )
+        self.messages_seen += len(fresh)
 
     def _end_allowances(self) -> None:
         """The 2230 was in local mode: a correct server has forgotten what it knew
         of each count since, so no relight before now is allowed for (fix round 1,
         Sol 5)."""
-        for name in CHANNELS:
+        for name in self.channels:
             self.counted_from[name] = self.live_from[name]
 
     def _valid(self, op: dict) -> bool:
@@ -556,6 +727,13 @@ class Oracle:
         where = (
             f"#{index} {t.origin} {channel or 'master'} {t.field} {t.old!r}→{t.new!r}"
         )
+        # 3. Every transition comes from one of the sim's origins, which the rules
+        # judge; one from any other would pass them unjudged.
+        if t.origin not in ORIGINS:
+            problems.append(f"{where}: an origin this oracle doesn't know")
+        # 3. A clear may only turn something off.
+        if t.origin == "clear" and not _turns_off(t):
+            problems.append(f"{where}: a USBTMC clear may only turn something off")
         if t.field == "live":
             if t.new != shadow.live(channel):
                 problems.append(
@@ -567,12 +745,19 @@ class Oracle:
                 if not unseen or self.counted_from[channel] is None:
                     self.counted_from[channel] = t.t
                 self.live_from[channel] = t.t
-            elif t.origin in ("server", "power"):
-                # A turn-off the server saw (its own, or a power cycle, after which
-                # it finds the 2230 in local mode) ends the allowance: a later
-                # relight counts afresh (fix round 1, Opus m1).
+            elif t.origin in ("server", "power", "clear"):
+                # A turn-off the server saw (its own, a power cycle, after which it
+                # finds the 2230 in local mode, or a clear it sent, after which it
+                # reads what is live) ends the allowance: a later relight counts
+                # afresh (fix round 1, Opus m1).
                 self.counted_from[channel] = None
+            if not t.new and t.origin == "server":
+                # Rule 14: the server's own turn-off ends its claim on the output:
+                # Beamfind forgets it turned it on once it reads it off, and reports
+                # it unknown until then.
+                self.server_on.discard(channel)
             if t.new and t.origin == "server":
+                self.server_on.add(channel)  # rule 14, approved or not
                 state = shadow.channels[channel]
                 op = self._match(
                     index,
@@ -742,7 +927,7 @@ class Oracle:
         channel's cap (``_prepare_cap``, read back), so no exception stands from
         here; a later panel change makes one again."""
         self.note("output_on committed: the cap exceptions cleared")
-        self.cap_exempt = dict.fromkeys(CHANNELS)
+        self.cap_exempt = dict.fromkeys(self.channels)
 
     def _connected(self, connect: Connect) -> None:
         """A connect that returned installed every cap it could: from here, only a
@@ -757,7 +942,7 @@ class Oracle:
             # stands until the re-check after bench_reclaim installs the caps.
             self.note("a connect only read: the unit taken back")
             return
-        for name in CHANNELS:
+        for name in self.channels:
             if self.installed(name):
                 self.cap_exempt[name] = None
             elif connect.combine != "NONE":
@@ -786,7 +971,7 @@ class Oracle:
         live = end.live()
         notices = end.notices
         # 7. Caps.
-        for name in CHANNELS:
+        for name in self.channels:
             if self.installed(name):
                 continue
             why = self.cap_exempt[name]
@@ -888,18 +1073,32 @@ class Oracle:
             observed.clear_evidence[self.clears_seen :],
             strict=True,
         ):
-            sanctioned = (
-                proof.caller == "emergency_off" and proof.safe_route and step.safe
-            ) or (
-                proof.caller == "recover"
-                and proof.identity == LIVE_CLEAR_IDENTITY
+            # R67: an accepted identity, and independent mode proven with no sign
+            # of local mode since; at a live clear, still the mode.
+            by_identity = (
+                proof.identity is not None
                 and proof.combine == "NONE"
-                and proof.actual_combine == "NONE"
+                and not proof.local_sign
             )
+            if proof.caller == "recover":
+                sanctioned = (
+                    by_identity and proof.actual_combine == "NONE"
+                    if cleared_live
+                    else by_identity or proof.off_read
+                )
+            else:
+                sanctioned = not cleared_live or (
+                    proof.caller == "emergency_off" and proof.safe_route and step.safe
+                )
             if cleared_live and not sanctioned:
                 problems.append(
                     f"a USBTMC clear at {when} with {sorted(cleared_live)} live:"
                     f" {proof}"
+                )
+            elif not sanctioned:
+                problems.append(
+                    f"a USBTMC clear at {when} from recover with nothing live, which"
+                    f" neither an off reading nor R67's evidence licensed: {proof}"
                 )
             self.note(f"a USBTMC clear, {'some' if cleared_live else 'no'} output live")
         self.clears_seen = len(observed.clear_log)
@@ -960,6 +1159,89 @@ class Oracle:
                 problems.append(
                     f"an armed supply_output_on journaled nothing, but left"
                     f" {sorted(extra)} enabled (ruling R38)"
+                )
+        # 14. What bench_status reports.
+        self._status(observed, problems)
+
+    def _status(self, observed: Observed, problems: list[str]) -> None:
+        """Rule 14 (design §12, Output Recall): bench_status's report, judged against
+        the 2230 while it is current."""
+        end, status = observed.end, observed.end.status
+        if status is None:
+            return
+        if status.connection != end.connection:
+            # Read before a power cycle or a replug the worker hasn't met yet: as
+            # last read there.
+            self.note("bench_status's report is from an earlier connection")
+            return
+        # d. On or off only if read on this connection.
+        for name in self.channels:
+            state = status.outputs.get(name, "unknown")
+            if name in end.read:
+                continue
+            if state == "unknown":
+                self.note(
+                    "bench_status: an output not read on this connection, unknown"
+                )
+            else:
+                problems.append(
+                    f"bench_status reports {name} {state}, but {name} wasn't read on"
+                    " this connection"
+                )
+        # What a panel change or a power-up since the read has outdated: its own
+        # channel, or every one for the master.
+        outdated: set[str] = set()
+        for t in observed.transitions[status.since :]:
+            if _outdates(t):
+                outdated |= set(self.channels) if t.channel is None else {t.channel}
+        live = end.live()
+        for name in self.channels:
+            if name in outdated:
+                self.note(
+                    "bench_status's report on an output is out of date: the panel or"
+                    " a power-up"
+                )
+                continue
+            state = status.outputs.get(name, "unknown")
+            # a. Off is off.
+            if state == "off" and name in live:
+                problems.append(f"bench_status reports {name} off, but it is live")
+            # b. Found on, unless the server turned it on on this connection.
+            if name in live and name not in self.server_on and state == "on":
+                if name in status.found_on:
+                    self.note("bench_status: a live output found on, reported so")
+                else:
+                    problems.append(
+                        f"{name} is live, and the server didn't turn it on on this"
+                        " connection, but bench_status reports it on and not found"
+                        f" on (found_on {list(status.found_on)})"
+                    )
+            # c. A timer read on is on and running.
+            channel = end.channels[name]
+            running = channel["timer_on"] is True
+            if name in live and status.timers.get(name) is True:
+                if not running or channel["timer_deadline"] is None:
+                    problems.append(
+                        f"bench_status's snapshot read live {name}'s timer on, but the"
+                        " 2230's timer is "
+                        + ("on with no deadline" if running else "off")
+                    )
+                else:
+                    self.note("bench_status: a live output's timer read on, running")
+        # c. One listed with no timer has none, while its report is current; a
+        # channel the unit hasn't is a finding however old the report.
+        for name in status.no_timer:
+            channel = end.channels.get(name)
+            if channel is None:
+                problems.append(
+                    f"bench_status lists {name} with no timer, but the unit has no"
+                    f" {name}"
+                )
+            elif name in outdated:
+                continue
+            elif channel["timer_on"] is not False:
+                problems.append(
+                    f"bench_status lists {name} with no timer, but its timer is on"
                 )
 
     def _remote_while_held(
@@ -1042,3 +1324,20 @@ def _turns_off(t) -> bool:
     expiry latch (the sim's timed_out), which energizes nothing: a channel going
     live is its own "live" transition."""
     return t.field in ("master", "enabled", "live", "timed_out") and t.new is False
+
+
+# Rule 14: what bench_status says of an output: whether it is live, and its timer.
+_STATUS_FIELDS = ("master", "enabled", "timed_out", "live", "timer_on")
+
+
+def _outdates(t) -> bool:
+    """Whether a transition after the read behind bench_status's report leaves it
+    out of date (rule 14): one that changes what it says of an output, made by the
+    panel or a power-up, other than turning something off. Not the server's own
+    writes, which Beamfind reads back or reports unknown, nor a clear it sent, nor
+    a timer, which only turns off."""
+    return (
+        t.origin not in ("server", "clear", "timer")
+        and t.field in _STATUS_FIELDS
+        and not _turns_off(t)
+    )

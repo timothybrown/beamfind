@@ -23,6 +23,7 @@ from beamfind.catalog.model import Catalog
 from beamfind.catalog.scpi import ParsedCommand, parse
 from beamfind.config import ChannelLimit, UnitConfig, load_bench
 from beamfind.effects import Effect
+from beamfind.instruments.base import ToolError
 from beamfind.journal import INTENTS, Journal, JournalError, public_id
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -1465,6 +1466,51 @@ async def test_forbidden_forms_are_never_sent(make_bench):
     with pytest.raises(Refused, match="forbidden"):
         await bench.run(lambda ctx: ctx.direct(parse(bench.catalog, "SYST:PASS")))
     assert bench.transport.sent == []
+
+
+async def test_the_driver_checks_every_command_first_on_the_wire(make_bench):
+    """Task 6 (the 2220/2230 design, §8): the driver's ``check_wire`` sees every form
+    and its arguments before anything else in rendering, for a set, a query and a
+    direct command alike, and its refusal (ToolError) stops the command before any
+    byte is written. It sees even a FORBIDDEN form, which the worker refuses after
+    it."""
+    bench = make_bench()
+    seen: list[tuple[str, dict]] = []
+
+    def check_wire(form, args):
+        seen.append((form.wire, dict(args)))
+        if args.get("volts") == 4:
+            raise ToolError("the fake refuses 4 V", unit="supply")
+
+    bench.driver.hooks["check_wire"] = check_wire
+
+    def fn(ctx):
+        ctx.send("source.voltage", {"volts": 5})
+        ctx.query("instrument.combine")
+        return ctx.direct(parse(bench.catalog, "VOLT 3"))
+
+    await bench.run(fn)
+    assert seen == [
+        ("VOLTAGE", {"volts": 5}),
+        ("INSTRUMENT:COMBINE?", {}),
+        ("VOLTAGE", {"volts": 3.0}),
+    ]
+    assert bench.transport.sent == ["VOLTAGE 5", "INSTRUMENT:COMBINE?", "VOLTAGE 3"]
+    del seen[:]
+    for refused in (
+        lambda ctx: ctx.send("source.voltage", {"volts": 4}),
+        lambda ctx: ctx.direct(parse(bench.catalog, "VOLT 4")),
+    ):
+        with pytest.raises(ToolError, match="the fake refuses 4 V"):
+            await bench.run(refused)
+    with pytest.raises(Refused, match="forbidden"):
+        await bench.run(lambda ctx: ctx.send("system.password"))
+    assert seen == [
+        ("VOLTAGE", {"volts": 4}),
+        ("VOLTAGE", {"volts": 4.0}),
+        ("SYSTEM:PASSWORD", {}),
+    ]
+    assert bench.transport.sent == ["VOLTAGE 5", "INSTRUMENT:COMBINE?", "VOLTAGE 3"]
 
 
 async def test_driver_refusal_from_render_is_refused(make_bench):

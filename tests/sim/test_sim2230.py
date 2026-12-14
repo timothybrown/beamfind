@@ -29,7 +29,12 @@ from conftest import FakeClock
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import render
 from beamfind.sim import keithley2230
-from beamfind.sim.keithley2230 import SIM_ASSUMPTIONS, Sim2230, Transition
+from beamfind.sim.keithley2230 import (
+    SAVE_DELAY_S,
+    SIM_ASSUMPTIONS,
+    Sim2230,
+    Transition,
+)
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -47,6 +52,8 @@ NO_ERROR = '0, "No error"'
 INVALID = '170, "Invalid command"'
 EXECUTION = '-200, "Execution error"'
 OUT_OF_RANGE = '-222, "Data out of range"'
+WRONG_TYPE = '140, "Wrong type of parameter(s)"'
+BAD_SUFFIX = '114, "Numeric suffix is invalid value"'
 # The catalog entries the 2230 driver sends (Tasks 15 and 16).
 DRIVER_ENTRIES = {
     "common.idn",
@@ -506,6 +513,18 @@ def test_idn_carries_the_serial_it_is_given(options, serial):
         f"Keithley instruments, 2230-30-1, {serial}, 1.15-1.03\n".encode(),
         True,
     )
+
+
+def test_idn_reports_the_model_and_firmware_given():
+    # The sim plays any model of the family on any firmware string, so the driver's
+    # identity checks and the untested notice can be tested against it.
+    sim = Sim2230(model="2220G-30-1", firmware="1.01-1.20", serial="1234567")
+    sim.handle(b"*IDN?\n")
+    assert sim.next_transfer(1024) == (
+        b"Keithley instruments, 2220G-30-1, 1234567, 1.01-1.20\n",
+        True,
+    )
+    assert (sim.model, sim.firmware) == ("2220G-30-1", "1.01-1.20")
 
 
 @pytest.mark.parametrize(
@@ -1171,6 +1190,39 @@ def test_clear_log_records_the_live_channels(tmp_path):
     assert again.clear_log == sim.clear_log
 
 
+@pytest.mark.parametrize("told", [None, "argument", "attribute"])
+def test_a_clear_that_drops_outputs_logs_them_live_first(told):
+    # SIM_ASSUMPTIONS, "Clears on other firmware": on a model or firmware the bench
+    # hasn't seen, a clear might turn live outputs off, where the bench's 2230-30-1
+    # on 1.15-1.03 kept them (2026-12-11 16:45Z and 16:46Z). The sim drops them
+    # only when told to: by its argument, or by setting its attribute.
+    told_so = {"clear_drops_outputs": True} if told == "argument" else {}
+    bench = Bench(loads={"CH1": 10.0}, **told_so)
+    sim = bench.sim
+    if told == "attribute":
+        sim.clear_drops_outputs = True
+    bench.turn_on("CH1")
+    bench.clock.now += 1
+    transitions = list(sim.transitions)
+    sim.clear()
+    # The log names CH1 live, as it was before the clear, either way.
+    assert sim.clear_log == [(1001.0, frozenset({"CH1"}))]
+    if told is None:
+        assert sim.clear_drops_outputs is False
+        assert sim.transitions == transitions
+        assert sim.live() == {"CH1"}
+    else:
+        assert sim.transitions[len(transitions) :] == [
+            Transition(1001.0, "clear", None, "master", True, False),
+            Transition(1001.0, "clear", "CH1", "live", True, False),
+        ]
+        assert sim.live() == set()
+        assert sim.measured("CH1") == (0.0, 0.0)
+    # Only the master: the enable, the setpoints and remote mode stay.
+    assert sim.channels["CH1"].enabled and sim.remote
+    assert (sim.channels["CH1"].volts, sim.channels["CH1"].amps) == (1.0, 0.1)
+
+
 def test_esr_and_stb_report_errors(bench):
     # p. 3-4 (SER bits: CME 5, EXE 4, QYE 2, PON 7) and p. 3-3 (SBR: EAV 2, ESB 5,
     # MSS 6); Instruments: as found *ESE? 60 and *SRE? 48, and *STB? 96 with *ESR?
@@ -1383,6 +1435,102 @@ def test_apply_sets_and_selects(bench):
     assert sim.errors == []
 
 
+# --- Models ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("model", "volts_max", "amps_max"),
+    [
+        ("2220-30-1", {"CH1": 30.1, "CH2": 30.1}, {"CH1": 1.5, "CH2": 1.5}),
+        ("2220GJ-30-1", {"CH1": 30.1, "CH2": 30.1}, {"CH1": 1.5, "CH2": 1.5}),
+        (
+            "2230-30-1",
+            {"CH1": 30.1, "CH2": 30.1, "CH3": 6.1},
+            {"CH1": 1.5, "CH2": 1.5, "CH3": 5.0},
+        ),
+        (
+            "2230G-30-1",
+            {"CH1": 30.1, "CH2": 30.1, "CH3": 6.1},
+            {"CH1": 1.5, "CH2": 1.5, "CH3": 5.0},
+        ),
+    ],
+)
+def test_the_series_gives_the_channels(model, volts_max, amps_max):
+    # A 2220 name has CH1 and CH2, a 2230 name CH1 to CH3, each with the ranges the
+    # Ranges entry gives (SIM_ASSUMPTIONS).
+    sim = Sim2230(model=model)
+    assert sim.channel_names == tuple(volts_max)
+    assert tuple(sim.channels) == tuple(volts_max)
+    assert (sim.volts_max, sim.amps_max) == (volts_max, amps_max)
+    assert {ch: state.vlimit for ch, state in sim.channels.items()} == volts_max
+
+
+@pytest.mark.parametrize("model", ["2231A-30-3", "2280S-32-6", "", "30-1"])
+def test_a_model_outside_the_family_is_refused(model):
+    with pytest.raises(ValueError, match="2220 or 2230"):
+        Sim2230(model=model)
+
+
+def test_a_2220_has_two_channels():
+    # Two-channel models (SIM_ASSUMPTIONS): ALL replies carry two values; CH3 is an
+    # argument error, so a setting naming it has no effect, and a query naming it,
+    # or a numeric suffix of 3, gets no reply and wedges the sim until a clear.
+    bench = Bench(model="2220-30-1")
+    sim = bench.sim
+    sim.panel_set("CH1", volts=1.25)
+    sim.panel_set("CH2", volts=4)
+    bench.turn_on("CH1", "CH2")
+    assert sim.live() == {"CH1", "CH2"}
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == "1.25, 4"
+    assert bench.ask("FETCH:VOLTAGE? ALL") == "1.25, 4"
+    assert bench.ask("INSTRUMENT:SELECT?") == "CH2"
+    bench.send("INSTRUMENT:SELECT CH3")
+    assert bench.ask("INSTRUMENT:SELECT?") == "CH2"
+    assert bench.ask("SYSTEM:ERROR?") == WRONG_TYPE
+    wedges(bench.port(), sim, "MEASURE:VOLTAGE? CH3")
+    assert bench.ask("SYSTEM:ERROR?") == WRONG_TYPE
+    wedges(bench.port(), sim, "STATUS:OPERATION:INSTRUMENT:ISUMMARY3:CONDITION?")
+    assert bench.ask("SYSTEM:ERROR?") == BAD_SUFFIX
+    assert bench.ask("STATUS:OPERATION:INSTRUMENT:ISUMMARY2:CONDITION?") == "9"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    with pytest.raises(ValueError, match="CH3"):
+        sim.panel_enable("CH3", True)
+    with pytest.raises(ValueError, match="CH3"):
+        Sim2230(model="2220-30-1", loads={"CH3": 10.0})
+    sim.power_cycle()
+    assert sim.live() == set()
+    bench.transport = bench.reopen()
+    bench.turn_on("CH1")
+    assert sim.live() == {"CH1", "CH2"}  # CH2's enable was kept
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize(
+    ("model", "volts", "amps"),
+    [
+        ("2220-30-1", "1.25, 1.25", "0.05, 0.05"),
+        ("2230-30-1", "1.25, 1.25, 0", "0.05, 0.05, 0"),
+    ],
+)
+def test_paired_all_reply_follows_the_layout(mode, model, volts, amps):
+    # Combined mode readbacks (bench, on the 2230): in series or parallel, ALL
+    # repeats CH1 in CH2's slot and a CH2 selection is ignored without error; a
+    # 2220's ALL has only those two values (Two-channel models, SIM_ASSUMPTIONS).
+    bench = Bench(model=model, loads={"CH1": 25.0})  # 1.25 V: 0.05 A
+    sim = bench.sim
+    sim.panel_set("CH1", volts=1.25)
+    sim.panel_set("CH2", volts=4)
+    bench.turn_on("CH1", "CH2")
+    sim.panel_combine(mode)
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == volts
+    assert bench.ask("MEASURE:CURRENT? ALL") == amps
+    bench.send("INSTRUMENT:SELECT CH2")
+    assert bench.ask("INSTRUMENT:SELECT?") == "CH1"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    wedges(bench.port(), sim, "MEASURE:VOLTAGE? CH2")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+
+
 # --- Transitions -------------------------------------------------------------------
 
 
@@ -1579,12 +1727,14 @@ def test_a_power_cycle_drops_a_held_message(monkeypatch):
     sim = bench.sim
     bench.remote()
     sim.panel_enable("CH1", True)
+    bench.clock.now += SAVE_DELAY_S + 0.5  # the enable saved: only the message is lost
     release = sim.hold_next("OUTPUT ON")
     writer = write_held(bench, "OUTPUT ON")
     sim.power_cycle()
     release.set()
     writer.join(5)
     assert sim.master is False
+    assert sim.channels["CH1"].enabled is True
     assert sim.errors == []
     assert kills == []
     bench.transport = bench.reopen()
@@ -1646,12 +1796,13 @@ def test_kill_after_writes_the_state_then_kills(tmp_path, monkeypatch):
 
 
 def test_power_cycle_leaves_every_output_off_unless_output_recall(bench):
-    # Ruling R45, the owner's statement of 2026-12-10: the 2230-30-1 on the bench
-    # has no Output Recall setting and always powers up with its outputs off. So
-    # output_recall defaults to False; True models the other branch (user manual p.
-    # 20: On restores the output state), which this unit doesn't have. Brief: remote
-    # off, selection CH1, error queue empty; ruling R17: a power cycle is a new
-    # connection.
+    # Instruments: with Output Recall off, its factory default and the bench unit's
+    # setting, a power cycle brought the 2230-30-1 back with every output off
+    # (2026-12-11 16:50Z), so output_recall defaults to False. With it on, outputs
+    # that were on came back on (by hand, 2026-12-13; user manual p. 20). Brief:
+    # remote off, selection CH1, error queue empty; ruling R17: a power cycle is a
+    # new connection. The clock passes SAVE_DELAY_S before each power cycle, so the
+    # sim has saved the state it restores (the save delay is the next tests' point).
     sim = bench.sim
     assert sim.output_recall is False
     bench.turn_on("CH1", "CH3")
@@ -1660,11 +1811,12 @@ def test_power_cycle_leaves_every_output_off_unless_output_recall(bench):
     old = bench.port()
     sim.handle(b"*IDN?\n")
     sim.stalled = True
-    sim.transitions.clear()
+    bench.clock.now += SAVE_DELAY_S + 0.5
+    since = len(sim.transitions)
     sim.power_cycle()
     assert sim.master is False
     assert sim.live() == set()
-    assert {t.origin for t in sim.transitions} == {"power"}
+    assert {t.origin for t in sim.transitions[since:]} == {"power"}
     assert (sim.remote, sim.selected, sim.errors) == (False, "CH1", [])
     assert sim.stalled is False
     assert no_reply(sim)
@@ -1675,34 +1827,262 @@ def test_power_cycle_leaves_every_output_off_unless_output_recall(bench):
     sim.panel_enable("CH3", False)
     sim.panel_press_output()
     assert sim.live() == {"CH1"}
-    sim.output_recall = True  # the other branch
-    sim.transitions.clear()
+    sim.output_recall = True  # the bench unit's other setting
+    bench.clock.now += SAVE_DELAY_S + 0.5
+    since = len(sim.transitions)
     sim.power_cycle()
     assert sim.live() == {"CH1"}
     assert sim.master is True
-    assert any(t.origin == "power" for t in sim.transitions)
-    assert {t.origin for t in sim.transitions} == {"power"}
+    assert {t.origin for t in sim.transitions[since:]} == {"power"}
+    restored = [t for t in sim.transitions[since:] if t.field == "live" and t.new]
+    assert [t.channel for t in restored] == ["CH1"]
     assert sim.gone is False
 
 
-def test_power_cycle_recall_starts_no_timer():
-    # Test-only recall branch, outside the observed no-recall case (R45).
+def test_power_cycle_recall_restarts_the_timer():
+    # Instruments, Output Recall on by hand (2026-12-13): a restored output's timer
+    # runs, and turned it off 5 s after power-up. Whether its count starts afresh or
+    # carries on isn't settled; the sim starts it afresh at power-up, the later of
+    # the two deadlines (SIM_ASSUMPTIONS: saved outputs at power-up). CH1 has been
+    # live 3 s here, so carrying on would turn it off 2 s after power-up.
     bench = Bench()
     sim = bench.sim
     sim.output_recall = True
     bench.remote("CH1")
-    bench.send("OUTPUT:TIMER:DELAY 10", "OUTPUT:TIMER ON")
+    bench.send("OUTPUT:TIMER:DELAY 5", "OUTPUT:TIMER ON")
     bench.turn_on("CH1")
-    bench.clock.now += 8
+    bench.clock.now += 3
+    sim.power_cycle()
+    up = bench.clock.now
+    assert sim.live() == {"CH1"}
+    assert sim.channels["CH1"].timer_deadline == up + 5
+    bench.clock.now = up + 4.9
+    assert sim.live() == {"CH1"}
+    bench.clock.now = up + 5
+    assert sim.live() == set()
+    assert sim.master is False  # it was the only live channel
+    [expiry] = [t for t in sim.transitions if t.field == "live" and t.t == up + 5]
+    assert (expiry.origin, expiry.channel, expiry.new) == ("timer", "CH1", False)
+
+
+@pytest.mark.parametrize("others", [False, True])
+def test_a_channel_its_timer_turned_off_stays_off(others):
+    # Instruments, Output Recall on by hand (2026-12-13): an output its timer had
+    # turned off came back off, with the master off when it had been the only live
+    # channel, and with CH2 and CH3 back on when they had kept the master on. "Stays
+    # off" means a turn-off older than SAVE_DELAY_S; a newer one comes back
+    # (test_a_turn_off_within_the_save_delay_comes_back).
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = True
+    bench.remote("CH1")
+    bench.send("OUTPUT:TIMER:DELAY 5", "OUTPUT:TIMER ON")
+    channels = ("CH1", "CH2", "CH3") if others else ("CH1",)
+    bench.turn_on(*channels)
+    assert sim.live() == set(channels)
+    bench.clock.now += 5
+    assert sim.live() == set(channels) - {"CH1"}
+    bench.clock.now += SAVE_DELAY_S + 0.5
+    sim.power_cycle()
+    assert sim.live() == set(channels) - {"CH1"}
+    assert sim.master is others
+    assert sim.channels["CH1"].enabled is True  # expiry keeps the enable
+
+
+@pytest.mark.parametrize("ago", [1.0, 2.5])
+@pytest.mark.parametrize("by", ["timer", "server", "panel"])
+def test_a_turn_off_within_the_save_delay_comes_back(by, ago):
+    # Instruments, Output Recall on by hand (2026-12-13): the unit saves its state a
+    # second or two late. Switched off straight after CH1's timer fired, it came
+    # back with CH1 on; given 1 to 2 s, with CH1 off. The sim saves it SAVE_DELAY_S
+    # (2 s) late, the stricter guess, and a remote OUTPUT OFF or the panel's Output
+    # key just as late, which the bench hasn't tried (SIM_ASSUMPTIONS: saved outputs
+    # at power-up).
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = True
+    bench.remote("CH1")
+    if by == "timer":
+        bench.send("OUTPUT:TIMER:DELAY 5", "OUTPUT:TIMER ON")
+    bench.turn_on("CH1")
+    bench.clock.now += 5
+    if by == "server":
+        bench.send("OUTPUT OFF")
+    elif by == "panel":
+        sim.panel_press_output()
+    assert sim.live() == set()
+    off = [t for t in sim.transitions if t.field == "live" and not t.new]
+    assert [(t.origin, t.channel) for t in off] == [(by, "CH1")]
+    bench.clock.now += ago
+    sim.power_cycle()
+    comes_back = ago < SAVE_DELAY_S
+    assert sim.live() == ({"CH1"} if comes_back else set())
+    assert sim.master is comes_back
+    if comes_back and by == "timer":
+        # Restored, its timer counts afresh from power-up.
+        assert sim.channels["CH1"].timer_deadline == bench.clock.now + 5
+
+
+@pytest.mark.parametrize("recall", [False, True])
+@pytest.mark.parametrize("by", ["master", "enable"])
+def test_a_turn_on_within_the_save_delay_comes_back(by, recall):
+    # The bench hasn't tried turning an output on just before a power loss. With
+    # Output Recall on, the sim brings back each channel live at any moment of the
+    # SAVE_DELAY_S before it, so CH1, switched on 1 s before, comes back on, its
+    # timer counting afresh: the stricter guess (SIM_ASSUMPTIONS: saved outputs at
+    # power-up). With Output Recall off, every output comes up off, as settled
+    # (2026-12-11 16:50Z), and the enables are as saved 2 s before.
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = recall
+    if by == "master":
+        bench.remote("CH1")
+        bench.send("OUTPUT:ENABLE 1")
+    else:
+        bench.turn_on("CH2")
+    bench.send("INSTRUMENT:SELECT CH1", "VOLTAGE 5")
+    bench.send("OUTPUT:TIMER:DELAY 5", "OUTPUT:TIMER ON")
+    bench.clock.now += 10
+    if by == "master":
+        bench.send("OUTPUT ON")
+    else:
+        bench.send("INSTRUMENT:SELECT CH1", "OUTPUT:ENABLE 1")
+    assert "CH1" in sim.live()
+    bench.clock.now += 1
+    since = len(sim.transitions)
+    sim.power_cycle()
+    back = {"CH1", "CH2"} if by == "enable" else {"CH1"}
+    assert sim.live() == (back if recall else set())
+    assert sim.master is recall
+    ch1 = sim.channels["CH1"]
+    assert ch1.volts == 5
+    if recall:
+        assert ch1.timer_deadline == bench.clock.now + 5
+        on = [t for t in sim.transitions[since:] if t.field == "live" and t.new]
+        assert {(t.origin, t.channel) for t in on} == {("power", ch) for ch in back}
+    else:
+        assert ch1.enabled is (by == "master")
+
+
+def test_a_channel_live_at_neither_end_of_the_save_delay_stays_off():
+    # With Output Recall on, the master comes back with the channels live at any
+    # moment of the SAVE_DELAY_S before the power loss and no others. Here the
+    # master was off 2 s before the power loss and went on within those 2 s, so the
+    # other channels' enables come back as they were when it went on: CH2, disabled
+    # before the master went on, was never live, and comes back off.
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = True
+    bench.remote()
+    for ch in ("CH1", "CH2"):
+        bench.send(f"INSTRUMENT:SELECT {ch}", "OUTPUT:ENABLE 1")
+    bench.clock.now += 10
+    bench.send("INSTRUMENT:SELECT CH2", "OUTPUT:ENABLE 0", "OUTPUT ON")
+    assert sim.live() == {"CH1"}
+    bench.clock.now += 1
     sim.power_cycle()
     assert sim.live() == {"CH1"}
-    assert sim.channels["CH1"].timer_deadline is None
-    bench.clock.now += 20
+    assert sim.master is True
+    assert sim.channels["CH2"].enabled is False
+
+
+@pytest.mark.parametrize("recall", [False, True])
+@pytest.mark.parametrize("off_by", ["server", "timer"])
+def test_a_channel_live_only_within_the_save_delay_comes_back(off_by, recall):
+    # The bench timed the save lag by hand at 1 to 2 s, so the state saved may be the
+    # one at any moment of the last SAVE_DELAY_S. With Output Recall on, the sim
+    # brings back a channel live at any moment of them, the stricter guess
+    # (SIM_ASSUMPTIONS: saved outputs at power-up): CH1, on 1.5 s before the power
+    # loss and off 0.5 s before, or on 1.8 s before with a 1 s timer, comes back on,
+    # a restored timer counting afresh. With it off, every output comes up off, as
+    # settled (2026-12-11 16:50Z).
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = recall
+    bench.remote("CH1")
+    bench.send("VOLTAGE 5", "OUTPUT:ENABLE 1")
+    if off_by == "timer":
+        bench.send("OUTPUT:TIMER:DELAY 1", "OUTPUT:TIMER ON")
+    bench.clock.now += 10
+    loss = bench.clock.now + (1.8 if off_by == "timer" else 1.5)
+    bench.send("OUTPUT ON")
     assert sim.live() == {"CH1"}
+    if off_by == "server":
+        bench.clock.now = loss - 0.5
+        bench.send("OUTPUT OFF")
+    bench.clock.now = loss
+    assert sim.live() == set()
+    assert sim.master is False
+    since = len(sim.transitions)
+    sim.power_cycle()
+    assert sim.live() == ({"CH1"} if recall else set())
+    assert sim.master is recall
+    assert sim.channels["CH1"].volts == 5
+    if recall:
+        on = [t for t in sim.transitions[since:] if t.field == "live" and t.new]
+        assert [(t.origin, t.channel) for t in on] == [("power", "CH1")]
+        if off_by == "timer":
+            assert sim.channels["CH1"].timer_deadline == loss + 1
+
+
+@pytest.mark.parametrize("ago", [1.0, 2.5])
+@pytest.mark.parametrize("recall", [False, True])
+def test_settings_changed_within_the_save_delay_come_back_as_saved(recall, ago):
+    # The bench showed the save delay for the outputs only; the sim applies it to the
+    # setpoints, caps, enables and timer arming too, the stricter guess, since a
+    # change made just before the power loss, a tightened cap among them, can then
+    # be lost (SIM_ASSUMPTIONS: saved settings at power-up).
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = recall
+    bench.remote("CH1")
+    bench.send("VOLTAGE 5", "VOLTAGE:LIMIT 10", "VOLTAGE:LIMIT:STATE ON")
+    bench.turn_on("CH1")
+    bench.clock.now += 10
+    bench.send("INSTRUMENT:SELECT CH1", "VOLTAGE:LIMIT 6", "VOLTAGE 4")
+    assert (sim.channels["CH1"].vlimit, sim.channels["CH1"].volts) == (6, 4)
+    bench.clock.now += ago
+    since = len(sim.transitions)
+    sim.power_cycle()
+    kept = ago > SAVE_DELAY_S
+    ch1 = sim.channels["CH1"]
+    assert (ch1.vlimit, ch1.vlimit_on) == ((6, True) if kept else (10, True))
+    assert ch1.volts == (4 if kept else 5)
+    assert sim.live() == ({"CH1"} if recall else set())
+    if recall:
+        assert sim.measured("CH1")[0] == ch1.volts
+    restored = [t for t in sim.transitions[since:] if t.field in ("vlimit", "volts")]
+    assert {t.origin for t in restored} == ({"power"} if restored else set())
+    assert bool(restored) is not kept
+
+
+@pytest.mark.parametrize("recall", [False, True])
+def test_a_second_power_cycle_keeps_what_the_first_lost(recall):
+    # A unit that has just powered up has saved what it restored, so a second power
+    # cycle within SAVE_DELAY_S of the first brings back that, never a change the
+    # first power loss had already lost (SIM_ASSUMPTIONS: saved settings at
+    # power-up).
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = recall
+    bench.remote("CH1")
+    bench.send("VOLTAGE:LIMIT 10", "VOLTAGE:LIMIT:STATE ON")
+    bench.turn_on("CH1")
+    bench.clock.now += 10
+    bench.send("INSTRUMENT:SELECT CH1", "VOLTAGE:LIMIT 6")  # lost by the first
+    bench.clock.now += 1
+    sim.power_cycle()
+    assert sim.channels["CH1"].vlimit == 10
+    assert sim.live() == ({"CH1"} if recall else set())
+    bench.clock.now += 1.5  # the lost change is now older than SAVE_DELAY_S
+    sim.power_cycle()
+    assert sim.channels["CH1"].vlimit == 10
+    assert sim.live() == ({"CH1"} if recall else set())
 
 
 def test_rcl0_power_cycle_preserves_armed_settings(bench):
-    # Bench 2026-12-11 16:50Z: arming and caps survive, running timers do not.
+    # Bench 2026-12-11 16:50Z: arming and caps survive, running timers do not. The
+    # clock passes SAVE_DELAY_S first, so the sim has saved them.
     bench.remote("CH1")
     bench.send(
         "VOLTAGE 2",
@@ -1713,6 +2093,7 @@ def test_rcl0_power_cycle_preserves_armed_settings(bench):
         "OUTPUT:TIMER ON",
     )
     bench.turn_on("CH1")
+    bench.clock.now += SAVE_DELAY_S + 0.5
     bench.sim.power_cycle()
     bench.transport = bench.reopen()
     assert bench.ask("OUTPUT?") == "0"
@@ -1729,14 +2110,42 @@ def test_rcl0_power_cycle_preserves_armed_settings(bench):
 
 def test_power_cycle_with_posetup_rst_restores_the_default_setup(bench):
     # p. 2-47: with SYSTem:POSetup RST, a power cycle brings the supply up in its
-    # default setup (p. C-1).
+    # default setup (p. C-1). The clock passes SAVE_DELAY_S first, so the 9 V is
+    # saved and RST is what resets it.
     sim = bench.sim
     bench.remote("CH2")
     bench.send("VOLTAGE 9", "SYSTEM:POSETUP RST")
     assert bench.ask("SYSTEM:POSETUP?") == "RST"
+    bench.clock.now += SAVE_DELAY_S + 0.5
     sim.power_cycle()
     assert sim.channels["CH2"].volts == 1.0
     assert sim.posetup == "RST"
+
+
+def test_posetup_rst_with_output_recall_restores_outputs_at_the_default_setup():
+    # With POSetup RST and Output Recall on together, which the bench hasn't tried,
+    # the sim resets the settings to the default setup (p. C-1) and then brings back
+    # each channel live in the last SAVE_DELAY_S, enabled: CH2 comes back on at 1 V,
+    # its cap and its timer off, the stricter guess (SIM_ASSUMPTIONS: saved outputs
+    # at power-up). CH1, never enabled, stays off.
+    bench = Bench()
+    sim = bench.sim
+    sim.output_recall = True
+    bench.remote("CH2")
+    bench.send("VOLTAGE 9", "VOLTAGE:LIMIT 10", "VOLTAGE:LIMIT:STATE ON")
+    bench.send("OUTPUT:TIMER:DELAY 5", "OUTPUT:TIMER ON", "SYSTEM:POSETUP RST")
+    bench.turn_on("CH2")
+    bench.clock.now += 3  # inside CH2's 5 s
+    sim.power_cycle()
+    assert sim.posetup == "RST"
+    assert sim.live() == {"CH2"}
+    assert sim.master is True
+    ch2 = sim.channels["CH2"]
+    assert (ch2.volts, ch2.amps) == (1.0, 0.1)
+    assert (ch2.vlimit, ch2.vlimit_on) == (sim.volts_max["CH2"], False)
+    assert (ch2.timer_on, ch2.timer_delay, ch2.timer_deadline) == (False, 60.0, None)
+    assert sim.measured("CH2")[0] == 1.0
+    assert sim.channels["CH1"].enabled is False
 
 
 def test_state_file_survives_a_new_instance(tmp_path):
@@ -1775,6 +2184,8 @@ def test_state_file_survives_a_new_instance(tmp_path):
         {"version": 1},  # an old file, from before the queued replies were saved
         {"version": 2},  # keys missing
         {"version": 3},  # keys missing
+        {"version": 4},  # keys missing
+        {"version": 5},  # a newer file than this sim knows
         ["not", "a", "state"],
     ],
 )
@@ -1792,28 +2203,112 @@ def test_a_wrong_state_file_is_refused(tmp_path, saved):
 V2_STATE = Path(__file__).with_name("sim-state-v2.json")
 
 
-def test_a_version_2_state_file_is_migrated(tmp_path):
-    """Fix round 1 (Sol 3): `--simulate --sim-state` reopens the state the previous
-    release wrote (version 2; sim-state-v2.json is one, written by 6659dfc's sim:
-    CH1 live since 1000 with its 60 s timer, read at 1010). Its live channel's count
-    starts at its recorded live edge, so its deadline stands, and a delay written
-    now moves it as the bench's model says."""
+def test_a_version_2_state_file_still_loads(tmp_path):
+    """Fix round 1 (Sol 3): `--simulate --sim-state` reopens the state an earlier
+    sim wrote (version 2; sim-state-v2.json is one, written by 6659dfc's sim: CH1
+    live since 1000 with its 60 s timer, read at 1010). It goes through both
+    migrations, to version 3 and on to version 4, and loads as a 2230-30-1 on
+    1.15-1.03, the only model that sim played. Its live channel's count starts at
+    its recorded live edge, so its deadline stands, and a delay written now moves
+    it as the bench's model says; the channels that weren't live have no count."""
+    v2 = json.loads(V2_STATE.read_text())
+    assert keithley2230._from_version_2(v2)["version"] == 3  # the chain's first step
     state = tmp_path / "sim.json"
     state.write_text(V2_STATE.read_text())
     clock = FakeClock(1010.0)
     sim = Sim2230(clock=clock.monotonic, state_file=state)
-    ch1 = sim.channels["CH1"]
-    assert (ch1.live_since, ch1.timer_start, ch1.timer_deadline) == (
-        1000.0,
-        1000.0,
-        1060.0,
-    )
+    assert (sim.model, sim.firmware) == ("2230-30-1", "1.15-1.03")
+    assert tuple(sim.channels) == CHANNELS
+    counts = {
+        ch: (s.live_since, s.timer_start, s.timer_deadline)
+        for ch, s in sim.channels.items()
+    }
+    assert counts == {
+        "CH1": (1000.0, 1000.0, 1060.0),
+        "CH2": (None, None, None),
+        "CH3": (None, None, None),
+    }
     assert sim.live() == {"CH1"}
     sim.handle(b"OUTPUT:TIMER:DELAY 30\n")  # CH1 is selected, in remote
-    assert ch1.timer_deadline == 1030.0
+    assert sim.channels["CH1"].timer_deadline == 1030.0
     clock.now = 1030.0
     assert sim.live() == set()
-    assert json.loads(state.read_text())["version"] == 3  # saved as the new version
+    saved = json.loads(state.read_text())  # saved as the new version
+    assert (saved["version"], saved["model"], saved["firmware"]) == (
+        4,
+        "2230-30-1",
+        "1.15-1.03",
+    )
+
+
+V3_STATE = Path(__file__).with_name("sim-state-v3.json")
+
+
+def test_a_version_3_state_file_loads_as_the_2230(tmp_path):
+    """0.1.0's sim wrote version 3 (sim-state-v3.json is one, written by 0.1.0's
+    sim: CH1 live since 2000 with its 60 s timer, and CH3 live at 5 V with its
+    timer off, read at 2010). It loads as a 2230-30-1 on 1.15-1.03, the only model
+    0.1.0 played, with its three channels as they were, and is saved again as
+    version 4. A sim built as a 2220 refuses it, and leaves it as it was."""
+    state = tmp_path / "sim.json"
+    state.write_text(V3_STATE.read_text())
+    clock = FakeClock(2010.0)
+    with pytest.raises(ValueError, match="2230-30-1") as caught:
+        Sim2230(clock=clock.monotonic, state_file=state, model="2220-30-1")
+    assert "2220-30-1" in str(caught.value)
+    assert state.read_text() == V3_STATE.read_text()
+
+    sim = Sim2230(clock=clock.monotonic, state_file=state)
+    assert (sim.model, sim.firmware) == ("2230-30-1", "1.15-1.03")
+    assert tuple(sim.channels) == CHANNELS
+    assert sim.live() == {"CH1", "CH3"}
+    ch1, ch3 = sim.channels["CH1"], sim.channels["CH3"]
+    assert (ch1.live_since, ch1.timer_start, ch1.timer_deadline) == (
+        2000.0,
+        2000.0,
+        2060.0,
+    )
+    assert (ch3.volts, ch3.live_since, ch3.timer_deadline) == (5.0, 2000.0, None)
+    sim.handle(b"FETCH:VOLTAGE? ALL\n")
+    assert sim.next_transfer(1024) == (b"1, 0, 5\n", True)
+    saved = json.loads(state.read_text())
+    assert (saved["version"], saved["model"], saved["firmware"]) == (
+        4,
+        "2230-30-1",
+        "1.15-1.03",
+    )
+    assert Sim2230(clock=clock.monotonic, state_file=state).live() == {"CH1", "CH3"}
+
+
+@pytest.mark.parametrize(
+    ("saved_by", "loaded_as"),
+    [
+        ("2230-30-1", "2220-30-1"),
+        ("2220-30-1", "2230-30-1"),
+        ("2230-30-1", "2230G-30-1"),  # the same channels, but another model
+        ("2220G-30-1", "2220-30-1"),
+    ],
+)
+def test_a_state_file_for_another_model_is_refused(tmp_path, saved_by, loaded_as):
+    # A state file is one simulated instrument's: a sim built as another model
+    # refuses it, naming both, and says how to start afresh.
+    state = tmp_path / "sim.json"
+    Sim2230(model=saved_by, state_file=state).handle(b"SYSTEM:REMOTE\n")
+    with pytest.raises(ValueError, match="sim.json") as caught:
+        Sim2230(model=loaded_as, state_file=state)
+    message = str(caught.value)
+    assert saved_by in message and loaded_as in message
+    assert "remove it" in message and "fresh" in message
+
+
+def test_a_state_file_for_other_firmware_is_refused(tmp_path):
+    # Nor does a sim built with another firmware string take it.
+    state = tmp_path / "sim.json"
+    Sim2230(firmware="1.15-1.03", state_file=state).handle(b"SYSTEM:REMOTE\n")
+    with pytest.raises(ValueError, match="sim.json") as caught:
+        Sim2230(firmware="1.16-1.04", state_file=state)
+    message = str(caught.value)
+    assert "1.15-1.03" in message and "1.16-1.04" in message
 
 
 def test_state_file_keeps_a_wedge_and_queued_replies(tmp_path):
@@ -1875,12 +2370,17 @@ SETTLED_BY = {
     "Leaving combined mode at the panel:": None,
     "The front panel's actions": None,
     "A replug keeps": None,
-    "Power-on output:": "2026-12-11 16:50Z",
+    "Power-on output:": "2026-12-11 16:50Z and 2026-12-13",
+    "Saved outputs at power-up:": None,
+    "Saved settings at power-up:": None,
     "A new sim:": None,
     "Readings are exact": "2026-12-09, 2026-12-10 and 2026-12-11",
     "The USBTMC clear keeps": None,
     "A USBTMC clear leaves live outputs": "2026-12-11 16:45Z, 16:46Z and 16:50Z",
     "Single-quoted display text:": None,
+    "Two-channel models:": None,
+    "Other models and firmware:": None,
+    "Clears on other firmware:": None,
 }
 # What a public entry can't name: a plan, task, ruling, design section, review finding
 # or backlog item, the brief, or the owner.
@@ -1909,9 +2409,42 @@ def test_sim_assumptions_name_what_settles_them():
     assert found == SETTLED_BY
 
 
+def entry(opening: str) -> str:
+    [found] = [a for a in SIM_ASSUMPTIONS if a.startswith(opening)]
+    return found
+
+
 def test_power_on_output_cites_the_bench():
-    [entry] = [a for a in SIM_ASSUMPTIONS if a.startswith("Power-on output:")]
-    assert "2026-12-11 16:50Z" in entry and "every output comes up off" in entry
+    # What the bench settled keeps the Power-on output entry: every output off with
+    # Output Recall off (2026-12-11 16:50Z), and with it on, by hand (2026-12-13),
+    # the outputs restored, a restored output's timer running and an output its
+    # timer turned off staying off, the state saved 1 to 2 s late. What the sim
+    # guesses goes in the entries after it, each not yet settled: the save delay's
+    # 2 s, the stricter figure, an output live at any moment of it coming back, its
+    # cap and timer arming from before it, and the restored timer counting afresh;
+    # and the settings saved just as late, with the enables' two exceptions.
+    power_on = entry("Power-on output:")
+    assert "2026-12-11 16:50Z" in power_on and "every output comes up off" in power_on
+    assert "2026-12-13" in power_on and "Output Recall" in power_on
+    for seen in ("come back on", "timer runs", "its timer had turned off stays off"):
+        assert seen in power_on, seen
+    assert "by hand" in power_on and "1 to 2 s" in power_on
+    outputs = entry("Saved outputs at power-up:")
+    assert "2 s" in outputs and "stricter guess" in outputs
+    assert "afresh" in outputs
+    assert "looser" not in outputs and "either 2 s before" not in outputs
+    assert "live at any moment of those 2 s" in outputs
+    assert "live at no moment of them stays off" in outputs
+    assert "cap and timer arming" in outputs and "no single save" in outputs
+    assert "POSetup RST" in outputs
+    assert outputs.endswith("Not yet settled on the bench.")
+    settings = entry("Saved settings at power-up:")
+    assert "2 s before the power loss" in settings and "stricter guess" in settings
+    for setting in ("setpoints", "caps", "enables", "timer arming", "tightened cap"):
+        assert setting in settings, setting
+    assert "a channel restored live is enabled" in settings
+    assert "first moment of those 2 s the master was on" in settings
+    assert settings.endswith("Not yet settled on the bench.")
 
 
 def test_through_the_server_transport_a_wedge_is_ambiguous(bench):

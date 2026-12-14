@@ -273,9 +273,10 @@ async def test_power_cycle_while_the_daemon_is_down(
     mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
 ):
     """Review Focus 2: the daemon dies as the 2230 receives OUTPUT ON, and the 2230 is
-    power-cycled before a new daemon starts; it powers up with every output off
-    (ruling R45). The new daemon reports what is there: every output off and none
-    found on, the intent still without an outcome, and nothing replayed."""
+    power-cycled before a new daemon starts; it powers up with every output off, as
+    with Output Recall off, the sim's default. The new daemon reports what is there:
+    every output off and none found on, the intent still without an outcome, and
+    nothing replayed."""
     state, sim_dir = tmp_path / "state", tmp_path / "sim"
     with anyio.fail_after(TEST_S):
         first = await daemon(state, sim_dir, short_socket_path, kill_after="OUTPUT ON")

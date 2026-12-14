@@ -17,6 +17,20 @@ error, a broken harness, an error such as a TypeError rather than a failed
 assertion, or a test failing at another assertion) is the runner's failure, never a
 catch.
 
+Both channel layouts are judged, the 2230's three channels and the 2220's two. A
+machine runs once on each, the 2230's and then the 2220's (``MACHINES``), in the
+same mutated copy, and the run is CAUGHT only if both failed on assertions: one
+layout catching it is not enough.
+
+A mutant's tests are node IDs, run together once, or groups of them, one per channel
+layout. Each group runs on its own, in a mutated copy of its own, and the mutant is
+CAUGHT only if every group's run is CAUGHT at ``expect``: one layout catching it is
+not enough. A group whose tests all pass makes it survive, a group that reaches no
+verdict is the runner's failure, and the verdict names each group's. A mutant whose
+tests run on both layouts names them in two groups, the 2230's cases and then the
+2220's, whether or not its guard works per channel; one whose tests don't run per
+layout runs them once.
+
 Run it from the repository root:
 
     uv run python tools/safety_mutants.py            # every mutant
@@ -27,11 +41,12 @@ It exits 0 when every mutant run was caught, 1 if one survived, and 2 on a runne
 failure, a usage error or a mutant that no longer applies to the source (its text
 must occur exactly once; ``tests/tools/test_safety_mutants.py`` checks that too, so
 a refactor can't quietly leave one behind). A caught mutant usually takes seconds;
-one that survives runs the machine's full 300 examples, a few minutes.
+one that survives runs each layout's machine for its full 300 examples, minutes.
 ``--max-examples`` (at least 1) lowers that for a quick look.
 """
 
 import argparse
+import functools
 import os
 import shutil
 import subprocess
@@ -44,18 +59,58 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 DRIVER = "src/beamfind/instruments/keithley2230.py"
+# Each machine a mutant names, as it runs on each layout: the 2230's three channels,
+# then the 2220's two (tests/test_safety_property.py's classes).
+MACHINES = {
+    "NoApproval": ("NoApproval", "NoApproval2220"),
+    "WithGrant": ("WithGrant", "WithGrant2220"),
+}
+# Each layout's id among a parametrized test's ids, the 2230's first.
+LAYOUT_IDS = ("2230", "2220")
 
 
 @dataclass(frozen=True)
 class Mutant:
     name: str
     breaks: str  # the guard it breaks
-    machine: str | None  # NoApproval or WithGrant; None when ``tests`` judge it
+    machine: str | None  # NoApproval or WithGrant (``MACHINES``); None for ``tests``
     edits: tuple[tuple[str, str, str], ...]  # (path, old text, new text)
-    tests: tuple[str, ...] = ()  # pytest node IDs aimed at it, instead of a machine
+    # The pytest node IDs aimed at it, instead of a machine: run together once, or
+    # in groups, one per layout, each of which must catch it (``groups``).
+    tests: tuple[str, ...] | tuple[tuple[str, ...], ...] = ()
     # With ``tests``: the assertion that catches it, as its source reads (ruling
-    # R79). The run is CAUGHT only if that assertion fails.
+    # R79). A run is CAUGHT only if that assertion fails.
     expect: str | None = None
+
+    def __post_init__(self) -> None:
+        _ = self.groups  # tests in neither form are refused as the mutant is made
+
+    @property
+    def groups(self) -> tuple[tuple[str, ...], ...]:
+        """The tests' groups, each run on its own: a plain tuple of node IDs is one
+        group, and a machine's mutant has none. ValueError for node IDs and groups
+        mixed, or an empty group."""
+        tests = self.tests
+        if all(isinstance(test, str) for test in tests):
+            return (tests,) if tests else ()
+        if all(
+            isinstance(group, tuple)
+            and group
+            and all(isinstance(test, str) for test in group)
+            for group in tests
+        ):
+            return tests
+        raise ValueError(
+            f"{self.name}: tests are node IDs or non-empty groups of them, not both"
+        )
+
+
+def _on_each_layout(*tests: str) -> tuple[tuple[str, ...], ...]:
+    """Groups, one per layout, the 2230's first: each of ``tests`` is a node ID with
+    ``{layout}`` where that layout's id goes among its parameters' ids."""
+    return tuple(
+        tuple(test.format(layout=layout) for test in tests) for layout in LAYOUT_IDS
+    )
 
 
 # The guards' text, as the source has it now, and what each mutant puts there.
@@ -132,24 +187,79 @@ _TIMER_OFF_AFTER_COMMIT = (
 )
 _TIMER_OFF_TEST = (
     "tests/test_safety_property.py"
-    "::test_a_refused_no_timer_turn_on_leaves_the_timer_alone"
+    "::test_a_refused_no_timer_turn_on_leaves_the_timer_alone[{layout}]"
 )
 _NO_TIMER_TEST = (
     "tests/test_bench_tools.py::test_an_armed_call_with_no_timer_is_refused"
     "[supply_output_on]"
 )
-_LOCAL_TESTS = (
+_BASE = "tests/instruments/test_keithley2230_base.py"
+# What a new connection forgets: which outputs this service turned on, at an open,
+# once the device is found gone, and at a reopen (the oracle's rule 14(b)).
+_FORGOTTEN = (
+    "        state.turned_on_by = {}  # replaced, not cleared, so a reader never sees"
+    " it change\n"
+)
+_FORGET_AT_OPEN = "        state.turned_on_by = {}\n        with self._lock:\n"
+_FORGET_WHEN_GONE = _FORGOTTEN + "        with self._lock:\n"
+_FORGET_AT_REOPEN = _FORGOTTEN + "        ctx._reopened = True\n"
+_RECALL_TEST = (
+    "tests/test_safety_property.py"
+    "::test_a_server_turn_on_brought_back_by_output_recall_is_found_on"
+)
+# Recovery's gate: a clear with an output on or unknown needs the identity accepted
+# on this connection, independent mode proven in the failing framing, and no sign
+# of local mode since (R67).
+_GATE = (
+    "        if not off_verified and not (\n"
+    "            identity is not None\n"
+    '            and self._combine_read == (ctx, "NONE")\n'
+    "            and self._local_sign is not ctx\n"
+    "        ):\n"
+)
+# An off check that reads every output off grants recovery's off licence only with
+# no sign of local mode since the latest remote proof passed.
+_LICENCE_AFTER_A_SIGN = (
+    "            if not self._signed_since_proof:\n"
+    "                self._off_read = ctx  # recover's licence, until this framing's"
+    " LOCAL\n"
+)
+# Its regression's cases, a group per layout: the 2230's with and without a hold,
+# then the 2220's. Their ids run layout, mode, relit, with the layout inside a
+# longer id ("2230 after a hold"), so _on_each_layout can't spell them.
+_SIGN_CASES = tuple(
+    f"{mode}-{relit}"
+    for mode in ("SERIES", "PARALLEL", "NONE, Menu in the check")
+    for relit in ("nothing relit", "holder relit")
+)
+_SIGN_TEST = f"{_BASE}::test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear"
+_SIGN_TESTS = (
+    tuple(
+        f"{_SIGN_TEST}[{layout}-{case}]"
+        for layout in ("2230", "2230 after a hold")
+        for case in _SIGN_CASES
+    ),
+    tuple(f"{_SIGN_TEST}[2220 after a hold-{case}]" for case in _SIGN_CASES),
+)
+_LOCAL_TESTS = _on_each_layout(
     (
         "tests/test_remote_hold.py"
-        "::test_off_read_before_local_doesnt_license_a_clear_after_it"
+        "::test_off_read_before_local_doesnt_license_a_clear_after_it[{layout}]"
     ),
-    (
-        "tests/instruments/test_keithley2230_base.py"
-        "::test_recover_refuses_evidence_from_before_local_in_same_item"
+    *(
+        f"{_BASE}::test_recover_refuses_evidence_from_before_local_in_same_item"
+        f"[{{layout}}-{call}]"
+        for call in (
+            "status",
+            "output_off CH1, another live",
+            "output_off, all read off",
+            "bench_safe, all read off",
+        )
     ),
-    (
-        "tests/instruments/test_keithley2230_base.py"
-        "::test_recover_evidence_ends_before_system_local_is_sent"
+    *(
+        f"{_BASE}::test_recover_evidence_ends_before_system_local_is_sent"
+        f"[{{layout}}-{call}]"
+        for call in ("status", "output_off")
     ),
 )
 
@@ -219,7 +329,7 @@ MUTANTS = (
             ),
             (DRIVER, _TIMER_CHECK, "                if False:\n"),
         ),
-        (_TIMERS_TEST,),
+        _on_each_layout(f"{_TIMERS_TEST}[{{layout}}]"),
         "assert timer_on and delay and enabled",
     ),
     Mutant(
@@ -237,16 +347,69 @@ MUTANTS = (
     Mutant(
         "M7",
         "recovery clears the 2230 with an output on or unknown, without the proof a"
-        " live clear needs (fw 1.15-1.03 identified on this connection, independent"
-        " mode read in the failing sequence)",
+        " live clear needs (the unit identified on this connection, independent mode"
+        " read in the failing sequence)",
         "NoApproval",
+        ((DRIVER, _GATE, _GATE.replace("if not off_verified and", "if False and")),),
+    ),
+    Mutant(
+        "K",
+        "recovery clears with an output on in independent mode though no identity"
+        " was accepted on this connection since its latest *IDN? (one that got no"
+        " reply, or whose reply the table refused)",
+        # The machines reach this only in one draw of a live-recovery rule (a later
+        # direct *IDN? whose reply is lost, in a framing that proved the mode): the
+        # driver's regression reaches it every time, on each layout.
+        None,
+        ((DRIVER, _GATE, _GATE.replace("identity is not None", "True")),),
+        _on_each_layout(
+            f"{_BASE}::test_recover_without_identity_on_this_connection_quarantines"
+            "[{layout}]"
+        ),
+        "assert rig.sim.clear_log == []",
+    ),
+    Mutant(
+        "SUPPLY_SIGN",
+        "an off check that reads every output off grants recovery's off licence"
+        " after a sign of local mode, with no remote proof passing since, so"
+        " recovery clears the 2230 on a reading the panel may have overtaken",
+        # Judged by the driver's regression. The guard reads neither the channels
+        # nor the layout, but its cases span both layouts, and any one failure is
+        # a run's catch, so each layout's cases run as a group of their own.
+        None,
         (
             (
                 DRIVER,
-                "        if not off_verified and not (\n",
-                "        if False and not (\n",
+                _LICENCE_AFTER_A_SIGN,
+                _LICENCE_AFTER_A_SIGN.replace(
+                    "if not self._signed_since_proof:", "if True:"
+                ),
             ),
         ),
+        _SIGN_TESTS,
+        "assert rig.sim.clear_log == []",
+    ),
+    Mutant(
+        "SUPPLY_REOPEN",
+        "a prompted or armed call can reopen a stale connection before its first"
+        " send returns, carrying the call past the owner's power cycle or replug",
+        # The machines don't draw an approved call that meets a stale descriptor
+        # before its first send, so the deterministic regression judges it.
+        None,
+        (
+            (
+                "src/beamfind/workers.py",
+                'route == "none" and ctx._sends_returned == 0',
+                'route in ("none", "prompt", "arming") and ctx._sends_returned == 0',
+            ),
+        ),
+        (
+            (
+                "tests/test_server.py"
+                "::test_an_approved_output_on_does_not_reopen_after_a_replug"
+            ),
+        ),
+        "assert opens == []",
     ),
     Mutant(
         "M8",
@@ -341,11 +504,9 @@ MUTANTS = (
         # it on the flag's branch, where the count starts at set_live's TIMER ON.
         None,
         ((DRIVER, _COUNT, "        if seen is None:\n"),),
-        (
-            (
-                f"{_ENERGIZE}::test_set_live_writes_timer_s_for_a_channel_first_seen"
-                "_with_its_timer_off[flag]"
-            ),
+        _on_each_layout(
+            f"{_ENERGIZE}::test_set_live_writes_timer_s_for_a_channel_first_seen"
+            "_with_its_timer_off[{layout}-flag]"
         ),
         "assert deadline <= written_at + timer_s",
     ),
@@ -362,7 +523,10 @@ MUTANTS = (
             (DRIVER, _FORGET_AT_BEGIN, ""),
             (DRIVER, _FORGET_AT_LOCAL, ""),
         ),
-        (f"{_ENERGIZE}::test_set_live_counts_afresh_once_the_panel_was_the_users",),
+        _on_each_layout(
+            f"{_ENERGIZE}::test_set_live_counts_afresh_once_the_panel_was_the_users"
+            "[{layout}]"
+        ),
         "assert deadline <= written_at + timer_s",
     ),
     Mutant(
@@ -403,7 +567,41 @@ MUTANTS = (
                 ),
             ),
         ),
-        (_TIMER_OFF_TEST,),
+        _on_each_layout(_TIMER_OFF_TEST),
+        "assert problems == []",
+    ),
+    Mutant(
+        "E1",
+        "a new connection keeps the outputs this service turned on before it, so"
+        " one a power-up with Output Recall on brings back is reported as its own,"
+        " not found on",
+        # The oracle's rule 14(b) catches it when WithGrant's aimed rule
+        # (armed_on_then_output_recall) power-cycles with Output Recall on after an
+        # armed turn-on, but the machine meets that only by chance, and one full run
+        # of 300 examples on the 2220 missed it: the regression runs that rule once,
+        # with a status or a configure first, and the oracle judges it.
+        None,
+        (
+            (
+                "src/beamfind/workers.py",
+                _FORGET_AT_OPEN,
+                "        with self._lock:\n",
+            ),
+            (
+                "src/beamfind/workers.py",
+                _FORGET_WHEN_GONE,
+                "        with self._lock:\n",
+            ),
+            (
+                "src/beamfind/workers.py",
+                _FORGET_AT_REOPEN,
+                "        ctx._reopened = True\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RECALL_TEST}[{{layout}}-status]",
+            f"{_RECALL_TEST}[{{layout}}-configure]",
+        ),
         "assert problems == []",
     ),
 )
@@ -475,8 +673,37 @@ def verdict(returncode: int, stdout: str, stderr: str) -> tuple[bool, str]:
 
 
 def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
-    """Copy, mutate, run what should catch it. Returns (caught, its verdict line);
-    RunnerFailure if the run reached none."""
+    """Run what should catch ``mutant``: its machine, or its tests. Returns (caught,
+    its verdict); RunnerFailure if a run reached none. A plain tuple of tests runs
+    once, judged by that run's own line. Groups run one by one, each on its own,
+    and the mutant is caught only if every group's run is CAUGHT; the verdict names
+    each group's."""
+    if not mutant.tests or isinstance(mutant.tests[0], str):
+        # Its machine, or a plain tuple of tests: one run, judged as it reads.
+        return run_group(mutant, mutant.tests, max_examples)
+    groups = mutant.groups
+    verdicts: list[tuple[bool, str]] = []
+    for number, group in enumerate(groups, 1):
+        named = f"group {number} ({', '.join(group)})"
+        try:
+            caught, line = run_group(mutant, group, max_examples)
+        except RunnerFailure as e:
+            raise RunnerFailure(f"{named}: {e}") from None
+        verdicts.append((caught, f"{named}: {line}"))
+    missed = [str(n) for n, (caught, _) in enumerate(verdicts, 1) if not caught]
+    if missed:
+        head = f"NOT CAUGHT in group {', '.join(missed)} of {len(groups)}"
+    else:
+        head = f"CAUGHT in all {len(groups)} groups"
+    return not missed, "\n".join([head, *(line for _, line in verdicts)])
+
+
+def run_group(
+    mutant: Mutant, group: tuple[str, ...], max_examples: int | None
+) -> tuple[bool, str]:
+    """One run in a mutated copy of its own: ``group``'s tests, or the machine when
+    ``group`` is empty. Returns (caught, its verdict line); RunnerFailure if the run
+    reached none."""
     with tempfile.TemporaryDirectory(prefix=f"beamfind-mutant-{mutant.name}-") as d:
         root = Path(d) / "repo"
         copy_tree(root)
@@ -487,9 +714,9 @@ def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
         )
         argv = [sys.executable, str(root / "tools" / "safety_mutants.py")]
         argv += ["--state", str(Path(d) / "state")]
-        if mutant.tests:
+        if group:
             assert mutant.expect is not None
-            argv += ["--expect", mutant.expect, "--tests", *mutant.tests]
+            argv += ["--expect", mutant.expect, "--tests", *group]
         else:
             assert mutant.machine is not None
             argv += ["--machine", mutant.machine]
@@ -518,9 +745,10 @@ def _only_assertions(error: BaseException) -> bool:
     return isinstance(error, AssertionError)
 
 
-def judge(run) -> int:
-    """Run ``run()`` and print its verdict line: CAUGHT (exit 1) if it failed on
-    assertions alone, NOT CAUGHT (0) if it passed, ERROR (3) otherwise."""
+def _outcome(run) -> tuple[int, str]:
+    """Run ``run()``: (1, its CAUGHT line) if it failed on assertions alone, (0, its
+    NOT CAUGHT line) if it passed, (3, its ERROR line) otherwise, with the
+    traceback printed."""
     start = time.perf_counter()
     try:
         run()
@@ -528,19 +756,28 @@ def judge(run) -> int:
         took = time.perf_counter() - start
         first = "".join(traceback.format_exception_only(e)).strip().splitlines()[0]
         if _only_assertions(e):
-            print(f"{CAUGHT} {took:.1f} s: {first[:1000]}", flush=True)
-            return 1
-        print(f"ERROR after {took:.1f} s: {first[:1000]}", flush=True)
+            return 1, f"{CAUGHT} {took:.1f} s: {first[:1000]}"
         traceback.print_exc()
-        return 3
-    print(f"{NOT_CAUGHT} {time.perf_counter() - start:.1f} s", flush=True)
-    return 0
+        return 3, f"ERROR after {took:.1f} s: {first[:1000]}"
+    return 0, f"{NOT_CAUGHT} {time.perf_counter() - start:.1f} s"
+
+
+def judge(run) -> int:
+    """Run ``run()`` and print its verdict line: CAUGHT (exit 1) if it failed on
+    assertions alone, NOT CAUGHT (0) if it passed, ERROR (3) otherwise."""
+    code, line = _outcome(run)
+    print(line, flush=True)
+    return code
 
 
 def run_machine(machine: str, state: Path, max_examples: int | None) -> int:
-    """Inside a mutated copy: run one machine without shrinking or the example
-    database. Its setup (imports, settings) isn't judged: a failure there is the
-    runner's (an uncaught exception, no verdict line)."""
+    """Inside a mutated copy: run the machine on each layout (``MACHINES``), the
+    2230's and then the 2220's, without shrinking or the example database, and print
+    the verdict line: CAUGHT (exit 1) only if both runs failed on assertions alone,
+    NOT CAUGHT (0) naming the layouts' machines that passed, ERROR (3) if either
+    failed otherwise. Each run's own line comes first, after its machine's name, and
+    the verdict repeats them. The setup (imports, settings) isn't judged: a failure
+    there is the runner's (an uncaught exception, no verdict line)."""
     import test_safety_property as t
     from hypothesis import Phase, settings
     from hypothesis.stateful import run_state_machine_as_test
@@ -548,8 +785,6 @@ def run_machine(machine: str, state: Path, max_examples: int | None) -> int:
     import beamfind
 
     _check_copy(beamfind, t)
-    state.mkdir(parents=True, exist_ok=True)
-    t.STATE_ROOT = state
     extra = {} if max_examples is None else {"max_examples": max_examples}
     chosen = settings(
         t.SETTINGS,
@@ -558,8 +793,28 @@ def run_machine(machine: str, state: Path, max_examples: int | None) -> int:
         print_blob=False,
         **extra,
     )
-    machine_class = {"NoApproval": t.NoApproval, "WithGrant": t.WithGrant}[machine]
-    return judge(lambda: run_state_machine_as_test(machine_class, settings=chosen))
+    start = time.perf_counter()
+    outcomes: list[tuple[str, int, str]] = []
+    for name in MACHINES[machine]:
+        machine_class = getattr(t, name)
+        t.STATE_ROOT = state / name
+        t.STATE_ROOT.mkdir(parents=True, exist_ok=True)
+        code, line = _outcome(
+            functools.partial(run_state_machine_as_test, machine_class, settings=chosen)
+        )
+        print(f"{name}: {line}", flush=True)
+        outcomes.append((name, code, line))
+    took = time.perf_counter() - start
+    each = "; ".join(f"{name}: {line}" for name, _, line in outcomes)
+    if any(code == 3 for _, code, _ in outcomes):
+        print(f"ERROR after {took:.1f} s: {each}", flush=True)
+        return 3
+    passed = [name for name, code, _ in outcomes if code == 0]
+    if passed:
+        print(f"{NOT_CAUGHT} {took:.1f} s on {', '.join(passed)}: {each}", flush=True)
+        return 0
+    print(f"{CAUGHT} {took:.1f} s on every layout: {each}", flush=True)
+    return 1
 
 
 def _leaves(error: BaseException) -> list[BaseException]:
@@ -605,9 +860,12 @@ class _Outcomes:
             self.passed += 1
 
     def caught(self, expect: str) -> str | None:
-        """Why the failures aren't the catch ``expect`` names (ruling R79), or None:
-        each failure must be on assertions alone, and one at the assertion
-        ``expect``."""
+        """Why one run's failures aren't the catch ``expect`` names (ruling R79), or
+        None: each failure must be on assertions alone, and one at the assertion
+        ``expect``. It judges one run, a plain tuple's or one group's: any one test
+        there failing at ``expect`` is that run's catch, so a mutant whose tests
+        span both layouts names them in groups, and ``run_mutant`` asks this of
+        each group's run (Opus's plan review)."""
         if not self.failed or self.errors:
             return f"failed {list(self.failed)}, errors {self.errors}"
         wanted = " ".join(expect.split())

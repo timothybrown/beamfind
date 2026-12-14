@@ -6,7 +6,8 @@ offers, beside each unit's own tools.
   thread with a time limit. It never queues behind a worker, so it answers while a
   unit is busy, and sends nothing to an instrument. Sessions appear by public ID and
   label, never by token. A unit's outputs come from its last snapshot, whose
-  ``channels`` map gives each output's ``live`` state (the 2230's shape, Task 15):
+  ``channels`` map gives each output's ``live`` state (the Keithley supply's shape,
+  Task 15, with the channels of its layout):
   ``on`` or ``off`` only as last read, ``unknown`` otherwise, so an output is never
   shown off without a reading that says so. "Found on" is each output on with no
   entry in the unit's ``turned_on_by``. Intents with no outcome are reported,
@@ -60,7 +61,7 @@ import dataclasses
 import json
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio
@@ -91,6 +92,7 @@ from beamfind.instruments.base import (
     ToolInput,
     ToolResult,
     ToolSpec,
+    status_identity,
 )
 from beamfind.journal import APPROVAL_ROUTES, Journal, JournalError
 from beamfind.leases import (
@@ -113,6 +115,7 @@ from beamfind.workers import (
     SequenceContext,
     TransportFault,
     UnitUnavailable,
+    _reported,
 )
 
 if TYPE_CHECKING:
@@ -120,12 +123,15 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Builder's numbers: bench_safe's sequence deadline on each unit (turning the 2230
+# Builder's numbers: bench_safe's sequence deadline on each unit (turning the supply
 # off reads six MEASURE replies, about 4 s; emergency_off adds a clear and an
 # identity check); how long bench_status waits for the leases or the journal before
-# reporting them unanswered; how many operations it lists; bench_log's limits.
+# reporting them unanswered; how many times it reads a unit whose connection changes
+# under it before showing it as reconnecting; how many operations it lists;
+# bench_log's limits.
 SAFE_S = 30.0
 STATUS_READ_S = 2.0
+STATUS_READS = 3
 RECENT_OPERATIONS = 10
 LOG_DEFAULT = 50
 LOG_MAX = 500
@@ -194,21 +200,36 @@ def _problems(error: ValidationError) -> str:
     return "; ".join(problems)
 
 
-def _summary(model: ToolResult, compact: Callable[[], dict]) -> str:
-    """The model's JSON if it fits in SUMMARY_MAX, else ``compact()``'s, which keeps
-    what must never be cut off; cut at SUMMARY_MAX only if even that doesn't fit."""
+def _summary(model: ToolResult, *compacts: Callable[[], dict]) -> str:
+    """The model's JSON if it fits in SUMMARY_MAX, else the first of ``compacts``
+    that fits. Cut at SUMMARY_MAX only if none fits. Each compact starts with the
+    fields that must survive a cut."""
     text = model.model_dump_json()
     if len(text) <= SUMMARY_MAX:
         return text
-    text = json.dumps(compact(), ensure_ascii=False, separators=(",", ":"))
-    if len(text) <= SUMMARY_MAX:
-        return text
+    for compact in compacts:
+        text = json.dumps(compact(), ensure_ascii=False, separators=(",", ":"))
+        if len(text) <= SUMMARY_MAX:
+            return text
     return text[: SUMMARY_MAX - 1] + "…"
 
 
+def _labelled(notes: Iterable[tuple[str, str]]) -> list[str]:
+    """Units' notes, as (unit, note), each text once, labelled with every unit that
+    has it ("psa and psb: ..."), in the order first given: the same note on every
+    unit of a bench, such as a connection's one-time note, is shown once."""
+    units: dict[str, list[str]] = {}
+    for unit, note in notes:
+        names = units.setdefault(note, [])
+        if unit not in names:
+            names.append(unit)
+    return [f"{_listed(names)}: {note}" for note, names in units.items()]
+
+
 def output_names(app: App, unit: str, snapshot: object = None) -> list[str]:
-    """A unit's outputs: the channels the bench file sets limits for (the 2230 must
-    name all three) and any its snapshot names."""
+    """A unit's outputs: the channels the bench file sets limits for (a Keithley
+    supply's name exactly its layout's: CH1 and CH2 on a 2220, CH1 to CH3 on a 2230)
+    and any its snapshot names."""
     names = set(app.config.units[unit].limits)
     channels = snapshot.get("channels") if isinstance(snapshot, dict) else None
     if isinstance(channels, dict):
@@ -263,6 +284,14 @@ class IncompleteOperation(Operation):
 class UnitStatus(BaseModel):
     name: str
     driver: str
+    model: str | None = Field(
+        description="The model read when identifying the unit"
+        " (null if the unit isn't identified on this connection)"
+    )
+    firmware: str | None = Field(
+        description="The firmware read when identifying the unit"
+        " (null if the unit isn't identified on this connection)"
+    )
     connected: bool
     health: Health
     health_reason: str | None
@@ -325,39 +354,64 @@ class BenchStatus(ToolResult):
     notices: list[str] = Field(description="The service's own problems")
 
     def summary(self) -> str:
+        """Its JSON if that fits; else the compact form, with each unit's notices
+        as text, or if that doesn't fit, as counts (``_compact``). Include model
+        and firmware when there is room after the other fields."""
         return _summary(
             self,
-            lambda: {
-                "units": [
-                    {
-                        "name": u.name,
-                        "health": u.health,
-                        "connected": u.connected,
-                        "busy": u.busy,
-                        "queued": u.queued,
-                        "outputs": u.outputs,
-                        "no_timer": u.no_timer,
-                        "found_on": u.found_on,
-                        "notices": len(u.notices),
-                        "lease": None if u.lease is None else u.lease.holder_id,
-                        "remote": u.remote,
-                    }
-                    for u in self.units
-                ],
-                "leases": [
-                    {"unit": e.unit, "holder_id": e.holder_id, "label": e.label}
-                    for e in self.leases
-                ],
-                "grants": [
-                    {"id": g.id, "session_id": g.session_id, "label": g.label}
-                    for g in self.grants
-                ],
-                "incomplete": [op.op_id for op in self.incomplete],
-                "journal_diagnostics": len(self.journal_diagnostics),
-                "notices": len(self.notices),
-                "more": "the structured result has every field",
-            },
+            lambda: self._compact(notice_texts=True, show_identities=True),
+            lambda: self._compact(notice_texts=True),
+            lambda: self._compact(notice_texts=False, show_identities=True),
+            lambda: self._compact(notice_texts=False),
         )
+
+    def _compact(self, *, notice_texts: bool, show_identities: bool = False) -> dict:
+        """In priority order, so a cut at SUMMARY_MAX takes the least: each unit's
+        bounded fields; the incomplete operations, grants and leases; the count of
+        the journal's problems; the notes, such as a connection's one-time notes;
+        each unit's notices, as text or counts; the service's own notice count;
+        then each identified unit's model and firmware if they fit."""
+        compact = {
+            "units": [
+                {
+                    "name": u.name,
+                    "health": u.health,
+                    "connected": u.connected,
+                    "busy": u.busy,
+                    "queued": u.queued,
+                    "outputs": u.outputs,
+                    "no_timer": u.no_timer,
+                    "found_on": u.found_on,
+                    "lease": None if u.lease is None else u.lease.holder_id,
+                    "remote": u.remote,
+                }
+                for u in self.units
+            ],
+            "incomplete": [op.op_id for op in self.incomplete],
+            "grants": [
+                {"id": g.id, "session_id": g.session_id, "label": g.label}
+                for g in self.grants
+            ],
+            "leases": [
+                {"unit": e.unit, "holder_id": e.holder_id, "label": e.label}
+                for e in self.leases
+            ],
+            "journal_diagnostics": len(self.journal_diagnostics),
+            "notes": self.notes,
+            "unit_notices": {
+                u.name: list(u.notices) if notice_texts else len(u.notices)
+                for u in self.units
+            },
+            "notices": len(self.notices),
+            "more": "the structured result has every field",
+        }
+        if show_identities:
+            compact["unit_identities"] = {
+                u.name: {"model": u.model, "firmware": u.firmware}
+                for u in self.units
+                if u.model is not None
+            }
+        return compact
 
 
 class LogArgs(ToolInput):
@@ -450,6 +504,17 @@ class BenchSafeResult(ToolResult):
             lambda: {
                 "all_off": self.all_off,
                 "outputs": {name: r.outputs for name, r in self.units.items()},
+                # Then each unit's notes too, labelled (``_labelled``): the first
+                # result on a connection carries its one-time notes in its unit's
+                # report.
+                "notes": [
+                    *self.notes,
+                    *_labelled(
+                        (name, note)
+                        for name, report in self.units.items()
+                        for note in report.notes
+                    ),
+                ],
                 "more": "the structured result has every reading and error",
             },
         )
@@ -480,6 +545,27 @@ class ArmResult(ToolResult):
     minutes: float
     seconds_left: float
     expires_at: float = Field(description="Unix time")
+
+    def summary(self) -> str:
+        """Its JSON if that fits; else the grant first and the notes last, so a cut
+        at SUMMARY_MAX takes notes, never the grant's ID, however many notes a
+        first arm over many units carries."""
+        return _summary(
+            self,
+            lambda: {
+                "grant_id": self.grant_id,
+                "label": self.label,
+                "minutes": self.minutes,
+                "seconds_left": self.seconds_left,
+                "expires_at": self.expires_at,
+                "generations": self.generations,
+                "envelope": {
+                    unit: {name: limit.model_dump() for name, limit in channels.items()}
+                    for unit, channels in self.envelope.items()
+                },
+                "notes": self.notes,
+            },
+        )
 
 
 class ArmedCallArgs(ToolInput):
@@ -570,24 +656,51 @@ def _unit_status(
     leases: dict[str, LeaseInfo],
     taken_back: dict[str, dict] | None,
 ) -> UnitStatus:
-    """One unit, from its cached state alone."""
+    """One unit, from its cached state alone, read without the worker's lock. The
+    generation is read before the snapshot and again after it: a new connection
+    drops the snapshot before it moves the generation (``InstrumentWorker._open``),
+    so the snapshot shown is never from a connection before the generation shown,
+    and a generation that hasn't moved by the second read means it isn't from one
+    after it either. If it moved, the unit is read again, up to STATUS_READS times;
+    if it never settles, the unit is shown as reconnecting, its outputs unknown."""
     state = app.workers[name].state
     remote, remote_since = _remote(app, name, taken_back)
     driver = app.drivers[name]
-    snapshot = _copied(state.snapshot)
+    notices = list(state.notices)
+    for _ in range(STATUS_READS):
+        generation = state.generation
+        identity = state.identity
+        snapshot = _copied(state.snapshot)
+        snapshot_at = state.snapshot_at
+        turned_on_by = dict(state.turned_on_by)
+        if state.generation == generation:
+            break
+    else:
+        # Never paired: show neither connection's state. Unknown, never off.
+        generation = state.generation
+        identity = None
+        snapshot = None
+        snapshot_at = None
+        turned_on_by = {}
+        notices.append(
+            f"{name} is reconnecting: its connection changed at each of"
+            f" {STATUS_READS} reads, so its outputs are unknown here; call again"
+        )
+    model, firmware = status_identity(identity)
     outputs = _outputs(app, name, snapshot) if driver.output_bearing else {}
-    turned_on_by = dict(state.turned_on_by)
     observed = None if snapshot is None else snapshot.get("observed_at")
     if not isinstance(observed, (int, float)) or isinstance(observed, bool):
-        observed = state.snapshot_at
+        observed = snapshot_at
     return UnitStatus(
         name=name,
         driver=driver.model,
+        model=model,
+        firmware=firmware,
         connected=state.connected,
         health=state.health,
         health_reason=state.health_reason,
         health_since=state.health_since,
-        generation=state.generation,
+        generation=generation,
         busy=state.busy,
         busy_since=state.busy_since,
         queued=state.queued,
@@ -604,7 +717,7 @@ def _unit_status(
             for channel, live in outputs.items()
             if live == "on" and _timer_off(snapshot, channel)
         ],
-        notices=list(state.notices),
+        notices=notices,
         lease=leases.get(name),
         remote=remote,
         remote_since=remote_since,
@@ -679,7 +792,16 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         for op in operations:
             if op.route in APPROVAL_ROUTES:
                 approvals[op.route] = op  # oldest first, so the newest stays
+    # Each unit's notes for its connection's first result, if no result has carried
+    # them yet: taken last, with no I/O, so nothing between loses them. The same
+    # note on several units is shown once (``_labelled``).
+    notes = _labelled(
+        (name, note)
+        for name in sorted(app.workers)
+        for note in app.workers[name].take_connection_notes()
+    )
     return BenchStatus(
+        notes=notes,
         units=units,
         leases=leases,
         grants=grants,
@@ -1124,6 +1246,26 @@ def _arm_refused(app: App) -> Callable[[SessionInfo], str]:
     return end_the_earlier_grant
 
 
+def _connection_notes(app: App, units: Iterable[str]) -> list[str]:
+    """Each unit's notes pending for its connection's first result, which this takes,
+    labelled with the unit as bench_status labels them (``_labelled``). Taken only
+    as the result or error that carries them is handed to the caller, with nothing
+    between that can fail or wait: notes taken and never shown are lost."""
+    return _labelled(
+        (unit, note)
+        for unit in sorted(units)
+        for note in app.workers[unit].take_connection_notes()
+    )
+
+
+def _notes_first[E: BaseException](error: E, notes: list[str]) -> E:
+    """``error`` with ``notes`` ahead of any it carries, as the worker puts a
+    connection's notes first."""
+    if notes:
+        error.__notes__ = [*notes, *getattr(error, "__notes__", ())]
+    return error
+
+
 async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     app = call.app
     session = call.session
@@ -1150,10 +1292,20 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
         try:
             generations[unit] = await app.workers[unit].ensure_identified()
         except Exception as e:
+            if _reported(e) and not isinstance(e, Cancelled):
+                # The caller is shown this error with its notes, so the earlier
+                # units' pending notes go with it. Any other error reaches the
+                # caller without them, so they stay pending for the next call.
+                _notes_first(e, _connection_notes(app, generations))
             e.add_note(
                 f"bench_arm: {unit} wasn't identified, so nothing was granted; {ENDED}"
             )
             raise
+    # The notes pending for each unit's connection's first result (the 2220/2230
+    # design, §11): an identify item's result is only a generation, so the worker
+    # leaves them pending, and this call's result or refusal carries them. Each is
+    # taken only as it is handed over (``_connection_notes``), so a failure the
+    # server doesn't report, or a cancelled call, leaves them pending.
     try:
         grant = app.arming.grant(
             session.token,
@@ -1170,19 +1322,20 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
             # bench_arm of the session began (each starts with one) and none of its
             # grants was made since. The earlier grant has ended (backlog 1's
             # review, Opus Minor 2).
-            raise Refused(f"bench_arm refused: {e}, and {ENDED}") from e
-        # Not "the earlier grant has ended": a newer bench_arm's may stand.
-        raise Refused(f"bench_arm refused: {e}") from e
+            refused = Refused(f"bench_arm refused: {e}, and {ENDED}")
+        else:
+            # Not "the earlier grant has ended": a newer bench_arm's may stand.
+            refused = Refused(f"bench_arm refused: {e}")
+        raise _notes_first(refused, _connection_notes(app, generations)) from e
     except (ValueError, TypeError) as e:
-        raise Refused(
-            f"bench_arm refused: {e}. Nothing was granted, and {ENDED}"
-        ) from e
+        refused = Refused(f"bench_arm refused: {e}. Nothing was granted, and {ENDED}")
+        raise _notes_first(refused, _connection_notes(app, generations)) from e
     # Nothing awaits from here to the return (final review F10): a cancellation
     # can't land between the grant and the result that carries its ID. A takeover
     # recorded after the grant ends it in on_taken_back.
     left = grant.expires_monotonic - app.monotonic()
     # Public fields only: the Grant itself holds the session's token.
-    return ArmResult(
+    result = ArmResult(
         grant_id=grant.id,
         label=grant.label,
         envelope=grant.envelope,
@@ -1191,6 +1344,8 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
         seconds_left=left,
         expires_at=app.wall() + left,
     )
+    result.notes[:0] = _connection_notes(app, generations)
+    return result
 
 
 # bench_armed_call

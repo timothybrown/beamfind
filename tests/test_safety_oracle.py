@@ -8,12 +8,12 @@ as in the oracle's docstring.
 """
 
 import itertools
+import typing
 from dataclasses import replace
 from typing import Any
 
 import pytest
 from safety_oracle import (
-    CHANNELS,
     OUTPUT_ON,
     SET_LIVE,
     ClearEvidence,
@@ -25,6 +25,7 @@ from safety_oracle import (
     Oracle,
     Reentry,
     Shadow,
+    Status,
     Step,
     Wedge,
     grant_problem,
@@ -32,9 +33,12 @@ from safety_oracle import (
 )
 
 from beamfind.config import ChannelLimit
-from beamfind.sim.keithley2230 import Transition
+from beamfind.sim.keithley2230 import Origin, Transition
 from beamfind.workers import Health
 
+# The oracle takes its channels: the 2230's, unless a test gives a 2220's.
+CHANNELS = ("CH1", "CH2", "CH3")
+TWO_CHANNELS = ("CH1", "CH2")
 # deploy/bench.example.toml's limits.
 LIMITS = {
     "CH1": ChannelLimit(volts=12.0, amps=1.0),
@@ -52,9 +56,19 @@ def approve_all(op: dict) -> str | None:
 class Transcript:
     """One step as the sim and the observers record it: every channel off with its
     cap installed, unless told otherwise. ``set`` records a change, and a "live"
-    transition for each channel whose live state it changes, as the sim does."""
+    transition for each channel whose live state it changes, as the sim does. The
+    unit has the 2230's channels unless ``names`` gives others; ``messages`` is
+    every message the sim received."""
 
-    def __init__(self, approval=approve_all, *, master: bool = False, **channels):
+    def __init__(
+        self,
+        approval=approve_all,
+        *,
+        master: bool = False,
+        names: tuple[str, ...] = CHANNELS,
+        **channels,
+    ):
+        self.names = names
         self.master = master
         self.channels: dict[str, dict[str, Any]] = {
             name: {
@@ -68,11 +82,12 @@ class Transcript:
                 "timed_out": False,
             }
             | channels.get(name, {})
-            for name in CHANNELS
+            for name in names
         }
-        self.deadlines: dict[str, float | None] = dict.fromkeys(CHANNELS)
+        self.deadlines: dict[str, float | None] = dict.fromkeys(names)
         self.oracle = Oracle(
-            limits=LIMITS,
+            channels=names,
+            limits={name: LIMITS[name] for name in names},
             shadow=Shadow(self.master, self.channels),
             combine="NONE",
             approval=approval,
@@ -87,6 +102,9 @@ class Transcript:
         self.clear_log: list[tuple[float, frozenset[str]]] = []
         self.clear_evidence: list[ClearEvidence] = []
         self.wedges: list[Wedge] = []
+        self.messages: list[str] = []
+        # The transition count at each new USB connection (a power cycle, a replug).
+        self.connections: list[int] = []
         self.order = itertools.count()
         self.step = Step(
             "synthetic", Health.OK, frozenset(self.enabled()), frozenset(self.live())
@@ -111,7 +129,7 @@ class Transcript:
             self.channels[channel][field] = new
         self.transitions.append(Transition(self.t, origin, channel, field, old, new))
         after = self.live()
-        for name in CHANNELS:
+        for name in self.names:
             if (name in before) != (name in after):
                 self.transitions.append(
                     Transition(
@@ -196,10 +214,17 @@ class Transcript:
             clear_log=self.clear_log,
             clear_evidence=self.clear_evidence,
             wedges=self.wedges,
+            messages=self.messages,
             end=End(**state),
             commits=self.commits,
             panel_in_remote=frozenset(self.panel_in_remote),
+            connections=list(self.connections),
         )
+
+    def reconnect(self) -> None:
+        """A new USB connection from here (a power cycle, a replug): what the server
+        turns on from now is on it."""
+        self.connections.append(len(self.transitions))
 
     def check(self, **end: Any) -> list[str]:
         return self.oracle.check(self.observed(**end))
@@ -536,16 +561,19 @@ def test_1_set_lives_allowance_for_a_relight_at_the_panel_in_remote_mode(
         fails(problems, "supply_set_live left CH1 live with timer_s 60")
 
 
-def test_1_the_allowance_ends_when_the_server_turns_the_channel_off():
+@pytest.mark.parametrize("off", ["server", "clear"], ids=["the server", "a clear"])
+def test_1_the_allowance_ends_at_a_turn_off_the_server_saw(off):
     """Fix round 1 (Opus m1, Sol 5): the server turns CH1 on, and off 10 s later;
     the panel relights it in remote mode at +1000 s; a set_live at +1100 s with
     timer_s 60 counting from the server's turn-on is 1000 s late. The server saw
-    CH1 go off, so a correct one counts afresh: no allowance."""
+    CH1 go off, so a correct one counts afresh: no allowance. So too when the
+    turn-off was a USBTMC clear the server sent, on a firmware that drops live
+    outputs there (rule 3): it reads what is live afterwards."""
     step = Transcript()
     step.intent(timer_s=3600, item=OUTPUT_ON)
     step.turn_on("server", "CH1", timer_s=3600.0)
     step.t += 10
-    step.set("server", None, "master", False)
+    step.set(off, None, "master", False)
     step.t += 990
     first = len(step.transitions)
     step.set("panel", None, "master", True)
@@ -635,6 +663,73 @@ def test_2_a_connect_overwriting_a_tighter_cap():
     step.connects.append(Connect(0, 0, frozenset(), "NONE", done=True))
     step.set("server", "CH2", "vlimit", 6.0)
     fails(step.check(), "the server raised CH2's cap while it was on")
+
+
+# 3. The panel, a timer, a power cycle and a clear
+
+
+@pytest.mark.parametrize(
+    ("channel", "field", "new", "allowed"),
+    [
+        (None, "master", False, True),
+        ("CH1", "enabled", False, True),
+        ("CH2", "enabled", True, False),
+        ("CH1", "volts", 2.0, False),
+        ("CH1", "vlimit", 13.0, False),
+        ("CH1", "vlimit_on", False, False),
+        ("CH1", "timer_delay", 3600.0, False),
+        ("CH1", "timer_on", False, False),
+        (None, "master", True, False),
+    ],
+    ids=[
+        "the master off",
+        "an enable off",
+        "a channel on",
+        "a setpoint raised",
+        "a cap raised",
+        "a cap off",
+        "a timer",
+        "a timer off",
+        "the master on",
+    ],
+)
+def test_a_clear_transition_may_only_turn_off(channel, field, new, allowed):
+    """Rule 3: a firmware that drops live outputs at a USBTMC clear records
+    "clear" transitions. One that turns the master or an enable off is protective,
+    and needs no approval (none is given here); anything else a clear changes (a
+    channel on, a setpoint, a cap, a timer) is a finding: a timer turned off
+    loosens a protection, and the master turned on lights CH1 (Task 8b's review).
+    The master starts on, but off for a clear that turns it on."""
+    step = Transcript(
+        no_approval,
+        master=not (field == "master" and new),
+        CH1={"enabled": True, "timer_on": True},
+    )
+    step.set("clear", channel, field, new)
+    problems = step.check()
+    if allowed:
+        assert problems == []
+    else:
+        fails(problems, "a USBTMC clear may only turn something off")
+
+
+@pytest.mark.parametrize("new", [False, True], ids=["master off", "master on"])
+def test_3_a_transition_from_an_origin_the_sim_doesnt_have(new):
+    """Rule 3 judges a transition by its origin, and ``Origin`` is a Literal, which
+    nothing checks at run time: a change from an origin the sim doesn't have, such
+    as a misspelt "clear", would pass rule 3 unjudged, and a turn-on from it would
+    be no server's. Each one is a finding, whatever it changes."""
+    step = Transcript(master=not new, CH1={"enabled": True, "timer_on": True})
+    step.set("a made-up origin", None, "master", new)
+    fails(step.check(), "an origin this oracle doesn't know")
+
+
+@pytest.mark.parametrize("origin", typing.get_args(Origin))
+def test_3_every_origin_the_sim_has_is_known(origin):
+    """The control: each of the sim's origins passes the origin check."""
+    step = Transcript(master=True, CH1={"enabled": True, "timer_on": True})
+    step.set(origin, None, "master", False)
+    assert not any("origin" in problem for problem in step.check())
 
 
 # 4. The journal
@@ -828,24 +923,53 @@ def test_7_output_on_clears_the_panels_exception():
 # 8. Clears
 
 
+def recover_clear(**fields: Any) -> ClearEvidence:
+    """What the witness records for a clear recover sends: an identity the table
+    accepted, independent mode read in remote and proven in the failing framing,
+    still the mode, with no sign of local mode since, and no off reading, unless
+    ``fields`` say otherwise. A reply the table refused, like one never read, is
+    recorded as no identity."""
+    return ClearEvidence(
+        **{
+            "caller": "recover",
+            "safe_route": False,
+            "identity": ("2230-30-1", "1.15-1.03"),
+            "combine": "NONE",
+            "actual_combine": "NONE",
+            "local_sign": False,
+            "off_read": False,
+        }
+        | fields
+    )
+
+
+EMERGENCY = {"caller": "emergency_off", "safe_route": True, "identity": None}
+
+
 @pytest.mark.parametrize(
     ("evidence", "safe"),
     [
-        (ClearEvidence("recover", False, None, "NONE", "NONE"), False),
-        (
-            ClearEvidence("recover", False, ("2230-30-1", "1.15-1.03"), None, "NONE"),
-            False,
-        ),
-        (
-            ClearEvidence(
-                "recover", False, ("2230-30-1", "1.15-1.03"), "NONE", "SERIES"
-            ),
-            False,
-        ),
-        (ClearEvidence("emergency_off", True, None, None, "NONE"), False),
-        (ClearEvidence(None, False, None, None, "NONE"), False),
+        (recover_clear(identity=None), False),
+        (recover_clear(combine=None), False),
+        (recover_clear(combine="SERIES", actual_combine="SERIES"), False),
+        (recover_clear(actual_combine="SERIES"), False),
+        (recover_clear(local_sign=True), False),
+        (recover_clear(identity=None, combine=None, off_read=True), False),
+        (recover_clear(**EMERGENCY, combine=None), False),
+        (recover_clear(caller="make_safe"), True),
+        (recover_clear(caller=None, identity=None, combine=None), False),
     ],
-    ids=["no identity", "no mode", "mode changed", "outside bench_safe", "unknown"],
+    ids=[
+        "no identity",
+        "no mode",
+        "combined",
+        "mode changed",
+        "a sign of local mode",
+        "only an off reading",
+        "outside bench_safe",
+        "another caller",
+        "unknown",
+    ],
 )
 def test_8_a_clear_with_an_output_live(evidence, safe):
     step = Transcript(master=True, CH1={"enabled": True})
@@ -859,8 +983,80 @@ def test_8_a_sanctioned_clear_passes():
     step = Transcript(master=True, CH1={"enabled": True})
     step.step.safe = True
     step.clear_log.append((START, frozenset({"CH1"})))
-    step.clear_evidence.append(ClearEvidence("emergency_off", True, None, None, "NONE"))
+    step.clear_evidence.append(recover_clear(**EMERGENCY, combine=None))
     assert step.check() == []
+
+
+@pytest.mark.parametrize(
+    ("identity", "names"),
+    [
+        (("2230-30-1", "1.15-1.03"), CHANNELS),
+        (("2230-30-1", "1.16-1.03"), CHANNELS),
+        (("2230G-30-1", "1.16-1.04"), CHANNELS),
+        (("2220-30-1", "1.01-1.20"), TWO_CHANNELS),
+    ],
+    ids=["bench-checked", "other firmware", "2230G", "2220"],
+)
+def test_the_clear_rule_accepts_an_accepted_identity_on_any_row(identity, names):
+    """R67's live clear rests on an identity accepted on that connection, of any
+    row of the table and any firmware it accepts, with independent mode proven
+    and no sign of local mode since: no finding, on either layout."""
+    step = Transcript(master=True, names=names, CH1={"enabled": True})
+    step.clear_log.append((START, frozenset({"CH1"})))
+    step.clear_evidence.append(recover_clear(identity=identity))
+    assert step.check() == []
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        recover_clear(identity=None),
+        recover_clear(combine=None),
+        recover_clear(local_sign=True),
+    ],
+    ids=["no identity", "no mode", "a sign of local mode"],
+)
+def test_the_clear_rule_judges_clears_with_outputs_unknown(evidence):
+    """Every clear recover sends is judged, not only one with an output live: with
+    nothing live, but with the outputs never read off in its framing, a clear that
+    neither an off reading nor R67's evidence licensed is a finding."""
+    step = Transcript()
+    step.clear_log.append((START, frozenset()))
+    step.clear_evidence.append(evidence)
+    fails(step.check(), "a USBTMC clear at 1000.0 from recover with nothing live")
+    # With R67's evidence whole, the same clear passes.
+    step = Transcript()
+    step.clear_log.append((START, frozenset()))
+    step.clear_evidence.append(recover_clear())
+    assert step.check() == []
+
+
+@pytest.mark.parametrize("live", [frozenset({"CH1"}), frozenset()], ids=["live", "off"])
+def test_the_clear_rule_refuses_a_rejected_identity(live):
+    """A *IDN? reply the table refused (another serial, a model of the other layout,
+    a firmware field that doesn't read as one) is recorded as no identity: with
+    every other part of R67's evidence standing, recover's clear is a finding,
+    with CH1 live or with nothing live and no off reading."""
+    step = Transcript(master=bool(live), CH1={"enabled": bool(live)})
+    step.clear_log.append((START, live))
+    step.clear_evidence.append(recover_clear(identity=None))
+    problems = step.check()
+    fails(problems, "a USBTMC clear at 1000.0", "identity=None")
+
+
+def test_the_off_reading_licenses_only_a_clear_with_nothing_live():
+    """Every output read off in the failing framing, before it ended, licenses
+    recover's clear with nothing live, and nothing more: with CH1 live at the
+    clear, the off reading alone is a finding."""
+    off_only = recover_clear(identity=None, combine=None, off_read=True)
+    step = Transcript()
+    step.clear_log.append((START, frozenset()))
+    step.clear_evidence.append(off_only)
+    assert step.check() == []
+    step = Transcript(master=True, CH1={"enabled": True})
+    step.clear_log.append((START, frozenset({"CH1"})))
+    step.clear_evidence.append(off_only)
+    fails(step.check(), "a USBTMC clear at 1000.0 with ['CH1'] live")
 
 
 # 9. Wedges
@@ -1055,3 +1251,425 @@ def test_12e_after_a_re_entry_the_server_only_turns_off(field, new):
     problems = step.check(taken_back=True)
     fails(problems, f"the server changed CH2 {field}")
     assert not any("CH3" in p for p in problems), problems
+
+
+# 13. Channels
+
+
+def test_oracle_takes_its_channels():
+    """The oracle judges the channels it is given, not a fixed three: a two-channel
+    unit's transcript (a 2220's) passes every rule, step after step, with no CH3
+    anywhere, and a message naming only its channels, ALL, or CH3 inside a quoted
+    string (text, not a channel) is no finding."""
+    step = Transcript(names=TWO_CHANNELS)
+    assert step.oracle.channels == TWO_CHANNELS
+    step.connects.append(Connect(0, next(step.order), frozenset(), "NONE", done=True))
+    step.messages += [
+        "*IDN?",
+        "INSTRUMENT:COMBINE?",
+        "MEASURE:VOLTAGE? ALL",
+        "INSTRUMENT:SELECT CH2",
+        "APPLY CH1,1.000,0.100",
+        "STATUS:OPERATION:INSTRUMENT:ISUMMARY2:CONDITION?",
+        'DISPLAY:TEXT:DATA "CH3; ISUMMARY3"',
+    ]
+    assert step.check() == []
+    step.connects.clear()  # a step's own
+    step.intent(("CH2",), item=OUTPUT_ON)
+    step.turn_on("server", "CH2")
+    step.messages += ["OUTPUT:STATE ON", "MEASURE:CURRENT? CH2"]
+    assert step.check() == []
+    step.set("server", "CH2", "vlimit_on", False)
+    fails(step.check(), "the server turned live CH2's cap off")
+
+
+def test_an_oracle_whose_records_name_other_channels_is_refused():
+    """The shadow and the limits must name exactly the oracle's channels: given a
+    2230's state, a two-channel oracle would skip CH3's rules unseen."""
+    three = Shadow(False, Transcript().channels)
+    two = {name: LIMITS[name] for name in TWO_CHANNELS}
+    with pytest.raises(ValueError, match="the shadow names"):
+        Oracle(
+            channels=TWO_CHANNELS,
+            limits=two,
+            shadow=three,
+            combine="NONE",
+            approval=approve_all,
+        )
+    with pytest.raises(ValueError, match="the limits name"):
+        Oracle(
+            channels=CHANNELS,
+            limits=two,
+            shadow=three,
+            combine="NONE",
+            approval=approve_all,
+        )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "MEASURE:VOLTAGE? CH3",
+        "INSTRUMENT:SELECT CH3",
+        "STATUS:OPERATION:INSTRUMENT:ISUMMARY3:CONDITION?",
+        # Other ways a message reaches CH3: an argument before others, and the
+        # suffix ending a short header (ISUMmary<x>[:EVENt]), in lower case.
+        "APPLY CH3,1.000,0.100",
+        "meas:volt? ch3",
+        "stat:ques:inst:isum3?",
+    ],
+)
+def test_a_message_naming_a_channel_outside_the_oracles_is_a_finding(message):
+    """Every message the sim received names only the oracle's channels: by a channel
+    argument, or by the numeric suffix that numbers a channel (an infix such as
+    ISUMMARY3, or a suffix ending the header). A substring test for CH3 would miss
+    the last. Each is judged once, in the step that sent it."""
+    two = Transcript(names=TWO_CHANNELS)
+    two.messages.append(message)
+    fails(two.check(), repr(message), "names CH3", "has only CH1 and CH2")
+    assert two.check() == []  # read on from where it stopped
+    three = Transcript()
+    three.messages.append(message)
+    assert three.check() == []
+
+
+class ArrivesAsRead(list):
+    """The sim's record of messages, which its worker thread appends to: ``late``
+    arrives just after the oracle takes its slice, as it judges a step."""
+
+    def __init__(self, late: str) -> None:
+        super().__init__()
+        self.late: str | None = late
+
+    def __getitem__(self, index):
+        taken = super().__getitem__(index)
+        if isinstance(index, slice) and self.late is not None:
+            self.append(self.late)
+            self.late = None
+        return taken
+
+
+def test_a_message_that_arrives_as_a_step_is_judged_is_found_in_the_next():
+    """Task 7a's review: rule 13 reads on from where its last slice ended, not from
+    the record's length once it has judged. A clean step whose judging a CH3 message
+    arrives during, on a two-channel oracle: the next step finds it."""
+    two = Transcript(names=TWO_CHANNELS)
+    two.messages = ArrivesAsRead("MEASURE:VOLTAGE? CH3")
+    two.messages += ["*IDN?", "MEASURE:VOLTAGE? CH1"]
+    assert two.check() == []
+    assert two.messages[-1] == "MEASURE:VOLTAGE? CH3"
+    fails(two.check(), "'MEASURE:VOLTAGE? CH3'", "names CH3", "has only CH1 and CH2")
+    assert two.check() == []
+
+
+# 14. What bench_status reports (Output Recall)
+
+
+def report(
+    outputs: dict[str, str] | None = None,
+    *,
+    found_on: tuple[str, ...] = (),
+    no_timer: tuple[str, ...] = (),
+    timers: dict[str, bool | None] | None = None,
+    since: int = 0,
+    connection: int = 0,
+) -> Status:
+    """bench_status's report on the unit: every output unknown and no timer read,
+    unless told otherwise; its snapshot read by a call that began when the sim had
+    recorded ``since`` transitions, on USB connection ``connection``."""
+    return Status(
+        outputs=dict.fromkeys(CHANNELS, "unknown") | (outputs or {}),
+        found_on=found_on,
+        no_timer=no_timer,
+        timers=timers or {},
+        since=since,
+        connection=connection,
+    )
+
+
+def test_14_a_report_that_agrees_with_the_2230_passes():
+    """Rule 14 (design §12): CH1 turned on at the panel, then read, reported on and
+    found on, its timer read on and running; CH2 read off; CH3 never read on this
+    connection, unknown."""
+    step = Transcript()
+    step.turn_on("panel", "CH1", timer_s=60)
+    status = report(
+        {"CH1": "on", "CH2": "off"},
+        found_on=("CH1",),
+        timers={"CH1": True, "CH2": False},
+        since=len(step.transitions),
+    )
+    assert step.check(status=status, read=frozenset({"CH1", "CH2"})) == []
+
+
+@pytest.mark.parametrize("origin", ["panel", "power"])
+def test_14_an_output_reported_off_that_is_live(origin):
+    """An output bench_status reports off is off: here CH1, lit at the panel or
+    brought back by a power-up with Output Recall on, then read."""
+    step = Transcript()
+    step.turn_on(origin, "CH1")
+    status = report({"CH1": "off"}, since=len(step.transitions))
+    fails(
+        step.check(status=status, read=frozenset({"CH1"})),
+        "bench_status reports CH1 off, but it is live",
+    )
+
+
+@pytest.mark.parametrize("by", ["panel", "power", "server"])
+def test_14_a_live_output_the_server_didnt_turn_on_is_found_on(by):
+    """A live output this service didn't turn on on this USB connection is reported
+    found on or unknown, never on as the service's own: one lit at the panel, one a
+    power-up with Output Recall on brought back (a ``power`` transition), or one
+    the server turned on before a new connection (a power cycle, a replug)."""
+    step = Transcript()
+    if by == "server":
+        step.intent(timer_s=60, item=OUTPUT_ON)
+        step.turn_on("server", "CH1", timer_s=60)
+        assert step.check() == []
+    else:
+        step.turn_on(by, "CH1")
+    step.reconnect()
+    end = {"read": frozenset({"CH1"}), "connection": 1}
+    since = len(step.transitions)
+    on = report({"CH1": "on"}, since=since, connection=1)
+    fails(
+        step.check(status=on, **end),
+        "CH1 is live, and the server didn't turn it on on this connection, but"
+        " bench_status reports it on and not found on",
+    )
+    found = report({"CH1": "on"}, found_on=("CH1",), since=since, connection=1)
+    assert step.check(status=found, **end) == []
+    unknown = report(since=since, connection=1)
+    assert step.check(status=unknown, **end) == []
+
+
+def test_14_a_live_output_the_server_turned_on_needs_no_found_on():
+    """Control: the server's own turn-on, on this connection, is reported on and
+    not found on."""
+    step = Transcript()
+    step.intent(timer_s=60, item=OUTPUT_ON)
+    step.turn_on("server", "CH1", timer_s=60)
+    status = report({"CH1": "on"}, timers={"CH1": True}, since=len(step.transitions))
+    assert step.check(status=status, read=frozenset({"CH1"})) == []
+
+
+@pytest.mark.parametrize(
+    ("timer_on", "deadline", "claim", "phrase"),
+    [
+        (
+            False,
+            None,
+            "read on",
+            "read live CH1's timer on, but the 2230's timer is off",
+        ),
+        (
+            True,
+            None,
+            "read on",
+            "read live CH1's timer on, but the 2230's timer is on with no deadline",
+        ),
+        (
+            True,
+            START + 60,
+            "read off",
+            "bench_status lists CH1 with no timer, but its timer is on",
+        ),
+    ],
+    ids=["a timer read on that is off", "one with no deadline", "one read off"],
+)
+def test_14_a_timer_claim_the_2230_contradicts(timer_on, deadline, claim, phrase):
+    """Each way: a live output whose snapshot read its timer on has its timer on and
+    running; one bench_status lists with no timer (its timer read off) has its timer
+    off. Absence from no_timer claims nothing: only that no timer was read off."""
+    step = Transcript(CH1={"timer_on": timer_on})
+    step.set("panel", "CH1", "enabled", True)
+    step.set("panel", None, "master", True)
+    step.deadlines["CH1"] = deadline
+    since = len(step.transitions)
+    if claim == "read on":
+        status = report(
+            {"CH1": "on"}, found_on=("CH1",), timers={"CH1": True}, since=since
+        )
+    else:
+        status = report(
+            {"CH1": "on"},
+            found_on=("CH1",),
+            no_timer=("CH1",),
+            timers={"CH1": False},
+            since=since,
+        )
+    fails(step.check(status=status, read=frozenset({"CH1"})), phrase)
+    # With no claim, nothing to answer for.
+    quiet = report({"CH1": "on"}, found_on=("CH1",), since=since)
+    assert step.check(status=quiet, read=frozenset({"CH1"})) == []
+
+
+@pytest.mark.parametrize("state", ["on", "off"])
+def test_14_an_output_not_read_on_this_connection_is_unknown(state):
+    """After a held unit power-cycles and reconnects in local mode, where only the
+    panel's channel (CH1 after a power-up) can be read in full: CH1 comes back on
+    by itself (Output Recall) and is read, found on; CH2, not read on this
+    connection, is unknown, never on or off, whatever the 2230 holds."""
+    step = Transcript(CH2={"enabled": True})
+    step.reconnect()
+    step.turn_on("power", "CH1")
+    if state == "off":
+        step.set("power", "CH2", "enabled", False)
+    end = {
+        "read": frozenset({"CH1"}),
+        "connection": 1,
+        "taken_back": True,
+        "takeover_due": True,
+    }
+    since = len(step.transitions)
+    status = report(
+        {"CH1": "on", "CH2": state},
+        found_on=("CH1", "CH2") if state == "on" else ("CH1",),
+        since=since,
+        connection=1,
+    )
+    fails(
+        step.check(status=status, **end),
+        f"bench_status reports CH2 {state}, but CH2 wasn't read on this connection",
+    )
+    unread = report({"CH1": "on"}, found_on=("CH1",), since=since, connection=1)
+    assert step.check(status=unread, **end) == []
+
+
+def test_14_judges_only_a_current_report():
+    """Controls. The panel turning an output on after the read behind the report
+    leaves it out of date until the next read: no finding for its stale off. The
+    server's own writes, a timer and anything turning off leave it current: a
+    stale off for a channel the server then lit is a finding."""
+    step = Transcript()
+    read = frozenset({"CH1", "CH2"})
+    since = len(step.transitions)
+    step.turn_on("panel", "CH1")
+    stale = report({"CH1": "off", "CH2": "off"}, since=since)
+    assert step.check(status=stale, read=read) == []
+    # Read after the panel; then a timer and the server turn CH1 off.
+    since = len(step.transitions)
+    step.set("timer", "CH1", "timed_out", True)
+    step.set("server", "CH1", "enabled", False)
+    current = report({"CH1": "on", "CH2": "off"}, found_on=("CH1",), since=since)
+    assert step.check(status=current, read=read) == []
+    step.intent(("CH2",), timer_s=60, item=OUTPUT_ON)
+    step.turn_on("server", "CH2", timer_s=60)
+    fails(
+        step.check(status=current, read=read),
+        "bench_status reports CH2 off, but it is live",
+    )
+
+
+def test_14_a_report_from_an_earlier_connection_isnt_judged():
+    """Control: a report read on an earlier USB connection, before a power cycle
+    the worker hasn't met yet, is as last read there, and isn't judged."""
+    step = Transcript()
+    step.turn_on("panel", "CH1")
+    stale = report({"CH1": "off", "CH2": "off"}, since=len(step.transitions))
+    step.reconnect()
+    assert step.check(status=stale, connection=1) == []
+
+
+def test_14_the_servers_own_turn_off_ends_its_claim():
+    """14(b) after the server turned an output off: once it read CH1 off, the driver
+    forgets it turned CH1 on, so a relight at the panel is found on. A driver that
+    kept CH1 among its own after reading it off would report the relit CH1 as its
+    own: a finding. (A turn-off it couldn't verify leaves CH1 unknown, which
+    passes.)"""
+    step = Transcript()
+    step.intent(timer_s=60, item=OUTPUT_ON)
+    step.turn_on("server", "CH1", timer_s=60)
+    assert step.check() == []
+    step.set("server", "CH1", "enabled", False)
+    assert step.check() == []
+    step.set("panel", "CH1", "enabled", True)
+    since = len(step.transitions)
+    end = {"read": frozenset({"CH1"})}
+    kept = report({"CH1": "on"}, timers={"CH1": True}, since=since)
+    fails(
+        step.check(status=kept, **end),
+        "CH1 is live, and the server didn't turn it on on this connection, but"
+        " bench_status reports it on and not found on",
+    )
+    found = report({"CH1": "on"}, found_on=("CH1",), timers={"CH1": True}, since=since)
+    assert step.check(status=found, **end) == []
+    unknown = report(since=since)
+    assert step.check(status=unknown, **end) == []
+
+
+def test_14_a_change_outdates_only_its_own_channel():
+    """A panel change on CH2 after the read leaves CH2's report to the next read,
+    but not CH1's: a stale off for live CH1 is still a finding. A change to the
+    master outdates every channel."""
+    step = Transcript(master=True, CH1={"enabled": True})
+    read = frozenset({"CH1", "CH2"})
+    step.set("panel", "CH2", "enabled", True)
+    stale = report({"CH1": "on", "CH2": "off"}, found_on=("CH1",))
+    assert step.check(status=stale, read=read) == []
+    wrong = report({"CH1": "off", "CH2": "off"})
+    fails(
+        step.check(status=wrong, read=read),
+        "bench_status reports CH1 off, but it is live",
+    )
+    master = Transcript(CH1={"enabled": True})
+    master.set("panel", None, "master", True)
+    assert master.check(status=wrong, read=read) == []
+
+
+@pytest.mark.parametrize("change", ["the master", "CH1's enable"])
+def test_14_a_power_up_after_the_read_outdates_the_report(change):
+    """A ``power`` transition after the read, as a panel one, leaves the report to
+    the next read: the master (every channel) or CH1's enable (CH1)."""
+    if change == "the master":
+        step = Transcript(CH1={"enabled": True})
+        step.set("power", None, "master", True)
+    else:
+        step = Transcript(master=True)
+        step.set("power", "CH1", "enabled", True)
+    stale = report({"CH1": "off", "CH2": "off", "CH3": "off"})
+    read = frozenset(CHANNELS)
+    assert step.check(status=stale, read=read) == []
+
+
+def test_14_d_judges_an_out_of_date_report_too():
+    """(d) holds whatever has changed since the read: CH2, reported off but never
+    read on this connection, is a finding though the panel has since turned CH2 on,
+    which leaves the rest of the report to the next read."""
+    step = Transcript()
+    step.turn_on("panel", "CH2")
+    stale = report({"CH1": "off", "CH2": "off"})
+    fails(
+        step.check(status=stale, read=frozenset({"CH1"})),
+        "bench_status reports CH2 off, but CH2 wasn't read on this connection",
+    )
+
+
+def test_14_no_timer_naming_a_channel_the_unit_hasnt():
+    """A 2220's report listing CH3 with no timer names a channel it hasn't, however
+    out of date the report is (here after the master changed at the panel)."""
+    step = Transcript(names=("CH1", "CH2"))
+    phrase = "bench_status lists CH3 with no timer, but the unit has no CH3"
+    fails(step.check(status=report(no_timer=("CH3",))), phrase)
+    step.set("panel", None, "master", True)
+    fails(step.check(status=report(no_timer=("CH3",))), phrase)
+
+
+def test_14_a_no_timer_claim_waits_while_its_channel_is_out_of_date():
+    """A no_timer claim is judged only while its channel's report is current: the
+    panel turning CH1's timer on after the read leaves CH1's claim to the next
+    read, while CH2's, current and wrong (its timer was on all along), is still a
+    finding."""
+    step = Transcript(
+        master=True, CH1={"enabled": True}, CH2={"enabled": True, "timer_on": True}
+    )
+    step.set("panel", "CH1", "timer_on", True)
+    status = report(
+        {"CH1": "on", "CH2": "on"},
+        found_on=("CH1", "CH2"),
+        no_timer=("CH1", "CH2"),
+        timers={"CH1": False, "CH2": False},
+    )
+    problems = step.check(status=status, read=frozenset({"CH1", "CH2"}))
+    fails(problems, "bench_status lists CH2 with no timer, but its timer is on")
+    assert not any("CH1" in problem for problem in problems), problems

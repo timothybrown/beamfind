@@ -18,6 +18,7 @@ import asyncio
 import contextvars
 import dataclasses
 import math
+import re
 import threading
 import time
 import uuid
@@ -38,18 +39,23 @@ from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.instruments.base import (
     CallContext,
     Driver,
+    ModelRow,
     ToolError,
     ToolInput,
     ToolResult,
     ToolSpec,
     tool,
 )
-from beamfind.instruments.keithley2230 import ConfigureResult, Keithley2230
+from beamfind.instruments.keithley2230 import (
+    OUTPUT_RECALL_NOTE,
+    ConfigureResult,
+    Keithley2230,
+)
 from beamfind.journal import Journal, public_id
 from beamfind.leases import LeaseHeld
 from beamfind.registry import Registry
 from beamfind.server import INSTRUCTIONS, build_server, current_session
-from beamfind.sim.keithley2230 import Sim2230
+from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.workers import (
@@ -451,6 +457,18 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session)
 
 def test_instructions_length():
     assert len(INSTRUCTIONS) < 4096
+
+
+async def test_tool_descriptions_name_the_family(app, session):
+    async with connected(app, "legacy", session) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    single_model = re.compile(r"\b(?:the|a) (?:Keithley )?2230\b", re.IGNORECASE)
+    assert not [
+        name
+        for name, tool in tools.items()
+        if single_model.search(tool.description or "")
+    ]
+    assert "Keithley 2220/2230" in tools["supply_status"].description
 
 
 def test_instructions_name_no_particular_machine():
@@ -1184,6 +1202,242 @@ async def test_an_unset_session_is_an_internal_error(app, session):
 # The App's units and connections
 
 
+@pytest.mark.parametrize("route", ["prompt", "arming"])
+async def test_an_approved_output_on_does_not_reopen_after_a_replug(
+    route, app, session, clock, monkeypatch
+):
+    sim = app.sims["supply"]
+    worker = app.workers["supply"]
+    open_transport = worker._open_transport
+    opens = []
+
+    def record_open():
+        opens.append(sim.connection)
+        return open_transport()
+
+    monkeypatch.setattr(worker, "_open_transport", record_open)
+    arguments = {
+        "channels": ["CH1"],
+        "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
+        "timer_s": 60,
+    }
+    async with connected(app, "legacy", session) as c:
+        configured = await c.call_tool(
+            "supply_configure", {"channels": arguments["expect"]}
+        )
+        assert not configured.is_error, text(configured)
+        tool = "supply_output_on"
+        if route == "arming":
+            grant = await c.call_tool(
+                "bench_arm",
+                {
+                    "envelope": {"supply": {"CH1": {"volts": 5.0, "amps": 0.5}}},
+                    "minutes": 10,
+                    "label": "replug test",
+                },
+            )
+            assert not grant.is_error, text(grant)
+            arguments = {"tool": tool, "arguments": arguments}
+            tool = "bench_armed_call"
+        generation = worker.state.generation
+        clock.sleep(SAVE_DELAY_S + 0.5)  # the settings saved: the delay isn't the point
+        sim.power_cycle()
+        mark = len(sim.received)
+
+        result = await c.call_tool(tool, arguments)
+
+        assert opens == []
+        assert result.is_error
+        assert "device was replugged" in text(result)
+        assert worker.state.generation == generation
+        assert sim.received[mark:] == []
+        assert sim.master is False
+        assert app.journal.operations() == []
+        status = await c.call_tool("supply_status")
+        assert not status.is_error, text(status)
+        assert opens == [sim.connection]
+        assert worker.state.generation == generation + 1
+        assert sim.received[mark] == "*IDN?"
+
+
+ARM_CH1 = {
+    "envelope": {"supply": {"CH1": {"volts": 5.0, "amps": 0.5}}},
+    "minutes": 10,
+    "label": "first call",
+}
+
+
+def recall_notes(notes: list[str]) -> list[str]:
+    return [note for note in notes if OUTPUT_RECALL_NOTE in note]
+
+
+async def test_a_first_bench_arm_carries_the_connection_notes(app, session):
+    """The connection's notes go in the first result that reaches Claude for the
+    unit after it's identified, whichever tool that is (the 2220/2230 design,
+    §11). After a start that can be bench_arm, whose identify item returns only a
+    generation, so bench_arm takes them itself, first and labelled with the unit
+    as bench_status does; the next result doesn't repeat them."""
+    async with connected(app, "legacy", session) as c:
+        arm = await c.call_tool("bench_arm", ARM_CH1)
+        assert not arm.is_error, text(arm)
+        status = await c.call_tool("supply_status", {})
+    assert not status.is_error, text(status)
+    notes = arm.structured_content["notes"]
+    assert notes[0] == f"supply: {OUTPUT_RECALL_NOTE}", notes
+    assert recall_notes(notes) == notes[:1]
+    assert recall_notes(status.structured_content["notes"]) == []
+
+
+async def test_a_bench_arm_refused_after_identify_carries_the_connection_notes(
+    app, session, monkeypatch
+):
+    """A refusal is a result that reaches Claude too: one raised once the unit is
+    identified carries the notes it took, once."""
+
+    def refuse(*args, **kwargs):
+        raise ValueError("a refusal for the test")
+
+    monkeypatch.setattr(app.arming, "grant", refuse)
+    async with connected(app, "legacy", session) as c:
+        arm = await c.call_tool("bench_arm", ARM_CH1)
+        status = await c.call_tool("supply_status", {})
+    assert arm.is_error
+    assert text(arm).startswith("bench_arm refused: a refusal for the test")
+    assert text(arm).count(OUTPUT_RECALL_NOTE) == 1
+    assert not status.is_error, text(status)
+    assert recall_notes(status.structured_content["notes"]) == []
+
+
+async def test_a_bench_arm_whose_later_unit_fails_carries_the_earlier_notes(
+    tmp_path, clock, session, monkeypatch
+):
+    """bench_arm identifies its units in name order. When psb can't be identified,
+    the refusal carries the notes of psa, identified before it."""
+    built = two_supplies(tmp_path, clock)
+
+    async def unavailable():
+        raise Refused("psb can't take the call now")
+
+    async with running(built, session):
+        await settle(built)
+        monkeypatch.setattr(built.workers["psb"], "ensure_identified", unavailable)
+        async with connected(built, "legacy", session) as c:
+            arm = await c.call_tool(
+                "bench_arm",
+                {
+                    "envelope": {
+                        unit: {"CH1": {"volts": 5.0, "amps": 0.5}}
+                        for unit in ("psa", "psb")
+                    },
+                    "minutes": 10,
+                    "label": "two units",
+                },
+            )
+            status = await c.call_tool("psa_status", {})
+    assert arm.is_error
+    assert text(arm).startswith("psb can't take the call now")
+    assert text(arm).count(f"psa: {OUTPUT_RECALL_NOTE}") == 1
+    assert "bench_arm: psb wasn't identified" in text(arm)
+    assert not status.is_error, text(status)
+    assert recall_notes(status.structured_content["notes"]) == []
+    assert recall_notes(built.workers["psb"].take_connection_notes()) != []
+
+
+async def test_a_bench_arm_internal_identify_failure_leaves_the_notes_pending(
+    tmp_path, clock, session, monkeypatch
+):
+    """An error the server doesn't report reaches the caller as an internal error,
+    without its notes. So when psb's identify fails that way, psa's notes, which
+    no caller has seen, stay pending, and the next call shows them (Sol's
+    re-review of the fix wave)."""
+    built = two_supplies(tmp_path, clock)
+
+    async def failed():
+        raise RuntimeError("unexpected identify failure")
+
+    async with running(built, session):
+        await settle(built)
+        monkeypatch.setattr(built.workers["psb"], "ensure_identified", failed)
+        async with connected(built, "legacy", session) as c:
+            arm = await c.call_tool(
+                "bench_arm",
+                {
+                    "envelope": {
+                        unit: {"CH1": {"volts": 5.0, "amps": 0.5}}
+                        for unit in ("psa", "psb")
+                    },
+                    "minutes": 10,
+                    "label": "two units",
+                },
+            )
+            status = await c.call_tool("psa_status", {})
+    assert arm.is_error
+    assert text(arm).startswith(INTERNAL)
+    assert "unexpected identify failure" not in text(arm)
+    assert not status.is_error, text(status)
+    assert recall_notes(status.structured_content["notes"]) == [OUTPUT_RECALL_NOTE]
+
+
+async def test_a_bench_arm_whose_grant_fails_internally_leaves_the_notes_pending(
+    app, session, monkeypatch
+):
+    """The same for a failure in the grant itself that the server doesn't report:
+    the notes stay pending for the next call."""
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("unexpected grant failure")
+
+    monkeypatch.setattr(app.arming, "grant", broken)
+    async with connected(app, "legacy", session) as c:
+        arm = await c.call_tool("bench_arm", ARM_CH1)
+        status = await c.call_tool("supply_status", {})
+    assert arm.is_error
+    assert text(arm).startswith(INTERNAL)
+    assert not status.is_error, text(status)
+    assert recall_notes(status.structured_content["notes"]) == [OUTPUT_RECALL_NOTE]
+
+
+async def test_arm_text_keeps_the_grant_id_with_many_connection_notes(
+    tmp_path, clock, session, unit_config
+):
+    """The text beside bench_arm's result is cut at its bound, and a first arm over
+    many supplies, each on firmware the bench didn't check, carries a long note
+    for each. The grant's ID, which bench_armed_call needs, survives the cut
+    however many notes there are (Sol's re-review of the fix wave)."""
+    names = [f"supply{index}" for index in range(9)]
+    built = App(
+        BenchConfig(
+            units={name: unit_config(name=name) for name in names},
+            state_dir=tmp_path,
+        ),
+        simulate=True,
+        sims={
+            name: Sim2230(firmware=f"2.{index:02d}-1.03", clock=clock.monotonic)
+            for index, name in enumerate(names)
+        },
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        async with connected(built, "legacy", session) as c:
+            result = await c.call_tool(
+                "bench_arm",
+                {
+                    "envelope": {
+                        name: {"CH1": {"volts": 5.0, "amps": 0.5}} for name in names
+                    },
+                    "minutes": 10,
+                    "label": "several supplies",
+                },
+            )
+    assert not result.is_error, text(result)
+    assert len(result.structured_content["notes"]) > len(names)  # each its own
+    assert result.structured_content["grant_id"] in text(result), (
+        "connection notes pushed grant_id out of the arm text summary"
+    )
+
+
 @pytest.mark.parametrize("mode", MODES)
 async def test_generation_change_revokes_unit_grants(mode, app, session):
     worker = app.workers["supply"]
@@ -1500,12 +1754,16 @@ class Loady(Driver):
     """A driver whose status tool asks to be loaded upfront."""
 
     model = "loady"
-    idn_maker = "Keithley instruments"
-    idn_model = "2230-30-1"
-    firmware = frozenset({"1.15-1.03"})
+    models = (
+        ModelRow(
+            "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
+        ),
+    )
     vid = "05e6"
-    pid = "2230"
     catalog_file = "keithley2230.json"
+    family_label = Keithley2230.family_label
+    checked_text = Keithley2230.checked_text
+    untested_sentence = Keithley2230.untested_sentence
     predicates = Keithley2230.predicates
 
     @tool(name="status", title="Status", effect=Effect.PASSIVE, always_load=True)

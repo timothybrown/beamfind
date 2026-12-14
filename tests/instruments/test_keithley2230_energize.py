@@ -84,9 +84,9 @@ async def ready(make_rig, **sim_options):
     return rig
 
 
-async def ready_two(make_rig):
+async def ready_two(make_rig, **options):
     """``ready``, with CH2 at 3 V and 0.05 A too (TWO)."""
-    rig = await ready(make_rig)
+    rig = await ready(make_rig, **options)
     rig.sim.panel_set("CH2", volts=3, amps=0.05)
     return rig
 
@@ -198,7 +198,87 @@ def test_output_on_without_timer_s_is_a_validation_error(unit_config):
         specs["supply_output_on"].input_model.model_validate(args)
 
 
+# Channels the model lacks (Task 6; the 2220/2230 design, §8)
+
+ON_CH1 = {"CH1": {"volts": 5.0, "amps": 0.2}}
+AS_IS = {"volts": 1.0, "amps": 0.1}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("configure", {"channels": {"CH3": {"volts": 1.0}}}),
+        ("configure", {"channels": {"CH1": {"volts": 1.0}, "CH3": {"amps": 0.1}}}),
+        ("preview_output_on", {"channels": ["CH1", "CH3"]}),
+        ("output_on", on_args({"CH3": AS_IS})),
+        # A channel counts as named wherever the arguments name it: an expect key
+        # alone (Opus's plan review).
+        ("output_on", on_args(ON_CH1 | {"CH3": AS_IS}, channels=["CH1"])),
+        (
+            "set_live",
+            {
+                "channel": "CH3",
+                "volts": 1.0,
+                "expect_before": AS_IS,
+                "timer_s": TIMER_S,
+            },
+        ),
+    ],
+    ids=[
+        "configure",
+        "configure-with-CH1",
+        "preview_output_on",
+        "output_on",
+        "output_on-expect-only",
+        "set_live",
+    ],
+)
+async def test_typed_tools_refuse_ch3_before_queueing(
+    make_rig, unit_config, tool, arguments
+):
+    # Design §8: the tools' schemas name CH1 to CH3, the whole family's; a 2220
+    # refuses CH3 at run time, before anything is queued. Calls that configure or
+    # energize refuse the whole call, and so does the preview, which would otherwise
+    # drop CH3 unseen; set_live would otherwise select it (Task 4's review).
+    rig = make_rig(unit=base.unit_2220(unit_config), model="2220-30-1")
+    await rig.initialize()
+    rig.sim.panel_set("CH1", volts=5, amps=0.2)
+    mark = len(rig.sim.received)
+    audit = len(rig.journal.recent_audit(1000))
+    with pytest.raises(ToolError) as refused:
+        await call(rig, tool, arguments)
+    assert "the 2220 has only CH1 and CH2" in refused.value.what
+    assert "nothing was sent" in refused.value.next_step
+    assert "bench_safe" in refused.value.next_step
+    assert rig.sim.received[mark:] == []  # the worker ran no item
+    assert len(rig.journal.recent_audit(1000)) == audit
+    assert ops(rig) == []
+    assert rig.driver._local_sign is None
+    assert enables(rig) == {"CH1": False, "CH2": False}
+
+
 # The preview (brief: preview_output_on)
+
+
+async def test_the_owners_model_on_other_firmware_is_untested(make_rig):
+    rig = make_rig(model="2230-30-1", firmware="1.16-1.04")
+    await rig.initialize()
+    worker_notice = rig.state.connection_notes[0]
+    args = {"channels": ["CH1"]}
+    first = await call(rig, "preview_output_on", args)
+    notice = next(note for note in first.notes if note.startswith("Not yet checked"))
+    assert "this unit is model 2230-30-1 on firmware 1.16-1.04" in notice
+    assert worker_notice is notice
+    assert first.notes[0] is worker_notice
+    assert first.notes[1] == k2230.OUTPUT_RECALL_NOTE
+    assert first.notes.count(notice) == 1
+    status = await call(rig, "status")
+    assert (status.model, status.firmware) == ("2230-30-1", "1.16-1.04")
+    assert [n for n in status.notices if n.startswith("Not yet checked")] == [notice]
+    panel_on(rig.sim, "CH1")
+    blocked = await call(rig, "preview_output_on", args)
+    assert blocked.blocked
+    assert blocked.notes.count(notice) == 1
 
 
 async def test_preview_lists_every_channel_that_would_go_live(make_rig):
@@ -435,14 +515,18 @@ async def test_output_on_refuses_an_unknown_state_or_cap(make_rig):
 async def test_output_on_refused_in_a_combined_mode(make_rig):
     rig = await ready(make_rig)
     rig.sim.panel_combine("SERIES")
-    with pytest.raises(ToolError, match="SERIES"):
+    with pytest.raises(
+        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Series'"
+    ):
         await call(rig, "output_on", on_args(CH1_5V))
     assert "OUTPUT ON" not in rig.sim.received
     assert rig.sim.remote is False
 
 
-async def test_timers_set_and_verified_before_master_on(make_rig):
-    rig = await ready_two(make_rig)
+@base.layouts
+async def test_timers_set_and_verified_before_master_on(make_rig, unit_config, layout):
+    # On each layout (mutant M5's groups).
+    rig = await ready_two(make_rig, **base.rig_options(unit_config, layout))
     rig.sim.transitions.clear()
     mark = len(rig.sim.received)
     result = await call(rig, "output_on", on_args(TWO))
@@ -666,6 +750,33 @@ async def test_change_during_preparation_refused_at_the_recheck(make_rig):
         await task
     assert expect_text({"CH1": {"volts": 6.0, "amps": 0.2}}) in str(e.value)
     assert "OUTPUT ON" not in rig.sim.received
+    assert ops(rig) == []
+
+
+async def test_output_on_quotes_the_combine_recheck(make_rig, monkeypatch):
+    rig = await ready(make_rig)
+    mark = len(rig.sim.received)
+    handle = rig.sim.handle
+
+    def change_mode_for_recheck(message: bytes) -> None:
+        if message == b"INSTRUMENT:COMBINE?\n" and "OUTPUT:ENABLE 1" in rig.sent_since(
+            mark
+        ):
+            rig.sim.panel_combine("SERIES")
+            handle(message)
+            # The panel goes back to independent so the channel reads can finish.
+            rig.sim.panel_combine("NONE")
+        else:
+            handle(message)
+
+    monkeypatch.setattr(rig.sim, "handle", change_mode_for_recheck)
+    with pytest.raises(ToolError) as refused:
+        await call(rig, "output_on", on_args(CH1_5V))
+    assert refused.value.what.startswith(
+        "INSTRUMENT:COMBINE? on the 2230 read 'Series', not NONE (independent):"
+        " series, parallel and track are refused"
+    )
+    assert "OUTPUT ON" not in rig.sent_since(mark)
     assert ops(rig) == []
 
 
@@ -1517,16 +1628,22 @@ async def test_set_live_counts_a_panel_lit_channel_from_when_it_first_saw_it(mak
 
 @pytest.mark.usefixtures("set_live_enabled")
 @pytest.mark.parametrize("from_timer_on", [False, True], ids=["default", "flag"])
+@base.layouts
 async def test_set_live_writes_timer_s_for_a_channel_first_seen_with_its_timer_off(
-    make_rig, from_timer_on
+    make_rig, unit_config, layout, from_timer_on
 ):
     """First seen live with its timer off, a channel's count may run from when it went
     live (the sim's default) or start at set_live's TIMER ON (its flag, the bench's
     untested case): a second under timer_s is due before timer_s after the change
     either way, the second covering the time from the commit to the TIMER ON.
-    Counting from the sighting would be late on the flag's branch."""
+    Counting from the sighting would be late on the flag's branch. On each layout
+    (mutant D's groups)."""
     timer_s = 600
-    rig = await ready(make_rig, timer_on_starts_count=from_timer_on)
+    rig = await ready(
+        make_rig,
+        timer_on_starts_count=from_timer_on,
+        **base.rig_options(unit_config, layout),
+    )
     rig.hold = "held"
     panel_on(rig.sim, "CH1")  # its timer off, as a new sim's is
     went_live = rig.clock.now
@@ -1621,14 +1738,19 @@ async def test_set_live_on_a_channel_live_past_timer_s_before_it_was_seen(
 
 
 @pytest.mark.usefixtures("set_live_enabled")
-async def test_set_live_counts_afresh_once_the_panel_was_the_users(make_rig):
+@base.layouts
+async def test_set_live_counts_afresh_once_the_panel_was_the_users(
+    make_rig, unit_config, layout
+):
     """While the 2230 was in local mode its panel could turn CH1 off and on again
     unseen, restarting its count. So once a call has ended in local, set_live no
     longer counts from the turn-on it confirmed, but from its own reading. (A
     timer_s longer than CH1 has been on since that turn-on: shorter, it would be
-    refused, the turn-on being only a hint now.)"""
+    refused, the turn-on being only a hint now.) On each layout (mutant F's
+    groups)."""
     timer_s = 600
-    rig = await ready(make_rig)  # nobody holds it: every call ends in local
+    # Nobody holds it: every call ends in local.
+    rig = await ready(make_rig, **base.rig_options(unit_config, layout))
     await call(rig, "output_on", on_args(CH1_5V))
     rig.clock.sleep(100)
     rig.sim.panel_press_output()
@@ -1876,7 +1998,9 @@ async def test_setup_save_reports_an_error_after_sav(make_rig):
 async def test_setup_save_refused_before_the_commit_saves_nothing(make_rig):
     rig = await ready(make_rig)
     rig.sim.panel_combine("PARALLEL")
-    with pytest.raises(ToolError, match="PARALLEL"):
+    with pytest.raises(
+        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Parallel'"
+    ):
         await call(rig, "setup_save", {"slot": 3})
     assert "*SAV 3" not in rig.sim.received
     assert ops(rig) == []

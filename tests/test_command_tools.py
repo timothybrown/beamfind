@@ -13,13 +13,20 @@ Each test cites where its behaviour comes from: the brief (plan Task 20), a ruli
 
 import json
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import ClassVar
 
 import jsonschema
 import pytest
 import test_server as srv
-from conftest import FakeClock, ScriptedDevice, make_unit_config
+from conftest import (
+    LIMITS_2220,
+    WIRING_2220,
+    FakeClock,
+    ScriptedDevice,
+    make_unit_config,
+)
 from mcp import Client
 from test_server import (
     INTERNAL,
@@ -33,15 +40,16 @@ from test_server import (
 from beamfind import command_tools
 from beamfind.app import App
 from beamfind.catalog.index import load_index, query_words
-from beamfind.catalog.model import load_catalog
-from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse
+from beamfind.catalog.model import ArgType, Catalog, Form, load_catalog
+from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse, render
 from beamfind.command_tools import classify
 from beamfind.config import BenchConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import Driver, ToolError
+from beamfind.instruments.base import SUMMARY_MAX, Driver, ModelRow, ToolError
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.server import build_server
 from beamfind.sim.keithley2230 import Sim2230
+from beamfind.workers import Health
 
 pytestmark = pytest.mark.anyio
 
@@ -54,7 +62,7 @@ example_config = srv.example_config
 
 TESTS = Path(__file__).resolve().parent
 MINI = TESTS / "catalog" / "mini.json"
-PON_REASON = "not implemented on fw 1.15-1.03"
+PON_REASON = "never sent on any model: on fw 1.15-1.03"
 FRAMING = ("SYSTEM:REMOTE", "*CLS", "INSTRUMENT:SELECT CH", "SYSTEM:LOCAL")
 # The queries the bench saw answered in local mode (rulings R33 and R34): every other
 # query may wedge the 2230 there.
@@ -133,8 +141,9 @@ async def mode_app(example_config, session, clock):
 
 def fake_catalog() -> dict:
     """mini.json, with verified queries required (each of its queries verified but
-    SYSTEM:VERSION?), plus *IDN?, an ENERGIZE form a direct command may send (BOOST,
-    refused while the selected channel is live), and a DESTRUCTIVE one (*RST)."""
+    SYSTEM:VERSION?), plus *IDN?, two ENERGIZE forms a direct command may send (BOOST,
+    refused while the selected channel is live, and KICK, which names a channel), and
+    a DESTRUCTIVE one (*RST)."""
     data = json.loads(MINI.read_text())
     data["model"] = "fake"
     data["queries_require_verification"] = True
@@ -189,6 +198,25 @@ def fake_catalog() -> dict:
             "set": {"wire": "*RST", "effect": "DESTRUCTIVE"},
         },
         {
+            "id": "source.kick",
+            "header": "[SOURce:]KICK",
+            "page": "9-5",
+            "group": "Source",
+            "description": "Pulses the named channel's output at once.",
+            "pattern": "[SOURce:]KICK",
+            "set": {
+                "wire": "KICK",
+                "effect": "ENERGIZE",
+                "args": [
+                    {
+                        "name": "channel",
+                        "type": "channel",
+                        "values": ["CH1", "CH2", "CH3"],
+                    }
+                ],
+            },
+        },
+        {
             "id": "system.version",
             "header": "SYSTem:VERSion?",
             "page": "9-4",
@@ -218,15 +246,16 @@ class FakeMini(Driver):
     ``live`` is what live_predicates establishes; ``found`` is what begin_write finds
     from before the call; check_limits refuses volts above CH1's bench limit;
     ``errors`` is what collect_errors reads; with ``fail_snapshot_in`` set to n, the
-    nth snapshot from then on raises ToolError."""
+    nth snapshot from then on raises ToolError; check_parsed records each command's
+    text in ``checked`` and refuses one naming CH3, as a two-channel model would."""
 
     model = "fake"
-    idn_maker = "Fake"
-    idn_model = "Mini"
-    firmware = frozenset({"1.0"})
+    models = (ModelRow("Fake", "Mini", "5678", True, frozenset({"1.0"})),)
     vid = "1234"
-    pid = "5678"
     catalog_file = "fake.json"
+    family_label = "fake"
+    checked_text = "a Mini on firmware 1.0"
+    untested_sentence = "It should work."
     predicates = frozenset({"selected_channel_live"})
     folder: ClassVar[Path] = TESTS  # set to the test's own folder
 
@@ -241,6 +270,12 @@ class FakeMini(Driver):
         self.found: list[str] = []
         self.errors: list[str] = []
         self.fail_snapshot_in: int | None = None
+        self.checked: list[str] = []
+
+    def check_parsed(self, parsed: ParsedCommand) -> None:
+        self.checked.append(parsed.text)
+        if parsed.args.get("channel") == "CH3":
+            raise ToolError("the fake has only CH1 and CH2", unit=self.unit.name)
 
     def begin_write(self, ctx, *, turning_off: bool = False) -> list[str]:
         self.calls.append(f"begin_write(turning_off={turning_off})")
@@ -883,6 +918,26 @@ async def test_command_query_reports_errors_found_before_the_call(app):
     assert result.structured_content["errors"] == []
 
 
+async def test_command_query_surfaces_a_refused_identity(app):
+    """A direct *IDN? whose reply no longer names the bench file's unit: the call's
+    error is the identity refusal, naming the field that failed, and nothing is
+    written after the refused reply."""
+    await settle(app)
+    sim = app.sims["supply"]
+    worker = app.workers["supply"]
+    expected = worker.unit.instrument_serial
+    sim.serial = "7654321"
+    mark = len(sim.received)
+    result = await call(app, "command_query", query("supply", "*IDN?"))
+    assert result.is_error
+    message = text(result)
+    assert f"serial: expected {expected!r}, found '7654321'" in message, message
+    assert "command: *IDN?" in message
+    sent = sim.received[mark:]
+    assert writes(sent[sent.index("*IDN?") + 1 :]) == []
+    assert worker.state.identity is None
+
+
 # command_set (brief)
 
 
@@ -894,8 +949,13 @@ async def test_command_set_refuses_voltage_on_live_channel(app):
     assert result.is_error
     # set_live is the route again (the bench follow-up; R78 routed around it).
     assert "the selected channel is on: use supply_set_live" in text(result)
+    assert "the requested command wasn't sent; supply's status shows its state" in text(
+        result
+    )
     assert sim.channels["CH1"].volts == 1.0
-    assert not any(m.startswith("VOLTAGE ") for m in sim.received[mark:])
+    sent = sim.received[mark:]
+    assert "SYSTEM:REMOTE" in sent and "*CLS" in sent
+    assert not any(m.startswith("VOLTAGE ") for m in sent)
     await settle(app)  # refused before writing: no lease, so it is handed back
     assert sim.remote is False
 
@@ -1014,6 +1074,45 @@ async def test_command_set_reports_before_and_after(app):
     jsonschema.validate(content, tools["command_set"].output_schema)
 
 
+def test_compact_summaries_put_notes_first():
+    """A summary too long even in its compact form is cut at SUMMARY_MAX, and the
+    notes, which can be a connection's one-time notes, come first, so the cut
+    reaches them only if they alone are too long."""
+    notes = ["a connection's first note", "and its second"]
+    start = json.dumps({"notes": notes}, separators=(",", ":"))[:-1]
+    fields = {
+        "unit": "supply",
+        "command": "VOLT 5",
+        "sent": "VOLTAGE 5",
+        "reply": None,
+        "errors": [],
+        "before": {f"field{n}": 0 for n in range(300)},
+        "after": {f"field{n}": 1 for n in range(300)},
+        "notes": notes,
+    }
+    hit = command_tools.SearchHit(
+        header="VOLTage",
+        page="2-1",
+        group="Source",
+        description=None,
+        pattern="VOLTage",
+        infixes={},
+        refused=None,
+        forms=[],
+    )
+    results = [
+        command_tools.SetResult(**fields),
+        command_tools.LiveResult(op_id="op-1", **fields),
+        command_tools.SearchResult(
+            unit="supply", words=["voltage"], hits=[hit] * 100, notes=notes
+        ),
+    ]
+    for result in results:
+        summary = result.summary()
+        assert len(summary) == SUMMARY_MAX  # cut, even in its compact form
+        assert summary.startswith(start), summary[:100]
+
+
 async def test_command_set_reports_the_instruments_errors(app):
     sim = app.sims["supply"]
     sim.error_on_next("DISPLAY:TEXT ", -222, "Data out of range")
@@ -1116,7 +1215,9 @@ async def test_command_set_is_refused_in_a_combined_mode(app):
     sim.panel_combine("SERIES")
     mark = len(sim.received)
     result = await call(app, "command_set", query("supply", "VOLT 2"))
-    assert result.is_error and "SERIES" in text(result)
+    assert result.is_error and "INSTRUMENT:COMBINE? on the 2230 read 'Series'" in text(
+        result
+    )
     assert not any(m.startswith("VOLTAGE ") for m in sim.received[mark:])
     await settle(app)  # refused before writing: no lease, so it is handed back
     assert sim.remote is False
@@ -1299,3 +1400,336 @@ def test_the_sequence_deadline_has_its_own_name():
     driver's SEQUENCE_S, so it doesn't share its name."""
     assert command_tools.DIRECT_SEQUENCE_S == 30.0
     assert not hasattr(command_tools, "SEQUENCE_S")
+
+
+# Channels a model lacks, and CH2 in a combined mode (Task 6; the 2220/2230 design,
+# §8)
+
+KEITHLEY = load_catalog(Keithley2230.catalog_path())
+
+
+def channel_forms(catalog: Catalog) -> list[tuple[str, Form]]:
+    """Every form ``classify`` calls executable that names a channel, by a
+    ``channel`` argument or by an infix (each of the Keithley catalog's numbers a
+    channel, such as ISUMMARY<x>), with the direct-command tool that sends it."""
+    found = []
+    for entry in catalog.entries:
+        for kind in ("set", "query"):
+            form = getattr(entry, kind)
+            if form is None:
+                continue
+            status, _, tool = classify(catalog, entry, kind, form)
+            named = "channel" in {arg.name for arg in form.args}
+            if status == "executable" and (named or form.infix_ranges):
+                found.append((tool, form))
+    return found
+
+
+CHANNEL_FORMS = channel_forms(KEITHLEY)
+FORM_IDS = [f"{tool}-{form.wire}" for tool, form in CHANNEL_FORMS]
+# What the catalog has today (Sol's and Opus's plan reviews): the list built from it
+# must hold at least these, so a catalog change can't shrink it unseen.
+TODAYS_CHANNEL_FORMS = {
+    ("command_query", "MEASURE:VOLTAGE?"),
+    ("command_query", "MEASURE:CURRENT?"),
+    ("command_query", "MEASURE:POWER?"),
+    ("command_query", "FETCH:VOLTAGE?"),
+    ("command_query", "FETCH:CURRENT?"),
+    ("command_query", "FETCH:POWER?"),
+    ("command_set", "APPLY"),
+    *(
+        (tool, f"STATUS:{group}:INSTRUMENT:ISUMMARY{{x}}:{wire}")
+        for group in ("OPERATION", "QUESTIONABLE")
+        for tool, wire in (
+            ("command_query", "CONDITION?"),
+            ("command_query", "ENABLE?"),
+            ("command_set", "ENABLE"),
+        )
+    ),
+}
+
+
+def naming(form: Form, channel: str) -> str:
+    """``form`` as a command naming ``channel`` (CHn, or n as its infix) or ALL, with
+    its other arguments at their least, as ``render`` sends it."""
+    args: dict = {name: int(channel.removeprefix("CH")) for name in form.infix_ranges}
+    for arg in form.args:
+        if arg.name == "channel":
+            args["channel"] = channel
+        elif not arg.optional:
+            assert arg.type in (ArgType.NUMBER, ArgType.INT), (form.wire, arg.name)
+            least = 0 if arg.min is None else arg.min
+            args[arg.name] = int(least) if arg.type is ArgType.INT else float(least)
+    return render(form, args)
+
+
+def takes_all(form: Form) -> bool:
+    return any(arg.name == "channel" and "ALL" in arg.values for arg in form.args)
+
+
+@asynccontextmanager
+async def started_supply(tmp_path, session, clock, model: str, sim_class=Sim2230):
+    """A bench with one supply of ``model``'s layout, simulated as that model (a
+    ``sim_class``) on ``clock``, started, with ``session``'s connection open."""
+    unit = make_unit_config()
+    if model.startswith("2220"):
+        unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
+    config = BenchConfig(units={"supply": unit}, state_dir=tmp_path / "state")
+    sim = sim_class(loads={"CH1": 10.0}, clock=clock.monotonic, model=model)
+    built = App(
+        config,
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        yield built
+
+
+@pytest.fixture
+async def app_2220(tmp_path, session, clock):
+    """A bench whose one supply is a two-channel 2220-30-1."""
+    async with started_supply(tmp_path, session, clock, "2220-30-1") as built:
+        yield built
+
+
+def test_the_channel_forms_are_built_from_the_catalog():
+    built = {(tool, form.wire) for tool, form in CHANNEL_FORMS}
+    assert built >= TODAYS_CHANNEL_FORMS, TODAYS_CHANNEL_FORMS - built
+    # INSTRUMENT:SELECT is internal, and no executable command_live form names a
+    # channel (Sol's plan review): check_form refuses those first.
+    assert all(tool != "command_live" for tool, _ in CHANNEL_FORMS)
+    assert ("command_set", "INSTRUMENT:SELECT") not in built
+    for _, form in CHANNEL_FORMS:
+        parsed = parse(KEITHLEY, naming(form, "CH3"))
+        assert parsed.form is form
+        assert parsed.args.get("channel", "CH3") == "CH3"
+        assert all(parsed.args[name] == 3 for name in form.infix_ranges)
+        assert "channel" in parsed.args or form.infix_ranges
+
+
+@pytest.mark.parametrize(("tool", "form"), CHANNEL_FORMS, ids=FORM_IDS)
+async def test_ch3_is_refused_before_anything_is_queued(app_2220, tool, form):
+    # Design §8: a direct command naming a channel the unit's model lacks, by its
+    # argument or its infix, is refused when it is parsed, before it is queued: so
+    # before any framing, live_predicates or check_limits could select it.
+    sim = app_2220.sims["supply"]
+    mark = len(sim.received)
+    command = naming(form, "CH3")
+    result = await call(app_2220, tool, query("supply", command))
+    assert result.is_error, command
+    assert "the 2220 has only CH1 and CH2" in text(result)
+    instead = "ISUMMARY1 or ISUMMARY2" if form.infix_ranges else "CH1 or CH2"
+    assert f"nothing was sent; use {instead};" in text(result)
+    assert sim.received[mark:] == []  # the worker ran no item
+    assert app_2220.journal.operations() == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "form", "channel"),
+    [
+        (tool, form, channel)
+        for tool, form in CHANNEL_FORMS
+        for channel in ("CH2", "ALL")
+        if channel == "CH2" or takes_all(form)
+    ],
+    ids=[
+        f"{tool}-{form.wire}-{channel}"
+        for tool, form in CHANNEL_FORMS
+        for channel in ("CH2", "ALL")
+        if channel == "CH2" or takes_all(form)
+    ],
+)
+async def test_a_channel_the_2220_has_passes(app_2220, tool, form, channel):
+    sim = app_2220.sims["supply"]
+    mark = len(sim.received)
+    command = naming(form, channel)
+    result = await call(app_2220, tool, query("supply", command))
+    assert not result.is_error, text(result)
+    assert result.structured_content["sent"] == command
+    assert command in sim.received[mark:]
+
+
+@pytest.mark.parametrize(("tool", "form"), CHANNEL_FORMS, ids=FORM_IDS)
+async def test_ch3_passes_on_a_2230(app, tool, form):
+    sim = app.sims["supply"]
+    mark = len(sim.received)
+    command = naming(form, "CH3")
+    result = await call(app, tool, query("supply", command))
+    assert not result.is_error, text(result)
+    assert result.structured_content["sent"] == command
+    assert command in sim.received[mark:]
+
+
+async def test_command_live_checks_the_parsed_command_before_queueing(fake_app):
+    """Design §8: command_live, like command_query and command_set, has the driver
+    check the parsed command (``check_parsed``) before it is queued. No executable
+    2230 form is sent by command_live, so the fake catalog's KICK, which names a
+    channel, stands in for one."""
+    driver = fake_app.drivers["fake"]
+    driver.calls.clear()
+    mark = len(received(fake_app))
+    refused = await call(fake_app, "command_live", query("fake", "KICK CH3"))
+    assert refused.is_error and "the fake has only CH1 and CH2" in text(refused)
+    assert driver.checked == ["KICK CH3"]
+    assert driver.calls == []  # no hook ran: nothing was queued
+    assert received(fake_app)[mark:] == []
+    assert fake_app.journal.operations() == []
+    kicked = await call(fake_app, "command_live", query("fake", "KICK CH2"))
+    assert not kicked.is_error, text(kicked)
+    assert received(fake_app)[mark:].count(b"KICK CH2\n") == 1
+    [op] = fake_app.journal.operations()
+    assert op["detail"] == {"command": "KICK CH2"}
+    for name, command in (("command_query", "VOLT?"), ("command_set", "VOLT 2")):
+        result = await call(fake_app, name, query("fake", command))
+        assert not result.is_error, text(result)
+    assert driver.checked == ["KICK CH3", "KICK CH2", "VOLT?", "VOLT 2"]
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+async def test_a_ch2_query_is_refused_in_a_combined_mode(
+    tmp_path, session, clock, model, mode
+):
+    # Design §8 (ruling P5, both models): in series or parallel the bench's 2230 gave
+    # no reply to MEASURE:VOLTAGE? CH2, which wedges the connection until it is
+    # cleared. So a direct query naming CH2 is sent only once its own framing has
+    # read INSTRUMENT:COMBINE? as NONE; ALL still reads both channels.
+    async with started_supply(tmp_path, session, clock, model) as built:
+        sim = built.sims["supply"]
+        sim.panel_combine(mode)
+        mark = len(sim.received)
+        refused = await call(built, "command_query", query("supply", "MEAS:VOLT? CH2"))
+        assert refused.is_error
+        short = model.removesuffix("-30-1")
+        assert f"INSTRUMENT:COMBINE? on the {short} read {mode.title()!r}" in text(
+            refused
+        )
+        assert "a query naming CH2 may get no reply" in text(refused)
+        assert "the query wasn't sent; ALL reads every channel" in text(refused)
+        sent = sim.received[mark:]
+        assert "INSTRUMENT:COMBINE?" in sent  # read in this call's own framing
+        assert not [m for m in sent if m.startswith("MEASURE:VOLTAGE?")]
+        assert (sim.remote, sim.selected) == (False, "CH1")
+        assert not sim.stalled
+        assert built.workers["supply"].state.health is Health.OK
+        read = await call(built, "command_query", query("supply", "MEAS:VOLT? ALL"))
+        assert not read.is_error, text(read)
+        assert read.structured_content["sent"] == "MEASURE:VOLTAGE? ALL"
+        sim.panel_combine("NONE")
+        independent = await call(
+            built, "command_query", query("supply", "MEAS:VOLT? CH2")
+        )
+        assert not independent.is_error, text(independent)
+
+
+@pytest.mark.parametrize("reply", ["?#!", "TRACK"])
+async def test_a_ch2_query_is_refused_when_the_mode_reads_garbled_or_track(app, reply):
+    # Design §8: neither a garbled reply nor TRACK proves independent outputs.
+    sim = app.sims["supply"]
+    if reply == "TRACK":
+        sim.panel_combine("TRACK")
+    else:
+        sim.garble_next("INSTRUMENT:COMBINE?")
+    mark = len(sim.received)
+    refused = await call(app, "command_query", query("supply", "MEAS:VOLT? CH2"))
+    assert refused.is_error
+    assert f"INSTRUMENT:COMBINE? on the 2230 read {reply!r}" in text(refused)
+    assert "a query naming CH2 may get no reply" in text(refused)
+    assert not [m for m in sim.received[mark:] if m.startswith("MEASURE:VOLTAGE?")]
+    assert app.workers["supply"].state.health is Health.OK
+
+
+class MenuAndSeriesAfter(Sim2230):
+    """The user presses Menu and sets series at the panel just after the 2230 has
+    handled the next message starting with ``after``, once."""
+
+    after: bytes | None = None
+
+    def handle(self, message: bytes) -> None:
+        super().handle(message)
+        if self.after is not None and message.startswith(self.after):
+            self.after = None
+            self.press_menu()
+            self.panel_combine("SERIES")
+
+
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+async def test_a_ch2_query_is_refused_after_a_local_sign_in_its_framing(
+    tmp_path, session, clock, model
+):
+    # Sol's review of Task 6: the framing read NONE, proven in remote, then the user
+    # pressed Menu and chose series while it checked the selection (just after it
+    # read the panel's). Its selection move failed in local mode: a sign of local
+    # mode (ruling R73), which drops the combine evidence. So the NONE no longer
+    # counts, and the CH2 query is refused rather than wedging the supply.
+    async with started_supply(
+        tmp_path, session, clock, model, sim_class=MenuAndSeriesAfter
+    ) as built:
+        sim = built.sims["supply"]
+        sim.after = b"INSTRUMENT:SELECT?"
+        mark = len(sim.received)
+        refused = await call(built, "command_query", query("supply", "MEAS:VOLT? CH2"))
+        assert refused.is_error
+        short = model.removesuffix("-30-1")
+        assert f"this call didn't prove the {short}'s outputs independent" in text(
+            refused
+        )
+        sent = sim.received[mark:]
+        proof = sent.index("*CLS")
+        assert sent[proof - 1] == "INSTRUMENT:COMBINE?"  # NONE, proven just after
+        assert sent[proof + 1 : proof + 3] == ["SYSTEM:ERROR?", "INSTRUMENT:SELECT?"]
+        assert sim.combine == "SERIES" and sim.after is None  # the user's, then
+        assert not [m for m in sent if m.startswith("MEASURE:VOLTAGE?")]
+        assert not sim.stalled
+        assert built.workers["supply"].state.health is Health.OK
+
+
+def isummary_queries() -> list[Form]:
+    """The ISUMMARY<x> queries a direct command may send, under both status
+    groups."""
+    return [
+        form
+        for tool, form in CHANNEL_FORMS
+        if tool == "command_query" and form.infix_ranges
+    ]
+
+
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+async def test_an_isummary2_query_is_refused_unless_independent_is_proven(
+    tmp_path, session, clock, model
+):
+    # The controller's ruling (T6a), the stricter guess: no bench run shows whether
+    # a query naming channel 2 by its infix is answered in series or parallel, so it
+    # is refused there as a CH2 argument is, and sent once NONE is proven.
+    forms = isummary_queries()
+    assert len(forms) == 4  # CONDITION? and ENABLE?, under both status groups
+    async with started_supply(tmp_path, session, clock, model) as built:
+        sim = built.sims["supply"]
+        sim.panel_combine("SERIES")
+        for form in forms:
+            command = naming(form, "CH2")
+            mark = len(sim.received)
+            refused = await call(built, "command_query", query("supply", command))
+            assert refused.is_error, command
+            short = model.removesuffix("-30-1")
+            assert f"INSTRUMENT:COMBINE? on the {short} read 'Series'" in text(refused)
+            assert "a query naming channel 2 may get no reply" in text(refused)
+            assert (
+                "the query wasn't sent; use ISUMMARY1 for channel 1; in independent"
+                " mode, call again to read ISUMMARY2"
+            ) in text(refused)
+            assert command not in sim.received[mark:]
+        assert built.workers["supply"].state.health is Health.OK
+        # Channel 1's still goes out in series.
+        one = naming(forms[0], "CH1")
+        read = await call(built, "command_query", query("supply", one))
+        assert not read.is_error, text(read)
+        sim.panel_combine("NONE")
+        for form in forms:
+            command = naming(form, "CH2")
+            result = await call(built, "command_query", query("supply", command))
+            assert not result.is_error, text(result)
+            assert result.structured_content["sent"] == command

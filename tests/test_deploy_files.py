@@ -17,6 +17,7 @@ import pytest
 from beamfind import daemon
 from beamfind.app import App
 from beamfind.config import load_bench
+from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.registry import REQUIRES_USER_INTERACTION
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
@@ -158,6 +159,25 @@ sys.exit(code)
 def write_executable(path, script):
     path.write_text(script, encoding="utf-8")
     path.chmod(0o755)
+
+
+def test_the_udev_rule_covers_both_product_ids():
+    rules = (DEPLOY / "udev/70-beamfind.rules").read_text(encoding="utf-8")
+    lines = rules.splitlines()
+    rule_2230 = next(
+        line
+        for line in lines
+        if not line.lstrip().startswith("#")
+        and f'ATTRS{{idVendor}}=="{Keithley2230.vid}"' in line
+        and 'ATTRS{idProduct}=="2230"' in line
+    )
+    for pid in Keithley2230.pids():
+        expected = rule_2230.replace(
+            'ATTRS{idProduct}=="2230"', f'ATTRS{{idProduct}}=="{pid}"'
+        )
+        assert expected in lines, (
+            f"Missing matching udev rule for {Keithley2230.vid}:{pid}"
+        )
 
 
 @pytest.fixture

@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from enum import StrEnum, auto
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -35,6 +35,9 @@ from beamfind.transports.base import (
     Transport,
     TransportError,
 )
+
+if TYPE_CHECKING:
+    from beamfind.transports.discovery import DeviceNode
 
 # The ioctl numbers in linux/usb/tmc.h, built as Linux's generic _IOC does. They're
 # Linux's: the simulated test suite also runs on macOS, where nothing issues them.
@@ -200,7 +203,8 @@ class UsbtmcTransport(Transport):
     """A Transport over a KernelPort that ``open_port`` opens afresh on each open().
 
     After any AmbiguousIO the transport is poisoned: send, receive and read_stb
-    refuse without I/O until clear() succeeds or it is reopened.
+    refuse without I/O until clear() succeeds or it is reopened. ``device`` is the
+    USB device discovery found for it (``open_usbtmc``), or None.
     """
 
     def __init__(
@@ -211,10 +215,13 @@ class UsbtmcTransport(Transport):
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         node: str | None = None,
+        *,
+        device: DeviceNode | None = None,
     ) -> None:
         self.stb_mode = stb_mode
         self.usb_path = usb_path
         self.node = node
+        self.device = device
         self.poisoned = False
         self._open_port = open_port
         self._clock = clock

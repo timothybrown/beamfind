@@ -575,20 +575,20 @@
       "header": "[SOURce:]OUTPut:PON[:STATe]",
       "page": "2-29",
       "group": "Source",
-      "description": "Sets or reads the output state at power-on: RST powers up with the output off, RCL0 with the output as it was when power was removed (p. 2-29). Firmware 1.15-1.03 doesn't implement it: every spelling tried got no reply and error 170 (probe 2026-12-10), so neither form is sent.",
+      "description": "Sets or reads the output state at power-on: RST powers up with the output off, RCL0 with the output as it was when power was removed (p. 2-29). Neither form is sent on any model: on firmware 1.15-1.03 every spelling tried went unanswered with error 170 (probe 2026-12-10). The panel's Output Recall setting (Menu > User Settings) decides whether outputs come back on at power-up, and Beamfind can't read it.",
       "pattern": "[SOURce:]OUTPut:PON[:STATe]",
       "set": {
         "wire": "OUTPUT:PON",
         "effect": "ENERGIZE",
         "args": [{"name": "mode", "type": "enum", "values": ["RST", "RCL0"]}],
-        "refused": "not implemented on fw 1.15-1.03: OUTPUT:PON?, OUTP:PON? and SOURCE:OUTPUT:PON:STATE? get no reply and error 170 (probe 2026-12-10); the 2230-30-1 always powers up with its outputs off"
+        "refused": "never sent on any model: on fw 1.15-1.03, OUTPUT:PON?, OUTP:PON? and SOURCE:OUTPUT:PON:STATE? went unanswered with error 170 (probe 2026-12-10); the supply powers up with its outputs off only while Output Recall is off, which Beamfind can't read"
       },
       "query": {
         "wire": "OUTPUT:PON?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "refused": "not implemented on fw 1.15-1.03: OUTPUT:PON?, OUTP:PON? and SOURCE:OUTPUT:PON:STATE? get no reply and error 170 (probe 2026-12-10); the 2230-30-1 always powers up with its outputs off"
+        "refused": "never sent on any model: on fw 1.15-1.03, OUTPUT:PON?, OUTP:PON? and SOURCE:OUTPUT:PON:STATE? went unanswered with error 170 (probe 2026-12-10); the supply powers up with its outputs off only while Output Recall is off, which Beamfind can't read"
       }
     },
     {
@@ -1191,7 +1191,7 @@
         "wire": "SYSTEM:POSETUP",
         "effect": "ENERGIZE",
         "args": [{"name": "mode", "type": "enum", "values": ["RST", "RCL0"]}],
-        "refused": "SYSTem:POSetup is read and reported, never changed; the 2230-30-1 always powers up with its outputs off"
+        "refused": "never sent on any model: SYSTem:POSetup is read and reported, never changed"
       },
       "query": {
         "wire": "SYSTEM:POSETUP?",

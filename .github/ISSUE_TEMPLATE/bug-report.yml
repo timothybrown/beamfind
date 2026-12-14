@@ -1,0 +1,37 @@
+name: Bug report
+description: Report a problem you saw while using Beamfind.
+body:
+  - type: markdown
+    attributes:
+      value: Report safety issues privately using the [security policy](https://github.com/timothybrown/beamfind/blob/main/SECURITY.md).
+  - type: input
+    id: identity
+    attributes:
+      label: Supply identity
+      description: Paste the *IDN? reply with the model and firmware exactly as the supply gives them. Blank the serial number in the third field.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What did you try?
+      description: List the steps and tool calls that led to the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: probe
+    attributes:
+      label: Probe report
+      description: If available, attach or paste the JSON from tools/probe_2230.py. The probe blanks serial numbers by default. Check that instrument and USB serials are blanked before sharing.

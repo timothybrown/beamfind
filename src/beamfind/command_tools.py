@@ -23,24 +23,31 @@ rendered (``catalog.scpi.render``), never the text as typed.
   reason and the closest commands; refused and internal forms, with their reasons; a
   form of the wrong kind or effect class, naming the tool that sends it, if any; and
   a query not verified on the bench where the catalog requires it. These are the
-  same rules ``classify`` reports, so search and the tools agree.
+  same rules ``classify`` reports, so search and the tools agree. Then the unit's
+  driver checks the parsed command (``check_parsed``), before it is queued: a 2220
+  refuses a channel argument or infix naming CH3, which its catalog lists for the
+  whole family.
 - **Each runs as one sequence on the unit's worker, framed by the driver's write
-  hooks** (``Driver.write_sequence``): on the 2230 the command goes out in remote
+  hooks** (``Driver.write_sequence``): on the 2220/2230 the command goes out in remote
   mode, proven first, and the supply returns to local with the panel's channel
   selection restored at the end (Task 15); without that it would ignore a setting in
   local mode. command_query is framed as the driver's own reads are
   (``turning_off=True``: it writes nothing but the selection, which it restores),
-  because the 2230 answers only a few queries in local mode and its catalog's
+  because the supply answers only a few queries in local mode and its catalog's
   queries were verified in remote (ruling R33, provisionally under owner question
-  O1). Every framed 2230 sequence sends ``*CLS``, which clears its status event
-  registers and error queue (ruling R35); the tools' descriptions say so.
+  O1). Every framed supply sequence sends ``*CLS``, which clears its status event
+  registers and error queue (ruling R35); the tools' descriptions say so. Inside
+  that framing, just before the query, the driver may refuse it from what the
+  framing read (``before_query``): the 2230 and 2220 refuse a query naming channel
+  2 unless the framing's INSTRUMENT:COMBINE? read NONE in remote, with no sign of
+  local mode since, as in series or parallel the bench's 2230 gave CH2 no reply.
 - **command_set and command_live,** in order: the framing (``begin_write``: what it
   finds from before the call becomes notes); a snapshot (``before``); the form's
   live-state conditions, read now (``driver.live_predicates``) and judged by
   ``refusal``, which refuses one it can't establish; the bench file's limits and the
   instrument's own cap, read now (``driver.check_limits``: caps installed at connect
   are never assumed); for command_live the commit, which journals the intent before
-  anything energizing is sent; ``driver.before_direct`` (the 2230 forgets the
+  anything energizing is sent; ``driver.before_direct`` (the supply forgets the
   selection it confirmed, which APPLy moves); the command; the instrument's errors;
   a snapshot again (``after``); ``end_write``. Every check reads the instrument in
   the same sequence, just before the send. command_live is never armed
@@ -223,9 +230,10 @@ def check_form(
 
 
 def _prepared(
-    tool: DirectTool, catalog: Catalog, unit: str, text: str
+    tool: DirectTool, catalog: Catalog, unit: str, text: str, driver: Driver
 ) -> tuple[ParsedCommand, str]:
-    """The command parsed with the unit's catalog and checked for ``tool``, and the
+    """The command parsed with the unit's catalog, checked for ``tool`` and by the
+    unit's driver (``check_parsed``: what its model lacks, such as a channel), and the
     text that will be sent; ToolError (nothing sent) otherwise."""
     try:
         parsed = parse(catalog, text)
@@ -241,6 +249,7 @@ def _prepared(
             next_step=f"{NOTHING_SENT}; {closest}{SEARCH_FIRST}",
         ) from None
     check_form(tool, catalog, parsed, unit)
+    driver.check_parsed(parsed)
     try:
         sent = render(parsed.form, parsed.args)
     except CommandRefused as e:
@@ -372,6 +381,7 @@ class SearchResult(ToolResult):
         return _summary(
             self,
             lambda: {
+                "notes": self.notes,
                 "unit": self.unit,
                 "words": self.words,
                 "hits": [
@@ -387,7 +397,6 @@ class SearchResult(ToolResult):
                     }
                     for hit in self.hits
                 ],
-                "notes": self.notes,
                 "more": "the structured result has each command's group and"
                 " description, and each form's effect, arguments and reason",
             },
@@ -416,12 +425,14 @@ class SetResult(ToolResult):
     )
 
     def _compact(self) -> dict[str, Any]:
+        """What the summary shows, notes first: a cut at SUMMARY_MAX reaches them
+        only if they alone are too long."""
         return {
+            "notes": self.notes,
             "unit": self.unit,
             "sent": self.sent,
             "errors": self.errors,
             "changed": _changes(self.before, self.after),
-            "notes": self.notes,
             "more": "the structured result has the whole state before and after",
         }
 
@@ -438,7 +449,8 @@ class LiveResult(SetResult):
     op_id: str = Field(description="The journal's ID for this operation")
 
     def _compact(self) -> dict[str, Any]:
-        return {"op_id": self.op_id, **super()._compact()}
+        compact = super()._compact()
+        return {"notes": compact.pop("notes"), "op_id": self.op_id, **compact}
 
 
 def _summary(model: ToolResult, compact: Callable[[], dict]) -> str:
@@ -566,6 +578,9 @@ def _query_sequence(
         # Framed as the driver's own reads: on the 2230 the query goes out only once
         # remote is proven, and the panel is handed back as it was (ruling R33).
         with driver.write_sequence(ctx, turning_off=True) as found:
+            # What the framing read may make the query unsafe to send (the 2230
+            # gives none to a query naming CH2 in series or parallel).
+            driver.before_query(ctx, parsed)
             reply = ctx.direct(parsed)
             errors = driver.collect_errors(ctx)
         assert reply is not None  # a query's
@@ -605,8 +620,8 @@ def _set_sequence(
                     f"{_shown(parsed.text)} wasn't sent: {reason}",
                     unit=unit,
                     next_step=(
-                        f"{NOTHING_SENT}; {unit}'s status shows its state; bench_safe"
-                        " still turns the outputs off"
+                        f"the requested command wasn't sent; {unit}'s status shows its"
+                        " state; bench_safe still turns the outputs off"
                     ),
                 )
             driver.check_limits(ctx, parsed)
@@ -651,7 +666,9 @@ def _set_sequence(
 async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
     app = call.app
     unit = _unit(app, args.unit)
-    parsed, sent = _prepared("command_query", app.catalogs[unit], unit, args.command)
+    parsed, sent = _prepared(
+        "command_query", app.catalogs[unit], unit, args.command, app.drivers[unit]
+    )
     return await app.workers[unit].submit(
         _query_sequence(app.drivers[unit], unit, parsed, sent),
         label="command_query",
@@ -664,7 +681,9 @@ async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
 async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
     app = call.app
     unit = _unit(app, args.unit)
-    parsed, sent = _prepared("command_set", app.catalogs[unit], unit, args.command)
+    parsed, sent = _prepared(
+        "command_set", app.catalogs[unit], unit, args.command, app.drivers[unit]
+    )
     return await app.workers[unit].submit(
         _set_sequence(app.drivers[unit], unit, parsed, sent, live=False),
         label="command_set",
@@ -677,7 +696,9 @@ async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
 async def _command_live(call: CallContext, args: CommandArgs) -> LiveResult:
     app = call.app
     unit = _unit(app, args.unit)
-    parsed, sent = _prepared("command_live", app.catalogs[unit], unit, args.command)
+    parsed, sent = _prepared(
+        "command_live", app.catalogs[unit], unit, args.command, app.drivers[unit]
+    )
     result = await app.workers[unit].submit(
         _set_sequence(app.drivers[unit], unit, parsed, sent, live=True),
         label="command_live",
@@ -704,7 +725,7 @@ def _named_unit(args: BaseModel) -> list[str]:
 
 
 _CLEARS = (
-    " On a Keithley 2230, like every supply tool that writes, it clears the"
+    " On a Keithley 2220/2230, like every supply tool that writes, it clears the"
     " status event registers and error queue (*CLS); errors already queued are"
     " reported as found before this call."
 )
@@ -727,9 +748,9 @@ DESCRIPTIONS = {
         "Send one query from a unit's catalog and return its reply and the"
         " instrument's errors; it changes no setting. Only executable PASSIVE query"
         " forms (command_search shows each form's status), one per call, in printable"
-        " ASCII. On a Keithley 2230 the query goes out in remote mode: it briefly"
+        " ASCII. On a Keithley 2220/2230 the query goes out in remote mode: it briefly"
         " enters remote and hands the panel back as it was, with its channel"
-        " selection, which clears the 2230's status event registers and error queue"
+        " selection, which clears the supply's status event registers and error queue"
         " (*CLS); errors already queued are reported as found before this call."
     ),
     "command_set": (
@@ -741,14 +762,14 @@ DESCRIPTIONS = {
         " cap. Arguments that bear on safety take plain decimal numbers in base units"
         " only (no MAX, suffixes or exponents); a string can't hold ';' or '\"'."
         " Reports the state before and after, and the instrument's errors. On a"
-        " Keithley 2230, VOLTage and CURRent act on the panel's selected channel, and"
+        " Keithley 2220/2230, VOLTage and CURRent act on the panel's selected channel, and"
         " APPLy names its channel; INSTrument:SELect is refused, since the panel's"
         " selection is put back at the end of every call." + _CLEARS
     ),
     "command_live": (
         "Send one ENERGIZE command from a unit's catalog; the user approves each"
         " call. Only executable ENERGIZE forms: internal and refused ones are never"
-        " sent (on a Keithley 2230 every one is: outputs, caps and timers are the"
+        " sent (on a Keithley 2220/2230 every one is: outputs, caps and timers are the"
         " supply tools'). Checked as command_set is, against the live state and the"
         " limits read just before; then the operation is journaled, then sent."
         " Reports the state before and after, the instrument's errors and the"
