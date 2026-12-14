@@ -7,34 +7,55 @@ file while it runs.
   hash is that one, or the one the service last wrote; otherwise it is
   ``BenchFileChanged``, until a restart loads the file. Without ``loaded`` there is
   nothing to compare with, so every change is refused.
-- **prepare** reads the file, edits it in place with tomlkit (comments and layout
-  kept, only the edited values rewritten; ``set_limits`` and ``set_wiring`` find a
-  channel's table in whatever style the file uses), and checks the new text through
-  a temporary file beside the file's target with ``check``: ``daemon.check_bench``
-  with the service's own drivers folder, the construction ``beamfindd --check``
-  runs, so a file the service writes can't stop it starting. ``allowed`` then
-  compares the new configuration with the one in force, in memory, never one re-read
-  from disk. A refusal is ``BenchFileRefused``, with nothing written.
+- **prepare** reads the file and edits it in place with tomlkit: comments and layout
+  are kept, and only the edited values are rewritten. ``set_limits`` and
+  ``set_wiring`` find a channel's table in whatever style the file uses. tomlkit's
+  own round trip isn't always exact (it drops the space after a date in an inline
+  table), so every line the edit didn't change is taken from the file as it was;
+  if the round trip changed the file's lines, the change is refused rather than
+  written with lines rewritten. The new text is checked through a temporary file
+  beside the file's target with ``check``: ``daemon.check_bench`` with the service's
+  own drivers folder, the check ``beamfindd --check`` runs, so a file the service
+  writes can't stop it starting. ``allowed`` then compares the new configuration
+  with the one in force, in memory, never one re-read from disk. A refusal is
+  ``BenchFileRefused``, with nothing written.
 - **commit** runs under the file lock: one lock, never held while waiting for a
-  worker, so the lock order is a unit's worker, then this lock. It checks the path
-  still resolves to the same file and that file's hash is the candidate's
-  ``sha256_before``; copies those bytes to ``bench-history/<time>-<op ID>.toml`` in
-  the state directory (mode 0600, a copy, never a rename: the state directory may be
-  on another filesystem); writes the new text to a temporary file beside the target
-  with the target's mode and syncs it; checks the hash once more; renames it over
-  the target; syncs the folder; then calls ``on_rename`` and ``publish`` and records
-  the new hash. A bench file that is a symbolic link stays one: its target is
-  replaced. A failure before the rename is ``BenchFileChanged`` or ``OSError``, with
-  nothing replaced and no history kept; any failure after it is
-  ``RenamedButUnfinished`` (the caller freezes the service). Any failure removes the
-  temporary file.
+  worker, so the lock order is a unit's worker, then this lock. In order:
+  1. The file is read through one descriptor: the path must still resolve to the
+     same file, with the candidate's ``sha256_before``. fstat's identity of it
+     (device, inode, size, both times and mode) is kept.
+  2. Those bytes are copied to ``bench-history/<time>-<op ID>.toml`` in the state
+     directory: mode 0600, a copy, never a rename, since the state directory may be
+     on another filesystem. The copy and each folder made for it are synced in
+     their parents.
+  3. The new text is written to a temporary file beside the target, given the
+     target's mode (after the write, which can clear the set-user-ID bit), and
+     synced.
+  4. The final check reads the file again, as in step 1, and its identity must not
+     have changed: a hand edit, or a change of permissions, while the new file was
+     written is refused.
+  5. Immediately before the rename, the path is resolved again and the target's
+     identity compared with the final check's. Then ``os.replace``.
+  6. The folder is synced, then ``on_rename`` and ``publish`` are called, and the new
+     hash is recorded.
+
+  A bench file that is a symbolic link stays one: its target is replaced. A failure
+  before the rename is ``BenchFileChanged`` or ``OSError``, with nothing replaced,
+  no temporary file and no history copy left. Any failure after it is
+  ``RenamedButUnfinished`` (the caller freezes the service).
+
+  **What's left:** ``os.replace`` is unconditional, so a hand edit saved in the
+  instant between step 5's comparison and the rename is still overwritten, and no
+  copy of it is kept. Only an editor that took the file lock could close that
+  window.
 - **Test hooks.** ``kill_before_rename`` and ``kill_after_rename`` send this process
-  SIGKILL just before the rename and just after it returns, for the end-to-end
-  crash tests. The service sets them only in simulate mode, from the variables
-  named by ``KILL_BEFORE_RENAME_ENV`` and ``KILL_AFTER_RENAME_ENV``; this module
-  never reads the environment.
+  SIGKILL just before the rename (after the final check) and just after it returns,
+  for the end-to-end crash tests. The service sets them only in simulate mode, from
+  the variables named by ``KILL_BEFORE_RENAME_ENV`` and ``KILL_AFTER_RENAME_ENV``;
+  this module never reads the environment.
 """
 
+import difflib
 import hashlib
 import os
 import re
@@ -42,6 +63,7 @@ import signal
 import stat
 import tempfile
 import threading
+import tomllib
 from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -49,13 +71,15 @@ from pathlib import Path
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
-from tomlkit.items import InlineTable, Whitespace
+from tomlkit.items import InlineTable, Table, Whitespace
 
 from beamfind.config import BenchConfig, ConfigError
 
 HISTORY_FOLDER = "bench-history"
 HISTORY_MODE = 0o600
-HISTORY_FOLDER_MODE = 0o700
+# Any folder the writer makes for the history, the state directory included (the
+# App makes it with this mode too).
+FOLDER_MODE = 0o700
 # The test-only variables the service reads, in simulate mode only, to set the hooks.
 KILL_BEFORE_RENAME_ENV = "BEAMFIND_TEST_KILL_BEFORE_RENAME"
 KILL_AFTER_RENAME_ENV = "BEAMFIND_TEST_KILL_AFTER_RENAME"
@@ -63,6 +87,7 @@ KILL_AFTER_RENAME_ENV = "BEAMFIND_TEST_KILL_AFTER_RENAME"
 # journal's are UUIDs), so it can't name another folder or add a colon.
 OP_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 RESTART = "check it with beamfindd --check, then load it with beamfind restart"
+READ_CHUNK = 1 << 16
 
 
 class BenchFileChanged(Exception):
@@ -102,6 +127,20 @@ class Written:
     sha256_before: str
     sha256_after: str
     history: Path
+
+
+@dataclass(frozen=True)
+class _Seen:
+    """The bench file as one read saw it: the file the path led to, its bytes, and
+    fstat's identity of it on the same descriptor (``_identity``)."""
+
+    target: Path
+    data: bytes
+    identity: tuple[int, ...]
+
+    @property
+    def mode(self) -> int:
+        return stat.S_IMODE(self.identity[-1])
 
 
 class BenchFile:
@@ -162,18 +201,21 @@ class BenchFile:
         ``in_force``, the configuration in memory (``allowed`` returns a reason to
         refuse, or None). Writes nothing."""
         with self._lock:
-            target, before = self._current()
+            seen = self._current()
             try:
-                doc = tomlkit.parse(before.decode())
+                original = seen.data.decode()
+                doc = tomlkit.parse(original)
             except (UnicodeDecodeError, TOMLKitError) as e:
                 raise BenchFileRefused(f"{self.path}: can't edit it: {e}") from e
+            round_trip = tomlkit.dumps(doc)
             edit(doc)
-            text = tomlkit.dumps(doc).encode()
-            config = self._checked(target, text)
+            edited = tomlkit.dumps(doc)
+            text = self._untouched_kept(original, round_trip, edited).encode()
+            config = self._checked(seen.target, text)
             reason = allowed(in_force, config)
             if reason is not None:
                 raise BenchFileRefused(reason)
-            return Candidate(operation, text, _sha256(before), _sha256(text), config)
+            return Candidate(operation, text, _sha256(seen.data), _sha256(text), config)
 
     def commit(
         self,
@@ -187,33 +229,39 @@ class BenchFile:
 
         ``on_rename`` and ``publish`` run under the file lock, as ``edit``, ``check``
         and ``allowed`` do in ``prepare``: none may call this writer again (the lock
-        isn't reentrant) or wait for a worker."""
+        isn't reentrant) or wait for a worker. A KeyboardInterrupt or SystemExit
+        after the rename propagates as itself, not as RenamedButUnfinished."""
         if not OP_ID.fullmatch(op_id):
             raise ValueError(
                 f"{op_id!r} isn't an operation ID: use letters, digits and dashes"
             )
         with self._lock:
-            target, before = self._still(candidate)
-            history = self._keep(before, op_id)
+            first = self._still(candidate)
+            history = self._keep(first.data, op_id)
             try:
-                mode = stat.S_IMODE(os.stat(target).st_mode)
-                new = _write_beside(target, candidate.text, mode=mode, sync=True)
+                new = _write_beside(
+                    first.target, candidate.text, mode=first.mode, sync=True
+                )
                 try:
-                    self._still(candidate)
+                    final = self._still(candidate)
+                    if final.identity != first.identity:
+                        raise BenchFileChanged(self._while_writing())
                     if self._kill_before_rename:
                         _kill()
-                    os.replace(new, target)
+                    self._unmoved(final)
+                    os.replace(new, final.target)
                 except BaseException:
                     new.unlink(missing_ok=True)
                     raise
             except BaseException:
                 history.unlink(missing_ok=True)
                 raise
-            if self._kill_after_rename:
-                _kill()
-            step = "syncing its folder"
+            step = "the test hook after the rename"
             try:
-                _sync_folder(target.parent)
+                if self._kill_after_rename:
+                    _kill()
+                step = "syncing its folder"
+                _sync_folder(final.target.parent)
                 step = "reporting the rename"
                 self._on_rename(op_id)
                 step = "publishing the new configuration"
@@ -235,40 +283,92 @@ class BenchFile:
 
     # Under the lock
 
-    def _current(self) -> tuple[Path, bytes]:
-        """The file the path resolves to and its bytes, if they are still what the
-        service loaded or last wrote; otherwise BenchFileChanged."""
+    def _current(self) -> _Seen:
+        """The file the path resolves to, read, if it is still what the service
+        loaded or last wrote; otherwise BenchFileChanged."""
         if self._target is None or self._sha256 is None:
             raise BenchFileChanged(
                 f"{self.path}: the service has no record of loading it, so it can't"
                 f" tell whether it changed on disk; {RESTART}"
             )
-        try:
-            target = self.path.resolve(strict=True)
-        except FileNotFoundError as e:
-            raise BenchFileChanged(f"{self.path} is gone; {RESTART}") from e
+        target = self._resolved()
         if target != self._target:
             raise BenchFileChanged(
                 f"{self.path} now leads to {target}, not to {self._target}, the file"
                 f" the service loaded; {RESTART}"
             )
-        data = target.read_bytes()
-        if _sha256(data) != self._sha256:
+        seen = _read(target)
+        if _sha256(seen.data) != self._sha256:
             raise BenchFileChanged(
                 f"{self.path} has changed on disk since the service loaded or last"
                 f" wrote it, so the service won't write over it; {RESTART}"
             )
-        return target, data
+        return seen
 
-    def _still(self, candidate: Candidate) -> tuple[Path, bytes]:
+    def _still(self, candidate: Candidate) -> _Seen:
         """``_current``, also refusing a candidate prepared from other bytes."""
-        target, data = self._current()
-        if _sha256(data) != candidate.sha256_before:
+        seen = self._current()
+        if _sha256(seen.data) != candidate.sha256_before:
             raise BenchFileChanged(
                 f"{self.path} was changed through Beamfind after this change was"
                 " prepared, so nothing was written: make the change again"
             )
-        return target, data
+        return seen
+
+    def _unmoved(self, seen: _Seen) -> None:
+        """Refuse unless the path still resolves to the file ``seen`` read, with
+        the identity it had then."""
+        target = self._resolved()
+        try:
+            info = os.stat(target, follow_symlinks=False)
+        except FileNotFoundError as e:
+            raise BenchFileChanged(f"{self.path} is gone; {RESTART}") from e
+        if target != seen.target or _identity(info) != seen.identity:
+            raise BenchFileChanged(self._while_writing())
+
+    def _resolved(self) -> Path:
+        try:
+            return self.path.resolve(strict=True)
+        except FileNotFoundError as e:
+            raise BenchFileChanged(f"{self.path} is gone; {RESTART}") from e
+
+    def _while_writing(self) -> str:
+        return (
+            f"{self.path} changed on disk while this change was being written, so"
+            " nothing was written: make the change again"
+        )
+
+    def _untouched_kept(self, original: str, round_trip: str, edited: str) -> str:
+        """``edited``, with every line the edit didn't change as ``original`` has
+        it. ``round_trip`` is tomlkit's text of the file before the edit: where it
+        differs from ``original`` within a line, the edit's lines are found by
+        comparing it with ``edited``, and the others come from ``original``."""
+        if round_trip == original:
+            return edited
+        was = original.splitlines(keepends=True)
+        before = round_trip.splitlines(keepends=True)
+        after = edited.splitlines(keepends=True)
+        lines_moved = BenchFileRefused(
+            f"{self.path}: the TOML library can't rewrite this file without changing"
+            " lines the change doesn't touch, so nothing was written; make the change"
+            f" by hand, then {RESTART}"
+        )
+        if len(was) != len(before):
+            raise lines_moved
+        kept = []
+        matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            kept.extend(was[i1:i2] if tag == "equal" else after[j1:j2])
+        text = "".join(kept)
+        # A line from the original stands for its round-tripped twin: the two must
+        # mean the same, so the result must load as the edited document does.
+        try:
+            same = tomllib.loads(text) == tomllib.loads(edited)
+        except tomllib.TOMLDecodeError:
+            same = False
+        if not same:
+            raise lines_moved
+        return text
 
     def _checked(self, target: Path, text: bytes) -> BenchConfig:
         """``text`` checked through a temporary file beside ``target``."""
@@ -286,9 +386,9 @@ class BenchFile:
 
     def _keep(self, data: bytes, op_id: str) -> Path:
         """``data`` copied to the history folder, named by time and ``op_id``, and
-        synced."""
+        synced, as is each folder made for it."""
         folder = self.state_dir / HISTORY_FOLDER
-        folder.mkdir(mode=HISTORY_FOLDER_MODE, parents=True, exist_ok=True)
+        _make_folder(folder)
         stamp = datetime.fromtimestamp(self._wall(), UTC).strftime("%Y%m%dT%H%M%SZ")
         path = folder / f"{stamp}-{op_id}.toml"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, HISTORY_MODE)
@@ -328,16 +428,23 @@ def set_limits(
 
 def set_wiring(doc: tomlkit.TOMLDocument, unit: str, channel: str, text: str) -> None:
     """Set ``unit``'s wiring for ``channel`` to ``text``, in place. A channel without
-    wiring gets a key, and a unit without a wiring table gets one. tomlkit escapes
-    the string, so no text can add a key. Refused if the file has no such unit."""
+    wiring gets a key. A unit without wiring gets it in its own style: an inline
+    table in an inline unit, otherwise a dotted key (``wiring.CH1 = …``) in the
+    table that holds the unit's own keys, so no table header lands among them.
+    tomlkit escapes the string, so no text can add a key. Refused if the file has
+    no such unit."""
     unit_table = _table(doc, ("units", unit), f"unit {unit}")
-    if "wiring" not in unit_table:
-        inline = isinstance(unit_table, InlineTable)
+    if "wiring" in unit_table:
         _set(
-            unit_table, "wiring", tomlkit.inline_table() if inline else tomlkit.table()
+            _table(doc, ("units", unit, "wiring"), f"wiring for {unit}"), channel, text
         )
-    wiring = _table(doc, ("units", unit, "wiring"), f"wiring table for {unit}")
-    _set(wiring, channel, text)
+    elif isinstance(unit_table, InlineTable):
+        wiring = tomlkit.inline_table()
+        wiring[channel] = text
+        _set(unit_table, "wiring", wiring)
+    else:
+        scope, rest = _scope(doc, ("units", unit))
+        scope.append(tomlkit.key([*rest, "wiring", channel]), text)
 
 
 def _table(
@@ -353,9 +460,32 @@ def _table(
     return node
 
 
+def _scope(
+    doc: tomlkit.TOMLDocument, keys: tuple[str, ...]
+) -> tuple[tomlkit.TOMLDocument | Table, list[str]]:
+    """The deepest table on ``keys``'s path that the file declares itself (the
+    document, or a table with its own header), and the rest of the path from it.
+    Tables made by dotted keys, or implied by a deeper header, don't count: a key
+    added under ``keys`` goes in the scope, dotted with the rest of the path."""
+    scope: tomlkit.TOMLDocument | Table = doc
+    rest: list[str] = []
+    node: MutableMapping = doc
+    for key in keys:
+        node = node[key]
+        rest.append(key)
+        if isinstance(node, Table) and not node.is_super_table():
+            scope, rest = node, []
+    return scope, rest
+
+
 def _set(table: MutableMapping, key: str, value: object) -> None:
     """``table[key] = value``, in place. A key added to an inline table goes before
-    the space that closes it, as in ``{ volts = 3.6, supply_volts_cap = true }``."""
+    the space that closes it, as in ``{ volts = 3.6, supply_volts_cap = true }``.
+
+    This relies on tomlkit internals (checked against 0.15, and pyproject keeps
+    tomlkit below 0.16): an inline table's ``value.body`` is its list of (key, item)
+    pairs, where the space before ``}`` is a trailing ``(None, Whitespace)``, and
+    ``append(None, Whitespace(...))`` adds such a space back after the new key."""
     if key in table or not isinstance(table, InlineTable):
         table[key] = value
         return
@@ -373,20 +503,47 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _identity(info: os.stat_result) -> tuple[int, ...]:
+    """What says a file is the same one, unchanged: its device and inode, size, last
+    change times and mode (the last, so ``_Seen.mode`` can read it)."""
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_mode,
+    )
+
+
+def _read(target: Path) -> _Seen:
+    """``target``'s bytes and identity, through one descriptor."""
+    fd = os.open(target, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        chunks = []
+        while chunk := os.read(fd, READ_CHUNK):
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return _Seen(target, b"".join(chunks), _identity(info))
+
+
 def _write_beside(
     target: Path, data: bytes, *, mode: int | None = None, sync: bool = False
 ) -> Path:
     """``data`` in a new temporary file in ``target``'s folder, mode 0600 unless
-    ``mode`` is given, synced if ``sync``; removed again if writing it fails."""
+    ``mode`` is given (set after the write, which can clear set-ID bits), synced if
+    ``sync``; removed again if writing it fails."""
     fd, name = tempfile.mkstemp(
         dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
     )
     path = Path(name)
     try:
         try:
+            _write_all(fd, data)
             if mode is not None:
                 os.fchmod(fd, mode)
-            _write_all(fd, data)
             if sync:
                 os.fsync(fd)
         finally:
@@ -401,6 +558,21 @@ def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
         view = view[os.write(fd, view) :]
+
+
+def _make_folder(folder: Path) -> None:
+    """``folder`` and any missing parents, each new one's entry synced in its
+    parent, so it outlives a power cut."""
+    missing = []
+    while not folder.exists():
+        missing.append(folder)
+        folder = folder.parent
+    for new in reversed(missing):
+        try:
+            new.mkdir(mode=FOLDER_MODE)
+        except FileExistsError:
+            pass  # made meanwhile; its entry is synced all the same
+        _sync_folder(new.parent)
 
 
 def _sync_folder(folder: Path) -> None:

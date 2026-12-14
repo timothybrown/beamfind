@@ -34,7 +34,13 @@ classifiers = [
     "Topic :: System :: Hardware :: Universal Serial Bus (USB)",
 ]
 requires-python = ">=3.14"
-dependencies = ["mcp==2.3.0", "pydantic>=2", "anyio>=4", "tomlkit>=0.15.3"]
+dependencies = [
+    "mcp==2.3.0",
+    "pydantic>=2",
+    "anyio>=4",
+    # Below 0.16: the bench-file writer relies on tomlkit's inline-table internals.
+    "tomlkit>=0.15.3,<0.16",
+]
 
 [project.urls]
 Homepage = "https://github.com/timothybrown/beamfind"

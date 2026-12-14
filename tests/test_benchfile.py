@@ -16,6 +16,7 @@ import os
 import re
 import signal
 import stat
+import tempfile
 import tomllib
 from functools import partial
 from pathlib import Path
@@ -317,6 +318,83 @@ def test_set_wiring_edits_in_place():
     assert after.endswith(' wiring = {CH1 = "nothing"} }\n')
 
 
+DOTTED_UNITS = {
+    "the root": (
+        """units.supply.driver = "keithley2230"
+units.supply.usb_serial = "1234567"
+units.supply.instrument_serial = "1234567"
+units.supply.wiring_date = 2026-12-09
+units.supply.limits.CH1.volts = 12.0
+units.supply.limits.CH1.amps = 1.0
+units.supply.limits.CH2.volts = 6.0
+units.supply.limits.CH2.amps = 0.1
+""",
+        'units.supply.wiring.CH1 = "scope"',
+    ),
+    "the units table": (
+        """[units]
+supply.driver = "keithley2230"
+supply.usb_serial = "1234567"
+supply.instrument_serial = "1234567"
+supply.wiring_date = 2026-12-09
+supply.limits.CH1 = { volts = 12.0, amps = 1.0 }
+supply.limits.CH2 = { volts = 6.0, amps = 0.1 }
+""",
+        'supply.wiring.CH1 = "scope"',
+    ),
+}
+
+
+@pytest.mark.parametrize("where", DOTTED_UNITS)
+def test_set_wiring_on_a_unit_of_dotted_keys(tmp_path, where):
+    """A unit written as dotted keys gets its wiring as one more dotted key in the
+    same table, never a table header among its keys."""
+    body, added = DOTTED_UNITS[where]
+    path = write_bench(tmp_path, body)
+    original = path.read_text()
+    bench_file = make_bench_file(path, tmp_path)
+
+    def edit(doc):
+        set_wiring(doc, "supply", "CH1", "scope")
+
+    bench_file.commit(prepare(bench_file, edit), OP_ID, publish=ignore)
+    assert changed_lines(original, path.read_text()) == [f"+{added}"]
+    assert load_bench(path).units["supply"].wiring == {"CH1": "scope"}
+
+
+INLINE_UNITS = """\
+[units]
+spare = { driver = "keithley2230", usb_serial = "7654321", instrument_serial = "7654321", limits = { CH1 = { volts = 5.0, amps = 0.1 }, CH2 = { volts = 5.0, amps = 0.1 } }, wiring_date = 2026-12-09 }
+supply = { driver = "keithley2230", usb_serial = "1234567", instrument_serial = "1234567", wiring_date = 2026-12-09, limits = { CH1 = { volts = 12.0, amps = 1.0 }, CH2 = { volts = 6.0, amps = 0.1 } } }
+"""
+
+
+def test_an_edit_keeps_every_line_it_doesnt_touch(tmp_path):
+    """tomlkit drops the space after a date in an inline table whenever it writes
+    the document out; a line the edit doesn't touch is kept as the file has it."""
+    path = write_bench(tmp_path, INLINE_UNITS)
+    original = path.read_text()
+    bench_file = make_bench_file(path, tmp_path)
+    bench_file.commit(prepare(bench_file), OP_ID, publish=ignore)
+    assert path.read_text() == original.replace("volts = 12.0", "volts = 5.0")
+
+
+def test_a_round_trip_that_moves_lines_is_refused(tmp_path, monkeypatch):
+    """If the TOML library's own round trip changed the file's lines, which lines
+    the edit touched can't be told apart, so the change is refused, never written
+    with lines rewritten."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    bench_file = make_bench_file(path, tmp_path)
+    dumps = tomlkit.dumps
+    monkeypatch.setattr(tomlkit, "dumps", lambda doc: dumps(doc) + "\n")
+    with pytest.raises(BenchFileRefused) as refused:
+        prepare(bench_file)
+    assert "lines" in str(refused.value)
+    assert path.read_bytes() == original
+    assert beside(path) == ["bench.toml"]
+
+
 # Hand edits and the hash
 
 
@@ -438,6 +516,72 @@ def test_symlink_retarget_refused(tmp_path):
     assert not bench_file.unchanged()
 
 
+FINAL_CHANGES = ["edited by hand", "pointed elsewhere", "permissions tightened"]
+
+
+@pytest.mark.parametrize("change", FINAL_CHANGES)
+def test_a_change_after_the_final_read_is_refused(tmp_path, monkeypatch, change):
+    """Immediately before the rename the path is resolved again and the file's
+    identity (device, inode, size, times and mode) compared with what was read, so
+    a change landing after the final read is kept, not written over. The test-only
+    kill-before hook runs in that gap: a fake kill that returns lets the test make
+    the change there."""
+    real = tmp_path / "real"
+    real.mkdir()
+    first = write_bench(tmp_path).rename(real / "first.toml")
+    original = first.read_bytes()
+    second = real / "second.toml"
+    second.write_bytes(original.replace(b"volts = 6.0", b"volts = 7.0"))
+    path = tmp_path / "config" / "bench.toml"
+    path.symlink_to(first)
+    first.chmod(0o640)
+    published = []
+    bench_file = make_bench_file(path, tmp_path, kill_before_rename=True)
+    candidate = prepare(bench_file)
+
+    def kill(pid: int, signum: int) -> None:
+        if change == "edited by hand":
+            first.write_bytes(second.read_bytes())
+        elif change == "pointed elsewhere":
+            path.unlink()
+            path.symlink_to(second)
+        else:
+            first.chmod(0o600)
+
+    monkeypatch.setattr(os, "kill", kill)
+    with pytest.raises(BenchFileChanged):
+        bench_file.commit(candidate, OP_ID, publish=published.append)
+    expected = second.read_bytes() if change == "edited by hand" else original
+    assert first.read_bytes() == expected
+    assert second.read_bytes() == original.replace(b"volts = 6.0", b"volts = 7.0")
+    if change == "permissions tightened":
+        assert stat.S_IMODE(first.stat().st_mode) == 0o600
+    assert published == []
+    assert sorted(p.name for p in real.iterdir()) == ["first.toml", "second.toml"]
+    assert history(tmp_path) == []
+
+
+def test_permissions_changed_while_writing_are_kept(tmp_path, monkeypatch):
+    """The final check compares the file's mode too: a bench file made private
+    while the new version is written isn't given its old mode back."""
+    path = write_bench(tmp_path)
+    path.chmod(0o640)
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    real_fsync = os.fsync
+
+    def fsync(fd: int) -> None:
+        if beside(path) != ["bench.toml"]:  # the new file is being written
+            path.chmod(0o600)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    with pytest.raises(BenchFileChanged):
+        bench_file.commit(candidate, OP_ID, publish=ignore)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert beside(path) == ["bench.toml"]
+
+
 # Checking the candidate
 
 
@@ -463,6 +607,7 @@ def test_failing_candidate_never_written(tmp_path):
     assert "CH1" in message
     assert "99" in message
     assert str(path) in message
+    assert "can't start" not in message  # a write refusal, not a start-up error
     [candidate] = checked
     assert candidate.parent == path.parent  # beside the bench file
     assert str(candidate) not in message
@@ -594,23 +739,65 @@ def test_written_hash_is_recorded(tmp_path):
     assert limits(path.read_text())["CH2"]["volts"] == 9.0
 
 
-def test_on_rename_and_publish_run_after_the_rename(tmp_path):
+def test_commit_steps_run_in_order(tmp_path, monkeypatch):
+    """One trace of commit's steps: the file read, the history copy, the new file,
+    the final read, the kill-before hook, the rename, the kill-after hook, the
+    folder's sync, on_rename and publish. (The new hash is recorded after publish:
+    a failing publish leaves unchanged() False, below.)"""
     path = write_bench(tmp_path)
-    events = []
+    trace = []
     bench_file = make_bench_file(
         path,
         tmp_path,
-        on_rename=lambda op_id: events.append(("renamed", op_id, path.read_bytes())),
+        on_rename=lambda op_id: trace.append(("on_rename", op_id, path.read_bytes())),
+        kill_before_rename=True,
+        kill_after_rename=True,
     )
     candidate = prepare(bench_file)
+    folder = path.parent.stat()
+    history_folder = tmp_path / "state" / "bench-history"
+    real_open, real_fsync, real_replace = os.open, os.fsync, os.replace
+
+    def open_(file, flags, *args, **kwargs):
+        file = Path(file)
+        if file == path:
+            trace.append("read")
+        elif file.parent == history_folder:
+            trace.append("history copy")
+        elif file.parent == path.parent and flags & os.O_CREAT:
+            trace.append("new file")
+        return real_open(file, flags, *args, **kwargs)
+
+    def fsync(fd: int) -> None:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) == (folder.st_dev, folder.st_ino):
+            trace.append("folder sync")
+        real_fsync(fd)
+
+    def replace(src, dst, **kwargs) -> None:
+        trace.append("rename")
+        real_replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_)
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "kill", lambda pid, signum: trace.append("kill"))
 
     def publish(config: BenchConfig) -> None:
-        events.append(("published", config, path.read_bytes()))
+        trace.append(("publish", config, path.read_bytes()))
 
     bench_file.commit(candidate, OP_ID, publish=publish)
-    assert events == [
-        ("renamed", OP_ID, candidate.text),
-        ("published", candidate.config, candidate.text),
+    assert trace == [
+        "read",
+        "history copy",
+        "new file",
+        "read",
+        "kill",  # kill_before_rename
+        "rename",
+        "kill",  # kill_after_rename
+        "folder sync",
+        ("on_rename", OP_ID, candidate.text),
+        ("publish", candidate.config, candidate.text),
     ]
 
 
@@ -641,10 +828,14 @@ def test_symlink_is_written_through(tmp_path):
     assert bench_file.unchanged()
 
 
-@pytest.mark.parametrize("mode", [0o640, 0o604])
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o660, 0o4640])
 def test_mode_is_kept(tmp_path, mode):
+    """The mode is set on the new file after writing it (a write can clear the
+    set-user-ID bit) and is never narrowed by the umask."""
     path = write_bench(tmp_path)
     path.chmod(mode)
+    if stat.S_IMODE(path.stat().st_mode) != mode:
+        pytest.skip(f"this filesystem won't give a file mode {mode:o}")
     bench_file = make_bench_file(path, tmp_path)
     bench_file.commit(prepare(bench_file), OP_ID, publish=ignore)
     assert stat.S_IMODE(path.stat().st_mode) == mode
@@ -652,23 +843,38 @@ def test_mode_is_kept(tmp_path, mode):
 
 def test_history_is_a_copy(tmp_path, monkeypatch):
     """Review Focus 4: the previous bytes land in bench-history, named by time and
-    operation ID with no colons, mode 0600, by a copy: a rename into the state
-    directory, which may be on another filesystem, fails."""
+    operation ID with no colons, mode 0600, by a copy: a rename or link into the
+    state directory, which may be on another filesystem, fails, and the original
+    is still in place when the copy is made."""
     path = write_bench(tmp_path)
     original = path.read_bytes()
+    original_inode = path.stat().st_ino
     bench_file = make_bench_file(path, tmp_path)
     candidate = prepare(bench_file)
     state = tmp_path / "state"
-    real_replace = os.replace
+    installed = []
 
-    def replace(src, dst, **kwargs) -> None:
-        if any(Path(p).is_relative_to(state) for p in (src, dst)):
-            raise OSError(errno.EXDEV, "Invalid cross-device link")
-        real_replace(src, dst, **kwargs)
+    def across(real):
+        def call(src, dst, *args, **kwargs):
+            if any(Path(p).is_relative_to(state) for p in (src, dst)):
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return real(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(os, "replace", replace)
+        return call
+
+    real_open = os.open
+
+    def open_(file, flags, *args, **kwargs):
+        if Path(file).parent == state / "bench-history":
+            installed.append((path.read_bytes(), path.stat().st_ino))
+        return real_open(file, flags, *args, **kwargs)
+
+    for name in ("replace", "rename", "link"):
+        monkeypatch.setattr(os, name, across(getattr(os, name)))
+    monkeypatch.setattr(os, "open", open_)
     written = bench_file.commit(candidate, OP_ID, publish=ignore)
 
+    assert installed == [(original, original_inode)]
     assert history(tmp_path) == [HISTORY_NAME]
     assert ":" not in HISTORY_NAME
     assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f-]+\.toml", HISTORY_NAME)
@@ -687,6 +893,41 @@ def test_an_op_id_that_isnt_a_file_name_is_refused(tmp_path):
             bench_file.commit(candidate, op_id, publish=ignore)
     assert path.read_bytes() == original
     assert history(tmp_path) == []
+
+
+@pytest.mark.parametrize("state_folder", ["there", "missing"])
+def test_new_history_folders_are_synced_in_their_parents(
+    tmp_path, monkeypatch, state_folder
+):
+    """Before the rename, each folder made for the history copy has its entry
+    synced in its parent, so the copy outlives a power cut the new file outlives."""
+    path = write_bench(tmp_path)
+    state = tmp_path / "state"
+    if state_folder == "there":
+        state.mkdir()
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+    synced = []
+    before_the_rename = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        real_fsync(fd)
+        info = os.fstat(fd)
+        synced.append((info.st_dev, info.st_ino))
+
+    def replace(src, dst, **kwargs) -> None:
+        before_the_rename.extend(synced)
+        real_replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    bench_file.commit(candidate, OP_ID, publish=ignore)
+
+    parents = [state] if state_folder == "there" else [tmp_path, state]
+    for parent in parents:
+        info = parent.stat()
+        assert (info.st_dev, info.st_ino) in before_the_rename, parent
 
 
 def test_durable(tmp_path, monkeypatch):
@@ -718,20 +959,77 @@ def test_durable(tmp_path, monkeypatch):
     assert synced_file < renamed < synced_folder
 
 
-@pytest.mark.parametrize("failing", ["the folder's sync", "publish"])
+@pytest.mark.parametrize("failing", ["writing the new file", "the rename"])
+def test_failures_before_the_rename_leave_the_file_as_it_was(
+    tmp_path, monkeypatch, failing
+):
+    """An OSError before the rename (a full disk, say) leaves the bench file as it
+    was, with no new file beside it and no history copy."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    called = []
+    bench_file = make_bench_file(path, tmp_path, on_rename=called.append)
+    candidate = prepare(bench_file)
+    if failing == "writing the new file":
+        new_files = []
+        real_mkstemp, real_write = tempfile.mkstemp, os.write
+
+        def mkstemp(*args, **kwargs):
+            fd, name = real_mkstemp(*args, **kwargs)
+            new_files.append(fd)
+            return fd, name
+
+        def write(fd: int, data) -> int:
+            if fd in new_files:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_write(fd, data)
+
+        monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+        monkeypatch.setattr(os, "write", write)
+    else:
+
+        def replace(src, dst, **kwargs) -> None:
+            raise OSError(errno.EIO, "Input/output error")
+
+        monkeypatch.setattr(os, "replace", replace)
+
+    with pytest.raises(OSError):
+        bench_file.commit(candidate, OP_ID, publish=called.append)
+    assert path.read_bytes() == original
+    assert beside(path) == ["bench.toml"]
+    assert history(tmp_path) == []
+    assert called == []
+    assert bench_file.unchanged()
+
+
+AFTER_THE_RENAME = ["the kill-after hook", "the folder's sync", "on_rename", "publish"]
+
+
+@pytest.mark.parametrize("failing", AFTER_THE_RENAME)
 def test_after_the_rename_failures_are_reported(tmp_path, monkeypatch, failing):
     """Once the rename has happened, any later failure is RenamedButUnfinished
-    (the caller freezes the service), and the new file stays in place."""
+    (the caller freezes the service), the new file stays in place, and the new
+    hash isn't recorded, so the writer refuses until a restart too."""
     path = write_bench(tmp_path)
-    bench_file = make_bench_file(path, tmp_path)
+
+    def fail(*args) -> None:
+        raise RuntimeError(f"{failing} failed")
+
+    bench_file = make_bench_file(
+        path,
+        tmp_path,
+        on_rename=fail if failing == "on_rename" else lambda op_id: None,
+        kill_after_rename=failing == "the kill-after hook",
+    )
     candidate = prepare(bench_file)
-    publish = ignore
-    if failing == "publish":
+    publish = fail if failing == "publish" else ignore
+    if failing == "the kill-after hook":
 
-        def publish(config: BenchConfig) -> None:
-            raise RuntimeError("publish failed")
+        def kill(pid: int, signum: int) -> None:
+            raise PermissionError(errno.EPERM, "Operation not permitted")
 
-    else:
+        monkeypatch.setattr(os, "kill", kill)
+    elif failing == "the folder's sync":
         real_fsync = os.fsync
         folder = path.parent.stat()
 
@@ -747,6 +1045,8 @@ def test_after_the_rename_failures_are_reported(tmp_path, monkeypatch, failing):
         bench_file.commit(candidate, OP_ID, publish=publish)
     assert path.read_bytes() == candidate.text
     assert beside(path) == ["bench.toml"]
+    assert history(tmp_path) == [HISTORY_NAME]
+    assert not bench_file.unchanged()
 
 
 @pytest.mark.parametrize(
