@@ -1,33 +1,33 @@
-"""Probe a Keithley 2230-30-1 with its outputs off: which of the catalog's queries
-your 2230's firmware answers in their exact wire forms, whether MAV in its status byte
+"""Probe a Keithley 2220 or 2230 with its outputs off: which of the catalog's queries
+its firmware answers in their exact wire forms, whether MAV in its status byte
 can be polled, and what it reads back. The driver may send a 2230 query only once a
 probe has verified its exact text, because an unanswered query wedges the 2230 until a
 USBTMC clear: the catalog's ``verified_on_bench`` records come from runs of this probe.
 
-    uv run python tools/probe_2230.py --dry-run   # everything a run sends; opens nothing
+    uv run python tools/probe_2230.py --dry-run   # show the three-channel plan
     uv run python tools/probe_2230.py [--config PATH] [--unit NAME] \\
-        [--firmware VERSION] [--report PATH] > probe-2230.json
+        [--firmware VERSION] [--keep-serials] [--report PATH] > probe-2230.json
 
-**Which 2230.** The unit comes from a bench file: ``--config PATH`` (default
+**Which supply.** The unit comes from a bench file: ``--config PATH`` (default
 ``~/.config/beamfind/bench.toml``, the service's) and ``--unit NAME`` (default: the
 file's only unit whose driver is ``keithley2230``; if it has none, or more than one,
-the probe refuses and opens nothing). It opens the USBTMC device ``05e6:2230`` with
-the unit's ``usb_serial``, and ``*IDN?`` must read, field for field, ``Keithley
-instruments``, ``2230-30-1``, the unit's ``instrument_serial`` and a firmware version:
-``--firmware VERSION``, or by default one the 2230 driver accepts. ``--dry-run``
-reads no bench file. A 2220, which the driver's table also lists, is refused at its
-``*IDN?``, with nothing more sent: the probe reads CH1 to CH3, so it doesn't cover
-the two-channel models yet.
+the probe refuses and opens nothing). It opens the USBTMC device with the unit's
+``usb_serial`` and a USB ID from the driver's table. ``*IDN?`` must name a maker and
+model in that table, the unit's ``instrument_serial``, and a firmware version. The
+model's channels must match the unit's bench-file limits. ``--firmware VERSION``
+adds a report annotation alongside the firmware read from ``*IDN?``. ``--dry-run``
+shows the three-channel plan and reads no bench file.
 
 A run writes its report as JSON to a file (``--report``; by default
 ``probe-2230-<UTC time>.json`` in the working directory) and to stdout, and each record
 as it is made, one JSON line each, to stderr. A dropped link costs neither the file
-nor the clean-up. It exits 0 when every item ran, 1 when it stopped, and 130 when
-interrupted (after handing the panel back, and with the report written).
+nor the clean-up. Serial numbers are blanked as ``<serial>`` unless ``--keep-serials``
+is given. It exits 0 when every item ran, 1 when it stopped, and 130 when interrupted
+(after handing the panel back if safe, and with the report written).
 
 **Safety.** Run it with the master output off and the panel left alone.
 
-- It starts only if ``*IDN?`` names that 2230, ``OUTPUT?`` reads ``0`` and
+- It starts only if ``*IDN?`` identifies the supply, ``OUTPUT?`` reads ``0`` and
   ``MEASURE:VOLTAGE? ALL`` reads every channel below ``PROBE_OFF_VOLTS``; otherwise it
   has sent those queries and nothing else.
 - Everything it sends is a catalog wire, rendered by ``render`` as the driver renders
@@ -47,7 +47,7 @@ interrupted (after handing the panel back, and with the report written).
 - Every per-channel read and write comes after ``INSTRUMENT:SELECT CHn`` and
   ``INSTRUMENT:SELECT?`` reading ``CHn``. Nothing is written back unless
   ``INSTRUMENT:COMBINE?`` read ``NONE``.
-- A query with no reply poisons the transport. The probe then clears the 2230 (USBTMC
+- A query with no reply poisons the transport. The probe then clears the supply (USBTMC
   INITIATE_CLEAR), but only while its output is known to be off: ``OUTPUT?`` read ``0``
   and every channel measured below ``PROBE_OFF_VOLTS``, with no write that could
   energize sent since. After each such write it checks both
@@ -55,7 +55,7 @@ interrupted (after handing the panel back, and with the report written).
   read as before; if anything there fails, it stops with "output state uncertain: stop
   and tell the user".
 - Any stop, a fault in the probe, a failing report callback and a Ctrl-C all end with
-  ``SYSTEM:LOCAL`` unless I/O is ambiguous or the 2230 is gone.
+  ``SYSTEM:LOCAL`` if identity is accepted, I/O is unambiguous and the supply is present.
 """
 
 import argparse
@@ -88,10 +88,12 @@ from beamfind.catalog.scpi import CommandRefused, parse, render
 from beamfind.config import BenchConfig, ConfigError, UnitConfig, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.keithley2230 import (
-    KEITHLEY_ROWS,
     LAYOUT_2230,
+    NO_LAYOUT,
     Keithley2230,
+    Layout,
     SupplyRow,
+    layout_for,
 )
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -115,42 +117,52 @@ CATALOG_PATH = Path(__file__).resolve().parents[1] / "catalogs" / "keithley2230.
 DEFAULT_CONFIG = Path("~/.config/beamfind/bench.toml")
 DRIVER = Keithley2230.model
 
-# The 2230-30-1: its USB IDs, from the driver's table, and the fields of *IDN? that
-# are the same on every one. The probe reads CH1 to CH3, so it covers only the
-# table's three-channel models: it looks for their product ID alone, and refuses
-# a 2220 at its identity, until it covers the 2220's two channels.
 VID = Keithley2230.vid
-PIDS = tuple(
-    dict.fromkeys(
-        row.pid for row in KEITHLEY_ROWS if row.layout is LAYOUT_2230 and row.pid
-    )
-)
-MAKER, MODEL = "Keithley instruments", "2230-30-1"
+PIDS = Keithley2230.pids()
 IDN_FIELDS = ("maker", "model", "serial", "firmware")
-# The firmware the driver's table says the bench checked: *IDN? must name one of
-# these by default.
-DEFAULT_FIRMWARE: frozenset[str] = frozenset().union(
-    *(row.bench_checked for row in Keithley2230.models)
-)
-CHANNELS = ("CH1", "CH2", "CH3")
 
 
 @dataclass(frozen=True)
 class Identity:
-    """The 2230 a run may talk to: the USB device with ``usb_serial``, whose ``*IDN?``
-    reads a maker and model the driver's table lists (MAKER and MODEL; the maker in
-    any case), ``serial`` and one of ``firmware``."""
+    """The USB serial, instrument serial and channel layout from the bench file."""
 
     usb_serial: str
     serial: str
-    firmware: frozenset[str]
-
-    def wanted(self) -> str:
-        return f"{MAKER}, {MODEL}, {self.serial}, {_versions(self.firmware)}"
+    layout: Layout = LAYOUT_2230
 
 
-def _versions(firmware: frozenset[str]) -> str:
-    return " or ".join(sorted(firmware))
+class _SerialRedactor:
+    """Blank serials in records and free text before they leave the probe."""
+
+    def __init__(self, *serials: str, keep_serials: bool):
+        self.keep_serials = keep_serials
+        self.serials: set[str] = set()
+        self.pattern: re.Pattern[str] | None = None
+        for serial in serials:
+            self.add(serial)
+
+    def add(self, serial: str) -> None:
+        if self.keep_serials or not serial or serial in self.serials:
+            return
+        self.serials.add(serial)
+        # A failure can quote a reply or a serial with repr().
+        spellings = {text for s in self.serials for text in (s, repr(s)[1:-1])}
+        escaped = map(re.escape, sorted(spellings, key=len, reverse=True))
+        self.pattern = re.compile("|".join(escaped))
+
+    def text(self, text: str) -> str:
+        return self.pattern.sub("<serial>", text) if self.pattern else text
+
+    def value(self, value: Any) -> Any:
+        if self.pattern is None:
+            return value
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, dict):
+            return {k: self.value(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.value(v) for v in value]
+        return value
 
 
 # The probe's own reads and writes, as the catalog renders them (a test checks).
@@ -256,7 +268,6 @@ EXPECT = {
     "measure.power": "NR2",
     "instrument.combine": "NONE|Series|Parallel",
     "instrument.couple": "TEXT",
-    "instrument.select": "CH1|CH2|CH3",
     "channel.output": "0|1|ON|OFF",
     "output.enable": "Enabled|Disabled|0|1",
     "output.parallel": "0|1|ON|OFF",
@@ -312,7 +323,7 @@ class ProbeItem:
     value: Any = None
 
 
-def plan_probe(catalog: Catalog) -> list[ProbeItem]:
+def plan_probe(catalog: Catalog, layout: Layout = LAYOUT_2230) -> list[ProbeItem]:
     """The reviewed allowlist, in the order a run sends it.
 
     Every query form that isn't refused, with each channel argument and infix value;
@@ -337,13 +348,13 @@ def plan_probe(catalog: Catalog) -> list[ProbeItem]:
                 target = doubtful_per_channel if wire in DOUBTFUL else per_channel
                 target.append((entry, wire))
             continue
-        for args in _query_arguments(entry, form):
+        for args in _query_arguments(entry, form, layout):
             wire = render(form, args)
             if wire in NEVER:
                 continue
-            expect = _expect(entry.id)
+            expect = _expect(entry.id, layout)
             if args.get("channel") == "ALL":
-                expect = ",".join([expect] * len(CHANNELS))
+                expect = ",".join([expect] * len(layout.channels))
             item = ProbeItem(entry.id, "query", wire, expect, form=form)
             if wire in DOUBTFUL:
                 doubtful.append(item)
@@ -356,12 +367,14 @@ def plan_probe(catalog: Catalog) -> list[ProbeItem]:
 
     def queries(pairs: list[tuple[Entry, str]], channel: str) -> list[ProbeItem]:
         return [
-            ProbeItem(e.id, "query", w, _expect(e.id), channel=channel, form=e.query)
+            ProbeItem(
+                e.id, "query", w, _expect(e.id, layout), channel=channel, form=e.query
+            )
             for e, w in pairs
         ]
 
     items = unit + by_argument + by_infix
-    for channel in CHANNELS:
+    for channel in layout.channels:
         items += queries(per_channel, channel)
         items += [
             _write_back(catalog.entry(i), channel) for i in WRITE_BACK_PER_CHANNEL
@@ -369,23 +382,25 @@ def plan_probe(catalog: Catalog) -> list[ProbeItem]:
     items += [_write_back(catalog.entry(i), None) for i in WRITE_BACK_UNIT]
     items.append(_master_off(catalog.entry(MASTER)))
     items += doubtful
-    for channel in CHANNELS:
+    for channel in layout.channels:
         items += queries(doubtful_per_channel, channel)
     return items
 
 
-def _expect(entry_id: str) -> str:
+def _expect(entry_id: str, layout: Layout) -> str:
+    if entry_id == "instrument.select":
+        return "|".join(layout.channels)
     if entry_id in EXPECT:
         return EXPECT[entry_id]
     return "NR1" if entry_id.startswith("status.") else "TEXT"
 
 
-def _query_arguments(entry: Entry, form: Form) -> list[dict[str, Any]]:
-    """Every combination of the entry's infix values and the form's required
-    arguments' values (CH1, CH2, CH3, ALL)."""
+def _query_arguments(entry: Entry, form: Form, layout: Layout) -> list[dict[str, Any]]:
+    """Every combination of channel infixes and required arguments on this layout."""
     names = sorted(entry.infixes)
     choices: list[list[Any]] = [
-        list(range(entry.infixes[n][0], entry.infixes[n][1] + 1)) for n in names
+        list(range(low, high + 1))
+        for low, high in (entry.infixes[name] for name in names)
     ]
     for arg in form.args:
         if arg.optional:
@@ -394,7 +409,29 @@ def _query_arguments(entry: Entry, form: Form) -> list[dict[str, Any]]:
             raise ValueError(f"{entry.id}: no concrete values for {arg.name}")
         names.append(arg.name)
         choices.append([value.upper() for value in arg.values])
-    return [dict(zip(names, values)) for values in itertools.product(*choices)]
+    combinations = (dict(zip(names, values)) for values in itertools.product(*choices))
+    return [
+        args
+        for args in combinations
+        if _layout_refusal(entry, form, args, layout) is None
+    ]
+
+
+def _layout_refusal(
+    entry: Entry, form: Form, args: dict[str, Any], layout: Layout
+) -> str | None:
+    """The catalog describes the family. Check its channel arguments and infixes
+    against the channels this supply actually has."""
+    channels = (*layout.channels, "ALL")
+    for arg in form.args:
+        if arg.type == ArgType.CHANNEL and arg.name in args:
+            value = args[arg.name]
+            if value.upper() not in channels:
+                return f"{value} is outside the {layout.name} layout"
+    for name in entry.infixes:  # Each catalog infix indexes a channel summary.
+        if not 1 <= args[name] <= len(layout.channels):
+            return f"channel infix {args[name]} is outside the {layout.name} layout"
+    return None
 
 
 def _write_back(entry: Entry, channel: str | None) -> ProbeItem:
@@ -469,6 +506,7 @@ def run_probe(
     sleep: Callable[[float], None] = time.sleep,
     catalog: Catalog | None = None,
     result: dict | None = None,
+    keep_serials: bool = False,
 ) -> dict:
     """Run the probe on an open transport (opened with ``StbMode.NONE``).
 
@@ -477,7 +515,8 @@ def run_probe(
     ``report`` gets each record as it is made, with an ``event`` key; if it raises,
     the failure is recorded in ``report_failures`` and it isn't called again.
     ``catalog`` checks every text before it is sent (default: the committed 2230
-    catalog).
+    catalog). Serials in the report and callback records are blanked unless
+    ``keep_serials`` is true.
 
     Returns the report, a JSON-ready dict; ``stopped`` says why it stopped early, if it
     did, and a fault in the probe is recorded there with its ``traceback``. The report
@@ -487,17 +526,31 @@ def run_probe(
     """
     if catalog is None:
         catalog = load_catalog(CATALOG_PATH)
-    return _Run(transport, caps, report, clock, sleep, catalog, identity, result).run(
-        items
-    )
+    return _Run(
+        transport, caps, report, clock, sleep, catalog, identity, result, keep_serials
+    ).run(items)
 
 
 class _Run:
     def __init__(
-        self, transport, caps, report, clock, sleep, catalog, identity, result=None
+        self,
+        transport,
+        caps,
+        report,
+        clock,
+        sleep,
+        catalog,
+        identity,
+        result=None,
+        keep_serials=False,
     ):
         self.t: Transport = transport
         self.identity: Identity = identity
+        self.layout = identity.layout
+        self.identity_accepted = False
+        self.redact = _SerialRedactor(
+            identity.serial, identity.usb_serial, keep_serials=keep_serials
+        )
         self.caps = dict(caps)
         self.emit: Callable[[dict], None] | None = report
         self.clock = clock
@@ -506,6 +559,7 @@ class _Run:
         self.result: dict[str, Any] = {} if result is None else result
         self.result |= {
             "identity": None,
+            "channels": list(self.layout.channels),
             "capabilities": self.caps,
             "output_at_start": None,
             "errors_before": [],
@@ -522,7 +576,7 @@ class _Run:
             "report_failures": [],
         }
         # OUTPUT? read 0 and every channel measured below PROBE_OFF_VOLTS, and nothing
-        # that could energize has been written since: only then may the 2230 be cleared
+        # that could energize has been written since: only then may the supply be cleared
         # (Global Constraints; rulings R24, R25).
         self.known_off = False
         self.in_remote = False
@@ -577,6 +631,7 @@ class _Run:
         for item in items[len(records) :]:
             records.append(_record(item) | {"outcome": "not run"})
         self.result["summary"] = _summary(records)
+        self.result.update(self.redact.value(self.result))
 
     # I/O. Every exchange goes through these, which turn transport errors into the
     # probe's: _Inconclusive (poisoned), _BadReply, or _Stop.
@@ -584,25 +639,32 @@ class _Run:
     def _send(self, wire: str) -> None:
         if (refusal := self._refusal(wire)) is not None:
             raise _Stop(f"refused to send {wire!r}: {refusal}")
+        if not self.identity_accepted and wire != IDN_Q:
+            raise _Stop(f"refused to send {wire!r}: identity hasn't been accepted")
         with self._io(wire):
             self.t.send(wire, self.clock() + LINE.deadline_s)
 
     def _refusal(self, wire: str) -> str | None:
         """Why ``wire`` mustn't be sent, or None: anything but one message unit that
-        parses to one form the catalog doesn't refuse, and any output-control write
+        parses to a catalog form within the layout, and any output-control write
         but OUTPUT OFF (rulings R24, R25)."""
         if (refusal := output_control_refusal(wire)) is not None:
             return refusal
         try:
-            parse(self.catalog, wire)
+            parsed = parse(self.catalog, wire)
         except CommandRefused as refused:
             return f"not one form the catalog allows: {refused.reason}"
-        return None
+        return _layout_refusal(parsed.entry, parsed.form, parsed.args, self.layout)
 
     def _receive(self, wire: str, contract: ReplyContract) -> str:
         with self._io(wire):
             raw = self.t.receive(contract, self.clock() + contract.deadline_s)
-        return raw.decode("ascii", errors="backslashreplace")
+        reply = raw.decode("ascii", errors="backslashreplace")
+        if wire.removeprefix(":").upper() == IDN_Q:
+            fields = reply.split(",", 3)
+            if len(fields) >= 3:
+                self.redact.add(fields[2].strip())
+        return reply
 
     def _ask(self, wire: str, contract: ReplyContract = LINE) -> str:
         self._send(wire)
@@ -622,7 +684,7 @@ class _Run:
             raise _BadReply(f"{wire}: {error}") from error
         except DeviceGone as error:
             self.gone = True
-            raise _Stop(f"the 2230 disconnected ({error}): {UNCERTAIN}") from error
+            raise _Stop(f"the supply disconnected ({error}): {UNCERTAIN}") from error
         except TransportError as error:  # refused without I/O: a fault in the probe
             raise _Stop(f"{wire}: {error}: {UNCERTAIN}") from error
 
@@ -639,16 +701,8 @@ class _Run:
         self.result["identity"] = identity
         self._emit("identity", **identity)
         if not identity["matches"]:
-            if (model := _uncovered(identity)) is not None:
-                raise _Stop(
-                    f"wrong identity: {reply!r} names a {model}, and the probe"
-                    f" doesn't cover model {model} yet: it reads CH1 to CH3, and"
-                    " only the three-channel 2230 models have them"
-                )
-            raise _Stop(
-                f"wrong identity: {reply!r} isn't the 2230 asked for"
-                f" ({self.identity.wanted()})"
-            )
+            raise _Stop(f"wrong identity: {reply!r}: {identity['refusal']}")
+        self.identity_accepted = True
         self.answered.add((None, IDN_Q))
         try:
             output = self._ask(OUTPUT_Q)
@@ -666,14 +720,14 @@ class _Run:
             reply = self._ask(MEASURE_ALL, MEASURE_LINE)
         except (_Inconclusive, _BadReply) as error:
             raise _Stop(f"{MEASURE_ALL} didn't answer ({error}): {UNCERTAIN}") from None
-        volts = _volts(reply)
+        volts = _volts(reply, self.layout)
         self.result["volts_at_start"] = volts
         if volts is None:
             raise _Stop(
                 f"{MEASURE_ALL} read {reply!r}, not a voltage for each channel:"
                 f" {UNCERTAIN}"
             )
-        if live := _live(volts):
+        if live := _live(volts, self.layout.channels):
             raise _Stop(
                 f"{OUTPUTS_ON}: {live} although {OUTPUT_Q} reads 0; turn the outputs off"
                 " and run the probe again"
@@ -762,7 +816,7 @@ class _Run:
             self.selection_broken = True
             self._recover(SELECT_Q, str(error))
             return
-        if reply.strip() in CHANNELS and not errors:
+        if reply.strip() in self.layout.channels and not errors:
             self.result["original_selection"] = reply.strip()
             self.answered.add((None, SELECT_Q))
         else:
@@ -772,7 +826,7 @@ class _Run:
         record = _record(item)
         self.result["items"].append(record)
         try:
-            _check_allowed(item, self.catalog)
+            _check_allowed(item, self.catalog, self.layout)
             if item.wire in self.inconclusive:
                 raise _Skip("no reply earlier in this run; not sent again")
             if item.channel is not None:
@@ -956,7 +1010,7 @@ class _Run:
     def _confirm_off(self, context: str) -> tuple[str, list[float]]:
         """Establish that the output is off: OUTPUT? reads 0, and every channel
         measures below PROBE_OFF_VOLTS (R25). Only then is it known off, so that the
-        2230 may be cleared. Anything else is an alarm; a reply that breaks its
+        supply may be cleared. Anything else is an alarm; a reply that breaks its
         contract stops the run; no reply raises _Inconclusive while it isn't known off, so
         there is no clear."""
         try:
@@ -968,13 +1022,13 @@ class _Run:
             reply = self._ask(MEASURE_ALL, MEASURE_LINE)
         except _BadReply as error:
             raise _Stop(f"{MEASURE_ALL} {context}: {error}: {UNCERTAIN}") from None
-        volts = _volts(reply)
+        volts = _volts(reply, self.layout)
         if volts is None:
             raise _Stop(
                 f"{MEASURE_ALL} read {reply!r} {context}, not a voltage for each"
                 f" channel: {UNCERTAIN}"
             )
-        if live := _live(volts):
+        if live := _live(volts, self.layout.channels):
             self._alarm(f"{live} {context}, although {OUTPUT_Q} reads 0")
         self.known_off = True
         return output, volts
@@ -983,7 +1037,7 @@ class _Run:
         """A MEASURE:VOLTAGE? item: any channel above PROBE_OFF_VOLTS is an alarm
         (R25)."""
         argument = wire.partition(" ")[2]
-        channels = CHANNELS if argument == "ALL" else (argument,)
+        channels = self.layout.channels if argument == "ALL" else (argument,)
         parts = [part.strip() for part in reply.split(",")]
         if len(parts) != len(channels) or not all(_NUMBER.fullmatch(p) for p in parts):
             return  # not a reading: the item's outcome says so
@@ -1033,11 +1087,13 @@ class _Run:
                     f"no reply after {after}, and the output hasn't read 0 since the"
                     f" last write that could energize, so it isn't cleared: {UNCERTAIN}"
                 )
+            self.identity_accepted = False
+            self.known_off = False
             try:
                 self.t.clear(self.clock() + CLEAR_DEADLINE_S)
             except DeviceGone as error:
                 self.gone = True
-                raise _Stop(f"the 2230 disconnected ({error}): {UNCERTAIN}") from None
+                raise _Stop(f"the supply disconnected ({error}): {UNCERTAIN}") from None
             except TransportError as error:
                 raise _Stop(
                     f"the clear after {after} failed ({error}): {UNCERTAIN}"
@@ -1045,8 +1101,13 @@ class _Run:
             record["cleared"] = True
             try:
                 idn = record["idn"] = self._ask(IDN_Q)
-                if not _identity(idn, self.identity)["matches"]:
-                    raise _Stop(f"after the clear, {IDN_Q} read {idn!r}: {UNCERTAIN}")
+                identity = _identity(idn, self.identity)
+                if not identity["matches"]:
+                    raise _Stop(
+                        f"after the clear, {IDN_Q} read {idn!r}: "
+                        f"{identity['refusal']}: {UNCERTAIN}"
+                    )
+                self.identity_accepted = True
                 context = f"after the clear that followed {after}"
                 record["output"], record["volts"] = self._confirm_off(context)
                 if self.in_remote:
@@ -1113,9 +1174,13 @@ class _Run:
         self._emit("stopped", reason=reason)
 
     def _hand_back(self) -> None:
-        """SYSTEM:LOCAL, unless I/O is ambiguous or the 2230 is gone (then nothing more
-        is sent), or it isn't in remote. Never raises an Exception."""
-        if self.gone or self.t.poisoned or not self.in_remote:
+        """Return an identified supply to local when its transport is usable."""
+        if (
+            not self.identity_accepted
+            or self.gone
+            or self.t.poisoned
+            or not self.in_remote
+        ):
             return
         try:
             self._send(LOCAL)
@@ -1132,7 +1197,7 @@ class _Run:
         if self.emit is None:
             return
         try:
-            self.emit({"event": event, **fields})
+            self.emit(self.redact.value({"event": event, **fields}))
         except Exception as error:  # noqa: BLE001 - the caller's code, recorded
             self.result["report_failures"].append(f"{event}: {error!r}")
             self.emit = None
@@ -1166,13 +1231,15 @@ def output_control_refusal(wire: str) -> str | None:
     return None
 
 
-def _check_allowed(item: ProbeItem, catalog: Catalog) -> None:
+def _check_allowed(item: ProbeItem, catalog: Catalog, layout: Layout) -> None:
     """The run's own check of the allowlist, whatever list it is given: each item
     must be what its own catalog entry says (R25)."""
     try:
         entry = catalog.entry(item.entry_id)
     except KeyError:
         raise _Skip(f"not allowed: no catalog entry {item.entry_id!r}") from None
+    if item.channel is not None and item.channel not in layout.channels:
+        raise _Skip(f"not allowed: {item.channel} is outside the {layout.name} layout")
     if item.kind == "query":
         if item.wire in NEVER:
             raise _Skip(f"not allowed: {item.wire!r} is never sent")
@@ -1184,6 +1251,8 @@ def _check_allowed(item: ProbeItem, catalog: Catalog) -> None:
             raise _Skip(f"not allowed: {refused.reason}") from None
         if parsed.kind != "query" or parsed.entry.id != item.entry_id:
             raise _Skip(f"not allowed: {item.wire!r} isn't a query of {item.entry_id}")
+        if refusal := _layout_refusal(entry, parsed.form, parsed.args, layout):
+            raise _Skip(f"not allowed: {refusal}")
         return
     allowed = WRITE_BACK_PER_CHANNEL + WRITE_BACK_UNIT + (MASTER,)
     if item.kind != "set" or item.entry_id not in allowed:
@@ -1198,7 +1267,7 @@ def _check_allowed(item: ProbeItem, catalog: Catalog) -> None:
     if item.entry_id == MASTER and item.value is not False:
         raise _Skip("not allowed: the master output is only ever written OFF")
     if item.entry_id in WRITE_BACK_PER_CHANNEL:
-        if item.channel not in CHANNELS:
+        if item.channel is None:
             raise _Skip("not allowed: a per-channel write-back needs its channel")
     elif item.channel is not None:
         raise _Skip("not allowed: a unit write-back has no channel")
@@ -1215,6 +1284,8 @@ def _check_allowed(item: ProbeItem, catalog: Catalog) -> None:
             raise _Skip(
                 f"not allowed: its value renders as {wire!r}, not {item.wire!r}"
             )
+        if refusal := _layout_refusal(entry, form, {item.arg: item.value}, layout):
+            raise _Skip(f"not allowed: {refusal}")
 
 
 def _contract(form: Form) -> ReplyContract:
@@ -1237,16 +1308,18 @@ def _record(item: ProbeItem) -> dict[str, Any]:
     }
 
 
-def _volts(reply: str) -> list[float] | None:
+def _volts(reply: str, layout: Layout) -> list[float] | None:
     """MEASURE:VOLTAGE? ALL's reply as one voltage per channel, or None."""
     parts = [part.strip() for part in reply.split(",")]
-    if len(parts) != len(CHANNELS) or not all(_NUMBER.fullmatch(p) for p in parts):
+    if len(parts) != len(layout.channels) or not all(
+        _NUMBER.fullmatch(p) for p in parts
+    ):
         return None
     volts = [float(part) for part in parts]
     return volts if all(math.isfinite(v) for v in volts) else None
 
 
-def _live(volts: list[float], channels: tuple[str, ...] = CHANNELS) -> str:
+def _live(volts: list[float], channels: tuple[str, ...]) -> str:
     """The channels that measure above PROBE_OFF_VOLTS, described; "" if none do."""
     return ", ".join(
         f"{channel} measures {value:g} V"
@@ -1271,35 +1344,29 @@ def _value_read(argument: Argument, reply: str) -> Any:
 
 
 def _identity(reply: str, wanted: Identity) -> dict[str, Any]:
-    """The fields of an ``*IDN?`` reply, and whether they are what ``wanted`` says:
-    a maker and model the driver's table lists (``Keithley2230.row_for``) and the
-    probe covers (``_covered``), the serial, and one of its firmware versions."""
+    """Record the supply's identity and check it against the table and bench file."""
     fields = [part.strip() for part in reply.split(",")]
-    identity: dict[str, Any] = {"reply": reply}
-    row = None
-    if len(fields) == len(IDN_FIELDS):
-        identity |= dict(zip(IDN_FIELDS, fields))
-        row = Keithley2230.row_for(identity["maker"], identity["model"])
-    identity["matches"] = (
-        _covered(row)
-        and identity.get("serial") == wanted.serial
-        and identity.get("firmware") in wanted.firmware
-    )
-    return identity
-
-
-def _covered(row: object) -> bool:
-    """Whether the probe covers a row of the driver's table: one of the
-    three-channel 2230 models, whose channels it reads."""
-    return isinstance(row, SupplyRow) and row.layout is LAYOUT_2230
-
-
-def _uncovered(identity: dict[str, Any]) -> str | None:
-    """The model an ``*IDN?`` reply names, if the driver's table lists it but the
-    probe doesn't cover it (a 2220); else None."""
-    model = identity.get("model")
-    row = Keithley2230.row_for(identity.get("maker", ""), model or "")
-    return model if row is not None and not _covered(row) else None
+    identity: dict[str, Any] = {"reply": reply, "usb_serial": wanted.usb_serial}
+    refusal = None
+    if len(fields) != len(IDN_FIELDS):
+        refusal = f"{IDN_Q} must have four fields"
+    else:
+        maker, model, serial, firmware = fields
+        identity.update(zip(IDN_FIELDS, fields))
+        row = Keithley2230.row_for(maker, model)
+        if not isinstance(row, SupplyRow):
+            refusal = f"{maker} {model} is not listed in the Keithley 2220/2230 driver"
+        elif row.layout != wanted.layout:
+            actual = ", ".join(row.layout.channels)
+            expected = ", ".join(wanted.layout.channels)
+            refusal = f"{model}'s layout has {actual}; the bench file names {expected}"
+        elif serial != wanted.serial:
+            refusal = f"expected instrument serial {wanted.serial!r}"
+        elif not firmware:
+            refusal = f"{IDN_Q} must name a firmware version"
+    if refusal is not None:
+        identity["refusal"] = refusal
+    return identity | {"matches": refusal is None}
 
 
 def _error_code(reply: str) -> int | None:
@@ -1333,21 +1400,24 @@ def _summary(records: list[dict]) -> dict[str, list[str]]:
 # The command line
 
 
-def dry_run(items: list[ProbeItem], firmware: frozenset[str] = DEFAULT_FIRMWARE) -> str:
+def dry_run(items: list[ProbeItem], firmware: str | None = None) -> str:
     """Every message a run sends, in order, with what it expects and how it recovers.
     The serial ``*IDN?`` must read is the bench file's, which a dry run doesn't read."""
     recover = (
-        f"USBTMC clear, then {IDN_Q} must name the 2230, {OUTPUT_Q} must read 0 and"
+        f"USBTMC clear, then {IDN_Q} must match again, {OUTPUT_Q} must read 0 and"
         f" {MEASURE_ALL} every channel within {PROBE_OFF_VOLTS} V of 0, then {REMOTE} and"
         f" {ERROR_Q} until 0; if any of that fails: stop ({UNCERTAIN})"
     )
     lines = [
-        "Keithley 2230 probe: dry run. Nothing is opened. A run sends this, in order.",
+        "Keithley 2220/2230 probe: dry run. Nothing is opened.",
+        "This shows the three-channel plan.",
+        *([f"Report firmware annotation: {firmware}"] if firmware is not None else []),
         "",
         "Before the items (local mode):",
         (
-            f"  {IDN_Q}: must read {MAKER}, {MODEL}, <the unit's instrument_serial>,"
-            f" {_versions(firmware)}; else stop, nothing more sent"
+            f"  {IDN_Q}: must name a model and maker from the driver table,"
+            " <the unit's instrument_serial> and a firmware version. The model's"
+            " channels must match the bench file's layout; else stop"
         ),
         f"  {OUTPUT_Q}: must read 0 ({OUTPUTS_ON}); else stop, nothing more sent",
         (
@@ -1429,7 +1499,8 @@ def dry_run(items: list[ProbeItem], firmware: frozenset[str] = DEFAULT_FIRMWARE)
         f"  {select('<the selection read at the start>')}, {SELECT_Q}, {ERROR_Q}",
         f"  {LOCAL}, {ERROR_Q}",
         "",
-        "Any stop or interruption ends with SYSTEM:LOCAL, unless I/O is ambiguous.",
+        "A stop or interruption hands the panel back if identity is accepted,",
+        "I/O is unambiguous and the supply is present.",
         "The report goes to a file (--report; by default probe-2230-<UTC time>.json in",
         "the working directory) and to stdout; progress, one JSON line each, to stderr.",
         "",
@@ -1438,9 +1509,8 @@ def dry_run(items: list[ProbeItem], firmware: frozenset[str] = DEFAULT_FIRMWARE)
 
 
 def choose_unit(config: BenchConfig, name: str | None) -> UnitConfig:
-    """The bench file's unit to probe: the one named, which must have the 2230's
-    driver; or, with no name, the file's only unit that has it. Raises ConfigError
-    when that isn't one unit."""
+    """Choose the named unit or the file's only unit with the Keithley family driver.
+    Raise ConfigError if the choice is invalid or ambiguous."""
     if name is not None:
         unit = config.units.get(name)
         if unit is None:
@@ -1450,7 +1520,7 @@ def choose_unit(config: BenchConfig, name: str | None) -> UnitConfig:
         if unit.driver != DRIVER:
             raise ConfigError(
                 f"unit {name!r} has driver {unit.driver!r}, not {DRIVER!r}: the probe"
-                " is for the Keithley 2230 only"
+                " uses the Keithley 2220/2230 driver"
             )
         return unit
     found = sorted(u.name for u in config.units.values() if u.driver == DRIVER)
@@ -1475,7 +1545,7 @@ def _version(text: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="probe_2230.py",
-        description="Probe a Keithley 2230 from the bench file, with its outputs off:"
+        description="Probe a Keithley 2220 or 2230 from the bench file, with its outputs off:"
         " which of the catalog's queries its firmware answers.",
     )
     parser.add_argument(
@@ -1488,7 +1558,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         metavar="PATH",
         default=DEFAULT_CONFIG,
-        help="the bench file that names the 2230 (default: %(default)s)",
+        help="the bench file that names the supply (default: %(default)s)",
     )
     parser.add_argument(
         "--unit",
@@ -1500,8 +1570,12 @@ def main(argv: list[str] | None = None) -> int:
         "--firmware",
         type=_version,
         metavar="VERSION",
-        help="the firmware version *IDN? must name (default: what the 2230 driver"
-        f" accepts, {_versions(DEFAULT_FIRMWARE)})",
+        help="annotate the report with this version alongside the firmware from *IDN?",
+    )
+    parser.add_argument(
+        "--keep-serials",
+        action="store_true",
+        help="include instrument and USB serial numbers in the report and progress",
     )
     parser.add_argument(
         "--report",
@@ -1516,10 +1590,8 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as error:
         _say(f"probe: {error}")
         return 1
-    items = plan_probe(catalog)
-    firmware = DEFAULT_FIRMWARE if args.firmware is None else frozenset({args.firmware})
     if args.dry_run:
-        print(dry_run(items, firmware), end="")
+        print(dry_run(plan_probe(catalog), args.firmware), end="")
         return 0
 
     config_path = args.config.expanduser()
@@ -1530,8 +1602,16 @@ def main(argv: list[str] | None = None) -> int:
         where = "" if text.startswith(str(config_path)) else f"{config_path}: "
         _say(f"probe: {where}{text}")
         return 1
-    identity = Identity(unit.usb_serial, unit.instrument_serial, firmware)
-    usb_serial = identity.usb_serial
+    layout = layout_for(unit.limits)
+    usb_serial = unit.usb_serial
+    redact = _SerialRedactor(
+        usb_serial, unit.instrument_serial, keep_serials=args.keep_serials
+    )
+    if layout is None:
+        _say(redact.text(f"probe: {config_path}: unit {unit.name}: {NO_LAYOUT}"))
+        return 1
+    identity = Identity(usb_serial, unit.instrument_serial, layout)
+    items = plan_probe(catalog, layout)
 
     started = datetime.now(UTC)
     path = args.report or Path(f"probe-2230-{started:%Y%m%dT%H%M%SZ}.json")
@@ -1539,25 +1619,33 @@ def main(argv: list[str] | None = None) -> int:
         node = find_usbtmc(VID, PIDS, usb_serial)
         if node is None:
             _say(
-                f"probe: unit {unit.name}'s 2230 ({VID}:{'/'.join(PIDS)}, serial"
-                f" {usb_serial}) was not found"
+                redact.text(
+                    f"probe: unit {unit.name}'s supply ({VID}:{'/'.join(PIDS)}, serial"
+                    f" {usb_serial}) was not found"
+                )
             )
             return 1
         caps = interface_caps(node)
         transport = open_usbtmc(VID, PIDS, usb_serial, StbMode.NONE)
         if transport.usb_path != node.usb_path:
-            _say("probe: the 2230 re-enumerated while it was found")
+            _say("probe: the supply re-enumerated while it was found")
             return 1
         transport.open()
     except (DiscoveryError, TransportError, OSError) as error:
-        _say(f"probe: {error}")
+        _say(redact.text(f"probe: {error}"))
         return 1
 
     def progress(record: dict) -> None:
         # A failure here (a dropped ssh link) is recorded by the run, not raised.
         print(json.dumps(record), file=sys.stderr, flush=True)
 
-    result: dict[str, Any] = {}
+    report: dict[str, Any] = {
+        "probe": DRIVER,
+        "date": started.isoformat(timespec="seconds"),
+        "report_file": str(path),
+    }
+    if args.firmware is not None:
+        report["firmware_override"] = args.firmware
     interrupted = False
     try:
         run_probe(
@@ -1567,19 +1655,14 @@ def main(argv: list[str] | None = None) -> int:
             progress,
             identity=identity,
             catalog=catalog,
-            result=result,
+            result=report,
+            keep_serials=args.keep_serials,
         )
     except KeyboardInterrupt:
         interrupted = True  # the run has handed the panel back if it could
     finally:
         transport.close()
-    report = {
-        "probe": "keithley2230",
-        "date": started.isoformat(timespec="seconds"),
-        "report_file": str(path),
-        **result,
-    }
-    written = _write_report(path, report)
+    written = _write_report(path, report, redact)
     _print_report(report)
     if interrupted:
         return 130
@@ -1607,13 +1690,15 @@ def _say(text: str) -> None:
     _write_stream(text + "\n", sys.stderr)
 
 
-def _write_report(path: Path, report: dict) -> bool:
+def _write_report(path: Path, report: dict, redact: _SerialRedactor) -> bool:
     try:
         path.write_text(json.dumps(report, indent=2) + "\n")
     except OSError as error:
-        _say(f"probe: couldn't write the report to {path}: {error}")
+        target = report["report_file"]
+        reason = redact.text(error.strerror or type(error).__name__)
+        _say(f"probe: couldn't write the report to {target}: {reason}")
         return False
-    _say(json.dumps({"event": "report_written", "path": str(path)}))
+    _say(json.dumps({"event": "report_written", "path": report["report_file"]}))
     return True
 
 

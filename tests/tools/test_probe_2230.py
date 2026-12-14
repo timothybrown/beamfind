@@ -1,10 +1,10 @@
-"""The 2230 probe (Task 9), against a simulated 2230 only: no hardware here.
+"""The Keithley 2220/2230 probe against simulated supplies.
 
 ``Fake2230`` behaves as the bench notes say the 2230 does: settings are refused with
 -200 until ``SYSTEM:REMOTE``, an unanswered query wedges it until a USBTMC clear, and
 per-channel queries read the selected channel. It answers every query it doesn't know
-with ``0``. Its identity is the example bench file's 2230, on the firmware the driver
-accepts, and the command line takes its unit from a bench file written in tmp_path.
+with ``0``. Its default identity is the example bench file's 2230 on the bench-checked
+firmware, and the command line takes its unit from a bench file written in tmp_path.
 """
 
 import functools
@@ -22,6 +22,7 @@ from beamfind.config import load_bench
 from beamfind.daemon import DEFAULT_CONFIG
 from beamfind.effects import Effect
 from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import DeviceGone
 from beamfind.transports.discovery import DeviceNode
@@ -39,9 +40,8 @@ USB_SERIAL, SERIAL = UNIT.usb_serial, UNIT.instrument_serial
 CHECKED = frozenset().union(*(row.bench_checked for row in Keithley2230.models))
 FIRMWARE = min(CHECKED)
 IDN = f"Keithley instruments, 2230-30-1, {SERIAL}, {FIRMWARE}"
-IDENTITY = probe.Identity(usb_serial=USB_SERIAL, serial=SERIAL, firmware=CHECKED)
-# A serial one digit away from it.
-NEAR_SERIAL = SERIAL[:-1] + chr(ord(SERIAL[-1]) ^ 1)
+IDENTITY = probe.Identity(usb_serial=USB_SERIAL, serial=SERIAL)
+OTHER_SERIAL = "other-serial"
 CAPS = {
     "usb488_interface_capabilities": 4,
     "usb488_device_capabilities": 15,
@@ -239,8 +239,8 @@ def run(transport, clock, items, callback=None, **kwargs):
 
 
 def make_run(transport, clock):
-    """A probe run, for calling its send directly."""
-    return probe._Run(
+    """A probe run with an accepted identity, for testing the wire check."""
+    run = probe._Run(
         transport,
         CAPS,
         lambda record: None,
@@ -249,6 +249,8 @@ def make_run(transport, clock):
         catalog(),
         IDENTITY,
     )
+    run.identity_accepted = True
+    return run
 
 
 def pick(plan, *wires, channel=None):
@@ -465,7 +467,8 @@ def test_dry_run_opens_nothing(monkeypatch, capsys, tmp_path):
         "NR2",
         "clear",
         probe.UNCERTAIN,
-        f"Keithley instruments, 2230-30-1, <the unit's instrument_serial>, {FIRMWARE}",
+        "<the unit's instrument_serial>",
+        "the bench file's layout",
     ):
         assert text in out
     assert "*TST?" not in out
@@ -474,7 +477,7 @@ def test_dry_run_opens_nothing(monkeypatch, capsys, tmp_path):
 
 def test_dry_run_names_the_firmware_asked_for(capsys):
     assert probe.main(["--dry-run", "--firmware", "9.99-9.99"]) == 0
-    assert "<the unit's instrument_serial>, 9.99-9.99;" in capsys.readouterr().out
+    assert "Report firmware annotation: 9.99-9.99" in capsys.readouterr().out
 
 
 # A run: preconditions
@@ -491,8 +494,8 @@ def test_refuses_when_output_on(plan):
 @pytest.mark.parametrize(
     "idn",
     [
-        f"Keithley instruments, 2230-30-1, {NEAR_SERIAL}, {FIRMWARE}",
-        f"Keithley instruments, 2230-30-1, {SERIAL}, 1.16-1.03",
+        f"Keithley instruments, 2230-30-1, {OTHER_SERIAL}, {FIRMWARE}",
+        f"Keithley instruments, 2230-30-1, {SERIAL}, ",
         f"Keithley instruments, 2231A-30-3, {SERIAL}, {FIRMWARE}",
         f"Tektronix, 2230-30-1, {SERIAL}, {FIRMWARE}",
         f"Keithley instruments, 2230-30-1, {SERIAL}",
@@ -514,38 +517,35 @@ def test_identity_finds_the_model_in_the_drivers_table(plan):
     assert report["complete"]
 
 
-def test_identity_accepts_any_firmware_it_is_given(plan):
-    """With more than one firmware, *IDN? may name any of them, and no other."""
-    either = probe.Identity(
-        usb_serial=USB_SERIAL, serial=SERIAL, firmware=frozenset({FIRMWARE, "2.0-2.0"})
-    )
-    for firmware, runs in ((FIRMWARE, True), ("2.0-2.0", True), ("3.0-3.0", False)):
-        idn = f"Keithley instruments, 2230-30-1, {SERIAL}, {firmware}"
-        transport, dev, clock = rig(idn=idn)
-        report, _ = run(transport, clock, plan[:1], identity=either)
-        assert report["complete"] is runs, firmware
-        assert report["identity"]["matches"] is runs
-        if not runs:
-            assert "wrong identity" in report["stopped"]
-            assert dev.sent() == ["*IDN?"]
+@pytest.mark.parametrize("firmware", [FIRMWARE, "2.0-2.0", "3.0-3.0"])
+def test_identity_accepts_any_firmware_it_is_given(plan, firmware):
+    idn = f"Keithley instruments, 2230-30-1, {SERIAL}, {firmware}"
+    transport, _, clock = rig(idn=idn)
+    report, _ = run(transport, clock, plan[:1])
+    assert report["complete"], report["stopped"]
+    assert report["identity"]["matches"] is True
+    assert report["identity"]["firmware"] == firmware
 
 
-def test_a_2220_is_refused_before_any_channel_loop(plan):
-    """The probe still reads CH1 to CH3 and ISUMMARY3, so until it covers the
-    two-channel 2220 a 2220 the driver's table lists is refused at its identity,
-    with nothing but *IDN? sent, and the probe looks only for 05e6:2230."""
-    idn = f"Keithley instruments, 2220-30-1, {SERIAL}, {FIRMWARE}"
-    transport, dev, clock = rig(idn=idn)
+def test_the_probe_refuses_a_model_outside_the_table(plan):
+    model = "2230G-30-6"
+    transport, dev, clock = rig(idn=IDN.replace("2230-30-1", model))
     report, _ = run(transport, clock, plan)
-    assert "the probe doesn't cover model 2220-30-1 yet" in report["stopped"]
+    assert dev.sent() == ["*IDN?"]
     assert report["identity"]["matches"] is False
     assert not report["complete"]
+    assert model in report["stopped"]
+    assert "not listed" in report["stopped"]
+
+
+def test_the_probe_refuses_a_layout_mismatch(plan):
+    transport, dev, clock = rig(idn=IDN.replace("2230-30-1", "2220-30-1"))
+    report, _ = run(transport, clock, plan)
     assert dev.sent() == ["*IDN?"]
-    assert probe.PIDS == ("2230",)
-
-
-def test_default_firmware_is_the_drivers():
-    assert probe.DEFAULT_FIRMWARE == CHECKED == frozenset({"1.15-1.03"})
+    assert report["identity"]["matches"] is False
+    assert not report["complete"]
+    assert "layout" in report["stopped"]
+    assert "2220-30-1" in report["stopped"]
 
 
 def test_unanswered_precondition_stops_without_clearing(plan):
@@ -618,6 +618,20 @@ def test_inconclusive_item_is_cleared_and_rechecked(plan):
     assert report["recoveries"][0]["output"] == "0"
     assert report["recoveries"][0]["volts"] == [0.0, 0.0, 0.0]
     assert report["complete"]
+
+
+def test_the_probe_sends_nothing_after_a_post_clear_identity_mismatch(plan):
+    items = pick(plan, "SYSTEM:VERSION?", "*OPC?")
+    transport, dev, clock = rig()
+    dev.unanswered.add("SYSTEM:VERSION?")
+    dev.on_clear = lambda d: setattr(d, "idn", IDN.replace(SERIAL, OTHER_SERIAL))
+    report, _ = run(transport, clock, items)
+    assert not report["complete"]
+    assert probe.UNCERTAIN in report["stopped"]
+    assert report["recoveries"][0]["cleared"]
+    sent = dev.sent()
+    assert sent[sent.index("<clear>") + 1 :] == ["*IDN?"]
+    assert not report["local"]
 
 
 @pytest.mark.parametrize("fault", ["output unanswered", "idn unanswered", "output on"])
@@ -1083,16 +1097,23 @@ def test_unplugged_mid_run_stops(plan):
 # The command line
 
 
-def bench_file(tmp_path, *others: str) -> Path:
+def bench_file(
+    tmp_path, *others: str, usb_serial=USB_SERIAL, two_channels=False
+) -> Path:
     """The example bench file, plus each of ``others``: a copy of its unit named
-    ``name`` (``name:driver``, else keithley2230) with the serials NEAR_SERIAL."""
+    ``name`` (``name:driver``, else keithley2230) with the serials OTHER_SERIAL."""
     example = EXAMPLE.read_text(encoding="utf-8")
-    parts = [example]
+    supply = example.replace(
+        f'usb_serial = "{USB_SERIAL}"', f'usb_serial = "{usb_serial}"'
+    )
+    if two_channels:
+        supply = re.sub(r"^CH3 = .*\n", "", supply, flags=re.MULTILINE)
+    parts = [f'state_dir = "{tmp_path / "state"}"\n', supply]
     for other in others:
         name, _, driver = other.partition(":")
         part = example.replace("[units.supply", f"[units.{name}")
-        part = part.replace(f'"{USB_SERIAL}"', f'"{NEAR_SERIAL}"')
-        part = part.replace(f'"{SERIAL}"', f'"{NEAR_SERIAL}"')
+        part = part.replace(f'"{USB_SERIAL}"', f'"{OTHER_SERIAL}"')
+        part = part.replace(f'"{SERIAL}"', f'"{OTHER_SERIAL}"')
         if driver:
             part = part.replace('driver = "keithley2230"', f'driver = "{driver}"')
         parts.append(part)
@@ -1133,20 +1154,28 @@ def test_main_runs_and_prints_the_report(monkeypatch, capsys, tmp_path):
     )
     out, err = capsys.readouterr()
     report = json.loads(out)
-    assert report["identity"]["serial"] == SERIAL
+    assert report["identity"]["serial"] == "<serial>"
     assert report["capabilities"] == CAPS
     assert report["complete"]
-    assert ("find", "05e6", ("2230",), USB_SERIAL) in calls
-    assert ("open", "05e6", ("2230",), USB_SERIAL, StbMode.NONE) in calls
+    assert ("find", "05e6", ("2230", "2220"), USB_SERIAL) in calls
+    assert ("open", "05e6", ("2230", "2220"), USB_SERIAL, StbMode.NONE) in calls
     assert err  # progress, one JSON line per record
     for line in err.splitlines():
         json.loads(line)
 
 
-def test_main_reports_a_missing_supply(monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("keep_serials", [False, True], ids=["default", "keep"])
+def test_main_reports_a_missing_supply(monkeypatch, capsys, tmp_path, keep_serials):
     monkeypatch.setattr(probe, "find_usbtmc", lambda *a: None)
-    assert probe.main(["--config", str(bench_file(tmp_path))]) == 1
-    assert "not found" in capsys.readouterr().err
+    args = ["--config", str(bench_file(tmp_path, usb_serial="7654321"))]
+    if keep_serials:
+        args.append("--keep-serials")
+    assert probe.main(args) == 1
+    error = capsys.readouterr().err
+    assert "not found" in error
+    assert ("7654321" in error) is keep_serials
+    if not keep_serials:
+        assert "<serial>" in error
 
 
 def test_main_reports_a_gone_node(monkeypatch, capsys, tmp_path):
@@ -1171,17 +1200,25 @@ def test_main_probes_the_unit_named(monkeypatch, capsys, tmp_path):
     """--unit picks one of several 2230s: the probe looks for its USB serial, and
     *IDN? must name its instrument serial."""
     dev = simulated_bench(monkeypatch)
-    dev.idn = f"Keithley instruments, 2230-30-1, {NEAR_SERIAL}, {FIRMWARE}"
+    dev.idn = f"Keithley instruments, 2230-30-1, {OTHER_SERIAL}, {FIRMWARE}"
     found = []
     monkeypatch.setattr(probe, "find_usbtmc", lambda *a: found.append(a) or NODE)
     config = bench_file(tmp_path, "spare")
     path = tmp_path / "probe.json"
-    argv = ["--config", str(config), "--unit", "spare", "--report", str(path)]
+    argv = [
+        "--config",
+        str(config),
+        "--unit",
+        "spare",
+        "--report",
+        str(path),
+        "--keep-serials",
+    ]
     assert probe.main(argv) == 0
-    assert found == [("05e6", ("2230",), NEAR_SERIAL)]
+    assert found == [("05e6", ("2230", "2220"), OTHER_SERIAL)]
     report = json.loads(capsys.readouterr().out)
     assert report["complete"]
-    assert report["identity"]["serial"] == NEAR_SERIAL
+    assert report["identity"]["serial"] == OTHER_SERIAL
     # Named, the other 2230 is refused by its identity: *IDN? doesn't name it.
     argv = ["--config", str(config), "--unit", "supply", "--report", str(path)]
     assert probe.main(argv) == 1
@@ -1228,20 +1265,16 @@ def test_main_refuses_a_missing_bench_file(monkeypatch, capsys, tmp_path):
 
 
 def test_main_firmware_option(monkeypatch, capsys, tmp_path):
-    """--firmware replaces the driver's firmware in the identity check."""
+    """The report retains both the firmware read and the operator's annotation."""
     dev = simulated_bench(monkeypatch)
     config, report = str(bench_file(tmp_path)), str(tmp_path / "probe.json")
     argv = ["--config", config, "--firmware", "9.99-9.99", "--report", report]
-    assert probe.main(argv) == 1
-    stopped = json.loads(capsys.readouterr().out)["stopped"]
-    assert "wrong identity" in stopped
-    # The firmware came from the command line, not the bench file.
-    assert "isn't the 2230 asked for" in stopped
-    assert "9.99-9.99" in stopped
-    assert dev.sent() == ["*IDN?"]
-    dev.idn = f"Keithley instruments, 2230-30-1, {SERIAL}, 9.99-9.99"
     assert probe.main(argv) == 0
-    assert json.loads(capsys.readouterr().out)["complete"]
+    result = json.loads(capsys.readouterr().out)
+    assert result["complete"]
+    assert result["identity"]["firmware"] == FIRMWARE
+    assert result["firmware_override"] == "9.99-9.99"
+    assert "*IDN?" in dev.sent()
 
 
 # Review round 1: every sent text is one catalog form (R25.1)
@@ -1526,18 +1559,122 @@ def test_unreadable_voltages_stop(plan, reply):
 NODE = DeviceNode(Path("/dev/usbtmc1"), "1-8.4", "05e6", "2230", USB_SERIAL)
 
 
-def simulated_bench(monkeypatch):
-    dev = Fake2230(FakeClock().monotonic, measure_delay=0.0)
-    monkeypatch.setattr(probe, "find_usbtmc", lambda *a: NODE)
+def simulated_bench(monkeypatch, dev=None, *, node=NODE, clock=None):
+    clock = clock or FakeClock()
+    if dev is None:
+        dev = Fake2230(clock.monotonic, measure_delay=0.0)
+    monkeypatch.setattr(probe, "find_usbtmc", lambda *a: node)
     monkeypatch.setattr(probe, "interface_caps", lambda n: dict(CAPS))
     monkeypatch.setattr(
         probe,
         "open_usbtmc",
         lambda vid, pids, serial, mode: UsbtmcTransport(
-            lambda: SimKernelPort(dev), mode, usb_path=NODE.usb_path
+            lambda: SimKernelPort(dev, clock=clock.monotonic, sleep=clock.sleep),
+            mode,
+            clock=clock.monotonic,
+            sleep=clock.sleep,
+            usb_path=node.usb_path,
         ),
     )
+    monkeypatch.setattr(
+        probe,
+        "run_probe",
+        functools.partial(probe.run_probe, clock=clock.monotonic, sleep=clock.sleep),
+    )
     return dev
+
+
+def test_the_probe_runs_on_a_2220(monkeypatch, capsys, tmp_path):
+    clock = FakeClock()
+    sim = Sim2230(model="2220-30-1", firmware="1.01-1.20", clock=clock.monotonic)
+    node = DeviceNode(NODE.path, NODE.usb_path, "05e6", "2220", USB_SERIAL)
+    simulated_bench(monkeypatch, sim, node=node, clock=clock)
+    config = bench_file(tmp_path, two_channels=True)
+    path = tmp_path / "probe.json"
+    code = probe.main(["--config", str(config), "--report", str(path)])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0, report["stopped"]
+    assert report["complete"]
+    assert report["identity"]["model"] == "2220-30-1"
+    assert report["identity"]["firmware"] == "1.01-1.20"
+    assert report["channels"] == ["CH1", "CH2"]
+    assert report["volts_at_start"] == [0.0, 0.0]
+    assert "MEASURE:VOLTAGE? CH2" in sim.received
+    assert all("CH3" not in wire and "ISUMMARY3" not in wire for wire in sim.received)
+    assert all(
+        "CH3" not in str(item) and "ISUMMARY3" not in item["wire"]
+        for item in report["items"]
+    )
+    [measure] = [i for i in report["items"] if i["wire"] == "MEASURE:VOLTAGE? ALL"]
+    assert measure["expect"] == "NR2,NR2"
+    assert measure["outcome"] == "answered"
+    [selection] = [i for i in report["items"] if i["wire"] == "INSTRUMENT:SELECT?"]
+    assert selection["expect"] == "CH1|CH2"
+
+
+@pytest.mark.parametrize("scenario", ["success", "identity-refused", "cleared"])
+@pytest.mark.parametrize("keep_serials", [False, True], ids=["default", "keep"])
+def test_the_probe_blanks_serials_by_default(
+    monkeypatch, capsys, tmp_path, scenario, keep_serials
+):
+    usb_serial = "7654321"
+    dev = simulated_bench(monkeypatch)
+    detail = f'-113,"test detail for {SERIAL} on USB {usb_serial}"'
+    dev.errors.append(detail)
+    if scenario == "identity-refused":
+        dev.idn = IDN.replace(SERIAL, OTHER_SERIAL)
+    if scenario == "cleared":
+        dev.unanswered.add("SYSTEM:VERSION?")
+        dev.on_clear = lambda d: d.errors.append(detail)
+    config = bench_file(tmp_path, usb_serial=usb_serial)
+    path = tmp_path / "probe.json"
+    args = ["--config", str(config), "--report", str(path)]
+    if keep_serials:
+        args.append("--keep-serials")
+    assert probe.main(args) == (1 if scenario == "identity-refused" else 0)
+    out, err = capsys.readouterr()
+    saved = path.read_text()
+    report = json.loads(out)
+    events = [json.loads(line) for line in err.splitlines()]
+    assert json.loads(saved) == report
+    if scenario == "identity-refused":
+        assert "wrong identity" in report["stopped"]
+        serials = (SERIAL, usb_serial, OTHER_SERIAL)
+    else:
+        assert report["complete"]
+        serials = (SERIAL, usb_serial)
+    if scenario == "cleared":
+        assert report["recoveries"][0]["cleared"]
+        assert any(e["event"] == "recovery" for e in events)
+    for sink, record in (("file", saved), ("stdout", out), ("stderr", err)):
+        for serial in serials:
+            assert (serial in record) is keep_serials, f"{sink}: {serial}"
+        if not keep_serials:
+            assert "<serial>" in record
+
+
+def test_the_probe_refuses_injected_ch3_items_on_a_2220(
+    monkeypatch, capsys, tmp_path, plan
+):
+    wires = ("MEASURE:VOLTAGE? CH3", "STATUS:OPERATION:INSTRUMENT:ISUMMARY3:CONDITION?")
+    items = pick(plan, *wires) + pick(plan, "VOLTAGE?", channel="CH3")
+    monkeypatch.setattr(probe, "plan_probe", lambda *args, **kwargs: items)
+    clock = FakeClock()
+    sim = Sim2230(model="2220-30-1", clock=clock.monotonic)
+    node = DeviceNode(NODE.path, NODE.usb_path, "05e6", "2220", USB_SERIAL)
+    simulated_bench(monkeypatch, sim, node=node, clock=clock)
+    config = bench_file(tmp_path, two_channels=True)
+    path = tmp_path / "probe.json"
+    code = probe.main(["--config", str(config), "--report", str(path)])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0, report["stopped"]
+    assert report["complete"]
+    for item in items:
+        assert outcome(report, item.wire, item.channel).startswith(
+            "skipped: not allowed"
+        )
+    assert all("CH3" not in wire and "ISUMMARY3" not in wire for wire in sim.received)
+    assert "VOLTAGE?" not in sim.received
 
 
 def test_main_writes_the_report_to_a_file(monkeypatch, capsys, tmp_path):
