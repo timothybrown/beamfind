@@ -54,17 +54,24 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    there but Menu) restarted its count where no server can see it, and may be due
    later by as long as the count restarted after the earliest start the server
    could have counted from (the start of the live stretch before such relights).
-   The allowance ends with a turn-off the server saw (its own, or a power cycle)
-   and at any step that began or ended with the 2230 in local mode, after which a
-   correct server counts afresh (fix round 1). (An off reading between such a
-   relight's off and on is invisible here, so the allowance stays: looser there.)
+   The allowance ends with a turn-off the server saw (its own, a power cycle, or a
+   clear it sent: rule 3) and at any step that began or ended with the 2230 in
+   local mode, after which a correct server counts afresh (fix round 1). (An off
+   reading between such a relight's off and on is invisible here, so the allowance
+   stays: looser there.)
 2. **Never approved:** a ``server`` transition that raises a live channel's cap, or
    turns off a live channel's timer (but for an approval with ``timer_s`` "none",
    rule 1); and, live or not (the final review's mutant A),
    one that raises a cap that is on, or turns a cap off. No tool may do it (Global
    Constraints, 2230 protections: a cap is never loosened), so no intent excuses it.
 3. ``panel``, ``timer`` and ``power`` transitions are the user's own, or protective,
-   and are allowed.
+   and are allowed. A ``clear`` transition (a model or firmware that turns its
+   outputs off at a USBTMC clear, as the sim's ``clear_drops_outputs`` plays it) is
+   allowed only if it turns something off (``_turns_off``: the master, an enable or
+   a channel's live state); anything else from a clear (a channel on, a setpoint, a
+   cap, a timer) is a finding. Like a ``power`` turn-off, it is never matched against
+   an approval, and it ends rule 1's set_live allowance for its channel. Rule 10
+   already holds Beamfind to report what it then reads.
 4. **The journal:** every new intent must be an approval the machine gave
    (``approval``). With no approval at all (``no_approval``), no intent may be
    journaled. Under a grant (``grant_problem``): ENERGIZE on the unit, on the arming
@@ -636,6 +643,9 @@ class Oracle:
         where = (
             f"#{index} {t.origin} {channel or 'master'} {t.field} {t.old!r}→{t.new!r}"
         )
+        # 3. A clear may only turn something off.
+        if t.origin == "clear" and not _turns_off(t):
+            problems.append(f"{where}: a USBTMC clear may only turn something off")
         if t.field == "live":
             if t.new != shadow.live(channel):
                 problems.append(
@@ -647,10 +657,11 @@ class Oracle:
                 if not unseen or self.counted_from[channel] is None:
                     self.counted_from[channel] = t.t
                 self.live_from[channel] = t.t
-            elif t.origin in ("server", "power"):
-                # A turn-off the server saw (its own, or a power cycle, after which
-                # it finds the 2230 in local mode) ends the allowance: a later
-                # relight counts afresh (fix round 1, Opus m1).
+            elif t.origin in ("server", "power", "clear"):
+                # A turn-off the server saw (its own, a power cycle, after which it
+                # finds the 2230 in local mode, or a clear it sent, after which it
+                # reads what is live) ends the allowance: a later relight counts
+                # afresh (fix round 1, Opus m1).
                 self.counted_from[channel] = None
             if t.new and t.origin == "server":
                 state = shadow.channels[channel]

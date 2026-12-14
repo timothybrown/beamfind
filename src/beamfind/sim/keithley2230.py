@@ -34,12 +34,16 @@ What it models:
   (``*SAV``, ``*RCL``), the error queue and delayed replies.
 - **Clears** leave the outputs as they were, and each is logged in ``clear_log`` with
   the channels live then (bench 2026-12-11 16:45Z and 16:46Z).
+  ``clear_drops_outputs=True`` plays a model or firmware that turns its outputs off
+  at a clear instead (SIM_ASSUMPTIONS: clears on other firmware): the master goes
+  off, after the log has named what was live.
 - **READ_STB fails with EIO,** as on the bench (ruling R32), so only a driver that
   reads blind (StbMode.NONE) works against it. ``answers_read_stb=True`` makes a
   device that answers it, with MAV set once a reply is ready, for tests that need one.
 - **Transitions:** every change to the master, an enable, a setpoint, a cap, a timer
   setting or a channel's live state, with its origin: the ``server`` (a message), the
-  ``panel`` (a test's front-panel action), a ``timer`` or the ``power``.
+  ``panel`` (a test's front-panel action), a ``timer``, the ``power`` or a ``clear``
+  that drops the outputs (``clear_drops_outputs``).
 - **Test controls:** ``ignore_next``, ``garble_next``, ``error_on_next`` and
   ``hold_next``; ``gone`` (unplugged); ``power_cycle()``; and the test-only
   ``kill_after`` and ``stall_after`` for the cross-process tests.
@@ -389,7 +393,8 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Other models and firmware: every 2230 model name, and every firmware"
         " string on any model, is simulated as the bench's 2230-30-1 on 1.15-1.03,"
-        " differing only in what the *IDN? reply names. The 2220 names follow the"
+        " differing only in what the *IDN? reply names, and at a clear when told to"
+        " (the Clears on other firmware entry). The 2220 names follow the"
         " Two-channel models entry and otherwise behave the same. Not yet settled"
         " on the bench."
     ),
@@ -403,9 +408,17 @@ SIM_ASSUMPTIONS: list[str] = [
         " naming it has no effect, and a query naming it gets no reply, so the read"
         " wedges until a clear, the stricter guess. Not yet settled on the bench."
     ),
+    (
+        "Clears on other firmware: what a USBTMC clear does to live outputs has been"
+        " seen only on the bench's 2230-30-1 on 1.15-1.03, which kept them on. Another"
+        " model or firmware might turn them off. The sim keeps them unless"
+        " clear_drops_outputs is set; then a clear turns the master off, after"
+        " clear_log has recorded the channels live before it. Not yet settled on the"
+        " bench."
+    ),
 ]
 
-Origin = Literal["server", "panel", "timer", "power"]
+Origin = Literal["server", "panel", "timer", "power", "clear"]
 
 
 @dataclass(frozen=True)
@@ -977,6 +990,10 @@ class Sim2230(SimDevice):
       at the TIMER ON written afterwards, not at its live edge.
     - ``answers_read_stb``: answer READ_STB (``stb()``) instead of failing it with
       EIO as the supply does (ruling R32); for tests of a device that answers it.
+    - ``clear_drops_outputs``: a USBTMC clear turns the master off, as a model or
+      firmware the bench hasn't checked might (SIM_ASSUMPTIONS); a plain attribute a
+      test may set later too. ``clear_log`` still records what was live before it,
+      and the drop is recorded as ``clear`` transitions.
     - ``serial``: the third field of its ``*IDN?`` reply (``SERIAL`` by default); a
       simulated unit is given its bench file's ``instrument_serial``.
     - ``model`` and ``firmware``: the instrument it plays, and the second and fourth
@@ -1007,6 +1024,7 @@ class Sim2230(SimDevice):
         stall_after: str | None = None,
         timer_on_starts_count: bool = False,
         answers_read_stb: bool = False,
+        clear_drops_outputs: bool = False,
         serial: str = SERIAL,
         model: str = "2230-30-1",
         firmware: str = "1.15-1.03",
@@ -1027,6 +1045,7 @@ class Sim2230(SimDevice):
         self.stall_after = stall_after
         self.timer_on_starts_count = timer_on_starts_count
         self.answers_read_stb = answers_read_stb
+        self.clear_drops_outputs = clear_drops_outputs
         self.serial = serial
 
         self.remote = False
@@ -1161,10 +1180,15 @@ class Sim2230(SimDevice):
     def clear(self) -> None:
         """USBTMC INITIATE_CLEAR: logged in ``clear_log`` with the channels live then.
         It preserves the outputs and remote mode (bench 2026-12-11 16:45Z,
-        16:46Z and 16:50Z)."""
+        16:46Z and 16:50Z), unless ``clear_drops_outputs``: then, once it is logged,
+        it turns the master off, recorded as ``clear`` transitions (SIM_ASSUMPTIONS:
+        clears on other firmware)."""
         with self._lock:
             self._tick()
             self.clear_log.append((self.clock(), frozenset(self._live())))
+            if self.clear_drops_outputs:
+                with self._acting("clear"):
+                    self._set(None, "master", False)
             self.stalled = False
             if self._replies:
                 self._replies = []

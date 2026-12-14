@@ -195,20 +195,32 @@ def test_mutant_v_turns_a_timer_off_before_the_commit():
 
 def test_each_machine_runs_on_both_layouts():
     """A mutant judged by a machine runs it on each layout, the 2230's and then the
-    2220's, the second a subclass of the first with nothing changed but its
-    layout."""
+    2220's, the second a subclass of the first with nothing changed but its layout
+    and, its firmware being unchecked, a first step that draws what a clear does
+    to live outputs (``UncheckedClears``): the same rules and invariants."""
     import test_safety_property as t
 
     from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
 
+    def names(rules) -> set[str]:
+        return {rule.function.__name__ for rule in rules}
+
     assert set(safety_mutants.MACHINES) == {"NoApproval", "WithGrant"}
-    for machine, names in safety_mutants.MACHINES.items():
-        three, two = (getattr(t, name) for name in names)
+    assert {k for k in vars(t.UncheckedClears) if not k.startswith("_")} == {
+        "clears_drop_outputs"
+    }
+    for machine, names_ in safety_mutants.MACHINES.items():
+        three, two = (getattr(t, name) for name in names_)
         assert three is getattr(t, machine)
         assert (three.LAYOUT, two.LAYOUT) == (LAYOUT_2230, LAYOUT_2220)
-        assert two.__bases__ == (three,)
+        assert two.__bases__ == (t.UncheckedClears, three)
         # Its own attributes (hypothesis caches its TestCase there) are the layout.
         assert {k for k in vars(two) if not k.startswith("_")} == {"LAYOUT"}
+        ours, theirs = three.setup_state(), two.setup_state()
+        assert names(theirs.rules) == names(ours.rules)
+        assert names(theirs.invariants) == names(ours.invariants)
+        assert names(ours.initializers) == set()
+        assert names(theirs.initializers) == {"clears_drop_outputs"}
 
 
 LAYOUT_IDS = ("2230", "2220")

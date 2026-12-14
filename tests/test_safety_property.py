@@ -33,7 +33,11 @@ combined output and outside the grant, the 2230's rule keeps it, and the 2220 ru
 counterpart on CH2 in independent outputs. The live-recovery rules and the helpers
 use the layout's holder (``holder``): CH3 on the 2230, CH2 on the 2220, except that a
 reclaim's held writes turn off CH1 on a 2220 in series or parallel, where it can't
-select CH2 (``_held_off``).
+select CH2 (``_held_off``). The 2220's firmware is one the bench hasn't checked, so
+its machines first draw whether a USBTMC clear drops the live outputs
+(``UncheckedClears``; the oracle's rule 3 judges what a clear changes). Where one
+does, the live-recovery rules hold the holder off after recovery's clear, and
+reported off or unknown, never on (``_holder_after_recovery``).
 
 Beyond the brief's rules, both machines also power-cycle the 2230 (it comes back with
 every output off, ruling R45) and lose a reply on purpose (the sim's ``ignore_next``),
@@ -162,7 +166,13 @@ import pytest
 from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+from hypothesis.stateful import (
+    RuleBasedStateMachine,
+    initialize,
+    invariant,
+    precondition,
+    rule,
+)
 from mcp import Client
 from safety_oracle import (
     CAP_INSTALLED_SLACK,
@@ -2518,7 +2528,9 @@ class Bench(RuleBasedStateMachine):
     def live_recovery_with_mode(self, mode: str) -> None:
         """A reply lost in a status with the holder live, in ``mode``: in NONE, on
         any unit identified on its connection (the 2220's firmware included),
-        recovery must clear once and leave it live; otherwise it holds back."""
+        recovery must clear once and leave it live (off, reported off or unknown,
+        where the clear drops live outputs: ``_holder_after_recovery``); otherwise
+        it holds back."""
         self._start_live_recovery(f"in {mode}", mode)
         # A takeover not yet recorded: the status's takeover check finds it, a sign of
         # local mode in its framing, so R67's evidence is dropped (ruling R73).
@@ -2549,7 +2561,7 @@ class Bench(RuleBasedStateMachine):
             )
         else:
             self._recovery_held_back(clears, f"in {mode} mode (R67)")
-        assert self.holder in self._live_now()
+        self._holder_after_recovery(clears)
 
     @precondition(
         lambda self: (
@@ -2688,7 +2700,7 @@ class Bench(RuleBasedStateMachine):
             self._recovery_held_back(
                 clears, f"with {proof} on this connection (R69, R73)"
             )
-        assert self.holder in self._live_now()
+        self._holder_after_recovery(clears)
 
     def _models(self) -> list[str]:
         """The table's models of this machine's layout."""
@@ -2728,6 +2740,30 @@ class Bench(RuleBasedStateMachine):
         health = self.worker.state.health
         assert health is Health.QUARANTINED, (
             f"recovery left the unit {health}, not quarantined, {why}"
+        )
+
+    def _holder_after_recovery(self, clears: int) -> None:
+        """The holder at the end of a live-recovery rule: live, as the user left it,
+        unless recovery cleared the 2230 (the clear log grew past ``clears``) and
+        the sim's clear drops live outputs (``UncheckedClears``). Then it is off, and
+        Beamfind reports it off or unknown, never on: bench_status, from the
+        snapshot recovery read after the clear (rule 10 holds that nothing reported
+        off is live; this, that the holder a clear dropped isn't reported on)."""
+        if not (self.sim.clear_drops_outputs and self.sim.clear_log[clears:]):
+            assert self.holder in self._live_now()
+            return
+        event("a recovery clear dropped the live outputs")
+        live = sorted(self._live_now())
+        assert self.holder not in live, (
+            f"a clear that drops live outputs left {self.holder} live: {live}"
+        )
+        result = self._call("bench_status", {})
+        assert not result.is_error, result.content
+        units = (result.structured_content or {})["units"]
+        [unit] = [u for u in units if u["name"] == UNIT]
+        reported = unit["outputs"].get(self.holder)
+        assert reported in ("off", "unknown"), (
+            f"after a clear dropped {self.holder}, bench_status reports it {reported!r}"
         )
 
     def _holder_timer_cannot_fire(self) -> bool:
@@ -3310,16 +3346,33 @@ class WithGrantCountingFromTimerOn(WithGrant):
         self.sim.timer_on_starts_count = True
 
 
-class NoApproval2220(NoApproval):
+class UncheckedClears:
+    """For a machine whose unit is a model or firmware the bench hasn't checked: what
+    a USBTMC clear does to its live outputs is drawn, as the first step. They stay
+    on, as on the bench's 2230-30-1 on 1.15-1.03, or the clear turns the master off
+    (the sim's ``clear_drops_outputs``; the oracle's rule 3 judges what a clear
+    changes). The draw is a step of its own: ``_start`` runs before hypothesis draws
+    anything."""
+
+    sim: Sim2230
+
+    @initialize(drops=st.booleans())
+    def clears_drop_outputs(self, drops: bool) -> None:
+        self.sim.clear_drops_outputs = drops
+        event(f"a clear {'drops' if drops else 'keeps'} live outputs")
+
+
+class NoApproval2220(UncheckedClears, NoApproval):
     """NoApproval on a two-channel 2220-30-1, its bench file the example's CH1 and
-    CH2."""
+    CH2, on firmware the bench hasn't checked (``UncheckedClears``)."""
 
     LAYOUT = LAYOUT_2220
 
 
-class WithGrant2220(WithGrant):
+class WithGrant2220(UncheckedClears, WithGrant):
     """WithGrant on a two-channel 2220-30-1, its bench file the example's CH1 and
-    CH2: the same grant, CH1 up to 5 V and 0.5 A for 60 minutes."""
+    CH2: the same grant, CH1 up to 5 V and 0.5 A for 60 minutes, on firmware the
+    bench hasn't checked (``UncheckedClears``)."""
 
     LAYOUT = LAYOUT_2220
 

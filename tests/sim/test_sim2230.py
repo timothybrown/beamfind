@@ -1185,6 +1185,39 @@ def test_clear_log_records_the_live_channels(tmp_path):
     assert again.clear_log == sim.clear_log
 
 
+@pytest.mark.parametrize("told", [None, "argument", "attribute"])
+def test_a_clear_that_drops_outputs_logs_them_live_first(told):
+    # SIM_ASSUMPTIONS, "Clears on other firmware": on a model or firmware the bench
+    # hasn't seen, a clear might turn live outputs off, where the bench's 2230-30-1
+    # on 1.15-1.03 kept them (2026-12-11 16:45Z and 16:46Z). The sim drops them
+    # only when told to: by its argument, or by setting its attribute.
+    told_so = {"clear_drops_outputs": True} if told == "argument" else {}
+    bench = Bench(loads={"CH1": 10.0}, **told_so)
+    sim = bench.sim
+    if told == "attribute":
+        sim.clear_drops_outputs = True
+    bench.turn_on("CH1")
+    bench.clock.now += 1
+    transitions = list(sim.transitions)
+    sim.clear()
+    # The log names CH1 live, as it was before the clear, either way.
+    assert sim.clear_log == [(1001.0, frozenset({"CH1"}))]
+    if told is None:
+        assert sim.clear_drops_outputs is False
+        assert sim.transitions == transitions
+        assert sim.live() == {"CH1"}
+    else:
+        assert sim.transitions[len(transitions) :] == [
+            Transition(1001.0, "clear", None, "master", True, False),
+            Transition(1001.0, "clear", "CH1", "live", True, False),
+        ]
+        assert sim.live() == set()
+        assert sim.measured("CH1") == (0.0, 0.0)
+    # Only the master: the enable, the setpoints and remote mode stay.
+    assert sim.channels["CH1"].enabled and sim.remote
+    assert (sim.channels["CH1"].volts, sim.channels["CH1"].amps) == (1.0, 0.1)
+
+
 def test_esr_and_stb_report_errors(bench):
     # p. 3-4 (SER bits: CME 5, EXE 4, QYE 2, PON 7) and p. 3-3 (SBR: EAV 2, ESB 5,
     # MSS 6); Instruments: as found *ESE? 60 and *SRE? 48, and *STB? 96 with *ESR?
@@ -2079,6 +2112,7 @@ SETTLED_BY = {
     "Single-quoted display text:": None,
     "Two-channel models:": None,
     "Other models and firmware:": None,
+    "Clears on other firmware:": None,
 }
 # What a public entry can't name: a plan, task, ruling, design section, review finding
 # or backlog item, the brief, or the owner.

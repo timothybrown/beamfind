@@ -551,16 +551,19 @@ def test_1_set_lives_allowance_for_a_relight_at_the_panel_in_remote_mode(
         fails(problems, "supply_set_live left CH1 live with timer_s 60")
 
 
-def test_1_the_allowance_ends_when_the_server_turns_the_channel_off():
+@pytest.mark.parametrize("off", ["server", "clear"], ids=["the server", "a clear"])
+def test_1_the_allowance_ends_at_a_turn_off_the_server_saw(off):
     """Fix round 1 (Opus m1, Sol 5): the server turns CH1 on, and off 10 s later;
     the panel relights it in remote mode at +1000 s; a set_live at +1100 s with
     timer_s 60 counting from the server's turn-on is 1000 s late. The server saw
-    CH1 go off, so a correct one counts afresh: no allowance."""
+    CH1 go off, so a correct one counts afresh: no allowance. So too when the
+    turn-off was a USBTMC clear the server sent, on a firmware that drops live
+    outputs there (rule 3): it reads what is live afterwards."""
     step = Transcript()
     step.intent(timer_s=3600, item=OUTPUT_ON)
     step.turn_on("server", "CH1", timer_s=3600.0)
     step.t += 10
-    step.set("server", None, "master", False)
+    step.set(off, None, "master", False)
     step.t += 990
     first = len(step.transitions)
     step.set("panel", None, "master", True)
@@ -650,6 +653,44 @@ def test_2_a_connect_overwriting_a_tighter_cap():
     step.connects.append(Connect(0, 0, frozenset(), "NONE", done=True))
     step.set("server", "CH2", "vlimit", 6.0)
     fails(step.check(), "the server raised CH2's cap while it was on")
+
+
+# 3. The panel, a timer, a power cycle and a clear
+
+
+@pytest.mark.parametrize(
+    ("channel", "field", "new", "allowed"),
+    [
+        (None, "master", False, True),
+        ("CH1", "enabled", False, True),
+        ("CH2", "enabled", True, False),
+        ("CH1", "volts", 2.0, False),
+        ("CH1", "vlimit", 13.0, False),
+        ("CH1", "vlimit_on", False, False),
+        ("CH1", "timer_delay", 3600.0, False),
+    ],
+    ids=[
+        "the master off",
+        "an enable off",
+        "a channel on",
+        "a setpoint raised",
+        "a cap raised",
+        "a cap off",
+        "a timer",
+    ],
+)
+def test_a_clear_transition_may_only_turn_off(channel, field, new, allowed):
+    """Rule 3: a firmware that drops live outputs at a USBTMC clear records
+    "clear" transitions. One that turns the master or an enable off is protective,
+    and needs no approval (none is given here); anything else a clear changes (a
+    channel on, a setpoint, a cap, a timer) is a finding."""
+    step = Transcript(no_approval, master=True, CH1={"enabled": True, "timer_on": True})
+    step.set("clear", channel, field, new)
+    problems = step.check()
+    if allowed:
+        assert problems == []
+    else:
+        fails(problems, "a USBTMC clear may only turn something off")
 
 
 # 4. The journal
