@@ -1001,10 +1001,15 @@ class Keithley2230(Driver):
         # And the framing whose remote proof passed, for the -200 sign.
         self._local_sign: SequenceContext | None = None
         self._proven: SequenceContext | None = None
-        # Final review F5: the framing whose off check read every output off, which
-        # is recover's licence to clear. Dropped as a framing begins, before its
-        # SYSTEM:LOCAL, after which the panel is the user's, and on a sign of local
-        # mode (``_saw_local``). (``ctx.unit``'s ``off_verified`` keeps its
+        # Whether a sign of local mode came since this framing's latest remote proof
+        # that passed (or since it began, before one): an off check across it
+        # grants recover no licence.
+        self._signed_since_proof = False
+        # Final review F5: the framing whose off check read every output off, with
+        # no sign of local mode since its latest remote proof, which is recover's
+        # licence to clear. Dropped as a framing begins, before its SYSTEM:LOCAL,
+        # after which the panel is the user's, and on a sign of local mode
+        # (``_saw_local``). (``ctx.unit``'s ``off_verified`` keeps its
         # item-level meaning: the worker ends a quarantine on it once bench_safe's
         # item, which ends in local, is done.)
         self._off_read: SequenceContext | None = None
@@ -1071,12 +1076,16 @@ class Keithley2230(Driver):
         """A sign that the 2230 was in local mode during this framing (ruling R73):
         its R67 evidence is dropped, and none is proven for it from here. So is an
         off reading taken before the sign (final review F5, backlog 2): the panel
-        may have turned outputs on since. One taken after it, in remote again, still
-        counts. And so is ``LiveSince``: the panel may have turned a channel off and
-        on again, restarting its count."""
+        may have turned outputs on since. And no off check grants the licence until
+        a remote proof passes again (a turn-off's one re-entry): one whose readings
+        straddle the sign may have read an output off before the panel turned it on,
+        and one after it may read the 2230 still in local mode. And so is
+        ``LiveSince``: the panel may have turned a channel off and on again,
+        restarting its count."""
         self._forget_combine()
         self._off_read = None
         self._local_sign = ctx
+        self._signed_since_proof = True
         self._forget_live(local=True)
 
     def _forget_live(
@@ -1227,6 +1236,7 @@ class Keithley2230(Driver):
         self._forget_combine()
         self._local_sign = None
         self._proven = None
+        self._signed_since_proof = False
         self._off_read = None
         self._framing = None
         self._entered = False
@@ -1303,6 +1313,7 @@ class Keithley2230(Driver):
             self._combine_read = pending  # proven read in remote (R72)
         self._combine_pending = None
         self._proven = ctx
+        self._signed_since_proof = False
         held = ctx.remote_hold() == "held"
         if held:
             ctx.record_remote("held")
@@ -2401,7 +2412,10 @@ class Keithley2230(Driver):
     ) -> tuple[dict[str, OutputState], dict[str, str]]:
         """Read the master, and each channel's two state readings and measured volts
         and amps; give each channel its verdict. Every channel off sets
-        ``off_verified``.
+        ``off_verified``, and recover's licence (``_off_read``) only if no sign of
+        local mode came since the framing's latest remote proof: in series or
+        parallel the check's own CH2 selection, which the 2230 ignores, is one, so
+        there it grants none. The verdicts stand either way.
 
         A channel whose selection failed, here or when turning it off
         (``not_turned_off``), is judged by the master and its voltage alone (ruling
@@ -2467,7 +2481,8 @@ class Keithley2230(Driver):
             )
         if all(verdict == "off" for verdict in outputs.values()):
             ctx.unit.off_verified = True
-            self._off_read = ctx  # recover's licence, until this framing's LOCAL
+            if not self._signed_since_proof:
+                self._off_read = ctx  # recover's licence, until this framing's LOCAL
             self._clear(ctx, "quarantine")
         return outputs, details
 

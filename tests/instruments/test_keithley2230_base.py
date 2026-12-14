@@ -2991,6 +2991,99 @@ async def test_recover_clears_when_off_was_verified(make_rig, monkeypatch):
     assert (await rig.call("status")).master is False
 
 
+def lose_a_reply_after_the_off_check(
+    rig: Rig, monkeypatch, *, menu_before: str | None = None, then=None
+) -> list[str]:
+    """Once the turn-off's off check has returned, run ``then`` and lose the reply to
+    the next query the sim receives: one in remote, after the check and before
+    SYSTEM:LOCAL (the selection restore's, or the drain's). With ``menu_before``,
+    the user presses Menu just before the check sends INSTRUMENT:SELECT
+    ``menu_before``. Returns the lost query's text, once it is lost."""
+    off_check = rig.driver._off_check
+    checking, checked, lost = [False], [False], []
+
+    def check(ctx, snap, not_turned_off):
+        checking[0] = True
+        result = off_check(ctx, snap, not_turned_off)
+        checking[0], checked[0] = False, True
+        if then is not None:
+            then()
+        return result
+
+    handle = rig.sim.handle
+
+    def lose(message: bytes) -> None:
+        text = message.decode("latin-1").removesuffix("\n")
+        if checking[0] and menu_before and text == f"INSTRUMENT:SELECT {menu_before}":
+            rig.sim.press_menu()
+        if checked[0] and not lost and "?" in text:
+            lost.append(text)
+            rig.sim.ignore_next(text)
+        handle(message)
+
+    monkeypatch.setattr(rig.driver, "_off_check", check)
+    monkeypatch.setattr(rig.sim, "handle", lose)
+    return lost
+
+
+@pytest.mark.parametrize("relit", [False, True], ids=["nothing relit", "holder relit"])
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL", "NONE, Menu in the check"])
+@pytest.mark.parametrize(
+    ("layout", "after_a_hold"),
+    [(k2230.LAYOUT_2230, False), (k2230.LAYOUT_2230, True), (k2230.LAYOUT_2220, True)],
+    ids=["2230", "2230 after a hold", "2220 after a hold"],
+)
+async def test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear(
+    make_rig, monkeypatch, unit_config, layout, after_a_hold, mode, relit
+):
+    """Recovery's off licence never rests on a reading from before a sign of local
+    mode (R73). In series or parallel the off check's own CH2 selection is ignored,
+    a sign; in independent mode here the user presses Menu just before the check
+    selects the last channel. Every output still reads off, by its states or by the
+    master and its voltage, but the panel may have been the user's since the first
+    reading: the check grants no licence. So when a reply is lost after it and
+    before SYSTEM:LOCAL, recovery quarantines and sends no clear, and none either
+    when the user pressed Menu and relit the holder at the panel after the
+    measurements, which a clear on the stale reading would have found live."""
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    if after_a_hold:
+        # A session's write left it in remote, and the hold has ended: the turn-off
+        # hands back with the takeover check, whose drain is the first query after
+        # the off check. (On a 2220 in series or parallel, CH1 is the one channel to
+        # select, so there is no selection to restore, and with no hold the
+        # hand-back's first query comes after SYSTEM:LOCAL.)
+        rig.hold = "held"
+        await rig.call("configure", {"channels": {"CH1": {"volts": 1.0}}})
+        rig.hold = "free"
+    panel_on(rig.sim, "CH1")
+    combine, _, menu = mode.partition(", ")
+    rig.sim.panel_combine(combine)
+    holder = OTHER[layout.name]
+
+    def relight() -> None:
+        if relit:
+            rig.sim.press_menu()
+            panel_on(rig.sim, holder)
+
+    lost = lose_a_reply_after_the_off_check(
+        rig,
+        monkeypatch,
+        menu_before=layout.channels[-1] if menu else None,
+        then=relight,
+    )
+    mark = len(rig.sim.received)
+    with pytest.raises(AmbiguousIO):
+        await rig.call("output_off", {})
+    assert rig.sim.clear_log == []
+    sent = rig.sent_since(mark)
+    assert lost and sent[-1] == lost[0] and "SYSTEM:LOCAL" not in sent
+    assert rig.state.health is Health.QUARANTINED
+    assert (holder in rig.sim.live()) is relit
+    channels = rig.state.snapshot["channels"].values()
+    assert {channel["live"] for channel in channels} == {"unknown"}
+
+
 async def test_recover_failure_is_wedged(make_rig, monkeypatch):
     rig = make_rig()
     await rig.initialize()
