@@ -294,8 +294,8 @@ def reauthorize(
     ``device`` (its vendor, product, serial and devnum): otherwise DiscoveryError,
     with nothing written. After the pause it must still be: if it vanished or was
     replaced, DiscoveryError, and ``authorized`` is still written back to 1 if it's
-    there. So is it if the pause is interrupted. A write that fails raises
-    DiscoveryError naming its errno; if it was the 1 (or the write back),
+    there. So is it if the pause, or the check after it, fails. A write that fails
+    raises DiscoveryError naming its errno; if it was the 1 (or the write back),
     ``deauthorized`` says the device may be left deauthorized.
     """
     with _opened(sysfs_root, device) as directory:
@@ -310,6 +310,13 @@ def reauthorize(
         try:
             sleep(REAUTHORIZE_PAUSE_S)
             problem = _not_the_device(device, directory)
+        except Exception as error:
+            back, restored = _write_back(directory)
+            raise DiscoveryError(
+                f"{device.usb_path} couldn't be checked after the pause ({error});"
+                f" {back}",
+                deauthorized=not restored,
+            ) from error
         except BaseException:
             _write_back(directory)
             raise
@@ -521,7 +528,11 @@ def _write_back(directory: _DeviceDirectory) -> tuple[str, bool]:
     try:
         _write_authorized(directory, "1")
     except DiscoveryError as error:
-        return f"writing 1 back failed too: {error}", False
+        text = (
+            f"writing 1 back failed too: {error}; {directory.name} may still be"
+            " deauthorized"
+        )
+        return text, False
     return "authorized was written back to 1", True
 
 

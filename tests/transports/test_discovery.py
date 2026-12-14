@@ -530,6 +530,36 @@ def test_a_failed_write_back_says_the_device_may_be_deauthorized(
     assert raised.value.deauthorized is True
 
 
+@pytest.mark.parametrize("ones_fail", [False, True], ids=["written back", "not"])
+def test_a_failed_check_after_the_pause_writes_one_back_and_says_so(
+    scope_bench, writes, monkeypatch, ones_fail
+):
+    """The identity check after the pause can't read the device: 1 is still written
+    back, and the error says whether the device may be left deauthorized."""
+    read_at = discovery._read_at
+
+    def second_check_fails(directory, name):
+        if writes == [("3-2.1", "0")]:
+            raise OSError(errno.EIO, "the check after the pause couldn't read it")
+        return read_at(directory, name)
+
+    record = discovery._write_authorized  # the writes fixture's
+
+    def write(directory, value: str) -> None:
+        if ones_fail and value == "1":
+            writes.append((directory.name, value))
+            raise DiscoveryError(f"couldn't write 1 to {directory.name}: EACCES")
+        record(directory, value)
+
+    monkeypatch.setattr(discovery, "_read_at", second_check_fails)
+    monkeypatch.setattr(discovery, "_write_authorized", write)
+    with pytest.raises(DiscoveryError, match="couldn't read it") as raised:
+        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=lambda s: None)
+    assert writes == [("3-2.1", "0"), ("3-2.1", "1")]
+    assert raised.value.deauthorized is ones_fail
+    assert scope_bench.attribute("3-2.1", "authorized") == ("0" if ones_fail else "1")
+
+
 def test_device_at_reads_the_device_on_a_usb_path(scope_bench):
     usb = SysfsUsb(scope_bench.root)
     assert usb.device_at("3-2.1") == SCOPE
