@@ -573,6 +573,11 @@ class Driver:
 
     def replace_unit(self, unit: UnitConfig) -> None:
         """Publish a new policy and wiring for the same running instrument."""
+        self._check_replacement(unit)
+        self.unit = unit
+
+    def _check_replacement(self, unit: UnitConfig) -> None:
+        """Check that a candidate can be used by this running driver."""
         old = self.unit
         for field in ("name", "driver", "usb_serial", "instrument_serial"):
             if getattr(unit, field) != getattr(old, field):
@@ -588,7 +593,6 @@ class Driver:
                     self._read_policy(unit, channel)
                 except LimitsError as e:
                     raise ConfigError(f"units.{unit.name}.limits.{e}") from None
-        self.unit = unit
 
     # A channel's limits (§7.3): the bench file's table is the policy, which
     # ``limits_model`` reads; the driver resolves it to the numbers every check

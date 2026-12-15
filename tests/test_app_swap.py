@@ -1,6 +1,7 @@
 """Bench-file publication, frozen workers and the recorded limits at start-up."""
 
 import asyncio
+import errno
 import hashlib
 import json
 import threading
@@ -557,6 +558,61 @@ async def test_unmanaged_candidate_cap_is_reported_as_unmanaged(tmp_path, sessio
         assert cap["cap"] == "found, not managed by Beamfind"
 
 
+@pytest.mark.parametrize("reconnect", [False, True], ids=["existing", "reconnect"])
+async def test_frozen_status_reads_old_layout_after_rename_failure(
+    tmp_path, session, reconnect
+):
+    def fail_before_swap(op_id):
+        raise OSError("injected failure before the swap can reject the new layout")
+
+    body = EXAMPLE.read_text().replace('CH3 = "nothing"\n', "")
+    path = write_bench(tmp_path, body)
+    app = from_file(path, on_rename=fail_before_swap)
+    sim = app.sims["supply"]
+
+    def change_layout(doc):
+        del doc["units"]["supply"]["limits"]["CH3"]
+        set_limits(doc, "supply", "CH1", {"volts": 5.0})
+
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        before = await client.call_tool("supply_status", {})
+        assert not before.is_error, text(before)
+        assert before.structured_content["channels"]["CH3"]["cap"] == "managed"
+        generation = app.workers["supply"].state.generation
+        checked = app.bench_file.prepare(
+            "limits_lower", change_layout, in_force=app.config, allowed=anything
+        )
+        assert checked.config.units["supply"].limits.keys() == {"CH1", "CH2"}
+
+        with pytest.raises(RenamedButUnfinished, match="failure before the swap"):
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", checked, "change-layout"),
+            )
+        assert app.frozen_reason
+        assert app.limits_revision == {"supply": 0}
+        assert path.read_bytes() == checked.text
+        if reconnect:
+            sim.gone = True
+            sim.gone = False
+        mark = len(sim.sent)
+        after = await client.call_tool("supply_status", {})
+        assert not after.is_error, text(after)
+        assert app.workers["supply"].state.generation == generation + reconnect
+        channels = after.structured_content["channels"]
+        assert channels.keys() == {"CH1", "CH2", "CH3"}
+        assert channels["CH3"]["cap"] == "managed"
+        assert channels["CH1"]["vlimit"] == 12.0
+        assert not [
+            sent.text
+            for sent in sim.sent[mark:]
+            if sent.text.startswith("VOLTAGE:LIMIT") and "?" not in sent.text
+        ]
+
+
 @pytest.mark.parametrize(
     ("old", "new", "expected"),
     [
@@ -784,8 +840,48 @@ async def test_start_up_syncs_all_new_state_directory_entries(tmp_path, monkeypa
 
     monkeypatch.setattr(benchfile, "_sync_folder", observe_sync)
     async with running(app):
-        assert calls[:3] == [tmp_path, parent, child]
+        # Each new directory entry is synced from the existing parent downward.
+        first_new_entry = calls.index(tmp_path)
+        assert calls[first_new_entry : first_new_entry + 3] == [tmp_path, parent, child]
         assert nested.is_dir()
+
+
+async def test_startup_retry_syncs_ancestor_left_by_failed_start(tmp_path, monkeypatch):
+    from beamfind import benchfile
+
+    path = write_bench(tmp_path)
+    parent = tmp_path / "new-parent"
+    nested = parent / "state"
+    path.write_text(
+        path.read_text().replace(
+            json.dumps(str(tmp_path / "state")), json.dumps(str(nested)), 1
+        )
+    )
+    sync_folder = benchfile._sync_folder
+
+    def fail_first_parent_sync(folder):
+        if folder == tmp_path:
+            assert parent.is_dir()
+            raise OSError(errno.EIO, "injected ancestor fsync failure")
+        sync_folder(folder)
+
+    monkeypatch.setattr(benchfile, "_sync_folder", fail_first_parent_sync)
+    failed_app = from_file(path)
+    with pytest.raises(OSError, match="injected ancestor fsync failure"):
+        await failed_app.start()
+    assert failed_app.journal is None and not failed_app.workers
+
+    retry_syncs = []
+
+    def observe_retry_sync(folder):
+        sync_folder(folder)
+        retry_syncs.append(folder)
+
+    monkeypatch.setattr(benchfile, "_sync_folder", observe_retry_sync)
+    async with running(from_file(path)):
+        expected = list(reversed(nested.parents))
+        assert retry_syncs[: len(expected)] == expected, retry_syncs
+        assert (nested / "limits-written.json").is_file()
 
 
 @pytest.mark.parametrize("malformed", ["{ This is not JSON", '{"supply": {"CH1": 7}}'])

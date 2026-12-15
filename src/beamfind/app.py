@@ -280,7 +280,7 @@ class App:
         """The state directory, the journal, the leases and the incomplete intents;
         file I/O, so start() runs it on a thread."""
         state_dir = self.config.state_dir
-        benchfile._make_folder(state_dir)
+        benchfile._make_folder(state_dir, sync_ancestors=True)
         if self._sim_state_dir is not None:
             self._sim_state_dir.mkdir(parents=True, exist_ok=True)
         self.journal = Journal(state_dir)
@@ -427,14 +427,22 @@ class App:
             raise ToolError(_NO_BENCH_FILE)
         if self.frozen_reason is not None:
             raise ToolError(BENCH_FILE_FROZEN)
-        old = self.drivers[unit].unit
+        driver = self.drivers[unit]
+        old = driver.unit
         try:
             return self.bench_file.commit(
                 candidate, op_id, publish=partial(self.swap_unit, unit)
             )
         except RenamedButUnfinished as e:
-            if self.frozen_reason is None:
-                self._frozen_limit_units[unit] = old, candidate.config.units[unit]
+            new = candidate.config.units.get(unit)
+            if self.frozen_reason is None and new is not None:
+                try:
+                    driver._check_replacement(new)
+                except ConfigError:
+                    # Keep the running policy if the renamed one cannot replace it.
+                    pass
+                else:
+                    self._frozen_limit_units[unit] = old, new
             self.frozen_reason = str(e)
             raise
 

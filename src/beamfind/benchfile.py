@@ -594,11 +594,12 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[os.write(fd, view) :]
 
 
-def _make_folder(folder: Path) -> None:
+def _make_folder(folder: Path, *, sync_ancestors: bool = False) -> None:
     """``folder`` and any missing parents, each one's entry synced in its parent,
     so it outlives a power cut. ``folder``'s entry is synced every time, made now
     or not: a try that made it may have failed before syncing it, and the next try
-    finds it there. A parent made by such a try is synced only when first made."""
+    finds it there. At service startup, ``sync_ancestors`` syncs the entire path
+    from the root, including existing entries a previous start could not sync."""
     missing = []
     above = folder
     while not above.is_dir():
@@ -610,9 +611,11 @@ def _make_folder(folder: Path) -> None:
         except FileExistsError:
             if not new.is_dir():
                 raise
-        if new != folder:
+        if not sync_ancestors and new != folder:
             _sync_folder(new.parent)
-    _sync_folder(folder.parent)
+    parents = reversed(folder.parents) if sync_ancestors else (folder.parent,)
+    for parent in parents:
+        _sync_folder(parent)
 
 
 def _sync_folder(folder: Path) -> None:
