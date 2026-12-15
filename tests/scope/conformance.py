@@ -1,11 +1,10 @@
 """The scope class's conformance suite (design 13), written once for every family.
 
 ``run_conformance(family, make_sim, tmp_path=..., only=..., channel_off=...)`` runs
-the class's
-contract against ``family`` driving its own simulator, as the server runs it: a
-real ``InstrumentWorker`` over a ``UsbtmcTransport`` reading blind, around a
-``SimKernelPort`` and the family's simulated device, all on one fake clock. A
-family's test module runs each check as its own test::
+the class's contract against ``family`` driving its own simulator, as the server
+runs it: a real ``InstrumentWorker`` over a ``UsbtmcTransport`` reading blind,
+around a ``SimKernelPort`` and the family's simulated device, all on one fake
+clock. A family's test module runs each check as its own test::
 
     @pytest.mark.parametrize("check", CHECKS)
     async def test_conformance(check, tmp_path):
@@ -18,11 +17,6 @@ clock, answering ``*IDN?`` with that serial, set up as the family's ``on_connect
 leaves it (until a family's ``on_connect`` does it itself, ``make_sim`` stands in).
 ``channel_off(device, ch)`` turns a channel off at that device's front panel. Run
 without ``only``, a check that skips ends only itself.
-
-A write is a message without ``?`` (SCPI); the checks count writes and queries so.
-Codes the checks write into a transfer are in the transfer's own format: the byte
-order and number format its preamble states, and the bits a code carries as the
-waveform's provenance records them (``_format``).
 
 What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 
@@ -71,10 +65,52 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   sentinel's size).
 - ``outputs_inventory``: the scope's own outputs, described, with no I/O.
 
-The class's words, which every family maps its own spellings to: coupling ``ac``,
-``dc``, ``gnd``; trigger mode ``auto``, ``normal``; slope ``rising``, ``falling``;
-acquisition mode ``sample``, ``average``; trigger source a channel's name or
-``line``.
+The suite reads what it can from the family's own declarations: its rows,
+capabilities and flags, the preamble its transfer read and the provenance its
+waveform records. What it still assumes, each the family's to meet or the suite's
+to widen when a family can't:
+
+- Messages are SCPI text: one with ``?`` is a query, one without a write. The
+  setter, poll and refusal counts count so.
+- Channels are named ``CH1`` to ``CHn``, n the row's ``analog_channels``, and
+  ``CH<n+1>`` is one the model lacks.
+- ``make_sim`` answers ``*IDN?`` with the serial given and starts as the family's
+  ``on_connect`` leaves it. ``channel_off`` turns a channel off at once, so the
+  next message finds it off. A query about an off channel's record may go
+  unanswered, so a hang (the unit's health) shows a missing check.
+- The read's on-checks are the very messages ``channel_on`` sends: the SELECT
+  sweep knows them by their text.
+- A record is had by ``channel_set(enabled=True)``, then ``arm_single``, forced
+  once ``trigger_state`` reads ``ready``, ending within 30 s of the fake clock.
+- The setters: a channel takes 0.1234 V/div to within 2 % and coupling ``ac``; the
+  timebase takes 1 ms/div (to 1 part in 10^6) and the row's first record length;
+  the trigger takes type ``edge`` with mode ``normal`` and slope ``falling``; the
+  acquisition takes ``average`` with the first of ``average_counts``, and also
+  ``sample``. Each field given is one write. Where the trigger was already on
+  edge, the fields not given read the same afterwards.
+- ``run`` leaves ``stop_after`` at ``runstop``, ``arm_single`` at ``sequence``.
+- ``?GARBLED?`` is a reply no read-back takes for a value, and ``*IDN?`` is the
+  only reply left alone while replies are garbled.
+- The driver waits only through the ``sleep`` it is given, so the polls' waits
+  are counted there.
+- A transfer is 1 or 2 bytes a code, and one acquisition read at either width
+  gives the same volts to within one 1-byte level.
+- The transfer's format is in ``RawWaveform.preamble`` under the WFMOutpre names
+  (IEEE 488.2 style): ``BN_FMT`` (``RI``, signed, the only one the suite writes;
+  absent is read as ``RI``) and ``BYT_OR`` (``MSB`` or ``LSB``; absent is read
+  as ``MSB``). How many high bits a code carries is ``provenance["bits"]``
+  (absent: all of the width's), so codes written into a record keep the rest
+  zero.
+- The rails are ``provenance["rails"]`` (absent: the signed type's own, as the
+  summary takes them) and sentinel codes ``provenance["sentinel_codes"]`` or the
+  same key in ``provenance["settings"]``. The code one step of the format inside
+  each rail is a reading unless it is a sentinel.
+- A preamble field whose text parses as a number is one a sentinel value
+  (``capabilities.sentinels``) can arrive in.
+- The class's words, which every family maps its own spellings to: coupling
+  ``ac``, ``dc``, ``gnd``; trigger mode ``auto``, ``normal``; slope ``rising``,
+  ``falling``; acquisition mode ``sample``, ``average``; trigger source a
+  channel's name or ``line``.
 """
 
 import asyncio
