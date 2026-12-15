@@ -468,14 +468,34 @@ async def test_an_event_between_the_two_reads_is_reported_as_pending(tmp_path):
             '2244,"Source waveform is not active; WFMOutpre:XZEro?",401,"Power on"',
             ["2244 Source waveform is not active; WFMOutpre:XZEro?", "401 Power on"],
         ),
-        # Quotes inside the text, doubled as IEEE 488.2 quotes them, or not doubled.
+        # Quotes inside the text, doubled (Prog p. 2-7, quoted strings, rule 3).
         (
             '113,"Undefined header; MESSage:SHOW ""hi"""',
             ['113 Undefined header; MESSage:SHOW "hi"'],
         ),
+        # A doubled quote, a comma and a number inside one string never split it
+        # into more events.
         (
-            '113,"Undefined header; MESSage:SHOW "hi""',
-            ['113 Undefined header; MESSage:SHOW "hi"'],
+            '151,"Invalid string data; :SAV:SETU ""run"",1,""csv""",401,"Power on"',
+            ['151 Invalid string data; :SAV:SETU "run",1,"csv"', "401 Power on"],
+        ),
+        # Single quotes, the other quote a quoted string may use (rules 1 and 2).
+        (
+            "2225,'Measurement error, No waveform to measure'",
+            ["2225 Measurement error, No waveform to measure"],
+        ),
+        ("2225,'It''s \"here\"'", ['2225 It\'s "here"']),
+        # The manual's own example, with no comma between the two events (Prog
+        # p. 2-67).
+        (
+            (
+                ':ALLEV 2225,"Measurement error, No waveform to measure; "420,"Query'
+                ' UNTERMINATED;"'
+            ),
+            [
+                "2225 Measurement error, No waveform to measure; ",
+                "420 Query UNTERMINATED;",
+            ],
         ),
         # With headers on (a HEADer OFF that didn't take: the sim's form).
         (':ALLE 401,"Power on"', ["401 Power on"]),
@@ -500,6 +520,15 @@ def test_the_event_queue_is_read_in_every_form_it_comes_in(reply, events):
         ("0", "", ["common.esr", "events.all"], "ALLEv\\? read ''"),
         ("0", '0,"unterminated', ["common.esr", "events.all"], "ALLEv"),
         ("0", '401,"Power on",x', ["common.esr", "events.all"], "ALLEv"),
+        # A quote inside the text that isn't doubled ends the string early.
+        (
+            "0",
+            '113,"Undefined header; MESSage:SHOW "hi""',
+            ["common.esr", "events.all"],
+            "ALLEv",
+        ),
+        ("0", "401,'Power on\"", ["common.esr", "events.all"], "ALLEv"),
+        ("0", '401 "Power on"', ["common.esr", "events.all"], "ALLEv"),
     ],
 )
 def test_an_error_reply_that_cant_be_parsed_poisons(esr, queue, sent, problem):
@@ -531,6 +560,19 @@ async def test_an_unreadable_event_status_register_ends_all_io(tmp_path):
         with pytest.raises(UnitUnavailable):
             await r.run(lambda ctx: None, writes=False)
         assert r.received[mark:] == ["*ESR?"]
+
+
+async def test_quoted_text_that_looks_like_events_is_one_event(tmp_path):
+    # An echoed argument list inside the text, quotes doubled, is part of the one
+    # event: no code is invented from it, and the scope stays in service.
+    async with rig(tmp_path) as r:
+        message = 'Invalid string data; :SAV:SETU "run",1,"csv"'
+        doubled = message.replace('"', '""')
+        reply = f'151,"{doubled}",401,"Power on"\n'.encode()
+        r.tap.rewrite = garble("ALLEv?", reply=reply)
+        result = await r.run(lambda ctx: SimpleNamespace(notes=[]), writes=False)
+        assert result.notes == [f"151 {message}", "401 Power on"]
+        assert r.health is Health.OK
 
 
 async def test_an_unreadable_event_queue_ends_all_io(tmp_path):

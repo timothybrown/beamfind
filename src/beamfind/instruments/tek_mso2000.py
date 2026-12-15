@@ -338,28 +338,52 @@ def _nominal(actual: int) -> int:
     return actual
 
 
-# ALLEv?'s reply: code,"text" pairs, one after another, with a header first while
-# headers are on (the sim's ``:ALLE``). The text is taken as it comes, quotes inside
-# it doubled (IEEE 488.2) or not, so an ordinary event is always read.
+# ALLEv?'s reply: <code>,<quoted string> pairs, with a header first while headers
+# are on (the sim's ``:ALLE``). A quoted string opens and closes with the same
+# quote, " or ', and holds that quote doubled (Prog p. 2-7, quoted strings, rules
+# 1 to 3), so a comma, a number or the other quote inside it is text. The pairs
+# are delimited by commas (Prog 2-67); the manual's own example has none between
+# two events, which is just as clear, so it is taken too.
 _ALLEV_HEADER = re.compile(r":?ALLE(?:V)?\s+", re.IGNORECASE)
-_EVENT_SPLIT = re.compile(r'(?<="),(?=-?\d+,")')
-_EVENT = re.compile(r'(-?\d+),"(.*)"', re.DOTALL)
+_EVENT_CODE = re.compile(r"\s*(-?\d+)\s*,\s*")
 
 
 def parse_events(reply: str) -> list[tuple[int, str]] | None:
-    """ALLEv?'s reply as (code, text) pairs (Prog 2-67), or None for a reply in
-    no form the scope gives."""
+    """ALLEv?'s reply as (code, text) pairs, or None for a reply without that
+    structure."""
     text = reply.strip()
     header = _ALLEV_HEADER.match(text)
     if header is not None:
         text = text[header.end() :]
-    events = []
-    for piece in _EVENT_SPLIT.split(text):
-        event = _EVENT.fullmatch(piece)
-        if event is None:
+    events: list[tuple[int, str]] = []
+    i = 0
+    while True:
+        code = _EVENT_CODE.match(text, i)
+        if code is None or code.end() >= len(text) or text[code.end()] not in "\"'":
             return None
-        events.append((int(event[1]), event[2].replace('""', '"')))
-    return events
+        quote = text[code.end()]
+        i = code.end() + 1
+        parts = []
+        while True:
+            end = text.find(quote, i)
+            if end < 0:
+                return None  # the string never closes
+            parts.append(text[i:end])
+            if text.startswith(quote, end + 1):  # a doubled quote is one quote
+                parts.append(quote)
+                i = end + 2
+                continue
+            i = end + 1
+            break
+        events.append((int(code[1]), "".join(parts)))
+        rest = text[i:].lstrip()
+        if not rest:
+            return events
+        i = len(text) - len(rest)
+        if rest.startswith(","):
+            i += 1
+        elif not re.match(r"-?\d", rest):
+            return None
 
 
 # The form of each preamble field the conversion needs (to_waveform), whatever
