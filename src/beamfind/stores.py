@@ -52,6 +52,42 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def write_json_atomic(path, value, *, mode: int = 0o600) -> None:
+    """Write ``value`` as JSON to ``path``, so that a reader finds either the old
+    file whole or the new one whole, never part of one.
+
+    The value is encoded first (``StoreRefused`` for one that isn't JSON, such as
+    NaN, with nothing written). Then a temporary file in the same folder, hidden
+    and named for ``path``, is created with ``mode`` (exactly: the umask doesn't
+    narrow it), written, synced, and renamed onto ``path``; then the folder is
+    synced. A failure before the rename removes the temporary file and leaves the
+    old one as it was; only a process that dies there leaves the temporary file,
+    which no reader of ``path`` sees. An OSError from the folder's sync means the
+    new file is in place but its durability is uncertain."""
+    path = Path(path)
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as error:
+        raise StoreRefused(f"{path.name} isn't JSON: {error}") from error
+    data = (encoded + "\n").encode("utf-8")
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        try:
+            os.fchmod(fd, mode)
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    _sync_directory(path.parent)
+
+
 class Staging:
     """An exclusive workspace at ``path`` for one record's files.
 
