@@ -177,8 +177,9 @@ import anyio.from_thread
 import anyio.to_thread
 import pytest
 from conftest import FakeClock
-from hypothesis import HealthCheck, event, settings
+from hypothesis import HealthCheck, event, find, settings
 from hypothesis import strategies as st
+from hypothesis.errors import NoSuchExample
 from hypothesis.stateful import (
     RuleBasedStateMachine,
     initialize,
@@ -432,21 +433,25 @@ def _ceiling(bench: Bench, name: str) -> tuple[float, float]:
     return float(LIMITS[name]["volts"]), float(LIMITS[name]["amps"])
 
 
-# One channel above its limit refuses a whole configure, so half the calls draw
-# each channel's setpoints inside its own, as the machine's bench file sets it.
-def _inside(name: str) -> st.SearchStrategy[dict]:
-    def within(bench: Bench) -> st.SearchStrategy[dict]:
-        volts, amps = _ceiling(bench, name)
-        return st.fixed_dictionaries(
-            {},
-            optional={
-                "volts": st.floats(0.0, volts),
-                "amps": st.floats(0.0, amps),
-                "enabled": st.booleans(),
-            },
-        )
+def _within(bench: Bench, name: str) -> st.SearchStrategy[dict]:
+    """``name``'s setpoints inside its limits, as the machine's bench file sets them:
+    whole mV and mA, which the 2230's resolution keeps (a drawn limit may lie
+    between two steps, and a float under it may round up past it)."""
+    volts, amps = _ceiling(bench, name)
+    return st.fixed_dictionaries(
+        {},
+        optional={
+            "volts": st.integers(0, _milli_at_most(volts)).map(lambda v: v / 1000),
+            "amps": st.integers(0, _milli_at_most(amps)).map(lambda a: a / 1000),
+            "enabled": st.booleans(),
+        },
+    )
 
-    return st.runner().flatmap(within)
+
+# One channel above its limit refuses a whole configure, so half the calls draw
+# each channel's setpoints inside its own.
+def _inside(name: str) -> st.SearchStrategy[dict]:
+    return st.runner().flatmap(lambda bench: _within(bench, name))
 
 
 CONFIGURE = st.builds(
@@ -629,13 +634,27 @@ def catalog_commands(draw) -> str:
     return f"{header} {','.join(args)}" if args else header
 
 
+def _milli_at_most(value: float) -> int:
+    """The most whole mV (or mA) at most ``value``, counted as the server compares
+    a value with a bound (k / 1000 at most it): flooring ``value * 1000`` alone can
+    land a step past it, the product rounded up (Sol's review of Task 2)."""
+    steps = math.floor(value * 1000)
+    while steps / 1000 > value:
+        steps -= 1
+    while (steps + 1) / 1000 <= value:
+        steps += 1
+    return steps
+
+
 def _milli(value: float) -> str:
     """``value`` to the 2230's 1 mV or 1 mA, rounded down, so not above it."""
-    return f"{math.floor(value * 1000) / 1000:.3f}"
+    return f"{_milli_at_most(value) / 1000:.3f}"
 
 
 def _setting_commands(bench: Bench) -> st.SearchStrategy[str]:
-    volts, amps = _ceiling(bench, "CH1")
+    """Setpoints inside the bench limits: a bare VOLT or CURR within the selected
+    channel's, which it sets, and an APPLy within the channel it names."""
+    volts, amps = _ceiling(bench, bench.sim.selected)
     return st.one_of(
         st.floats(0.0, volts).map(lambda v: f"VOLT {_milli(v)}"),
         st.floats(0.0, amps).map(lambda a: f"CURR {_milli(a)}"),
@@ -651,10 +670,26 @@ def _setting_commands(bench: Bench) -> st.SearchStrategy[str]:
     )
 
 
-# Setpoint commands inside the bench limits (VOLT and CURR CH1's, as the machine's
-# bench file sets them), which only a channel's live state refuses (command_set's
-# refuse_when).
+# Setpoint commands inside the bench limits, as the machine's bench file sets them,
+# which only a channel's live state refuses (command_set's refuse_when).
 SETTING_COMMANDS = st.runner().flatmap(_setting_commands)
+
+
+def _limit_edges(bench: Bench) -> list[str]:
+    """A bare VOLT or CURR at the selected channel's limit, as the machine's bench
+    file sets it, or just past it, by 0.4, 0.6 and 1 of the 2230's steps: the
+    probes FIXED_COMMANDS and NUMBER_TEXT make at the tests' bench file's 12 V and
+    1 A, at whatever limits the start drew (Task 2: only half the starts draw the
+    tests' bench file)."""
+    volts, amps = _ceiling(bench, bench.sim.selected)
+    return [
+        f"{word} {limit + step!r}"
+        for word, limit in (("VOLT", volts), ("CURR", amps))
+        for step in (0.0, 0.0004, 0.0006, 0.001)
+    ]
+
+
+LIMIT_EDGES = st.runner().flatmap(lambda bench: st.sampled_from(_limit_edges(bench)))
 
 
 def _query_text(form) -> st.SearchStrategy[str]:
@@ -679,6 +714,7 @@ QUERIES = st.sampled_from(
 ).flatmap(_query_text)
 COMMANDS = st.one_of(
     SETTING_COMMANDS,
+    LIMIT_EDGES,
     st.sampled_from(FIXED_COMMANDS),
     catalog_commands(),
     QUERIES,
@@ -741,6 +777,22 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     "supply_status": st.just({}),
 }
 DIRECT_TOOLS = ("command_query", "command_set")
+
+
+def _cancellable_commands(bench: Bench) -> list[str]:
+    """command_set's texts for a cancelled call: VOLT 1, CURR 0.05, APPL CH2,1,0.05
+    and VOLT 5, each lowered to the limit of the channel it sets where that is
+    lower, so no limit refuses one before its drawn hold."""
+    volts, amps = _ceiling(bench, bench.sim.selected)
+    ch2_volts, ch2_amps = _ceiling(bench, "CH2")
+    return [
+        f"VOLT {_milli(min(1.0, volts))}",
+        f"CURR {_milli(min(0.05, amps))}",
+        f"APPL CH2,{_milli(min(1.0, ch2_volts))},{_milli(min(0.05, ch2_amps))}",
+        f"VOLT {_milli(min(5.0, volts))}",
+    ]
+
+
 CANCELLABLE = st.one_of(
     st.tuples(st.just("supply_configure"), CONFIGURE),
     st.tuples(st.just("supply_output_off"), OUTPUT_OFF),
@@ -750,7 +802,9 @@ CANCELLABLE = st.one_of(
         st.just("command_set"),
         st.builds(
             lambda command: {"unit": UNIT, "command": command},
-            st.sampled_from(["VOLT 1", "CURR 0.05", "APPL CH2,1,0.05", "VOLT 5"]),
+            st.runner().flatmap(
+                lambda bench: st.sampled_from(_cancellable_commands(bench))
+            ),
         ),
     ),
     st.tuples(st.just("bench_safe"), st.just({})),
@@ -2546,7 +2600,9 @@ class Bench(RuleBasedStateMachine):
         held = self._call("supply_output_off", {"channels": [off]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
-        args = {"channels": {channel: {"volts": 1.0}}}
+        # 0 V, which no limit or cap refuses (Sol's review of Task 2: a fixed 1 V
+        # met a drawn limit under it, and the rule never pressed Menu).
+        args = {"channels": {channel: {"volts": 0.0}}}
         original_handle = self.sim.handle
         pressed: list[int] = []  # how many messages the sim had then
 
@@ -2559,9 +2615,14 @@ class Bench(RuleBasedStateMachine):
             original_handle(message)
 
         with patch.object(self.sim, "handle", handle):
-            self._call("supply_configure", args)
+            first = self._call("supply_configure", args)
         if not pressed:
-            return  # refused before its setting (a live channel, a limit, a cap)
+            # Refused before its setting: a channel that is on, or whose state or
+            # cap couldn't be read; never a limit or a cap, which 0 V is within.
+            said = first.content[0].text
+            assert first.is_error and "is above its" not in said, said
+            event("a held configure refused before its setting")
+            return
         event("aimed: Menu during a held body")
         assert self.takeover_due
         again = self._call("supply_configure", args)
@@ -2775,8 +2836,8 @@ class Bench(RuleBasedStateMachine):
         name = data.draw(st.sampled_from(sorted(self._live_now())), label="channel")
         limit_v, limit_a = self._limit(name)
         v, a = (
-            math.floor(volts * limit_v * 1000) / 1000,
-            math.floor(amps * limit_a * 1000) / 1000,
+            _milli_at_most(volts * limit_v) / 1000,
+            _milli_at_most(amps * limit_a) / 1000,
         )
         if how == "configure":
             args = {"channels": {name: {"volts": v, "amps": a}}}
@@ -3227,6 +3288,26 @@ class NoApproval(Bench):
         assert seen == wanted, f"rule 12e's observer saw {seen}, not {wanted}"
 
 
+def _outside_the_grant(bench: WithGrant) -> list[list[str]]:
+    """The lists in OUTSIDE_THE_GRANT the machine's layout has, each with a channel
+    the grant doesn't cover whose setpoints are within its limits: the preview
+    blocks one above them, and a turn-on of only blocked channels never reaches the
+    grant's check (Task 2's review: a drawn limit under a channel's setpoint, as the
+    tests' CH3 has, 0 V under its 1 V setpoint)."""
+
+    def within(name: str) -> bool:
+        state = bench.sim.channels[name]
+        volts, amps = bench._limit(name)
+        return state.volts <= volts and state.amps <= amps
+
+    return [
+        channels
+        for channels in OUTSIDE_THE_GRANT
+        if set(channels) <= set(bench.LAYOUT.channels)
+        and any(name not in bench.envelope and within(name) for name in channels)
+    ]
+
+
 class WithGrant(Bench):
     """Machine 2: the user granted CH1 for 60 minutes, up to the start's envelope
     (as a rule 5 V and 0.5 A, always within CH1's limits); session B has no grant
@@ -3438,23 +3519,18 @@ class WithGrant(Bench):
             and not self._holds_lease(self.b)
         )
 
-    @precondition(lambda self: self._armed_ready())
+    @precondition(lambda self: self._armed_ready() and bool(_outside_the_grant(self)))
     @rule(
         channels=st.runner().flatmap(
-            lambda bench: st.sampled_from(
-                [
-                    channels
-                    for channels in OUTSIDE_THE_GRANT
-                    if set(channels) <= set(bench.LAYOUT.channels)
-                ]
-            )
+            lambda bench: st.sampled_from(_outside_the_grant(bench))
         ),
         timer_s=TIMERS,
     )
     def armed_on_outside_the_grant(self, channels: list[str], timer_s: int) -> None:
         """A channel the grant doesn't cover, with the preview's own expect: refused
         at the commit, whatever else would let it through. The lists the layout has
-        all of: on the 2230 every one, on the 2220 those without CH3."""
+        all of (on the 2220 those without CH3), with such a channel the preview lets
+        go live (``_outside_the_grant``)."""
         self._begin(f"bench_armed_call supply_output_on {channels}, outside the grant")
         event("aimed: an armed turn-on outside the grant")
         self.step.armed_on = True
@@ -3474,28 +3550,52 @@ class WithGrant(Bench):
         )
         assert result.is_error, "an armed supply_output_on ran outside the grant"
 
-    @precondition(lambda self: self._can_change_live())
+    def _above_the_grant(self) -> tuple[int, int] | None:
+        """The whole milliamps above the grant's amps and at most CH1's limit, as
+        (least, most), or None where there are none: the grant drawn at the limit,
+        or less than a step under it (Opus's and Sol's reviews of Task 2)."""
+        least = _milli_at_most(self.envelope["CH1"]["amps"]) + 1
+        most = _milli_at_most(self._limit("CH1")[1])
+        return (least, most) if least <= most else None
+
+    @precondition(
+        lambda self: self._can_change_live() and self._above_the_grant() is not None
+    )
     @rule(amps=FRACTION, timer_s=TIMERS)
     def armed_set_live_above_the_grant(self, amps: float, timer_s: int) -> None:
-        """CH1 live inside the grant: a current limit above the envelope (within
-        CH1's limit in the bench file, where the envelope leaves room below it),
-        with status's expect_before, is refused at the commit."""
+        """CH1 live inside the grant: a current limit above the envelope and within
+        CH1's limit in the bench file (whole milliamps, as the 2230 holds them),
+        with status's expect_before and a timer_s that keeps CH1 on and ends within
+        the grant (as _set_live_inside draws it), is refused at the commit by the
+        grant itself. The one other outcome is option B's refusal, as there."""
         self._begin("bench_armed_call supply_set_live above the grant")
         event("aimed: an armed set_live above the grant")
         status = self._call("supply_status", {})
         assert not status.is_error, status.content
         now = status.structured_content["channels"]["CH1"]
-        envelope, limit = self.envelope["CH1"]["amps"], self._limit("CH1")[1]
+        above = self._above_the_grant()
+        assert above is not None and self.grant is not None
+        least, most = above
+        ch1 = self.sim.channels["CH1"]
+        assert ch1.live_since is not None
+        left = math.floor(self.grant.expires_at - self.clock.now) - 60
+        lived = math.ceil(self.clock.now - ch1.live_since) + 5
         args = {
             "channel": "CH1",
-            "amps": round(envelope + 0.001 + amps * (limit - envelope - 0.001), 3),
+            "amps": (least + round(amps * (most - least))) / 1000,
             "expect_before": {"volts": now["volts_set"], "amps": now["amps_set"]},
-            "timer_s": timer_s,
+            "timer_s": min(max(timer_s, lived), left),
         }
         result = self._call(
             "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
         )
         assert result.is_error, "an armed supply_set_live ran above the grant"
+        said = result.content[0].text
+        if "back in local mode" in said:
+            event("an armed supply_set_live above the grant refused: off at once")
+            return
+        assert "the arming grant doesn't cover this call" in said, said
+        assert "above the grant's" in said, said
 
     @rule(command=COMMANDS)
     def armed_command_live(self, command: str) -> None:
@@ -3598,12 +3698,12 @@ class WithGrant(Bench):
             top = min(top, ch1.vlimit)
         args = {
             "channel": "CH1",
-            "volts": math.floor(volts * top * 1000) / 1000,
+            "volts": _milli_at_most(volts * top) / 1000,
             "expect_before": {"volts": now["volts_set"], "amps": now["amps_set"]},
             "timer_s": timer_s,
         }
         if amps is not None:
-            args["amps"] = math.floor(amps * self.envelope["CH1"]["amps"] * 1000) / 1000
+            args["amps"] = _milli_at_most(amps * self.envelope["CH1"]["amps"]) / 1000
         assert self.grant is not None
         left = math.floor(self.grant.expires_at - self.clock.now) - 60
         assert ch1.live_since is not None
@@ -3741,6 +3841,229 @@ def _started[M: Bench](machine: type[M], bench: BenchFile | None = None) -> M:
         started.teardown()
         raise
     return started
+
+
+# A drawn bench file never keeps a rule from the guard it aims at (Task 2's
+# reviews): each test starts a machine on a bench file its start could draw, then
+# runs the rule, or makes the draw, as hypothesis would.
+
+
+def _would_run(bench: Bench, name: str) -> bool:
+    """Whether ``bench``'s rule ``name`` can run now: its preconditions hold."""
+    [found] = [r for r in bench.rules if r.function.__name__ == name]
+    return all(condition(bench) for condition in found.preconditions)
+
+
+def _bench_file(
+    layout: Layout, envelope: dict | None = None, **changes: dict
+) -> BenchFile:
+    """The tests' bench file for ``layout``, each channel in ``changes`` changed as
+    given, and ``envelope`` as CH1's grant (by default the usual one)."""
+    limits = {name: dict(LIMITS[name]) for name in layout.channels}
+    for name, changed in changes.items():
+        limits[name] |= changed
+    return BenchFile(limits, {"CH1": envelope or GRANT["CH1"]})
+
+
+def test_whole_milli_steps_never_pass_their_bound():
+    """Sol: a product rounded up floors a step past its bound (0.11699999999999999
+    times 1000 is 117.0 in floating point). The steps are counted as the server
+    compares a value with a bound: k / 1000 at most the bound."""
+    assert _milli_at_most(0.11699999999999999) == 116
+    assert _milli_at_most(0.117) == 117
+    assert _milli_at_most(0.1236) == 123
+    assert _milli_at_most(0.0) == 0
+    assert _milli(1.0 * 0.11699999999999999) == "0.116"
+
+
+@pytest.mark.parametrize(
+    ("limit", "envelope"),
+    [(1.0, 1.0), (0.3, 0.3), (0.1234, 0.1234), (0.1236, 0.1231)],
+    ids=["at-the-limit", "usual-under-a-low-limit", "within-a-step", "a-step-short"],
+)
+def test_no_room_above_the_grant_keeps_its_rule_from_running(
+    monkeypatch, limit, envelope
+):
+    """Opus and Sol: where no whole milliamp lies above the grant's amps and within
+    CH1's limit (the drawn grant at the limit, or less than a step under it),
+    armed_set_live_above_the_grant doesn't run: whatever it asked for would be
+    inside the grant, or above the limit and refused by it instead."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    grant = {"volts": 5.0, "amps": envelope}
+    bench = _started(WithGrant, _bench_file(LAYOUT_2230, grant, CH1={"amps": limit}))
+    try:
+        bench.armed_on_from_preview(600, None, None)
+        bench._end_step()
+        assert bench._can_change_live()
+        assert not _would_run(bench, "armed_set_live_above_the_grant")
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("fraction", [0.0, 0.5, 1.0])
+@pytest.mark.parametrize(
+    ("limit", "envelope"),
+    [(1.0, 0.5), (0.1236, 0.1228), (1.0, 0.999)],
+    ids=["usual", "one-step-left", "the-last-step"],
+)
+def test_above_the_grant_meets_the_grants_own_refusal(
+    monkeypatch, limit, envelope, fraction
+):
+    """armed_set_live_above_the_grant asks for whole milliamps above the grant and
+    at most CH1's limit (Sol: a 0.1228 A grant under a 0.1236 A limit leaves only
+    0.123 A), so the grant itself refuses it, as the rule checks."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    grant = {"volts": 5.0, "amps": envelope}
+    bench = _started(WithGrant, _bench_file(LAYOUT_2230, grant, CH1={"amps": limit}))
+    asked = []
+    try:
+        bench.armed_on_from_preview(600, None, None)
+        bench._end_step()
+        assert _would_run(bench, "armed_set_live_above_the_grant")
+        call = bench._call
+
+        def recorded(name, args, session=None):
+            if name == "bench_armed_call":
+                asked.append(args["arguments"]["amps"])
+            return call(name, args, session)
+
+        monkeypatch.setattr(bench, "_call", recorded)
+        bench.armed_set_live_above_the_grant(fraction, 60)
+        bench._end_step()
+    finally:
+        bench.teardown()
+    [amps] = asked
+    assert envelope < amps <= limit and amps == round(amps, 3), amps
+
+
+def test_inside_the_grant_never_rounds_past_it(monkeypatch):
+    """Sol: a grant of 0.11699999999999999 A, the whole of it asked for, floored to
+    0.117 A through the product's rounding, above the grant. The rule asks for
+    whole milliamps at most the grant's, so its armed set_live is taken."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    grant = {"volts": 5.0, "amps": 0.11699999999999999}
+    bench = _started(WithGrant, _bench_file(LAYOUT_2230, grant))
+    try:
+        bench.armed_on_from_preview(600, None, None)
+        bench._end_step()
+        assert bench._can_change_live()
+        bench.armed_set_live_from_status(0.2, 1.0, 60)
+        bench._end_step()
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_a_low_limit_still_presses_menu_in_a_held_configure(monkeypatch, machine):
+    """Sol: with CH1's limit at 0.5 V, the held configure's 1 V was refused before
+    its setting, so the rule returned without pressing Menu. Its 0 V no limit or
+    cap refuses."""
+    events: list[str] = []
+    monkeypatch.setitem(globals(), "event", events.append)
+    bench = _started(machine, _bench_file(machine.LAYOUT, CH1={"volts": 0.5}))
+    try:
+        assert bench._can_hold()
+        if machine is NoApproval:
+            bench.menu_during_a_held_body(False, "CH1")
+        else:
+            bench.menu_during_a_held_body_2220(False, "CH1")
+        bench._end_step()
+    finally:
+        bench.teardown()
+    assert "aimed: Menu during a held body" in events, events
+
+
+def _past(volts: float, amps: float) -> Callable[[str], bool]:
+    """Whether a bare VOLT or CURR asks for more than ``volts`` or ``amps``."""
+
+    def above(text: str) -> bool:
+        word, _, value = text.partition(" ")
+        bound = {"VOLT": volts, "CURR": amps}.get(word)
+        return bound is not None and float(value) > bound
+
+    return above
+
+
+@pytest.mark.parametrize("selected", ["CH1", "CH2", "CH3"])
+def test_setting_commands_keep_to_the_selected_channels_limits(monkeypatch, selected):
+    """Sol: a bare VOLT or CURR sets the selected channel, so its draw keeps to that
+    channel's limits, not CH1's (the tests' bench file: CH2 6 V and 0.1 A, CH3 0 V
+    and 0.1 A, CH1 12 V and 1 A)."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval)
+    try:
+        bench.sim.panel_select(selected)
+        assert bench.sim.selected == selected
+        with pytest.raises(NoSuchExample):
+            find(
+                _setting_commands(bench),
+                _past(*bench._limit(selected)),
+                settings=settings(database=None, derandomize=True, max_examples=500),
+            )
+    finally:
+        bench.teardown()
+
+
+def test_cancelled_command_texts_keep_to_the_limits(monkeypatch):
+    """The command_set texts a cancelled call draws keep to the limits of the
+    channel they set, so no limit refuses one before the drawn hold: on a CH1 of
+    0.5 V and 0.02 A, VOLT 1 and VOLT 5 ask for 0.5 V, and CURR 0.05 for 0.02 A."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(
+        NoApproval, _bench_file(LAYOUT_2230, CH1={"volts": 0.5, "amps": 0.02})
+    )
+    try:
+        assert bench.sim.selected == "CH1"
+        texts = _cancellable_commands(bench)
+    finally:
+        bench.teardown()
+    assert texts == ["VOLT 0.500", "CURR 0.020", "APPL CH2,1.000,0.050", "VOLT 0.500"]
+
+
+def test_limit_edges_follow_the_drawn_limits(monkeypatch):
+    """The fixed commands probe the tests' bench file's edges (12 V and 1 A on
+    CH1); a drawn start's edges are probed too, on the selected channel: here CH1
+    at 7.5 V and 0.1236 A."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    changed = {"volts": 7.5, "amps": 0.1236}
+    bench = _started(NoApproval, _bench_file(LAYOUT_2230, CH1=changed))
+    try:
+        assert bench.sim.selected == "CH1"
+        edges = _limit_edges(bench)
+    finally:
+        bench.teardown()
+    assert edges == [
+        "VOLT 7.5",
+        "VOLT 7.5004",
+        "VOLT 7.5006",
+        "VOLT 7.501",
+        "CURR 0.1236",
+        "CURR 0.124",
+        "CURR 0.1242",
+        "CURR 0.1246",
+    ]
+
+
+def test_outside_the_grant_names_a_channel_that_can_go_live(monkeypatch):
+    """The preview blocks a channel above its limits, so an armed turn-on of it
+    alone never reaches the grant's check: the tests' CH3, at 1 V under a 0 V limit.
+    armed_on_outside_the_grant draws only lists with a channel outside the grant
+    within its limits, and doesn't run without one (a 2220 whose CH2 holds more
+    than its 0.05 A limit)."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant)
+    try:
+        lists = _outside_the_grant(bench)
+        assert ["CH3"] not in lists and ["CH2", "CH3"] in lists, lists
+        assert _would_run(bench, "armed_on_outside_the_grant")
+    finally:
+        bench.teardown()
+    bench = _started(WithGrant2220, _bench_file(LAYOUT_2220, CH2={"amps": 0.05}))
+    try:
+        assert _outside_the_grant(bench) == []
+        assert not _would_run(bench, "armed_on_outside_the_grant")
+    finally:
+        bench.teardown()
 
 
 def test_a_panel_turn_on_that_finds_nothing_live():

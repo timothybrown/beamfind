@@ -610,6 +610,12 @@ class Driver:
         None. A driver with a ``limits_model`` implements it (``check_driver``)."""
         raise NotImplementedError(self._no_limits())
 
+    def limit_notices(self) -> list[str]:
+        """Standing lines about the unit's limits, from its policy alone, read
+        afresh: status and bench_status show them whether or not the unit has ever
+        connected, such as a quantity only its rating bounds. The base has none."""
+        return []
+
     def _no_limits(self) -> str:
         return f"the {self.model} driver's units have no limits"
 
@@ -1130,6 +1136,7 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "resolve": (("channel", "policy"), ()),
     "ceilings": (("channel",), ()),
     "check_policy": (("channel", "policy"), ()),
+    "limit_notices": ((), ()),
     "begin_write": (("ctx",), ("turning_off",)),
     "end_write": (("ctx",), ()),
     "hand_back": (("ctx",), ()),

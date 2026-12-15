@@ -674,7 +674,8 @@ def _unit_status(
     state = app.workers[name].state
     remote, remote_since = _remote(app, name, taken_back)
     driver = app.drivers[name]
-    notices = list(state.notices)
+    # The driver's lines from the unit's limits stand whether or not it connected.
+    notices = [*state.notices, *driver.limit_notices()]
     for _ in range(STATUS_READS):
         generation = state.generation
         identity = state.identity

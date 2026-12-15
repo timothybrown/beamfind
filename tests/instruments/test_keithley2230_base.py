@@ -682,14 +682,17 @@ def test_three_spellings_load(tmp_path):
     flag left out reads false."""
     path = tmp_path / "bench.toml"
     path.write_text(
-        FIXTURE.read_text().split("[units.supply.limits]")[0]
+        f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n\n"
+        + FIXTURE.read_text().split("[units.supply.limits]")[0]
         + "[units.supply.limits]\n"
         "CH1 = { volts = 5.5, amps = 0.5 }\n"
         'CH2 = { volts = "none", amps = "none" }\n'
         "CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }\n"
         '[units.supply.wiring]\nCH1 = "a"\nCH2 = "b"\nCH3 = "c"\n'
     )
-    unit = load_bench(path).units["supply"]
+    bench = load_bench(path)
+    assert bench.state_dir == tmp_path / "state"
+    unit = bench.units["supply"]
     driver = Keithley2230(unit)
     assert driver.ceilings("CH2") == ChannelLimit(volts=30.0, amps=1.5)
     assert driver.ceilings("CH3") == ChannelLimit(volts=3.6, amps=0.3)
@@ -1105,6 +1108,24 @@ async def test_panel_setpoint_above_soft_limit_is_reported(make_rig, unit_config
     status = await rig.call("status")
     assert above(status.notices) == above(rig.state.notices) == []
     assert not any(n.startswith("CH1's setpoint") for n in rig.state.notices)
+
+
+async def test_a_live_channels_setpoint_above_its_limit_names_set_live(
+    make_rig, unit_config
+):
+    """A channel the user turned on at the panel, its current setpoint then raised
+    above its limit there (the family has no current cap): the standing line names
+    supply_set_live, which changes a live channel, not supply_configure, which
+    refuses one (Opus's review of Task 2)."""
+    rig = make_rig(unit=unit_config())
+    await rig.initialize()
+    rig.sim.panel_enable("CH1", True)
+    rig.sim.panel_press_output()
+    rig.sim.panel_set("CH1", amps=1.2)
+    status = await rig.call("status")
+    assert status.channels["CH1"].live == "on"
+    [line] = [n for n in status.notices if n.startswith("CH1's setpoint, 1.2 A")]
+    assert "supply_set_live" in line and "supply_configure" not in line, line
 
 
 async def test_status_reports_the_supply(make_rig):

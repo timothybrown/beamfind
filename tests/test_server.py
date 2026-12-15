@@ -1962,10 +1962,15 @@ def test_authorize_reads_the_resolver(tmp_path):
         )
 
 
-# A bench file whose CH3 has no limit, so only its rating, 6 V and 5 A, bounds it.
-# CH3, because the catalog takes 0 to 30 V and the sim 0 to 6.1 V there: neither
-# masks a check at CH3's 6 V, as the catalog's 30 V would at CH1's or CH2's rating.
-RATED, ABOVE = 6.0, 6.05
+# Each quantity's case, on a channel whose limits are "none", so only its rating
+# bounds it: (channel, rating, a value above it, symbol). Volts on CH3, as the
+# catalog takes 0 to 30 V and the sim 0 to 6.1 V there: neither masks a check at
+# CH3's 6 V, as the catalog's 30 V would at CH1's or CH2's rating. Amps on CH2,
+# whose 1.5 A rating is under the catalog's 5 A.
+BOUNDS = {
+    "volts": ("CH3", 6.0, 6.05, "V"),
+    "amps": ("CH2", 1.5, 1.55, "A"),
+}
 
 
 @asynccontextmanager
@@ -1989,46 +1994,63 @@ async def _called(c, name: str, arguments: dict) -> tuple[bool, str]:
     return result.is_error, text(result)
 
 
-async def _configure_ch3(built, c, session, volts):
-    return await _called(c, "supply_configure", {"channels": {"CH3": {"volts": volts}}})
+def _tried(quantity: str, value: float) -> tuple[str, float, float]:
+    """The channel a check of ``quantity`` is tried on, and the volts and amps it
+    is tried with: ``value`` for ``quantity``, the other well inside its rating."""
+    channel = BOUNDS[quantity][0]
+    return (channel, value, 0.1) if quantity == "volts" else (channel, 5.0, value)
 
 
-async def _output_on_ch3(built, c, session, volts):
+async def _configure(built, c, session, quantity, value):
+    channel, volts, amps = _tried(quantity, value)
+    setpoints = {channel: {"volts": volts, "amps": amps}}
+    return await _called(c, "supply_configure", {"channels": setpoints})
+
+
+async def _output_on(built, c, session, quantity, value):
+    channel, volts, amps = _tried(quantity, value)
     sim = built.sims["supply"]
-    sim.panel_set_vlimit("CH3", RATED, False)  # so the panel's V-set can pass it
-    sim.panel_set("CH3", volts=volts)
-    expect = {"CH3": {"volts": volts, "amps": 0.1}}
+    # The cap off, so the panel's V-set can pass the channel's rating.
+    sim.panel_set_vlimit(channel, sim.volts_max[channel], False)
+    sim.panel_set(channel, volts=volts, amps=amps)
+    expect = {channel: {"volts": volts, "amps": amps}}
     return await _called(
-        c, "supply_output_on", {"channels": ["CH3"], "expect": expect, "timer_s": 600}
+        c, "supply_output_on", {"channels": [channel], "expect": expect, "timer_s": 600}
     )
 
 
-async def _ch3_live(built, c, session) -> None:
-    """set_live's precondition: CH3 on, at 5 V, as the user approved it."""
+async def _live(built, c, session, quantity) -> None:
+    """set_live's precondition: the channel on, at 5 V and 0.1 A, as the user
+    approved it."""
+    inside = 5.0 if quantity == "volts" else 0.1  # so _tried gives 5 V and 0.1 A
     for done in (
-        await _configure_ch3(built, c, session, 5.0),
-        await _output_on_ch3(built, c, session, 5.0),
+        await _configure(built, c, session, quantity, inside),
+        await _output_on(built, c, session, quantity, inside),
     ):
         assert not done[0], done
-    assert "CH3" in built.sims["supply"].live()
+    assert BOUNDS[quantity][0] in built.sims["supply"].live()
 
 
-async def _set_live_ch3(built, c, session, volts):
-    before = {"volts": built.sims["supply"].channels["CH3"].volts, "amps": 0.1}
-    arguments = {"channel": "CH3", "volts": volts, "expect_before": before}
+async def _set_live(built, c, session, quantity, value):
+    channel = BOUNDS[quantity][0]
+    held = built.sims["supply"].channels[channel]
+    before = {"volts": held.volts, "amps": held.amps}
+    arguments = {"channel": channel, quantity: value, "expect_before": before}
     return await _called(c, "supply_set_live", arguments | {"timer_s": 600})
 
 
-async def _command_set_ch3(built, c, session, volts):
-    command = f"APPLY CH3,{volts},0.1"
+async def _command_set(built, c, session, quantity, value):
+    channel, volts, amps = _tried(quantity, value)
+    command = f"APPLY {channel},{volts},{amps}"
     return await _called(c, "command_set", {"unit": "supply", "command": command})
 
 
-async def _command_live_ch3(built, c, session, volts):
+async def _command_live(built, c, session, quantity, value):
     """command_live's own sequence (``_set_sequence`` with ``live``), which runs
     check_limits just before its commit, on APPLY: every 2230 form that energizes
     is refused or internal, so command_live itself never parses one."""
-    parsed = parse(built.catalogs["supply"], f"APPLY CH3,{volts},0.1")
+    channel, volts, amps = _tried(quantity, value)
+    parsed = parse(built.catalogs["supply"], f"APPLY {channel},{volts},{amps}")
     sequence = command_tools._set_sequence(
         built.drivers["supply"], "supply", parsed, parsed.text, live=True
     )
@@ -2045,70 +2067,91 @@ async def _command_live_ch3(built, c, session, volts):
     return False, ""
 
 
-async def _bench_arm_ch3(built, c, session, volts):
-    envelope = {"supply": {"CH3": {"volts": volts, "amps": 0.1}}}
-    arguments = {"envelope": envelope, "minutes": 10, "label": "a grant on CH3"}
+async def _bench_arm(built, c, session, quantity, value):
+    channel, volts, amps = _tried(quantity, value)
+    envelope = {"supply": {channel: {"volts": volts, "amps": amps}}}
+    arguments = {"envelope": envelope, "minutes": 10, "label": f"a grant on {channel}"}
     return await _called(c, "bench_arm", arguments)
 
 
-async def _authorize_ch3(built, c, session, volts):
-    values = {"CH3": ChannelLimit(volts=volts, amps=0.1)}
+async def _authorize(built, c, session, quantity, value):
+    channel, volts, amps = _tried(quantity, value)
     try:
         built.authorize(
             Authority(session.token, session.label, "prompt"),
             "supply",
             built.workers["supply"].state.generation,
             Effect.ENERGIZE,
-            values,
+            {channel: ChannelLimit(volts=volts, amps=amps)},
         )
     except Refused as e:
         return True, e.reason
     return False, ""
 
 
-# Each check, and its own refusal of ABOVE on CH3.
+def _refusal(check: str, quantity: str) -> str:
+    """``check``'s own refusal of the value above ``quantity``'s rating."""
+    channel, rating, above, symbol = BOUNDS[quantity]
+    value = f"{channel}: {above:g} {symbol} is above"
+    return {
+        "supply_configure": f"configure refused: {value} its limit, {rating} {symbol}",
+        "supply_output_on": f"{value} its limit, {rating} {symbol}",
+        "supply_set_live": f"{value} its limit, {rating} {symbol}",
+        "command_set": f"{value} {channel}'s limit, {rating} {symbol}",
+        "command_live": f"{value} {channel}'s limit, {rating} {symbol}",
+        "bench_arm": f"supply {value} the bench file's limit of {rating:g} {symbol}",
+        "authorize": f"supply {value} the bench file's limit of {rating:g} {symbol}",
+    }[check]
+
+
+# Each check, by the tool or gate it is.
 BOUNDED = {
-    "supply_configure": (
-        _configure_ch3,
-        "configure refused: CH3: 6.05 V is above its limit, 6.0 V",
-    ),
-    "supply_output_on": (_output_on_ch3, "CH3: 6.05 V is above its limit, 6.0 V"),
-    "supply_set_live": (_set_live_ch3, "CH3: 6.05 V is above its limit, 6.0 V"),
-    "command_set": (_command_set_ch3, "CH3: 6.05 V is above CH3's limit, 6.0 V"),
-    "command_live": (_command_live_ch3, "CH3: 6.05 V is above CH3's limit, 6.0 V"),
-    "bench_arm": (
-        _bench_arm_ch3,
-        "supply CH3: 6.05 V is above the bench file's limit of 6 V",
-    ),
-    "authorize": (
-        _authorize_ch3,
-        "supply CH3: 6.05 V is above the bench file's limit of 6 V",
-    ),
+    "supply_configure": _configure,
+    "supply_output_on": _output_on,
+    "supply_set_live": _set_live,
+    "command_set": _command_set,
+    "command_live": _command_live,
+    "bench_arm": _bench_arm,
+    "authorize": _authorize,
 }
+# The 2230 holds no current setpoint above CH1's or CH2's 1.5 A (the sim's range),
+# so output_on, which judges the setpoints it reads, has no amps case.
+CASES = [
+    (quantity, check)
+    for quantity in BOUNDS
+    for check in BOUNDED
+    if (quantity, check) != ("amps", "supply_output_on")
+]
 
 
 @pytest.mark.usefixtures("set_live_enabled")
-@pytest.mark.parametrize("check", list(BOUNDED))
-async def test_none_bounds_every_check_by_the_rating(tmp_path, clock, session, check):
-    """§7.3: on a channel whose limit is "none", every check bounds a value by the
-    channel's rating, through the one resolver: 0.05 V above it is refused by the
+@pytest.mark.parametrize(
+    ("quantity", "check"), CASES, ids=[f"{q}-{check}" for q, check in CASES]
+)
+async def test_none_bounds_every_check_by_the_rating(
+    tmp_path, clock, session, quantity, check
+):
+    """§7.3: on a channel whose limits are "none", every check bounds a value by the
+    channel's rating, through the one resolver: a value above it is refused by the
     check under test, in its own words, with nothing written; at the rating it
-    passes."""
-    attempt, refusal = BOUNDED[check]
-    limits = make_unit_config().limits | {"CH3": {"volts": "none", "amps": "none"}}
+    passes. Volts and amps each."""
+    attempt = BOUNDED[check]
+    _, rating, above, _ = BOUNDS[quantity]
+    none = {"volts": "none", "amps": "none"}
+    limits = make_unit_config().limits | {"CH2": none, "CH3": none}
     async with (
         app_with(tmp_path, clock, session, limits) as built,
         connected(built, "legacy", session) as c,
     ):
         sim = built.sims["supply"]
         if check == "supply_set_live":
-            await _ch3_live(built, c, session)
+            await _live(built, c, session, quantity)
         mark, writes = len(sim.received), len(sim.transitions)
-        refused, said = await attempt(built, c, session, ABOVE)
-        assert refused and refusal in said, said
-        assert not any("6.05" in message for message in sim.received[mark:])
+        refused, said = await attempt(built, c, session, quantity, above)
+        assert refused and _refusal(check, quantity) in said, said
+        assert not any(str(above) in message for message in sim.received[mark:])
         assert [t for t in sim.transitions[writes:] if t.origin == "server"] == []
-        refused, said = await attempt(built, c, session, RATED)
+        refused, said = await attempt(built, c, session, quantity, rating)
         assert not refused, said
 
 

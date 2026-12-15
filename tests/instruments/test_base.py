@@ -1518,7 +1518,8 @@ def test_a_driver_with_a_limits_model_must_resolve_and_check_policies(unit_confi
 
 def test_a_driver_without_a_limits_model_resolves_nothing(unit_config):
     """The base, with no limits model, reads and resolves no limits: every call
-    refuses (NotImplementedError), so nothing is bounded by a guess."""
+    refuses (NotImplementedError), so nothing is bounded by a guess; and it has no
+    standing lines about them."""
     driver = Psu(unit_config(driver="testpsu"))
     for call in (
         lambda: driver.policy("CH1"),
@@ -1528,6 +1529,7 @@ def test_a_driver_without_a_limits_model_resolves_nothing(unit_config):
     ):
         with pytest.raises(NotImplementedError, match="testpsu driver's units have no"):
             call()
+    assert driver.limit_notices() == []
 
 
 @pytest.mark.parametrize(

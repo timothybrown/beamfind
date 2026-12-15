@@ -1775,6 +1775,33 @@ async def test_none_is_warned(tmp_path, clock, session, ch2, line):
     assert preview.structured_content["will_go_live"] == ["CH2"]
 
 
+async def test_none_is_warned_before_the_supply_connects(tmp_path, clock, session):
+    """The "none" line stands from the bench file alone: bench_status of a supply
+    that has never connected (unplugged from the start) shows it, with every output
+    unknown (Sol's review of Task 2)."""
+    limits = make_unit_config().limits | {"CH2": NO_LIMIT}
+    sim = sim_on(clock)
+    sim.gone = True
+    built = App(
+        example(tmp_path).model_copy(
+            update={"units": {"supply": make_unit_config(limits=limits)}}
+        ),
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        async with connected(built, "legacy", session) as c:
+            bench = await c.call_tool("bench_status")
+    shown = unit_status(bench)
+    assert shown["connected"] is False
+    assert set(shown["outputs"].values()) == {"unknown"}
+    line = "CH2 has no volts or amps limit: only its 30 V, 1.5 A rating bounds it"
+    assert line in shown["notices"], shown["notices"]
+
+
 # The untested notice and the notes for a connection's first result
 
 # Stand-ins for a driver's notes for each connection, each about as long as a real

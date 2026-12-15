@@ -143,7 +143,13 @@ _ENVELOPE_TEST = "tests/test_bench_tools.py::test_armed_call_outside_envelope_re
 # validate_unit and every check go through, and the layout the tables give.
 BASE = "src/beamfind/instruments/base.py"
 _TABLE = "        table = unit.limits[channel]\n"
-_LAYOUT = "        if set(layout.channels) == wanted:\n"
+_LAYOUT = "    for layout in LAYOUTS:\n        if set(layout.channels) == wanted:\n"
+# The layout the channels named are part of: the exact one first, then the
+# smallest (Sol's review of Task 2), so a 2220 left without CH2 stays a 2220.
+_PART_OF = (
+    "    for layout in sorted(LAYOUTS, key=lambda one: len(one.channels)):\n"
+    "        if wanted <= set(layout.channels):\n"
+)
 _LIMIT_ERRORS = "tests/test_daemon.py::test_limit_errors_name_the_field"
 _NAMED = "assert code == 2 and all(part in err for part in named)"
 _ALL_NONE = '{"volts": "none", "amps": "none"}'
@@ -643,7 +649,7 @@ MUTANTS = (
         " channels named",
         None,
         (
-            (DRIVER, _LAYOUT, "        if wanted <= set(layout.channels):\n"),
+            (DRIVER, _LAYOUT, _PART_OF),
             (
                 BASE,
                 _TABLE,

@@ -1921,19 +1921,23 @@ class Keithley2230(Driver):
         ratings = ", ".join(f"{rating[name]:g} {unit}" for name, unit in unbounded)
         return f"{channel} has no {names} limit: only its {ratings} rating bounds it"
 
+    def limit_notices(self) -> list[str]:
+        """Each channel's line for a quantity whose limit is "none" (§7.3), from the
+        policy in force: it stands whether or not the 2230 was ever read."""
+        return [
+            text
+            for name in self.layout.channels
+            if (text := self._no_limit(name)) is not None
+        ]
+
     def _limit_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
-        """Each channel's standing lines about its limits (§7.3): a quantity whose
-        limit is "none", from the policy in force; and a setpoint above its limit,
-        such as one set at the panel, from ``snap``'s readings, which goes once a
-        reading finds it within. A setpoint that wasn't read leaves its line as it
-        stands: unknown isn't within."""
+        """Each channel's standing line for a setpoint above its limit (§7.3), such
+        as one set at the panel, from ``snap``'s readings, which goes once a reading
+        finds it within. A setpoint that wasn't read leaves its line as it stands:
+        unknown isn't within. A live channel's names set_live, which changes it
+        (configure refuses one)."""
         unit = self.unit.name
         for name, channel in snap["channels"].items():
-            warning = self._no_limit(name)
-            if warning is None:
-                self._clear(ctx, f"no-limit:{name}")
-            else:
-                self._condition(ctx, f"no-limit:{name}", warning)
             policy = self.policy(name)
             for (quantity, symbol), most in zip(
                 _QUANTITIES, self._limit(name), strict=True
@@ -1946,13 +1950,21 @@ class Keithley2230(Driver):
                     self._clear(ctx, key)
                     continue
                 bound = "rating" if policy[quantity] == NONE else "limit"
-                self._condition(
-                    ctx,
-                    key,
+                said = (
                     f"{name}'s setpoint, {value:g} {symbol}, is above its {bound},"
-                    f" {most:g} {symbol}: {unit}_output_on refuses {name} until it is"
-                    f" lowered ({unit}_configure)",
+                    f" {most:g} {symbol}"
                 )
+                if channel["live"] == "on":
+                    said += (
+                        f", while it is on: lower it ({unit}_set_live) or turn it"
+                        f" off ({unit}_output_off)"
+                    )
+                else:
+                    said += (
+                        f": {unit}_output_on refuses {name} until it is lowered"
+                        f" ({unit}_configure)"
+                    )
+                self._condition(ctx, key, said)
 
     # Hooks the worker calls
 
@@ -4239,7 +4251,7 @@ class Keithley2230(Driver):
             for name, c in channels.items()
             if c.no_timer
         ]
-        notices = list(ctx.unit.notices)
+        notices = [*ctx.unit.notices, *self.limit_notices()]
         if not found:
             # What on_connect found in the error queue has been reported, and the
             # queue is drained now.
