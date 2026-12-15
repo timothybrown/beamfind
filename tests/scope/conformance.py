@@ -347,6 +347,9 @@ class ScopeRig:
         self.journal = Journal(journal_dir)
         self.state_dir = journal_dir / "state"
         self.epoch = 0
+        # The lease epoch whose setup was last kept, as the lease manager marks it
+        # (``mark_setup_kept``): 0 for none.
+        self.kept = 0
         # What the class's sequence wrapper (``in_sequence``) sends before a hook:
         # HEADer OFF, rendered from the family's catalog, where replies carry
         # headers.
@@ -376,6 +379,8 @@ class ScopeRig:
                 state_dir=self.state_dir,
                 holds_lease=lambda unit, session: True,
                 lease_epoch=lambda unit: self.epoch,
+                setup_kept=lambda unit: self.kept,
+                mark_setup_kept=self._mark_setup_kept,
                 stimulus_snapshot=lambda session, unit, since_wall: ([], None),
                 last_write_elsewhere=lambda session, unit, since_wall: None,
                 running_elsewhere=lambda session, unit: [],
@@ -384,6 +389,9 @@ class ScopeRig:
                 background_scheduled=self.worker.background_scheduled,
             )
         )
+
+    def _mark_setup_kept(self, unit: str, epoch: int) -> None:
+        self.kept = epoch
 
     def _driver_sleep(self, seconds: float) -> None:
         self.driver_sleeps.append(seconds)

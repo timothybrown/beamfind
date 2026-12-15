@@ -324,7 +324,7 @@ async def test_a_new_epoch_saves_before_the_first_write_and_only_then(tmp_path):
         [record] = r.driver.setups.list("scope")
         assert record.reason == "before the first change"
         assert r.driver.setups.get(record.id)[1].startswith("*RST")
-        assert r.driver.saved_epoch == {"scope": 1}
+        assert r.kept == 1
         # The same epoch: no second save.
         await r.call("channel_set", "CH1", ChannelChange(volts_per_div=1.0))
         assert SAVE not in r.sent
@@ -360,7 +360,7 @@ async def test_a_cleanup_sequence_saves_nothing_after_the_epoch_changed(tmp_path
             "ACQuire:STATE STOP",
             "TRIGger:A:MODe AUTO",
         ]
-        assert r.driver.saved_epoch == {}
+        assert r.kept == 0
         assert r.driver.setups.list("scope") == []
         await r.call("run")
         assert r.sent[0] == SAVE
@@ -407,7 +407,7 @@ async def test_a_save_that_fails_refuses_the_write(tmp_path):
         with pytest.raises(ToolError, match="nothing was changed"):
             await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
         assert r.sent == [SAVE]
-        assert r.driver.saved_epoch == {}
+        assert r.kept == 0
 
 
 @pytest.mark.parametrize(
@@ -427,7 +427,7 @@ async def test_an_empty_change_saves_nothing(tmp_path, hook, change):
         await r.call(hook, *change)
         assert SAVE not in r.traffic
         assert writes_in(r.sent) == []
-        assert r.driver.saved_epoch == {}
+        assert r.kept == 0
         await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
         assert r.sent[0] == SAVE
 
@@ -459,7 +459,7 @@ async def test_an_empty_setup_reply_refuses_the_write_saying_so(tmp_path, monkey
         assert "disk" not in text
         assert r.sent == [SAVE]
         assert r.driver.setups.list("scope") == []
-        assert r.driver.saved_epoch == {}
+        assert r.kept == 0
 
 
 async def test_an_uncertain_save_refuses_the_write_and_a_retry_finishes_it(
@@ -493,7 +493,7 @@ async def test_an_uncertain_save_refuses_the_write_and_a_retry_finishes_it(
         assert SAVE not in r.sent
         assert writes_in(r.sent)[0].startswith("CH1:SCAle ")
         assert r.driver.setups.list("scope") == [record]
-        assert r.driver.saved_epoch == {"scope": 1}
+        assert r.kept == 1
 
 
 async def test_an_uncertain_snapshot_names_the_record_it_left(tmp_path, monkeypatch):
@@ -652,6 +652,63 @@ async def test_second_write_in_the_same_lease_doesnt_save(tmp_path):
         await write(app, session, scale(1.0))
         assert SAVE not in commands(sim)[start:]
         assert len(saved(app)) == 1
+
+
+def app_at(state, sim, clock) -> App:
+    return App(
+        BenchConfig(units={"scope": scope_unit(FAMILY)}, state_dir=state),
+        simulate=True,
+        sims={"scope": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+
+
+@pytest.mark.parametrize("changed_before_restart", [False, True])
+async def test_a_lease_that_lasts_a_restart_keeps_its_setup_once(
+    tmp_path, changed_before_restart
+):
+    """A reservation that lasts a service restart and hadn't written yet keeps
+    the setup before its first write after it; one that had, doesn't keep it
+    again (Sol's review)."""
+    clock = FakeClock()
+    sim = SimMSO2000(serial=SERIAL, clock=clock.monotonic)
+    session = srv.new_session()
+    reset = srv.current_session.set(session)
+    try:
+        first_app = app_at(tmp_path, sim, clock)
+        async with srv.running(first_app, session):
+            await srv.settle(first_app)
+            async with srv.connected(first_app, "legacy", session) as client:
+                reserved = await client.call_tool(
+                    "bench_reserve",
+                    {
+                        "units": ["scope"],
+                        "minutes": 10,
+                        "purpose": "setup review",
+                        "label": "review",
+                    },
+                )
+                assert not reserved.is_error, srv.text(reserved)
+                if changed_before_restart:
+                    await write(first_app, session, scale(0.5))
+            assert len(saved(first_app)) == int(changed_before_restart)
+        second_app = app_at(tmp_path, sim, clock)
+        async with srv.running(second_app, session):
+            await srv.settle(second_app)
+            assert second_app.leases.holds_lease("scope", session.token)
+            start = len(commands(sim))
+            async with srv.connected(second_app, "legacy", session):
+                await write(second_app, session, scale(1.0))
+            traffic = commands(sim)[start:]
+            assert (SAVE in traffic[: first(traffic, "CH1:SCAle ")]) == (
+                not changed_before_restart
+            ), traffic
+            assert len(saved(second_app)) == 1
+    finally:
+        srv.current_session.reset(reset)
 
 
 async def test_new_lease_after_expiry_saves_again(tmp_path):
@@ -914,7 +971,7 @@ async def test_a_family_without_setups_keeps_none(tmp_path):
         r.epoch = 1
         await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
         assert SAVE not in r.traffic
-        assert r.driver.saved_epoch == {}
+        assert r.kept == 0
         with pytest.raises(ToolError, match="can't read its setup"):
             await r.driver.setup_snapshot(None, SetupSnapshotArgs())
         assert SAVE not in r.received

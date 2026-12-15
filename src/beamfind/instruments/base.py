@@ -300,6 +300,9 @@ class DriverServices:
     - ``holds_lease(unit, session)`` and ``lease_epoch(unit)``: the lease manager's.
       ``session`` is the session's raw token, as a hook's ``ctx.authority.session``
       carries it, never its hash: the lease manager hashes it.
+    - ``setup_kept(unit)`` and ``mark_setup_kept(unit, epoch)``: the lease
+      manager's mark of the lease a unit's setup was last kept for, which lasts a
+      restart with the leases (a scope's save before the first change).
     - ``stimulus_snapshot(session, unit, since_wall)``,
       ``last_write_elsewhere(session, unit, since_wall)`` and
       ``running_elsewhere(session, unit)``: the App's, with the same raw token.
@@ -313,6 +316,8 @@ class DriverServices:
     state_dir: Path
     holds_lease: Callable[[str, str], bool]
     lease_epoch: Callable[[str], int]
+    setup_kept: Callable[[str], int]
+    mark_setup_kept: Callable[[str, int], None]
     stimulus_snapshot: Callable[
         [str, str, float],
         tuple[list[tuple[str, str]], tuple[str, float, str] | None],

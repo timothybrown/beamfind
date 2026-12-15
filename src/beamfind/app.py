@@ -490,6 +490,8 @@ class App:
                     state_dir=self.config.state_dir,
                     holds_lease=self.leases.holds_lease,
                     lease_epoch=self.leases.lease_epoch,
+                    setup_kept=self.leases.setup_kept,
+                    mark_setup_kept=self.leases.mark_setup_kept,
                     stimulus_snapshot=self.stimulus_snapshot,
                     last_write_elsewhere=self.last_write_elsewhere,
                     running_elsewhere=self.running_elsewhere,

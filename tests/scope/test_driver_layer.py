@@ -771,6 +771,8 @@ def services_for(tmp_path) -> DriverServices:
         state_dir=tmp_path,
         holds_lease=lambda unit, session: False,
         lease_epoch=lambda unit: 0,
+        setup_kept=lambda unit: 0,
+        mark_setup_kept=lambda unit, epoch: None,
         stimulus_snapshot=lambda session, unit, since_wall: ([], None),
         last_write_elsewhere=lambda session, unit, since_wall: None,
         running_elsewhere=lambda session, unit: [],

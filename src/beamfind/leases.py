@@ -29,9 +29,8 @@
   skipped. A lease ending
   later than any lease could (the wall clock stepped back) is kept, ending no later
   than one set at the load could.
-- **Each lease is numbered** (``lease_epoch``), unit by unit, in memory, so Plan
-  2's setup save and arm watch can tell a new lease from one they have seen (Task
-  8). Every lease, a reservation or an automatic lease, gets a number no earlier
+- **Each lease is numbered** (``lease_epoch``), unit by unit, so Plan 2's setup
+  save and arm watch can tell a new lease from one they have seen (Task 8). Every lease, a reservation or an automatic lease, gets a number no earlier
   lease on the unit had, unless it carries on the session's own live lease (a
   longer reservation, or a write inside it), which keeps that lease's number. A
   claim that starts with no live lease takes the next number at once, so a save
@@ -41,6 +40,12 @@
   same call runs (a lease that ends during a call isn't continued by the call's
   automatic lease). A claim inside a live lease keeps that lease's number.
   ``holds_lease`` tells a session's live lease from its running call's claim.
+  The numbers are saved with the leases, and so is the number of the lease each
+  unit's setup was last kept for (``mark_setup_kept``, ``setup_kept``: a scope's
+  save before the first change, Task 16), so a lease that lasts a restart keeps
+  its number and its mark. A saved number that can't be read, or that is behind
+  the unit's mark, gives its lease a new number past every mark, so its setup is
+  kept again: a second record, never a missing one.
 - **Taken back** (Design 5.2, remote while held; Task 31). When the user takes a
   unit's front panel back (its local key or its power switch), ``take_back`` ends
   every lease on it, whoever holds it, and records the takeover, which persists
@@ -237,6 +242,8 @@ class LeaseManager:
         self._sessions: dict[str, _Session] = {}  # key -> session
         self._taken_back: dict[str, dict] = {}
         self._epochs: dict[str, int] = {}  # unit -> its latest lease's number
+        # unit -> the number of the lease its setup was last kept for
+        self._setup_kept: dict[str, int] = {}
         # Why the file was set aside as it loaded (it couldn't be read or used), or
         # None: the App then takes every unit back (final review F14).
         self.set_aside: str | None = None
@@ -451,6 +458,22 @@ class LeaseManager:
         included: 0 before the first since this manager started."""
         with self._lock:
             return self._epochs.get(unit, 0)
+
+    def setup_kept(self, unit: str) -> int:
+        """The number of the lease ``unit``'s setup was last kept for
+        (``mark_setup_kept``), or 0 for none."""
+        with self._lock:
+            return self._setup_kept.get(unit, 0)
+
+    def mark_setup_kept(self, unit: str, epoch: int) -> None:
+        """Record that ``unit``'s setup was kept for lease ``epoch``, and save it
+        with the leases (a failed save is logged: after a restart the setup is
+        then kept again, a second record)."""
+        if type(epoch) is not int or epoch < 0:
+            raise ValueError(f"a lease number is a whole number, not {epoch!r}")
+        with self._lock:
+            self._setup_kept[unit] = epoch
+            self._persist(self._clock())
 
     def try_hold(self, unit: str, timeout: float = 0.0) -> tuple[bool, bool] | None:
         """``(taken back, held)``, as ``taken_back`` and ``is_held`` give them, or
@@ -731,6 +754,8 @@ class LeaseManager:
                 if key in self._sessions
                 and self._sessions[key].disconnected_at is not None
             },
+            "epochs": dict(sorted(self._epochs.items())),
+            "setup_kept": dict(sorted(self._setup_kept.items())),
         }
         text = json.dumps(data, allow_nan=False, indent=1) + "\n"
         fd = os.open(self._partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -789,6 +814,12 @@ class LeaseManager:
 
         leases, disconnected = data["leases"], data.get("disconnected", {})
         now = self._clock()
+        # The lease numbers and the setup marks (none in older files): what can't
+        # be read is left out, so its lease gets a new number below.
+        epochs = _numbers(data.get("epochs"), self._file, "lease number")
+        self._setup_kept = _numbers(data.get("setup_kept"), self._file, "setup mark")
+        for unit in epochs.keys() | self._setup_kept.keys():
+            self._epochs[unit] = max(epochs.get(unit, 0), self._setup_kept.get(unit, 0))
         # Version 1 had no takeovers. An entry that can't be read keeps its unit
         # taken back, from now.
         for unit, entry in data.get("taken_back", {}).items():
@@ -823,6 +854,10 @@ class LeaseManager:
                 )
                 lease.expires = furthest
             self._leases[unit] = lease
+            if epochs.get(unit, 0) < max(1, self._setup_kept.get(unit, 0)):
+                # Its number wasn't saved, or can't be its own: a new one, past
+                # every mark, so its setup is kept again.
+                self._new_epoch(unit)
             if lease.holder not in self._sessions:
                 since = _finite(disconnected.get(lease.holder, now))
                 if since is None:
@@ -853,6 +888,25 @@ def _file_problem(data: object) -> str | None:
     if not isinstance(data.get("taken_back", {}), dict):
         return "its takeovers aren't an object"
     return None
+
+
+def _numbers(value: object, file: Path, what: str) -> dict[str, int]:
+    """Each unit's whole number from the file's object, leaving out (with a log
+    line) what isn't one: a missing object is none."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        log.warning("%s: its %ss aren't an object; none is used", file, what)
+        return {}
+    numbers = {}
+    for unit, number in value.items():
+        if type(number) is int and 0 < number < 2**53:
+            numbers[unit] = number
+        else:
+            log.warning(
+                "%s: %s's %s %r isn't one; it's left out", file, unit, what, number
+            )
+    return numbers
 
 
 def _finite(value: object) -> float | None:

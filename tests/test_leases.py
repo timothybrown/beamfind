@@ -1206,6 +1206,82 @@ def test_version_1_files_and_bad_entries(manager, tmp_path, wall):
     }
 
 
+def test_a_leases_number_and_its_setup_mark_last_across_a_restart(
+    manager, tmp_path, wall
+):
+    """Plan 2's save before the first change (Task 16): the lease numbers, and
+    which lease's setup was kept (``mark_setup_kept``), are saved with the
+    leases. A lease that lasts a restart keeps its number, so one whose setup
+    was kept isn't kept again and one whose setup wasn't still is; numbers go on
+    from where they were, so no later lease takes a number already marked."""
+    connect(manager, A, B)
+    manager.reserve(["scope"], A, "A", 10, "capturing")
+    manager.reserve(["dmm"], B, "B", 10, "logging")
+    scope, dmm = manager.lease_epoch("scope"), manager.lease_epoch("dmm")
+    assert manager.setup_kept("scope") == 0
+    manager.mark_setup_kept("scope", scope)
+    assert manager.setup_kept("scope") == scope
+    reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
+    assert reloaded.lease_epoch("scope") == scope
+    assert reloaded.setup_kept("scope") == scope  # kept: not again
+    assert reloaded.lease_epoch("dmm") == dmm
+    assert reloaded.setup_kept("dmm") == 0  # not kept: still to come
+    # The next lease takes a new number, never one marked.
+    connect(reloaded, A)
+    reloaded.release(["scope"], A)
+    reloaded.reserve(["scope"], A, "A", 10, "again")
+    assert reloaded.lease_epoch("scope") == scope + 1
+    assert reloaded.setup_kept("scope") == scope
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"epochs": None},  # a version 2 file from before the numbers were saved
+        {"epochs": {"scope": "two"}},
+        {"epochs": {"scope": -1}},
+        {"epochs": {"scope": True}},
+        {"epochs": {"scope": 1}},  # behind the mark: can't be the marked lease
+        {"epochs": 7},
+        {"setup_kept": {"scope": "x"}, "epochs": {"scope": 2}},
+    ],
+)
+def test_a_lease_whose_number_cant_be_read_keeps_its_setup_again(
+    manager, tmp_path, wall, damage
+):
+    """A reloaded lease whose saved number can't be trusted takes one no mark
+    has, so its setup is kept again: a second record, never a missing one. A
+    later lease never takes a number already marked."""
+    connect(manager, A)
+    manager.reserve(["scope"], A, "A", 10, "capturing")
+    manager.release(["scope"], A)
+    manager.reserve(["scope"], A, "A", 10, "capturing")
+    assert manager.lease_epoch("scope") == 2
+    manager.mark_setup_kept("scope", 2)
+    path = tmp_path / LEASES_FILE
+    data = json.loads(path.read_text())
+    for key, value in damage.items():
+        if value is None:
+            data.pop(key, None)
+        else:
+            data[key] = value
+    path.write_text(json.dumps(data))
+    reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
+    assert reloaded.set_aside is None
+    assert reloaded.is_held("scope")
+    epoch = reloaded.lease_epoch("scope")
+    assert epoch > 0
+    assert epoch != reloaded.setup_kept("scope")
+    connect(reloaded, A)
+    reloaded.release(["scope"], A)
+    for _ in range(3):
+        reloaded.reserve(["scope"], A, "A", 10, "again")
+        assert reloaded.lease_epoch("scope") != reloaded.setup_kept("scope") or (
+            reloaded.setup_kept("scope") == 0
+        )
+        reloaded.release(["scope"], A)
+
+
 def test_try_hold_never_waits(manager):
     """R73 (M1): bench_safe's view of the hold, (taken back, held), or None at once
     while another thread holds the lock."""

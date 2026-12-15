@@ -454,9 +454,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> None:
         super().__init__(unit, sleep=sleep)
         self._services: DriverServices | None = None
-        # The lease epoch whose setup was last saved, by unit: 0 (no lease yet)
-        # until the first save (``before_write``).
-        self.saved_epoch: dict[str, int] = {}
         # A save before the first change whose folder couldn't be synced, by
         # unit: its lease epoch and the record, which the next write in that
         # lease syncs again rather than keeping another.
@@ -682,11 +679,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def before_write(self, ctx: SequenceContext, form: Form) -> None:
         """The save before the first change (Design 8; the module docstring has
         the rule), immediately before a write of the caller's goes out: when the
-        unit's lease epoch (``services.lease_epoch``) isn't the one last saved for
-        (``saved_epoch``, 0 before any), read the setup (``setup_text``) and keep
-        it as "before the first change", record the epoch, then check the call's
-        cancellation again before the write. Decided as each write goes, so a
-        lease a ``bench_reserve`` began before any write gets its save too.
+        unit's lease epoch (``services.lease_epoch``) isn't the one its setup was
+        last kept for (``services.setup_kept``, 0 before any), read the setup
+        (``setup_text``) and keep it as "before the first change", mark the epoch
+        (``services.mark_setup_kept``, saved with the leases, so a lease that
+        lasts a restart is kept for once), then check the call's cancellation
+        again before the write. Decided as each write goes, so a lease a
+        ``bench_reserve`` began before any write gets its save too.
 
         It saves nothing in the lease-end clean-up (``arm_permit`` "cleanup",
         Task 22), which only stops the scope and puts its trigger mode back once
@@ -699,7 +698,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         keeping another."""
         unit = self.unit.name
         epoch = self.services.lease_epoch(unit)
-        if self.saved_epoch.get(unit, 0) == epoch:
+        if self.services.setup_kept(unit) == epoch:
             return
         if self._arm_permit == "cleanup" or not self.supports("setup_text"):
             return
@@ -718,7 +717,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     command="SET?",
                     next_step="check the state directory's disk, then call again",
                 ) from e
-        self.saved_epoch[unit] = epoch
+        self.services.mark_setup_kept(unit, epoch)
         # SET? took seconds: a caller gone meanwhile gets no write.
         ctx.check_cancelled()
 
