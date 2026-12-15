@@ -75,7 +75,7 @@ _AUDIT_RECORDS = {
         "errors": (list,),
     },
     **dict.fromkeys(
-        ("cancelled", "refused", "safe", "notice", "taken_back", "reclaimed"),
+        ("cancelled", "refused", "safe", "notice", "taken_back", "reclaimed", "limits"),
         _EVENT_FIELDS,
     ),
 }
@@ -311,7 +311,13 @@ class Journal:
     def event(
         self,
         kind: Literal[
-            "cancelled", "refused", "safe", "notice", "taken_back", "reclaimed"
+            "cancelled",
+            "refused",
+            "safe",
+            "notice",
+            "taken_back",
+            "reclaimed",
+            "limits",
         ],
         unit: str | None,
         detail: dict,

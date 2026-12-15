@@ -1,0 +1,675 @@
+"""Lowering a running supply's limits through the server and its real file writer."""
+
+import asyncio
+import hashlib
+import threading
+from contextlib import asynccontextmanager
+
+import pytest
+
+from beamfind import daemon
+from beamfind.app import App
+from beamfind.benchfile import BenchFileChanged
+from beamfind.config import ChannelLimit, load_bench
+from beamfind.effects import Effect
+from beamfind.instruments.base import CallContext, ToolError
+from beamfind.journal import JournalError
+from beamfind.sim.keithley2230 import Sim2230
+from beamfind.transports.base import DeadlineExceeded
+from beamfind.workers import Authority, Refused
+from tests import test_server as server
+from tests.conftest import FakeClock
+from tests.test_app_swap import EXAMPLE, edit_for, submit_write, write_bench
+from tests.test_command_tools import panel_on
+from tests.test_server import connected, running, settle, text
+
+pytestmark = pytest.mark.anyio
+session = server.session
+LOWER = "supply_limits_lower"
+CHANGE = {"CH1": {"volts": 4}}
+
+
+@pytest.fixture(params=["2230", "2220"])
+def layout(request):
+    return request.param
+
+
+@pytest.fixture
+def bench(tmp_path, layout, session):
+    @asynccontextmanager
+    async def start(*, volts=5.0, managed=True, file=True, **options):
+        body = EXAMPLE.read_text().replace("volts = 12.0", f"volts = {volts}")
+        body = body.replace("volts = 6.0", "volts = 30.0").replace(
+            "volts = 0.0", "volts = 5.0"
+        )
+        if layout == "2220":
+            body = "\n".join(
+                line for line in body.splitlines() if not line.startswith("CH3")
+            )
+        if not managed:
+            body = body.replace(", supply_volts_cap = true", "")
+        path = write_bench(tmp_path, body)
+        clock = FakeClock()
+        sim = Sim2230(model=f"{layout}-30-1", clock=clock.monotonic)
+        kwargs = {
+            "simulate": True,
+            "sims": {"supply": sim},
+            "monotonic": clock.monotonic,
+            "sleep": clock.sleep,
+            "wall": clock.wall,
+            "hand_back_poll_s": None,
+        }
+        if file:
+            app = daemon.build_app(
+                path, drivers_dir=tmp_path / daemon.DRIVERS_FOLDER, **kwargs, **options
+            )
+        else:
+            app = App(load_bench(path), **kwargs)
+        async with running(app, session), connected(app, "legacy", session) as client:
+            await settle(app)
+            yield app, sim, path, client
+
+    return start
+
+
+async def lower(client, limits=CHANGE, **extra):
+    return await client.call_tool(LOWER, {"limits": limits, **extra})
+
+
+def no_change(app, path, original):
+    assert path.read_bytes() == original
+    assert app.limits_revision["supply"] == 0
+    assert app.journal.operations() == []
+
+
+def grant(app, session, volts=5, amps=0.1):
+    return app.arming.grant(
+        session,
+        "test",
+        {"supply": {"CH1": ChannelLimit(volts=volts, amps=amps)}},
+        5,
+        {"supply": app.workers["supply"].state.generation},
+    )
+
+
+async def test_lower_writes_file_and_memory(bench, layout):
+    channel = "CH3" if layout == "2230" else "CH1"
+    async with bench() as (app, _sim, path, client):
+        original = path.read_bytes()
+        result = await lower(client, {channel: {"volts": 3.0}}, reason="breadboard")
+        assert not result.is_error, text(result)
+        data = result.structured_content
+        assert path.read_bytes() == original.replace(
+            f"{channel} = {{ volts = 5.0".encode(),
+            f"{channel} = {{ volts = 3.0".encode(),
+        )
+        assert app.drivers["supply"].ceilings(channel).volts == 3
+        assert app.limits_revision["supply"] == 1
+        [op] = app.journal.operations()
+        assert op["status"] == "done" and op["op_id"] == data["op_id"]
+        assert (op["effect"], op["route"], op["values"]) == ("CONFIGURE", "none", {})
+        assert data["before"][channel]["volts"] == 5
+        assert data["after"][channel]["volts"] == 3
+        assert op["detail"] == {
+            "kind": "limits_lower",
+            "before": data["before"],
+            "after": data["after"],
+            "reason": "breadboard",
+            "sha256_before": hashlib.sha256(original).hexdigest(),
+            "sha256_after": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+        assert op["outcome_detail"]["file"] == "written"
+        assert op["outcome_detail"]["caps"] == data["caps"]
+        log = await client.call_tool("bench_log", {})
+        assert any(
+            r["type"] == "limits" and r["op_id"] == op["op_id"]
+            for r in log.structured_content["records"]
+        )
+
+
+async def test_lower_refuses_a_raise(bench):
+    async with bench() as (app, _sim, path, client):
+        original = path.read_bytes()
+        for change in (
+            {"CH1": {"volts": 6}},
+            {"CH1": {"volts": "none"}},
+            {"CH2": {"volts": "none"}},
+            {"CH1": {"supply_volts_cap": False}},
+            {"CH1": {"volts": 6}, "CH2": {"volts": 4}},
+        ):
+            result = await lower(client, change)
+            assert result.is_error and "supply_limits_raise" in text(result)
+            no_change(app, path, original)
+
+
+async def test_lower_that_changes_nothing(bench):
+    async with bench() as (app, _sim, path, client):
+        original = path.read_bytes()
+        result = await lower(client, {"CH1": {"volts": 5}, "CH2": {"amps": 0.1}})
+        assert result.is_error and "nothing changes" in text(result)
+        no_change(app, path, original)
+
+
+async def test_lower_refuses_bad_input(bench, layout):
+    async with bench(volts='"none"', managed=False) as (app, sim, path, client):
+        original = path.read_bytes()
+        if layout == "2220":
+            mark = len(sim.sent)
+            result = await lower(client, {"CH3": {"volts": 3}})
+            assert result.is_error and "CH3" in text(result)
+            assert sim.sent[mark:] == []
+        for change in (
+            {"supply_amps_cap": True},
+            {"supply_volts_cap": True},
+            {"volts": -1},
+            {"volts": 31},
+            {"volts": True},
+            {"volts": 2**53 + 1},
+            {"supply_volts_cap": 1},
+        ):
+            result = await lower(client, {"CH1": change})
+            assert result.is_error and "CH1" in text(result), text(result)
+        for args in ({"limits": {}}, {"reason": "a\nb"}, {"reason": "a" * 201}):
+            result = await client.call_tool(LOWER, {"limits": CHANGE, **args})
+            assert result.is_error and "invalid arguments" in text(result)
+        # NaN isn't JSON. Exercise the typed handler without the protocol encoder.
+        spec = app.registry.get(LOWER)
+        call = CallContext(
+            server.current_session.get(), app, Authority("test", "test", "none"), None
+        )
+        with pytest.raises(ToolError):
+            await spec.handler(
+                call, spec.input_model(limits={"CH1": {"volts": float("nan")}})
+            )
+        no_change(app, path, original)
+
+
+async def test_lower_checks_changed_channels_setpoints(bench):
+    async with bench(volts=12.0) as (app, sim, path, client):
+        original = path.read_bytes()
+        sim.panel_set("CH1", volts=6, amps=0.4)
+        mark = len(sim.sent)
+        for change, value in (({"volts": 5}, "6 V"), ({"amps": 0.3}, "0.4 A")):
+            result = await lower(client, {"CH1": change})
+            assert result.is_error and value in text(result)
+            assert "CH1" in text(result) and "supply_configure" in text(result)
+            assert "no less than" in text(result) and "off" in text(result)
+        assert sim.channels["CH1"].volts == 6
+        assert sim.channels["CH1"].vlimit == 12
+        sim.panel_set("CH1", volts=3)
+        sim.garble_next("VOLTAGE?")
+        unread = await lower(client)
+        assert unread.is_error and "CH1" in text(unread)
+        no_change(app, path, original)
+        sim.panel_set("CH2", amps=0.4)
+        result = await lower(client, {**CHANGE, "CH2": {"volts": 30}})
+        assert not result.is_error, text(result)
+        assert set(result.structured_content["after"]) == {"CH1"}
+        reads = [s for s in sim.sent[mark:] if s.text in ("VOLTAGE?", "CURRENT?")]
+        assert reads and all(s.channel == "CH1" and s.remote for s in reads)
+
+
+@pytest.mark.parametrize("live", [False, True])
+async def test_lower_installs_a_managed_cap(bench, layout, live):
+    channel = "CH3" if layout == "2230" else "CH1"
+    async with bench() as (_app, sim, _path, client):
+        if live:
+            panel_on(sim, channel)
+        mark = len(sim.sent)
+        result = await lower(client, {channel: {"volts": 3.0}})
+        assert not result.is_error, text(result)
+        data = result.structured_content
+        state = sim.channels[channel]
+        assert data["caps"][channel] == {
+            "vlimit": 5 if live else 3,
+            "on": True,
+            "managed": True,
+        }
+        if live:
+            assert state.vlimit == 5
+            assert any(channel in n and "3" in n and "on" in n for n in data["notices"])
+            assert not any(s.text.startswith("VOLTAGE:LIMIT ") for s in sim.sent[mark:])
+            off = await client.call_tool("supply_output_off", {})
+            assert not off.is_error, text(off)
+            refused = await client.call_tool(
+                "supply_configure", {"channels": {channel: {"volts": 3.5}}}
+            )
+            assert refused.is_error and "3.0 V" in text(refused), text(refused)
+            on = await client.call_tool(
+                "supply_output_on",
+                {
+                    "channels": [channel],
+                    "expect": {channel: {"volts": 1, "amps": 0.1}},
+                    "timer_s": 10,
+                },
+            )
+            assert not on.is_error, text(on)
+        assert state.vlimit == 3 and state.vlimit_on
+        commands = [s.text for s in sim.sent[mark:] if s.channel == channel]
+        assert (
+            "VOLTAGE:LIMIT:STATE?"
+            in commands[commands.index("VOLTAGE:LIMIT:STATE ON") + 1 :]
+        )
+
+
+async def test_lower_turns_a_cap_on(bench):
+    async with bench(managed=False) as (_app, sim, _path, client):
+        result = await lower(client, {"CH1": {"supply_volts_cap": True}})
+        assert not result.is_error, text(result)
+        assert sim.channels["CH1"].vlimit_on and sim.channels["CH1"].vlimit == 5
+
+
+async def test_lower_ends_exceeding_grants(bench):
+    async with bench() as (app, _sim, _path, client):
+        high = grant(app, "high")
+        current = grant(app, "current", 4, 0.4)
+        kept = grant(app, "kept", 4)
+        result = await lower(client, {"CH1": {"volts": 4, "amps": 0.3}})
+        assert not result.is_error, text(result)
+        assert set(result.structured_content["grants_ended"]) == {high.id, current.id}
+        assert app.arming.active("kept") == kept
+        assert app.arming.active("high") is app.arming.active("current") is None
+
+
+async def test_lower_ends_grants_before_cap_io(bench, monkeypatch):
+    async with bench() as (app, _sim, _path, client):
+        high = grant(app, "high")
+        driver = app.drivers["supply"]
+        observed = []
+
+        def fail(ctx, *args):
+            observed.append(
+                (app.arming.active("high"), driver.ceilings("CH1").volts, ctx.op_id)
+            )
+            raise ToolError("cap write failed")
+
+        monkeypatch.setattr(driver, "_write_cap", fail)
+        result = await lower(client)
+        assert observed == [(None, 4, None)]
+        assert not result.is_error, text(result)
+        assert result.structured_content["grants_ended"] == [high.id]
+        assert any(
+            "cap write failed" in n for n in result.structured_content["notices"]
+        )
+
+
+ARM = {
+    "label": "review",
+    "minutes": 5,
+    "envelope": {"supply": {"CH1": {"volts": 10.0, "amps": 0.1}}},
+}
+
+
+async def test_arm_cannot_publish_a_grant_above_a_limit_lowered_while_waiting(
+    bench, session, monkeypatch
+):
+    async with bench(volts=12.0) as (app, _sim, _path, client):
+        worker = app.workers["supply"]
+        ensure_identified = worker.ensure_identified
+        candidate = edit_for(app, {"CH1": {"volts": 5.0}})
+
+        async def publish_before_identifying():
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", candidate, "lower-during-arm"),
+            )
+            return await ensure_identified()
+
+        monkeypatch.setattr(worker, "ensure_identified", publish_before_identifying)
+        result = await client.call_tool("bench_arm", ARM)
+        assert app.drivers["supply"].ceilings("CH1").volts == 5.0
+        assert result.is_error
+        assert (
+            "the unit's limits changed while the grant was checked: arm again"
+            in text(result)
+        )
+        assert "Nothing was granted, and" in text(result)
+        assert app.arming.active(session.token) is None
+
+
+async def test_arm_racing_a_lower(bench, session, monkeypatch):
+    async with bench(volts=12.0) as (app, _sim, _path, client):
+        worker = app.workers["supply"]
+        ensure = worker.ensure_identified
+
+        async def lower_first():
+            changed = await lower(client)
+            assert not changed.is_error, text(changed)
+            return await ensure()
+
+        monkeypatch.setattr(worker, "ensure_identified", lower_first)
+        result = await client.call_tool("bench_arm", ARM)
+        assert app.limits_revision["supply"] == 1
+        assert result.is_error and "arm again" in text(result)
+        assert app.arming.active(session.token) is None
+
+
+async def test_grant_checks_still_under_lock(bench):
+    async with bench() as (app, _sim, _path, _client):
+        old = grant(app, "prior")
+        checked = []
+
+        def stale():
+            checked.append(app.arming._lock.locked())
+            return False
+
+        with pytest.raises(ValueError, match="limits changed") as caught:
+            app.arming.grant(
+                "prior", "new", old.envelope, 5, old.generations, still=stale
+            )
+        assert type(caught.value) is ValueError
+        assert checked == [True] and app.arming.active("prior") is None
+
+
+async def test_lower_refused_when_file_changed(bench):
+    async with bench() as (app, _sim, path, client):
+        path.write_text(path.read_text() + "# hand edit\n")
+        original = path.read_bytes()
+        result = await lower(client)
+        assert result.is_error and "changed on disk" in text(result)
+        no_change(app, path, original)
+
+
+async def test_hand_edit_isnt_adopted(bench):
+    async with bench() as (app, _sim, path, client):
+        path.write_text(path.read_text().replace("volts = 5.0", "volts = 12.0", 1))
+        refused = await lower(client)
+        assert refused.is_error and "changed on disk" in text(refused)
+        result = await client.call_tool(
+            "supply_configure", {"channels": {"CH1": {"volts": 8}}}
+        )
+        assert result.is_error and "5.0 V" in text(result)
+        with pytest.raises(Refused, match="limit of 5 V"):
+            app.authorize(
+                Authority("test", "test", "prompt"),
+                "supply",
+                1,
+                Effect.ENERGIZE,
+                {"CH1": ChannelLimit(volts=8, amps=0.1)},
+            )
+
+
+async def test_lower_without_a_bench_file(bench):
+    async with bench(file=False) as (app, _sim, _path, client):
+        result = await lower(client)
+        assert result.is_error and "this service has no bench file to write" in text(
+            result
+        )
+        assert app.journal.operations() == []
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_lower_refused_when_held_or_taken_back(bench, taken):
+    async with bench() as (app, _sim, path, client):
+        original = path.read_bytes()
+        if taken:
+            app.on_taken_back("supply", "test")
+        else:
+            other = server.new_session("session B")
+            await server.open_connection(app, other)
+            await app.lease_call(
+                app.leases.reserve, ["supply"], other.token, other.label, 5, "test"
+            )
+        result = await lower(client)
+        assert result.is_error and (
+            "took the panel back" if taken else "session B"
+        ) in text(result)
+        no_change(app, path, original)
+
+
+async def test_lower_is_unmarked(bench):
+    async with bench() as (app, _sim, _path, client):
+        spec = app.registry.get(LOWER)
+        assert spec and spec.effect is Effect.CONFIGURE and not spec.marked
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert server.REQUIRES not in (tools[LOWER].meta or {})
+        assert LOWER in server.UNMARKED.read_text().splitlines()
+
+
+@pytest.mark.parametrize("stage", ["intent", "before rename", "after rename"])
+async def test_lower_cancelled_after_the_intent(bench, session, monkeypatch, stage):
+    async with bench() as (app, sim, path, _client):
+        spec = app.registry.get(LOWER)
+        assert spec
+        original = path.read_bytes()
+        grant(app, "high")
+        call = CallContext(
+            session, app, Authority(session.token, session.label, "none"), None
+        )
+        loop = asyncio.get_running_loop()
+        paused = asyncio.Event()
+        resume = threading.Event()
+        obj, name = {
+            "intent": (app.journal, "intent"),
+            "before rename": (app.bench_file, "_unmoved"),
+            "after rename": (app.bench_file, "_on_rename"),
+        }[stage]
+        step = getattr(obj, name)
+
+        def pause(*args, **kwargs):
+            step(*args, **kwargs)
+            loop.call_soon_threadsafe(paused.set)
+            assert resume.wait(5)
+
+        monkeypatch.setattr(obj, name, pause)
+        task = asyncio.create_task(spec.handler(call, spec.input_model(limits=CHANGE)))
+        try:
+            await asyncio.wait_for(paused.wait(), 5)
+            assert app.journal.operations()[0]["status"] == "pending"
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            resume.set()
+        await settle(app)
+        [op] = app.journal.operations()
+        if stage == "after rename":
+            assert op["status"] == "done"
+            assert (
+                app.limits_revision["supply"] == 1 and sim.channels["CH1"].vlimit == 4
+            )
+            assert app.arming.active("high") is None
+        else:
+            assert op["status"] == "failed" and "cancelled" in str(op["outcome_detail"])
+            assert path.read_bytes() == original and app.limits_revision["supply"] == 0
+            assert sim.channels["CH1"].vlimit == 5 and app.arming.active("high")
+
+
+async def test_prepare_only_after_setpoints_and_only_requested_edits(
+    bench, monkeypatch
+):
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        mark = len(sim.sent)
+        prepare = app.bench_file.prepare
+
+        def extra_edit(kind, edit, **kwargs):
+            def both(doc):
+                edit(doc)
+                doc["units"]["supply"]["limits"]["CH2"]["amps"] = 0.5
+
+            return prepare(kind, both, **kwargs)
+
+        monkeypatch.setattr(app.bench_file, "prepare", extra_edit)
+        result = await lower(client)
+        assert result.is_error and "unexpected" in text(result)
+        assert any(s.text == "CURRENT?" for s in sim.sent[mark:])
+        no_change(app, path, original)
+
+
+async def test_failed_intent_prevents_rename(bench, monkeypatch):
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+
+        def fail(*args, **kwargs):
+            raise JournalError("intent sync failed")
+
+        monkeypatch.setattr(app.journal, "intent", fail)
+        result = await lower(client)
+        assert result.is_error and "intent sync failed" in text(result)
+        assert path.read_bytes() == original and sim.channels["CH1"].vlimit == 5
+
+
+async def test_changed_at_commit_keeps_memory_grants_and_caps(bench, monkeypatch):
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        grant(app, "high")
+
+        def fail(*args, **kwargs):
+            raise BenchFileChanged("changed during commit")
+
+        monkeypatch.setattr(app.bench_file, "commit", fail)
+        result = await lower(client)
+        assert result.is_error and "changed during commit" in text(result)
+        [op] = app.journal.operations()
+        assert op["status"] == "failed"
+        assert path.read_bytes() == original and app.limits_revision["supply"] == 0
+        assert app.arming.active("high") and sim.channels["CH1"].vlimit == 5
+
+
+def fail_swap(*args):
+    raise OSError("swap interrupted")
+
+
+@pytest.mark.parametrize("state", ["off", "on", "tighter", "unknown"])
+async def test_failed_swap_uses_candidate_caps(bench, monkeypatch, state):
+    async with bench(managed=False) as (app, sim, path, client):
+        grant(app, "high")
+        monkeypatch.setattr(app, "swap_unit", fail_swap)
+        sim.panel_set_vlimit("CH1", 2 if state == "tighter" else 9, True)
+        if state == "on":
+            panel_on(sim, "CH1")
+        elif state == "unknown":
+            # Lose the reading on which installation depends, after both
+            # changed channels' preflight reads.
+            def fail_with_unknown_output(*args):
+                sim.garble_next("CHANNEL:OUTPUT?")
+                fail_swap(*args)
+
+            monkeypatch.setattr(app, "swap_unit", fail_with_unknown_output)
+        mark = len(sim.sent)
+        result = await lower(
+            client, {"CH1": {"volts": 4, "supply_volts_cap": True}, "CH2": {"volts": 4}}
+        )
+        assert result.is_error and "restart" in text(result)
+        assert app.frozen_reason and app.limits_revision["supply"] == 0
+        assert load_bench(path).units["supply"].limits["CH1"]["volts"] == 4
+        assert app.arming.active("high") is None
+        writes = [
+            s.channel for s in sim.sent[mark:] if s.text.startswith("VOLTAGE:LIMIT ")
+        ]
+        assert writes == (["CH1"] if state == "off" else [])
+        assert (
+            sim.channels["CH1"].vlimit
+            == {"off": 4, "on": 9, "tighter": 2, "unknown": 9}[state]
+        )
+        if state in ("on", "unknown"):
+            assert "CH1" in text(result) and "4" in text(result)
+        [op] = app.journal.operations()
+        assert op["status"] == "unknown"
+
+
+async def test_freeze_precedes_grant_ends_even_if_they_fail(bench, monkeypatch):
+    async with bench() as (app, _sim, _path, client):
+        monkeypatch.setattr(app, "swap_unit", fail_swap)
+        observed = []
+
+        def fail(*args, **kwargs):
+            observed.append(app.frozen_reason)
+            raise RuntimeError("interrupted")
+
+        monkeypatch.setattr(app.arming, "revoke_exceeding", fail)
+        result = await lower(client)
+        assert result.is_error and observed and observed[0] and app.frozen_reason
+        assert app.journal.operations()[0]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("unfinished", [False, True])
+async def test_deadline_after_rename_records_unknown(bench, monkeypatch, unfinished):
+    async with bench() as (app, _sim, _path, client):
+        grant(app, "high")
+        if unfinished:
+            monkeypatch.setattr(app, "swap_unit", fail_swap)
+
+        def fail(*args, **kwargs):
+            raise DeadlineExceeded("cap deadline")
+
+        monkeypatch.setattr(app.drivers["supply"], "_tighten_caps", fail)
+        result = await lower(client)
+        assert result.is_error and app.arming.active("high") is None
+        assert bool(app.frozen_reason) == unfinished
+        [op] = app.journal.operations()
+        assert op["status"] == "unknown"
+        assert op["outcome_detail"]["file"] == ("renamed" if unfinished else "written")
+        assert "CH1" in op["outcome_detail"]["caps"]
+        assert any(r["type"] == "limits" for r in app.journal.recent_audit(100))
+
+
+async def test_failed_audit_follows_caps_and_still_records_outcome(bench, monkeypatch):
+    async with bench() as (app, sim, _path, client):
+        event = app.journal.event
+        observed = []
+
+        def fail(kind, *args, **kwargs):
+            if kind == "limits":
+                observed.append(
+                    (sim.channels["CH1"].vlimit, app.journal.operations()[0]["status"])
+                )
+                raise JournalError("audit failed")
+            return event(kind, *args, **kwargs)
+
+        monkeypatch.setattr(app.journal, "event", fail)
+        result = await lower(client)
+        assert observed == [(4, "pending")]
+        assert "audit failed" in text(result)
+        assert app.journal.operations()[0]["status"] == "done"
+
+
+async def test_deadline_ending_the_sequence_does_not_record_done(bench, monkeypatch):
+    async with bench() as (app, sim, _path, client):
+        driver = app.drivers["supply"]
+        end_write = driver.end_write
+
+        def fail(ctx):
+            end_write(ctx)
+            raise DeadlineExceeded("deadline after cap install")
+
+        monkeypatch.setattr(driver, "end_write", fail)
+        result = await lower(client)
+        assert result.is_error and sim.channels["CH1"].vlimit == 4
+        [op] = app.journal.operations()
+        assert op["status"] == "unknown"
+        assert op["outcome_detail"]["caps"]["CH1"]["vlimit"] == 4
+
+
+async def test_lower_reports_the_latest_state_to_bench_status(bench):
+    async with bench() as (_app, sim, _path, client):
+        panel_on(sim, "CH1")
+        result = await lower(client)
+        assert not result.is_error, text(result)
+        status = await client.call_tool("bench_status", {})
+        assert status.structured_content["units"][0]["outputs"]["CH1"] == "on"
+
+
+async def test_lower_ambiguous_cap_write_records_each_channel(bench, monkeypatch):
+    from beamfind.transports.base import AmbiguousIO
+
+    async with bench() as (app, sim, _path, client):
+        driver = app.drivers["supply"]
+        write = driver._write_cap
+
+        def fail_second(ctx, name, *args):
+            if name == "CH2":
+                raise AmbiguousIO("write", "VOLTAGE:LIMIT", "lost reply")
+            write(ctx, name, *args)
+
+        monkeypatch.setattr(driver, "_write_cap", fail_second)
+        result = await lower(client, {**CHANGE, "CH2": {"volts": 5}})
+        assert result.is_error and sim.channels["CH1"].vlimit == 4
+        [op] = app.journal.operations()
+        assert op["status"] == "unknown"
+        assert op["outcome_detail"]["caps"]["CH1"]["vlimit"] == 4
+        assert op["outcome_detail"]["caps"]["CH2"] == "unknown"
+        assert "CH2" in text(result) and "5 V" in text(result)

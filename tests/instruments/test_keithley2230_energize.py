@@ -125,6 +125,7 @@ def test_tools_and_marks(unit_config):
     assert {name: s.effect for name, s in specs.items()} == {
         "supply_status": Effect.PASSIVE,
         "supply_configure": Effect.CONFIGURE,
+        "supply_limits_lower": Effect.CONFIGURE,
         "supply_output_off": Effect.CONFIGURE,
         "supply_preview_output_on": Effect.PASSIVE,
         "supply_output_on": Effect.ENERGIZE,

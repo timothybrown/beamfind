@@ -831,6 +831,7 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     ),
     "command_set": DIRECT,
     "supply_configure": CONFIGURE,
+    "supply_limits_lower": st.just({"limits": {"CH1": {"volts": 3.0}}}),
     "supply_output_off": OUTPUT_OFF,
     "supply_preview_output_on": PREVIEW,
     "supply_status": st.just({}),

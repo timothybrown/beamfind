@@ -431,6 +431,7 @@ class SequenceContext:
         self._worker = worker
         self._item = item
         self._notes: list[str] = []
+        self._change_id: str | None = None
         self._outcome: tuple[Status, dict] = ("done", {})
         self._wrote = False  # whether any set form may have reached the instrument
         self._framing = 0  # how many framing() blocks are open
@@ -738,6 +739,49 @@ class SequenceContext:
         with self._item.lock:
             if self._item.state is _ItemState.CANCELLED:
                 raise Cancelled()
+
+    def record_change(self, kind: Literal["limits_lower"], detail: dict) -> str:
+        """Sync an unmarked change. It gives no authority to send a live command."""
+        if kind != "limits_lower" or detail.get("kind") != kind:
+            raise ValueError("unexpected change kind")
+        if self._change_id is not None or self.op_id is not None:
+            raise Refused("this call already has an intent")
+        journal = self._worker._journal
+        op_id = journal.new_op_id()
+        try:
+            journal.intent(
+                op_id,
+                session=self.authority.session,
+                label=self.authority.label,
+                unit=self.unit.name,
+                generation=self.unit.generation,
+                effect=Effect.CONFIGURE,
+                route="none",
+                grant_id=None,
+                channels=sorted(detail["after"]),
+                values={},
+                detail=detail,
+            )
+        except JournalError as e:
+            reason = f"couldn't journal the intent: {e}"
+            self._worker._journal_failed(op_id, reason)
+            raise Refused(reason) from e
+        self._change_id = op_id
+        return op_id
+
+    def record_outcome(
+        self, op_id: str, status: Literal["done", "failed", "unknown"], detail: dict
+    ) -> None:
+        """Finish only a record_change intent. The worker owns committed outcomes."""
+        if self._change_id is None or op_id != self._change_id:
+            raise ValueError("no matching change intent")
+        self._change_id = None
+        try:
+            self._worker._journal.outcome(op_id, status, detail)
+        except JournalError as e:
+            message = f"couldn't journal the outcome of {op_id}: {e}"
+            log.error("%s: %s", self.unit.name, message)
+            self.note(message)
 
     def commit(
         self,

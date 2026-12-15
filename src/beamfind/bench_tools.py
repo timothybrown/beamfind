@@ -1318,6 +1318,9 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     since = app.arming.epochs(session.token)
     assert app.leases is not None
     taken_back = await app.lease_call(app.leases.taken_back_snapshot)
+    # A lower that publishes after this read either invalidates this check
+    # or finds the new grant under the same arming lock and ends it.
+    revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}
     problems = _envelope_problems(app, args.envelope, args.minutes, taken_back)
     if problems:
         raise Refused(
@@ -1351,6 +1354,10 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
             args.minutes,
             generations,
             since=since,
+            still=lambda: all(
+                app.limits_revision.get(unit) == revision
+                for unit, revision in revisions.items()
+            ),
         )
     except Superseded as e:
         if e.taken_back:

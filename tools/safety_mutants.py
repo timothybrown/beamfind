@@ -208,6 +208,8 @@ _NO_TIMER_TEST = (
     "[supply_output_on]"
 )
 _BASE = "tests/instruments/test_keithley2230_base.py"
+_LIMITS_TOOLS = "src/beamfind/instruments/_supply_limits.py"
+_LOWER = "tests/instruments/test_supply_limits_lower.py"
 # What a new connection forgets: which outputs this service turned on, at an open,
 # once the device is found gone, and at a reopen (the oracle's rule 14(b)).
 _FORGOTTEN = (
@@ -720,9 +722,9 @@ MUTANTS = (
                 DRIVER,
                 (
                     "                    if self._managed(name):\n"
-                    "                        self._install_cap(ctx, name, snap)\n"
+                    "                        self._install_cap(ctx, name, snap, self.ceilings(name).volts)\n"
                 ),
-                "                    self._install_cap(ctx, name, snap)\n",
+                "                    self._install_cap(ctx, name, snap, self.ceilings(name).volts)\n",
             ),
         ),
     ),
@@ -798,6 +800,40 @@ MUTANTS = (
             "::test_configure_refuses_voltage_above_the_rating_with_no_bench_limit[{layout}]"
         ),
         "assert result.is_error and refusal in said",
+    ),
+    Mutant(
+        "SETUP_LOWER_RAISES",
+        "an unmarked lower accepts a raise",
+        None,
+        ((_LIMITS_TOOLS, 'if direction == "raise":', "if False:"),),
+        _on_each_layout(f"{_LOWER}::test_lower_refuses_a_raise[{{layout}}]"),
+        'assert result.is_error and "supply_limits_raise" in text(result)',
+    ),
+    Mutant(
+        "SETUP_ARM_STALE_LIMITS",
+        "bench_arm publishes a grant checked before a lower",
+        None,
+        (("src/beamfind/arming.py", "if not still():", "if False:"),),
+        _on_each_layout(
+            f"{_LOWER}::test_arm_cannot_publish_a_grant_above_a_limit_lowered_while_waiting[{{layout}}]"
+        ),
+        "assert result.is_error",
+    ),
+    Mutant(
+        "SETUP_LOWER_OLD_POLICY",
+        "a lower uses the old cap policy after a failed swap",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                'if policy["supply_volts_cap"] is not True:',
+                "if not self._managed(name):",
+            ),
+        ),
+        _on_each_layout(
+            f"{_LOWER}::test_failed_swap_uses_candidate_caps[{{layout}}-off]"
+        ),
+        'assert writes == (["CH1"] if state == "off" else [])',
     ),
     Mutant(
         "SETUP_CAP_ENABLE_FIRST",

@@ -8,6 +8,7 @@ command_query
 command_search
 command_set
 supply_configure
+supply_limits_lower
 supply_output_off
 supply_preview_output_on
 supply_status

@@ -70,7 +70,7 @@ import tempfile
 import threading
 import tomllib
 from collections.abc import Callable, Mapping, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -135,6 +135,11 @@ class Candidate:
     sha256_before: str
     sha256_after: str
     config: BenchConfig
+    # A caller can still cancel while history and the new file are synced.
+    # Check at the last possible point under the writer lock, before replacement.
+    check_cancelled: Callable[[], None] = field(
+        default=lambda: None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -278,6 +283,7 @@ class BenchFile:
                     if self._kill_before_rename:
                         _kill()
                     self._unmoved(final)
+                    candidate.check_cancelled()
                     os.replace(new, final.target)
                 except BaseException:
                     new.unlink(missing_ok=True)

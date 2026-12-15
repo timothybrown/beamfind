@@ -150,6 +150,7 @@ from beamfind.catalog.model import ArgType, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
+from beamfind.instruments._supply_limits import ChannelName, SupplyLimitsTools
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -185,9 +186,6 @@ from beamfind.workers import (
     UnitState,
 )
 
-# Every channel any model of the family has: the tools' schemas name them all (design
-# §8), and a unit refuses at run time a channel its layout lacks.
-ChannelName = Literal["CH1", "CH2", "CH3"]
 PAIRED_MODES = frozenset({"SERIES", "PARALLEL"})
 # The channels series and parallel join into one, carried by CH1.
 COMBINED_CHANNELS = frozenset({"CH1", "CH2"})
@@ -1047,7 +1045,7 @@ def _simulator(
     )
 
 
-class Keithley2230(Driver):
+class Keithley2230(SupplyLimitsTools, Driver):
     """The Keithley 2220 and 2230 supplies. See the module docstring."""
 
     model = "keithley2230"
@@ -1868,6 +1866,15 @@ class Keithley2230(Driver):
         channel["timer_s"] = _number(ctx.query("output.timer.delay"))
         self._saw(ctx, name, channel["live"], channel["timer_on"])
 
+    def _read_selected(self, ctx: SequenceContext, channels: list[str]) -> dict:
+        """Read only these channels in the open remote write sequence."""
+        snap = self._framed()
+        snap["master"] = master = _bit(ctx.query("output.state"))
+        for name in channels:
+            self._select(ctx, name)
+            self._read_settings(ctx, master, snap["channels"][name], name)
+        return snap
+
     def _read_channels(
         self, ctx: SequenceContext, snap: dict[str, Any], master: bool | None
     ) -> None:
@@ -2090,10 +2097,10 @@ class Keithley2230(Driver):
                         snap["channels"][name] = _blank_channel()  # unknown
                 if frozen:
                     for name, bench in self._connect_cap_targets(ctx).items():
-                        self._install_cap(ctx, name, snap, frozen_bound=bench)
+                        self._install_cap(ctx, name, snap, bench)
                 for name in () if frozen else self.layout.channels:
                     if self._managed(name):
-                        self._install_cap(ctx, name, snap)
+                        self._install_cap(ctx, name, snap, self.ceilings(name).volts)
                 errors = self._drain_errors(ctx)
                 if errors:
                     self._condition(
@@ -2177,24 +2184,24 @@ class Keithley2230(Driver):
         ctx: SequenceContext,
         name: str,
         snap: dict[str, Any],
-        *,
-        frozen_bound: float | None = None,
+        target: float,
     ) -> None:
         """Install ``name``'s cap if that only tightens it and the channel reads off;
         otherwise leave it, with a notice saying why (ruling R36(a)). The cap is the
         bench limit floored to the 2230's resolution (``cap_volts``, F20). After an
         unfinished rename, even the stored value of a disabled cap can only tighten."""
         channel = snap["channels"][name]
-        bench = self.ceilings(name).volts if frozen_bound is None else frozen_bound
+        bench = target
         limit = cap_volts(bench)
         cap, cap_on = channel["vlimit"], channel["vlimit_on"]
-        if frozen_bound is not None and cap_on is False and cap is not None:
+        if ctx.bench_frozen and cap_on is False and cap is not None:
             limit = min(limit, cap_volts(cap))
         skipped = f"cap-skipped:{name}"
         live_text = f"{name} is on: its cap isn't installed until it's off"
         later = "it is installed at the next connection or output_on"
+        when = " at connect" if self._connecting is ctx else ""
         unknown_text = (
-            f"{name}'s cap wasn't installed at connect (its state was unknown: its"
+            f"{name}'s cap wasn't installed{when} (its state was unknown: its"
             f" readings were missing or contradicted each other); {later}"
         )
         if cap_on is True and cap is not None and cap <= limit:

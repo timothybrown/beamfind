@@ -557,19 +557,27 @@ async def test_successful_write_returns_structured_result(mode, app, session):
 
 @pytest.mark.usefixtures("set_live_enabled")  # its implementation's result
 @pytest.mark.parametrize("mode", MODES)
-async def test_every_tools_result_matches_its_listed_output_schema(mode, app, session):
+async def test_every_tools_result_matches_its_listed_output_schema(
+    mode, tmp_path, session
+):
     """Review round 1: each tool's structured result, validated against the output
     schema the listing gives (what a client validates against). Every listed tool
     is exercised, the marked ones on the prompt route. command_live is refused for
     every 2230 command (its ENERGIZE forms are all internal or refused, Task 20), so
     its result is validated on a test catalog in test_command_tools."""
-    async with Client(server=build_server(app), mode=mode) as c:
+    from tests.test_app_swap import from_file, write_bench
+
+    app = from_file(write_bench(tmp_path))
+    async with running(app, session), Client(server=build_server(app), mode=mode) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
         results = {
             "bench_status": await c.call_tool("bench_status"),
             "supply_status": await c.call_tool("supply_status"),
             "supply_configure": await c.call_tool(
                 "supply_configure", {"channels": {"CH1": {"volts": 2.0, "amps": 0.05}}}
+            ),
+            "supply_limits_lower": await c.call_tool(
+                "supply_limits_lower", {"limits": {"CH1": {"volts": 11}}}
             ),
             "command_search": await c.call_tool(
                 "command_search", {"unit": "supply", "query": "voltage limit"}
