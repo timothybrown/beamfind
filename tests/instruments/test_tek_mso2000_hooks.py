@@ -1014,18 +1014,26 @@ def test_the_transfer_is_split_and_checked(unit_config, reply, problem):
 
 async def test_waveform_volts_match_the_sim_signal(tmp_path):
     async with rig(tmp_path) as r:
-        r.sim.signals["CH1"] = Signal("dc", amplitude_v=0.6)
+        r.sim.signals["CH3"] = Signal("dc", amplitude_v=0.6)
         r.sim.signals["CH2"] = Signal("sine", amplitude_v=1.0, freq_hz=1e3)
-        for ch in ("CH1", "CH2"):
-            await r.call(
-                "channel_set",
-                ch,
-                ChannelChange(enabled=True, volts_per_div=0.5, offset_v=0.0),
-            )
+        # CH3 at an offset and a position, so YOFF and YZERO are both nonzero and
+        # a decode that swaps them is far off.
+        await r.call(
+            "channel_set",
+            "CH3",
+            ChannelChange(enabled=True, volts_per_div=0.5, offset_v=0.4),
+        )
+        r.sim.turn("CH3:POSition", "-2")
+        await r.call(
+            "channel_set",
+            "CH2",
+            ChannelChange(enabled=True, volts_per_div=0.5, offset_v=0.0),
+        )
         await r.call("timebase_set", TimebaseChange(seconds_per_div=1e-3))
         r.sim.acquire()
-        dc = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=1))
+        dc = r.driver.to_waveform(await r.call("waveform_read", "CH3", width=1))
         sine = r.driver.to_waveform(await r.call("waveform_read", "CH2", width=1))
+    assert dc.y_off != 0 and dc.y_zero == pytest.approx(0.4)
     # 25 levels a division: one level is 20 mV at 0.5 V/div, and the sim's noise is
     # one level.
     assert dc.valid.all()
