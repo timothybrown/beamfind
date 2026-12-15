@@ -968,10 +968,28 @@ class TekMSO2000Family(ScopeDriver):
 
     # Direct commands
 
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Refuse a direct query naming a channel this model lacks, before it is
+        sent."""
+        self._direct_channels(ctx, parsed)
+
+    def _direct_channels(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Refuse (ToolError, nothing sent) a direct command that names a channel
+        this model lacks: by a ``CH{x}`` infix in its header, or by an argument
+        such as ``CH3``. The catalog lists CH1 to CH4 for every model."""
+        for name in WIRE_INFIX.findall(parsed.form.wire):
+            if f"CH{{{name}}}" in parsed.form.wire and name in parsed.args:
+                self._channel(ctx, f"CH{parsed.args[name]}")
+        for value in parsed.args.values():
+            if isinstance(value, str) and re.fullmatch(r"CH\d", value.upper()):
+                self._channel(ctx, value.upper())
+
     def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
         """The one setting a direct set names, through its own query, if the bench
         has verified it: ``{query: reply}``. ``{}`` (nothing sent) for an entry
-        with no line query, or one not verified."""
+        with no line query, or one not verified. A set naming a channel this model
+        lacks is refused first, nothing sent, so the set isn't sent either."""
+        self._direct_channels(ctx, parsed)
         query = parsed.entry.query
         if (
             query is None

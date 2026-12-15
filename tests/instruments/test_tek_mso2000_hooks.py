@@ -1297,6 +1297,33 @@ async def test_direct_snapshot_reads_one_setting(tmp_path):
         assert r.received[mark:] == []
 
 
+@pytest.mark.parametrize(
+    ("hook", "text"),
+    [
+        ("before_query", "CH3:SCAle?"),
+        ("before_query", "TRIGger:A:LEVel:CH4?"),
+        ("direct_snapshot", "CH3:SCAle 1.0"),
+        ("direct_snapshot", "SELect:CH4 ON"),
+        ("direct_snapshot", "TRIGger:A:EDGE:SOUrce CH3"),
+    ],
+)
+async def test_a_direct_command_naming_a_channel_the_model_lacks_is_refused(
+    tmp_path, hook, text
+):
+    # A 2-channel model has no CH3 or CH4: a direct command naming one, by its
+    # header or its argument, is refused before anything is sent for it.
+    async with rig(tmp_path, model="DPO2012B") as r:
+        parsed = parse(CATALOG, text)
+        mark = len(r.received)
+        with pytest.raises(ToolError, match="CH1 and CH2"):
+            await r.call(hook, parsed)
+        assert r.received[mark:] == []
+        # CH2 is the model's own.
+        await r.call(
+            hook, parse(CATALOG, text.replace("CH3", "CH2").replace("CH4", "CH2"))
+        )
+
+
 def test_outputs_inventory_names_probe_comp(unit_config):
     [output] = driver(unit_config).outputs_inventory()
     assert "PROBE COMP" in output
