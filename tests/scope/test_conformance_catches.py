@@ -120,6 +120,20 @@ class NoRunStop(TekMSO2000Family):
         pass
 
 
+class NoRun(TekMSO2000Family):
+    """Run sends nothing."""
+
+    def run(self, ctx):
+        pass
+
+
+class NoStop(TekMSO2000Family):
+    """Stop sends nothing."""
+
+    def stop(self, ctx):
+        pass
+
+
 class AbsentHookAsks(TekMSO2000Family):
     """An absent optional hook that queries the scope before raising Unsupported."""
 
@@ -129,23 +143,49 @@ class AbsentHookAsks(TekMSO2000Family):
 
 
 @pytest.mark.parametrize(
-    ("family", "check"),
+    ("family", "check", "message"),
     [
-        (ExtraSetterWrite, "setters_return_the_readback"),
-        (NoSelectRecheck, "waveform_read_preconditions"),
-        (SwappedBytes, "waveform_read_and_to_waveform"),
-        (WaitingPoll, "readbacks_never_invent_values"),
-        (SleepingPoll, "readbacks_never_invent_values"),
-        (NoRunStop, "run_and_stop_take_effect"),
-        (AbsentHookAsks, "optional_hooks_follow_their_flags"),
+        (
+            ExtraSetterWrite,
+            "setters_return_the_readback",
+            "the setter wrote ['CH1:COUPling DC', 'CH1:SCAle",
+        ),
+        (
+            NoSelectRecheck,
+            "waveform_read_preconditions",
+            "CH1 went off after 'DATa:SOUrce CH1'; the read ended in AmbiguousIO",
+        ),
+        (SwappedBytes, "waveform_read_and_to_waveform", "width 2: codes sent as"),
+        (
+            WaitingPoll,
+            "readbacks_never_invent_values",
+            "('trigger_state', ['TRIGger:STATE?', 'TRIGger:STATE?'])",
+        ),
+        (
+            SleepingPoll,
+            "readbacks_never_invent_values",
+            "running waited [0.25] on an unknown reply",
+        ),
+        (NoRunStop, "run_and_stop_take_effect", "run, but reads as stopped"),
+        (NoRun, "run_and_stop_take_effect", "run, but reads as stopped"),
+        (NoStop, "run_and_stop_take_effect", "stopped, but reads as running"),
+        (
+            AbsentHookAsks,
+            "optional_hooks_follow_their_flags",
+            "record_triggered is absent, but sent ['ACQuire:STATE?'] first",
+        ),
     ],
-    ids=lambda value: value if isinstance(value, str) else value.__name__,
+    ids=lambda value: value.__name__ if isinstance(value, type) else "",
 )
-async def test_the_check_fails_a_family_that_breaks_it(tmp_path, family, check):
-    with pytest.raises(AssertionError):
+async def test_the_check_fails_a_family_that_breaks_it(
+    tmp_path, family, check, message
+):
+    # Each fails at the assertion meant for it, not somewhere on the way.
+    with pytest.raises(AssertionError) as failure:
         await run_conformance(
             family, make_sim, tmp_path=tmp_path, only=check, channel_off=channel_off
         )
+    assert message in str(failure.value)
 
 
 @pytest.mark.parametrize("check", list(CHECKS))
