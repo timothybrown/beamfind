@@ -25,7 +25,7 @@ against the simulator's own record of every change (``Sim2230.transitions``):
 
 NoApproval and WithGrant run on both channel layouts (Task 7b): as written, on the
 2230's three channels, and as **NoApproval2220** and **WithGrant2220**, the same
-machines on a two-channel 2220-30-1 whose bench file is the example's CH1 and CH2.
+machines on a two-channel 2220-30-1 whose bench file is the fixture's CH1 and CH2.
 The tool calls still draw CH1 to CH3, so on the 2220 a CH3 draw meets the driver's
 refusals, and the oracle judges every message against the layout's channels; the
 panel draws only the layout's. Where a rule leans on CH3 as a channel outside every
@@ -333,7 +333,8 @@ CHANNEL_LISTS = st.lists(CHANNEL, min_size=1, max_size=3, unique=True)
 SETPOINTS = st.fixed_dictionaries(
     {}, optional={"volts": VOLTS, "amps": AMPS, "enabled": st.booleans()}
 )
-# The example bench's limits (only read: every App gets a state_dir of its own):
+# The fixture bench's limits (tests/fixtures/bench.toml; only read: every App gets
+# a state_dir of its own):
 # one channel above its limit refuses a whole configure, so half the calls draw each
 # channel's setpoints inside its own. The 2230's three: the 2220's bench file has
 # the same CH1 and CH2, and the draws name CH3 on both layouts.
@@ -1329,7 +1330,7 @@ class Bench(RuleBasedStateMachine):
         )
         config = load_bench(BENCH).model_copy(update={"state_dir": state_dir})
         if self.LAYOUT is LAYOUT_2220:
-            # The example bench file's CH1 and CH2, its supply otherwise unchanged.
+            # The fixture bench's CH1 and CH2, its supply otherwise unchanged.
             unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
             config = config.model_copy(update={"units": {UNIT: unit}})
         self.limits = config.units[UNIT].limits
@@ -3540,14 +3541,14 @@ class UncheckedClears:
 
 
 class NoApproval2220(UncheckedClears, NoApproval):
-    """NoApproval on a two-channel 2220-30-1, its bench file the example's CH1 and
+    """NoApproval on a two-channel 2220-30-1, its bench file the fixture's CH1 and
     CH2, on firmware the bench hasn't checked (``UncheckedClears``)."""
 
     LAYOUT = LAYOUT_2220
 
 
 class WithGrant2220(UncheckedClears, WithGrant):
-    """WithGrant on a two-channel 2220-30-1, its bench file the example's CH1 and
+    """WithGrant on a two-channel 2220-30-1, its bench file the fixture's CH1 and
     CH2: the same grant, CH1 up to 5 V and 0.5 A for 60 minutes, on firmware the
     bench hasn't checked (``UncheckedClears``)."""
 
