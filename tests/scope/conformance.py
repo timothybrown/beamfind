@@ -29,7 +29,8 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 - ``identity``: the simulated scope identifies as one of the family's rows.
 - ``setters_return_the_readback``: each setter writes the fields given, one write
   each and nothing else, and returns what the getter reads afterwards (the scope
-  rounds).
+  rounds). An edge setting goes with the type set to edge, since the scope may
+  have been left on another type.
 - ``optional_hooks_follow_their_flags``: an optional hook whose flag says it's
   absent raises ``Unsupported`` having sent nothing; one whose flag says it's there
   answers. The setup hooks and ``screen_image`` are staged for later tasks:
@@ -492,17 +493,25 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path, **_) -> 
 
         before_tr = await rig.call("trigger_get")
         assert isinstance(before_tr, TriggerSettings)
+        # The slope is the edge trigger's, so the type goes with it: the scope may
+        # have been left on another type.
         result_tr, writes = await rig.writes(
-            "trigger_set", TriggerChange(mode="normal", slope="falling")
+            "trigger_set", TriggerChange(type="edge", mode="normal", slope="falling")
         )
-        _one_write_a_field(writes, 2)
+        _one_write_a_field(writes, 3)
         after_tr = await rig.call("trigger_get")
         assert result_tr == after_tr
-        assert (after_tr.mode, after_tr.slope) == ("normal", "falling")
-        assert (
-            dataclasses.replace(after_tr, mode=before_tr.mode, slope=before_tr.slope)
-            == before_tr
+        assert (after_tr.type, after_tr.mode, after_tr.slope) == (
+            "edge",
+            "normal",
+            "falling",
         )
+        assert after_tr.holdoff_s == before_tr.holdoff_s
+        if before_tr.type == "edge":
+            assert (after_tr.source, after_tr.level_v) == (
+                before_tr.source,
+                before_tr.level_v,
+            )
 
         averages = family.capabilities.average_counts[0]
         result_acq, writes = await rig.writes(

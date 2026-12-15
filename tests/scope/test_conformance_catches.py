@@ -302,3 +302,14 @@ async def test_the_select_sweep_catches_each_missing_recheck(tmp_path, missing):
 
     with pytest.raises(AssertionError, match="CH1 went off"):
         await check(tmp_path, "waveform_read_preconditions", family=MissesOneRecheck)
+
+
+def video_sim(**options):
+    """The scope as its owner left it: on a video trigger."""
+    sim = make_sim(**options)
+    sim.turn("TRIGger:A:TYPe", "VIDeo")
+    return sim
+
+
+async def test_the_setter_check_passes_a_scope_left_on_video(tmp_path):
+    await check(tmp_path, "setters_return_the_readback", sim=video_sim)
