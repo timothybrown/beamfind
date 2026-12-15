@@ -540,7 +540,9 @@ class SequenceContext:
 
     @property
     def frozen_limit_units(self) -> tuple[UnitConfig, UnitConfig] | None:
-        """The previous and renamed unit configurations after a failed publish."""
+        """The previous and renamed unit configurations once this unit's bench-file
+        change was renamed but didn't finish, whether it failed before publication
+        or during it, if the running driver accepted the renamed one; else None."""
         return self._worker._frozen_limit_units()
 
     @property

@@ -14,10 +14,23 @@ App is built once, before the first is accepted (Design 5.1).
   ``drivers_dir`` (Design 6). The daemon passes the ``instruments`` folder beside
   the bench file, by default ``~/.config/beamfind/instruments/`` (Task 22);
   with None there are no drop-ins.
-- **start()** creates the state directory, the journal and the lease manager, reads
-  the journal's incomplete intents (for bench_status), builds and starts the workers,
+- **start()** creates the state directory and syncs its entry and its ancestors'
+  (an ancestor that can't be opened is skipped), creates the journal and the lease
+  manager, reads the journal's incomplete intents (for bench_status), compares the
+  loaded limits with ``limits-written.json``, builds and starts the workers,
   freezes the registry and queues each worker's initialization. It never waits for a
   device, so the tool list answers while units initialize.
+- **The limits record.** ``limits-written.json`` holds each unit's limits as
+  Beamfind last wrote them. At start-up a field the file loosened against it is a
+  standing "raised by hand" line in that unit's notices, until Beamfind next
+  changes that unit's limits. A file that is the newest unfinished limits change's
+  own (a crash between its rename and its record) is adopted for that unit only.
+- **Bench-file changes and the freeze.** ``commit_bench`` renames a unit's change
+  into the bench file and publishes it with ``swap_unit``, under the writer's lock.
+  Any failure once the rename has landed freezes the service (``frozen_reason``,
+  logged as an error, and a notice in bench_status and each unit's status): until
+  a restart, the workers run only reads, turn-offs and hand-backs, and a connect
+  installs only caps that tighten (``Keithley2230.on_connect``).
 - **stop()** sets ``draining`` first, so no new call starts, drains every worker at
   once, then waits for them together. ``unfinished`` then names each unit whose work
   didn't finish, with why, in words that say whether anything was journaled.
@@ -279,8 +292,11 @@ class App:
             raise
 
     def _open_state(self) -> None:
-        """The state directory, the journal, the leases and the incomplete intents;
-        file I/O, so start() runs it on a thread."""
+        """The state directory, made if missing, with its entry and those of its
+        ancestors synced (``benchfile._make_folder``: an ancestor that can't be
+        opened is skipped); the journal, the leases and the incomplete intents; and,
+        with a bench file, the limits record (``_open_limits_record``). File I/O,
+        so start() runs it on a thread."""
         state_dir = self.config.state_dir
         benchfile._make_folder(state_dir, sync_ancestors=True)
         if self._sim_state_dir is not None:
@@ -383,6 +399,19 @@ class App:
         for unit, policies in current.items():
             baseline[unit] = {}
             previous = raw.get(unit)
+            if not isinstance(previous, dict) and policies:
+                # A unit added since the record was written, or an entry that
+                # isn't a table: one line for the unit, and its limits recorded now.
+                baseline[unit] = dict(policies)
+                repaired = True
+                self.hand_raised.setdefault(unit, []).append(
+                    f"no limits are recorded for {unit} in {_LIMITS_WRITTEN} yet,"
+                    " so none were compared; they are recorded now"
+                    if previous is None
+                    else f"couldn't compare {_LIMITS_WRITTEN}: {unit}'s entry isn't"
+                    " a table of channels; its limits are recorded again now"
+                )
+                continue
             model = self.drivers[unit].limits_model
             for channel, policy in policies.items():
                 assert model is not None

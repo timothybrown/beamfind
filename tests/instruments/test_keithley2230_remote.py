@@ -1114,6 +1114,21 @@ async def test_a_replug_while_taken_back_connects_reading_only(make_rig):
     assert len(rig.takeovers) == 1
 
 
+async def test_a_frozen_replug_while_taken_back_still_says_it_was_only_read(
+    make_rig,
+):
+    """Opus review M3: while the service is frozen, a connect on a unit taken back
+    still only reads, and still says so: its caps weren't checked."""
+    rig = await taken_back_rig(make_rig)
+    rig.worker._bench_frozen = lambda: True
+    await unplugged(rig)
+    mark = len(rig.sim.received)
+    await rig.run(lambda ctx: None, writes=False)  # opens, identifies, connects
+    assert [m for m in rig.sent_since(mark) if is_write(m)] == []
+    [notice] = read_only_notice(rig)
+    assert "caps weren't checked" in notice
+
+
 async def test_a_write_refused_after_a_replug_while_taken_back_sends_nothing(
     make_rig,
 ):

@@ -1381,3 +1381,59 @@ async def test_status_says_the_service_is_frozen(
             assert not status.is_error, text(status)
             assert len(frozen(status.structured_content["notices"])) == 1
         assert {n: w.state.generation for n, w in app.workers.items()} == generations
+
+
+async def test_frozen_connect_reports_a_target_cap_it_couldnt_install(
+    tmp_path, session
+):
+    """Opus review M1: after a failure before publication, a frozen connect that
+    can't install the candidate's tighter cap on a live channel says so, and its
+    notice isn't withdrawn in the same connect against the running policy."""
+
+    def fail(op_id):
+        raise OSError("stopped before publication")
+
+    app = from_file(write_bench(tmp_path), on_rename=fail)
+    sim = app.sims["supply"]
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        candidate = edit_for(app, {"CH1": {"volts": 5.0}})
+        with pytest.raises(RenamedButUnfinished):
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", candidate, "lower"),
+            )
+        commands.panel_on(sim, "CH1")
+        sim.gone = True
+        sim.gone = False
+        result = await client.call_tool("supply_status", {})
+        assert not result.is_error, text(result)
+        ch1 = result.structured_content["channels"]["CH1"]
+        notices = result.structured_content["notices"]
+        assert sim.channels["CH1"].vlimit == 12.0  # not installed: CH1 is live
+        assert any("CH1 is on: its cap isn't installed" in n for n in notices), (
+            ch1["cap"],
+            ch1["vlimit"],
+            notices,
+        )
+
+
+async def test_a_unit_missing_from_the_record_gets_one_line(tmp_path):
+    """Opus review M4: a unit added to the bench file since the record was
+    written gets one line saying none of its limits are recorded yet, not a
+    "couldn't compare" line per channel; and it is recorded now."""
+    _, app = two_units(tmp_path)
+    recorded = {
+        ch: dict(app.drivers["supply"].policy(ch)) for ch in ("CH1", "CH2", "CH3")
+    }
+    record(limits_record(tmp_path), {"supply": recorded})
+    async with running(app):
+        assert not app.hand_raised.get("supply")
+        [line] = app.hand_raised["second"]
+        assert "no limits are recorded" in line and "couldn't compare" not in line
+        saved = json.loads(limits_record(tmp_path).read_text())
+        assert saved["second"] == {
+            ch: dict(app.drivers["second"].policy(ch)) for ch in ("CH1", "CH2", "CH3")
+        }

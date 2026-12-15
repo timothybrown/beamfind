@@ -468,11 +468,11 @@ MUTANTS = (
                 DRIVER,
                 (
                     "        if ctx.taken_back or not self._set_up(ctx):\n"
-                    "            self._take_stock_in_local(ctx, frozen=frozen)\n"
+                    "            self._take_stock_in_local(ctx)\n"
                 ),
                 (
                     "        if not self._set_up(ctx):\n"
-                    "            self._take_stock_in_local(ctx, frozen=frozen)\n"
+                    "            self._take_stock_in_local(ctx)\n"
                 ),
             ),
         ),

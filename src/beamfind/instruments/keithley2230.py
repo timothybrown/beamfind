@@ -1907,16 +1907,22 @@ class Keithley2230(Driver):
 
     def _clear_cap_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
         """Withdraw a cap notice when the policy stops asking for the cap or a
-        reading clears the condition it reports."""
+        reading clears the condition it reports. While the service is frozen, the
+        caps asked for and their bounds are the frozen connect's own targets
+        (``_connect_cap_targets``), so its notices are judged by what it tried to
+        install, not by the running policy."""
+        targets = self._connect_cap_targets(ctx) if ctx.bench_frozen else None
         for name, channel in snap["channels"].items():
-            if not self._managed(name):
+            managed = self._managed(name) if targets is None else name in targets
+            if not managed:
                 self._clear(ctx, f"cap-skipped:{name}")
                 self._clear(ctx, f"cap-kept:{name}")
                 continue
             cap, cap_on = channel["vlimit"], channel["vlimit_on"]
             if cap is None or cap_on is None:
                 continue
-            limit = cap_volts(self._limit(name)[0])
+            bound = self._limit(name)[0] if targets is None else targets[name]
+            limit = cap_volts(bound)
             if cap_on and cap <= limit:
                 self._clear(ctx, f"cap-skipped:{name}")
             if not (cap_on and cap < limit):
@@ -1993,8 +1999,12 @@ class Keithley2230(Driver):
         on, and the Output Recall note comes once per connection instead
         (``connection_notes``).
 
-        After an unfinished bench-file rename, only the renamed policy's managed
-        caps are installed, bounded by any caps the previous policy also managed.
+        While the service is frozen, the caps it installs are
+        ``_connect_cap_targets``: after this unit's bench-file change was renamed
+        but didn't finish, the renamed policy's managed caps, each no looser than
+        the previous policy's where that managed the channel too; after a refused
+        swap, or when another unit's change froze the service, the running
+        policy's. A cap is never turned off or loosened while frozen.
 
         It fails only on a transport fault (ruling R36(a)): the worker refuses every
         call that writes while on_connect fails, supply_output_off included. So a
@@ -2012,9 +2022,8 @@ class Keithley2230(Driver):
         write, past the reclaim, and a reconnect in between makes it again.
         """
         self._clear(ctx, "connect")
-        frozen = ctx.bench_frozen
         if ctx.taken_back or not self._set_up(ctx):
-            self._take_stock_in_local(ctx, frozen=frozen)
+            self._take_stock_in_local(ctx)
 
     def _set_up(self, ctx: SequenceContext) -> bool:
         """on_connect's set-up (its docstring). Returns False when its takeover check
@@ -2073,7 +2082,11 @@ class Keithley2230(Driver):
         return True
 
     def _connect_cap_targets(self, ctx: SequenceContext) -> dict[str, float]:
-        """The renamed policy's managed caps, no looser than the previous ones."""
+        """The caps a connect installs, by channel, with their bounds: the running
+        policy's managed caps; or, once this unit's bench-file change was renamed
+        but didn't finish and the running driver accepted the renamed policy, that
+        policy's managed caps, each no looser than the previous policy's where that
+        managed the channel too."""
         units = ctx.frozen_limit_units
         if units is None:
             return {
@@ -2094,7 +2107,7 @@ class Keithley2230(Driver):
             targets[name] = bound
         return targets
 
-    def _take_stock_in_local(self, ctx: SequenceContext, *, frozen: bool) -> None:
+    def _take_stock_in_local(self, ctx: SequenceContext) -> None:
         """on_connect on a unit the user took back (final review F13, backlog 3): it
         reads only what the 2230 answers in local mode (Task 30's local-queries run,
         bench 2026-12-11 16:17Z) and sets nothing, so the panel stays the user's.
@@ -2111,10 +2124,9 @@ class Keithley2230(Driver):
                 self._read_settings(ctx, master, snap["channels"][selected], selected)
         finally:
             self._store(ctx, snap)
-        if frozen:
-            return
-        # This notice stands until the next on_connect, including one in
-        # bench_reclaim. The takeover's own notice says whether reclaim is needed.
+        # Frozen or not, the caps weren't checked. This notice stands until the
+        # next on_connect, including one in bench_reclaim. The takeover's own
+        # notice says whether reclaim is needed.
         self._condition(
             ctx,
             "connect",
