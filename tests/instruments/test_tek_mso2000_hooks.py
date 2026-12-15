@@ -92,7 +92,12 @@ def waveform_queries(messages: list[str]) -> list[str]:
 @pytest.mark.parametrize("check", list(CHECKS))
 async def test_conformance(check, tmp_path):
     await run_conformance(
-        FAMILY, make_sim, tmp_path=tmp_path, only=check, channel_off=channel_off
+        FAMILY,
+        make_sim,
+        tmp_path=tmp_path,
+        only=check,
+        channel_off=channel_off,
+        error_read=ERROR_READ,
     )
 
 

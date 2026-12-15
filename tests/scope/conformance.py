@@ -1,6 +1,7 @@
 """The scope class's conformance suite (design 13), written once for every family.
 
-``run_conformance(family, make_sim, tmp_path=..., only=..., channel_off=...)`` runs
+``run_conformance(family, make_sim, tmp_path=..., only=..., channel_off=...,
+error_read=...)`` runs
 the class's contract against ``family`` driving its own simulator, as the server
 runs it: a real ``InstrumentWorker`` over a ``UsbtmcTransport`` reading blind,
 around a ``SimKernelPort`` and the family's simulated device, all on one fake
@@ -9,14 +10,23 @@ clock. A family's test module runs each check as its own test::
     @pytest.mark.parametrize("check", CHECKS)
     async def test_conformance(check, tmp_path):
         await run_conformance(
-            MyFamily, make_sim, tmp_path=tmp_path, only=check, channel_off=off
+            MyFamily,
+            make_sim,
+            tmp_path=tmp_path,
+            only=check,
+            channel_off=off,
+            error_read=("*ESR?", "ALLEv?"),
         )
 
 ``make_sim(clock=..., serial=...)`` builds the family's simulated device on that
 clock, answering ``*IDN?`` with that serial; the family's ``on_connect`` sets it
 up as each connection opens.
-``channel_off(device, ch)`` turns a channel off at that device's front panel. Run
-without ``only``, a check that skips ends only itself.
+``channel_off(device, ch)`` turns a channel off at that device's front panel.
+``error_read`` is the family's error read as its error model sends it (the
+messages of ``collect_errors``, which the worker sends after every call's hook,
+empty for ``error_model`` ``"none"``): a call's whole traffic is checked against
+the hook's own messages and exactly these. Run without ``only``, a check that
+skips ends only itself.
 
 What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 
@@ -121,7 +131,7 @@ import asyncio
 import dataclasses
 import itertools
 import math
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
@@ -415,14 +425,6 @@ class ScopeRig:
             return await self.run(sequence)
         finally:
             self.traffic = self.received[start:]
-
-    async def worker_tail(self) -> list[str]:
-        """What the worker sends after a sequence that sends nothing: the
-        family's error read, which follows each ``call``'s hook. (Reading it
-        empties what it reads.)"""
-        start = len(self.received)
-        await self.run(lambda ctx: None, writes=False)
-        return self.received[start:]
 
     async def counted(self, hook: str, *args: Any) -> tuple[Any, list[str]]:
         """``hook``'s result and the messages it sent, counted inside its sequence
@@ -780,7 +782,13 @@ async def check_readbacks_never_invent_values(family, make_sim, tmp_path, **_) -
 
 
 async def check_waveform_read_preconditions(
-    family, make_sim, tmp_path, *, channel_off: ChannelOff, **_
+    family,
+    make_sim,
+    tmp_path,
+    *,
+    channel_off: ChannelOff,
+    error_read: Sequence[str],
+    **_,
 ) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         names = channels(rig)
@@ -793,8 +801,10 @@ async def check_waveform_read_preconditions(
         with pytest.raises(ToolError):
             await rig.call("waveform_read", beyond, width=1)
         assert rig.sent == [], "nothing is sent for a channel it lacks"
-        # The whole call: nothing but the worker's error read after it.
-        assert rig.traffic == await rig.worker_tail()
+        # The whole call: nothing but the family's error read after it.
+        assert rig.traffic == [*error_read], (
+            f"the call sent {rig.traffic}, not only the error read {error_read}"
+        )
         # Width 3 with the channel on and a record to read, so nothing else
         # refuses it.
         await _a_record(rig, ch)
@@ -806,11 +816,11 @@ async def check_waveform_read_preconditions(
             raise AssertionError(f"width 3 was taken for {ch}, which is on")
         assert rig.health is Health.OK
         assert await rig.call("channel_get", ch) != ChannelSettings()
-        await _check_the_channel_going_off(rig, ch, channel_off)
+        await _check_the_channel_going_off(rig, ch, channel_off, error_read)
 
 
 async def _check_the_channel_going_off(
-    rig: ScopeRig, ch: str, channel_off: ChannelOff
+    rig: ScopeRig, ch: str, channel_off: ChannelOff, error_read: Sequence[str]
 ) -> None:
     """The panel stays live, so the channel can go off at any moment during a
     transfer, and a query about an off channel's record can go unanswered. So the
@@ -827,7 +837,10 @@ async def _check_the_channel_going_off(
     await rig.call("waveform_read", ch, width=1)
     sent = rig.sent
     traffic = rig.traffic
-    assert traffic == sent + await rig.worker_tail()  # the hook's, then the read
+    assert traffic == [*sent, *error_read], (
+        f"the call sent {traffic}, not the hook's {sent} and then the error read"
+        f" {error_read}"
+    )
     for k, message in enumerate(sent[:-1]):
         if message in on_check:
             continue
@@ -1099,19 +1112,29 @@ async def run_conformance(
     tmp_path: Path,
     only: str | None = None,
     channel_off: ChannelOff,
+    error_read: Sequence[str],
 ) -> None:
     """Run the class's checks (``CHECKS``), or only the one named, against
     ``family`` on the devices ``make_sim`` builds; ``channel_off(device, ch)``
-    turns a channel off at the simulated device's front panel. Each check's state
+    turns a channel off at the simulated device's front panel, and ``error_read``
+    is the family's error read (the module docstring). Each check's state
     stays under ``tmp_path``. A check that skips (a staged hook) ends only itself:
     the rest still run, and the skips are reported together once they have."""
     if only is not None:
-        await CHECKS[only](family, make_sim, tmp_path, channel_off=channel_off)
+        await CHECKS[only](
+            family, make_sim, tmp_path, channel_off=channel_off, error_read=error_read
+        )
         return
     skipped = []
     for name in list(CHECKS):
         try:
-            await CHECKS[name](family, make_sim, tmp_path, channel_off=channel_off)
+            await CHECKS[name](
+                family,
+                make_sim,
+                tmp_path,
+                channel_off=channel_off,
+                error_read=error_read,
+            )
         except pytest.skip.Exception as e:
             skipped.append(f"{name}: {e.msg}")
     if skipped:

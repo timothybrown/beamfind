@@ -33,6 +33,10 @@ def make_sim(*, clock, serial, **options):
     return sim
 
 
+# The Tek family's error read (collect_errors), after every call's hook.
+ERROR_READ = ("*ESR?", "ALLEv?")
+
+
 def channel_off(sim, ch: str) -> None:
     """Turn ``ch`` off at the simulated scope's front panel."""
     sim.turn(f"SELect:{ch}", "OFF")
@@ -55,7 +59,11 @@ async def test_a_staged_skip_ends_only_its_own_check(tmp_path, monkeypatch):
         monkeypatch.setitem(CHECKS, name, stand_in(name))
     with pytest.raises(pytest.skip.Exception, match="setups: staged"):
         await run_conformance(
-            TekMSO2000Family, make_sim, tmp_path=tmp_path, channel_off=channel_off
+            TekMSO2000Family,
+            make_sim,
+            tmp_path=tmp_path,
+            channel_off=channel_off,
+            error_read=ERROR_READ,
         )
     assert ran == list(CHECKS)
 
@@ -186,7 +194,12 @@ async def test_the_check_fails_a_family_that_breaks_it(
     # Each fails at the assertion meant for it, not somewhere on the way.
     with pytest.raises(AssertionError) as failure:
         await run_conformance(
-            family, make_sim, tmp_path=tmp_path, only=check, channel_off=channel_off
+            family,
+            make_sim,
+            tmp_path=tmp_path,
+            only=check,
+            channel_off=channel_off,
+            error_read=ERROR_READ,
         )
     assert message in str(failure.value)
 
@@ -200,6 +213,7 @@ async def test_the_sound_family_passes_every_check(tmp_path, check):
         tmp_path=tmp_path,
         only=check,
         channel_off=channel_off,
+        error_read=ERROR_READ,
     )
 
 
@@ -208,7 +222,12 @@ async def test_the_sound_family_passes_every_check(tmp_path, check):
 
 async def check(tmp_path, name, *, family=TekMSO2000Family, sim=make_sim):
     await run_conformance(
-        family, sim, tmp_path=tmp_path, only=name, channel_off=channel_off
+        family,
+        sim,
+        tmp_path=tmp_path,
+        only=name,
+        channel_off=channel_off,
+        error_read=ERROR_READ,
     )
 
 
@@ -564,3 +583,19 @@ async def test_the_width_check_reads_an_on_channel(tmp_path):
     # Width 3 is refused for itself, not because the channel happened to be off.
     with pytest.raises(AssertionError, match="width 3"):
         await check(tmp_path, "waveform_read_preconditions", family=TakesWidthThree)
+
+
+class ExtraErrorQuery(TekMSO2000Family):
+    """Sends one query more after its error read: traffic no call asked for."""
+
+    def collect_errors(self, ctx):
+        found = super().collect_errors(ctx)
+        ctx.query("common.idn")
+        return found
+
+
+async def test_the_traffic_checks_catch_an_extra_query_after_the_error_read(tmp_path):
+    # The family declares its error read (*ESR?, ALLEv?), and the whole call is
+    # checked against it, not against what another call happened to send.
+    with pytest.raises(AssertionError, match="error read"):
+        await check(tmp_path, "waveform_read_preconditions", family=ExtraErrorQuery)
