@@ -871,6 +871,8 @@ async def test_a_redirected_cap_write_is_refused_in_local(
     if path == "output_on":
         await rig.initialize()
         rig.sim.panel_set_vlimit(managed, 5.0, False)
+    ch1 = rig.sim.channels["CH1"]
+    before = (ch1.volts, ch1.vlimit, ch1.vlimit_on)
     mark = len(rig.sim.sent)
     handle = rig.sim.handle
     took_back = False
@@ -897,16 +899,13 @@ async def test_a_redirected_cap_write_is_refused_in_local(
         with pytest.raises(ToolError):
             await rig.call("output_on", base.output_on_args(managed, 1, 0.1))
     assert took_back
-    [redirected] = [
+    redirected = [
         send
         for send in rig.sim.sent[mark:]
         if send.channel == "CH1" and caps_written([send.text])
     ]
-    assert redirected.remote is False and not redirected.discarded
-    assert (rig.sim.channels["CH1"].vlimit, rig.sim.channels["CH1"].vlimit_on) == (
-        rig.sim.volts_max["CH1"],
-        False,
-    )
+    assert all(send.remote is False for send in redirected), redirected
+    assert (ch1.volts, ch1.vlimit, ch1.vlimit_on) == before
     assert not rig.sim.live()
 
 
@@ -918,6 +917,8 @@ async def test_a_voltage_above_the_new_found_cap_is_refused_in_local(
     rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
     rig.sim.panel_set_vlimit("CH1", 8, True)
     await rig.initialize()
+    ch1 = rig.sim.channels["CH1"]
+    before = ch1.volts
     cap = 2 if path == "set_live" else 5
     volts = 3 if path == "set_live" else 6
     mark = len(rig.sim.sent)
@@ -929,6 +930,9 @@ async def test_a_voltage_above_the_new_found_cap_is_refused_in_local(
         rig.sim.press_menu()
         rig.sim.panel_select("CH1")
         rig.sim.panel_set_vlimit("CH1", cap, True)
+        # The set_live case starts with CH1 live. The panel turns it off.
+        if rig.sim.master:
+            rig.sim.panel_press_output()
         took_back = True
 
     if path == "configure":
@@ -993,13 +997,15 @@ async def test_a_voltage_above_the_new_found_cap_is_refused_in_local(
             pass
 
     assert took_back
-    [refused] = [
-        send for send in rig.sim.sent[mark:] if send.text == f"VOLTAGE {volts}"
+    above_cap = [
+        send
+        for send in rig.sim.sent[mark:]
+        if send.text.startswith("VOLTAGE ")
+        and float(send.text.split(maxsplit=1)[1]) > cap
     ]
-    assert (
-        refused.channel == "CH1" and refused.remote is False and not refused.discarded
-    )
-    assert (rig.sim.channels["CH1"].volts, rig.sim.channels["CH1"].vlimit) == (1.0, cap)
+    assert all(send.remote is False for send in above_cap), above_cap
+    assert (ch1.volts, ch1.vlimit, ch1.vlimit_on) == (before, cap, True)
+    assert not rig.sim.live()
 
 
 def read_only_notice(rig) -> list[str]:

@@ -2400,7 +2400,7 @@ SETTLED_BY = {
     ),
     "A channel that went live with its timer off": None,
     "A VOLTage (or APPLy)": None,
-    "With refuse_cap_below_setpoint enabled": None,
+    "Does the 2230 accept VOLTage:LIMit below": None,
     "Ranges:": None,
     "Only plain NRf numbers": None,
     "Argument errors:": None,

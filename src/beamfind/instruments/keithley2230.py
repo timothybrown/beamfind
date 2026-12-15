@@ -572,7 +572,10 @@ class ChannelStatus(BaseModel):
     vlimit: float | None = Field(description="The supply's own voltage cap")
     vlimit_on: bool | None = Field(description="Whether that cap is active")
     cap: Literal["managed", "found, not managed by Beamfind", "off", "unread"] = Field(
-        description="The cap's readback and whether the bench file asks Beamfind to install it"
+        description=(
+            '"managed" means the bench file asks for the cap. See vlimit and'
+            " vlimit_on for the supply's cap value and whether it is in force."
+        )
     )
     timer_on: bool | None
     timer_s: float | None

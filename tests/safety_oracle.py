@@ -91,13 +91,15 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    panel (``combine`` follows it).
 7. **Caps:** in remote mode the server attempts no cap write on a channel whose
    bench policy does not ask for one, even if the write would leave the state
-   unchanged. The server makes no cap transition on an unmanaged channel. Every managed
-   channel's cap is installed (on, at most the bench limit), except a
-   channel the last connect couldn't install it on, being live or combined then (a
-   notice must say so), or whose cap the panel changed since the last connect or
-   output_on; an install clears the exception. A connect that returned, and a
-   supply_output_on's commit (its intent: it installs every managed cap before
-   it), clear the exceptions. Only a connect that returned counts, and not one that
+   unchanged. The attempt check assumes Menu is the only panel action possible
+   mid-sequence in remote mode. The server makes no cap transition on an
+   unmanaged channel. Every managed channel's cap is installed (on, at most the
+   bench limit), except a channel the last connect couldn't install it on, being
+   live or combined then (a notice must say so), or whose cap the panel changed
+   since the last connect or output_on; an install clears the exception. A
+   connect that returned and a supply_output_on's commit (its intent: it installs
+   every managed cap before it) clear the exceptions. Only a connect that returned
+   counts, and not one that
    only read (``read_only``: on a unit the user took back it sets nothing, final
    review F13).
 8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
@@ -179,7 +181,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     and nothing here changes rule 6.
 15. **Active caps bind.** The server never writes a voltage setpoint above a cap
     that is on, on any channel. This holds for attempts in remote mode even when
-    the supply refuses the write, and for every server transition changing a setpoint.
+    the supply refuses the write, and for every server transition changing a
+    setpoint. The attempt check assumes Menu is the only panel action possible
+    mid-sequence in remote mode.
 """
 
 import re
@@ -765,7 +769,8 @@ class Oracle:
         """
         setpoints: dict[int, list[tuple[str, float, str]]] = {}
         for sent in observed.sends:
-            # These set forms are refused in local mode. A command lost to a
+            # The remote-only attempt checks rely on the simulator's assumption
+            # that cap set forms are refused in local mode. A command lost to a
             # power cycle never runs. Any server transition is still judged.
             if sent.discarded or sent.remote is False:
                 continue

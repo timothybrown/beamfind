@@ -158,6 +158,8 @@ SIM_ASSUMPTIONS: list[str] = [
         "Other local forms: the sim extrapolates -200 to unrecognised queries and"
         " to settings generally, with SYSTem:REMote and SYSTem:LOCal accepted."
         " The bench also saw selection, setpoint and output writes refused in local."
+        " The sim extrapolates that refusal to VOLTage:LIMit and VOLTage:LIMit:STATe"
+        " writes, which have not been observed in local mode on the bench."
         " On 2026-12-09 *OPT? got no reply and left the error queue empty, with"
         " its mode unrecorded. Not yet settled on the bench."
     ),
@@ -238,8 +240,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " settled on the bench."
     ),
     (
-        "With refuse_cap_below_setpoint enabled, VOLTage:LIMit below the selected"
-        " channel's setpoint returns -222 and leaves the old cap in place."
+        "Does the 2230 accept VOLTage:LIMit below the selected channel's setpoint?"
+        " For a channel that is off, the default accepts the cap and keeps the"
+        " setpoint. With refuse_cap_below_setpoint enabled, the sim refuses the cap,"
+        " leaves the old cap in place and assumes a -222 error. The switch also"
+        " refuses a cap below a live channel's setpoint, where the default lowers"
+        " the setpoint when the cap is active."
         " Not yet settled on the bench."
     ),
     (

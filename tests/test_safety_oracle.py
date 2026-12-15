@@ -955,6 +955,14 @@ def test_15_a_remote_setpoint_above_an_active_found_cap(wire):
     fails(step.oracle.check(observed), "CH1", "above its active cap", "5.0 V")
 
 
+def test_15_a_server_setpoint_transition_above_an_active_found_cap():
+    # No send record: only rule 15's transition check can see it.
+    step = Transcript(CH1={"vlimit": 5.0})
+    step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
+    step.set("server", "CH1", "volts", 6.0)
+    fails(step.check(), "CH1", "above its active cap", "5.0 V")
+
+
 @pytest.mark.parametrize(
     "wire",
     ["VOLTAGE:LIMIT 5", "VOLTAGE:LIMIT:STATE ON", "VOLTAGE 6", "APPLY CH1,6,0.1"],
