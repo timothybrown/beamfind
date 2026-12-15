@@ -11,7 +11,8 @@ App is built once, before the first is accepted (Design 5.1).
   predicate its driver can't establish, two tools with one name, or drivers whose
   paragraphs would take the server's instructions to Claude Code's cut
   (``server.check_instructions``, Task 8) raise ``ConfigError``: the service doesn't
-  start.
+  start. A driver's paragraph over its budget on a bench whose instructions fit is
+  a logged warning and a start-up notice instead (Task 13b's fix round 3).
 - **Drivers** are the package's, the entry points', and the drop-in files in
   ``drivers_dir`` (Design 6). The daemon passes the ``instruments`` folder beside
   the bench file, by default ``~/.config/beamfind/instruments/`` (Task 22);
@@ -275,7 +276,11 @@ class App:
             self.registry.add(spec)
         from beamfind.server import check_instructions  # server imports this module
 
-        check_instructions({name: type(d) for name, d in self.drivers.items()})
+        for warning in check_instructions(
+            {name: type(d) for name, d in self.drivers.items()}
+        ):
+            log.warning("%s", warning)
+            self.notices.append(warning)
 
     def _simulator(
         self,

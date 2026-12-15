@@ -18,6 +18,8 @@ import asyncio
 import base64
 import contextvars
 import dataclasses
+import json
+import logging
 import math
 import re
 import threading
@@ -2155,11 +2157,14 @@ def test_a_bench_whose_instructions_would_be_cut_fails_the_app(tmp_path):
     App(config, drivers_dir=folder)
 
 
-def test_a_drop_in_paragraph_over_its_budget_fails_the_app(tmp_path):
-    """Task 13b's fix round: a configured driver whose paragraph, stripped, is over
-    INSTRUCTIONS_PARAGRAPH_LIMIT fails the App, even when the joined text would
-    fit under Claude Code's cut, naming the class and the length. At the limit
-    after stripping it builds."""
+async def test_a_drop_in_paragraph_over_its_budget_is_a_notice(
+    tmp_path, caplog, session
+):
+    """Task 13b's fix round 3: a configured driver whose paragraph, stripped, is over
+    INSTRUCTIONS_PARAGRAPH_LIMIT, on a bench whose joined text still fits under
+    Claude Code's cut, doesn't stop the service (bench_safe stays reachable): it is
+    a start-up notice in bench_status and a logged warning, naming the class, its
+    model, its length and the limit. At the limit after stripping there is none."""
     folder = tmp_path / "instruments"
     folder.mkdir()
     over = " " + "x" * (INSTRUCTIONS_PARAGRAPH_LIMIT + 1) + " "
@@ -2171,16 +2176,25 @@ def test_a_drop_in_paragraph_over_its_budget_fails_the_app(tmp_path):
         state_dir=tmp_path / "state",
     )
     assert len(instructions_for([Keithley2230])) + len(over) < INSTRUCTIONS_LIMIT
-    with pytest.raises(ConfigError) as caught:
-        App(config, drivers_dir=folder)
-    message = str(caught.value)
-    assert "Bench2230 (dropin2230)" in message, message
-    assert "601 characters" in message and "at most 600" in message, message
+    sentence = (
+        "Bench2230 (dropin2230)'s instructions_paragraph is 601 characters, and each"
+        " family's is at most 600"
+    )
+    with caplog.at_level(logging.WARNING, logger="beamfind.app"):
+        built = App(config, drivers_dir=folder, simulate=True)
+    assert any(sentence in notice for notice in built.notices), built.notices
+    assert sentence in caplog.text
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode="legacy") as c:
+            status = await c.call_tool("bench_status", {})
+    assert not status.is_error
+    assert sentence in json.dumps(status.structured_content)
     at_limit = " " + "x" * INSTRUCTIONS_PARAGRAPH_LIMIT + " "
     (folder / "bench2230.py").write_text(
         DROP_IN_2230 + f"    instructions_paragraph = {at_limit!r}\n"
     )
-    App(config, drivers_dir=folder)
+    assert App(config, drivers_dir=folder).notices == []
 
 
 def test_a_bench_over_both_budgets_names_the_overlong_class(tmp_path):

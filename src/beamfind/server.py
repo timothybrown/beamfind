@@ -168,20 +168,20 @@ TRIM_PARAGRAPH = (
 )
 
 
-def check_instructions(units: Mapping[str, type[Driver]]) -> None:
+def check_instructions(units: Mapping[str, type[Driver]]) -> list[str]:
     """Raise ConfigError if the instructions for a bench whose units use these
     drivers (unit name -> driver class, in the bench file's order) would be
     ``INSTRUCTIONS_LIMIT`` characters or more, giving the total, the neutral text's
-    length and each driver's paragraph's; or, if they fit, if a driver's paragraph,
-    stripped, is over ``INSTRUCTIONS_PARAGRAPH_LIMIT``, naming the class and its
-    length (Task 13b's fix round: a drop-in is held to the budget too). A refusal
-    for the total names any such paragraph too."""
+    length and each driver's paragraph's, and naming any paragraph over
+    ``INSTRUCTIONS_PARAGRAPH_LIMIT``. If they fit, return a warning for each such
+    paragraph, naming its class, model and length, for the App to log and report
+    as a start-up notice: the budget is held by the tests, and refusing a bench
+    whose instructions fit would only make bench_safe unreachable (Task 13b's fix
+    round 3)."""
     text = instructions_for(units.values())
     overlong = _overlong(units.values())
     if len(text) < INSTRUCTIONS_LIMIT:
-        if overlong:
-            raise ConfigError(f"{'; '.join(overlong)}: {TRIM_PARAGRAPH}")
-        return
+        return [f"{sentence}: {TRIM_PARAGRAPH}" for sentence in overlong]
     names: dict[type[Driver], list[str]] = {}
     for unit, driver in units.items():
         names.setdefault(driver, []).append(unit)
