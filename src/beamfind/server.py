@@ -100,6 +100,10 @@ operation.
 
 - Reserve before multi-step work: bench_reserve holds the units you need, so another \
 session can't change them between your calls; bench_release gives them back.
+- Taken back: when the user takes a unit back at its panel while a session holds it, \
+or the service has lost track of its leases, the unit's lease ends and writes to it \
+are refused until the user approves bench_reclaim; turning outputs off still works. \
+Don't reserve or reclaim to get around it.
 - Start a stimulus and confirm it (read it back with the unit's status tool) before \
 capturing or measuring what it does.
 - Approval: tools that can energize or overwrite something are marked, and Claude \

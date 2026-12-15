@@ -544,21 +544,37 @@ def test_instructions_cover_the_working_rules():
 
 
 def test_instructions_cover_remote_mode():
-    """Task 32: REM, bench_release handing the panel back, and bench_reclaim, in the
-    paragraph of the supply's driver, the one family with a remote mode (Task 8)."""
+    """Task 32: REM and bench_release handing the panel back, in the paragraph of
+    the supply's driver, the one family with a remote mode (Task 8); its local key
+    takes the unit back, which the neutral text's rule covers."""
     paragraph = Keithley2230.instructions_paragraph
     assert len(instructions_for([Keithley2230])) < 4096
-    for words in ("bench_reclaim", "bench_release", "REM"):
+    for words in ("bench_release", "REM"):
         assert words in paragraph, words
     assert (
         "- Remote mode: while a session holds a unit (bench_reserve, or the 3 minutes"
         " after its last write) it stays in remote mode, so its panel shows REM and"
         " only its local key works; bench_release when you're done hands the panel"
-        " back. If the user presses that key while it is held, they have taken the"
-        " panel back: its lease ends and writes are refused until the user approves"
-        " bench_reclaim; turning outputs off still works. Don't reserve or reclaim to"
-        " get around it.\n"
+        " back. Pressing that key while the unit is held takes it back (see Taken"
+        " back, above).\n"
     ) in paragraph
+    assert "bench_reclaim" not in paragraph  # the neutral rule's
+
+
+def test_the_takeover_rule_is_instrument_neutral():
+    """Every unit can be taken back (at its panel, or each one when the service has
+    lost track of its leases: final review F14), so the rule for a unit taken back
+    is in the neutral text, and a bench whose drivers add nothing has it too (Task
+    8's fix round)."""
+    rule = (
+        "- Taken back: when the user takes a unit back at its panel while a session"
+        " holds it, or the service has lost track of its leases, the unit's lease"
+        " ends and writes to it are refused until the user approves bench_reclaim;"
+        " turning outputs off still works. Don't reserve or reclaim to get around"
+        " it.\n"
+    )
+    assert rule in INSTRUCTIONS
+    assert rule in instructions_for([Unwritten])
 
 
 async def test_server_identifies_itself(app, session):
