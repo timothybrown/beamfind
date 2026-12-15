@@ -15,6 +15,7 @@ import asyncio
 import errno
 import os
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from beamfind.config import load_bench
 from beamfind.instruments.base import Driver, ModelRow, ToolError, check_driver
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal
+from beamfind.leases import UNUSABLE_FILE
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
 from beamfind.transports.discovery import DiscoveryError, SysfsUsb, find_usbtmc
@@ -35,10 +37,13 @@ from beamfind.workers import (
     REENUMERATION_NEXT_STEP,
     REENUMERATION_POLL_S,
     REENUMERATION_WAIT_S,
+    TAKEN_BACK,
+    TREATED_AS_TAKEN_BACK,
     Authority,
     Health,
     InstrumentWorker,
     Priority,
+    Refused,
     UnitUnavailable,
 )
 
@@ -56,6 +61,7 @@ class ScopeDouble(FakeDriver):
     re-enumeration and re-authorizes its device once per quarantine. Its recover,
     like the scope's, quarantines with no I/O; it reads ``*IDN?`` to identify."""
 
+    output_bearing = False
     quarantine_exit = "reenumeration"
     reauthorize_on_quarantine = True
     quarantine_next_step: str | None = NEXT_STEP
@@ -634,6 +640,38 @@ async def test_output_units_unchanged(make_rig):
     with pytest.raises(UnitUnavailable, match="call bench_safe"):
         await rig.run(query("source.voltage"))
     assert rig.since(mark, "open") == []
+
+
+@pytest.mark.parametrize("outputs", [False, True], ids=["none", "the 2230's"])
+async def test_non_output_unit_texts_skip_outputs(make_rig, outputs):
+    """Task 8: a unit without outputs has none to turn off, so neither the refusal
+    of a write after a failed on_connect nor a takeover's notice speaks of outputs
+    or bench_safe. A unit with outputs (the 2230's double) still says that turning
+    them off works (the turn-off rule)."""
+    rig = make_rig(driver=FakeDriver(idn_query="common.idn") if outputs else None)
+
+    def fails(ctx):
+        raise ValueError("the set-up didn't read back")
+
+    rig.driver.hooks["on_connect"] = fails
+    await rig.initialize()  # a read: it goes on with a note
+    with pytest.raises(Refused, match="read back") as refused:
+        await rig.run(lambda ctx: None, writes=True)
+    texts = {"refusal": refused.value.reason}
+    state = rig.worker.state
+    rig.worker.mark_taken_back(time.time())
+    [texts["takeover"]] = [n for n in state.notices if n.startswith(TAKEN_BACK)]
+    rig.worker.mark_taken_back(time.time(), why=UNUSABLE_FILE)
+    [texts["lease file"]] = [
+        n for n in state.notices if n.startswith(TREATED_AS_TAKEN_BACK)
+    ]
+    for where, text in texts.items():
+        if outputs:
+            assert "bench_safe" in text and "off" in text, where
+        else:
+            assert "bench_safe" not in text, where
+            assert "output" not in text.lower(), where
+    assert "bench_reclaim" in texts["takeover"] and "refused" in texts["lease file"]
 
 
 # Other paths into and out of the incident

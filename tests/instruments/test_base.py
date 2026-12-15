@@ -1441,6 +1441,8 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("untested_sentence", None),
         ("checked_text", ""),
         ("checked_text", 2230),
+        ("instructions_paragraph", None),
+        ("instructions_paragraph", ["- a rule"]),
     ],
 )
 def test_class_attributes_are_checked(attribute, value):

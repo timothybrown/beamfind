@@ -36,7 +36,9 @@ rendered (``catalog.scpi.render``), never the text as typed.
   because the supply answers only a few queries in local mode and its catalog's
   queries were verified in remote (ruling R33, provisionally under owner question
   O1). Every framed supply sequence sends ``*CLS``, which clears its status event
-  registers and error queue (ruling R35); the tools' descriptions say so. Inside
+  registers and error queue (ruling R35): the tools' descriptions say that a
+  unit's framing may, and the supply's paragraph of the server's instructions
+  says that its does (Task 8: the descriptions name no instrument). Inside
   that framing, just before the query, the driver may refuse it from what the
   framing read (``before_query``): the 2230 and 2220 refuse a query naming channel
   2 unless the framing's INSTRUMENT:COMBINE? read NONE in remote, with no sign of
@@ -281,7 +283,7 @@ def _unit(app: App, name: str) -> str:
 
 # A unit name (Global Constraints), checked before the server's lease check sees it.
 UNIT_PATTERN = f"^{UNIT_NAME.pattern}$"
-UNIT_DESCRIPTION = "The unit, as bench_status names it, such as supply"
+UNIT_DESCRIPTION = "The unit, as bench_status names it"
 
 
 class SearchArgs(ToolInput):
@@ -310,8 +312,8 @@ class CommandArgs(ToolInput):
     command: str = Field(
         max_length=COMMAND_MAX,
         description=(
-            "One command, as the catalog spells it (short or long form, such as"
-            " 'VOLT 5' or 'MEAS:VOLT? CH1'): printable ASCII, no ';', and no '\"'"
+            "One command, as the unit's catalog spells it (short or long form, as"
+            " command_search's pattern shows): printable ASCII, no ';', and no '\"'"
             " inside a string"
         ),
     )
@@ -731,10 +733,13 @@ def _named_unit(args: BaseModel) -> list[str]:
     return [unit] if isinstance(unit, str) else []
 
 
-_CLEARS = (
-    " On a Keithley 2220/2230, like every supply tool that writes, it clears the"
-    " status event registers and error queue (*CLS); errors already queued are"
-    " reported as found before this call."
+# What every direct command's description ends with: each family's own rules are in
+# its driver's paragraph of the server's instructions (Task 8).
+_FRAMED = (
+    " It goes out inside the unit's framing, as its driver's own calls do; on some"
+    " instruments that clears the status event registers and error queue (*CLS), and"
+    " errors already queued are then reported as found before this call. The"
+    " server's instructions give each instrument's own rules."
 )
 
 DESCRIPTIONS = {
@@ -755,32 +760,26 @@ DESCRIPTIONS = {
         "Send one query from a unit's catalog and return its reply and the"
         " instrument's errors; it changes no setting. Only executable PASSIVE query"
         " forms (command_search shows each form's status), one per call, in printable"
-        " ASCII. On a Keithley 2220/2230 the query goes out in remote mode: it briefly"
-        " enters remote and hands the panel back as it was, with its channel"
-        " selection, which clears the supply's status event registers and error queue"
-        " (*CLS); errors already queued are reported as found before this call."
+        " ASCII." + _FRAMED
     ),
     "command_set": (
-        "Send one CONFIGURE command from a unit's catalog, such as 'VOLT 5',"
-        " 'APPL CH2,5,0.1' or 'DISP:TEXT \"hi\"': it changes a setting and never"
-        " energizes anything. Refused for forms of any other class (the reason names"
-        " the tool to use), while the channel it sets is on (supply_set_live changes a"
-        " live channel), and above the bench file's limits or the instrument's own"
-        " cap. Arguments that bear on safety take plain decimal numbers in base units"
-        " only (no MAX, suffixes or exponents); a string can't hold ';' or '\"'."
-        " Reports the state before and after, and the instrument's errors. On a"
-        " Keithley 2220/2230, VOLTage and CURRent act on the panel's selected channel, and"
-        " APPLy names its channel; INSTrument:SELect is refused, since the panel's"
-        " selection is put back at the end of every call." + _CLEARS
+        "Send one CONFIGURE command from a unit's catalog: it changes a setting and"
+        " never energizes anything. Refused for forms of any other class, while a"
+        " live-state condition of its form holds (such as an output being on:"
+        " command_search lists them), and above the bench file's limits or the"
+        " instrument's own cap; the reason names the tool to use, if one does it."
+        " Arguments that bear on safety take plain decimal numbers in base units only"
+        " (no MAX, suffixes or exponents); a string can't hold ';' or '\"'. Reports"
+        " the state before and after, as the unit's driver reads it, and the"
+        " instrument's errors." + _FRAMED
     ),
     "command_live": (
         "Send one ENERGIZE command from a unit's catalog; the user approves each"
         " call. Only executable ENERGIZE forms: internal and refused ones are never"
-        " sent (on a Keithley 2220/2230 every one is: outputs, caps and timers are the"
-        " supply tools'). Checked as command_set is, against the live state and the"
-        " limits read just before; then the operation is journaled, then sent."
-        " Reports the state before and after, the instrument's errors and the"
-        " operation's ID." + _CLEARS
+        " sent (on some instruments every one is, and the unit's own tools do that"
+        " work). Checked as command_set is, against the live state and the limits read"
+        " just before; then the operation is journaled, then sent. Reports the state"
+        " before and after, the instrument's errors and the operation's ID." + _FRAMED
     ),
 }
 

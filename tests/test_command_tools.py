@@ -12,6 +12,7 @@ Each test cites where its behaviour comes from: the brief (plan Task 20), a ruli
 """
 
 import json
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -383,6 +384,23 @@ async def test_the_tools_and_their_marks(app):
             else query("supply", "VOLT 1")
         )
         assert spec.targets(args) == targets, name
+
+
+async def test_descriptions_name_no_instrument(app):
+    """Task 8: the direct-command tools serve every family, so what Claude reads of
+    them (each description, and its input's and output's field descriptions and
+    examples) names none; a family's own rules are in its driver's paragraph of the
+    server's instructions."""
+    tools = await listed(app)
+    family = re.compile(r"2220|2230|Keithley|supply", re.IGNORECASE)
+    for name in ("command_search", "command_query", "command_set", "command_live"):
+        tool = tools[name]
+        for part, words in (
+            ("description", tool.description),
+            ("input", json.dumps(tool.input_schema, ensure_ascii=False)),
+            ("output", json.dumps(tool.output_schema, ensure_ascii=False)),
+        ):
+            assert family.findall(words) == [], (name, part)
 
 
 async def test_commands_are_parsed_with_the_workers_own_catalog(app):
@@ -857,9 +875,10 @@ async def test_command_set_refuses_instrument_select(app):
     forms = {form["kind"]: form for form in hits["INSTrument:SELect"]["forms"]}
     assert forms["set"]["status"] == "internal" and "APPLy" in forms["set"]["reason"]
     assert forms["query"]["status"] == "executable"
-    description = command_tools.DESCRIPTIONS["command_set"]
-    assert "VOLTage and CURRent act on the panel's selected channel" in description
-    assert "APPLy names" in description
+    # Its driver's paragraph of the server's instructions says so (Task 8).
+    paragraph = Keithley2230.instructions_paragraph
+    assert "VOLTage and CURRent act on the panel's selected channel" in paragraph
+    assert "APPLy names" in paragraph
     # The driver's own selections (the framing's toggle) still go out.
     status = await call(app, "command_query", query("supply", "INST:SEL?"))
     assert not status.is_error, text(status)

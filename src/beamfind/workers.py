@@ -1387,6 +1387,9 @@ class InstrumentWorker:
         # has looked for a re-authorization an earlier run left half done.
         self._usb = usb
         self._reenumerates = driver.quarantine_exit == "reenumeration"
+        # Whether the unit has outputs: only then do refusals and notices say that
+        # turning them off still works (Task 8).
+        self._output_bearing = driver.output_bearing
         self._incident: QuarantineIncident | None = None
         self._incidents = 0
         # The USB device of the last connection opened, read as it opened: a
@@ -1730,13 +1733,16 @@ class InstrumentWorker:
             when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since_epoch))
         except OverflowError, OSError, ValueError, TypeError:
             when = "an unknown time"
+        # A unit with outputs: turning them off still works (the turn-off rule).
         turning_off = (
-            "turning off still works (bench_safe and the unit's own output-off tool)."
+            "; turning off still works (bench_safe and the unit's own output-off tool)."
+            if self._output_bearing
+            else "."
         )
         if why is not None:
             notice = (
                 f"{TREATED_AS_TAKEN_BACK} since {when}: {why}. Writes to"
-                f" {self.unit.name} are refused until then; {turning_off}"
+                f" {self.unit.name} are refused until then{turning_off}"
             )
         else:
             key = self._driver.local_key
@@ -1749,7 +1755,7 @@ class InstrumentWorker:
                 f"{TAKEN_BACK} at {when}"
                 + (", before this start" if before_start else "")
                 + f", with {how}.{ended_text} Writes to {self.unit.name} are refused"
-                f" until the user approves bench_reclaim; {turning_off}"
+                f" until the user approves bench_reclaim{turning_off}"
             )
         with self._lock:
             self.state.notices = [
@@ -2534,10 +2540,17 @@ class InstrumentWorker:
                 raise
             generation = self.state.generation
             if item.writes:
+                # A unit with outputs: say what still turns them off (the turn-off
+                # rule); one without has none to turn off.
+                turning_off = (
+                    "; bench_safe still turns the outputs off"
+                    if self._output_bearing
+                    else ""
+                )
                 raise Refused(
                     f"{self.unit.name}'s set-up on connection {generation} (on_connect)"
                     f" failed, so calls that write are refused until it succeeds:"
-                    f" {_describe(e)}; bench_safe still turns the outputs off"
+                    f" {_describe(e)}{turning_off}"
                 ) from e
             log.warning(
                 "%s: on_connect failed; %s goes on read-only: %s",

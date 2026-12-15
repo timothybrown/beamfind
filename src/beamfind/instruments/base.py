@@ -477,7 +477,10 @@ class Driver:
     ``stb_mode``, ``output_bearing``, ``local_key`` (the front-panel key that
     returns the instrument to local mode, or None for one with no remote mode),
     ``startup_wait_s``, ``predicates`` (the live predicates ``live_predicates`` can
-    establish), ``simulator``, and how a quarantine ends:
+    establish), ``instructions_paragraph`` (the family's own rules, which the
+    server's instructions join after their instrument-neutral text for a bench with
+    a unit on the driver; empty for none), ``simulator``, and how a quarantine
+    ends:
 
     - ``quarantine_exit``: ``"safe"``, when bench_safe verifies every output off
       (a unit with outputs), or ``"reenumeration"``, when the unit, which has none,
@@ -505,6 +508,7 @@ class Driver:
     local_key: ClassVar[str | None] = None
     startup_wait_s: ClassVar[float] = 0.0
     predicates: ClassVar[frozenset[str]] = frozenset()
+    instructions_paragraph: ClassVar[str] = ""
     quarantine_exit: ClassVar[Literal["safe", "reenumeration"]] = "safe"
     reauthorize_on_quarantine: ClassVar[bool] = False
     quarantine_next_step: ClassVar[str | None] = None
@@ -1017,6 +1021,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "predicates": (
         "a frozenset of predicate names",
         lambda v: isinstance(v, frozenset) and all(isinstance(p, str) and p for p in v),
+    ),
+    "instructions_paragraph": (
+        "text: the family's paragraph in the server's instructions, or empty",
+        lambda v: isinstance(v, str),
     ),
     "quarantine_exit": (
         '"safe" or "reenumeration"',

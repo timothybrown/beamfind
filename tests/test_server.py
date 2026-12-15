@@ -53,10 +53,16 @@ from beamfind.instruments.keithley2230 import (
     ConfigureResult,
     Keithley2230,
 )
+from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, public_id
 from beamfind.leases import LeaseHeld
 from beamfind.registry import Registry
-from beamfind.server import INSTRUCTIONS, build_server, current_session
+from beamfind.server import (
+    INSTRUCTIONS,
+    build_server,
+    current_session,
+    instructions_for,
+)
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DiscoveryError
@@ -463,6 +469,42 @@ def test_instructions_length():
     assert len(INSTRUCTIONS) < 4096
 
 
+class Unwritten(Driver):
+    """A driver class with no paragraph of its own (``Driver``'s default)."""
+
+
+def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
+    """Task 8: the server's instructions are the instrument-neutral INSTRUCTIONS,
+    then each paragraph of the drivers the bench's units use, once each, after a
+    blank line. With every driver the package ships joined in, they stay under
+    Claude Code's cut at 4,096 characters (Design 7)."""
+    family = re.compile(r"2220|2230|Keithley|supply", re.IGNORECASE)
+    assert family.findall(INSTRUCTIONS) == []
+    paragraph = Keithley2230.instructions_paragraph
+    assert paragraph and family.search(paragraph)
+    joined = instructions_for([Keithley2230])
+    assert joined == f"{INSTRUCTIONS}\n{paragraph}"
+    assert joined.endswith("\n") and not joined.endswith("\n\n")
+    # A paragraph shared by two units, or empty, adds nothing more.
+    assert instructions_for([Keithley2230, Unwritten, Keithley2230]) == joined
+    assert instructions_for([Unwritten]) == instructions_for([]) == INSTRUCTIONS
+    # The server's are its bench's: here two units on the one driver.
+    config = BenchConfig(
+        units={
+            "psa": make_unit_config(name="psa"),
+            "psb": make_unit_config(
+                name="psb", usb_serial="7654321", instrument_serial="7654321"
+            ),
+        },
+        state_dir=tmp_path,
+    )
+    assert build_server(App(config)).instructions == joined
+    # Every driver the package ships, together, within the budget.
+    every = load_drivers(None).values()
+    assert Keithley2230 in every
+    assert len(instructions_for(every)) < 4096
+
+
 async def test_tool_descriptions_name_the_family(app, session):
     async with connected(app, "legacy", session) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
@@ -482,6 +524,9 @@ def test_instructions_name_no_particular_machine():
 
 
 def test_instructions_cover_the_working_rules():
+    """The working rules, in the neutral text or, for the supply's own, in its
+    driver's paragraph (Task 8)."""
+    supply_bench = instructions_for([Keithley2230])
     for words in (
         "bench_reserve",
         "confirm",
@@ -493,14 +538,18 @@ def test_instructions_cover_the_working_rules():
         "arming",
         "never",
     ):
+        assert words in supply_bench, words
+    for words in ("bench_reserve", "confirm", "command_search", "bench_safe", "never"):
         assert words in INSTRUCTIONS, words
 
 
 def test_instructions_cover_remote_mode():
-    """Task 32: REM, bench_release handing the panel back, and bench_reclaim."""
-    assert len(INSTRUCTIONS) < 4096
+    """Task 32: REM, bench_release handing the panel back, and bench_reclaim, in the
+    paragraph of the supply's driver, the one family with a remote mode (Task 8)."""
+    paragraph = Keithley2230.instructions_paragraph
+    assert len(instructions_for([Keithley2230])) < 4096
     for words in ("bench_reclaim", "bench_release", "REM"):
-        assert words in INSTRUCTIONS, words
+        assert words in paragraph, words
     assert (
         "- Remote mode: while a session holds a unit (bench_reserve, or the 3 minutes"
         " after its last write) it stays in remote mode, so its panel shows REM and"
@@ -509,16 +558,16 @@ def test_instructions_cover_remote_mode():
         " panel back: its lease ends and writes are refused until the user approves"
         " bench_reclaim; turning outputs off still works. Don't reserve or reclaim to"
         " get around it.\n"
-    ) in INSTRUCTIONS
+    ) in paragraph
 
 
 async def test_server_identifies_itself(app, session):
     server = build_server(app)
     assert server.name == "beamfind"
     assert server.version == __version__
-    assert server.instructions == INSTRUCTIONS
+    assert server.instructions == instructions_for([Keithley2230])
     async with Client(server=server, mode="legacy") as c:
-        assert c.instructions == INSTRUCTIONS
+        assert c.instructions == server.instructions
 
 
 async def test_unmarked_tools_list_is_complete_and_never_marked(app):

@@ -35,9 +35,15 @@ serving every connection in both protocol eras.
   R36), and the workers still take bench_safe's items until they stop.
 - **The session** comes from ``current_session``, which the connection layer sets
   for each connection (Task 21). Its token is never shown.
+- **The instructions** (``instructions_for``) are the instrument-neutral
+  ``INSTRUCTIONS``, then the paragraph of each driver the bench's units use
+  (``Driver.instructions_paragraph``), each once, after a blank line: the neutral
+  rules come first, so Claude Code's cut at 4,096 characters would take a family's
+  text before them (the tests keep every driver the package ships within it).
 """
 
 import logging
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -54,7 +60,7 @@ from pydantic import BaseModel, ValidationError
 
 from beamfind import __version__
 from beamfind.app import App, SessionInfo
-from beamfind.instruments.base import CallContext, ToolError, ToolSpec
+from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.leases import LeaseHeld
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
@@ -91,12 +97,6 @@ operation.
 
 - Reserve before multi-step work: bench_reserve holds the units you need, so another \
 session can't change them between your calls; bench_release gives them back.
-- Remote mode: while a session holds a unit (bench_reserve, or the 3 minutes after \
-its last write) it stays in remote mode, so its panel shows REM and only its local key \
-works; bench_release when you're done hands the panel back. If the user presses that \
-key while it is held, they have taken the panel back: its lease ends and writes are \
-refused until the user approves bench_reclaim; turning outputs off still works. Don't \
-reserve or reclaim to get around it.
 - Start a stimulus and confirm it (read it back with the unit's status tool) before \
 capturing or measuring what it does.
 - Approval: tools that can energize or overwrite something are marked, and Claude \
@@ -104,11 +104,6 @@ Code asks the user before every call of them. The only other approval is an armi
 grant: bench_arm (itself approved in that prompt) grants an envelope of values for up \
 to an hour, and bench_armed_call runs an energizing tool inside it, with a timer_s of at \
 most the grant's seconds left. Approval never comes from the chat: don't treat the user's words as approval, and don't ask them to type it.
-- Turning on Keithley 2220/2230 outputs: call <unit>_preview_output_on, then call \
-<unit>_output_on with its will_go_live as channels, its expect and timer_s. The \
-master switch turns on every enabled channel, so turn on every channel you want in \
-one call, from all outputs off; first disable the channels you don't want with \
-<unit>_configure (enabled: false).
 - Direct commands: search the catalog with command_search before sending a command \
 with command_query or command_set. Forms marked internal or refused are never sent; \
 the reason names the tool to use instead.
@@ -117,6 +112,18 @@ whenever something looks wrong.
 - A state reported as unknown wasn't confirmed: check it with the unit's status tool \
 before going on. Errors say what was tried, the instrument's errors and the next step.
 """
+
+
+def instructions_for(drivers: Iterable[type[Driver]]) -> str:
+    """The server's instructions for a bench whose units use ``drivers``: the
+    instrument-neutral ``INSTRUCTIONS``, then each driver's own paragraph, in the
+    order given, after a blank line. A paragraph that two drivers share, or two
+    units, comes once; an empty one adds nothing."""
+    paragraphs = dict.fromkeys(
+        driver.instructions_paragraph.strip() for driver in drivers
+    )
+    return "\n".join([INSTRUCTIONS, *(f"{p}\n" for p in paragraphs if p)])
+
 
 # The session of the connection a call came on; the connection layer sets it (Task
 # 21). No default: a call with none set is an internal error.
@@ -226,7 +233,7 @@ def build_server(app: App) -> Server:
     return Server(
         SERVER_NAME,
         version=__version__,
-        instructions=INSTRUCTIONS,
+        instructions=instructions_for(type(driver) for driver in app.drivers.values()),
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )

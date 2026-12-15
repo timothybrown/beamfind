@@ -964,6 +964,31 @@ def _simulator(
     )
 
 
+# The family's paragraph of the server's instructions (Task 8): what Claude needs to
+# know of these supplies beyond the instrument-neutral text, joined after it.
+INSTRUCTIONS_PARAGRAPH = """\
+Keithley 2220/2230 supplies:
+- Remote mode: while a session holds a unit (bench_reserve, or the 3 minutes after \
+its last write) it stays in remote mode, so its panel shows REM and only its local key \
+works; bench_release when you're done hands the panel back. If the user presses that \
+key while it is held, they have taken the panel back: its lease ends and writes are \
+refused until the user approves bench_reclaim; turning outputs off still works. Don't \
+reserve or reclaim to get around it.
+- Turning on outputs: call <unit>_preview_output_on, then call <unit>_output_on with \
+its will_go_live as channels, its expect and timer_s. The master switch turns on every \
+enabled channel, so turn on every channel you want in one call, from all outputs off; \
+first disable the channels you don't want with <unit>_configure (enabled: false).
+- Direct commands, command_query's too, go out in remote mode, and the panel is \
+handed back as it was, with its channel selection; like every supply tool that \
+writes, each clears the status event registers and error queue (*CLS), so errors \
+already queued are reported as found before the call. VOLTage and CURRent act on the \
+panel's selected channel, and APPLy names its channel; INSTrument:SELect is refused, \
+since the selection is put back at the end of every call. command_set refuses a \
+setting for a channel that is on (<unit>_set_live changes one). Every ENERGIZE form \
+is internal or refused: outputs, caps and timers are the supply tools'.
+"""
+
+
 class Keithley2230(Driver):
     """The Keithley 2220 and 2230 supplies. See the module docstring."""
 
@@ -981,6 +1006,7 @@ class Keithley2230(Driver):
     # Menu returns the 2230 to local.
     local_key = "Menu"
     predicates = frozenset({"selected_channel_live", "named_channel_live"})
+    instructions_paragraph = INSTRUCTIONS_PARAGRAPH
     simulator = _simulator
 
     QUANTUM: ClassVar[float] = QUANTUM

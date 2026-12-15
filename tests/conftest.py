@@ -309,8 +309,9 @@ class FakeDriver:
     """
 
     local_key = "Local"
-    # A unit with outputs: as the Driver base has it (a quarantine ends with
-    # bench_safe).
+    # A unit with outputs, whose quarantine ends with bench_safe (the Driver base's
+    # exit).
+    output_bearing = True
     quarantine_exit = "safe"
     reauthorize_on_quarantine = False
     quarantine_next_step: str | None = None
