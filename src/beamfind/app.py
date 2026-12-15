@@ -280,8 +280,7 @@ class App:
         """The state directory, the journal, the leases and the incomplete intents;
         file I/O, so start() runs it on a thread."""
         state_dir = self.config.state_dir
-        state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        benchfile._sync_folder(state_dir.parent)
+        benchfile._make_folder(state_dir)
         if self._sim_state_dir is not None:
             self._sim_state_dir.mkdir(parents=True, exist_ok=True)
         self.journal = Journal(state_dir)
@@ -335,8 +334,9 @@ class App:
         if raw is None or self._adopt_limits(writer.sha256):
             self._limits_written = current
         else:
-            self._limits_written = self._compare_limits(raw, current)
-            if self._limits_written == raw:
+            self._limits_written, repaired = self._compare_limits(raw, current)
+            # JSON numbers and booleans can compare equal even after type repair.
+            if not repaired and self._limits_written == raw:
                 return
         try:
             self._write_limits_record(self._limits_written)
@@ -361,9 +361,12 @@ class App:
                 )
         return False
 
-    def _compare_limits(self, raw: dict, current: _LimitsRecord) -> _LimitsRecord:
+    def _compare_limits(
+        self, raw: dict, current: _LimitsRecord
+    ) -> tuple[_LimitsRecord, bool]:
         """Keep comparable baselines and replace unusable entries from the file."""
         baseline: _LimitsRecord = {}
+        repaired = False
         for unit, policies in current.items():
             baseline[unit] = {}
             previous = raw.get(unit)
@@ -377,6 +380,7 @@ class App:
                     old = model.parse_complete(channel, table)
                 except (LimitsError, RecursionError) as e:
                     baseline[unit][channel] = policy
+                    repaired = True
                     self.hand_raised.setdefault(unit, []).append(
                         f"{channel}: couldn't compare {_LIMITS_WRITTEN}: {e}"
                     )
@@ -390,7 +394,7 @@ class App:
                             f"{channel} {key} {action} by hand:"
                             f" {json.dumps(old[key])} → {json.dumps(new)}"
                         )
-        return baseline
+        return baseline, repaired
 
     def _limits_record_problem(self, message: str) -> None:
         if not self.drivers:

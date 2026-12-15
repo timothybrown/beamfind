@@ -4330,13 +4330,18 @@ class Keithley2230(Driver):
         finally:
             self._store(ctx, snap)
         turned_on_by = ctx.unit.turned_on_by
+        managed = (
+            set(self._connect_cap_targets(ctx))
+            if ctx.bench_frozen
+            else {name for name in self.layout.channels if self._managed(name)}
+        )
         channels = {}
         for name, c in snap["channels"].items():
             if c["vlimit"] is None or c["vlimit_on"] is None:
                 cap = "unread"
             elif c["vlimit_on"] is False:
                 cap = "off"
-            elif self._managed(name):
+            elif name in managed:
                 cap = "managed"
             else:
                 cap = "found, not managed by Beamfind"

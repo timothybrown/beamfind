@@ -598,19 +598,18 @@ def _make_folder(folder: Path) -> None:
     """``folder`` and any missing parents, each one's entry synced in its parent,
     so it outlives a power cut. ``folder``'s entry is synced every time, made now
     or not: a try that made it may have failed before syncing it, and the next try
-    finds it there. (A parent made by such a try isn't synced again, but the
-    service makes the state directory at start-up, so in practice only the history
-    folder is made here.)"""
+    finds it there. A parent made by such a try is synced only when first made."""
     missing = []
     above = folder
-    while not above.exists():
+    while not above.is_dir():
         missing.append(above)
         above = above.parent
     for new in reversed(missing):
         try:
             new.mkdir(mode=FOLDER_MODE)
         except FileExistsError:
-            pass  # made meanwhile; its entry is synced all the same
+            if not new.is_dir():
+                raise
         if new != folder:
             _sync_folder(new.parent)
     _sync_folder(folder.parent)

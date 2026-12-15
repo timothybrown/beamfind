@@ -1,25 +1,29 @@
 """Bench-file publication, frozen workers and the recorded limits at start-up."""
 
+import asyncio
 import hashlib
 import json
+import threading
 from pathlib import Path
 
+import anyio
 import pytest
 
 from beamfind import daemon
 from beamfind.app import App
 from beamfind.bench_tools import _envelope_problems
-from beamfind.benchfile import RenamedButUnfinished, set_limits
-from beamfind.config import BenchConfig, ChannelLimit, ConfigError
+from beamfind.benchfile import BenchFileChanged, RenamedButUnfinished, set_limits
+from beamfind.config import BenchConfig, ChannelLimit, ConfigError, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
+from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import Authority, Refused
 from tests import test_command_tools as commands
 from tests.conftest import FakeClock
 from tests.test_benchfile import DROP_IN, anything
 from tests.test_benchfile import write_bench as write_test_bench
-from tests.test_server import connected, running, settle, sim_on, text
+from tests.test_server import connected, running, settle, sim_on, text, wait_for
 
 pytestmark = pytest.mark.anyio
 
@@ -33,13 +37,16 @@ def write_bench(tmp_path, body=None):
     return write_test_bench(tmp_path, EXAMPLE.read_text() if body is None else body)
 
 
-def from_file(path, **options):
+def from_file(path, *, second_serial=None, **options):
     clock = FakeClock()
+    sims = {"supply": sim_on(clock)}
+    if second_serial is not None:
+        sims["second"] = Sim2230(clock=clock.monotonic, serial=second_serial)
     return daemon.build_app(
         path,
         drivers_dir=path.parent / daemon.DRIVERS_FOLDER,
         simulate=True,
-        sims={"supply": sim_on(clock)},
+        sims=sims,
         monotonic=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
@@ -61,21 +68,36 @@ def policy(volts, *, cap=True):
     return {"volts": volts, "amps": 1.0, "supply_volts_cap": cap}
 
 
-def edit_for(app, policies, *, kind="limits_lower"):
+def edit_for(app, policies, *, kind="limits_lower", unit="supply"):
     def edit(doc):
         for channel, fields in policies.items():
-            set_limits(doc, "supply", channel, fields)
+            set_limits(doc, unit, channel, fields)
 
     return app.bench_file.prepare(kind, edit, in_force=app.config, allowed=anything)
 
 
-async def test_swap_reaches_every_holder(tmp_path):
+async def submit_write(app, session, unit, fn):
+    return await app.workers[unit].submit(
+        lambda ctx: fn(),
+        label="publish limits",
+        authority=Authority(session.token, session.label, "none"),
+        writes=True,
+        deadline_s=5,
+    )
+
+
+async def test_swap_reaches_every_holder(tmp_path, session):
     app = from_file(write_bench(tmp_path))
-    async with running(app):
+    async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
         candidate = edit_for(app, {"CH1": {"volts": 5.0}})
         assert app.limits_revision == {"supply": 0}
-        app.swap_unit("supply", candidate.config)
+        await submit_write(
+            app,
+            session,
+            "supply",
+            lambda: app.commit_bench("supply", candidate, "swap"),
+        )
         unit = candidate.config.units["supply"]
         driver = app.drivers["supply"]
         assert (
@@ -102,6 +124,16 @@ async def test_swap_reaches_every_holder(tmp_path):
         assert json.loads(limits_record(tmp_path).read_text())["supply"][
             "CH1"
         ] == policy(5.0)
+        sim = app.sims["supply"]
+        cap = sim.channels["CH1"]
+        assert cap.vlimit == 12.0 and cap.vlimit_on
+        mark = len(sim.sent)
+        result = await client.call_tool(
+            "command_set", {"unit": "supply", "command": "VOLT 6"}
+        )
+        assert result.is_error and "5.0 V" in text(result), text(result)
+        assert all(cmd.text != "VOLTAGE 6" for cmd in sim.sent[mark:])
+        assert cap.vlimit == 12.0 and cap.vlimit_on
 
 
 async def test_two_units_swaps_dont_undo_each_other(tmp_path, unit_config):
@@ -128,6 +160,169 @@ async def test_two_units_swaps_dont_undo_each_other(tmp_path, unit_config):
         channels["CH1"] == policy(5.0)
         for channels in json.loads(limits_record(tmp_path).read_text()).values()
     )
+
+
+async def test_competing_file_backed_commits_preserve_both_units(
+    tmp_path, session, monkeypatch
+):
+    loop = asyncio.get_running_loop()
+    first_renamed = anyio.Event()
+    second_waiting = anyio.Event()
+    release = threading.Event()
+    renames = []
+    stale = []
+
+    def on_rename(op_id):
+        renames.append(op_id)
+        if op_id == "first":
+            loop.call_soon_threadsafe(first_renamed.set)
+            assert release.wait(5)
+
+    body = EXAMPLE.read_text()
+    second = body.replace("units.supply", "units.second").replace("1234567", "7654321")
+    path = write_bench(tmp_path, body + "\n" + second)
+    app = from_file(path, second_serial="7654321", on_rename=on_rename)
+    async with running(app, session):
+        await settle(app)
+        first = edit_for(app, {"CH1": {"volts": 5.0}})
+        second_policy = {"CH1": {"volts": 6.0}}
+        second_candidate = edit_for(app, second_policy, unit="second")
+        lock = app.bench_file._lock
+
+        class ObservedLock:
+            def __enter__(self):
+                if not lock.acquire(blocking=False):
+                    loop.call_soon_threadsafe(second_waiting.set)
+                    lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        monkeypatch.setattr(app.bench_file, "_lock", ObservedLock())
+
+        def commit_second():
+            try:
+                app.commit_bench("second", second_candidate, "second-stale")
+            except BenchFileChanged:
+                stale.append("second-stale")
+            fresh = edit_for(app, second_policy, unit="second")
+            app.commit_bench("second", fresh, "second")
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(
+                submit_write,
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", first, "first"),
+            )
+            try:
+                with anyio.fail_after(5):
+                    await first_renamed.wait()
+                    tasks.start_soon(
+                        submit_write, app, session, "second", commit_second
+                    )
+                    await second_waiting.wait()
+                assert renames == ["first"]
+                assert app.limits_revision == {"supply": 0, "second": 0}
+                assert path.read_bytes() == first.text
+            finally:
+                release.set()
+
+        assert stale == ["second-stale"]
+        assert renames == ["first", "second"]
+        assert app.limits_revision == {"supply": 1, "second": 1}
+        assert load_bench(path) == app.config
+        saved = json.loads(limits_record(tmp_path).read_text())
+        for name, volts in (("supply", 5.0), ("second", 6.0)):
+            unit = app.config.units[name]
+            assert unit is app.drivers[name].unit is app.workers[name].unit
+            assert unit.limits["CH1"]["volts"] == volts
+            assert saved[name]["CH1"] == policy(volts)
+
+
+@pytest.mark.parametrize("first", ["output_on", "reconnect"])
+async def test_same_unit_limits_commit_waits_for_in_flight_item(
+    tmp_path, session, monkeypatch, first
+):
+    loop = asyncio.get_running_loop()
+    paused = anyio.Event()
+    release = threading.Event()
+    publications = []
+
+    def pause():
+        loop.call_soon_threadsafe(paused.set)
+        assert release.wait(5)
+
+    def on_rename(op_id):
+        publications.append((op_id, sim.master, sim.channels["CH1"].vlimit))
+
+    path = write_bench(tmp_path)
+    app = from_file(path, on_rename=on_rename)
+    sim = app.sims["supply"]
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        worker = app.workers["supply"]
+        candidate = edit_for(app, {"CH1": {"volts": 5.0}})
+        old_bytes = path.read_bytes()
+        if first == "output_on":
+            commit = worker._commit
+
+            def pause_after_commit(*args, **kwargs):
+                result = commit(*args, **kwargs)
+                pause()
+                return result
+
+            monkeypatch.setattr(worker, "_commit", pause_after_commit)
+            sim.panel_set("CH1", volts=0.0, amps=0.1)
+            tool = "supply_output_on"
+            args = {
+                "channels": ["CH1"],
+                "expect": {"CH1": {"volts": 0.0, "amps": 0.1}},
+                "timer_s": 10,
+            }
+        else:
+            driver = app.drivers["supply"]
+            read_settings = driver._read_settings
+
+            def pause_during_connect(ctx, master, channel, name):
+                read_settings(ctx, master, channel, name)
+                if driver._connecting is ctx and name == "CH3":
+                    pause()
+
+            monkeypatch.setattr(driver, "_read_settings", pause_during_connect)
+            sim.panel_set_vlimit("CH1", 20.0, True)
+            sim.gone = True
+            sim.gone = False
+            tool = "supply_status"
+            args = {}
+
+        async def call_first():
+            result = await client.call_tool(tool, args)
+            assert not result.is_error, text(result)
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(call_first)
+            try:
+                with anyio.fail_after(5):
+                    await paused.wait()
+                    tasks.start_soon(
+                        submit_write,
+                        app,
+                        session,
+                        "supply",
+                        lambda: app.commit_bench("supply", candidate, "after-first"),
+                    )
+                    await wait_for(lambda: worker.state.queued == 1)
+                assert worker.state.busy == tool
+                assert not publications and not sim.master
+                assert path.read_bytes() == old_bytes
+                assert app.limits_revision["supply"] == 0
+            finally:
+                release.set()
+        assert publications == [("after-first", first == "output_on", 12.0)]
+        assert path.read_bytes() == candidate.text
+        assert app.limits_revision["supply"] == 1
 
 
 @pytest.mark.parametrize("invalid", ["channel set", "policy", "driver"])
@@ -332,6 +527,34 @@ async def test_frozen_connect_installs_only_candidate_caps(
         assert sim.channels["CH2"].vlimit == 5.0 and sim.channels["CH2"].vlimit_on
         assert result.structured_content["channels"]["CH2"]["vlimit"] == 5.0
         assert "taken back" not in text(result)
+
+
+async def test_unmanaged_candidate_cap_is_reported_as_unmanaged(tmp_path, session):
+    def fail(op_id):
+        raise OSError("stopped before publication")
+
+    app = from_file(write_bench(tmp_path), on_rename=fail)
+    sim = app.sims["supply"]
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        candidate = edit_for(
+            app, {"CH2": {"supply_volts_cap": False}}, kind="limits_raise"
+        )
+        with pytest.raises(RenamedButUnfinished):
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", candidate, "remove-cap"),
+            )
+        assert app.frozen_reason and sim.channels["CH2"].vlimit_on
+        sim.gone = True
+        sim.gone = False
+        result = await client.call_tool("supply_status", {})
+        assert not result.is_error, text(result)
+        cap = result.structured_content["channels"]["CH2"]
+        assert cap["vlimit"] == 6.0
+        assert cap["cap"] == "found, not managed by Beamfind"
 
 
 @pytest.mark.parametrize(
@@ -539,6 +762,32 @@ async def test_start_up_syncs_parent_of_state_directory(
         assert tmp_path in synced
 
 
+async def test_start_up_syncs_all_new_state_directory_entries(tmp_path, monkeypatch):
+    from beamfind import benchfile
+
+    path = write_bench(tmp_path)
+    parent = tmp_path / "new-parent"
+    child = parent / "new-child"
+    nested = child / "state"
+    path.write_text(
+        path.read_text().replace(
+            json.dumps(str(tmp_path / "state")), json.dumps(str(nested)), 1
+        )
+    )
+    app = from_file(path)
+    calls = []
+    sync = benchfile._sync_folder
+
+    def observe_sync(folder):
+        calls.append(folder)
+        sync(folder)
+
+    monkeypatch.setattr(benchfile, "_sync_folder", observe_sync)
+    async with running(app):
+        assert calls[:3] == [tmp_path, parent, child]
+        assert nested.is_dir()
+
+
 @pytest.mark.parametrize("malformed", ["{ This is not JSON", '{"supply": {"CH1": 7}}'])
 async def test_malformed_limits_written_doesnt_crash_start_up(
     tmp_path, session, malformed
@@ -555,6 +804,36 @@ async def test_malformed_limits_written_doesnt_crash_start_up(
             status
         )
         assert json.loads(limits_path.read_text())["supply"]["CH1"] == policy(12.0)
+
+
+def record_bad_cap(app, path):
+    driver = app.drivers["supply"]
+    policies = {name: dict(driver.policy(name)) for name in driver.unit.limits}
+    policies["CH1"]["supply_volts_cap"] = 1
+    record(path, {"supply": policies})
+
+
+async def test_malformed_numeric_cap_is_rewritten_as_a_boolean(tmp_path):
+    app = from_file(write_bench(tmp_path))
+    path = limits_record(tmp_path)
+    record_bad_cap(app, path)
+    async with running(app):
+        assert "couldn't compare limits-written.json" in app.hand_raised["supply"][0]
+        assert json.loads(path.read_text())["supply"]["CH1"]["supply_volts_cap"] is True
+
+
+async def test_malformed_baseline_repair_preserves_the_next_hand_raise(tmp_path):
+    bench = write_bench(tmp_path)
+    app = from_file(bench)
+    record_bad_cap(app, limits_record(tmp_path))
+    async with running(app):
+        assert "couldn't compare limits-written.json" in app.hand_raised["supply"][0]
+
+    bench.write_text(bench.read_text().replace("volts = 12.0", "volts = 13.0"))
+    restarted = from_file(bench)
+    async with running(restarted):
+        notices = restarted.hand_raised["supply"]
+        assert any("CH1 volts raised by hand" in line for line in notices), notices
 
 
 def test_check_writable_bench_refuses_without_a_file(tmp_path, unit_config):
