@@ -1071,6 +1071,74 @@ async def test_a_family_without_setups_keeps_none(tmp_path):
 # --- Round 2: cancellation, the lease file, refusal texts ----------------------------
 
 
+def paused(original, entered: threading.Event, resume: threading.Event):
+    def wait(*args, **kwargs):
+        entered.set()
+        assert resume.wait(8), "the test didn't release the paused call"
+        return original(*args, **kwargs)
+
+    return wait
+
+
+async def cancel_while(app, task, entered, resume) -> None:
+    """Cancel ``task`` once ``entered`` is set, then let the paused call go on."""
+    try:
+        await srv.wait_for(entered.is_set)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        resume.set()
+    await srv.settle(app)
+
+
+@pytest.mark.parametrize("phase", ["validation", "between_writes"])
+async def test_no_setting_goes_once_a_cancel_is_known_in_a_lease_that_saved(
+    tmp_path, monkeypatch, phase
+):
+    """A call cancelled while the scope answers a check, or between two of its
+    settings, sends no setting after that, though the lease's setup was kept
+    already (Sol's re-review)."""
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        await write(app, session, scale(0.5))
+        if phase == "validation":
+            method = "_probe_type"
+            change = ChannelChange(probe_ratio=10.0, volts_per_div=1.0)
+            forbidden = "CH1:"
+        else:
+            method = "_set_scale"
+            change = ChannelChange(volts_per_div=1.0, offset_v=0.1)
+            forbidden = "CH1:OFFSet "
+        entered, resume = threading.Event(), threading.Event()
+        monkeypatch.setattr(sim, method, paused(getattr(sim, method), entered, resume))
+        start = len(commands(sim))
+        task = asyncio.ensure_future(
+            write(app, session, lambda d, ctx: d.channel_set(ctx, "CH1", change))
+        )
+        await cancel_while(app, task, entered, resume)
+        traffic = commands(sim)[start:]
+        if phase == "between_writes":
+            assert any(t.startswith("CH1:SCAle ") for t in traffic), traffic
+        assert not [t for t in traffic if "?" not in t and t.startswith(forbidden)], (
+            traffic
+        )
+        assert SAVE not in traffic
+
+
+async def test_a_cancelled_waveform_read_sends_no_data_settings(tmp_path, monkeypatch):
+    """A waveform read cancelled during its channel check (no lease, so nothing
+    to keep) sends none of its DATa settings."""
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        sim.channels["CH1"].on = True
+        entered, resume = threading.Event(), threading.Event()
+        monkeypatch.setattr(sim, "_select", paused(sim._select, entered, resume))
+        start = len(commands(sim))
+        task = asyncio.ensure_future(write(app, session, waveform, writes=False))
+        await cancel_while(app, task, entered, resume)
+        traffic = commands(sim)[start:]
+        assert not [t for t in traffic if t.startswith("DATa:") and "?" not in t]
+
+
 async def test_a_reservation_after_a_lease_that_saved_is_its_own_after_a_crash(
     tmp_path,
 ):
