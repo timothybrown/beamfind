@@ -1884,7 +1884,8 @@ class Loady(Driver):
 
 
 def test_a_driver_tool_that_asks_to_load_upfront_fails_the_app(tmp_path, monkeypatch):
-    """Global Constraints: alwaysLoad only on bench_status and command_search."""
+    """Global Constraints: alwaysLoad only on bench_status, command_search and a
+    unit's capture tool (Task 8), never on a driver's status."""
     monkeypatch.setattr(
         "beamfind.app.load_drivers",
         lambda config_dir: {"keithley2230": Keithley2230, "loady": Loady},
@@ -1942,7 +1943,9 @@ def test_registry_refuses_duplicates_and_late_additions():
     assert [s.name for s in registry.specs()] == ["bench_one"]
 
 
-def test_registry_allows_always_load_only_on_two_tools():
+def test_registry_allows_always_load_on_the_two_builtins():
+    """Of the built-in tools, only bench_status and command_search load upfront; a
+    driver's only for a listed part (test_registry)."""
     registry = Registry()
     registry.add(spec_named("bench_status", always_load=True))
     registry.add(spec_named("command_search", always_load=True))

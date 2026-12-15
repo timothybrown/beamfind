@@ -9,8 +9,10 @@ so the tool list never changes while the service runs.
   before every call; ``readOnlyHint`` is true on PASSIVE tools and false on the rest;
   no tool sets ``destructiveHint`` (a CONFIGURE tool replaces values, so "only
   additive" would be false) or ``idempotentHint``.
-- **Only bench_status and command_search load upfront**
-  (``_meta["anthropic/alwaysLoad"]``); any other tool asking to is refused.
+- **Few tools load upfront** (``_meta["anthropic/alwaysLoad"]``): the built-in
+  bench_status and command_search (``ALWAYS_LOADED``), and a driver's tool whose own
+  name, after its unit's, ``UPFRONT_DRIVER_PARTS`` lists: the scope's capture. Any
+  other tool asking to is refused.
 - **Built-in tools** (no unit) are named with a reserved prefix: bench_, capture_,
   command_ or job_. A unit's tools are named ``<unit>_<tool>`` (``ToolSpec``).
 - **Every tool's input refuses unknown keys,** nested models included, so the
@@ -27,8 +29,10 @@ from beamfind.instruments.base import ToolSpec, _accepts_unknown_keys
 
 REQUIRES_USER_INTERACTION = "anthropic/requiresUserInteraction"
 ALWAYS_LOAD = "anthropic/alwaysLoad"
-# The tools loaded upfront rather than through tool search (Global Constraints).
+# The tools loaded upfront rather than through tool search (Global Constraints): the
+# built-in ones by name, and a driver's by its own name after its unit's (Task 8).
 ALWAYS_LOADED = frozenset({"bench_status", "command_search"})
+UPFRONT_DRIVER_PARTS = frozenset({"capture"})
 
 
 class Registry:
@@ -42,7 +46,7 @@ class Registry:
     def add(self, spec: ToolSpec) -> None:
         """Add a tool. Raises ConfigError for a second tool with its name, for any
         tool once frozen, for a built-in tool without a reserved prefix, for
-        alwaysLoad on any tool but bench_status and command_search, for a model
+        alwaysLoad on any tool but those the module docstring names, for a model
         whose JSON schema hasn't an object at its root, and for an input that
         accepts unknown keys (its own or a nested model's)."""
         if not isinstance(spec, ToolSpec):
@@ -64,10 +68,11 @@ class Registry:
                     f"the built-in tool {name} must start with a reserved prefix:"
                     f" {', '.join(f'{p}_' for p in sorted(RESERVED_UNIT_NAMES))}"
                 )
-        if spec.always_load and name not in ALWAYS_LOADED:
+        if spec.always_load and not _may_load_upfront(spec):
+            parts = " or ".join(sorted(UPFRONT_DRIVER_PARTS))
             raise ConfigError(
                 f"{name} asks to load upfront (alwaysLoad), which only"
-                f" {' and '.join(sorted(ALWAYS_LOADED))} do"
+                f" {', '.join(sorted(ALWAYS_LOADED))} and a unit's {parts} tool do"
             )
         for kind, model in (("input", spec.input_model), ("output", spec.output_model)):
             kind_at_root = model.model_json_schema().get("type")
@@ -110,6 +115,14 @@ class Registry:
         if self._frozen:
             self._tools = tools
         return list(tools)
+
+
+def _may_load_upfront(spec: ToolSpec) -> bool:
+    """Whether the tool may load upfront: a built-in tool ALWAYS_LOADED names, or a
+    driver's whose own name, after its unit's, UPFRONT_DRIVER_PARTS lists."""
+    if spec.unit is None:
+        return spec.name in ALWAYS_LOADED
+    return spec.name.removeprefix(f"{spec.unit}_") in UPFRONT_DRIVER_PARTS
 
 
 def _tool(spec: ToolSpec) -> Tool:
