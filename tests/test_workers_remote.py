@@ -568,7 +568,8 @@ async def test_a_write_on_a_unit_taken_back_gets_no_connection_set_up(make_worke
     """A write the unit refuses while the user holds its panel sends nothing, even
     as the first contact after a replug: the worker neither opens, identifies nor
     runs on_connect for it. A turn-off (SAFE priority, as a unit's output-off tool
-    submits it) is set up as usual, and its on_connect sees the unit taken back."""
+    submits it) opens and identifies it, and runs no on_connect: a turn-off never
+    waits for the protective set-up (Task 5b's fix round 1)."""
     rig = make_worker()
     await run(rig, held)
     await run(rig, take_over)
@@ -593,9 +594,10 @@ async def test_a_write_on_a_unit_taken_back_gets_no_connection_set_up(make_worke
         lambda ctx: seen.append(("turn-off", ctx.transport is not None)),
         priority=Priority.SAFE,
     )
-    assert seen[1:] == [("on_connect", True), ("turn-off", True)]
+    assert seen[1:] == [("turn-off", True)]
     assert rig.transport.opened == opened + 1
-    assert rig.driver.calls[:2] == ["identify", "on_connect"]
+    assert rig.driver.calls[:1] == ["identify"]
+    assert "on_connect" not in rig.driver.calls
 
 
 @pytest.mark.parametrize("gone", [False, True])

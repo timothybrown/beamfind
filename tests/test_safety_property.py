@@ -2281,6 +2281,32 @@ class Bench(RuleBasedStateMachine):
             and not self._others_lease()
         )
 
+    def _set_up_for_a_hold(self, off: str) -> None:
+        """Before a held turn-off of ``off``: a unit's turn-off never runs the
+        connection's protective set-up (Task 5b's fix round 1), and on a connection
+        that isn't set up no item holds the 2230 in remote (``remote_hold``). So
+        where the connection isn't set up, a status sets it up first, as the next
+        call that isn't a turn-off would; the held turn-off then must keep remote.
+        Where a re-check is due after a reclaim, which only a write consumes, a
+        turn-off of ``off`` consumes it first (unheld: the connection then isn't
+        set up), and the status after it sets the connection up. All in a step of
+        its own, before the rule's: what it reports is judged at its own end."""
+        worker = self.worker
+        if not worker._recheck_due and worker._identified and worker._on_connect_done:
+            return
+        self._begin(f"setting the connection up before a held turn-off of {off}")
+        if worker._recheck_due:
+            event("a turn-off consumes a due re-check before a held turn-off")
+            first = self._call("supply_output_off", {"channels": [off]})
+            assert not first.is_error, first.content
+            assert not worker._recheck_due and not worker._on_connect_done
+        if not (worker._identified and worker._on_connect_done):
+            event("a status sets the connection up before a held turn-off")
+            result = self._call("supply_status", {})
+            assert not result.is_error, result.content
+        assert worker._on_connect_done
+        self._end_step()
+
     def _can_hold(self) -> bool:
         """A's write can keep remote: it can write, and end_write can put the panel's
         selection back, verified. In series or parallel the 2230 ignores a selection
@@ -2630,6 +2656,7 @@ class Bench(RuleBasedStateMachine):
         self._held_write_keeps_remote("CH2")
 
     def _held_write_keeps_remote(self, name: str) -> None:
+        self._set_up_for_a_hold(name)
         self._begin(f"supply_output_off {name}, held")
         event("a held write")
         result = self._call("supply_output_off", {"channels": [name]})
@@ -2693,6 +2720,7 @@ class Bench(RuleBasedStateMachine):
     def _menu_before_the_mode_read(self, off: str) -> None:
         """R72 with the holder live (independent outputs) and A's held write turning
         ``off`` off."""
+        self._set_up_for_a_hold(off)
         self._start_live_recovery("with Menu before the mode read", "NONE")
         event("aimed: Menu before the mode read, then a lost reply (R72)")
         held = self._call("supply_output_off", {"channels": [off]})
@@ -2743,6 +2771,7 @@ class Bench(RuleBasedStateMachine):
         self._menu_during_a_held_body("CH2", output, channel)
 
     def _menu_during_a_held_body(self, off: str, output: bool, channel: str) -> None:
+        self._set_up_for_a_hold(off)
         self._begin(f"Menu during a held configure's body ({channel})")
         held = self._call("supply_output_off", {"channels": [off]})
         assert not held.is_error, held.content
@@ -2794,9 +2823,10 @@ class Bench(RuleBasedStateMachine):
         while the panel is the user's, in a step of its own: its way back to NONE
         enables CH2, which on a 2220 is the channel the held write turned off and
         reported off, truly, before the panel turned it on again."""
+        name = self._held_off()
+        self._set_up_for_a_hold(name)
         self._begin("a takeover before bench_reclaim")
         event("reclaim: its own takeover first")
-        name = self._held_off()
         held = self._call("supply_output_off", {"channels": [name]})
         assert not held.is_error, held.content
         assert self.sim.remote and self.worker.state.remote == "held"
@@ -2893,10 +2923,23 @@ class Bench(RuleBasedStateMachine):
         connects = len(self.connects)
         write = self._call(tool, args)
         assert not write.is_error, write.content
-        assert self.sim.remote, "the write after a reclaim didn't take remote"
-        assert self.worker.state.remote == "held"
-        # The caps re-checked first (revision 3.6): a connect began in the write's
-        # step and returned, and installed the managed caps for channels then off.
+        if tool == "supply_output_off":
+            # A turn-off never waits for the set-up (Task 5b's fix round 1): it ran
+            # no connect, and on a connection not set up it handed the panel back.
+            # The caps are re-checked by the next call that isn't a turn-off.
+            assert not self.connects[connects:], "a turn-off ran the set-up"
+            assert not self.sim.remote, "a turn-off held a connection not set up"
+            self._end_step()
+            self._begin("supply_status after a turn-off after a reclaim")
+            event("aimed: the caps re-checked after a turn-off after a reclaim")
+            connects = len(self.connects)
+            status = self._call("supply_status", {})
+            assert not status.is_error, status.content
+        else:
+            assert self.sim.remote, "the write after a reclaim didn't take remote"
+            assert self.worker.state.remote == "held"
+        # The caps re-checked first (revision 3.6): a connect began in the step and
+        # returned, and installed the managed caps for channels then off.
         assert any(c.done for c in self.connects[connects:]), (
             "the write after a reclaim didn't re-check the caps: no on_connect ran"
             " in its step"
@@ -3454,6 +3497,7 @@ class NoApproval(Bench):
     def _menu_during_a_turn_offs_framing(
         self, off: str, tool: str, menu_at: bytes, name: str
     ) -> None:
+        self._set_up_for_a_hold(off)
         self._begin(f"Menu during {tool}'s framing", safe=tool == "bench_safe")
         held = self._call("supply_output_off", {"channels": [off]})
         assert not held.is_error, held.content
@@ -5720,11 +5764,13 @@ def test_session_bs_armed_output_on_is_judged_by_the_put_back_rule(monkeypatch):
 @pytest.mark.parametrize("regressed", [False, True], ids=["as is", "regressed"])
 def test_rule_12e_judges_on_connect_as_its_own_framing(monkeypatch, regressed):
     """Backlog 4's review (Sol 1, Opus M2): the observer gives each framing its own
-    number and kind, so on_connect's, run inside supply_output_off's item after a
-    replug, isn't the turn-off's. The user presses Menu at on_connect's remote
-    proof on a held unit: on_connect then only reads, and the turn-off works. If
+    number and kind, so on_connect's, run inside a write's item after a replug,
+    isn't the write's. The user presses Menu at on_connect's remote proof on a held
+    unit: on_connect then only reads, and the write is refused as taken back. If
     on_connect re-entered remote there (``regressed``: it is framed as a turn-off
-    would be), rule 12e must find it, though the item is supply_output_off's."""
+    would be), rule 12e must find it, though the item is supply_configure's. (It
+    was a turn-off's item until a unit's turn-off stopped running the set-up, in
+    Task 5b's fix round 1.)"""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = _started(NoApproval)
     try:
@@ -5733,7 +5779,7 @@ def test_rule_12e_judges_on_connect_as_its_own_framing(monkeypatch, regressed):
         assert not held.is_error, held.content
         bench._end_step()
         assert bench.sim.remote and bench.worker.state.remote == "held"
-        bench._begin("a replug, then supply_output_off with Menu at on_connect's proof")
+        bench._begin("a replug, then supply_configure with Menu at on_connect's proof")
         bench.sim.gone = True
         try:
             assert bench._call("supply_status", {}).is_error
@@ -5761,19 +5807,22 @@ def test_rule_12e_judges_on_connect_as_its_own_framing(monkeypatch, regressed):
             original_handle(message)
 
         with patch.object(bench.sim, "handle", handle):
-            result = bench._call("supply_output_off", {})
+            result = bench._call(
+                "supply_configure", {"channels": {"CH1": {"volts": 0.0}}}
+            )
         bench._settle()
         problems = bench.oracle.check(bench._observed())
         reentered = list(bench.step.reentered)
+        taken_back = bench._taken_back()
     finally:
         bench.teardown()
-    assert pressed == ["supply_output_off"]
-    assert not result.is_error, result.content
+    assert pressed == ["supply_configure"]
+    assert result.is_error and taken_back, result.content
     if regressed:
         [reentry] = reentered
         assert not reentry.turn_off and reentry.what.startswith("on_connect's")
         assert any(
-            p.startswith("on_connect's framing (supply_output_off) put the 2230 back")
+            p.startswith("on_connect's framing (supply_configure) put the 2230 back")
             for p in problems
         ), problems
     else:

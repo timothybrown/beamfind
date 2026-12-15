@@ -135,6 +135,8 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 # identity record from its replies (``UnitState.identity``).
 IDN_ENTRY = "common.idn"
 RESTARTING = "the service is restarting"
+# What a unit's turn-off that failed adds, unless it already names bench_safe.
+TURN_OFF_FALLBACK = "bench_safe still turns the outputs off"
 BENCH_FILE_FROZEN = (
     "a bench-file change couldn't be completed in memory: run beamfind restart"
 )
@@ -1808,11 +1810,12 @@ class InstrumentWorker:
         then starts afresh, so connecting doesn't eat into the sequence's time.
         """
         safe = item.authority.route == "safe"
-        # A turn-off on a frozen bench needs identity, but must not wait for
-        # protective setup. The next ordinary read can check the caps.
-        connect = not safe and not (
-            self._bench_frozen() and item.writes and item.priority is Priority.SAFE
-        )
+        # A turn-off (a unit's output-off tool, or bench_safe) needs identity, but
+        # never waits for the protective set-up, frozen or not: turning off is never
+        # blocked by anything that isn't itself a safety problem, and the set-up's
+        # own I/O could stop it. The next connect that isn't a turn-off installs
+        # the caps.
+        connect = not safe and not (item.writes and item.priority is Priority.SAFE)
         with self._lock:
             health = self.state.health
             recheck = self._recheck_due
@@ -2754,6 +2757,18 @@ class InstrumentWorker:
                 result.notes[:0] = pending
             else:
                 notes = [*pending, *notes]
+        if (
+            error is not None
+            and item.writes
+            and item.priority is Priority.SAFE
+            and not item.allow_unhealthy
+            and not any(
+                "bench_safe" in text
+                for text in [str(error), *notes, *getattr(error, "__notes__", ())]
+            )
+        ):
+            # A unit's turn-off that failed: bench_safe still turns it off.
+            notes = [*notes, f"{TURN_OFF_FALLBACK} (it goes past this failure)"]
         if notes:
             if cancelled:
                 log.info(

@@ -847,6 +847,66 @@ async def test_output_on_cap_lowers_another_off_setpoint_and_says_so(
     assert (await rig.call("status")).channels[managed].volts_set == 3.6
 
 
+class LostCapReadback(Sim2230):
+    """Loses the reply to the first VOLTAGE? read after a cap was turned on (Sol's
+    review of Task 5b), until ``lose`` is set False."""
+
+    lose = True
+
+    def handle(self, message: bytes) -> None:
+        if (
+            self.lose
+            and message == b"VOLTAGE?\n"
+            and self.received[-1:] == ["VOLTAGE:LIMIT:STATE?"]
+            and "VOLTAGE:LIMIT:STATE ON" in self.received
+        ):
+            self.lose = False
+            self.ignore_next("VOLTAGE?")
+        super().handle(message)
+
+
+@layouts
+async def test_a_first_contact_turn_off_skips_the_cap_setup(
+    make_rig, unit_config, layout
+):
+    # Turning off is never blocked by anything that isn't itself a safety problem:
+    # a unit's turn-off as the first contact on a connection identifies the 2230
+    # but leaves the protective set-up (the caps) to the next connect that isn't a
+    # turn-off. Here that set-up's setpoint read-back would have lost its reply.
+    options = opt_in_cap_options(unit_config, layout)
+    rig = make_rig(sim_class=LostCapReadback, **options)
+    managed = OTHER[layout.name]
+    rig.sim.panel_set(managed, volts=5, amps=0.2)  # its cap would lower it
+    panel_on(rig.sim, "CH1")
+    result = await rig.call("output_off")
+    assert rig.sim.live() == set()
+    assert set(result.outputs.values()) == {"off"}, result.outputs
+    assert cap_writes(rig) == []
+    assert "*IDN?" in rig.sim.received
+    rig.sim.lose = False
+    await rig.call("status")
+    assert cap_writes(rig) == [
+        (managed, "VOLTAGE:LIMIT 3.6"),
+        (managed, "VOLTAGE:LIMIT:STATE ON"),
+    ]
+    assert rig.sim.channels[managed].volts == 3.6
+
+
+@layouts
+async def test_a_turn_off_that_fails_names_bench_safe(make_rig, unit_config, layout):
+    # A unit's turn-off that fails all the same says that bench_safe still turns
+    # the outputs off.
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, "CH1")
+    rig.sim.ignore_next("OUTPUT OFF")
+    rig.sim.ignore_next("OUTPUT?")
+    with pytest.raises(Exception) as failed:
+        await rig.call("output_off")
+    said = str(failed.value) + "\n".join(getattr(failed.value, "__notes__", []))
+    assert "bench_safe" in said, said
+
+
 @layouts
 async def test_cap_notices_only_for_managed_channels(make_rig, unit_config, layout):
     managed = OTHER[layout.name]
