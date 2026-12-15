@@ -551,3 +551,16 @@ async def test_the_rails_check_skips_a_sentinel_the_format_cant_carry(tmp_path):
         "to_waveform_marks_rails_and_sentinels_invalid",
         family=SharesAWordSentinel,
     )
+
+
+class TakesWidthThree(TekMSO2000Family):
+    """Takes width 3 as width 1, refusing it only through the off-channel check."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        return super().waveform_read(ctx, ch, width=1 if width == 3 else width)
+
+
+async def test_the_width_check_reads_an_on_channel(tmp_path):
+    # Width 3 is refused for itself, not because the channel happened to be off.
+    with pytest.raises(AssertionError, match="width 3"):
+        await check(tmp_path, "waveform_read_preconditions", family=TakesWidthThree)

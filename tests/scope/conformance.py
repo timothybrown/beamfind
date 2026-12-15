@@ -43,9 +43,10 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   read-back is "not read" (None, ``"unknown"``), ``channel_on`` refuses with a
   ToolError (never False: unknown is never off), ``probe_ratio_settable`` says
   no, and the polls still send one query and return at once, without waiting.
-- ``waveform_read_preconditions``: an off channel, a channel the model lacks and a
-  width other than 1 or 2 are refused with a ToolError, the unit stays healthy (no
-  query went unanswered), and the next read works; and a channel turned off at the
+- ``waveform_read_preconditions``: an off channel, a channel the model lacks
+  (with nothing sent) and, with the channel on and a record taken, a width of 3
+  are refused (a ToolError, or ValueError for the width), the unit stays healthy
+  (no query went unanswered), and the next read works; and a channel turned off at the
   panel between any two messages of a read (one exchange ended, the next not yet
   sent), except just after an on-check, leaves no query unanswered: the check
   before the next query about its record refuses the read (cleanup after the
@@ -754,8 +755,15 @@ async def check_waveform_read_preconditions(
         with pytest.raises(ToolError):
             await rig.call("waveform_read", beyond, width=1)
         assert rig.received[mark:] == [], "nothing is sent for a channel it lacks"
-        with pytest.raises((ToolError, ValueError)):
+        # Width 3 with the channel on and a record to read, so nothing else
+        # refuses it.
+        await _a_record(rig, ch)
+        try:
             await rig.call("waveform_read", ch, width=3)
+        except ToolError, ValueError:
+            pass
+        else:
+            raise AssertionError(f"width 3 was taken for {ch}, which is on")
         assert rig.health is Health.OK
         assert await rig.call("channel_get", ch) != ChannelSettings()
         await _check_the_channel_going_off(rig, ch, channel_off)
