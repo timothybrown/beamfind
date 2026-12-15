@@ -725,6 +725,24 @@ async def test_stalled_disk_reads_leave_the_default_threads_free(
             release.set()
 
 
+async def test_a_snapshot_carries_the_workers_notes(tmp_path, monkeypatch):
+    """The worker's notes (the scope's errors read at the call's end, a
+    connection's first-result notices) reach scope_setup_snapshot's result, as
+    every call's do: the result is built inside the sequence."""
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        driver = app.drivers["scope"]
+        learn = sim._learn
+
+        def learn_with_event(*args):
+            sim._queue_event(2200, "Execution error")
+            return learn(*args)
+
+        monkeypatch.setattr(sim, "_learn", learn_with_event)
+        out = await driver.setup_snapshot(call_for(app, session), SetupSnapshotArgs())
+        assert any("Execution error" in note for note in out.notes), out.notes
+        assert [r.id for r in saved(app)] == [out.setup.id]
+
+
 class NoSetups(TekMSO2000Family):
     """The family with its setup flag off: nothing to keep."""
 

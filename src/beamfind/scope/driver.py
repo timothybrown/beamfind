@@ -924,14 +924,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         setup by itself before the first change in each lease. <unit>_setup_list
         lists what is kept."""
         self._needs_setups()
-        record = await self.sequence_call(
+        # The result is built in the sequence, so the worker's notes reach it.
+        return await self.sequence_call(
             call,
             self._snapshot,
             label="setup_snapshot",
             deadline_s=SETUP_SEQUENCE_S,
             writes=False,
         )
-        return SetupSnapshotOut(setup=SetupInfo.of(record))
 
     @tool(
         name="setup_list", title="List the scope's kept setups", effect=Effect.PASSIVE
@@ -961,9 +961,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 unit=self.unit.name,
             )
 
-    def _snapshot(self, ctx: SequenceContext) -> SetupRecord:
+    def _snapshot(self, ctx: SequenceContext) -> SetupSnapshotOut:
         try:
-            return self._save_setup(ctx, "asked for")
+            return SetupSnapshotOut(
+                setup=SetupInfo.of(self._save_setup(ctx, "asked for"))
+            )
         except (StoreRefused, OSError) as e:
             raise ToolError(
                 f"read {self.unit.name}'s setup, but couldn't keep it ({e})",
