@@ -1147,8 +1147,10 @@ class SequenceContext:
         try:
             return render(form, args or {})
         except CommandRefused as e:
-            # A catalog's reason names a unit's tool as <unit>_... (for_unit).
-            raise Refused(for_unit(e.reason, self.unit.name)) from e
+            # A catalog's reason names a unit's tool as <unit>_... (for_unit); a
+            # refusal of an argument is shown as it is.
+            reason = for_unit(e.reason, self.unit.name) if e.catalog else e.reason
+            raise Refused(reason) from e
 
     def _transact(
         self, text: str, query: Form | None, deadline_s: float | None = None

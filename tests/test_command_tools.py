@@ -717,6 +717,20 @@ async def test_refused_reasons_name_the_units_own_tools(psu_with_refusals, level
     assert not [t for t in shown if "<unit>" in t]
 
 
+async def test_a_commands_own_text_is_never_renamed(app):
+    """Task 13b's fix round 3: only the catalog's own text has <unit> replaced
+    with the unit's name. What the caller typed, echoed in a refusal, is shown as
+    typed."""
+    for command, words in (
+        ("VOLT <unit>", "volts: '<unit>' isn't a plain decimal number"),
+        ("<unit>_set_live", "not recognized: <unit>_set_live"),
+    ):
+        result = await call(app, "command_set", query("supply", command))
+        assert result.is_error, command
+        assert words in text(result), text(result)
+        assert "'supply'" not in text(result) and "supply_set_live" not in text(result)
+
+
 def test_command_search_describes_the_catalog_description():
     """The index keeps no text of the manual's; each hit's description is the
     catalog's own."""

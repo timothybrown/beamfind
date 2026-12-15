@@ -243,6 +243,13 @@ def check_form(
         refuse(unverified)
 
 
+def _refused_text(e: CommandRefused, unit: str) -> str:
+    """A parser's or render's refusal as the unit's tools show it: the catalog's own
+    reason with the unit's name (``for_unit``), anything else as it is, since it may
+    echo what was typed (Task 13b's fix round 3)."""
+    return for_unit(e.reason, unit) if e.catalog else e.reason
+
+
 def _prepared(
     tool: DirectTool, catalog: Catalog, unit: str, text: str, driver: Driver
 ) -> tuple[ParsedCommand, str]:
@@ -258,7 +265,7 @@ def _prepared(
             else ""
         )
         raise ToolError(
-            f"{_shown(text)} wasn't sent: {for_unit(e.reason, unit)}",
+            f"{_shown(text)} wasn't sent: {_refused_text(e, unit)}",
             unit=unit,
             next_step=f"{NOTHING_SENT}; {closest}{SEARCH_FIRST}",
         ) from None
@@ -268,7 +275,7 @@ def _prepared(
         sent = render(parsed.form, parsed.args)
     except CommandRefused as e:
         raise ToolError(
-            f"{_shown(text)} wasn't sent: {for_unit(e.reason, unit)}",
+            f"{_shown(text)} wasn't sent: {_refused_text(e, unit)}",
             unit=unit,
             next_step=NOTHING_SENT,
         ) from None

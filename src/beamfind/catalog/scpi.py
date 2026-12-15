@@ -65,10 +65,21 @@ class ParsedCommand:
 
 
 class CommandRefused(Exception):
-    def __init__(self, reason: str, suggestions: list[str] | None = None) -> None:
+    """Why a command is refused. ``catalog`` marks a reason that is the catalog's
+    own text (a refused entry's or form's), which alone may have ``<unit>``
+    rendered (``catalog.model.for_unit``); any other may echo what was typed."""
+
+    def __init__(
+        self,
+        reason: str,
+        suggestions: list[str] | None = None,
+        *,
+        catalog: bool = False,
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.suggestions = suggestions or []
+        self.catalog = catalog
 
 
 def quantize(value: float) -> float:
@@ -109,7 +120,7 @@ def parse(catalog: Catalog, text: str) -> ParsedCommand:
     reasons = [_refused_reason(entry, kind) for entry, _ in matches]
     if all(reason is not None for reason in reasons):
         raise CommandRefused(
-            "; ".join(dict.fromkeys(reasons)), _closest(catalog, header)
+            "; ".join(dict.fromkeys(reasons)), _closest(catalog, header), catalog=True
         )
     if len(matches) > 1:
         patterns = " and ".join(entry.pattern for entry, _ in matches)
@@ -144,7 +155,7 @@ def render(form: Form, args: dict[str, Any]) -> str:
     """
     for reason in (form.refused, form.entry_refused):
         if reason is not None:
-            raise CommandRefused(reason)
+            raise CommandRefused(reason, catalog=True)
     if form.raw:
         return _raw_text(form, args)
     names = {arg.name for arg in form.args} | set(WIRE_INFIX.findall(form.wire))
