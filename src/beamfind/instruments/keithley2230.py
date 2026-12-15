@@ -1123,6 +1123,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # inside that sequence reads within it (``_reading``). Compared by identity:
         # holding the context keeps it alive, so no later one can share its id.
         self._framing: SequenceContext | None = None
+        # Only readings taken inside this write sequence can be carried from
+        # one channel's limits check or cap readback to the next.
+        self._limits_snapshot: dict[str, Any] | None = None
         # The standing notices about conditions, by key, so each can be withdrawn
         # when its condition clears (``_condition``).
         self._conditions: dict[str, str] = {}
@@ -1384,6 +1387,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._signed_since_proof = False
         self._off_read = None
         self._framing = None
+        self._limits_snapshot = None
         self._entered = False
         # Turning off asks nothing here (M1: it never waits on the leases' lock).
         if not turning_off and ctx.remote_hold() == "taken_back":
@@ -1850,18 +1854,23 @@ class Keithley2230(SupplyLimitsTools, Driver):
         master: bool | None,
         channel: dict[str, Any],
         name: str,
+        *,
+        output_only: bool = False,
     ) -> None:
         """Fill ``channel`` from the selected channel, ``name``'s, readings, as they
-        come; then note whether it was seen live (``_saw``)."""
-        channel["volts_set"] = _number(ctx.query("source.voltage"))
-        channel["amps_set"] = _number(ctx.query("source.current"))
+        come; then note whether it was seen live (``_saw``). With output_only,
+        read just the output and timer, leaving setpoints and caps alone."""
+        if not output_only:
+            channel["volts_set"] = _number(ctx.query("source.voltage"))
+            channel["amps_set"] = _number(ctx.query("source.current"))
         channel["enabled"] = _bit(ctx.query("output.enable"))
         channel["channel_output"] = _bit(ctx.query("channel.output"))
         channel["live"] = live_verdict(
             master, channel["enabled"], channel["channel_output"]
         )
-        channel["vlimit"] = _number(ctx.query("voltage.limit"))
-        channel["vlimit_on"] = _bit(ctx.query("voltage.limit.state"))
+        if not output_only:
+            channel["vlimit"] = _number(ctx.query("voltage.limit"))
+            channel["vlimit_on"] = _bit(ctx.query("voltage.limit.state"))
         channel["timer_on"] = _bit(ctx.query("output.timer"))
         channel["timer_s"] = _number(ctx.query("output.timer.delay"))
         self._saw(ctx, name, channel["live"], channel["timer_on"])

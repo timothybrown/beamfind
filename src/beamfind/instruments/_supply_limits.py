@@ -25,7 +25,7 @@ from beamfind.instruments.base import (
 from beamfind.journal import JournalError
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.transports.base import TransportError
-from beamfind.workers import Cancelled, SequenceContext
+from beamfind.workers import Cancelled, Refused, SequenceContext
 
 # The schemas name every channel in the family. The driver checks the unit's layout.
 ChannelName = Literal["CH1", "CH2", "CH3"]
@@ -61,14 +61,32 @@ class LimitsResult(ToolResult):
 class SupplyLimitsTools:
     """The supply-specific checks and cap work share one remote write sequence."""
 
+    def _read_limits_snapshot(self, ctx: SequenceContext, channels: list[str]) -> dict:
+        """Read the requested settings and every output and timer. A snapshot
+        has one timestamp, so never copy old output verdicts into a new one.
+        Keep earlier settings from this write sequence on a private copy."""
+        snap = self._read_selected(ctx, channels)
+        previous = self._limits_snapshot
+        for name in self.layout.channels:
+            if name in channels:
+                continue
+            if previous is not None:
+                snap["channels"][name] = previous["channels"][name].copy()
+            self._select(ctx, name)
+            self._read_settings(
+                ctx, snap["master"], snap["channels"][name], name, output_only=True
+            )
+        self._store(ctx, snap)
+        self._limits_snapshot = snap
+        return snap
+
     def _check_setpoints(
         self,
         ctx: SequenceContext,
         channels: list[str],
         ceilings: Mapping[str, ChannelLimit],
     ) -> list[str]:
-        snap = self._read_selected(ctx, channels)
-        self._store(ctx, snap)
+        snap = self._read_limits_snapshot(ctx, channels)
         problems = []
         for name in channels:
             if snap["channels"][name]["live"] == "unknown":
@@ -82,6 +100,7 @@ class SupplyLimitsTools:
                 if value is None:
                     problems.append(
                         f"{name}'s {field} setpoint couldn't be read on {self._name(ctx)}"
+                        ", so the limits weren't lowered and the bench file wasn't changed"
                     )
                 elif value > bound:
                     unit = self.unit.name
@@ -96,15 +115,8 @@ class SupplyLimitsTools:
     def _read_caps(
         self, ctx: SequenceContext, channels: list[str]
     ) -> dict[str, CapRead]:
-        """Refresh these channels in the snapshot started by _check_setpoints
-        in this sequence. Each read replaces the whole channel, even if a new
-        reading is unknown. Never mutate a snapshot visible to bench_status."""
-        snap = self._read_selected(ctx, channels)
-        previous = ctx.unit.snapshot
-        if previous is not None:
-            for name in previous["channels"].keys() - channels:
-                snap["channels"][name] = previous["channels"][name]
-        self._store(ctx, snap)
+        """Read these caps and refresh status, with or without a preflight."""
+        snap = self._read_limits_snapshot(ctx, channels)
         return {
             name: CapRead(
                 vlimit=snap["channels"][name]["vlimit"],
@@ -260,7 +272,7 @@ class SupplyLimitsTools:
                 status = "failed"
             outcome["reason"] = str(e)
             raise ToolError(str(e)) from e
-        except (ToolError, TransportError) as e:
+        except (Refused, ToolError, TransportError) as e:
             if outcome["file"] == "unchanged":
                 status = "failed"
             else:
@@ -310,7 +322,7 @@ class SupplyLimitsTools:
                 notices=notices,
                 grants_ended=ended,
             )
-        except (TransportError, ToolError) as e:
+        except (Refused, ToolError, TransportError) as e:
             for name, policy in policies.items():
                 if outcome["caps"][name] == "unknown" and policy["supply_volts_cap"]:
                     target = ceilings[name].volts

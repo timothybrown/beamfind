@@ -16,7 +16,7 @@ from beamfind.instruments.base import CallContext, ToolError
 from beamfind.journal import JournalError
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import DeadlineExceeded
-from beamfind.workers import Authority, Refused
+from beamfind.workers import Authority, Refused, SequenceContext
 from tests import test_server as server
 from tests.conftest import FakeClock
 from tests.test_app_swap import EXAMPLE, edit_for, submit_write, write_bench
@@ -217,9 +217,14 @@ async def test_lower_checks_changed_channels_setpoints(bench):
         assert sim.channels["CH1"].volts == 6
         assert sim.channels["CH1"].vlimit == 12
         sim.panel_set("CH1", volts=3)
+        panel_on(sim, "CH2")
         sim.garble_next("VOLTAGE?")
         unread = await lower(client)
-        assert unread.is_error and "CH1" in text(unread)
+        message = text(unread)
+        assert unread.is_error and "CH1's volts setpoint couldn't be read" in message
+        assert "the limits weren't lowered and the bench file wasn't changed" in message
+        # This refusal has no cap readback to refresh the preflight snapshot.
+        await assert_live_without_timer(client, "CH2")
         no_change(app, path, original)
         sim.panel_set("CH2", amps=0.4)
         result = await lower(client, {**CHANGE, "CH2": {"volts": 30}})
@@ -697,6 +702,34 @@ async def test_deadline_after_rename_records_unknown(bench, monkeypatch, unfinis
         assert any(r["type"] == "limits" for r in app.journal.recent_audit(100))
 
 
+async def test_identity_refused_during_cap_install_after_rename(bench, monkeypatch):
+    async with bench() as (app, sim, path, client):
+        check = SequenceContext._check_identity
+
+        def refuse_cap(ctx, form, kind):
+            if kind == "set" and form.wire.upper() == "VOLTAGE:LIMIT":
+                assert app.limits_revision["supply"] == 1
+                raise Refused("identity changed during cap install")
+            check(ctx, form, kind)
+
+        monkeypatch.setattr(SequenceContext, "_check_identity", refuse_cap)
+        result = await lower(client)
+        message = text(result)
+        assert result.is_error and "identity changed during cap install" in message
+        assert load_bench(path).units["supply"].limits["CH1"]["volts"] == 4
+        assert sim.channels["CH1"].vlimit == 5
+        [op] = app.journal.operations()
+        assert op["status"] == "unknown"
+        assert op["outcome_detail"]["file"] == "written"
+        assert op["outcome_detail"]["caps"]["CH1"] == "unknown"
+        notice = "CH1's cap at 4 V could not be confirmed"
+        assert notice in message
+        assert f"Limits written to the bench file ({op['op_id']})" in message
+        assert app.drivers["supply"]._conditions["cap-skipped:CH1"] == notice
+        assert notice in app.workers["supply"].state.notices
+        assert notice in op["outcome_detail"]["notices"]
+
+
 async def test_failed_audit_follows_caps_and_still_records_outcome(bench, monkeypatch):
     async with bench() as (app, sim, _path, client):
         event = app.journal.event
@@ -743,6 +776,84 @@ async def test_lower_reports_the_latest_state_to_bench_status(bench):
         assert status.structured_content["units"][0]["outputs"]["CH1"] == "on"
 
 
+async def assert_live_without_timer(client, channel):
+    status = await client.call_tool("bench_status", {})
+    [unit] = status.structured_content["units"]
+    assert unit["outputs"][channel] == "on"
+    assert channel in unit["found_on"]
+    assert channel in unit["no_timer"]
+
+
+@pytest.mark.parametrize("twice", [False, True], ids=["one-lower", "two-lowers"])
+async def test_lower_preserves_untouched_live_output(bench, layout, twice):
+    async with bench() as (_app, sim, _path, client):
+        live = "CH3" if layout == "2230" else "CH2"
+        panel_on(sim, live)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        await assert_live_without_timer(client, live)
+        result = await lower(client)
+        assert not result.is_error, text(result)
+        if twice:
+            # The 2220 has only one other channel to lower.
+            change = (
+                {"CH2": {"volts": 4}} if layout == "2230" else {"CH1": {"volts": 3}}
+            )
+            result = await lower(client, change)
+            assert not result.is_error, text(result)
+        assert sim.live() == {live}
+        await assert_live_without_timer(client, live)
+
+
+async def test_lower_ch1_then_ch2_preserves_live_ch1(bench):
+    async with bench() as (_app, sim, _path, client):
+        panel_on(sim, "CH1")
+        for name in ("CH1", "CH2"):
+            result = await lower(client, {name: {"volts": 4}})
+            assert not result.is_error, text(result)
+            assert sim.live() == {"CH1"}
+            await assert_live_without_timer(client, "CH1")
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+async def test_read_caps_without_preflight_refreshes_other_outputs(
+    bench, session, monkeypatch, unreadable
+):
+    async with bench() as (app, sim, _path, client):
+        driver = app.drivers["supply"]
+        worker = app.workers["supply"]
+        before = worker.state.snapshot
+        assert before["channels"]["CH2"]["live"] == "off"
+        panel_on(sim, "CH2")
+        if unreadable:
+            select = driver._select
+
+            def spoil_ch2(ctx, name):
+                select(ctx, name)
+                if name == "CH2":
+                    sim.garble_next("CHANNEL:OUTPUT?")
+
+            monkeypatch.setattr(driver, "_select", spoil_ch2)
+
+        def read(ctx):
+            with driver.write_sequence(ctx):
+                return driver._read_caps(ctx, ["CH1"])
+
+        caps = await worker.submit(
+            read,
+            label="read caps",
+            authority=Authority(session.token, session.label, "none"),
+            writes=True,
+            deadline_s=5,
+        )
+        assert set(caps) == {"CH1"}
+        assert before["channels"]["CH2"]["live"] == "off"
+        if unreadable:
+            assert worker.state.snapshot["channels"]["CH2"]["live"] == "unknown"
+        else:
+            await assert_live_without_timer(client, "CH2")
+
+
 async def test_lower_preserves_earlier_changed_channels_in_status(bench):
     async with bench() as (_app, sim, _path, client):
         panel_on(sim, "CH1")
@@ -753,6 +864,7 @@ async def test_lower_preserves_earlier_changed_channels_in_status(bench):
         [unit] = status.structured_content["units"]
         assert unit["outputs"]["CH1"] == "on"
         assert "CH1" in unit["found_on"] and "CH1" in unit["no_timer"]
+        assert unit["snapshot"]["channels"]["CH1"]["vlimit"] == 5
         assert unit["outputs"]["CH2"] == "off"
         assert unit["snapshot"]["channels"]["CH2"]["vlimit"] == 4
 
