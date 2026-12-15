@@ -405,7 +405,7 @@ async def test_a_save_that_fails_refuses_the_write(tmp_path):
         # The store's folder can't be made: a file stands where it would go.
         r.state_dir.mkdir()
         (r.state_dir / "scope").write_text("not a folder")
-        with pytest.raises(ToolError, match="nothing was changed"):
+        with pytest.raises(ToolError, match="no setting was changed"):
             await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
         assert r.sent == [SAVE]
         assert r.kept == 0
@@ -456,7 +456,7 @@ async def test_an_empty_setup_reply_refuses_the_write_saying_so(tmp_path, monkey
         with pytest.raises(ToolError) as refused:
             await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
         text = str(refused.value)
-        assert "SET?" in text and "nothing was changed" in text
+        assert "SET?" in text and "no setting was changed" in text
         assert "disk" not in text
         assert r.sent == [SAVE]
         assert r.driver.setups.list("scope") == []
@@ -487,7 +487,7 @@ async def test_an_uncertain_save_refuses_the_write_and_a_retry_finishes_it(
             [record] = r.driver.setups.list("scope")
             assert record.id in str(refused.value)
             assert "uncertain" in str(refused.value)
-            assert "nothing was changed" in str(refused.value)
+            assert "no setting was changed" in str(refused.value)
             assert writes_in(r.sent) == []
         failing[0] = False
         await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
@@ -766,7 +766,7 @@ async def test_a_scope_taken_back_takes_no_write_until_reclaimed(tmp_path, path)
         assert SAVE not in traffic
         assert saved(app) == []
         text = str(refused.value)
-        assert "treated as taken back" in text and "nothing was written" in text
+        assert "treated as taken back" in text and "no setting was changed" in text
         assert "bench_reclaim" in text
         assert not app.leases.is_held("scope")
         # Reads go on, a direct query's included.
@@ -1173,6 +1173,21 @@ async def test_a_reservation_after_a_lease_that_saved_is_its_own_after_a_crash(
             assert len(saved(restarted)) == 2
     finally:
         srv.current_session.reset(reset)
+
+
+async def test_a_refusal_on_a_scope_taken_back_is_true_of_the_wire(tmp_path):
+    """A read's write refused on a scope taken back follows the sequence's framed
+    HEADer OFF, so its refusal says no setting was changed, not that nothing was
+    written."""
+    async with taken_back_app(tmp_path) as (app, sim, session):
+        sim.channels["CH1"].on = True
+        start = len(commands(sim))
+        with pytest.raises(ToolError) as refused:
+            await write(app, session, waveform, writes=False)
+        assert HEADER_OFF in commands(sim)[start:]
+        text = str(refused.value)
+        assert "nothing was written" not in text
+        assert "no setting was changed" in text
 
 
 @asynccontextmanager

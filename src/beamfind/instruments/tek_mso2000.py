@@ -741,7 +741,7 @@ class TekMSO2000Family(ScopeDriver):
             if probe is None:
                 raise ToolError(
                     f"couldn't read {ch}'s probe type, so its probe ratio wasn't set;"
-                    " nothing was written",
+                    " no setting was changed",
                     unit=self.unit.name,
                     command=f"CH{self._channel(ctx, ch)}:PRObe:ID:TYPE?",
                 )
@@ -891,7 +891,7 @@ class TekMSO2000Family(ScopeDriver):
                 raise ToolError(
                     f"the trigger type is {kind or 'not read'}; the {', '.join(edge_fields)}"
                     " set here are the edge trigger's, so they would change nothing"
-                    " active; nothing was written",
+                    " active; no setting was changed",
                     unit=unit,
                     next_step="Set the type to edge with them.",
                 )

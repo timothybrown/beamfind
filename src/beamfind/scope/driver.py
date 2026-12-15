@@ -706,16 +706,17 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         return []
 
     def _taken_back(self, ctx: SequenceContext) -> ToolError:
-        """A write's refusal on a unit taken back: nothing is written, and the
+        """A write's refusal on a unit taken back: none of its settings is
+        changed (a read's framed HEADer OFF may have gone before it), and the
         worker leaves the error queue unread. It gives the takeover's own reason
         where it isn't the user's (``ctx.takeover_why``)."""
         ctx.skip_error_collection()
         unit = self.unit.name
         why = ctx.takeover_why
         if why is None:
-            what = f"{TAKEN_BACK}: {unit} is the user's, so nothing was written"
+            what = f"{TAKEN_BACK}: {unit} is the user's, so no setting was changed"
         else:
-            what = f"{TREATED_AS_TAKEN_BACK} ({why}), so nothing was written"
+            what = f"{TREATED_AS_TAKEN_BACK} ({why}), so no setting was changed"
         return ToolError(
             what,
             unit=unit,
@@ -770,7 +771,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             except (StoreRefused, OSError) as e:
                 raise ToolError(
                     f"couldn't keep {unit}'s setup before the first change in this"
-                    f" lease ({e}); nothing was changed",
+                    f" lease ({e}); no setting was changed",
                     unit=unit,
                     command="SET?",
                     next_step="check the state directory's disk, then call again",
@@ -802,7 +803,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         unit = self.unit.name
         return ToolError(
             f"kept {unit}'s setup before the first change in this lease as"
-            f" {error.record.id}, but {error.uncertainty}; nothing was changed",
+            f" {error.record.id}, but {error.uncertainty}; no setting was changed",
             unit=unit,
             command="SET?",
             next_step=(
@@ -823,7 +824,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not isinstance(text, str) or not text.strip():
             raise ToolError(
                 f"{self.unit.name}'s reply to SET? was empty, so its setup couldn't"
-                " be kept; nothing was changed",
+                " be kept; no setting was changed",
                 unit=self.unit.name,
                 command="SET?",
                 next_step="call again; if the reply stays empty, the scope's"
