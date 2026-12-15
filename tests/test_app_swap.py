@@ -1420,6 +1420,54 @@ async def test_frozen_connect_reports_a_target_cap_it_couldnt_install(
         )
 
 
+@pytest.mark.parametrize(
+    ("stored", "volts", "said"),
+    [
+        (None, 8.0, "CH1's setpoint was 8 V, above its 5 V limit"),
+        (4.0, 4.5, "CH1's setpoint was 4.5 V, above the 4 V cap"),
+    ],
+    ids=["above-the-target", "above-a-tighter-stored-cap"],
+)
+async def test_frozen_connect_says_when_its_cap_lowers_a_setpoint(
+    tmp_path, session, stored, volts, said
+):
+    """The 2230 lowers a setpoint to a cap that goes active below it (bench
+    2026-12-15). A frozen connect installing the candidate's tighter cap on an off
+    channel reads the setpoint back and says so, naming the bound it installed for,
+    not the running policy's; or, where it kept a tighter stored cap that was off,
+    that cap."""
+
+    def fail(op_id):
+        raise OSError("stopped before publication")
+
+    app = from_file(write_bench(tmp_path), on_rename=fail)
+    sim = app.sims["supply"]
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        candidate = edit_for(app, {"CH1": {"volts": 5.0}})
+        with pytest.raises(RenamedButUnfinished):
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", candidate, "lower"),
+            )
+        if stored is not None:
+            sim.panel_set_vlimit("CH1", stored, False)
+        sim.panel_set("CH1", volts=volts)
+        sim.gone = True
+        sim.gone = False
+        result = await client.call_tool("supply_status", {})
+        assert not result.is_error, text(result)
+        ch1 = result.structured_content["channels"]["CH1"]
+        notices = result.structured_content["notices"]
+        cap = 5.0 if stored is None else stored
+        assert (sim.channels["CH1"].vlimit, sim.channels["CH1"].volts) == (cap, cap)
+        assert sim.channels["CH1"].vlimit_on
+        assert ch1["volts_set"] == cap
+        assert f"{said}; installing the cap lowered it to {cap:g} V" in notices, notices
+
+
 async def test_a_unit_missing_from_the_record_gets_one_line(tmp_path):
     """Opus review M4: a unit added to the bench file since the record was
     written gets one line saying none of its limits are recorded yet, not a

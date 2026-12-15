@@ -2206,7 +2206,7 @@ class Keithley2230(Driver):
             self._condition(ctx, skipped, live_text if live == "on" else unknown_text)
             return
         try:
-            self._write_cap_read_setpoint(ctx, name, channel, limit, master)
+            self._write_cap_read_setpoint(ctx, name, channel, limit, master, bench)
         except ToolError as e:
             self._condition(ctx, skipped, e.what)
             return
@@ -2223,19 +2223,22 @@ class Keithley2230(Driver):
         channel: dict[str, Any],
         limit: float,
         master: bool | None,
+        bound: float,
     ) -> None:
         """``_write_cap``, then the setpoint read back into ``channel``, whether the
         cap was verified or refused (ToolError): a cap that goes active below the
         setpoint lowers it to the cap (bench 2026-12-15, a channel that was off), so
         the reading from before the install doesn't stand. A setpoint it lowered is
-        a notice. A transport fault reads nothing more."""
+        a notice, naming ``bound``, the limit the cap was installed for (a frozen
+        connect's target, or the bench file's). A transport fault reads nothing
+        more."""
         before = channel["volts_set"]
         try:
             self._write_cap(ctx, name, channel, limit, master)
         except ToolError:
-            self._setpoint_after_cap(ctx, name, channel, before)
+            self._setpoint_after_cap(ctx, name, channel, before, limit, bound)
             raise
-        self._setpoint_after_cap(ctx, name, channel, before)
+        self._setpoint_after_cap(ctx, name, channel, before, limit, bound)
 
     def _setpoint_after_cap(
         self,
@@ -2243,18 +2246,25 @@ class Keithley2230(Driver):
         name: str,
         channel: dict[str, Any],
         before: float | None,
+        cap: float,
+        bound: float,
     ) -> None:
-        """Read the selected channel's voltage setpoint after its cap was written,
-        and say so if the cap lowered it."""
+        """Read the selected channel's voltage setpoint after its ``cap`` was
+        written, and say so if the cap lowered it: above its limit, ``bound``, or,
+        where a frozen connect kept a tighter stored cap, above that cap."""
         after = _number(ctx.query("source.voltage"))
         channel["volts_set"] = after
         if before is None or after is None or after >= before - QUANTUM / 2:
             return
-        bench, _ = self._limit(name)
+        above = (
+            f"its {bound:g} V limit"
+            if before > bound + QUANTUM / 2
+            else f"the {cap:g} V cap"
+        )
         self._notice(
             ctx,
-            f"{name}'s setpoint was {before:g} V, above its {bench:g} V limit;"
-            f" installing the cap lowered it to {after:g} V",
+            f"{name}'s setpoint was {before:g} V, above {above}; installing the cap"
+            f" lowered it to {after:g} V",
         )
 
     def _write_cap(
@@ -3355,7 +3365,7 @@ class Keithley2230(Driver):
                 command="VOLTAGE:LIMIT",
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
-        self._write_cap_read_setpoint(ctx, name, channel, limit, master)
+        self._write_cap_read_setpoint(ctx, name, channel, limit, master, bench)
         self._clear(ctx, f"cap-skipped:{name}")
         self._notice(
             ctx,
