@@ -62,8 +62,9 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 - ``to_waveform_marks_rails_and_sentinels_invalid``: in Sample and in Average, at
   either width, a code at the rails the family states for the record
   (``provenance["rails"]``, or the signed type's own where it states none) or at
-  a sentinel code it states (``sentinel_codes``) is never valid; the values are
-  the family's, pinned in its own tests. And a sentinel in the preamble never
+  a sentinel code it states (``sentinel_codes``) is never valid, and the code
+  just inside each rail, in the format's steps, is valid unless it is a sentinel;
+  the values are the family's, pinned in its own tests. And a sentinel in the preamble never
   decodes as a plain number (a ToolError, or no calibration number at the
   sentinel's size).
 - ``outputs_inventory``: the scope's own outputs, described, with no I/O.
@@ -894,7 +895,8 @@ def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
     """The family applies the rails and sentinel codes it states: a code at either
     rail (``provenance["rails"]``, or the signed type's own where it states none,
     as the summary takes them) or at a sentinel code (``sentinel_codes``, in the
-    provenance or its settings) decodes as invalid. The values are the family's
+    provenance or its settings) decodes as invalid, and the code just inside each
+    rail decodes as valid unless it is a sentinel. The values are the family's
     to choose; its own tests pin them. Codes are written in the transfer's own
     format (``_format``)."""
     width = raw.width
@@ -908,6 +910,15 @@ def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
     assert not marked.valid[: len(probe)].any(), (
         f"{where}: a code at a rail or a sentinel code is never valid",
         dict(zip(probe, marked.valid[: len(probe)].tolist(), strict=True)),
+    )
+    # The code just inside each rail, in the format's own steps, is a reading
+    # unless the family states it as a sentinel: the mask stops at the rails.
+    step = _format(raw, wf).step
+    inside = [c for c in (low + step, high - step) if c not in sentinels]
+    kept = _with_codes(driver, raw, inside)
+    assert kept.valid[: len(inside)].all(), (
+        f"{where}: a code just inside a rail, not a sentinel, is valid",
+        dict(zip(inside, kept.valid[: len(inside)].tolist(), strict=True)),
     )
 
 

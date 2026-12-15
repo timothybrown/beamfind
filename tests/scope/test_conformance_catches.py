@@ -443,3 +443,23 @@ async def test_the_probes_keep_the_transfers_padding(tmp_path):
         "to_waveform_marks_rails_and_sentinels_invalid",
     ):
         await check(tmp_path, name, family=ChecksSamplePadding)
+
+
+class DropsTheLastUsableAverageCode(TekMSO2000Family):
+    """Marks 0x7FFE invalid in Average at 2 bytes, a code one below its rail."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        if raw.width == 2 and raw.preamble["COMPOSITION"] == "SINGULAR_YT":
+            _, high = wf.provenance["rails"]
+            return dataclasses.replace(wf, valid=wf.valid & (wf.codes < high - 1))
+        return wf
+
+
+async def test_the_rails_check_fails_a_mask_one_code_too_wide(tmp_path):
+    with pytest.raises(AssertionError, match="just inside"):
+        await check(
+            tmp_path,
+            "to_waveform_marks_rails_and_sentinels_invalid",
+            family=DropsTheLastUsableAverageCode,
+        )
