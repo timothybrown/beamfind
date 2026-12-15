@@ -10,6 +10,7 @@ import pytest
 from scope.conformance import CHECKS, _a_record, run_conformance, scope_rig
 
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.scope.waveform import signed_rails, validity
 from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
 
 pytestmark = pytest.mark.anyio
@@ -209,3 +210,63 @@ async def test_the_byte_order_check_doesnt_depend_on_the_record(tmp_path):
     await check(tmp_path, name, sim=one_level_sim)
     with pytest.raises(AssertionError):
         await check(tmp_path, name, family=SwappedBytes, sim=one_level_sim)
+
+
+class LeavesTheDefaultRails(TekMSO2000Family):
+    """States no rails where they are the signed type's own: the summary's
+    default."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        if tuple(wf.provenance["rails"]) != signed_rails(raw.width):
+            return wf
+        provenance = dict(wf.provenance)
+        del provenance["rails"]
+        return dataclasses.replace(wf, provenance=provenance)
+
+
+class ReservesACodeByTheRail(TekMSO2000Family):
+    """Keeps the code just above the low rail as a sentinel, and says so."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        rails = tuple(wf.provenance["rails"])
+        reserved = [rails[0] + 1]
+        valid = wf.valid & validity(wf.codes, rails=rails, sentinel_codes=reserved)
+        return dataclasses.replace(
+            wf, valid=valid, provenance=dict(wf.provenance, sentinel_codes=reserved)
+        )
+
+
+class IgnoresItsSentinel(ReservesACodeByTheRail):
+    """Declares a sentinel code, but marks it valid."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        valid = wf.valid | np.isin(wf.codes, wf.provenance["sentinel_codes"])
+        return dataclasses.replace(wf, valid=valid)
+
+
+class IgnoresItsRails(TekMSO2000Family):
+    """States its rails, but marks every code valid."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        return dataclasses.replace(wf, valid=np.ones_like(wf.valid))
+
+
+@pytest.mark.parametrize("family", [LeavesTheDefaultRails, ReservesACodeByTheRail])
+async def test_the_rails_check_takes_the_rails_and_sentinels_a_family_states(
+    tmp_path, family
+):
+    await check(
+        tmp_path, "to_waveform_marks_rails_and_sentinels_invalid", family=family
+    )
+
+
+@pytest.mark.parametrize("family", [IgnoresItsSentinel, IgnoresItsRails])
+async def test_the_rails_check_fails_a_family_that_ignores_them(tmp_path, family):
+    with pytest.raises(AssertionError):
+        await check(
+            tmp_path, "to_waveform_marks_rails_and_sentinels_invalid", family=family
+        )

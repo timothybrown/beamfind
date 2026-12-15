@@ -59,9 +59,11 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   decodes exactly at either width, whatever the record held.
 - ``to_waveform_marks_rails_and_sentinels_invalid``: in Sample and in Average, at
   either width, a code at the rails the family states for the record
-  (``provenance["rails"]``) or at the type's own is never valid, and a code just
-  inside them is; and a sentinel in the preamble never decodes as a plain number
-  (a ToolError, or no calibration number at the sentinel's size).
+  (``provenance["rails"]``, or the signed type's own where it states none) or at
+  a sentinel code it states (``sentinel_codes``) is never valid; the values are
+  the family's, pinned in its own tests. And a sentinel in the preamble never
+  decodes as a plain number (a ToolError, or no calibration number at the
+  sentinel's size).
 - ``outputs_inventory``: the scope's own outputs, described, with no I/O.
 
 The class's words, which every family maps its own spellings to: coupling ``ac``,
@@ -829,27 +831,28 @@ def _check_byte_order(driver: ScopeDriver, raw: RawWaveform) -> None:
 
 
 def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
-    """The rails the family states for this record (``provenance["rails"]``, which
-    the summary counts clipped codes by) are never valid, nor are the type's own,
-    and the codes just inside them are. Codes are written as two's complement, most
+    """The family applies the rails and sentinel codes it states: a code at either
+    rail (``provenance["rails"]``, or the signed type's own where it states none,
+    as the summary takes them) or at a sentinel code (``sentinel_codes``, in the
+    provenance or its settings) decodes as invalid. The values are the family's
+    to choose; its own tests pin them. Codes are written as two's complement, most
     significant byte first, as the Tek's RIBinary sends them."""
     width = raw.width
     where = f"{mode} mode, width {width}"
     wf = driver.to_waveform(raw)
-    assert "rails" in wf.provenance, f"{where}: provenance names no rails"
-    low, high = wf.provenance["rails"]
-    type_low, type_high = signed_rails(width)
-    assert type_low <= low < high <= type_high, (where, low, high)
-    probe = [type_low, type_high, low, high, low + 1, high - 1]
+    low, high = wf.provenance.get("rails", signed_rails(width))
+    settings = wf.provenance.get("settings", {})
+    sentinels = wf.provenance.get("sentinel_codes", settings.get("sentinel_codes", ()))
+    probe = [low, high, *sentinels]
     assert len(raw.codes) >= len(probe) * width
     codes = _encode(probe, width)
-    railed = driver.to_waveform(
+    marked = driver.to_waveform(
         dataclasses.replace(raw, codes=codes + raw.codes[len(codes) :])
     )
-    assert railed.codes[: len(probe)].tolist() == probe, (where, "decoded codes")
-    assert railed.valid[: len(probe)].tolist() == [False] * 4 + [True] * 2, (
-        f"{where}: a code at a rail is never valid, and one just inside is",
-        railed.valid[: len(probe)].tolist(),
+    assert marked.codes[: len(probe)].tolist() == probe, (where, "decoded codes")
+    assert not marked.valid[: len(probe)].any(), (
+        f"{where}: a code at a rail or a sentinel code is never valid",
+        dict(zip(probe, marked.valid[: len(probe)].tolist(), strict=True)),
     )
 
 
