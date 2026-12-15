@@ -1070,9 +1070,10 @@ async def test_command_set_refuses_voltage_on_live_channel(app):
     assert result.is_error
     # set_live is the route again (the bench follow-up; R78 routed around it).
     assert "the selected channel is on: use supply_set_live" in text(result)
-    assert "the requested command wasn't sent; supply's status shows its state" in text(
-        result
-    )
+    assert (
+        "the requested command wasn't sent; supply's status shows its state;"
+        " bench_safe still turns the outputs off"
+    ) in text(result)
     assert sim.channels["CH1"].volts == 1.0
     sent = sim.received[mark:]
     assert "SYSTEM:REMOTE" in sent and "*CLS" in sent
@@ -1425,6 +1426,30 @@ async def test_command_live_checks_before_its_commit(fake_app):
     ]
     assert not any(m.startswith(b"BOOST") for m in received(fake_app)[mark:])
     assert fake_app.journal.operations() == []
+
+
+async def test_a_live_state_refusal_names_outputs_only_on_a_unit_with_them(
+    fake_app, monkeypatch
+):
+    """A direct set refused for the live state says bench_safe still turns the
+    outputs off only on a unit with outputs, as the takeover notice and the
+    connection's refusal do (Task 8's fix round): the fake has none, and the same
+    refusal on it as a unit with outputs says it."""
+    driver = fake_app.drivers["fake"]
+    driver.live = {"selected_channel_live": True}
+    refused = await call(fake_app, "command_set", query("fake", "VOLT 5"))
+    assert refused.is_error and "the selected channel is on" in text(refused)
+    assert "the requested command wasn't sent; fake's status shows its state" in text(
+        refused
+    )
+    assert "bench_safe" not in text(refused) and "outputs" not in text(refused)
+    monkeypatch.setattr(driver, "output_bearing", True)
+    refused = await call(fake_app, "command_set", query("fake", "VOLT 5"))
+    assert refused.is_error
+    assert (
+        "fake's status shows its state; bench_safe still turns the outputs off"
+        in text(refused)
+    )
 
 
 async def test_an_after_state_that_cant_be_read_is_a_note(fake_app):

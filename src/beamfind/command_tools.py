@@ -628,12 +628,17 @@ def _set_sequence(
             # The live state and the limits, read now, just before the send.
             reason = refusal(parsed, driver.live_predicates(ctx, parsed))
             if reason is not None:
+                still_off = (
+                    "; bench_safe still turns the outputs off"
+                    if driver.output_bearing
+                    else ""
+                )
                 raise ToolError(
                     f"{_shown(parsed.text)} wasn't sent: {reason}",
                     unit=unit,
                     next_step=(
                         f"the requested command wasn't sent; {unit}'s status shows its"
-                        " state; bench_safe still turns the outputs off"
+                        f" state{still_off}"
                     ),
                 )
             driver.check_limits(ctx, parsed)
