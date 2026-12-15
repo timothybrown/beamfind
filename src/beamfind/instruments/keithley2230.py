@@ -2355,6 +2355,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
             f" lowered it to {after:g} V",
         )
 
+    def _forget_cap_reading(self, name: str) -> None:
+        """Once ``name``'s cap is written, its earlier cap reading, and its setpoint
+        (which an enabled cap can lower), are obsolete: a later refresh in this
+        sequence carries them as unknown until they are read again. The stored
+        snapshot is shared, so replace the private copy rather than change it."""
+        previous = self._limits_snapshot
+        if previous is None:
+            return
+        channel = previous["channels"][name] | dict.fromkeys(
+            ("vlimit", "vlimit_on", "volts_set")
+        )
+        self._limits_snapshot = previous | {
+            "channels": previous["channels"] | {name: channel}
+        }
+
     def _write_cap(
         self,
         ctx: SequenceContext,
@@ -2364,6 +2379,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         master: bool | None,
     ) -> None:
         """Write a cap on the selected, off channel, verifying its value before enabling it."""
+        self._forget_cap_reading(name)
         ctx.send("voltage.limit", {"volts": limit})
         got = _number(ctx.query("voltage.limit"))
         channel["vlimit"] = got

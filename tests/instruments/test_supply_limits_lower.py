@@ -1032,6 +1032,40 @@ async def test_no_later_cap_is_sent_after_ambiguous_io_on_another_channel(
         assert notice in app.workers["supply"].state.notices
 
 
+async def test_a_written_cap_isnt_shown_at_its_old_reading(bench, monkeypatch):
+    # CH1's cap is written, then its readback fails. CH2's refresh mustn't
+    # carry CH1's preflight cap into its newer snapshot: it is unknown until read.
+    async with bench() as (app, sim, _path, client):
+        driver = app.drivers["supply"]
+        read_caps = driver._read_caps
+        preflight = []
+
+        def garble_ch1_readback(ctx, channels):
+            if channels == ["CH1"]:
+                preflight.append(ctx.unit.snapshot)
+                assert ctx.unit.snapshot["channels"]["CH1"]["vlimit"] == 5
+                assert sim.channels["CH1"].vlimit == 4
+                sim.garble_next("INSTRUMENT:SELECT?")
+            return read_caps(ctx, channels)
+
+        monkeypatch.setattr(driver, "_read_caps", garble_ch1_readback)
+        result = await lower(client, {**CHANGE, "CH2": {"volts": 4}})
+        assert result.is_error
+        assert sim.channels["CH1"].vlimit == sim.channels["CH2"].vlimit == 4
+        assert "CH1's cap at 4 V could not be confirmed" in text(result)
+        [op] = app.journal.operations()
+        assert op["outcome_detail"]["caps"]["CH1"] == "unknown"
+
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert unit["snapshot"]["observed_at"] > preflight[0]["observed_at"]
+        ch1 = unit["snapshot"]["channels"]["CH1"]
+        assert ch1["vlimit"] is None, f"CH1 shown at {ch1['vlimit']} V"
+        assert ch1["vlimit_on"] is None
+        # Enabling a cap can lower the setpoint, so its earlier reading goes too.
+        assert ch1["volts_set"] is None
+
+
 # A stalled writer holds its worker. An intent sync also holds the shared
 # journal lock. In both cases prove the wait before releasing the writer.
 @pytest.mark.xfail(
