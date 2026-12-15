@@ -10,7 +10,7 @@ import dataclasses
 import math
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Literal, get_args
 
 import pytest
@@ -1457,6 +1457,27 @@ class ChangesAsItIsRead(dict):
         self[1.0] = ""
 
 
+class ChangesAsItIsCopied(Mapping):
+    """A sentinel table, not a dict, that gains a bad entry each time one of its
+    entries is read, and counts the reads."""
+
+    def __init__(self) -> None:
+        self.entries: dict[float, str] = {9.9e37: "infinite"}
+        self.reads = 0
+
+    def __iter__(self):
+        return iter(list(self.entries))
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def __getitem__(self, key: float) -> str:
+        self.reads += 1
+        meaning = self.entries[key]
+        self.entries[1.0] = ""
+        return meaning
+
+
 def test_capabilities_keep_the_sentinels_they_checked():
     """The table is copied once, and that copy is both checked and kept, so an entry
     added while it was being read is neither checked nor kept."""
@@ -1464,6 +1485,10 @@ def test_capabilities_keep_the_sentinels_they_checked():
         CAPABILITIES, sentinels=ChangesAsItIsRead({9.9e37: "infinite"})
     )
     assert dict(capabilities.sentinels) == {9.9e37: "infinite"}
+    table = ChangesAsItIsCopied()
+    capabilities = dataclasses.replace(CAPABILITIES, sentinels=table)
+    assert dict(capabilities.sentinels) == {9.9e37: "infinite"}
+    assert table.reads == 1  # one copy, one read of its one entry
 
 
 @pytest.fixture

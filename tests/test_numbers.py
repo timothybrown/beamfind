@@ -6,6 +6,7 @@ what it means, never as a number; anything else that isn't a finite number is
 refused."""
 
 import math
+from collections.abc import Mapping
 
 import pytest
 
@@ -125,9 +126,34 @@ class ChangesAsItIsRead(dict):
         self[1.0] = ""
 
 
+class ChangesAsItIsCopied(Mapping):
+    """A sentinel table, not a dict, that gains a bad entry each time one of its
+    entries is read, and counts the reads."""
+
+    def __init__(self) -> None:
+        self.entries: dict[float, str] = {9.9e37: "infinite"}
+        self.reads = 0
+
+    def __iter__(self):
+        return iter(list(self.entries))
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def __getitem__(self, key: float) -> str:
+        self.reads += 1
+        meaning = self.entries[key]
+        self.entries[1.0] = ""
+        return meaning
+
+
 def test_a_sentinel_table_is_read_once():
     """The table is copied once, and that copy is both checked and matched against,
     so an entry added while it was being read is neither checked nor matched."""
     table = ChangesAsItIsRead({9.9e37: "infinite"})
     assert parse_nr3("1", table) == 1.0
     assert parse_nr3("9.9E37", ChangesAsItIsRead(TEK)) == Sentinel(9.9e37, "infinite")
+    for reply, reading in (("1", 1.0), ("9.9E37", Sentinel(9.9e37, "infinite"))):
+        copied = ChangesAsItIsCopied()
+        assert parse_nr3(reply, copied) == reading
+        assert copied.reads == 1  # one copy, one read of its one entry
