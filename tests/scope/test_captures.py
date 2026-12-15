@@ -1,0 +1,318 @@
+"""Publication, integrity and retention of scope records."""
+
+import errno
+import hashlib
+import json
+import os
+import re
+import shutil
+from contextlib import ExitStack
+from types import SimpleNamespace
+
+import pytest
+from conftest import FakeClock
+
+from beamfind import stores
+from beamfind.scope import captures
+from beamfind.scope.captures import CaptureRefused, CaptureStore
+
+
+def publish(stage, clock, *, notes=()):
+    return stage.publish(
+        unit="scope",
+        model="MSO2024B",
+        firmware="1.0",
+        taken_wall=clock.wall(),
+        session_public_id="session-a",
+        label="triggered",
+        bracket=(clock.wall() - 1, clock.wall()),
+        stimulus=("supply", clock.wall() - 1, "supply_configure"),
+        numacq=1,
+        averages=None,
+        settings={},
+        notes=list(notes),
+        warnings=[],
+    )
+
+
+def add_channel(stage, data=b"\x00\x01\xff", dtype="int8"):
+    stage.add_channel(
+        "CH1",
+        data,
+        dtype=dtype,
+        preamble={"YMULT": "0.01"},
+        points=len(data) // (1 if dtype == "int8" else 2),
+        filter_hz=None,
+        settings={},
+    )
+
+
+def test_publish_is_atomic_and_checksummed(tmp_path, monkeypatch):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+    data = b"\xff\xfe\x01\x02"
+    digest = hashlib.sha256(data).hexdigest()
+    rename = os.rename
+    fsync = os.fsync
+    synced = set()
+    published = []
+
+    def observe_sync(fd):
+        synced.add(os.fstat(fd).st_ino)
+        fsync(fd)
+
+    def observe(source, destination):
+        assert source.parent == root / ".staging"
+        assert not destination.exists()
+        manifest = json.loads((source / "manifest.json").read_text())
+        channel = manifest["channels"]["CH1"]
+        assert channel["sha256"] == digest
+        assert manifest["files"][channel["file"]] == digest
+        assert (source / channel["file"]).read_bytes() == data
+        for path in (source, source / "manifest.json", source / channel["file"]):
+            assert path.stat().st_ino in synced
+        rename(source, destination)
+        published.append(destination.name)
+
+    monkeypatch.setattr(os, "fsync", observe_sync)
+    monkeypatch.setattr(os, "rename", observe)
+    with store.stage() as stage:
+        add_channel(stage, data, ">i2")
+        assert store.list() == []
+        record = publish(stage, clock)
+    assert published == [record.id]
+    assert re.fullmatch(r"c-\d{8}-\d{6}-[0-9a-f]{4}", record.id)
+    assert list((root / ".staging").iterdir()) == []
+    assert store.get(record.id) == record
+    codes = store.load(record.id, "CH1")
+    assert codes.dtype.str == ">i2"
+    assert codes.tolist() == [-2, 258]
+
+
+@pytest.mark.parametrize("parent", [".", ".staging"])
+def test_parent_sync_failure_reports_uncertain_durability(
+    tmp_path, monkeypatch, parent
+):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+    sync = stores._sync_directory
+    published_ids = []
+
+    def fail_after_rename(path):
+        if path == root / parent:
+            published_ids.extend(item.name for item in root.glob("c-*"))
+            if published_ids:
+                raise OSError(errno.EIO, "injected parent sync failure")
+        sync(path)
+
+    monkeypatch.setattr(stores, "_sync_directory", fail_after_rename)
+    with pytest.raises(OSError) as caught, store.stage() as stage:
+        add_channel(stage)
+        publish(stage, clock)
+
+    [capture_id] = published_ids
+    reopened = CaptureStore(root, clock=clock.wall)
+    assert [record.id for record in reopened.list()] == [capture_id]
+    assert reopened.load(capture_id, "CH1").tolist() == [0, 1, -1]
+    assert list((root / ".staging").iterdir()) == []
+    assert capture_id in str(caught.value)
+    assert "published" in str(caught.value)
+    assert "durability is uncertain" in str(caught.value)
+
+
+def test_failure_before_rename_is_cleaned_on_context_exit(tmp_path, monkeypatch):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+
+    def disk_full(fd):
+        raise OSError(errno.ENOSPC, "injected full disk")
+
+    monkeypatch.setattr(stores.os, "fsync", disk_full)
+    with pytest.raises(OSError, match="injected full disk"), store.stage() as stage:
+        add_channel(stage)
+        publish(stage, clock)
+    assert store.list() == []
+    assert list((root / ".staging").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("note", "reason"),
+    [
+        pytest.param("imported metadata: \udcff", "utf-8", id="invalid-utf8"),
+        pytest.param(42, "notes", id="invalid-schema"),
+    ],
+)
+def test_publish_refuses_manifest_the_store_cannot_read(tmp_path, note, reason):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+    with (
+        pytest.raises(CaptureRefused, match="invalid manifest") as caught,
+        store.stage() as stage,
+    ):
+        add_channel(stage)
+        publish(stage, clock, notes=[note])
+    assert reason in str(caught.value)
+    assert list(root.glob("c-*")) == []
+    assert list((root / ".staging").iterdir()) == []
+
+
+def test_published_context_leaves_a_new_stage_intact(tmp_path, monkeypatch):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, max_total_bytes=0, clock=clock.wall)
+    monkeypatch.setattr(captures.secrets, "token_hex", lambda _: "abcd")
+    with ExitStack() as next_writer:
+        with store.stage() as first:
+            add_channel(first)
+            record = publish(first, clock)
+            assert store.prune() == [record.id]
+            next_writer.enter_context(store.stage())
+            staging = root / ".staging" / record.id
+            assert staging.is_dir()
+        assert staging.is_dir()
+
+
+def test_unpublished_staging_never_listed_and_cleaned_at_start(tmp_path):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+    with store.stage() as stage:
+        add_channel(stage)
+        assert store.list() == []
+    assert list((root / ".staging").iterdir()) == []
+    with store.stage() as stage:
+        add_channel(stage)
+        record = publish(stage, clock)
+    # A process can die after writing the manifest and before the rename.
+    abandoned = root / ".staging" / "c-20261214-123456-abcd"
+    unrelated = tmp_path / ".staging" / abandoned.name
+    shutil.copytree(root / record.id, abandoned)
+    unrelated.mkdir(parents=True)
+    assert [item.id for item in store.list()] == [record.id]
+    restarted = CaptureStore(root, clock=clock.wall)
+    assert not abandoned.exists()
+    assert unrelated.is_dir()
+    assert restarted.list() == [record]
+
+
+def test_check_space_refuses_with_numbers(tmp_path, monkeypatch):
+    clock = FakeClock()
+    store = CaptureStore(tmp_path / "captures", margin_bytes=456, clock=clock.wall)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=789))
+    store.check_space(333)
+    with pytest.raises(CaptureRefused) as caught:
+        store.check_space(1_234)
+    assert all(str(value) in str(caught.value) for value in (1_234, 789, 456))
+
+
+def test_prune_by_age_then_size_skips_open_readers(tmp_path, monkeypatch):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+
+    def save():
+        with store.stage() as stage:
+            add_channel(stage)
+            return publish(stage, clock).id
+
+    pinned, reading, expired = (save() for _ in range(3))
+    clock.sleep(100)
+    first = save()
+    clock.sleep(1)
+    newest = save()
+    budget = sum(
+        item.stat().st_size
+        for capture_id in (pinned, reading, newest)
+        for item in (root / capture_id).iterdir()
+    )
+    store = CaptureStore(
+        root,
+        max_age_s=20,
+        max_total_bytes=budget,
+        pinned=lambda: frozenset({pinned}),
+        clock=clock.wall,
+    )
+    verify = captures.verify
+
+    def prune_while_reading(*args):
+        assert store.prune() == [expired, first]
+        return verify(*args)
+
+    monkeypatch.setattr(captures, "verify", prune_while_reading)
+    assert store.load(reading, "CH1").tolist() == [0, 1, -1]
+    assert {item.id for item in store.list()} == {pinned, reading, newest}
+    assert store.prune() == [reading]
+
+
+def test_prune_ignores_over_budget_backups_and_expired_kept_copies(tmp_path):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+    with store.stage() as stage:
+        add_channel(stage)
+        kept = publish(stage, clock)
+    kept_copy = root / f"keep-{kept.id}"
+    (root / kept.id).rename(kept_copy)
+
+    clock.sleep(8 * 86400)
+    with store.stage() as stage:
+        add_channel(stage)
+        fresh = publish(stage, clock)
+    clock.sleep(1)
+    with store.stage() as stage:
+        add_channel(stage)
+        copied = publish(stage, clock)
+    backup = root / "manual-backup"
+    (root / copied.id).rename(backup)
+    with (backup / "payload").open("wb") as file:
+        file.truncate(2 * 1024**3 + 1)
+
+    assert store.prune() == []
+    assert store.list() == [fresh]
+    assert kept_copy.is_dir()
+    assert backup.is_dir()
+
+
+def test_interrupted_prune_hides_record_and_next_prune_cleans_trash(
+    tmp_path, monkeypatch
+):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, max_total_bytes=0, clock=clock.wall)
+    with store.stage() as stage:
+        add_channel(stage)
+        record = publish(stage, clock)
+
+    def partial_removal(path):
+        (path / record.channels["CH1"].file).unlink()
+        raise OSError("injected deletion failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stores.shutil, "rmtree", partial_removal)
+        with pytest.raises(OSError, match="injected deletion failure"):
+            store.prune()
+    assert store.list() == []
+    assert not (root / record.id).exists()
+    [leftover] = (root / ".trash").iterdir()
+    assert (leftover / "manifest.json").is_file()
+
+    reopened = CaptureStore(root, clock=clock.wall)
+    assert reopened.list() == []
+    assert reopened.prune() == []
+    assert not leftover.exists()
+
+
+def test_load_detects_a_corrupt_file(tmp_path):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+    with store.stage() as stage:
+        add_channel(stage)
+        record = publish(stage, clock)
+    (root / record.id / record.channels["CH1"].file).write_bytes(b"\x00\x02\xff")
+    with pytest.raises(CaptureRefused, match="SHA-256"):
+        store.load(record.id, "CH1")

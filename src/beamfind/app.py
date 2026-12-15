@@ -17,9 +17,12 @@ App is built once, before the first is accepted (Design 5.1).
   the bench file, by default ``~/.config/beamfind/instruments/`` (Task 22);
   with None there are no drop-ins.
 - **start()** creates the state directory, the journal and the lease manager, reads
-  the journal's incomplete intents (for bench_status), builds the workers, lends
-  each driver its services (``Driver.attach``: the leases, the stimulus stamps, the
-  wall clock, the state directory and its worker's background schedule), starts the
+  the journal's incomplete intents (for bench_status), and opens the capture store.
+  Opening the store clears abandoned stages. Capture retention clears trash and
+  prunes in a daemon thread that can finish independently of startup and shutdown.
+  Capture store failures become notices in bench_status. Start-up builds the workers,
+  lends each driver its services (``Driver.attach``: the leases, the stimulus stamps,
+  the wall clock, the state directory and its worker's background schedule), starts the
   workers, freezes the registry and queues each worker's initialization. It never
   waits for a device, so the tool list answers while units initialize. A unit
   without outputs whose driver couldn't attach takes no call but bench_safe's
@@ -79,6 +82,7 @@ App is built once, before the first is accepted (Design 5.1).
   writes need bench_reclaim.
 """
 
+import asyncio
 import hashlib
 import logging
 import math
@@ -94,6 +98,7 @@ import anyio.to_thread
 
 from beamfind.arming import Arming
 from beamfind.bench_tools import bench_tool_specs
+from beamfind.capture_tools import capture_tool_specs
 from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
@@ -103,6 +108,7 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.registry import Registry
+from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.driver import ScopeDriver
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.transports.base import Transport
@@ -208,6 +214,9 @@ class App:
         self._unattached: dict[str, str] = {}
         self.journal: Journal | None = None
         self.leases: LeaseManager | None = None
+        self.capture_store: CaptureStore | None = None
+        # bench_safe's audit writes need the default thread permits.
+        self.capture_read_limiter = anyio.CapacityLimiter(4)
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
@@ -255,7 +264,11 @@ class App:
                 if sim is None:
                     sim = self._simulator(driver, unit, sim_kill_after, sim_stall_after)
                 self.sims[name] = sim
-        for spec in [*bench_tool_specs(self), *command_tool_specs(self)]:
+        for spec in [
+            *bench_tool_specs(self),
+            *command_tool_specs(self),
+            *capture_tool_specs(),
+        ]:
             self.registry.add(spec)
         from beamfind.server import check_instructions  # server imports this module
 
@@ -313,16 +326,58 @@ class App:
             with anyio.CancelScope(shield=True):
                 await self.stop(0.0)
             raise
+        if self.capture_store is not None:
+            self._start_capture_retention(self.capture_store)
+
+    def _start_capture_retention(self, store: CaptureStore) -> None:
+        loop = asyncio.get_running_loop()
+        limiter = self.capture_read_limiter
+
+        def retain() -> None:
+            try:
+                store.prune()
+            except Exception as error:
+                self.notices.append(
+                    f"couldn't prune the capture store at start: {error}"
+                )
+                log.exception("couldn't prune the capture store at start")
+            finally:
+                try:
+                    loop.call_soon_threadsafe(limiter.release_on_behalf_of, worker)
+                except RuntimeError:
+                    if not loop.is_closed():
+                        raise
+
+        # Like the instrument worker threads, this thread can outlive a drain.
+        worker = threading.Thread(target=retain, name="capture-retention", daemon=True)
+        try:
+            limiter.acquire_on_behalf_of_nowait(worker)
+            try:
+                worker.start()
+            except Exception:
+                limiter.release_on_behalf_of(worker)
+                raise
+        except Exception as error:
+            self.notices.append(f"couldn't start capture retention: {error}")
+            log.exception("couldn't start capture retention")
 
     def _open_state(self) -> None:
-        """The state directory, the journal, the leases and the incomplete intents;
-        file I/O, so start() runs it on a thread."""
+        """Open the journal, leases and captures, and read incomplete intents off
+        the event loop."""
         state_dir = self.config.state_dir
         state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self._sim_state_dir is not None:
             self._sim_state_dir.mkdir(parents=True, exist_ok=True)
         self.journal = Journal(state_dir)
         self.leases = LeaseManager(state_dir, clock=self.wall)
+        try:
+            capture_store = CaptureStore(state_dir / "captures", clock=self.wall)
+        except (OSError, CaptureRefused) as e:
+            message = f"couldn't open the capture store at start: {e}"
+            log.error("%s", message)
+            self.notices.append(message)
+        else:
+            self.capture_store = capture_store
         if self.leases.set_aside is not None:
             # Final review F14 (backlog 3): a takeover the file held may be lost, so
             # every unit is taken back, recorded as at a takeover.

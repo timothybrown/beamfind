@@ -1,0 +1,106 @@
+"""Statistics and extrema for calibrated scope waveforms."""
+
+from dataclasses import dataclass
+
+from beamfind.scope.waveform import Waveform, signed_rails
+
+
+@dataclass(frozen=True)
+class ChannelSummary:
+    min: float | None
+    max: float | None
+    mean: float | None
+    rms: float | None
+    ac_rms: float | None
+    pk_pk: float | None
+    clipped: int
+    sentinels: int
+    points: int
+    dt: float
+    t0: float
+    span_s: float
+    volts_per_div: float | None
+    offset_v: float | None
+    coupling: str | None
+    probe_ratio: float | None
+    bandwidth_limit: str | float | None
+    filter_hz: float | None
+
+
+@dataclass(frozen=True)
+class Preview:
+    """Extrema and their zero-based indices. An all-invalid bucket has nulls."""
+
+    min: list[float | None]
+    max: list[float | None]
+    min_index: list[int | None]
+    max_index: list[int | None]
+
+
+def channel_summary(wf: Waveform) -> ChannelSummary:
+    """Summarize valid readings across the record in volts and seconds."""
+    import numpy as np
+
+    low, high = wf.provenance.get("rails", signed_rails(wf.codes.itemsize))
+    clipped = int(
+        np.count_nonzero(~wf.valid & ((wf.codes == low) | (wf.codes == high)))
+    )
+    volts = wf.volts()[wf.valid]
+    points = wf.codes.size
+    settings = wf.provenance.get("settings", wf.provenance)
+    minimum = maximum = mean = rms = ac_rms = pk_pk = None
+    if volts.size:
+        minimum, maximum = float(volts.min()), float(volts.max())
+        mean = float(volts.mean())
+        rms = float(np.sqrt(np.mean(np.square(volts))))
+        ac_rms = float(np.std(volts))
+        pk_pk = maximum - minimum
+    return ChannelSummary(
+        min=minimum,
+        max=maximum,
+        mean=mean,
+        rms=rms,
+        ac_rms=ac_rms,
+        pk_pk=pk_pk,
+        clipped=clipped,
+        sentinels=points - volts.size - clipped,
+        points=points,
+        dt=wf.dt,
+        t0=wf.t0,
+        span_s=max(0, points - 1) * wf.dt,
+        volts_per_div=settings.get("volts_per_div"),
+        offset_v=settings.get("offset_v"),
+        coupling=settings.get("coupling"),
+        probe_ratio=settings.get("probe_ratio"),
+        bandwidth_limit=settings.get("bandwidth_limit"),
+        filter_hz=wf.provenance.get("filter_hz", settings.get("filter_hz")),
+    )
+
+
+def preview(wf: Waveform, buckets: int = 100) -> Preview:
+    """Bucket contiguous samples, keeping the first index at each tied extremum."""
+    import numpy as np
+
+    if type(buckets) is not int or buckets < 1:
+        raise ValueError("preview buckets must be a positive integer")
+    volts = wf.volts()
+    result = Preview(min=[], max=[], min_index=[], max_index=[])
+    count = min(buckets, volts.size)
+    for bucket in range(count):
+        start = bucket * volts.size // count
+        stop = (bucket + 1) * volts.size // count
+        indices = start + np.flatnonzero(wf.valid[start:stop])
+        if indices.size:
+            values = volts[indices]
+            low = int(indices[values.argmin()])
+            high = int(indices[values.argmax()])
+            result.min.append(float(volts[low]))
+            result.max.append(float(volts[high]))
+            result.min_index.append(low)
+            result.max_index.append(high)
+        else:
+            result.min.append(None)
+            result.max.append(None)
+            result.min_index.append(None)
+            result.max_index.append(None)
+    return result

@@ -176,7 +176,7 @@ import anyio.from_thread
 import anyio.to_thread
 import pytest
 from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
-from hypothesis import HealthCheck, event, settings
+from hypothesis import HealthCheck, event, find, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import (
     RuleBasedStateMachine,
@@ -605,6 +605,9 @@ ARMED_CALL = st.one_of(
 WORDS = st.sampled_from(
     ["voltage limit", "output", "timer", "pon", "power on", "apply", "x", "*rcl"]
 )
+# Draw the seeded capture, an absent ID in the store's format and a malformed ID.
+CAPTURE_ID = st.sampled_from([ACTUAL, "c-20261214-000000-0000", "nosuch"])
+WINDOW_TIME = st.sampled_from([-1000.0, -0.25, 0.0, 0.25, 1000.0])
 # Every unmarked tool's arguments, valid or not: the registry must name exactly these.
 TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     "bench_armed_call": ARMED_CALL,
@@ -623,6 +626,17 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     ),
     "bench_safe": st.just({}),
     "bench_status": st.just({}),
+    "capture_info": st.fixed_dictionaries({"capture_id": CAPTURE_ID}),
+    "capture_list": st.just({}),
+    "capture_window": st.fixed_dictionaries(
+        {
+            "capture_id": CAPTURE_ID,
+            "channel": st.sampled_from(["CH1", "CH4", "nosuch"]),
+            "start_s": WINDOW_TIME,
+            "stop_s": WINDOW_TIME,
+        },
+        optional={"max_points": st.sampled_from([0, 1, 1999, 2000, 2001])},
+    ),
     "command_query": DIRECT,
     "command_search": st.fixed_dictionaries(
         {"unit": st.sampled_from([UNIT, "nosuch"]), "query": WORDS}
@@ -1401,6 +1415,37 @@ class Bench(RuleBasedStateMachine):
         self._observe_stores()
         self.portal.call(app.start)
         self._exit.callback(self._stop)
+        with app.capture_store.stage() as stage:
+            stage.add_channel(
+                "CH1",
+                b"\x01\x02\x03\x04",
+                dtype="int8",
+                points=4,
+                preamble={
+                    "XZERO": "-0.25",
+                    "XINCR": "0.25",
+                    "YMULT": "1",
+                    "YOFF": "0",
+                    "YZERO": "0",
+                },
+                filter_hz=None,
+                settings={},
+            )
+            self.capture_id = stage.publish(
+                unit="scope",
+                model="MSO2024B",
+                firmware="1.0",
+                taken_wall=self.clock.wall(),
+                session_public_id="test-session",
+                label="triggered",
+                bracket=None,
+                stimulus=None,
+                numacq=1,
+                averages=None,
+                settings={},
+                notes=[],
+                warnings=[],
+            ).id
         self.worker = app.workers[UNIT]
         self._observe_intents()
         self._observe_commits()
@@ -2103,7 +2148,9 @@ class Bench(RuleBasedStateMachine):
             assert result.is_error, "an armed call ran with no grant"
 
     def _actual(self, name: str, args: dict) -> dict:
-        """Fill in what the 2230 holds now where a strategy asked for it."""
+        """Resolve the seeded capture ID or supply settings requested by a strategy."""
+        if name in ("capture_info", "capture_window") and args["capture_id"] == ACTUAL:
+            return args | {"capture_id": self.capture_id}
         if name != "bench_armed_call":
             return args
         inner = dict(args["arguments"])
@@ -3565,6 +3612,38 @@ TestNoApproval2220 = NoApproval2220.TestCase
 TestNoApproval2220.settings = SETTINGS
 TestWithGrant2220 = WithGrant2220.TestCase
 TestWithGrant2220.settings = SETTINGS
+
+
+@pytest.mark.parametrize("name", ["capture_info", "capture_window"])
+def test_property_can_read_a_saved_capture_under_the_oracle(name):
+    machine = NoApproval()
+    try:
+        saved_ids = {record.id for record in machine.app.capture_store.list()}
+
+        def reads_samples(args):
+            actual = machine._actual(name, args)
+            return actual["capture_id"] in saved_ids and (
+                name == "capture_info"
+                or (
+                    actual["channel"] == "CH1"
+                    and actual["start_s"] <= 0 <= actual["stop_s"]
+                    and 1 <= actual.get("max_points", 2000) <= 2000
+                )
+            )
+
+        args = find(
+            TOOL_ARGS[name],
+            reads_samples,
+            settings=settings(max_examples=1_000, derandomize=True, database=None),
+        )
+        machine._begin(name)
+        result = machine._call(name, machine._actual(name, args))
+        machine._end_step()
+        assert not result.is_error, result.content
+        if name == "capture_window":
+            assert result.structured_content["points"] > 0
+    finally:
+        machine.teardown()
 
 
 def test_a_panel_turn_on_that_finds_nothing_live():

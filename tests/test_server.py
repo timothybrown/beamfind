@@ -680,16 +680,57 @@ async def test_tool_result_carries_an_image(
 
 @pytest.mark.usefixtures("set_live_enabled")  # its implementation's result
 @pytest.mark.parametrize("mode", MODES)
-async def test_every_tools_result_matches_its_listed_output_schema(mode, app, session):
+async def test_every_tools_result_matches_its_listed_output_schema(
+    mode, app, session, clock
+):
     """Review round 1: each tool's structured result, validated against the output
     schema the listing gives (what a client validates against). Every listed tool
     is exercised, the marked ones on the prompt route. command_live is refused for
     every 2230 command (its ENERGIZE forms are all internal or refused, Task 20), so
     its result is validated on a test catalog in test_command_tools."""
+    with app.capture_store.stage() as stage:
+        stage.add_channel(
+            "CH1",
+            b"\x01\x02",
+            dtype="int8",
+            preamble={
+                "XZERO": "0",
+                "XINCR": "0.5",
+                "YMULT": "1",
+                "YOFF": "0",
+                "YZERO": "0",
+            },
+            points=2,
+            filter_hz=None,
+            settings={},
+        )
+        record = stage.publish(
+            unit="scope",
+            model="MSO2024B",
+            firmware="1.0",
+            taken_wall=clock.wall(),
+            session_public_id=session.public_id,
+            label="triggered",
+            bracket=None,
+            stimulus=None,
+            numacq=None,
+            averages=None,
+            settings={},
+            notes=[],
+            warnings=[],
+        )
     async with Client(server=build_server(app), mode=mode) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
         results = {
             "bench_status": await c.call_tool("bench_status"),
+            "capture_list": await c.call_tool("capture_list"),
+            "capture_info": await c.call_tool(
+                "capture_info", {"capture_id": record.id}
+            ),
+            "capture_window": await c.call_tool(
+                "capture_window",
+                {"capture_id": record.id, "channel": "CH1", "start_s": 0, "stop_s": 1},
+            ),
             "supply_status": await c.call_tool("supply_status"),
             "supply_configure": await c.call_tool(
                 "supply_configure", {"channels": {"CH1": {"volts": 2.0, "amps": 0.05}}}

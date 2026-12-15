@@ -4,6 +4,9 @@ bench_release
 bench_reserve
 bench_safe
 bench_status
+capture_info
+capture_list
+capture_window
 command_query
 command_search
 command_set

@@ -1,0 +1,69 @@
+"""Voltage statistics and extrema on calibrated waveforms."""
+
+import math
+
+import numpy as np
+import pytest
+
+from beamfind.scope.summary import channel_summary, preview
+from beamfind.scope.waveform import Waveform, signed_rails, validity
+
+
+def waveform(codes, *, y_mult=0.5, y_off=0.0, y_zero=0.0, sentinels=(), **settings):
+    codes = np.asarray(codes, dtype=np.int8)
+    return Waveform(
+        channel="CH1",
+        codes=codes,
+        t0=-0.5,
+        dt=0.25,
+        y_mult=y_mult,
+        y_off=y_off,
+        y_zero=y_zero,
+        valid=validity(codes, rails=signed_rails(1), sentinel_codes=sentinels),
+        provenance={"settings": settings, "filter_hz": 20e6},
+    )
+
+
+def test_summary_values_for_a_known_sine():
+    # Four phases of a 2 V sine with a 1 V DC component, sampled twice.
+    wf = waveform(
+        [4, 8, 4, 0] * 2,
+        y_off=4.0,
+        y_zero=1.0,
+        volts_per_div=1.0,
+        offset_v=0.3,
+        coupling="DC",
+        probe_ratio=10.0,
+        bandwidth_limit="20MHz",
+    )
+    stats = channel_summary(wf)
+    assert (stats.min, stats.max, stats.mean, stats.pk_pk) == (-1.0, 3.0, 1.0, 4.0)
+    assert stats.rms == pytest.approx(math.sqrt(3))
+    assert stats.ac_rms == pytest.approx(math.sqrt(2))
+    assert (stats.clipped, stats.sentinels, stats.points) == (0, 0, 8)
+    assert (stats.dt, stats.t0, stats.span_s) == (0.25, -0.5, 1.75)
+    assert (stats.volts_per_div, stats.offset_v, stats.coupling) == (1.0, 0.3, "DC")
+    assert (stats.probe_ratio, stats.bandwidth_limit, stats.filter_hz) == (
+        10.0,
+        "20MHz",
+        20e6,
+    )
+
+
+def test_clipped_and_sentinels_counted():
+    stats = channel_summary(waveform([-128, 127, -127, 2, 4], sentinels=(-127,)))
+    assert (stats.clipped, stats.sentinels, stats.points) == (2, 1, 5)
+    assert (stats.min, stats.max, stats.mean) == (1.0, 2.0, 1.5)
+    invalid = channel_summary(waveform([-128, -127], sentinels=(-127,)))
+    assert (invalid.min, invalid.max, invalid.mean, invalid.rms) == (None,) * 4
+    assert (invalid.ac_rms, invalid.pk_pk) == (None, None)
+
+
+def test_preview_bucket_indices():
+    wf = waveform([4, 6, 127, -4, 8, 0, 2])
+    result = preview(wf, buckets=3)
+    assert result.min == [2.0, -2.0, 0.0]
+    assert result.max == [3.0, -2.0, 4.0]
+    assert result.min_index == [0, 3, 5]
+    assert result.max_index == [1, 3, 4]
+    assert preview(wf).min_index == [0, 1, None, 3, 4, 5, 6]
