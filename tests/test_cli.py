@@ -285,6 +285,13 @@ class FakeService:
 
     def close(self) -> None:
         self._closed.set()
+        # Closing a listening socket wakes a thread blocked in accept() on macOS
+        # but not on Linux, where join() would wait out WAIT_S on every test.
+        # Shutting it down first wakes accept() on both.
+        try:
+            self._listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self._listener.close()
         self._thread.join(WAIT_S)
         self.path.unlink(missing_ok=True)
