@@ -2206,7 +2206,7 @@ class Keithley2230(Driver):
             self._condition(ctx, skipped, live_text if live == "on" else unknown_text)
             return
         try:
-            self._write_cap(ctx, name, channel, limit, master)
+            self._write_cap_read_setpoint(ctx, name, channel, limit, master)
         except ToolError as e:
             self._condition(ctx, skipped, e.what)
             return
@@ -2214,6 +2214,47 @@ class Keithley2230(Driver):
         self._notice(
             ctx,
             f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(channel['vlimit'], True)}",
+        )
+
+    def _write_cap_read_setpoint(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        channel: dict[str, Any],
+        limit: float,
+        master: bool | None,
+    ) -> None:
+        """``_write_cap``, then the setpoint read back into ``channel``, whether the
+        cap was verified or refused (ToolError): a cap that goes active below the
+        setpoint lowers it to the cap (bench 2026-12-15, a channel that was off), so
+        the reading from before the install doesn't stand. A setpoint it lowered is
+        a notice. A transport fault reads nothing more."""
+        before = channel["volts_set"]
+        try:
+            self._write_cap(ctx, name, channel, limit, master)
+        except ToolError:
+            self._setpoint_after_cap(ctx, name, channel, before)
+            raise
+        self._setpoint_after_cap(ctx, name, channel, before)
+
+    def _setpoint_after_cap(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        channel: dict[str, Any],
+        before: float | None,
+    ) -> None:
+        """Read the selected channel's voltage setpoint after its cap was written,
+        and say so if the cap lowered it."""
+        after = _number(ctx.query("source.voltage"))
+        channel["volts_set"] = after
+        if before is None or after is None or after >= before - QUANTUM / 2:
+            return
+        bench, _ = self._limit(name)
+        self._notice(
+            ctx,
+            f"{name}'s setpoint was {before:g} V, above its {bench:g} V limit;"
+            f" installing the cap lowered it to {after:g} V",
         )
 
     def _write_cap(
@@ -3314,7 +3355,7 @@ class Keithley2230(Driver):
                 command="VOLTAGE:LIMIT",
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
-        self._write_cap(ctx, name, channel, limit, master)
+        self._write_cap_read_setpoint(ctx, name, channel, limit, master)
         self._clear(ctx, f"cap-skipped:{name}")
         self._notice(
             ctx,

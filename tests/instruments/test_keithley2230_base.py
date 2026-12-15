@@ -778,6 +778,76 @@ async def test_cap_value_verified_before_enabled(make_rig, unit_config, layout):
 
 
 @layouts
+async def test_connect_cap_lowers_an_off_setpoint_and_says_so(
+    make_rig, unit_config, layout
+):
+    # Bench 2026-12-15: a cap turned on below an off channel's setpoint lowers the
+    # setpoint to the cap. Beamfind installs the cap the bench file asks for, reads
+    # the setpoint back and says what it did; the line for a setpoint above its
+    # limit (§7.3) no longer holds, so it isn't given.
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    managed = OTHER[layout.name]
+    rig.sim.panel_set(managed, volts=5, amps=0.2)
+    await rig.initialize()
+    assert cap_writes(rig) == [
+        (managed, "VOLTAGE:LIMIT 3.6"),
+        (managed, "VOLTAGE:LIMIT:STATE ON"),
+    ]
+    assert (rig.sim.channels[managed].volts, rig.sim.live()) == (3.6, set())
+    said = (
+        f"{managed}'s setpoint was 5 V, above its 3.6 V limit; installing the cap"
+        " lowered it to 3.6 V"
+    )
+    assert said in rig.state.notices
+    assert rig.state.snapshot["channels"][managed]["volts_set"] == 3.6
+    assert f"above-limit:{managed}:volts" not in rig.driver._conditions
+    assert not [n for n in rig.state.notices if n.startswith(f"{managed}'s setpoint,")]
+    assert (await rig.call("status")).channels[managed].volts_set == 3.6
+    result = await rig.call("output_on", output_on_args(managed, 3.6, 0.2))
+    assert result.live[managed] == "on"
+    assert rig.sim.live() == {managed}
+
+
+@layouts
+@pytest.mark.parametrize("volts", [3.6, 2.0])
+async def test_connect_cap_at_or_above_the_setpoint_says_nothing_of_it(
+    make_rig, unit_config, layout, volts
+):
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    managed = OTHER[layout.name]
+    rig.sim.panel_set(managed, volts=volts, amps=0.2)
+    await rig.initialize()
+    assert rig.sim.channels[managed].vlimit_on is True
+    assert rig.sim.channels[managed].volts == volts
+    assert rig.state.snapshot["channels"][managed]["volts_set"] == volts
+    assert not [n for n in rig.state.notices if "setpoint was" in n]
+
+
+@layouts
+async def test_output_on_cap_lowers_another_off_setpoint_and_says_so(
+    make_rig, unit_config, layout
+):
+    # output_on installs every managed cap before anything goes live, so a channel
+    # not going live has its setpoint lowered as at connect, and said.
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    managed = OTHER[layout.name]
+    await rig.initialize()
+    rig.sim.panel_set_vlimit(managed, 6, False)
+    rig.sim.panel_set(managed, volts=5)
+    rig.sim.panel_set("CH1", volts=2, amps=0.1)
+    result = await rig.call("output_on", output_on_args("CH1", 2, 0.1))
+    assert result.live["CH1"] == "on"
+    assert rig.sim.live() == {"CH1"}
+    assert rig.sim.channels[managed].volts == 3.6
+    said = (
+        f"{managed}'s setpoint was 5 V, above its 3.6 V limit; installing the cap"
+        " lowered it to 3.6 V"
+    )
+    assert said in rig.state.notices
+    assert (await rig.call("status")).channels[managed].volts_set == 3.6
+
+
+@layouts
 async def test_cap_notices_only_for_managed_channels(make_rig, unit_config, layout):
     managed = OTHER[layout.name]
     rig = make_rig(**opt_in_cap_options(unit_config, layout, ch1_volts="none"))
