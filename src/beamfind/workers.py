@@ -12,6 +12,12 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   intent as failed, with nothing sent, and its audit event names the operation.
   Only then may the sequence send the write. After it, the worker owns the item to
   its end and journals the outcome, whatever happens to the caller.
+- **The raise branch** (``ctx.commit_limits``, Setup Assistant stage 1). A raise
+  of a unit's limits drops protection, so it is ENERGIZE and commits through the
+  same checks, with ``authorize_limits`` (Claude Code's prompt only, the policy in
+  force, a raise within the ratings) in place of ``authorize``. Between the intent
+  and the second check, the tool's ``recheck`` re-reads what the raise depends on,
+  outside the item's lock; a reason it returns refuses, journaled as failed.
 - **Admission.** A ``writes=True`` item calls ``admit`` (claim the lease) as it leaves
   the queue, and ``finished`` (release it) when it ends, before the next item leaves.
 - **Journal failures never skip clean-up.** An audit or event record that can't be
@@ -110,6 +116,7 @@ from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.journal import Journal, JournalError
 from beamfind.kernlog import JOURNALCTL_TIMEOUT_S, kernel_lines
 from beamfind.leases import LeaseHeld
+from beamfind.limits import ChannelPolicy
 from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
@@ -145,6 +152,10 @@ CALLER_GONE = "the caller went away"
 # The outcome of a commit refused by its second check, once its intent was written
 # (final review F4).
 AFTER_INTENT = "refused after the intent was written; nothing was sent"
+# What a raise's intent records as its kind (``commit_limits``), and the detail keys
+# the gate fills in itself.
+LIMITS_RAISE = "limits_raise"
+_RAISE_KEYS = frozenset({"kind", "before", "after"})
 # Remote while held (Design 5.2, the user's, 2026-12-11): what a takeover's notice and
 # refusals start with.
 TAKEN_BACK = "the user took the panel back"
@@ -745,6 +756,37 @@ class SequenceContext:
         """
         return self._worker._commit(self, effect, detail, values, timer_s)
 
+    def commit_limits(
+        self,
+        before: Mapping[str, ChannelPolicy],
+        after: Mapping[str, ChannelPolicy],
+        detail: dict,
+        *,
+        recheck: Callable[[], str | None],
+    ) -> str:
+        """A raise of the unit's limits: the point of no return of the commit
+        gate's raise branch; returns the op ID. ``before`` is the policy in force
+        and ``after`` the raised one, each channel complete; ``detail`` is the rest
+        of the intent's detail (the caps read, the reason, the wiring and the
+        prepared candidate's hashes), to which the gate adds the kind and both
+        policies as JSON.
+
+        In order, as ``commit`` does, with no I/O under the item's lock:
+
+        1. Under the lock, every check ``commit`` runs, with ``authorize_limits``
+           in place of ``authorize``: only Claude Code's prompt approves a raise.
+        2. The ``limits_raise`` intent (ENERGIZE, no final values), synced.
+        3. ``recheck()``, outside the lock: the tool re-reads identity, the policy
+           in force and each affected channel's off verdict and cap. A reason it
+           returns refuses, as anything it raises does.
+        4. Under the lock again, every check again, ``authorize_limits`` included,
+           and the same connection. Only then is the raise committed.
+
+        A refusal at 3 or 4 journals the intent's outcome as failed, with nothing
+        sent, and raises.
+        """
+        return self._worker._commit_limits(self, before, after, detail, recheck)
+
     def set_outcome(self, status: Status, detail: dict | None = None) -> None:
         """The outcome to journal if the sequence returns normally after its commit.
         Ambiguous I/O or a lost device after the commit makes it ``unknown`` instead."""
@@ -962,6 +1004,9 @@ class InstrumentWorker:
             [], tuple[UnitConfig, UnitConfig] | None
         ] = lambda: None,
         frozen_notice: Callable[[], str | None] = lambda: None,
+        # (authority, unit, generation, before, after): without one, every raise
+        # is refused.
+        authorize_limits: Callable[..., None] | None = None,
     ) -> None:
         self.unit = unit
         self.state = UnitState(name=unit.name)
@@ -972,6 +1017,9 @@ class InstrumentWorker:
         self._journal = journal
         self._admit = admit
         self._authorize = authorize
+        self._authorize_limits = (
+            _no_limits_raise if authorize_limits is None else authorize_limits
+        )
         self._finished = finished
         self._on_generation = on_generation
         self._bench_frozen = bench_frozen
@@ -2457,7 +2505,6 @@ class InstrumentWorker:
            nothing was sent, and raises. Otherwise the item is committed.
         """
         item = ctx._item
-        authority = item.authority
         for channel, value in values.items():
             if not isinstance(value, ChannelLimit):
                 raise TypeError(
@@ -2466,6 +2513,138 @@ class InstrumentWorker:
         with item.lock:
             generation = self._commit_check(ctx, effect, values, timer_s)
             item.state = _ItemState.COMMITTING
+        op_id = self._write_intent(
+            item,
+            generation,
+            effect,
+            channels=sorted(values),
+            values={
+                channel: {"volts": value.volts, "amps": value.amps}
+                for channel, value in values.items()
+            },
+            detail=detail,
+        )
+        refusal: BaseException | None = None
+        with item.lock:
+            try:
+                self._commit_check(ctx, effect, values, timer_s, written=True)
+            except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
+                refusal = e
+                if item.state is _ItemState.COMMITTING:
+                    item.state = _ItemState.RUNNING
+            else:
+                self._committed(ctx, op_id)
+        if refusal is not None:
+            self._refused_after_intent(ctx, op_id, refusal)
+        return op_id
+
+    def _commit_limits(
+        self,
+        ctx: SequenceContext,
+        before: Mapping[str, ChannelPolicy],
+        after: Mapping[str, ChannelPolicy],
+        detail: dict,
+        recheck: Callable[[], str | None],
+    ) -> str:
+        """A raise's point of no return (``SequenceContext.commit_limits``): the
+        steps ``_commit`` takes, with ``authorize_limits`` in place of
+        ``authorize`` (ruling F8), and the tool's ``recheck`` between the intent
+        and the second check, outside the item's lock."""
+        item = ctx._item
+        authority = item.authority
+        for name, policies in (("before", before), ("after", after)):
+            if not isinstance(policies, Mapping) or not all(
+                isinstance(policy, Mapping) for policy in policies.values()
+            ):
+                raise TypeError(
+                    f"a raise's {name} maps each channel to its policy, not"
+                    f" {policies!r}"
+                )
+        if not isinstance(detail, dict):
+            raise TypeError(f"a raise's detail is a dict, not {detail!r}")
+        if taken := sorted(detail.keys() & _RAISE_KEYS):
+            raise ValueError(
+                f"a raise's detail can't set {', '.join(taken)}: the gate records them"
+            )
+        if not callable(recheck):
+            raise TypeError(f"a raise's recheck must be callable, not {recheck!r}")
+        record = {
+            "kind": LIMITS_RAISE,
+            "before": _policies_json(before),
+            "after": _policies_json(after),
+            **detail,
+        }
+
+        def authorize(generation: int) -> None:
+            self._authorize_limits(authority, self.unit.name, generation, before, after)
+
+        with item.lock:
+            generation = self._commit_check(
+                ctx, Effect.ENERGIZE, {}, None, authorize=authorize
+            )
+            item.state = _ItemState.COMMITTING
+        op_id = self._write_intent(
+            item,
+            generation,
+            Effect.ENERGIZE,
+            channels=sorted(after),
+            values={},
+            detail=record,
+        )
+        refusal: BaseException | None = None
+        try:
+            reason = recheck()
+            if reason is not None:
+                if not isinstance(reason, str):
+                    raise TypeError(
+                        f"a raise's recheck returns a reason or None, not {reason!r}"
+                    )
+                raise Refused(reason)
+        except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
+            refusal = e
+            self._uncommit(item)
+        else:
+            with item.lock:
+                try:
+                    self._raise_checked_again(ctx, generation, authorize)
+                except BaseException as e:  # noqa: BLE001 - journaled, then raised
+                    refusal = e
+                    if item.state is _ItemState.COMMITTING:
+                        item.state = _ItemState.RUNNING
+                else:
+                    self._committed(ctx, op_id)
+        if refusal is not None:
+            self._refused_after_intent(ctx, op_id, refusal)
+        return op_id
+
+    def _raise_checked_again(
+        self, ctx: SequenceContext, generation: int, authorize: Callable[[int], None]
+    ) -> None:
+        """A raise's second check, with the item's lock held: every check again,
+        ``authorize_limits`` included, on the connection the first one checked."""
+        again = self._commit_check(
+            ctx, Effect.ENERGIZE, {}, None, written=True, authorize=authorize
+        )
+        if again != generation:
+            raise Refused(
+                f"{self.unit.name}'s connection was replaced during this call;"
+                " nothing was sent"
+            )
+
+    def _write_intent(
+        self,
+        item: _Item,
+        generation: int,
+        effect: Effect,
+        *,
+        channels: list[str],
+        values: dict[str, dict[str, float]],
+        detail: dict,
+    ) -> str:
+        """Journal and sync a committing item's intent; return its op ID. A failure
+        puts the item back to running (``_uncommit``), and one the journal reports
+        is a refusal."""
+        authority = item.authority
         op_id: str | None = None
         try:
             # Inside the guarded step, so a failure here can't strand the item as
@@ -2480,11 +2659,8 @@ class InstrumentWorker:
                 effect=effect,
                 route=authority.route,
                 grant_id=authority.grant_id,
-                channels=sorted(values),
-                values={
-                    channel: {"volts": value.volts, "amps": value.amps}
-                    for channel, value in values.items()
-                },
+                channels=channels,
+                values=values,
                 detail=detail,
             )
         except JournalError as e:
@@ -2498,25 +2674,26 @@ class InstrumentWorker:
         except BaseException:
             self._uncommit(item)
             raise
-        refusal: BaseException | None = None
-        with item.lock:
-            try:
-                self._commit_check(ctx, effect, values, timer_s, written=True)
-            except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
-                refusal = e
-                if item.state is _ItemState.COMMITTING:
-                    item.state = _ItemState.RUNNING
-            else:
-                item.state = _ItemState.COMMITTED
-                item.op_id = op_id
-                ctx.op_id = op_id
-                self.state.off_verified = False
-        if refusal is not None:
-            why = refusal.reason if isinstance(refusal, Refused) else str(refusal)
-            self._journal_failed(op_id, f"{AFTER_INTENT}: {why or _describe(refusal)}")
-            ctx._refused_op_id = op_id
-            raise refusal
         return op_id
+
+    def _committed(self, ctx: SequenceContext, op_id: str) -> None:
+        """With the item's lock held, its checks passed after its intent: the item
+        is committed."""
+        item = ctx._item
+        item.state = _ItemState.COMMITTED
+        item.op_id = op_id
+        ctx.op_id = op_id
+        self.state.off_verified = False
+
+    def _refused_after_intent(
+        self, ctx: SequenceContext, op_id: str, refusal: BaseException
+    ) -> None:
+        """Journal an intent a later check refused as failed (nothing was sent),
+        name it in the refusal's audit event, and raise the refusal."""
+        why = refusal.reason if isinstance(refusal, Refused) else str(refusal)
+        self._journal_failed(op_id, f"{AFTER_INTENT}: {why or _describe(refusal)}")
+        ctx._refused_op_id = op_id
+        raise refusal
 
     def _commit_check(
         self,
@@ -2526,11 +2703,14 @@ class InstrumentWorker:
         timer_s: float | str | None,
         *,
         written: bool = False,
+        authorize: Callable[[int], None] | None = None,
     ) -> int:
         """With the item's lock held: raise unless the commit may go on (Cancelled
         if the caller has gone, DeadlineExceeded, otherwise Refused), and return the
         connection generation ``authorize`` was given. Before the intent is
-        ``written`` the item is running; after it, committing."""
+        ``written`` the item is running; after it, committing. ``authorize``, given
+        the generation, replaces the App's ``authorize`` (a raise's
+        ``authorize_limits``), after the same checks."""
         item = ctx._item
         authority = item.authority
         nothing = "nothing was sent" if written else "nothing was journaled or sent"
@@ -2576,14 +2756,17 @@ class InstrumentWorker:
         if ctx.remaining_s() <= 0:
             raise DeadlineExceeded(f"the deadline passed before the commit; {nothing}")
         try:
-            self._authorize(
-                authority,
-                self.unit.name,
-                generation,
-                effect,
-                values,
-                timer_s=timer_s,
-            )
+            if authorize is None:
+                self._authorize(
+                    authority,
+                    self.unit.name,
+                    generation,
+                    effect,
+                    values,
+                    timer_s=timer_s,
+                )
+            else:
+                authorize(generation)
         except Refused:
             raise
         except Exception as e:  # unexpected: still a refusal, with its traceback
@@ -2952,6 +3135,16 @@ class InstrumentWorker:
                 return False
             self._sleep(min(STOP_POLL_S, left))
         return True
+
+
+def _no_limits_raise(*args: object) -> None:
+    """A worker given no ``authorize_limits`` refuses every raise."""
+    raise Refused("this worker has no check for raising limits, so it refuses one")
+
+
+def _policies_json(policies: Mapping[str, ChannelPolicy]) -> dict[str, dict]:
+    """Each channel's policy as a JSON table, for the intent's detail."""
+    return {channel: dict(policy) for channel, policy in sorted(policies.items())}
 
 
 def _attach(error: BaseException, fault: TransportFault) -> None:

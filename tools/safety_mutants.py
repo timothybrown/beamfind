@@ -277,6 +277,16 @@ _LOCAL_TESTS = _on_each_layout(
     ),
 )
 
+# The commit gate's raise branch (Setup Assistant stage 1, Task 8): the prompt-only
+# route check in authorize_limits, the second check after the recheck, and the
+# armable flag bench_armed_call reads.
+_RAISE_TESTS = "tests/test_commit_limits.py"
+_PROMPT_ONLY = '        if route != "prompt":\n'
+_RAISE_SECOND_CHECK = (
+    "                    self._raise_checked_again(ctx, generation, authorize)\n"
+)
+_ARMABLE = "    if spec.unit is None or not spec.armable:\n"
+
 MUTANTS = (
     Mutant(
         "A",
@@ -795,6 +805,72 @@ MUTANTS = (
         ),
         _on_each_layout(f"{_BASE}::test_cap_value_verified_before_enabled[{{layout}}]"),
         "assert rig.sim.channels[managed].vlimit_on is False",
+    ),
+    # No machine makes a raise yet (Task 10 adds them): each regression aims at its
+    # guard every time.
+    Mutant(
+        "SETUP_RAISE_NONE",
+        "raise gate: route none passes",
+        None,
+        (
+            (
+                "src/beamfind/app.py",
+                _PROMPT_ONLY,
+                _PROMPT_ONLY.replace('!= "prompt"', 'not in ("prompt", "none")'),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_raise_commit_needs_the_prompt_route[{{layout}}]"
+        ),
+        "assert isinstance(outcome, Refused) and words in outcome.reason",
+    ),
+    Mutant(
+        "SETUP_RAISE_ARMING",
+        "raise gate: route arming passes",
+        None,
+        (
+            (
+                "src/beamfind/app.py",
+                _PROMPT_ONLY,
+                _PROMPT_ONLY.replace('!= "prompt"', 'not in ("prompt", "arming")'),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_raise_commit_needs_the_prompt_route[{{layout}}]"
+        ),
+        "assert isinstance(outcome, Refused) and words in outcome.reason",
+    ),
+    Mutant(
+        "SETUP_RAISE_NO_SECOND_CHECK",
+        "raise gate: no second check",
+        None,
+        (
+            (
+                "src/beamfind/workers.py",
+                _RAISE_SECOND_CHECK,
+                "                    pass\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_bench_safe_during_the_recheck_refuses[{{layout}}]"
+        ),
+        "assert isinstance(outcome, Refused) and BENCH_SAFE_RAN in outcome.reason",
+    ),
+    Mutant(
+        "SETUP_ARMABLE_IGNORED",
+        "arming: armable ignored",
+        None,
+        (
+            (
+                "src/beamfind/bench_tools.py",
+                _ARMABLE,
+                "    if spec.unit is None or spec.effect is not Effect.ENERGIZE:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_unarmable_tools_are_left_out[{{layout}}]"
+        ),
+        "assert armed.is_error and NEVER_ARMED in text(armed)",
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

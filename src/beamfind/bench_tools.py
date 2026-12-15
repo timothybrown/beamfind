@@ -52,7 +52,8 @@ offers, beside each unit's own tools.
   grant's ID and expiry, never the grant or a token.
 - **bench_armed_call** (CONFIGURE) runs only a unit's typed ENERGIZE tool, on an
   output-bearing unit, with the arming route and the session's own grant; the
-  binding check is at the tool's commit (``App.authorize``). Its targets, for the
+  binding check is at the tool's commit (``App.authorize``). A tool declared
+  ``armable=False`` (a raise of limits) is refused by name. Its targets, for the
   lease check, are that tool's unit, from the registry.
 """
 
@@ -1385,10 +1386,11 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
 
 
 def _armable(app: App, spec: ToolSpec) -> bool:
-    """A unit's typed ENERGIZE tool, on an output-bearing unit: never a built-in
-    tool (command_live, bench_arm), a DESTRUCTIVE one, or one that doesn't
-    energize."""
-    if spec.unit is None or spec.effect is not Effect.ENERGIZE:
+    """A unit's armable tool (``ToolSpec.armable``: a typed ENERGIZE tool that
+    doesn't opt out), on an output-bearing unit: never a built-in tool
+    (command_live, bench_arm), a DESTRUCTIVE one, one that doesn't energize, or
+    one declared ``armable=False``, such as a raise of the unit's limits."""
+    if spec.unit is None or not spec.armable:
         return False
     driver = app.drivers.get(spec.unit)
     return driver is not None and driver.output_bearing
@@ -1412,6 +1414,17 @@ def _armed_spec(app: App, tool: str) -> ToolSpec:
             f" unit's energizing tools: {runs}"
         )
     if not _armable(app, spec):
+        if (
+            spec.unit is not None
+            and spec.effect is Effect.ENERGIZE
+            and not spec.armable
+        ):
+            # Declared armable=False, such as a raise of the unit's limits.
+            raise Refused(
+                f"{spec.name} is never run under an arming grant: call it directly,"
+                " and the user approves each call. bench_armed_call runs only"
+                f" {runs}"
+            )
         raise Refused(
             f"{spec.name} isn't a unit's energizing tool, so a grant doesn't cover it;"
             f" call it directly. bench_armed_call runs only {runs}"

@@ -282,6 +282,9 @@ class ToolSpec:
 
     Frozen: a tool's effect is static. ``read_only`` must be ``effect is PASSIVE``,
     and ``marked`` follows from the effect, so neither can disagree with it.
+    ``armable`` says whether bench_armed_call may run it under an arming grant: only
+    a unit's ENERGIZE tool may be, and one may opt out (a raise of its limits, which
+    the user approves in Claude Code's prompt each time). It never changes the mark.
     ``targets`` gives the units a call writes, so the server can check their leases.
     ``on_invalid``, if set, runs when the server's argument validation refuses a call
     (the handler never runs), with the caller's session, and returns a sentence the
@@ -301,6 +304,7 @@ class ToolSpec:
     unit: str | None
     targets: Callable[[BaseModel], list[str]]
     on_invalid: Callable[[SessionInfo], str] | None = None
+    armable: bool = False
 
     def __post_init__(self) -> None:
         name = self.name
@@ -351,6 +355,15 @@ class ToolSpec:
             raise TypeError(
                 f"{name}: always_load must be True or False, not {self.always_load!r}"
             )
+        if type(self.armable) is not bool:
+            raise TypeError(
+                f"{name}: armable must be True or False, not {self.armable!r}"
+            )
+        if self.armable and (self.effect is not Effect.ENERGIZE or self.unit is None):
+            raise ValueError(
+                f"{name}: only a unit's ENERGIZE tool is armable, not a"
+                f" {self.effect.name} tool{'' if self.unit else ' with no unit'}"
+            )
         if not callable(self.handler) or not callable(self.targets):
             raise TypeError(f"{name}: handler and targets must be callable")
         if self.on_invalid is not None and not callable(self.on_invalid):
@@ -374,6 +387,9 @@ class _Declaration:
     effect: Effect
     always_load: bool
     fn: FunctionType
+    # None: armable if it energizes (``tool_specs``); False: an ENERGIZE tool that
+    # opts out. Nothing else passes ``check_driver``.
+    armable: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -386,7 +402,12 @@ class _Tool:
 
 
 def tool[F: Callable[..., Awaitable[Any]]](
-    *, name: str, title: str, effect: Effect, always_load: bool = False
+    *,
+    name: str,
+    title: str,
+    effect: Effect,
+    always_load: bool = False,
+    armable: bool | None = None,
 ) -> Callable[[F], F]:
     """Declare a driver method as a tool:
     ``async def x(self, call: CallContext, args: In) -> Out``.
@@ -396,6 +417,11 @@ def tool[F: Callable[..., Awaitable[Any]]](
     ToolResult) are resolved with ``typing.get_type_hints`` when the driver is
     checked, so postponed annotations work. ``effect`` is the tool's effect class, for
     good: it is the only place the tool's effect comes from.
+
+    ``armable`` is whether bench_armed_call may run it under an arming grant. Left
+    None, an ENERGIZE tool is armable and no other is; the one override is
+    ``armable=False`` on an ENERGIZE tool (one that raises limits: the user approves
+    each call in Claude Code's prompt). ``check_driver`` refuses any other.
     """
     if (
         not isinstance(name, str)
@@ -415,6 +441,10 @@ def tool[F: Callable[..., Awaitable[Any]]](
     if type(always_load) is not bool:
         raise TypeError(
             f"tool {name}: always_load must be True or False, not {always_load!r}"
+        )
+    if armable is not None and type(armable) is not bool:
+        raise TypeError(
+            f"tool {name}: armable must be None, True or False, not {armable!r}"
         )
 
     def declare(fn: F) -> F:
@@ -438,7 +468,7 @@ def tool[F: Callable[..., Awaitable[Any]]](
         setattr(
             fn,
             _MARK,
-            _Declaration(name, title, description, effect, always_load, fn),
+            _Declaration(name, title, description, effect, always_load, fn, armable),
         )
         return fn
 
@@ -903,6 +933,9 @@ class Driver:
         for found in _tools(type(self)):
             declared = found.declaration
             passive = declared.effect is Effect.PASSIVE
+            armable = declared.armable
+            if armable is None:
+                armable = declared.effect is Effect.ENERGIZE
             specs.append(
                 ToolSpec(
                     name=f"{unit_name}_{declared.name}",
@@ -916,6 +949,7 @@ class Driver:
                     handler=_bind(self, f"{unit_name}_{declared.name}", found),
                     unit=unit_name,
                     targets=_writes_nothing if passive else _writes(unit_name),
+                    armable=armable,
                 )
             )
         return specs
@@ -1264,7 +1298,8 @@ def _tools(cls: type[Driver]) -> list[_Tool]:
 
     Raises TypeError for an attribute that hides a declared tool without declaring
     its own (an undeclared override), a declaration that isn't the plain function
-    in the class (wrapped, or in a staticmethod), and two tools with one name.
+    in the class (wrapped, or in a staticmethod), two tools with one name, and an
+    ``armable`` other than None, or False on an ENERGIZE tool.
     """
     attributes = sorted(
         {
@@ -1292,6 +1327,15 @@ def _tools(cls: type[Driver]) -> list[_Tool]:
             raise TypeError(
                 f"{found[declaration.name][0]} and {where} both declare the tool"
                 f" {declaration.name!r}"
+            )
+        armable = declaration.armable
+        if armable is not None and not (
+            armable is False and declaration.effect is Effect.ENERGIZE
+        ):
+            raise TypeError(
+                f"{where}: armable={armable!r} on a {declaration.effect.name} tool;"
+                " an ENERGIZE tool is armable unless it declares armable=False, and"
+                " no other tool is"
             )
         found[declaration.name] = (where, _resolve(where, declaration))
     return [found[name][1] for name in sorted(found)]

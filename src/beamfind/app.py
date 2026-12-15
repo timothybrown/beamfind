@@ -48,9 +48,11 @@ App is built once, before the first is accepted (Design 5.1).
   that forgot it must not open the real instruments.
 - **The worker's gate** (Global Constraints, Task 11): ``admit`` claims the unit's
   lease as an item leaves the queue, ``authorize`` checks an energizing commit's
-  final values, ``finished`` ends the claim, and ``on_generation`` ends the grants on
-  a replaced connection. ``authorize`` runs under the worker's item lock, so it is
-  synchronous and in memory: it never waits on the event loop.
+  final values, ``authorize_limits`` checks a raise of limits (approved in Claude
+  Code's prompt only), ``finished`` ends the claim, and ``on_generation`` ends the
+  grants on a replaced connection. ``authorize`` and ``authorize_limits`` run under
+  the worker's item lock, so they are synchronous and in memory: they never wait on
+  the event loop.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -69,7 +71,7 @@ import math
 import os
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -89,7 +91,7 @@ from beamfind.instruments.base import Driver, ToolError
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
-from beamfind.limits import LimitsError, PolicyValue
+from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
 from beamfind.registry import Registry
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.transports.base import Transport
@@ -108,6 +110,14 @@ log = logging.getLogger(__name__)
 
 # The routes whose commits authorize checks; "none" and "safe" never commit.
 _APPROVED_ROUTES = ("prompt", "arming")
+# A raise of limits drops protection: the user approves each one in Claude Code's
+# prompt, never through an arming grant (authorize_limits).
+RAISE_NEEDS_PROMPT = "raising limits needs the user's approval in Claude Code's prompt"
+_RAISE_ROUTES = {
+    "none": "this call wasn't approved there: the tool isn't marked (a bug in its"
+    " driver)",
+    "arming": "an arming grant never covers a raise",
+}
 _FIELDS = (("volts", "V"), ("amps", "A"))
 _LIMITS_WRITTEN = "limits-written.json"
 _NO_BENCH_FILE = "this service has no bench file to write"
@@ -626,6 +636,7 @@ class App:
             self.journal,
             admit=self.admit,
             authorize=self.authorize,
+            authorize_limits=self.authorize_limits,
             finished=self.finished,
             on_generation=self.on_generation,
             clock=self.monotonic,
@@ -794,6 +805,73 @@ class App:
             )
             if reason is not None:
                 raise Refused(f"the arming grant doesn't cover this call: {reason}")
+
+    def authorize_limits(
+        self,
+        authority: Authority,
+        unit: str,
+        generation: int,
+        before: Mapping[str, ChannelPolicy],
+        after: Mapping[str, ChannelPolicy],
+    ) -> None:
+        """At a raise's commit (``SequenceContext.commit_limits``), under the item's
+        lock: refuse (Refused) unless the call was approved in Claude Code's prompt
+        (an arming grant never covers a raise); ``before`` is the policy in force,
+        compared as the values the file loads to; ``classify`` finds the change a
+        raise; and each channel of ``after``, read whole (so a cap's need for a
+        number and the model's cross-check see the whole channel), is one the
+        driver accepts (``check_policy``: within the channel's rating, not the
+        limits in force). In memory only. ``generation`` is the connection the
+        gate checked; no grant is involved, so nothing here depends on it."""
+        route = authority.route
+        if route != "prompt":
+            why = _RAISE_ROUTES.get(
+                route, f"a call on the {route!r} route never raises them"
+            )
+            raise Refused(f"{RAISE_NEEDS_PROMPT}: {why}")
+        unit_config = self.config.units.get(unit)
+        if unit_config is None:
+            raise Refused(f"{unit} isn't in the bench file")
+        driver = self.drivers[unit]
+        model = driver.limits_model
+        if model is None:
+            raise Refused(f"{unit}: the {driver.model} driver has no limits to raise")
+        if not before or not after:
+            raise Refused(f"{unit}: a raise names at least one channel")
+        loaded: dict[str, dict[str, dict[str, PolicyValue]]] = {}
+        for name, given in (("before", before), ("after", after)):
+            loaded[name] = {}
+            for channel, policy in sorted(given.items()):
+                if channel not in unit_config.limits:
+                    raise Refused(
+                        f"{unit} {channel}: {name} names a channel with no limits in"
+                        " the bench file"
+                    )
+                try:
+                    loaded[name][channel] = dict(model.parse_complete(channel, policy))
+                except (LimitsError, TypeError, AttributeError) as e:
+                    raise Refused(f"{unit} {name}: {e}") from None
+        for channel, policy in loaded["before"].items():
+            current = dict(driver.policy(channel))
+            if policy != current:
+                raise Refused(
+                    f"{unit} {channel}: before isn't the limits in force, which are"
+                    f" {json.dumps(current)}"
+                )
+        try:
+            kind = classify(model, loaded["before"], loaded["after"])
+        except LimitsError as e:
+            raise Refused(f"{unit}: {e}") from None
+        if kind == "lower":
+            raise Refused(
+                f"{unit}: this change only lowers limits, so it isn't a raise"
+            )
+        if kind != "raise":
+            raise Refused(f"{unit}: nothing changes, so there is nothing to raise")
+        for channel, policy in loaded["after"].items():
+            problem = driver.check_policy(channel, policy)
+            if problem is not None:
+                raise Refused(f"{unit} {problem}")
 
     def finished(self, authority: Authority, unit: str, wrote: bool) -> None:
         """When an admitted item ends: end its claim; one that wrote leaves the
