@@ -74,7 +74,7 @@ class SupplyLimitsTools:
             if snap["channels"][name]["live"] == "unknown":
                 problems.append(
                     f"{name}'s output state couldn't be read on {self._name(ctx)}"
-                    " and nothing was changed"
+                    ", so the limits weren't lowered and the bench file wasn't changed"
                 )
             for field, symbol in (("volts", "V"), ("amps", "A")):
                 value = snap["channels"][name][f"{field}_set"]
@@ -156,7 +156,7 @@ class SupplyLimitsTools:
         if direction == "raise":
             raise ToolError(f"this loosens protection. Use {raise_tool} for a raise")
         if direction == "unchanged":
-            raise ToolError("nothing changes")
+            raise ToolError("nothing changes in the bench file's limits")
         after = {}
         for name, fields in partial.items():
             if before[name] == proposed[name]:

@@ -1918,13 +1918,23 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ch: op for ch, op in ctx.unit.turned_on_by.items() if ch not in off
             }
 
-    @staticmethod
-    def _notice(ctx: SequenceContext, text: str) -> None:
+    def _note_setup_for_lower(self, ctx: SequenceContext, text: str) -> None:
+        """Report setup on the lower that ran it, even on a refusal or if the
+        same notice already stands from a previous connection. The worker sets
+        busy to the submitted tool name before running setup."""
+        if (
+            self._connecting is ctx
+            and ctx.unit.busy == f"{self.unit.name}_limits_lower"
+        ):
+            ctx.note(f"During connection setup, {text}")
+
+    def _notice(self, ctx: SequenceContext, text: str) -> None:
         """A standing report for status and bench_status, once: the records of
         changes, which stay for the life of the service."""
         ctx.edit_notices(
             lambda notices: notices if text in notices else [*notices, text]
         )
+        self._note_setup_for_lower(ctx, text)
 
     def _condition(self, ctx: SequenceContext, key: str, text: str) -> None:
         """A notice about a condition, standing until ``_clear(key)``; a new text for
@@ -1940,6 +1950,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return notices
 
         ctx.edit_notices(edit)
+        self._note_setup_for_lower(ctx, text)
 
     def _clear(self, ctx: SequenceContext, key: str) -> None:
         """Withdraw the condition notice ``key``, if it stands: its condition cleared."""
@@ -2064,6 +2075,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         once the unit isn't taken back, not for bench_reclaim: it stands until that
         write, past the reclaim, and a reconnect in between makes it again.
         """
+        self._connecting = ctx
+        try:
+            self._check_protections(ctx)
+        finally:
+            self._connecting = None
+
+    def _check_protections(self, ctx: SequenceContext) -> None:
         self._clear(ctx, "connect")
         if ctx.taken_back or not self._set_up(ctx):
             self._take_stock_in_local(ctx)
@@ -2074,7 +2092,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         in its framing: it stopped there, before its readings and any cap."""
         frozen = ctx.bench_frozen
         snap = None
-        self._connecting = ctx
         try:
             # Framed as turning off: a combined mode is reported, not refused.
             with self.write_sequence(ctx, turning_off=True) as found:
@@ -2120,7 +2137,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" any cap not installed waits for the next connection; {STILL_OFF}",
             )
         finally:
-            self._connecting = None
             self._store(ctx, snap)
         return True
 

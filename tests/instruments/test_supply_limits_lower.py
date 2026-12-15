@@ -152,10 +152,21 @@ async def test_lower_refuses_a_raise(bench):
 
 
 async def test_lower_that_changes_nothing(bench):
-    async with bench() as (app, _sim, path, client):
+    async with bench() as (app, sim, path, client):
         original = path.read_bytes()
-        result = await lower(client, {"CH1": {"volts": 5}, "CH2": {"amps": 0.1}})
-        assert result.is_error and "nothing changes" in text(result)
+        sim.panel_set_vlimit("CH1", 4.0, True)
+        sim.gone = True
+        sim.gone = False
+        stopped = await client.call_tool("bench_safe", {})
+        assert not stopped.is_error, text(stopped)
+        limits = {"CH1": {"volts": 5}, "CH2": {"amps": 0.1}}
+        result = await lower(client, limits)
+        assert result.is_error
+        assert "nothing changes in the bench file's limits" in text(result)
+        assert "CH1 cap 4.0 V" in text(result) and "kept" in text(result)
+        # The notice still stands in status, but setup didn't run on this call.
+        again = await lower(client, limits)
+        assert again.is_error and "CH1 cap" not in text(again)
         no_change(app, path, original)
 
 
@@ -234,10 +245,58 @@ async def test_lower_refuses_unknown_preflight_output(bench, monkeypatch):
         assert result.is_error, (
             "lower wrote the file with an unreadable CH1 output state"
         )
-        assert "CH1's output state couldn't be read" in text(result)
-        assert "nothing was changed" in text(result)
+        message = text(result)
+        assert "CH1's output state couldn't be read" in message
+        assert "the limits weren't lowered and the bench file wasn't changed" in message
         assert not prepared
         no_change(app, path, before)
+
+
+@pytest.mark.parametrize(
+    "preopen", [False, True], ids=["reopen-in-lower", "setup-pending-after-safe"]
+)
+async def test_unknown_preflight_refusal_accounts_for_reconnect_setup(
+    bench, layout, monkeypatch, preopen
+):
+    async with bench() as (app, sim, path, client):
+        before = path.read_bytes()
+        driver = app.drivers["supply"]
+        worker = app.workers["supply"]
+        generation = worker.state.generation
+        sim.panel_set_vlimit("CH1", 5.0, False)
+        sim.panel_set("CH1", volts=8.0)
+        channel = sim.channels["CH1"]
+        sim.gone = True
+        sim.gone = False
+        if preopen:
+            stopped = await client.call_tool("bench_safe", {})
+            assert not stopped.is_error, text(stopped)
+            assert stopped.structured_content["all_off"]
+            assert worker.state.generation == generation + 1
+            assert worker.state.connected and not worker._on_connect_done
+        assert not channel.vlimit_on and channel.volts == 8.0
+        read_selected = driver._read_selected
+
+        def garble_preflight(ctx, channels):
+            # Let setup finish before spoiling the lower's own output reading.
+            sim.garble_next("CHANNEL:OUTPUT?")
+            return read_selected(ctx, channels)
+
+        monkeypatch.setattr(driver, "_read_selected", garble_preflight)
+        result = await lower(client, {"CH1": {"amps": 0.2}})
+        message = text(result)
+        assert result.is_error, message
+        assert worker.state.generation == generation + 1
+        assert channel.vlimit_on and channel.volts == 5.0
+        no_change(app, path, before)
+        assert (
+            f"CH1's output state couldn't be read on the {layout}, so the limits"
+            " weren't lowered and the bench file wasn't changed"
+        ) in message
+        assert "nothing was changed" not in message
+        assert "CH1's setpoint was 8 V" in message
+        assert "installing the cap lowered it to 5 V" in message
+        assert "CH1 cap 5.0 V (off) → 5.0 V (on)" in message
 
 
 @pytest.mark.parametrize("live", [False, True])
