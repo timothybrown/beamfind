@@ -260,13 +260,15 @@ class ScopeCapabilities:
             )
         if not isinstance(self.sentinels, Mapping):
             raise TypeError(f"sentinels must be a mapping, not {self.sentinels!r}")
+        # Copied once, and only the copy is checked and kept: the keys as given,
+        # so parse_nr3 compares against them exactly.
+        table = dict(self.sentinels)
         try:
-            for value, meaning in self.sentinels.items():
+            for value, meaning in table.items():
                 Sentinel(value, meaning)  # checks the entry
         except (TypeError, ValueError) as e:
             raise ValueError(f"sentinels: {e}") from None
-        # The keys as given, so parse_nr3 compares against them exactly.
-        object.__setattr__(self, "sentinels", MappingProxyType(dict(self.sentinels)))
+        object.__setattr__(self, "sentinels", MappingProxyType(table))
         self._check_offset_ranges()
         counts = self.average_counts
         if not (

@@ -1196,6 +1196,23 @@ def test_capabilities_keep_their_sentinels_read_only():
         capabilities.sentinels[2.0] = "no"  # type: ignore[index]
 
 
+class ChangesAsItIsRead(dict):
+    """A sentinel table that gains a bad entry once its items have been read."""
+
+    def items(self):
+        yield from super().items()
+        self[1.0] = ""
+
+
+def test_capabilities_keep_the_sentinels_they_checked():
+    """The table is copied once, and that copy is both checked and kept, so an entry
+    added while it was being read is neither checked nor kept."""
+    capabilities = dataclasses.replace(
+        CAPABILITIES, sentinels=ChangesAsItIsRead({9.9e37: "infinite"})
+    )
+    assert dict(capabilities.sentinels) == {9.9e37: "infinite"}
+
+
 @pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()

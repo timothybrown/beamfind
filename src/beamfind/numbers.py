@@ -61,8 +61,12 @@ def parse_nr3(
     table that isn't one (a key that isn't a finite number, or a meaning that isn't
     text) raises before any reply is read. The reading is compared with each key as
     given, never with the key rounded to a float: a whole-number key no float can
-    hold matches nothing."""
-    for value, meaning in sentinels.items():
+    hold matches nothing. The table is copied once, and only the copy is checked
+    and matched against."""
+    if not isinstance(sentinels, Mapping):
+        raise TypeError(f"sentinels is a mapping, not {sentinels!r}")
+    table = dict(sentinels)
+    for value, meaning in table.items():
         Sentinel(value, meaning)  # checks the entry
     if not isinstance(text, str):
         raise TypeError(f"a reply is text, not {type(text).__name__}")
@@ -72,7 +76,7 @@ def parse_nr3(
     value = float(number)
     if not math.isfinite(value):
         raise ValueError(f"{text!r} is too large to be a reading")
-    for key, meaning in sentinels.items():
+    for key, meaning in table.items():
         if value == key:
             return Sentinel(key, meaning)
     return value

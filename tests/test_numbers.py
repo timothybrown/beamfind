@@ -113,3 +113,21 @@ def test_sentinel_is_frozen_and_its_table_is_checked():
         parse_nr3("1.0", {math.nan: "not a number"})
     with pytest.raises((TypeError, ValueError)):
         parse_nr3("1.0", {1e9: ""})
+    with pytest.raises(TypeError, match="mapping"):
+        parse_nr3("1.0", [(1e9, "overload")])  # type: ignore[arg-type]
+
+
+class ChangesAsItIsRead(dict):
+    """A sentinel table that gains a bad entry once its items have been read."""
+
+    def items(self):
+        yield from super().items()
+        self[1.0] = ""
+
+
+def test_a_sentinel_table_is_read_once():
+    """The table is copied once, and that copy is both checked and matched against,
+    so an entry added while it was being read is neither checked nor matched."""
+    table = ChangesAsItIsRead({9.9e37: "infinite"})
+    assert parse_nr3("1", table) == 1.0
+    assert parse_nr3("9.9E37", ChangesAsItIsRead(TEK)) == Sentinel(9.9e37, "infinite")
