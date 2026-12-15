@@ -679,6 +679,38 @@ async def test_waveform_read_rechecks_select_before_each_hazardous_query(
         assert r.health is Health.OK
 
 
+@pytest.mark.parametrize("garbled_check", [1, 2, 3, 4])
+async def test_an_unreadable_select_is_refused_not_reported_off(
+    tmp_path, garbled_check
+):
+    # Unknown is never off: a SELect:CH1? reply in neither form refuses, saying the
+    # state couldn't be read, at the first check and at each re-check, and nothing
+    # more is asked about the record.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        checks = 0
+
+        def garble(text: str):
+            nonlocal checks
+            if text == "SELect:CH1?":
+                checks += 1
+                if checks == garbled_check:
+                    return lambda reply: b"?GARBLED?\n"
+            return None
+
+        r.tap.rewrite = garble
+        mark = len(r.received)
+        with pytest.raises(ToolError, match="couldn't read whether CH1 is on"):
+            await r.call("waveform_read", "CH1", width=1)
+        sent = r.received[mark:]
+        assert sent[-1] == "SELect:CH1?"
+        assert len(waveform_queries(sent)) == max(0, garbled_check - 2)
+        assert "WAVFrm?" not in sent
+        assert r.sim.channels["CH1"].on
+        assert r.health is Health.OK
+
+
 async def test_rejected_source_set_refuses(tmp_path):
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
