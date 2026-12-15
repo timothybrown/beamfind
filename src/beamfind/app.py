@@ -458,11 +458,28 @@ class App:
             # The freeze first: nothing below may skip it. A swap that refused the
             # candidate has set it already.
             refused = self.frozen_reason is not None
-            self.frozen_reason = _UNFINISHED
-            self.frozen_reason = benchfile.describe_error(e)
+            self._freeze(e)
             if not refused:
                 self._freeze_targets(unit, old, candidate)
             raise
+
+    def _freeze(self, e: BaseException) -> None:
+        """Freeze the service for ``e``: first, to a fixed reason, then to ``e``
+        described (which can't fail either), logged as an error."""
+        self.frozen_reason = _UNFINISHED
+        self.frozen_reason = benchfile.describe_error(e)
+        log.error("%s", self.frozen_notice())
+
+    def frozen_notice(self) -> str | None:
+        """While frozen, the line bench_status and every unit's status show: what
+        the freeze allows, the restart, and why; otherwise None."""
+        reason = self.frozen_reason
+        if reason is None:
+            return None
+        return (
+            f"{BENCH_FILE_FROZEN}. Until then each unit only reads, turns outputs"
+            f" off and hands back. What failed: {reason}"
+        )
 
     def _freeze_targets(self, unit: str, old: UnitConfig, candidate: Candidate) -> None:
         """While frozen, the candidate's policies are the unit's cap targets, if the
@@ -494,8 +511,7 @@ class App:
         except BaseException as e:
             # Refused, or the check itself failed, before anything was assigned:
             # frozen first, with the running policies still the cap targets.
-            self.frozen_reason = _UNFINISHED
-            self.frozen_reason = benchfile.describe_error(e)
+            self._freeze(e)
             raise
         self.config = updated
         worker = self.workers.get(unit)
@@ -591,6 +607,7 @@ class App:
             try_hold=self.try_hold,
             bench_frozen=lambda: self.frozen_reason is not None,
             frozen_limit_units=lambda: self._frozen_limit_units.get(name),
+            frozen_notice=self.frozen_notice,
         )
 
     def hold(self, unit: str) -> Hold:

@@ -1326,3 +1326,58 @@ async def test_hand_raise_lines_survive_a_reconnect(tmp_path, session):
         assert line in status.structured_content["notices"]
         bench = await client.call_tool("bench_status", {})
         assert line in bench.structured_content["units"][0]["notices"]
+
+
+@pytest.mark.parametrize("failure", ["rename notification", "publication"])
+async def test_status_says_the_service_is_frozen(
+    tmp_path, session, monkeypatch, caplog, failure
+):
+    """Opus review I2: once a real failure after the rename freezes the service,
+    the freeze is logged as an error with its reason, and bench_status and every
+    unit's status say so, with the reason and the restart, with no reconnect."""
+
+    def fail(*args):
+        raise OSError("stopped before publication")
+
+    body = EXAMPLE.read_text()
+    second = body.replace("units.supply", "units.second").replace("1234567", "7654321")
+    path = write_bench(tmp_path, body + "\n" + second)
+    app = from_file(
+        path,
+        second_serial="7654321",
+        **({"on_rename": fail} if failure == "rename notification" else {}),
+    )
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        generations = {n: w.state.generation for n, w in app.workers.items()}
+        candidate = edit_for(app, {"CH1": {"volts": 5.0}})
+        if failure == "publication":
+            monkeypatch.setattr(app, "_write_limits_record", fail)
+        with (
+            caplog.at_level("ERROR", logger="beamfind.app"),
+            pytest.raises(RenamedButUnfinished),
+        ):
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", candidate, "lower"),
+            )
+        reason = app.frozen_reason
+        assert reason and "stopped before publication" in reason
+        logged = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert any(reason in m and "beamfind restart" in m for m in logged), logged
+
+        def frozen(notices):
+            return [n for n in notices if reason in n and "beamfind restart" in n]
+
+        bench = await client.call_tool("bench_status", {})
+        assert not bench.is_error, text(bench)
+        assert len(frozen(bench.structured_content["notices"])) == 1
+        for unit in bench.structured_content["units"]:
+            assert len(frozen(unit["notices"])) == 1, unit["notices"]
+        for name in ("supply_status", "second_status"):
+            status = await client.call_tool(name, {})
+            assert not status.is_error, text(status)
+            assert len(frozen(status.structured_content["notices"])) == 1
+        assert {n: w.state.generation for n, w in app.workers.items()} == generations

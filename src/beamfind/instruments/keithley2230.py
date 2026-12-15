@@ -175,7 +175,6 @@ from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
-    BENCH_FILE_FROZEN,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     UNTESTED,
@@ -2014,8 +2013,6 @@ class Keithley2230(Driver):
         """
         self._clear(ctx, "connect")
         frozen = ctx.bench_frozen
-        if frozen:
-            self._condition(ctx, "bench-file-frozen", BENCH_FILE_FROZEN)
         if ctx.taken_back or not self._set_up(ctx):
             self._take_stock_in_local(ctx, frozen=frozen)
 
@@ -4359,6 +4356,9 @@ class Keithley2230(Driver):
             if c.no_timer
         ]
         notices = [*ctx.unit.notices, *self.limit_notices()]
+        frozen = ctx.frozen_notice
+        if frozen is not None:
+            notices.append(frozen)
         if not found:
             # What on_connect found in the error queue has been reported, and the
             # queue is drained now.

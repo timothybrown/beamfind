@@ -1040,6 +1040,7 @@ async def test_a_2220s_snapshot_has_no_ch3(make_rig, unit_config):
         config=SimpleNamespace(units={"supply": rig.unit}),
         workers={"supply": rig.worker},
         drivers={"supply": rig.driver},
+        frozen_notice=lambda: None,
     )
     shown = bench_tools._unit_status(app, "supply", {}, {})
     assert shown.outputs == {"CH1": "off", "CH2": "off"}

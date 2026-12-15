@@ -676,6 +676,9 @@ def _unit_status(
     driver = app.drivers[name]
     # The driver's lines from the unit's limits stand whether or not it connected.
     notices = [*state.notices, *driver.limit_notices()]
+    frozen = app.frozen_notice()
+    if frozen is not None:
+        notices.append(frozen)
     for _ in range(STATUS_READS):
         generation = state.generation
         identity = state.identity
@@ -772,6 +775,9 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
     app = call.app
     assert app.leases is not None and app.journal is not None
     notices = list(app.notices)
+    frozen = app.frozen_notice()
+    if frozen is not None:
+        notices.append(frozen)
     leases = _lease_infos(
         await _read(app.leases.snapshot, "the leases", notices) or [], notices
     )

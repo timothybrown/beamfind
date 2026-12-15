@@ -534,6 +534,11 @@ class SequenceContext:
         return self._worker._bench_frozen()
 
     @property
+    def frozen_notice(self) -> str | None:
+        """The standing line saying the service is frozen, and why, or None."""
+        return self._worker._frozen_notice()
+
+    @property
     def frozen_limit_units(self) -> tuple[UnitConfig, UnitConfig] | None:
         """The previous and renamed unit configurations after a failed publish."""
         return self._worker._frozen_limit_units()
@@ -952,6 +957,7 @@ class InstrumentWorker:
         frozen_limit_units: Callable[
             [], tuple[UnitConfig, UnitConfig] | None
         ] = lambda: None,
+        frozen_notice: Callable[[], str | None] = lambda: None,
     ) -> None:
         self.unit = unit
         self.state = UnitState(name=unit.name)
@@ -966,6 +972,7 @@ class InstrumentWorker:
         self._on_generation = on_generation
         self._bench_frozen = bench_frozen
         self._frozen_limit_units = frozen_limit_units
+        self._frozen_notice = frozen_notice
         self._clock = clock
         self._sleep = sleep
         self._kernel_log = kernel_log
