@@ -843,7 +843,9 @@ class App:
     ) -> None:
         """At a raise's commit (``SequenceContext.commit_limits``), under the item's
         lock: refuse (Refused) unless the call was approved in Claude Code's prompt
-        (an arming grant never covers a raise); ``before`` is the policy in force,
+        (an arming grant never covers a raise); ``before`` and ``after`` each name
+        exactly the channels with limits in the bench file; ``before`` is the
+        policy in force on every one of them,
         compared as the values the file loads to; ``classify`` finds the change a
         raise; and each channel of ``after``, read whole (so a cap's need for a
         number and the model's cross-check see the whole channel), is one the
@@ -863,17 +865,19 @@ class App:
         model = driver.limits_model
         if model is None:
             raise Refused(f"{unit}: the {driver.model} driver has no limits to raise")
-        if not before or not after:
-            raise Refused(f"{unit}: a raise names at least one channel")
+        channels = set(unit_config.limits)
+        if not channels or set(before) != channels or set(after) != channels:
+            raise Refused(
+                f"{unit}: a raise's before and after each name every channel with"
+                f" limits in the bench file, and no other: the unit's are"
+                f" {', '.join(sorted(channels)) or 'none'}; before names"
+                f" {', '.join(sorted(before)) or 'none'}, after names"
+                f" {', '.join(sorted(after)) or 'none'}"
+            )
         loaded: dict[str, dict[str, dict[str, PolicyValue]]] = {}
         for name, given in (("before", before), ("after", after)):
             loaded[name] = {}
             for channel, policy in sorted(given.items()):
-                if channel not in unit_config.limits:
-                    raise Refused(
-                        f"{unit} {channel}: {name} names a channel with no limits in"
-                        " the bench file"
-                    )
                 try:
                     loaded[name][channel] = dict(model.parse_complete(channel, policy))
                 except (LimitsError, TypeError, AttributeError) as e:

@@ -294,6 +294,12 @@ _COMMIT_POINT_TESTS = (
     _AT_THE_POINT + "_a_raise[{layout}]",
 )
 _ARMABLE = "    if spec.unit is None or not spec.armable:\n"
+# authorize_limits: before and after name exactly the unit's channels, and before
+# is the limits in force on every one of them (Task 9).
+_EVERY_CHANNEL = (
+    "        if not channels or set(before) != channels or set(after) != channels:\n"
+)
+_IN_FORCE = "            if policy != current:\n"
 # bench_safe begins on every unit at once, under every unit's commit barrier, and
 # before it ends the grants (Sol's re-review of Task 8).
 _AT_ONCE = (
@@ -897,6 +903,36 @@ MUTANTS = (
             f"{_RAISE_TESTS}::test_raise_commit_needs_the_prompt_route[{{layout}}]"
         ),
         "assert isinstance(outcome, Refused) and words in outcome.reason",
+    ),
+    Mutant(
+        "SETUP_RAISE_SOME_CHANNELS",
+        "raise gate: a before or after that leaves out one of the unit's channels,"
+        " or names one it hasn't, passes the channel check",
+        None,
+        (("src/beamfind/app.py", _EVERY_CHANNEL, "        if False:\n"),),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_raise_commit_names_exactly_the_units_channels"
+            "[{layout}]"
+        ),
+        "assert isinstance(refused, Refused) and NOT_EVERY_CHANNEL in refused.reason",
+    ),
+    Mutant(
+        "SETUP_RAISE_STALE_UNCHANGED",
+        "raise gate: a before that doesn't match the limits in force on a channel"
+        " the raise doesn't change is accepted",
+        None,
+        (
+            (
+                "src/beamfind/app.py",
+                _IN_FORCE,
+                _IN_FORCE.replace(":\n", ' and policy != loaded["after"][channel]:\n'),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_stale_before_on_an_unchanged_channel_is_refused"
+            "[{layout}]"
+        ),
+        "assert isinstance(outcome, Refused) and NOT_IN_FORCE in outcome.reason",
     ),
     Mutant(
         "SETUP_RAISE_NO_SECOND_CHECK",

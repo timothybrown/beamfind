@@ -61,6 +61,10 @@ PROMPT_ONLY = "raising limits needs the user's approval in Claude Code's prompt"
 NEVER_COMMITS = "a bench_safe sequence never commits"
 BENCH_SAFE_RAN = "bench_safe ran after this call was made"
 NOT_IN_FORCE = "isn't the limits in force"
+NOT_EVERY_CHANNEL = (
+    "a raise's before and after each name every channel with limits in the bench"
+    " file, and no other"
+)
 ABOVE_RATING = "CH1.volts: 31 V is above CH1's rating, 30 V"
 NEVER_ARMED = "supply_raise_stub is never run under an arming grant"
 
@@ -256,6 +260,41 @@ async def test_raise_commit_refuses_a_stale_before(bench, session):
         bench, session, as_written, changed(policies, "CH1", volts=12.0)
     )
     assert isinstance(op_id, str), op_id
+
+
+async def test_stale_before_on_an_unchanged_channel_is_refused(bench, session):
+    """CH2's before (and after) claim 1 A where the file says 0.1 A: a hidden raise
+    of CH2 that classify can't see, and within CH2's 1.5 A rating, so only the
+    comparison with the limits in force can refuse it. The gate must."""
+    policies = in_force(bench)
+    stale = changed(policies, "CH2", amps=1.0)
+    outcome = await attempt(bench, session, stale, changed(stale, "CH1", volts=12.0))
+    assert isinstance(outcome, Refused) and NOT_IN_FORCE in outcome.reason, outcome
+    assert "CH2" in outcome.reason
+    assert bench.journal.operations() == []
+
+
+async def test_raise_commit_names_exactly_the_units_channels(bench, session):
+    """Spec 7.2: before and after each name every channel with limits in the bench
+    file and no other. One left out of either or both, or one the unit hasn't, is
+    refused before anything is read or journaled, with its own text."""
+    policies = in_force(bench)
+    raised = changed(policies, "CH1", volts=12.0)
+    names = ", ".join(sorted(policies))
+    without_ch2 = {ch: p for ch, p in policies.items() if ch != "CH2"}
+    extra = "CH3" if "CH3" not in policies else "CH4"
+    for before, after in (
+        (without_ch2, raised),
+        (policies, {ch: p for ch, p in raised.items() if ch != "CH2"}),
+        ({"CH1": policies["CH1"]}, {"CH1": raised["CH1"]}),
+        ({}, {}),
+        ({**policies, extra: policies["CH1"]}, {**raised, extra: policies["CH1"]}),
+        (policies, {**raised, extra: policies["CH1"]}),
+    ):
+        refused = await attempt(bench, session, before, after)
+        assert isinstance(refused, Refused) and NOT_EVERY_CHANNEL in refused.reason
+        assert f"the unit's are {names}" in refused.reason, refused
+        assert bench.journal.operations() == []
 
 
 async def test_raise_commit_refuses_a_lower_or_mix(bench, session):
@@ -991,8 +1030,8 @@ class Raising2230(Keithley2230):
         branch."""
 
         def sequence(ctx):
-            before = {"CH1": self.policy("CH1")}
-            after = {"CH1": {**before["CH1"], "volts": args.volts}}
+            before = {name: self.policy(name) for name in self.unit.limits}
+            after = {**before, "CH1": {**before["CH1"], "volts": args.volts}}
             return ctx.commit_limits(
                 before, after, {"reason": "stub"}, recheck=lambda: None
             )
