@@ -44,8 +44,15 @@ implements the hooks.
 - **Sequences.** Every scope tool runs its sequence through ``sequence_call``
   (``in_sequence`` on the worker's thread), reading and writing alike: it starts
   with ``HEADer OFF`` (Design 9), inside ``ctx.framing()`` so it is no write and
-  leaves no lease, and a writing call's body runs inside ``write_sequence``, so
-  ``begin_write`` sees every scope write. The call's ``arm_permit`` stands on the
+  leaves no lease, and a writing call's runs inside ``write_sequence``, so
+  ``begin_write`` sees every scope write sequence first.
+- **Taken back.** While the leases hold a takeover of the unit (the user's, or
+  the lease file set aside at start-up), no write reaches it until the user
+  approves ``bench_reclaim``: ``begin_write`` refuses a write sequence before any
+  I/O, and ``before_write`` refuses each write as it goes (a read's
+  ``waveform_read`` ``DATa`` settings, a direct set), before any save. Reads go
+  on, with the connection's set-up and the sequence's ``HEADer OFF``, which
+  frame them and change nothing of the user's setup. The call's ``arm_permit`` stands on the
   driver for the sequence's length (``arm_permit``), for ``begin_write`` to read
   (Task 22); ``command_set`` never passes through it, so it never has one.
 - **The save before the first change** (Design 8). The one rule: the setup is
@@ -120,7 +127,7 @@ from beamfind.scope.types import (
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
 from beamfind.transports.usbtmc import StbMode
-from beamfind.workers import SequenceContext
+from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, SequenceContext
 
 log = logging.getLogger(__name__)
 
@@ -430,6 +437,7 @@ _CLASS_LAYER = (
     "poll_running",
     "poll_trigger_state",
     "poll_acquisition_counter",
+    "begin_write",
     "before_write",
     "arm_permit",
     "setups",
@@ -657,24 +665,63 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> T:
         """The sequence ``sequence_call`` runs, on the worker's thread: ``HEADer
         OFF`` first, in ``ctx.framing()`` (no write, no lease; a family whose
-        replies carry no headers sends nothing), then ``fn``, inside
-        ``write_sequence`` when ``writes``. ``arm_permit`` stands on the driver
-        until the sequence ends, however it ends (one sequence runs on a unit at a
-        time)."""
+        replies carry no headers sends nothing), then ``fn``; when ``writes``,
+        both inside ``write_sequence``, whose ``begin_write`` comes before them and
+        sends nothing (it refuses a scope taken back before any I/O).
+        ``arm_permit`` stands on the driver until the sequence ends, however it
+        ends (one sequence runs on a unit at a time)."""
         _check_permit(arm_permit)
         if type(writes) is not bool:
             raise TypeError(f"writes must be True or False, not {writes!r}")
         self._arm_permit = arm_permit
         try:
-            if self.capabilities.header_mode == "off_command":
-                with ctx.framing():
-                    ctx.send("header", {"state": "OFF"})
             if writes:
+                # begin_write first: on a scope taken back it refuses before any
+                # I/O, HEADer OFF included.
                 with self.write_sequence(ctx):
+                    self._header_off(ctx)
                     return fn(ctx)
+            self._header_off(ctx)
             return fn(ctx)
         finally:
             self._arm_permit = None
+
+    def _header_off(self, ctx: SequenceContext) -> None:
+        if self.capabilities.header_mode == "off_command":
+            with ctx.framing():
+                ctx.send("header", {"state": "OFF"})
+
+    def begin_write(
+        self, ctx: SequenceContext, *, turning_off: bool = False
+    ) -> list[str]:
+        """A write sequence's start (``write_sequence``): on a unit taken back (the
+        user's, or treated as such since the lease file was set aside at start-up)
+        a write is refused before any I/O, until the user approves
+        ``bench_reclaim``. A scope has no remote mode to enter and nothing to turn
+        off, so it finds nothing otherwise."""
+        if not turning_off and ctx.remote_hold() == "taken_back":
+            raise self._taken_back(ctx)
+        return []
+
+    def _taken_back(self, ctx: SequenceContext) -> ToolError:
+        """A write's refusal on a unit taken back: nothing is written, and the
+        worker leaves the error queue unread. It gives the takeover's own reason
+        where it isn't the user's (``ctx.takeover_why``)."""
+        ctx.skip_error_collection()
+        unit = self.unit.name
+        why = ctx.takeover_why
+        if why is None:
+            what = f"{TAKEN_BACK}: {unit} is the user's, so nothing was written"
+        else:
+            what = f"{TREATED_AS_TAKEN_BACK} ({why}), so nothing was written"
+        return ToolError(
+            what,
+            unit=unit,
+            next_step=(
+                f"writes to {unit} are refused until the user approves"
+                " bench_reclaim; its reads still work"
+            ),
+        )
 
     def before_write(self, ctx: SequenceContext, form: Form) -> None:
         """The save before the first change (Design 8; the module docstring has
@@ -697,6 +744,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         record; the next write in the lease syncs that record again instead of
         keeping another."""
         unit = self.unit.name
+        # No write, and so no save, on a unit taken back: asked as each write
+        # goes, so a read's writes (waveform_read's DATa settings) are refused too.
+        if self.services.taken_back(unit):
+            raise self._taken_back(ctx)
         epoch = self.services.lease_epoch(unit)
         if self.services.setup_kept(unit) == epoch:
             return

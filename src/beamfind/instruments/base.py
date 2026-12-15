@@ -300,6 +300,10 @@ class DriverServices:
     - ``holds_lease(unit, session)`` and ``lease_epoch(unit)``: the lease manager's.
       ``session`` is the session's raw token, as a hook's ``ctx.authority.session``
       carries it, never its hash: the lease manager hashes it.
+    - ``taken_back(unit)``: whether the lease manager holds a takeover of the
+      unit (the user took it back, or the lease file was set aside at start-up),
+      waiting on its lock: a scope's own refusal of a write until
+      ``bench_reclaim``.
     - ``setup_kept(unit)`` and ``mark_setup_kept(unit, epoch)``: the lease
       manager's mark of the lease a unit's setup was last kept for, which lasts a
       restart with the leases (a scope's save before the first change).
@@ -316,6 +320,7 @@ class DriverServices:
     state_dir: Path
     holds_lease: Callable[[str, str], bool]
     lease_epoch: Callable[[str], int]
+    taken_back: Callable[[str], bool]
     setup_kept: Callable[[str], int]
     mark_setup_kept: Callable[[str, int], None]
     stimulus_snapshot: Callable[

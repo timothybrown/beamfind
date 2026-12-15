@@ -379,6 +379,7 @@ class ScopeRig:
                 state_dir=self.state_dir,
                 holds_lease=lambda unit, session: True,
                 lease_epoch=lambda unit: self.epoch,
+                taken_back=lambda unit: False,
                 setup_kept=lambda unit: self.kept,
                 mark_setup_kept=self._mark_setup_kept,
                 stimulus_snapshot=lambda session, unit, since_wall: ([], None),

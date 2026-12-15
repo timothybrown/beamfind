@@ -263,6 +263,7 @@ def driver(unit_config) -> TekMSO2000Family:
             state_dir=Path("/nonexistent/beamfind-state"),
             holds_lease=lambda unit, session: False,
             lease_epoch=lambda unit: 0,
+            taken_back=lambda unit: False,
             setup_kept=lambda unit: 0,
             mark_setup_kept=lambda unit, epoch: None,
             stimulus_snapshot=lambda session, unit, since_wall: ([], None),

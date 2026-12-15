@@ -490,6 +490,7 @@ class App:
                     state_dir=self.config.state_dir,
                     holds_lease=self.leases.holds_lease,
                     lease_epoch=self.leases.lease_epoch,
+                    taken_back=self._taken_back,
                     setup_kept=self.leases.setup_kept,
                     mark_setup_kept=self.leases.mark_setup_kept,
                     stimulus_snapshot=self.stimulus_snapshot,
@@ -558,6 +559,11 @@ class App:
         if leases.taken_back(unit) is not None:
             return "taken_back"
         return "held" if leases.is_held(unit) else "free"
+
+    def _taken_back(self, unit: str) -> bool:
+        """Whether the leases hold a takeover of ``unit`` (``DriverServices``)."""
+        assert self.leases is not None
+        return self.leases.taken_back(unit) is not None
 
     def try_hold(self, unit: str, timeout: float = 0.0) -> Hold | None:
         """``hold`` waiting at most ``timeout`` seconds: None if another thread holds

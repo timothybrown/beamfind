@@ -711,6 +711,96 @@ async def test_a_lease_that_lasts_a_restart_keeps_its_setup_once(
         srv.current_session.reset(reset)
 
 
+@asynccontextmanager
+async def taken_back_app(tmp_path):
+    """A scope App started over a lease file it can't read: every unit is then
+    treated as taken back until bench_reclaim (final review F14)."""
+    (tmp_path / "leases.json").write_text("{")
+    clock = FakeClock()
+    sim = SimMSO2000(serial=SERIAL, clock=clock.monotonic)
+    app = app_at(tmp_path, sim, clock)
+    session = srv.new_session()
+    reset = srv.current_session.set(session)
+    try:
+        async with srv.running(app, session):
+            await srv.settle(app)
+            assert app.leases.taken_back("scope") is not None
+            yield app, sim, session
+    finally:
+        srv.current_session.reset(reset)
+
+
+def waveform(driver, ctx):
+    return driver.waveform_read(ctx, "CH1", width=1)
+
+
+@pytest.mark.parametrize(
+    "path", ["hook", "direct set", "waveform read"], ids=lambda p: p.replace(" ", "_")
+)
+async def test_a_scope_taken_back_takes_no_write_until_reclaimed(tmp_path, path):
+    """While the scope is treated as taken back, no write of a call reaches it
+    and nothing is kept for one: a writing hook, a direct set, and the DATa
+    settings a waveform read writes. The refusal says why and that the user's
+    bench_reclaim lets writes through. After it, the same call writes, a call
+    that writes keeping the setup first."""
+    async with taken_back_app(tmp_path) as (app, sim, session):
+        call = call_for(app, session)
+        spec = app.registry.get("command_set")
+        sim.channels["CH1"].on = True  # a waveform read reads only a channel on
+
+        async def attempt():
+            if path == "hook":
+                return await write(app, session, scale(0.5))
+            if path == "direct set":
+                return await spec.handler(
+                    call, spec.input_model(unit="scope", command="CH1:SCAle 0.5")
+                )
+            return await write(app, session, waveform, writes=False)
+
+        start = len(commands(sim))
+        with pytest.raises(ToolError) as refused:
+            await attempt()
+        traffic = commands(sim)[start:]
+        assert [t for t in traffic if "?" not in t and t != HEADER_OFF] == [], traffic
+        assert SAVE not in traffic
+        assert saved(app) == []
+        text = str(refused.value)
+        assert "treated as taken back" in text and "nothing was written" in text
+        assert "bench_reclaim" in text
+        assert not app.leases.is_held("scope")
+        # Reads go on, a direct query's included.
+        assert await write(
+            app, session, lambda d, ctx: d.channel_get(ctx, "CH1"), writes=False
+        )
+        query = app.registry.get("command_query")
+        read = await query.handler(
+            call, query.input_model(unit="scope", command="CH1:SCAle?")
+        )
+        assert read.reply
+        async with srv.connected(app, "legacy", session) as client:
+            reclaimed = await client.call_tool("bench_reclaim", {"units": ["scope"]})
+            assert not reclaimed.is_error, srv.text(reclaimed)
+        start = len(commands(sim))
+        await attempt()
+        traffic = commands(sim)[start:]
+        written = [t for t in traffic if "?" not in t and t != HEADER_OFF]
+        assert written, traffic
+        if path != "waveform read":
+            # A read takes no lease, so it begins none to keep a setup for.
+            assert traffic.index(SAVE) < traffic.index(written[0])
+            assert len(saved(app)) == 1
+
+
+async def test_a_write_sequence_on_a_scope_taken_back_sends_nothing(tmp_path):
+    """A call that writes is refused before any I/O, as the 2230's is: not even
+    the sequence's HEADer OFF goes out."""
+    async with taken_back_app(tmp_path) as (app, sim, session):
+        start = len(commands(sim))
+        with pytest.raises(ToolError, match="treated as taken back"):
+            await write(app, session, scale(0.5))
+        assert commands(sim)[start:] == []
+
+
 async def test_new_lease_after_expiry_saves_again(tmp_path):
     async with scope_app(tmp_path) as (app, sim, session, clock):
         await write(app, session, scale(0.5))
