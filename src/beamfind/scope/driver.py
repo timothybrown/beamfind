@@ -31,6 +31,9 @@ implements the hooks.
 - **Services.** The App attaches the driver's ``DriverServices`` once as it starts
   (``attach``); until then ``services`` refuses, so nothing reaches the leases, the
   stimulus stamps or the background schedule without them.
+- **Rules.** ``check_class`` holds the class's rules. ``ScopeDriver`` is an
+  equipment class, so ``check_driver`` runs them after a family's own, against the
+  class as the family's left it.
 - **The class's own methods** (``attach``, ``supports``, the polls and
   ``before_first_write``) are the class's policy: a family doesn't override them.
 """
@@ -47,7 +50,12 @@ from types import FunctionType, MappingProxyType
 from typing import ClassVar, Literal
 
 from beamfind.config import UnitConfig
-from beamfind.instruments.base import Driver, DriverServices, ModelRow
+from beamfind.instruments.base import (
+    Driver,
+    DriverServices,
+    ModelRow,
+    equipment_class,
+)
 from beamfind.numbers import Sentinel
 from beamfind.scope.types import (
     TRIGGER_STATES,
@@ -358,6 +366,7 @@ _CLASS_LAYER = (
 )
 
 
+@equipment_class
 class ScopeDriver(Driver, metaclass=ABCMeta):
     """The scope equipment class. See the module docstring."""
 

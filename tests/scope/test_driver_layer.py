@@ -332,6 +332,56 @@ def test_a_familys_own_check_class_cannot_skip_the_classs_rules():
         check_driver(Strict)
 
 
+@pytest.mark.parametrize("setting", ["stb_mode", "clear_safe_when_busy", "acq_counter"])
+def test_a_familys_check_cannot_change_what_the_class_checked(setting):
+    """A family's own check_class runs before the framework's and the class's rules
+    are applied for the last time, so whatever it changes is checked as it left
+    it."""
+
+    class Changes(MiniScope):
+        @classmethod
+        def check_class(cls) -> None:
+            if setting == "stb_mode":
+                cls.stb_mode = StbMode.POLL
+            else:
+                cls.capabilities = dataclasses.replace(
+                    cls.capabilities, **{setting: setting == "clear_safe_when_busy"}
+                )
+
+    with pytest.raises(TypeError, match="stb_mode|clear_safe_when_busy|done_check"):
+        check_driver(Changes)
+
+
+@pytest.mark.parametrize(
+    ("body", "as_classmethod"),
+    [
+        ("def check_class(cls):\n    yield", True),
+        ("async def check_class(cls):\n    pass", True),
+        ("def check_class(cls):\n    pass", False),
+        ("check_class = staticmethod(lambda: None)", False),
+    ],
+    ids=["generator", "async", "plain function", "staticmethod"],
+)
+def test_every_layers_check_class_is_a_sync_classmethod(body, as_classmethod):
+    """Each check_class in the ancestry is checked before any runs, a shadowed one
+    included: a generator's body would never run, so its rules would pass
+    unread."""
+    namespace: dict[str, Any] = {}
+    exec(body, namespace)  # noqa: S102 - test fixtures
+    raw = namespace["check_class"]
+    if as_classmethod:
+        raw = classmethod(raw)
+    rules = type("FamilyRules", (Driver,), {"check_class": raw})
+
+    class Shadows(MiniScope, rules):
+        @classmethod
+        def check_class(cls) -> None:
+            pass
+
+    with pytest.raises(TypeError, match="FamilyRules.check_class"):
+        check_driver(Shadows)
+
+
 def test_absent_counter_requires_trigger_status_done_check():
     """Without an acquisition counter a finished Single shows only in the trigger
     status, so the done check must be that; and since a stop at the panel looks the

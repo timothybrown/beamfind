@@ -27,8 +27,9 @@ declares its tools with ``@tool``.
 - **Write sequences** are framed by ``write_sequence``: ``begin_write``, the body,
   then ``end_write`` inside ``ctx.cleanup()`` (ruling R27), however the body ends.
 - **Checks.** ``check_driver`` checks a driver class whole: its attributes, its hooks
-  and its tools, with the tools' models resolved, then each layer's own rules
-  (``check_class``: an equipment class's, such as the scope's, then its family's).
+  and its tools, with the tools' models resolved, and each layer's own rules
+  (``check_class``: a family's, then those of its equipment class, such as the
+  scope's, against the class as the family's left it).
   The loader runs it on every driver before any is used, and every driver's
   construction runs it again.
 - **Services.** ``attach`` hands a driver what the App lends it beyond its
@@ -655,9 +656,11 @@ class Driver:
     def check_class(cls) -> None:
         """An equipment class's or family's own rules for a driver class, beyond
         ``check_driver``'s: raise TypeError naming what is wrong. ``check_driver``
-        calls the one each class in the driver's ancestry defines itself, the base
-        first, after its own checks, so a subclass that defines its own can't skip
-        a layer's rules. The base has none."""
+        calls the one each class in the driver's ancestry defines itself, so a
+        subclass that defines its own can't skip a layer's rules: the families'
+        first, then the framework's rules and each equipment class's, against the
+        class as the families' left it (``_check_layers``). A check only checks.
+        The base has none."""
 
     # Hooks: they run on the worker's thread and return plain values.
 
@@ -970,10 +973,19 @@ def _end_write_in_cleanup(driver: Driver, ctx: SequenceContext) -> None:
 
 
 def check_driver(cls: type) -> None:
-    """Check a driver class whole: its class attributes, hooks and tools, with each
-    tool's models resolved. Raises TypeError naming the first problem."""
+    """Check a driver class whole: its class attributes and hooks, each layer's own
+    rules (``_check_layers``), and its tools, with each tool's models resolved.
+    Raises TypeError naming the first problem."""
     if not (inspect.isclass(cls) and issubclass(cls, Driver)):
         raise TypeError(f"{cls!r} isn't a Driver subclass")
+    _check_framework(cls)
+    _check_layers(cls)
+    _tools(cls)
+
+
+def _check_framework(cls: type[Driver]) -> None:
+    """The framework's own rules: attributes, hooks, and what a local key or outputs
+    require."""
     name = cls.__qualname__
     _check_attributes(cls, name)
     for method in _FRAMEWORK:
@@ -1000,22 +1012,55 @@ def check_driver(cls: type) -> None:
                 " the base versions would read as nothing on, no errors and nothing"
                 " to frame"
             )
-    _check_layers(cls)
-    _tools(cls)
+
+
+# The equipment classes (``equipment_class``), such as ScopeDriver.
+_EQUIPMENT_CLASSES: set[type] = set()
+
+
+def equipment_class[T: type](cls: T) -> T:
+    """Mark ``cls`` as an equipment class: a Driver subclass that names no model and
+    that families subclass, such as ScopeDriver. Its ``check_class`` is the
+    framework's, run after every family's (``_check_layers``)."""
+    if not (inspect.isclass(cls) and issubclass(cls, Driver)) or "model" in vars(cls):
+        raise TypeError(f"{cls!r} isn't a Driver subclass that names no model")
+    _EQUIPMENT_CLASSES.add(cls)
+    return cls
 
 
 def _check_layers(cls: type[Driver]) -> None:
-    """Each class's own ``check_class`` in the driver's ancestry, the base first:
-    whatever a subclass defines, every layer's rules run."""
+    """Each layer's own rules: the ``check_class`` each class in the driver's
+    ancestry defines itself, so whatever a subclass defines, every layer's run.
+
+    Each is checked before any runs, one a subclass shadows included: a classmethod
+    whose function returns plainly, since an async or generator one would never run
+    its body. The families' run first, the base first among them. Then the
+    framework's rules and the framework's layers (the base's and each equipment
+    class's) run, against the class as the families' checks left it, so no family's
+    check can change what those rules checked."""
+    layers = []
     for klass in reversed(cls.__mro__):
         own = vars(klass).get("check_class")
         if own is None:
             continue
-        if not isinstance(own, classmethod):
+        function = own.__func__ if isinstance(own, classmethod) else None
+        if not inspect.isfunction(function) or (
+            inspect.iscoroutinefunction(function)
+            or inspect.isasyncgenfunction(function)
+            or inspect.isgeneratorfunction(function)
+        ):
             raise TypeError(
-                f"{klass.__qualname__}.check_class must be a classmethod, not {own!r}"
+                f"{klass.__qualname__}.check_class must be a classmethod that"
+                f" returns plainly (not async, not a generator), not {own!r}"
             )
-        own.__func__(cls)
+        layers.append((klass is Driver or klass in _EQUIPMENT_CLASSES, function))
+    for framework, function in layers:
+        if not framework:
+            function(cls)
+    _check_framework(cls)
+    for framework, function in layers:
+        if framework:
+            function(cls)
 
 
 # Driver's own methods, which a driver doesn't override: tools come only from @tool
