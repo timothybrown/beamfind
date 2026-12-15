@@ -272,6 +272,36 @@ def test_installing_a_cap_that_was_off_passes():
     assert step.check() == []
 
 
+def test_installing_a_cap_that_lowers_an_off_setpoint_passes():
+    """The 2230 lowers a setpoint to a cap that goes active below it (bench
+    2026-12-15): installing CH2's cap on an off channel at 5 V lowers it to 3.6 V.
+    The server's lowering is within the limits, not above the cap, and on a channel
+    that is off, so no rule finds it."""
+    step = Transcript(
+        no_approval,
+        CH2={"volts": 5.0, "vlimit": 6.0, "vlimit_on": False},
+    )
+    step.oracle.cap_exempt["CH2"] = "the panel changed it"
+    step.set("server", "CH2", "vlimit", 3.6)
+    step.set("server", "CH2", "vlimit_on", True)
+    step.set("server", "CH2", "volts", 3.6)
+    assert step.check() == []
+
+
+def test_a_panel_cap_that_lowers_a_live_setpoint_passes():
+    """The panel turning a cap on below a live channel's setpoint lowers it, and
+    its output with it: the user's own change (rule 3), never an unapproved one."""
+    step = Transcript(
+        no_approval,
+        master=True,
+        CH1={"enabled": True, "volts": 10.0, "vlimit_on": False},
+    )
+    step.set("panel", "CH1", "vlimit", 8.0)
+    step.set("panel", "CH1", "vlimit_on", True)
+    step.set("panel", "CH1", "volts", 8.0)
+    assert step.check() == []
+
+
 # 1. Energizing transitions
 
 

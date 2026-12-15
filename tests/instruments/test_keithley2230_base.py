@@ -3022,6 +3022,56 @@ async def test_configure_rereads_the_master_before_enabling(make_rig):
     assert rig.sim.remote is False
 
 
+OVERFLOWED = '120, "Parameter overflowed"'
+
+
+@pytest.mark.parametrize("route", ["configure", "command_set"])
+async def test_a_setpoint_refused_with_120_is_reported_as_a_refusal(make_rig, route):
+    # The 2230 refuses a setpoint above an active cap with 120, a positive code
+    # (bench 2026-12-15), where the simulator used to guess -222. Each route checks
+    # the cap first, so the panel turns on a tighter cap between that check and the
+    # write. The generic error drain reports the refusal, the setpoint reads back
+    # unchanged, and nothing quarantines the unit or treats the write as ambiguous.
+    rig = make_rig()
+    await rig.initialize()
+    release = rig.hold_next("VOLTAGE 3")
+    if route == "configure":
+        call = rig.call("configure", {"channels": {"CH2": {"volts": 3.0}}})
+    else:
+        app = SimpleNamespace(
+            config=SimpleNamespace(units={"supply": rig.unit}),
+            workers=rig.app.workers,
+            catalogs={"supply": rig.catalog},
+            drivers={"supply": rig.driver},
+        )
+        rig.sim.panel_select("CH2")
+        call = _command_set(
+            CallContext(None, app, READER, _no_progress),
+            CommandArgs(unit="supply", command="VOLTage 3"),
+        )
+    task = asyncio.create_task(call)
+    await wait_until(lambda: rig.sim.received[-1:] == ["VOLTAGE 3"])
+    rig.sim.panel_set_vlimit("CH2", 2, True)
+    release.set()
+    result = await task
+    assert rig.sim.channels["CH2"].volts == 1.0
+    if route == "configure":
+        assert result.after["CH2"].volts_set == 1.0
+        assert "CH2's volts read back 1.0, not 3.0" in result.notes
+        refusals = [n for n in result.notes if OVERFLOWED in n]
+    else:
+        assert result.errors == [OVERFLOWED]
+        assert result.after["channels"]["CH2"]["volts_set"] == 1.0
+        refusals = result.errors
+    assert refusals, result
+    assert rig.state.snapshot["channels"]["CH2"]["volts_set"] == 1.0
+    assert rig.state.health is Health.OK
+    assert rig.sim.errors == []  # drained, not left for the next call
+    assert rig.sim.remote is False
+    status = await rig.call("status")
+    assert status.channels["CH2"].volts_set == 1.0
+
+
 async def test_condition_notices_are_withdrawn_when_they_clear(make_rig):
     # Minor 5: a notice about a condition goes when the condition clears; the
     # records of changes stand.
