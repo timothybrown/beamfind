@@ -29,6 +29,7 @@ from beamfind.scope.types import (
     ChannelChange,
     RawWaveform,
     TimebaseChange,
+    TriggerChange,
 )
 from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
 from beamfind.workers import Health
@@ -283,7 +284,8 @@ async def test_readbacks_accept_the_bench_spellings_only(tmp_path, unit_config):
         "trigger.slope": lambda ctx: d.trigger_get(ctx).slope,
         "trigger.mode": lambda ctx: d.trigger_get(ctx).mode,
     }
-    base = {entry: "?" for entry in CATALOG_ENTRIES_READ}
+    # An edge trigger, so its slope is read.
+    base = {entry: "?" for entry in CATALOG_ENTRIES_READ} | {"trigger.type": "EDG"}
     for entry_id, spellings in long_forms.items():
         for spelling in spellings:
             ctx = FakeCtx(base | {entry_id: spelling})
@@ -363,6 +365,67 @@ def test_bandwidth_reads_as_its_limit_or_the_number(unit_config, reply, limit):
         {entry: "?" for entry in CATALOG_ENTRIES_READ} | {"channel.bandwidth": reply}
     )
     assert driver(unit_config).channel_get(ctx, "CH1").bandwidth_limit == limit
+
+
+EDGE_QUERIES = {"trigger.source", "trigger.slope", "trigger.level"}
+
+
+@pytest.mark.parametrize("type_reply", ["VID", "PULS", "LOG", "BUS", "?"])
+def test_edge_settings_are_reported_only_for_an_edge_trigger(unit_config, type_reply):
+    # A scope left on a video (or any other) trigger still holds its edge source,
+    # slope and level, but they aren't the active trigger's: they read as not
+    # applying, and aren't asked for. Nor when the type can't be read.
+    replies = {entry: "?" for entry in CATALOG_ENTRIES_READ} | {
+        "trigger.type": type_reply,
+        "trigger.mode": "NORM",
+        "trigger.source": "CH1",
+        "trigger.slope": "RIS",
+        "trigger.level": "250.0000E-3",
+        "trigger.holdoff": "20.0000E-9",
+    }
+    ctx = FakeCtx(replies)
+    value = driver(unit_config).trigger_get(ctx)
+    assert (value.source, value.slope, value.level_v) == (None, None, None)
+    assert value.mode == "normal"
+    assert value.holdoff_s == pytest.approx(20e-9)
+    assert not EDGE_QUERIES & {entry for _, entry, _ in ctx.sent}
+    edge = driver(unit_config).trigger_get(FakeCtx(replies | {"trigger.type": "EDG"}))
+    assert (edge.type, edge.source, edge.slope) == ("edge", "CH1", "rising")
+    assert edge.level_v == pytest.approx(0.25)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        TriggerChange(source="CH2"),
+        TriggerChange(slope="falling"),
+        TriggerChange(level_v=0.5),
+    ],
+)
+def test_edge_settings_are_refused_on_another_trigger_type(unit_config, change):
+    # Writing an edge setting while the trigger is video would leave the active
+    # trigger as it was: refused, nothing written. Setting the type to edge with it
+    # is the way.
+    ctx = FakeCtx(
+        {entry: "?" for entry in CATALOG_ENTRIES_READ}
+        | {
+            "trigger.type": "VID",
+            "trigger.source": "CH1",
+        }
+    )
+    with pytest.raises(ToolError, match="the trigger type is video"):
+        driver(unit_config).trigger_set(ctx, change)
+    assert [kind for kind, _, _ in ctx.sent] == ["query"] * len(ctx.sent)
+    with_type = dataclasses.replace(change, type="edge")
+    ctx = FakeCtx(
+        {entry: "?" for entry in CATALOG_ENTRIES_READ}
+        | {
+            "trigger.type": "VID",
+            "trigger.source": "CH1",
+        }
+    )
+    driver(unit_config).trigger_set(ctx, with_type)
+    assert ("send", "trigger.type", {"type": "EDGe"}) in ctx.sent
 
 
 def test_a_sentinel_is_never_a_reading(unit_config):

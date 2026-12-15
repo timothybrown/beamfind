@@ -546,16 +546,25 @@ class TekMSO2000Family(ScopeDriver):
         return None
 
     def trigger_get(self, ctx: SequenceContext) -> TriggerSettings:
-        source = self._source(ctx, ctx.query("trigger.source"))
-        level = None
-        if source is not None and source.startswith("CH"):
-            level = _number(ctx.query("trigger.level", {"x": int(source[2:])}))
+        """The trigger as read. The source, slope and level are the edge trigger's
+        (``TRIGger:A:EDGE``, Prog 2-314): the scope keeps them under any other
+        type, where they aren't the active trigger's, so they are read only when
+        the type reads as edge, and are None (not applying) otherwise, or when the
+        type can't be read. Other types' own settings aren't read: the catalog has
+        no verified query for them."""
+        kind = _word(ctx.query("trigger.type"), _TRIGGER_TYPES)
+        source = slope = level = None
+        if kind == "edge":
+            source = self._source(ctx, ctx.query("trigger.source"))
+            slope = _word(ctx.query("trigger.slope"), _SLOPES)
+            if source is not None and source.startswith("CH"):
+                level = _number(ctx.query("trigger.level", {"x": int(source[2:])}))
         holdoff = _number(ctx.query("trigger.holdoff"))
         return TriggerSettings(
-            type=_word(ctx.query("trigger.type"), _TRIGGER_TYPES),
+            type=kind,
             mode=_word(ctx.query("trigger.mode"), _TRIGGER_MODES),
             source=source,
-            slope=_word(ctx.query("trigger.slope"), _SLOPES),
+            slope=slope,
             level_v=level,
             holdoff_s=holdoff if holdoff is not None and holdoff >= 0 else None,
         )
@@ -581,6 +590,26 @@ class TekMSO2000Family(ScopeDriver):
         source = change.source
         if source is not None and source != "line":
             self._channel(ctx, source)
+        edge_fields = [
+            name
+            for name, value in (
+                ("source", source),
+                ("slope", change.slope),
+                ("level", change.level_v),
+            )
+            if value is not None
+        ]
+        if edge_fields and change.type is None:
+            # The edge settings set nothing active under another type.
+            kind = _word(ctx.query("trigger.type"), _TRIGGER_TYPES)
+            if kind != "edge":
+                raise ToolError(
+                    f"the trigger type is {kind or 'not read'}; the {', '.join(edge_fields)}"
+                    " set here are the edge trigger's, so they would change nothing"
+                    " active; nothing was written",
+                    unit=unit,
+                    next_step="Set the type to edge with them.",
+                )
         level_channel = None
         if change.level_v is not None:
             if source is None:
