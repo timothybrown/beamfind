@@ -18,6 +18,7 @@ import errno
 import json
 import os
 import re
+import shutil
 import signal
 import threading
 import time
@@ -2284,6 +2285,68 @@ def test_state_file_survives_a_new_instance(tmp_path):
     second.handle(b"VOLTAGE 8\n")
     third = Sim2230(clock=clock.monotonic, state_file=state)
     assert third.channels["CH2"].volts == 8.0
+
+
+def saved_above_cap(tmp_path, clock, **ch3) -> Path:
+    """A state file such as the simulator before 2026-12-15 could leave: CH3 off,
+    its 2 V cap on, with ``ch3``'s fields over a fresh sim's."""
+    state = tmp_path / "sim.json"
+    Sim2230(clock=clock.monotonic, state_file=state).handle(b"*CLS\n")
+    saved = json.loads(state.read_text())
+    saved["channels"]["CH3"] |= {"vlimit": 2.0, "vlimit_on": True} | ch3
+    state.write_text(json.dumps(saved))
+    return state
+
+
+def test_a_state_file_from_the_old_simulator_keeps_the_cap_rule(tmp_path):
+    # Sol's review of Task 5b: a state file the simulator saved before the bench
+    # check of 2026-12-15 (CH3 off at 3 V, under an active 2 V cap) reopens with
+    # the setpoint lowered to the cap, as the bench showed.
+    old = Path(__file__).resolve().parents[1] / "fixtures"
+    state = tmp_path / "supply.json"
+    shutil.copyfile(old / "sim-state-cap-below-setpoint.json", state)
+    sim = Sim2230(clock=lambda: 1000, state_file=state)
+    ch3 = sim.channels["CH3"]
+    assert not sim.live()
+    assert (ch3.vlimit, ch3.vlimit_on, ch3.volts) == (2.0, True, 2.0)
+
+
+@pytest.mark.parametrize(("vlimit_on", "volts"), [(True, 2.0), (False, 3.0)])
+def test_a_saved_setpoint_above_an_active_cap_is_lowered_on_load(
+    tmp_path, vlimit_on, volts
+):
+    # The old simulator let an off channel keep a setpoint above its active cap,
+    # which the bench disproved (2026-12-15): a state file it saved is brought in
+    # line on load (Sol's review of Task 5b). A cap that is off keeps its setpoint.
+    clock = FakeClock()
+    state = saved_above_cap(tmp_path, clock, volts=3.0, vlimit_on=vlimit_on)
+    sim = Sim2230(clock=clock.monotonic, state_file=state)
+    ch3 = sim.channels["CH3"]
+    assert (ch3.vlimit, ch3.vlimit_on, ch3.volts) == (2.0, vlimit_on, volts)
+    assert not sim.live()
+
+
+def test_a_power_cycle_never_restores_a_setpoint_above_an_active_cap(tmp_path):
+    # An old state file's history can hold a setpoint above an active cap within the
+    # 2 s a power cycle restores from: the restored setpoint is lowered to the cap.
+    clock = FakeClock()
+    state = saved_above_cap(tmp_path, clock, volts=1.0)
+    saved = json.loads(state.read_text())
+    saved["transitions"].append(
+        {
+            "t": clock.now - 0.5,
+            "origin": "server",
+            "channel": "CH3",
+            "field": "volts",
+            "old": 3.0,
+            "new": 1.0,
+        }
+    )
+    state.write_text(json.dumps(saved))
+    sim = Sim2230(clock=clock.monotonic, state_file=state)
+    sim.power_cycle()
+    ch3 = sim.channels["CH3"]
+    assert (ch3.vlimit, ch3.vlimit_on, ch3.volts) == (2.0, True, 2.0)
 
 
 @pytest.mark.parametrize(

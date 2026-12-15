@@ -1454,6 +1454,9 @@ class Sim2230(SimDevice):
                     self._set(ch, "timed_out", False)
                     for name in SETUP_FIELDS:
                         self._set(ch, name, saved.settings[ch][name])
+                    # Only history the old simulator left (a state file it saved)
+                    # holds a setpoint above an active cap: the bench rule holds.
+                    self._hold_to_cap(ch)
                 if self.posetup == "RST":
                     self._default_setup()
                 self.remote = False
@@ -2226,3 +2229,10 @@ class Sim2230(SimDevice):
             self._replies = [(d.encode("latin-1"), at) for d, at in state["replies"]]
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise incomplete(error) from error
+        # A file the simulator saved before the bench check of 2026-12-15 may hold
+        # a setpoint above its channel's active cap, which the 2230 never keeps: it
+        # is lowered to the cap, as the bench showed. A cap that is off leaves its
+        # setpoint alone. Nothing is recorded: the file's own history stands.
+        for channel in self.channels.values():
+            if channel.vlimit_on and channel.volts > channel.vlimit:
+                channel.volts = channel.vlimit
