@@ -963,6 +963,76 @@ def test_is_held_by_any_lease_or_claim(manager, wall):
     assert not manager.is_held("supply")
 
 
+def test_holds_lease_ignores_claims(manager, wall):
+    """Task 8: a running call's claim is no lease, so it never counts."""
+    connect(manager, A)
+    manager.claim("supply", A, "A")
+    assert manager.is_held("supply")
+    assert not manager.holds_lease("supply", A)
+    manager.unclaim("supply", A, "A", wrote=False)  # nothing written: no lease
+    assert not manager.holds_lease("supply", A)
+    # A claim over the session's own reservation: the reservation counts.
+    manager.reserve(["supply"], A, "A", 1, "probing")
+    manager.claim("supply", A, "A")
+    assert manager.holds_lease("supply", A)
+    wall.sleep(61)  # the reservation ends while the call runs
+    assert manager.is_held("supply") and not manager.holds_lease("supply", A)
+
+
+def test_holds_lease_matches_a_claim_made_with_the_same_token(manager, wall):
+    """Task 8: the raw token ``claim`` took (as ``Authority.session`` carries it),
+    hashed the same way, finds the lease its write left, and only that session's."""
+    connect(manager, A, B)
+    write(manager, "supply", A)  # claim, write, unclaim: the automatic lease
+    assert manager.holds_lease("supply", A)
+    assert not manager.holds_lease("supply", B)
+    assert not manager.holds_lease("scope", A)
+    # The token's hash, as the lease file keeps it, isn't the session's token.
+    assert not manager.holds_lease("supply", leases_module._key(A))
+    with pytest.raises(ValueError, match="token"):
+        manager.holds_lease("supply", "")
+    wall.sleep(AUTO_S)  # the automatic lease ends
+    assert not manager.holds_lease("supply", A)
+    manager.reserve(["supply"], B, "B", 10, "probing")
+    assert manager.holds_lease("supply", B) and not manager.holds_lease("supply", A)
+
+
+def test_lease_epoch_counts_new_leases_including_reservations(manager, wall):
+    """Task 8: a claim or a reservation that starts while the unit has no live
+    lease starts a new lease, and the epoch counts them, unit by unit; a claim or a
+    reservation inside a live lease keeps its number."""
+    connect(manager, A, B)
+    assert manager.lease_epoch("supply") == 0
+    manager.claim("supply", A, "A")  # nothing live: a new lease begins
+    assert manager.lease_epoch("supply") == 1
+    manager.unclaim("supply", A, "A", wrote=True)  # its automatic lease
+    write(manager, "supply", A)  # inside that lease
+    assert manager.lease_epoch("supply") == 1
+    with pytest.raises(LeaseHeld):
+        manager.claim("supply", B, "B")  # refused: it starts nothing
+    with pytest.raises(LeaseHeld):
+        manager.reserve(["supply"], B, "B", 10, "probing")
+    assert manager.lease_epoch("supply") == 1
+    wall.sleep(AUTO_S)  # it ends
+    manager.claim("supply", A, "A")
+    assert manager.lease_epoch("supply") == 2
+    manager.unclaim("supply", A, "A", wrote=False)  # no write: no lease follows
+    manager.claim("supply", A, "A")
+    assert manager.lease_epoch("supply") == 3
+    manager.unclaim("supply", A, "A", wrote=False)
+    # A reservation is a new lease too; inside it, claims and a longer reservation
+    # keep its number, and a unit with no lease of its own counts apart.
+    manager.reserve(["supply", "scope"], A, "A", 10, "probing")
+    assert (manager.lease_epoch("supply"), manager.lease_epoch("scope")) == (4, 1)
+    write(manager, "supply", A)
+    manager.reserve(["supply"], A, "A", 30, "probing longer")
+    assert manager.lease_epoch("supply") == 4
+    manager.release(["supply"], A)
+    manager.reserve(["supply"], B, "B", 10, "logging")
+    assert manager.lease_epoch("supply") == 5
+    assert manager.lease_epoch("dmm") == 0
+
+
 def test_take_back_ends_every_lease_and_survives_a_restart(manager, tmp_path, wall):
     connect(manager, A, B)
     manager.reserve(["supply"], A, "A", 10, "probing")

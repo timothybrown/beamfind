@@ -29,6 +29,11 @@
   skipped. A lease ending
   later than any lease could (the wall clock stepped back) is kept, ending no later
   than one set at the load could.
+- **Each lease is numbered** (``lease_epoch``), unit by unit, in memory: a claim or
+  a reservation that starts while the unit has no live lease begins a new one, so
+  each lease, automatic or reserved, has its own number, and a claim or a
+  reservation inside a live lease keeps it. ``holds_lease`` tells a session's live
+  lease from its running call's claim (Task 8; Plan 2's setup save and arm watch).
 - **Taken back** (Design 5.2, remote while held; Task 31). When the user takes a
   unit's front panel back (its local key or its power switch), ``take_back`` ends
   every lease on it, whoever holds it, and records the takeover, which persists
@@ -37,8 +42,9 @@
   ``check_write`` and ``claim`` ignore it, so turning off still gets through (the
   driver refuses the writes). ``reclaim`` withdraws it (``bench_reclaim``, Task 32).
 
-One lock covers every method: workers call them from their own threads. ``check_write``
-and ``snapshot`` only read; the others may write the file, under the lock.
+One lock covers every method: workers call them from their own threads. ``check_write``,
+``snapshot``, ``holds_lease`` and ``lease_epoch`` only read; the others may write the
+file, under the lock.
 ``try_snapshot`` never waits for the lock, for a reader on the event loop.
 """
 
@@ -220,6 +226,7 @@ class LeaseManager:
         self._claims: dict[str, _Claim] = {}  # unit -> claim
         self._sessions: dict[str, _Session] = {}  # key -> session
         self._taken_back: dict[str, dict] = {}
+        self._epochs: dict[str, int] = {}  # unit -> its latest lease's number
         # Why the file was set aside as it loaded (it couldn't be read or used), or
         # None: the App then takes every unit back (final review F14).
         self.set_aside: str | None = None
@@ -239,7 +246,10 @@ class LeaseManager:
         key = _key(session)
         _text(label, "label")
         with self._lock:
-            self._check(unit, key, self._clock())
+            now = self._clock()
+            self._check(unit, key, now)
+            if self._live_lease(unit, now) is None:
+                self._begin_lease(unit)
             self._claims[unit] = _Claim(key, public_id(session), label)
 
     def unclaim(self, unit: str, session: str, label: str, wrote: bool) -> None:
@@ -321,6 +331,7 @@ class LeaseManager:
             for unit in units:
                 self._check(unit, key, now)
             before = dict(self._leases)
+            beginning = [u for u in units if self._live_lease(u, now) is None]
             for unit in units:
                 self._leases[unit] = _Lease(
                     key, public_id(session), label, purpose, now + minutes * 60
@@ -330,6 +341,8 @@ class LeaseManager:
             except BaseException:
                 self._leases = before
                 raise
+            for unit in beginning:
+                self._begin_lease(unit)
             self._tidy(now)
 
     def release(self, units: list[str], session: str) -> None:
@@ -409,6 +422,22 @@ class LeaseManager:
             self._tidy(now)
 
     # Status
+
+    def holds_lease(self, unit: str, session: str) -> bool:
+        """Whether ``session`` holds a live lease on ``unit`` (an automatic lease or
+        a reservation, within its grace): never a running call's claim alone.
+        ``session`` is the raw token, as ``claim`` takes it (``Authority.session``
+        carries it), hashed as ``claim`` hashes it."""
+        key = _key(session)
+        with self._lock:
+            lease = self._live_lease(unit, self._clock())
+            return lease is not None and lease.holder == key
+
+    def lease_epoch(self, unit: str) -> int:
+        """The number of ``unit``'s latest lease (the module docstring): 0 before its
+        first since this manager started."""
+        with self._lock:
+            return self._epochs.get(unit, 0)
 
     def try_hold(self, unit: str, timeout: float = 0.0) -> tuple[bool, bool] | None:
         """``(taken back, held)``, as ``taken_back`` and ``is_held`` give them, or
@@ -583,6 +612,11 @@ class LeaseManager:
             return
         self._leases[unit] = _Lease(key, public_id(session), label, AUTO_PURPOSE, until)
         self._persist(now)
+
+    def _begin_lease(self, unit: str) -> None:
+        """A claim or a reservation starts on a unit with no live lease: number the
+        lease it begins."""
+        self._epochs[unit] = self._epochs.get(unit, 0) + 1
 
     def _end(self, lease: _Lease) -> float:
         """When the lease ends: its expiry, or its holder's grace if that's sooner."""
