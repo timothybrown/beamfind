@@ -8,6 +8,7 @@ lease epoch a test sets, and through a simulated App, whose leases are the real
 ones, called as the server calls it.
 """
 
+import asyncio
 import dataclasses
 import json
 import stat
@@ -43,9 +44,14 @@ from beamfind.scope.setups import (
     SetupStore,
     SetupUncertain,
 )
-from beamfind.scope.types import ChannelChange, TriggerChange
+from beamfind.scope.types import (
+    AcquisitionChange,
+    ChannelChange,
+    TimebaseChange,
+    TriggerChange,
+)
 from beamfind.sim.tek_mso2000 import SimMSO2000
-from beamfind.workers import Authority
+from beamfind.workers import Authority, Refused
 
 pytestmark = pytest.mark.anyio
 
@@ -402,6 +408,85 @@ async def test_a_save_that_fails_refuses_the_write(tmp_path):
             await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
         assert r.sent == [SAVE]
         assert r.driver.saved_epoch == {}
+
+
+@pytest.mark.parametrize(
+    "hook, change",
+    [
+        ("channel_set", ("CH1", ChannelChange())),
+        ("timebase_set", (TimebaseChange(),)),
+        ("trigger_set", (TriggerChange(),)),
+        ("acquisition_set", (AcquisitionChange(),)),
+    ],
+)
+async def test_an_empty_change_saves_nothing(tmp_path, hook, change):
+    """A change that sets nothing writes nothing, so it keeps nothing and leaves
+    the lease's save to its first real change."""
+    async with rig(tmp_path) as r:
+        r.epoch = 1
+        await r.call(hook, *change)
+        assert SAVE not in r.traffic
+        assert writes_in(r.sent) == []
+        assert r.driver.saved_epoch == {}
+        await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
+        assert r.sent[0] == SAVE
+
+
+async def test_a_value_refused_in_rendering_saves_nothing(tmp_path):
+    """The catalog refuses a holdoff of 0 as it renders the command: nothing is
+    written, so nothing is kept, and the lease's save is still to come."""
+    async with rig(tmp_path) as r:
+        r.epoch = 1
+        with pytest.raises(Refused):
+            await r.call("trigger_set", TriggerChange(holdoff_s=0.0))
+        assert SAVE not in r.traffic
+        assert writes_in(r.sent) == []
+        assert r.driver.setups.list("scope") == []
+        await r.call("trigger_set", TriggerChange(holdoff_s=1e-6))
+        assert r.sent[0] == SAVE
+
+
+async def test_a_cancel_during_the_save_sends_no_write(tmp_path, monkeypatch):
+    """SET? takes seconds: a call cancelled while it runs sends no write after
+    it, through the sequence wrapper as through a direct set. The setup read is
+    kept, and counts for the lease: nothing has changed since."""
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        entered, resume = threading.Event(), threading.Event()
+        learn = sim._learn
+
+        def await_cancel(*args):
+            entered.set()
+            if not resume.wait(5):
+                raise RuntimeError("the test didn't release the SET? reply")
+            return learn(*args)
+
+        monkeypatch.setattr(sim, "_learn", await_cancel)
+        spec = app.registry.get("command_set")
+        for start_call in (
+            lambda: write(app, session, scale(0.5)),
+            lambda: spec.handler(
+                call_for(app, session),
+                spec.input_model(unit="scope", command="CH1:SCAle 0.5"),
+            ),
+        ):
+            # A new lease each time: none is left by a call that wrote nothing.
+            assert not app.leases.is_held("scope")
+            entered.clear()
+            resume.clear()
+            start = len(commands(sim))
+            task = asyncio.ensure_future(start_call())
+            try:
+                await srv.wait_for(entered.is_set)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            finally:
+                resume.set()
+            await srv.settle(app)
+            traffic = commands(sim)[start:]
+            assert SAVE in traffic
+            assert not any(t.startswith("CH1:SCAle ") for t in traffic), traffic
+        assert len(saved(app)) == 2
 
 
 # --- The save and the tools, in a simulated App --------------------------------------

@@ -41,7 +41,7 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   answers. The setup hooks and ``screen_image`` are staged for later tasks:
   ``setups`` and ``screen_image`` skip while they still raise ``Unsupported``.
 - ``writing_hooks_save_first``: each hook that writes the scope's settings keeps
-  the setup first (the class's ``before_first_write``): in a new lease epoch, the
+  the setup first (the class's ``before_write``): in a new lease epoch, the
   setup read (``setup_text``'s messages) comes before the hook's first write and
   the store keeps one setup more; in the same epoch it isn't read again. A family
   without setups has nothing to keep.
@@ -313,7 +313,7 @@ class ScopeRig:
     The driver has its services (``DriverServices``), with fakes but for the
     worker's background schedule: its state directory is under the rig's
     folder, and ``epoch`` is the unit's lease epoch as ``lease_epoch`` gives it
-    (0, no lease, unless a test sets it; ``before_first_write`` saves when it
+    (0, no lease, unless a test sets it; ``before_write`` saves when it
     changes)."""
 
     def __init__(

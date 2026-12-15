@@ -154,19 +154,22 @@ class AbsentHookAsks(TekMSO2000Family):
 
 
 class WritesBeforeSaving(TekMSO2000Family):
-    """Sets the stop-after mode before the class's save, so the user's setup is
+    """Sets the stop-after mode inside a framing, which the class's save
+    (``before_write``) never sees, before its own writes: the user's setup is
     changed before it is kept."""
 
     def run(self, ctx):
-        ctx.send("acquire.stopafter", {"mode": "RUNSTop"})
+        with ctx.framing():
+            ctx.send("acquire.stopafter", {"mode": "RUNSTop"})
         super().run(ctx)
 
 
 class NeverSaves(TekMSO2000Family):
-    """Stops without the class's save."""
+    """Stops inside a framing, so the class's save never comes."""
 
     def stop(self, ctx):
-        ctx.send("acquire.state", {"state": "STOP"})
+        with ctx.framing():
+            ctx.send("acquire.state", {"state": "STOP"})
 
 
 @pytest.mark.parametrize(

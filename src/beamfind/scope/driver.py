@@ -48,19 +48,20 @@ implements the hooks.
   ``begin_write`` sees every scope write. The call's ``arm_permit`` stands on the
   driver for the sequence's length (``arm_permit``), for ``begin_write`` to read
   (Task 22); ``command_set`` never passes through it, so it never has one.
-- **The save before the first change** (Design 8). The one rule: each hook that
-  writes the scope's settings calls ``before_first_write(ctx)`` itself, after its
-  own checks and before its first write, so a call refused before writing saves
-  nothing; a hook that writes inside a read (``waveform_read``'s ``DATa``
-  settings, ``screen_image``'s) does the same, and a direct set gets it through
-  ``before_direct``. Nothing else saves: not the sequence wrapper, not
-  ``begin_write``, and not connection set-up (``HEADer OFF``, ``panel_release``),
-  which changes nothing of the user's setup. It saves once a lease, so a caller
-  about to write may call it first too. The setups go to the unit's
-  ``SetupStore`` (``setups``).
+- **The save before the first change** (Design 8). The one rule: the setup is
+  kept once a lease, immediately before the first write actually sent. The
+  worker calls ``before_write`` for each write of the caller's, rendered and
+  about to go (a hook's, a direct set's, ``waveform_read``'s ``DATa`` settings
+  inside a read), so a call that sends no write keeps nothing: an empty change,
+  a value refused in its checks or in rendering, any refusal before a write, a
+  cancellation. What a framing sends and connection set-up (``HEADer OFF``,
+  ``panel_release``) never reach it: they change nothing of the user's setup.
+  After the save (``SET?`` takes seconds) the call's cancellation is checked
+  again, so a call cancelled meanwhile sends nothing. The setups go to the
+  unit's ``SetupStore`` (``setups``).
 - **The class's own methods** (``attach``, ``supports``, the polls,
-  ``before_first_write``, ``before_direct``, the sequence wrapper and the setup
-  tools) are the class's policy: a family doesn't override them.
+  ``before_write``, the sequence wrapper and the setup tools) are the class's
+  policy: a family doesn't override them.
 """
 
 import dataclasses
@@ -78,7 +79,7 @@ from typing import ClassVar, Literal, get_args
 import anyio
 from pydantic import BaseModel
 
-from beamfind.catalog.scpi import ParsedCommand
+from beamfind.catalog.model import Form
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
@@ -404,7 +405,6 @@ _SCOPE_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "stop_after": (("ctx",), ()),
     "acquisition_counter": (("ctx",), ()),
     "record_triggered": (("ctx",), ()),
-    "before_first_write": (("ctx",), ()),
     "channel_on": (("ctx", "ch"), ()),
     "waveform_read": (("ctx", "ch"), ("width",)),
     "to_waveform": (("raw",), ()),
@@ -422,8 +422,7 @@ _CLASS_LAYER = (
     "poll_running",
     "poll_trigger_state",
     "poll_acquisition_counter",
-    "before_first_write",
-    "before_direct",
+    "before_write",
     "arm_permit",
     "setups",
     "sequence_call",
@@ -448,7 +447,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         super().__init__(unit, sleep=sleep)
         self._services: DriverServices | None = None
         # The lease epoch whose setup was last saved, by unit: 0 (no lease yet)
-        # until the first save (``before_first_write``).
+        # until the first save (``before_write``).
         self.saved_epoch: dict[str, int] = {}
         self._arm_permit: ArmPermit | None = None
         self._setups: SetupStore | None = None
@@ -668,13 +667,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         finally:
             self._arm_permit = None
 
-    def before_first_write(self, ctx: SequenceContext) -> None:
+    def before_write(self, ctx: SequenceContext, form: Form) -> None:
         """The save before the first change (Design 8; the module docstring has
-        who calls it): when the unit's lease epoch (``services.lease_epoch``)
-        isn't the one last saved for (``saved_epoch``, 0 before any), read the
-        setup (``setup_text``) and store it as "before the first change", then
-        record the epoch. Decided inside the sequence, after admission, so a lease
-        a ``bench_reserve`` began before any write gets its save too.
+        the rule), immediately before a write of the caller's goes out: when the
+        unit's lease epoch (``services.lease_epoch``) isn't the one last saved for
+        (``saved_epoch``, 0 before any), read the setup (``setup_text``) and keep
+        it as "before the first change", record the epoch, then check the call's
+        cancellation again before the write. Decided as each write goes, so a
+        lease a ``bench_reserve`` began before any write gets its save too.
 
         It saves nothing in the lease-end clean-up (``arm_permit`` "cleanup",
         Task 22), which only stops the scope and puts its trigger mode back once
@@ -688,22 +688,20 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return
         if self._arm_permit == "cleanup" or not self.supports("setup_text"):
             return
+        ctx.check_cancelled()
         try:
             self._save_setup(ctx, "before the first change")
         except (StoreRefused, OSError) as e:
             raise ToolError(
-                f"couldn't keep {unit}'s setup before the first change in this lease"
-                f" ({e}); nothing was changed",
+                f"couldn't keep {unit}'s setup before the first change in this"
+                f" lease ({e}); nothing was changed",
                 unit=unit,
                 command="SET?",
                 next_step="check the state directory's disk, then call again",
             ) from e
         self.saved_epoch[unit] = epoch
-
-    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        """A direct set form (command_set) is a change like any other: the save
-        before the first change first (``before_first_write``)."""
-        self.before_first_write(ctx)
+        # SET? took seconds: a caller gone meanwhile gets no write.
+        ctx.check_cancelled()
 
     def _save_setup(self, ctx: SequenceContext, reason: SetupReason) -> SetupRecord:
         """Read the setup and store it with ``reason``, the unit's identity and the

@@ -582,9 +582,9 @@ class TekMSO2000Family(ScopeDriver):
         """A connection's set-up: response headers off first, so every read-back
         is the bare value (inside ``ctx.framing()``: connection set-up, never the
         caller's write); then the panel lock. A panel not read as unlocked (locked,
-        or a reply in no known form) is released (``panel_release``, with no
-        ``before_first_write``: it isn't a change to the user's setup) and read
-        again. A notice says what was found and done, and stands until the next
+        or a reply in no known form) is released (``panel_release``, connection
+        set-up, which keeps no setup first: it isn't a change to the user's
+        setup) and read again. A notice says what was found and done, and stands until the next
         set-up replaces it. If the lock still doesn't read as unlocked, set-up
         isn't complete: it raises, so the worker runs it again at the next call
         (once a call) and refuses calls that write until it completes."""
@@ -751,7 +751,6 @@ class TekMSO2000Family(ScopeDriver):
                     " it be set",
                     unit=self.unit.name,
                 )
-        self.before_first_write(ctx)
         # The probe first: the scale and offset are at the probe tip.
         if change.probe_ratio is not None:
             ctx.send("channel.gain", {"x": n, "gain": 1.0 / change.probe_ratio})
@@ -799,7 +798,6 @@ class TekMSO2000Family(ScopeDriver):
                 f" {nominal!r}",
                 unit=self.unit.name,
             )
-        self.before_first_write(ctx)
         if change.seconds_per_div is not None:
             ctx.send("horizontal.scale", {"seconds_per_div": change.seconds_per_div})
         if nominal is not None:
@@ -910,7 +908,6 @@ class TekMSO2000Family(ScopeDriver):
                     unit=unit,
                 )
             level_channel = int(source_now[2:])
-        self.before_first_write(ctx)
         if change.type is not None:
             ctx.send("trigger.type", {"type": _SET_TRIGGER_TYPE[change.type]})
         if change.mode is not None:
@@ -935,7 +932,6 @@ class TekMSO2000Family(ScopeDriver):
         return _TRIGGER_STATES.get(text, "unknown")
 
     def force_trigger(self, ctx: SequenceContext) -> None:
-        self.before_first_write(ctx)
         ctx.send("trigger.force", {"value": "FORCe"})
 
     # Acquisition
@@ -965,7 +961,6 @@ class TekMSO2000Family(ScopeDriver):
                 f" {change.averages!r}",
                 unit=unit,
             )
-        self.before_first_write(ctx)
         if change.mode is not None:
             ctx.send("acquire.mode", {"mode": _SET_ACQ_MODE[change.mode]})
         if change.averages is not None:
@@ -973,16 +968,13 @@ class TekMSO2000Family(ScopeDriver):
         return self.acquisition_get(ctx)
 
     def run(self, ctx: SequenceContext) -> None:
-        self.before_first_write(ctx)
         ctx.send("acquire.stopafter", {"mode": "RUNSTop"})
         ctx.send("acquire.state", {"state": "RUN"})
 
     def stop(self, ctx: SequenceContext) -> None:
-        self.before_first_write(ctx)
         ctx.send("acquire.state", {"state": "STOP"})
 
     def arm_single(self, ctx: SequenceContext) -> None:
-        self.before_first_write(ctx)
         ctx.send("acquire.stopafter", {"mode": "SEQuence"})
         ctx.send("acquire.state", {"state": "RUN"})
 
@@ -1047,7 +1039,6 @@ class TekMSO2000Family(ScopeDriver):
                 command=f"SELect:CH{n}?",
                 next_step=f"Turn {ch} on and acquire, then read it.",
             )
-        self.before_first_write(ctx)
         # 2. The source, read back.
         ctx.send("data.source", {"source": ch})
         source = ctx.query("data.source").strip().upper()

@@ -246,7 +246,7 @@ class FakeCtx:
 
 def driver(unit_config) -> TekMSO2000Family:
     """The family's driver, with fake services: lease epoch 0 (no lease), so
-    ``before_first_write`` saves nothing."""
+    ``before_write`` saves nothing."""
     built = FAMILY(
         unit_config(
             name="scope",
