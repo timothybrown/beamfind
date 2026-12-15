@@ -41,10 +41,29 @@ implements the hooks.
 - **Rules.** ``check_class`` holds the class's rules. ``ScopeDriver`` is an
   equipment class, so ``check_driver`` runs them after a family's own; and since a
   check that changes a class is refused, no layer can undo what they accepted.
-- **The class's own methods** (``attach``, ``supports``, the polls and
-  ``before_first_write``) are the class's policy: a family doesn't override them.
+- **Sequences.** Every scope tool runs its sequence through ``sequence_call``
+  (``in_sequence`` on the worker's thread), reading and writing alike: it starts
+  with ``HEADer OFF`` (Design 9), inside ``ctx.framing()`` so it is no write and
+  leaves no lease, and a writing call's body runs inside ``write_sequence``, so
+  ``begin_write`` sees every scope write. The call's ``arm_permit`` stands on the
+  driver for the sequence's length (``arm_permit``), for ``begin_write`` to read
+  (Task 22); ``command_set`` never passes through it, so it never has one.
+- **The save before the first change** (Design 8). The one rule: each hook that
+  writes the scope's settings calls ``before_first_write(ctx)`` itself, after its
+  own checks and before its first write, so a call refused before writing saves
+  nothing; a hook that writes inside a read (``waveform_read``'s ``DATa``
+  settings, ``screen_image``'s) does the same, and a direct set gets it through
+  ``before_direct``. Nothing else saves: not the sequence wrapper, not
+  ``begin_write``, and not connection set-up (``HEADer OFF``, ``panel_release``),
+  which changes nothing of the user's setup. It saves once a lease, so a caller
+  about to write may call it first too. The setups go to the unit's
+  ``SetupStore`` (``setups``).
+- **The class's own methods** (``attach``, ``supports``, the polls,
+  ``before_first_write``, ``before_direct``, the sequence wrapper and the setup
+  tools) are the class's policy: a family doesn't override them.
 """
 
+import dataclasses
 import inspect
 import itertools
 import math
@@ -54,16 +73,28 @@ from annotationlib import Format
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import FunctionType, MappingProxyType
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, get_args
 
+import anyio
+from pydantic import BaseModel
+
+from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
+from beamfind.effects import Effect
 from beamfind.instruments.base import (
+    CallContext,
     Driver,
     DriverServices,
     ModelRow,
+    ToolError,
+    ToolInput,
+    ToolResult,
     equipment_class,
+    tool,
 )
+from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
+from beamfind.scope.setups import SetupReason, SetupRecord, SetupStore
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -80,11 +111,20 @@ from beamfind.scope.types import (
     TriggerState,
 )
 from beamfind.scope.waveform import Waveform
+from beamfind.stores import StoreRefused
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import SequenceContext
 
 PanelLock = Literal["locked", "unlocked", "unknown"]
 StopAfter = Literal["sequence", "runstop"]
+# Which call a sequence's writes belong to, for the arm guard in begin_write (Task
+# 22): scope_configure's cancel, the arm's own fetch, the screenshot and the
+# lease-end clean-up.
+ArmPermit = Literal["cancel", "fetch", "screenshot", "cleanup"]
+ARM_PERMITS: tuple[str, ...] = get_args(ArmPermit)
+# Builder's number: a sequence that reads the setup (SET?: 3.22 s on the bench,
+# its read deadline 15 s) and stores it.
+SETUP_SEQUENCE_S = 30.0
 
 
 class Unsupported(Exception):
@@ -383,6 +423,13 @@ _CLASS_LAYER = (
     "poll_trigger_state",
     "poll_acquisition_counter",
     "before_first_write",
+    "before_direct",
+    "arm_permit",
+    "setups",
+    "sequence_call",
+    "in_sequence",
+    "setup_snapshot",
+    "setup_list",
 )
 
 
@@ -400,6 +447,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> None:
         super().__init__(unit, sleep=sleep)
         self._services: DriverServices | None = None
+        # The lease epoch whose setup was last saved, by unit: 0 (no lease yet)
+        # until the first save (``before_first_write``).
+        self.saved_epoch: dict[str, int] = {}
+        self._arm_permit: ArmPermit | None = None
+        self._setups: SetupStore | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -471,7 +523,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     # The class's own methods
 
     def attach(self, services: DriverServices) -> None:
-        """Keep the App's services (``Driver.attach``), once."""
+        """Keep the App's services (``Driver.attach``), once, and make the unit's
+        setup store (``setups``) from them, with no I/O."""
         if not isinstance(services, DriverServices):
             raise TypeError(f"attach takes DriverServices, not {services!r}")
         if self._services is not None:
@@ -480,6 +533,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 " attached once"
             )
         self._services = services
+        # Made here, once, before any sequence or tool can ask for it; it writes
+        # nothing until a setup is saved.
+        root = services.state_dir / "scope" / self.unit.name / "setups"
+        self._setups = SetupStore(root, clock=services.wall)
 
     @property
     def services(self) -> DriverServices:
@@ -539,11 +596,133 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return value
 
+    # Sequences and setups
+
+    @property
+    def arm_permit(self) -> ArmPermit | None:
+        """The running sequence's arm permit (``sequence_call``), for
+        ``begin_write``; None outside one, and in a sequence with none."""
+        return self._arm_permit
+
+    @property
+    def setups(self) -> SetupStore:
+        """The unit's setup store, ``<state_dir>/scope/<unit>/setups/``, dated by
+        the App's wall clock: made as the services are attached, and refused
+        until then, as ``services`` is. It writes nothing until a setup is
+        saved."""
+        if self._setups is None:
+            self.services  # noqa: B018 - refuses, saying why
+        assert self._setups is not None
+        return self._setups
+
+    async def sequence_call[T](
+        self,
+        call: CallContext,
+        fn: Callable[[SequenceContext], T],
+        *,
+        label: str,
+        deadline_s: float,
+        writes: bool,
+        arm_permit: ArmPermit | None = None,
+    ) -> T:
+        """Run ``fn`` as one sequence on the unit's worker, as every scope tool
+        does: ``in_sequence`` on the worker's thread, labelled ``<unit>_<label>``,
+        with the call's authority. ``writes`` claims the unit's lease as the
+        worker admits it and frames the body as a write sequence."""
+        _check_permit(arm_permit)
+        worker = call.app.workers[self.unit.name]
+        return await worker.submit(
+            lambda ctx: self.in_sequence(ctx, fn, writes=writes, arm_permit=arm_permit),
+            label=f"{self.unit.name}_{label}",
+            authority=call.authority,
+            writes=writes,
+            deadline_s=deadline_s,
+        )
+
+    def in_sequence[T](
+        self,
+        ctx: SequenceContext,
+        fn: Callable[[SequenceContext], T],
+        *,
+        writes: bool,
+        arm_permit: ArmPermit | None = None,
+    ) -> T:
+        """The sequence ``sequence_call`` runs, on the worker's thread: ``HEADer
+        OFF`` first, in ``ctx.framing()`` (no write, no lease; a family whose
+        replies carry no headers sends nothing), then ``fn``, inside
+        ``write_sequence`` when ``writes``. ``arm_permit`` stands on the driver
+        until the sequence ends, however it ends (one sequence runs on a unit at a
+        time)."""
+        _check_permit(arm_permit)
+        if type(writes) is not bool:
+            raise TypeError(f"writes must be True or False, not {writes!r}")
+        self._arm_permit = arm_permit
+        try:
+            if self.capabilities.header_mode == "off_command":
+                with ctx.framing():
+                    ctx.send("header", {"state": "OFF"})
+            if writes:
+                with self.write_sequence(ctx):
+                    return fn(ctx)
+            return fn(ctx)
+        finally:
+            self._arm_permit = None
+
     def before_first_write(self, ctx: SequenceContext) -> None:
-        """Does nothing yet, and nothing calls it yet. It is where the save of the
-        setup before a lease's first change will go (Design 8): the class will
-        call it before each writing hook, and a family's hook that writes inside a
-        read will call it first."""
+        """The save before the first change (Design 8; the module docstring has
+        who calls it): when the unit's lease epoch (``services.lease_epoch``)
+        isn't the one last saved for (``saved_epoch``, 0 before any), read the
+        setup (``setup_text``) and store it as "before the first change", then
+        record the epoch. Decided inside the sequence, after admission, so a lease
+        a ``bench_reserve`` began before any write gets its save too.
+
+        It saves nothing in the lease-end clean-up (``arm_permit`` "cleanup",
+        Task 22), which only stops the scope and puts its trigger mode back once
+        the lease has ended, and records nothing then, so the next lease's first
+        change still saves; nor for a family without setups (``supports_setups``
+        False). A write with no session never changes the epoch, so it never
+        saves. A save that fails refuses the write: ToolError, nothing changed."""
+        unit = self.unit.name
+        epoch = self.services.lease_epoch(unit)
+        if self.saved_epoch.get(unit, 0) == epoch:
+            return
+        if self._arm_permit == "cleanup" or not self.supports("setup_text"):
+            return
+        try:
+            self._save_setup(ctx, "before the first change")
+        except (StoreRefused, OSError) as e:
+            raise ToolError(
+                f"couldn't keep {unit}'s setup before the first change in this lease"
+                f" ({e}); nothing was changed",
+                unit=unit,
+                command="SET?",
+                next_step="check the state directory's disk, then call again",
+            ) from e
+        self.saved_epoch[unit] = epoch
+
+    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """A direct set form (command_set) is a change like any other: the save
+        before the first change first (``before_first_write``)."""
+        self.before_first_write(ctx)
+
+    def _save_setup(self, ctx: SequenceContext, reason: SetupReason) -> SetupRecord:
+        """Read the setup and store it with ``reason``, the unit's identity and the
+        call's session."""
+        identity = ctx.unit.identity
+        if identity is None:  # the worker identifies before any hook runs
+            raise ToolError(
+                f"{self.unit.name} hasn't been identified", unit=self.unit.name
+            )
+        text = self.setup_text(ctx)
+        session = ctx.authority.session
+        return self.setups.save(
+            text,
+            unit=self.unit.name,
+            model=identity.row.idn_model,
+            firmware=identity.firmware,
+            session_public_id=None if session is None else public_id(session),
+            reason=reason,
+        )
 
     def _absent(self, hook: str) -> str:
         flag = _OPTIONAL[hook][0]
@@ -726,6 +905,113 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def outputs_inventory(self) -> list[str]:
         """The scope's own outputs, each described, such as a probe compensation
         terminal that is always on. No I/O."""
+
+    # Tools
+
+    @tool(
+        name="setup_snapshot",
+        title="Keep the scope's setup",
+        effect=Effect.PASSIVE,
+        read_only=False,
+    )
+    async def setup_snapshot(
+        self, call: CallContext, args: SetupSnapshotArgs
+    ) -> SetupSnapshotOut:
+        """Read the scope's whole setup (SET?, about 3 s) and keep it on the laptop
+        under a new ID, with the reason "asked for"; returns its record. It writes
+        only Beamfind's own store: it changes nothing on the scope, takes no lease
+        and never touches the scope's own setup slots. Beamfind also keeps the
+        setup by itself before the first change in each lease. <unit>_setup_list
+        lists what is kept."""
+        self._needs_setups()
+        record = await self.sequence_call(
+            call,
+            self._snapshot,
+            label="setup_snapshot",
+            deadline_s=SETUP_SEQUENCE_S,
+            writes=False,
+        )
+        return SetupSnapshotOut(setup=SetupInfo.of(record))
+
+    @tool(
+        name="setup_list", title="List the scope's kept setups", effect=Effect.PASSIVE
+    )
+    async def setup_list(self, call: CallContext, args: SetupListArgs) -> SetupListOut:
+        """The setups Beamfind keeps on the laptop for this scope, newest first:
+        each one's ID, model, firmware, when it was read, the session, why
+        ("before the first change", kept by itself before the first change in a
+        lease, or "asked for") and its size. Reads only the laptop's store, not
+        the scope."""
+        unit = self.unit.name
+        try:
+            records = await anyio.to_thread.run_sync(self.setups.list, unit)
+        except StoreRefused as e:
+            raise ToolError(f"couldn't list {unit}'s setups: {e}", unit=unit) from e
+        return SetupListOut(unit=unit, setups=[SetupInfo.of(r) for r in records])
+
+    def _needs_setups(self) -> None:
+        if not self.supports("setup_text"):
+            raise ToolError(
+                f"{self.unit.name} ({self.family_label}) can't read its setup:"
+                f" {self._absent('setup_text')}",
+                unit=self.unit.name,
+            )
+
+    def _snapshot(self, ctx: SequenceContext) -> SetupRecord:
+        try:
+            return self._save_setup(ctx, "asked for")
+        except (StoreRefused, OSError) as e:
+            raise ToolError(
+                f"read {self.unit.name}'s setup, but couldn't keep it ({e})",
+                unit=self.unit.name,
+                next_step="check the state directory's disk, then call again",
+            ) from e
+
+
+def _check_permit(arm_permit: object) -> None:
+    if arm_permit is not None and arm_permit not in ARM_PERMITS:
+        raise ValueError(
+            f"an arm permit is one of {', '.join(map(repr, ARM_PERMITS))} or None,"
+            f" not {arm_permit!r}"
+        )
+
+
+class SetupSnapshotArgs(ToolInput):
+    pass
+
+
+class SetupListArgs(ToolInput):
+    pass
+
+
+class SetupInfo(BaseModel):
+    """A kept setup's record (``SetupRecord``)."""
+
+    id: str
+    unit: str
+    model: str
+    firmware: str
+    taken_wall: float
+    session_public_id: str | None
+    reason: SetupReason
+    bytes: int
+
+    @classmethod
+    def of(cls, record: SetupRecord) -> SetupInfo:
+        return cls(**dataclasses.asdict(record))
+
+
+class SetupSnapshotOut(ToolResult):
+    """The setup just kept."""
+
+    setup: SetupInfo
+
+
+class SetupListOut(ToolResult):
+    """The unit's kept setups, newest first."""
+
+    unit: str
+    setups: list[SetupInfo]
 
 
 def _is_default(cls: type, hook: str) -> bool:

@@ -12,6 +12,7 @@ Each test cites where its behaviour comes from: the brief, the bench
 """
 
 import dataclasses
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,12 @@ from scope.conformance import CHECKS, SERIAL, run_conformance, scope_rig
 
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import ParsedCommand, parse
-from beamfind.instruments.base import Identity, ToolError, check_driver
+from beamfind.instruments.base import (
+    DriverServices,
+    Identity,
+    ToolError,
+    check_driver,
+)
 from beamfind.instruments.loader import load_drivers
 from beamfind.instruments.tek_mso2000 import TEK_ROWS, TekMSO2000Family
 from beamfind.scope.driver import ScopeModelRow
@@ -70,13 +76,15 @@ def rig(tmp_path, **options):
 
 # The worker's error read at the end of every call (collect_errors).
 ERROR_READ = ["*ESR?", "ALLEv?"]
+# What the class's sequence wrapper sends first in every sequence (design 9).
+HEADER_OFF = "HEADer OFF"
 
 
 def only_the_hook(r) -> None:
-    """The whole last call (``r.traffic``) was the hook's own messages
-    (``r.sent``) and then exactly the worker's error read: nothing the count of
-    the hook's messages leaves out."""
-    assert r.traffic == [*r.sent, *ERROR_READ], r.traffic
+    """The whole last call (``r.traffic``) was the sequence's HEADer OFF, the
+    hook's own messages (``r.sent``) and then exactly the worker's error read:
+    nothing the count of the hook's messages leaves out."""
+    assert r.traffic == [HEADER_OFF, *r.sent, *ERROR_READ], r.traffic
 
 
 def waveform_queries(messages: list[str]) -> list[str]:
@@ -237,7 +245,9 @@ class FakeCtx:
 
 
 def driver(unit_config) -> TekMSO2000Family:
-    return FAMILY(
+    """The family's driver, with fake services: lease epoch 0 (no lease), so
+    ``before_first_write`` saves nothing."""
+    built = FAMILY(
         unit_config(
             name="scope",
             driver="tek_mso2000",
@@ -247,6 +257,21 @@ def driver(unit_config) -> TekMSO2000Family:
             wiring={},
         )
     )
+    built.attach(
+        DriverServices(
+            wall=lambda: 1.0,
+            state_dir=Path("/nonexistent/beamfind-state"),
+            holds_lease=lambda unit, session: False,
+            lease_epoch=lambda unit: 0,
+            stimulus_snapshot=lambda session, unit, since_wall: ([], None),
+            last_write_elsewhere=lambda session, unit, since_wall: None,
+            running_elsewhere=lambda session, unit: [],
+            schedule_background=lambda *args, **kwargs: None,
+            cancel_background=lambda key: None,
+            background_scheduled=lambda key: False,
+        )
+    )
+    return built
 
 
 # What the scope read on the bench with headers off (2026-12-13), and what each

@@ -153,9 +153,35 @@ class AbsentHookAsks(TekMSO2000Family):
         return super().record_triggered(ctx)
 
 
+class WritesBeforeSaving(TekMSO2000Family):
+    """Sets the stop-after mode before the class's save, so the user's setup is
+    changed before it is kept."""
+
+    def run(self, ctx):
+        ctx.send("acquire.stopafter", {"mode": "RUNSTop"})
+        super().run(ctx)
+
+
+class NeverSaves(TekMSO2000Family):
+    """Stops without the class's save."""
+
+    def stop(self, ctx):
+        ctx.send("acquire.state", {"state": "STOP"})
+
+
 @pytest.mark.parametrize(
     ("family", "check", "message"),
     [
+        (
+            WritesBeforeSaving,
+            "writing_hooks_save_first",
+            "run wrote 'ACQuire:STOPAfter RUNSTOP' before keeping the setup",
+        ),
+        (
+            NeverSaves,
+            "writing_hooks_save_first",
+            "stop wrote 'ACQuire:STATE STOP' before keeping the setup",
+        ),
         (
             ExtraSetterWrite,
             "setters_return_the_readback",
@@ -513,7 +539,7 @@ async def test_the_select_sweep_turns_the_channel_off_only_between_exchanges(
         await _a_record(r, "CH1")
         await r.call("waveform_read", "CH1", width=1)
         assert r.sent[-2:] == ["SELect:CH1?", "WAVFrm?"]
-        assert r.traffic == [*r.sent, "*ESR?", "ALLEv?"]
+        assert r.traffic == ["HEADer OFF", *r.sent, "*ESR?", "ALLEv?"]
     await check(tmp_path, "waveform_read_preconditions", sim=needs_on_sim)
 
 

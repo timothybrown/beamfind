@@ -643,6 +643,13 @@ def test_scope_hooks_are_plain_sync_methods_with_their_signatures(hook, body):
         "poll_trigger_state",
         "poll_acquisition_counter",
         "before_first_write",
+        "before_direct",
+        "arm_permit",
+        "setups",
+        "sequence_call",
+        "in_sequence",
+        "setup_snapshot",
+        "setup_list",
     ],
 )
 def test_a_family_does_not_override_the_class_layer(method):

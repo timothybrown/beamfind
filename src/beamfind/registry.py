@@ -6,7 +6,8 @@ so the tool list never changes while the service runs.
 - **A tool's marks follow from its effect,** never from anything else (Global
   Constraints): ENERGIZE and DESTRUCTIVE tools carry
   ``_meta["anthropic/requiresUserInteraction"]: true``, so Claude Code asks the user
-  before every call; ``readOnlyHint`` is true on PASSIVE tools and false on the rest;
+  before every call; ``readOnlyHint`` is false on every tool that isn't PASSIVE,
+  and true on PASSIVE tools but one that writes Beamfind's own store (``ToolSpec``);
   no tool sets ``destructiveHint`` (a CONFIGURE tool replaces values, so "only
   additive" would be false) or ``idempotentHint``.
 - **Few tools load upfront** (``_meta["anthropic/alwaysLoad"]``): the built-in

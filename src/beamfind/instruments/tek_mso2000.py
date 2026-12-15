@@ -1269,6 +1269,15 @@ class TekMSO2000Family(ScopeDriver):
             },
         )
 
+    # Setups
+
+    def setup_text(self, ctx: SequenceContext) -> str:
+        """``SET?`` (Prog 2-288): the learn string as the scope sent it, without
+        its line ending (bench, v1.56: about 9.1 kB, starting ``*RST``, short-form
+        headers, no ``:SET`` prefix; about 3.2 s). Every scope sequence turns
+        headers off first, as the reply would otherwise carry them."""
+        return ctx.query("setup.read").removesuffix("\n")
+
     # Direct commands
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:

@@ -72,6 +72,7 @@ from pydantic import BaseModel, ValidationError
 from beamfind import __version__
 from beamfind.app import App, SessionInfo
 from beamfind.config import ConfigError
+from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.leases import LeaseHeld
 from beamfind.transports.base import TransportError
@@ -313,7 +314,9 @@ def build_server(app: App) -> Server:
         )
         # From here a failure may have changed what the tool acts on.
         attempt.started, attempt.units = True, units
-        attempt.writes = not spec.read_only
+        # A PASSIVE tool changes nothing on the bench, even one that writes
+        # Beamfind's own store (read_only False).
+        attempt.writes = spec.effect is not Effect.PASSIVE
         out = await spec.handler(call, args)
         return CallToolResult(
             content=[TextContent(text=out.summary()), *out.extra_content()],
@@ -332,7 +335,7 @@ def build_server(app: App) -> Server:
 @dataclass
 class _Attempt:
     """How far a call got: whether its tool's handler started, the units it writes
-    (its targets, as the tool gave them) and whether the tool isn't read-only."""
+    (its targets, as the tool gave them) and whether the tool isn't PASSIVE."""
 
     started: bool = False
     units: list[str] | None = None

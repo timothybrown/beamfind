@@ -1,0 +1,599 @@
+"""The setup store, the class's sequence wrapper, the save before the first change
+in a lease, and scope_setup_snapshot / scope_setup_list (plan Task 16; design 8
+and 9).
+
+The store is tested on its own. The rest runs the Tek family on its simulated
+MSO2024B: through the class's conformance rig (``scope.conformance``), whose
+lease epoch a test sets, and through a simulated App, whose leases are the real
+ones, called as the server calls it.
+"""
+
+import dataclasses
+import json
+import stat
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pytest
+import test_server as srv
+from conftest import FakeClock
+from scope.conformance import SERIAL, scope_rig, scope_unit
+
+from beamfind import stores
+from beamfind.app import App
+from beamfind.config import BenchConfig
+from beamfind.effects import Effect
+from beamfind.instruments.base import (
+    CallContext,
+    ToolError,
+    ToolInput,
+    ToolResult,
+    ToolSpec,
+    tool,
+)
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.journal import public_id
+from beamfind.scope.driver import SetupListArgs, SetupSnapshotArgs
+from beamfind.scope.setups import SetupRecord, SetupRefused, SetupStore
+from beamfind.scope.types import ChannelChange, TriggerChange
+from beamfind.sim.tek_mso2000 import SimMSO2000
+from beamfind.workers import Authority
+
+pytestmark = pytest.mark.anyio
+
+FAMILY = TekMSO2000Family
+HEADER_OFF = "HEADer OFF"
+SAVE = "SET?"
+LEARN = "*RST;:ACQ:STOPA RUNST;:CH1:SCA 5.0E-1"
+
+
+def make_sim(*, clock, serial, **options):
+    return SimMSO2000(serial=serial, clock=clock, **options)
+
+
+def writes_in(messages: list[str]) -> list[str]:
+    return [m for m in messages if "?" not in m]
+
+
+def first(messages: list[str], prefix: str) -> int:
+    """Where the first message starting with ``prefix`` is."""
+    return next(i for i, m in enumerate(messages) if m.startswith(prefix))
+
+
+# --- The store --------------------------------------------------------------------
+
+
+def store_at(tmp_path, start: float = 1_765_000_000.0):
+    clock = FakeClock(start)
+    root = tmp_path / "state" / "scope" / "scope" / "setups"
+    return SetupStore(root, clock=clock.monotonic), clock, root
+
+
+def save(store: SetupStore, text: str = LEARN, **fields: Any) -> SetupRecord:
+    given = {
+        "unit": "scope",
+        "model": "MSO2024B",
+        "firmware": "v1.56",
+        "session_public_id": "s-abc",
+        "reason": "asked for",
+    } | fields
+    return store.save(text, **given)
+
+
+def test_store_round_trip_and_atomic(tmp_path, monkeypatch):
+    store, clock, root = store_at(tmp_path)
+    # Opening the store writes nothing.
+    assert not root.exists()
+    assert store.list("scope") == []
+    first = save(store, reason="before the first change")
+    assert first.id.startswith("s-20251206-")  # the store's clock, in UTC
+    assert len(first.id) == len("s-YYYYMMDD-HHMMSS-abcd")
+    assert first.bytes == len(LEARN)
+    assert first.reason == "before the first change"
+    assert (first.unit, first.model, first.firmware) == ("scope", "MSO2024B", "v1.56")
+    assert first.session_public_id == "s-abc"
+    assert store.get(first.id) == (first, LEARN)
+    # One JSON file a setup, owner-only, in an owner-only folder.
+    path = root / f"{first.id}.json"
+    assert sorted(p.name for p in root.iterdir()) == [path.name]
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    assert json.loads(path.read_text())["text"] == LEARN
+
+    clock.sleep(5)
+    second = save(store, "*RST;:CH2:SCA 1.0", session_public_id=None)
+    clock.sleep(5)
+    other = save(store, unit="scope2")
+    # Newest first, the unit's own.
+    assert store.list("scope") == [second, first]
+    assert store.list("scope2") == [other]
+    assert second.session_public_id is None
+
+    # A crash between the write and the rename leaves no half file: the reader
+    # sees the setups as they were.
+    class Crash(BaseException):
+        pass
+
+    def crash(src, dst):
+        raise Crash
+
+    monkeypatch.setattr(stores.os, "replace", crash)
+    clock.sleep(5)
+    with pytest.raises(Crash):
+        save(store, "*RST;:CH3:SCA 2.0")
+    monkeypatch.undo()
+    assert store.list("scope") == [second, first]
+    assert store.get(first.id) == (first, LEARN)
+
+    # A failure there removes the temporary file too.
+    def full(src, dst):
+        raise OSError(28, "full")
+
+    monkeypatch.setattr(stores.os, "replace", full)
+    with pytest.raises(OSError, match="full"):
+        save(store, "*RST;:CH4:SCA 2.0")
+    monkeypatch.undo()
+    names = [p.name for p in root.iterdir() if not p.name.startswith(".")]
+    assert sorted(names) == sorted(f"{r.id}.json" for r in (first, second, other))
+
+
+def test_store_refuses_what_isnt_a_setup(tmp_path):
+    store, _, root = store_at(tmp_path)
+    for text in ("", "   ", None):
+        with pytest.raises(SetupRefused, match="empty"):
+            save(store, text)
+    with pytest.raises(SetupRefused, match="reason"):
+        save(store, reason="because")
+    assert not root.exists()
+    for setup_id in ("../x", "s-1", "c-20251206-000000-abcd"):
+        with pytest.raises(SetupRefused, match="isn't a setup ID"):
+            store.get(setup_id)
+    with pytest.raises(SetupRefused, match="no setup"):
+        store.get("s-20251206-000000-abcd")
+    # A damaged file is refused by itself and left out of the list.
+    kept = save(store)
+    damaged = root / "s-20251206-000001-abcd.json"
+    damaged.write_text("{")
+    misnamed = root / "s-20251206-000002-abcd.json"
+    misnamed.write_text((root / f"{kept.id}.json").read_text())
+    with pytest.raises(SetupRefused, match="can't read"):
+        store.get("s-20251206-000001-abcd")
+    with pytest.raises(SetupRefused, match="another ID"):
+        store.get("s-20251206-000002-abcd")
+    assert store.list("scope") == [kept]
+
+
+# --- The sequence wrapper and the save, on the rig --------------------------------
+
+
+def rig(tmp_path, **options):
+    return scope_rig(FAMILY, make_sim, tmp_path, **options)
+
+
+async def test_every_sequence_starts_with_header_off(tmp_path):
+    async with rig(tmp_path) as r:
+        for writes in (False, True):
+            start = len(r.received)
+            await r.in_sequence(
+                lambda ctx: FAMILY.running(r.driver, ctx), writes=writes
+            )
+            assert r.received[start:] == [
+                HEADER_OFF,
+                "ACQuire:STATE?",
+                "*ESR?",
+                "ALLEv?",
+            ]
+        # And before a hook that writes.
+        await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
+        assert r.traffic[0] == HEADER_OFF
+        assert r.sent[0] != HEADER_OFF
+
+
+async def test_the_arm_permit_stands_for_its_sequence_only(tmp_path):
+    async with rig(tmp_path) as r:
+        seen = []
+
+        def look(ctx):
+            seen.append(r.driver.arm_permit)
+
+        for permit in ("cancel", "fetch", "screenshot", "cleanup", None):
+            await r.run(
+                lambda ctx, p=permit: r.driver.in_sequence(
+                    ctx, look, writes=True, arm_permit=p
+                )
+            )
+            assert r.driver.arm_permit is None
+        assert seen == ["cancel", "fetch", "screenshot", "cleanup", None]
+
+        def fails(ctx):
+            raise ToolError("the body failed")
+
+        with pytest.raises(ToolError, match="the body failed"):
+            await r.run(
+                lambda ctx: r.driver.in_sequence(
+                    ctx, fails, writes=True, arm_permit="fetch"
+                )
+            )
+        assert r.driver.arm_permit is None
+        with pytest.raises(ValueError, match="arm permit"):
+            await r.run(
+                lambda ctx: r.driver.in_sequence(
+                    ctx, look, writes=True, arm_permit="everything"
+                )
+            )
+
+
+async def test_a_new_epoch_saves_before_the_first_write_and_only_then(tmp_path):
+    async with rig(tmp_path) as r:
+        r.epoch = 1
+        await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
+        assert r.sent[0] == SAVE
+        assert writes_in(r.sent)[0].startswith("CH1:SCAle ")
+        [record] = r.driver.setups.list("scope")
+        assert record.reason == "before the first change"
+        assert r.driver.setups.get(record.id)[1].startswith("*RST")
+        assert r.driver.saved_epoch == {"scope": 1}
+        # The same epoch: no second save.
+        await r.call("channel_set", "CH1", ChannelChange(volts_per_div=1.0))
+        assert SAVE not in r.sent
+        assert len(r.driver.setups.list("scope")) == 1
+        # Epoch 0 (no lease, as before any) never saves.
+        async with rig(tmp_path) as fresh:
+            await fresh.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
+            assert SAVE not in fresh.traffic
+            assert fresh.driver.setups.list("scope") == []
+
+
+async def test_a_cleanup_sequence_saves_nothing_after_the_epoch_changed(tmp_path):
+    # Task 22's clean-up at lease end sends ACQuire:STATE STOP and the trigger mode
+    # write, nothing else (the scope oracle's rule 6): no SET?, though the epoch
+    # changed, and nothing recorded, so the next lease's first change saves.
+    async with rig(tmp_path) as r:
+        r.epoch = 4
+
+        def cleanup(ctx):
+            r.driver.stop(ctx)
+            r.driver.trigger_set(ctx, TriggerChange(mode="auto"))
+
+        start = len(r.received)
+        await r.run(
+            lambda ctx: r.driver.in_sequence(
+                ctx, cleanup, writes=True, arm_permit="cleanup"
+            )
+        )
+        sent = r.received[start:]
+        assert SAVE not in sent
+        assert writes_in(sent) == [
+            HEADER_OFF,
+            "ACQuire:STATE STOP",
+            "TRIGger:A:MODe AUTO",
+        ]
+        assert r.driver.saved_epoch == {}
+        assert r.driver.setups.list("scope") == []
+        await r.call("run")
+        assert r.sent[0] == SAVE
+
+
+async def test_the_first_waveform_read_in_a_new_lease_saves_before_its_data_writes(
+    tmp_path,
+):
+    # waveform_read writes the DATa settings inside a read (Task 14's review).
+    from scope.conformance import _a_record
+
+    async with rig(tmp_path) as r:
+        await _a_record(r, "CH1")
+        r.epoch = 2
+        await r.call("waveform_read", "CH1", width=1)
+        first_write = writes_in(r.sent)[0]
+        assert first_write.startswith("DATa:")
+        assert SAVE in r.sent
+        assert r.sent.index(SAVE) < r.sent.index(first_write)
+        # Not before the channel's check: a read refused there saves nothing.
+        assert r.sent.index("SELect:CH1?") < r.sent.index(SAVE)
+        await r.call("waveform_read", "CH1", width=1)
+        assert SAVE not in r.sent
+
+
+async def test_a_hook_refused_before_writing_saves_nothing(tmp_path):
+    async with rig(tmp_path) as r:
+        r.epoch = 3
+        with pytest.raises(ToolError):
+            await r.call("channel_set", "CH1", ChannelChange(probe_type="x"))
+        with pytest.raises(ToolError):
+            await r.call("channel_set", "CH9", ChannelChange(volts_per_div=1.0))
+        await r.call("channel_get", "CH1")
+        assert SAVE not in r.received
+        assert r.driver.setups.list("scope") == []
+
+
+async def test_a_save_that_fails_refuses_the_write(tmp_path):
+    async with rig(tmp_path) as r:
+        r.epoch = 1
+        # The store's folder can't be made: a file stands where it would go.
+        r.state_dir.mkdir()
+        (r.state_dir / "scope").write_text("not a folder")
+        with pytest.raises(ToolError, match="nothing was changed"):
+            await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
+        assert r.sent == [SAVE]
+        assert r.driver.saved_epoch == {}
+
+
+# --- The save and the tools, in a simulated App --------------------------------------
+
+
+async def noop_progress(progress, total, message) -> None:
+    return None
+
+
+def call_for(app, session) -> CallContext:
+    return CallContext(
+        session=session,
+        app=app,
+        authority=Authority(session.token, session.label, "none"),
+        report_progress=noop_progress,
+    )
+
+
+def commands(sim: SimMSO2000) -> list[str]:
+    return [e.detail["text"] for e in sim.log if e.kind == "command"]
+
+
+@asynccontextmanager
+async def scope_app(tmp_path):
+    clock = FakeClock()
+    sim = SimMSO2000(serial=SERIAL, clock=clock.monotonic)
+    app = App(
+        BenchConfig(units={"scope": scope_unit(FAMILY)}, state_dir=tmp_path),
+        simulate=True,
+        sims={"scope": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    session = srv.new_session()
+    reset = srv.current_session.set(session)
+    try:
+        async with srv.running(app, session):
+            await srv.settle(app)
+            yield app, sim, session, clock
+    finally:
+        srv.current_session.reset(reset)
+
+
+async def write(app, session, fn: Callable, *, writes: bool = True) -> Any:
+    driver = app.drivers["scope"]
+    return await driver.sequence_call(
+        call_for(app, session),
+        lambda ctx: fn(driver, ctx),
+        label="test",
+        deadline_s=60.0,
+        writes=writes,
+    )
+
+
+def scale(volts: float) -> Callable:
+    return lambda driver, ctx: driver.channel_set(
+        ctx, "CH1", ChannelChange(volts_per_div=volts)
+    )
+
+
+def saved(app) -> list[SetupRecord]:
+    return app.drivers["scope"].setups.list("scope")
+
+
+async def test_first_write_in_a_lease_saves_first(tmp_path):
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        start = len(commands(sim))
+        await write(app, session, scale(0.5))
+        log = commands(sim)[start:]
+        assert log[0] == HEADER_OFF
+        assert writes_in(log)[0] == HEADER_OFF
+        assert writes_in(log)[1].startswith("CH1:SCAle ")
+        assert log.index(SAVE) < first(log, "CH1:SCAle ")
+        [record] = saved(app)
+        assert record.reason == "before the first change"
+        assert record.session_public_id == public_id(session.token)
+        assert (record.model, record.firmware) == ("MSO2024B", "v1.56")
+        root = tmp_path / "scope" / "scope" / "setups"
+        assert (root / f"{record.id}.json").is_file()
+        assert app.leases.holds_lease("scope", session.token)
+
+
+async def test_second_write_in_the_same_lease_doesnt_save(tmp_path):
+    async with scope_app(tmp_path) as (app, sim, session, clock):
+        await write(app, session, scale(0.5))
+        start = len(commands(sim))
+        clock.sleep(60.0)  # within the 3-minute automatic lease
+        await write(app, session, scale(1.0))
+        assert SAVE not in commands(sim)[start:]
+        assert len(saved(app)) == 1
+
+
+async def test_new_lease_after_expiry_saves_again(tmp_path):
+    async with scope_app(tmp_path) as (app, sim, session, clock):
+        await write(app, session, scale(0.5))
+        clock.sleep(3 * 60.0 + 1.0)  # past the automatic lease
+        assert not app.leases.holds_lease("scope", session.token)
+        start = len(commands(sim))
+        await write(app, session, scale(1.0))
+        log = commands(sim)[start:]
+        assert log.index(SAVE) < first(log, "CH1:SCAle ")
+        assert [r.reason for r in saved(app)] == ["before the first change"] * 2
+
+
+async def test_reserve_then_first_write_saves(tmp_path):
+    async with scope_app(tmp_path) as (app, sim, session, clock):
+        async with srv.connected(app, "legacy", session) as client:
+            reserved = await client.call_tool(
+                "bench_reserve",
+                {"units": ["scope"], "minutes": 10, "purpose": "a test", "label": "t"},
+            )
+        assert not reserved.is_error, srv.text(reserved)
+        assert saved(app) == []  # a reservation reads nothing
+        start = len(commands(sim))
+        await write(app, session, scale(0.5))
+        log = commands(sim)[start:]
+        assert log.index(SAVE) < first(log, "CH1:SCAle ")
+        # Later writes in the reservation, past the automatic lease's 3 minutes,
+        # keep its number: no second save.
+        clock.sleep(5 * 60.0)
+        start = len(commands(sim))
+        await write(app, session, scale(1.0))
+        assert SAVE not in commands(sim)[start:]
+        assert len(saved(app)) == 1
+
+
+async def test_direct_set_saves_first_in_lease(tmp_path):
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        start = len(commands(sim))
+        async with srv.connected(app, "legacy", session) as client:
+            result = await client.call_tool(
+                "command_set", {"unit": "scope", "command": "CH1:SCAle 0.5"}
+            )
+        assert not result.is_error, srv.text(result)
+        log = commands(sim)[start:]
+        assert log.index(SAVE) < first(log, "CH1:SCAle ")
+        [record] = saved(app)
+        assert record.reason == "before the first change"
+        assert record.session_public_id == public_id(session.token)
+
+
+async def test_a_call_that_writes_nothing_saves_nothing(tmp_path):
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        start = len(commands(sim))
+        # A writing sequence whose body only reads, and one refused before it
+        # writes: neither saves.
+        await write(app, session, lambda d, ctx: d.channel_get(ctx, "CH1"))
+        with pytest.raises(ToolError):
+            await write(
+                app,
+                session,
+                lambda d, ctx: d.channel_set(ctx, "CH1", ChannelChange(probe_type="x")),
+            )
+        assert SAVE not in commands(sim)[start:]
+        assert saved(app) == []
+
+
+async def test_header_off_takes_no_lease(tmp_path):
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        for writes in (False, True):
+            start = len(commands(sim))
+            await write(app, session, lambda d, ctx: d.running(ctx), writes=writes)
+            assert commands(sim)[start] == HEADER_OFF
+            assert not app.leases.is_held("scope")
+            assert not app.leases.holds_lease("scope", session.token)
+
+
+async def test_setup_save_tool_marks_not_read_only(tmp_path):
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        snapshot = app.registry.get("scope_setup_snapshot")
+        listing = app.registry.get("scope_setup_list")
+        assert snapshot.effect is Effect.PASSIVE and not snapshot.marked
+        assert snapshot.read_only is False
+        assert snapshot.targets(snapshot.input_model()) == []
+        assert listing.effect is Effect.PASSIVE and listing.read_only is True
+        async with srv.connected(app, "legacy", session) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            assert tools["scope_setup_snapshot"].annotations.read_only_hint is False
+            assert tools["scope_setup_list"].annotations.read_only_hint is True
+            assert not (tools["scope_setup_snapshot"].meta or {}).get(srv.REQUIRES)
+            start = len(commands(sim))
+            result = await client.call_tool("scope_setup_snapshot", {})
+            assert not result.is_error, srv.text(result)
+            log = commands(sim)[start:]
+            listed = await client.call_tool("scope_setup_list", {})
+        # It reads the setup and keeps it, "asked for", writing nothing to the
+        # scope and taking no lease.
+        assert log[:2] == [HEADER_OFF, SAVE]
+        assert writes_in(log) == [HEADER_OFF]
+        assert not app.leases.is_held("scope")
+        setup = result.structured_content["setup"]
+        assert setup["reason"] == "asked for"
+        assert setup["session_public_id"] == public_id(session.token)
+        record, text = app.drivers["scope"].setups.get(setup["id"])
+        assert setup == {k: getattr(record, k) for k in setup}
+        assert text.startswith("*RST")
+        assert [s["id"] for s in listed.structured_content["setups"]] == [setup["id"]]
+        assert listed.structured_content["unit"] == "scope"
+        # A snapshot doesn't stand for the lease's save: the first change still
+        # saves before it.
+        await write(app, session, scale(0.5))
+        assert [r.reason for r in saved(app)] == [
+            "before the first change",
+            "asked for",
+        ]
+
+
+async def test_read_only_override_refused_for_non_passive():
+    class In(ToolInput):
+        pass
+
+    for effect in (Effect.CONFIGURE, Effect.ENERGIZE, Effect.DESTRUCTIVE):
+        for read_only in (False, True):
+            with pytest.raises(ValueError, match="read_only"):
+                tool(name="x", title="X", effect=effect, read_only=read_only)
+    # On a PASSIVE tool only False is taken: True is what the effect already says.
+    with pytest.raises(ValueError, match="read_only"):
+        tool(name="x", title="X", effect=Effect.PASSIVE, read_only=True)
+    with pytest.raises(ValueError, match="read_only"):
+        tool(name="x", title="X", effect=Effect.PASSIVE, read_only="no")
+    tool(name="x", title="X", effect=Effect.PASSIVE, read_only=False)
+
+    async def handler(call, args):
+        return ToolResult()
+
+    def spec(effect, read_only) -> ToolSpec:
+        return ToolSpec(
+            name="scope_x",
+            title="X",
+            description="X.",
+            input_model=In,
+            output_model=ToolResult,
+            effect=effect,
+            read_only=read_only,
+            always_load=False,
+            handler=handler,
+            unit="scope",
+            targets=lambda args: [],
+        )
+
+    for effect in (Effect.CONFIGURE, Effect.ENERGIZE, Effect.DESTRUCTIVE):
+        with pytest.raises(ValueError, match="only PASSIVE tools are read-only"):
+            spec(effect, True)
+        assert spec(effect, False).read_only is False
+    assert spec(Effect.PASSIVE, True).read_only is True
+    assert spec(Effect.PASSIVE, False).read_only is False
+    with pytest.raises(TypeError, match="read_only"):
+        spec(Effect.PASSIVE, 1)
+
+
+async def test_the_setup_tools_list_newest_first(tmp_path):
+    async with scope_app(tmp_path) as (app, _sim, session, clock):
+        driver = app.drivers["scope"]
+        call = call_for(app, session)
+        first = await driver.setup_snapshot(call, SetupSnapshotArgs())
+        clock.sleep(2.0)
+        second = await driver.setup_snapshot(call, SetupSnapshotArgs())
+        listed = await driver.setup_list(call, SetupListArgs())
+        assert [s.id for s in listed.setups] == [second.setup.id, first.setup.id]
+
+
+class NoSetups(TekMSO2000Family):
+    """The family with its setup flag off: nothing to keep."""
+
+    capabilities = dataclasses.replace(
+        TekMSO2000Family.capabilities, supports_setups=False
+    )
+
+
+async def test_a_family_without_setups_keeps_none(tmp_path):
+    async with scope_rig(NoSetups, make_sim, tmp_path) as r:
+        r.epoch = 1
+        await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
+        assert SAVE not in r.traffic
+        assert r.driver.saved_epoch == {}
+        with pytest.raises(ToolError, match="can't read its setup"):
+            await r.driver.setup_snapshot(None, SetupSnapshotArgs())
+        assert SAVE not in r.received

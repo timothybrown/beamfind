@@ -349,8 +349,12 @@ class CallContext:
 class ToolSpec:
     """A tool as the server registers it.
 
-    Frozen: a tool's effect is static. ``read_only`` must be ``effect is PASSIVE``,
-    and ``marked`` follows from the effect, so neither can disagree with it.
+    Frozen: a tool's effect is static. ``read_only`` (``readOnlyHint``) is False
+    for every tool that isn't PASSIVE, and True for a PASSIVE one unless it writes
+    Beamfind's own store (``@tool``'s ``read_only=False``, such as
+    scope_setup_snapshot): it changes nothing on the bench, so it still writes no
+    unit and takes no lease. ``marked`` follows from the effect, so it can't
+    disagree with it.
     ``targets`` gives the units a call writes, so the server can check their leases.
     ``on_invalid``, if set, runs when the server's argument validation refuses a call
     (the handler never runs), with the caller's session, and returns a sentence the
@@ -410,10 +414,13 @@ class ToolSpec:
             raise TypeError(f"{name}: effect must be an Effect, not {self.effect!r}")
         if self.effect is Effect.FORBIDDEN:
             raise ValueError(f"{name}: a FORBIDDEN tool is never offered")
-        passive = self.effect is Effect.PASSIVE
-        if self.read_only is not passive:
+        if type(self.read_only) is not bool:
+            raise TypeError(
+                f"{name}: read_only must be True or False, not {self.read_only!r}"
+            )
+        if self.read_only and self.effect is not Effect.PASSIVE:
             raise ValueError(
-                f"{name}: read_only must be {passive}, since its effect is"
+                f"{name}: read_only must be False, since its effect is"
                 f" {self.effect.name}: only PASSIVE tools are read-only"
             )
         if type(self.always_load) is not bool:
@@ -443,6 +450,7 @@ class _Declaration:
     effect: Effect
     always_load: bool
     fn: FunctionType
+    read_only: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -455,7 +463,12 @@ class _Tool:
 
 
 def tool[F: Callable[..., Awaitable[Any]]](
-    *, name: str, title: str, effect: Effect, always_load: bool = False
+    *,
+    name: str,
+    title: str,
+    effect: Effect,
+    always_load: bool = False,
+    read_only: bool | None = None,
 ) -> Callable[[F], F]:
     """Declare a driver method as a tool:
     ``async def x(self, call: CallContext, args: In) -> Out``.
@@ -465,6 +478,13 @@ def tool[F: Callable[..., Awaitable[Any]]](
     ToolResult) are resolved with ``typing.get_type_hints`` when the driver is
     checked, so postponed annotations work. ``effect`` is the tool's effect class, for
     good: it is the only place the tool's effect comes from.
+
+    ``read_only`` is left out (None) for every tool but one kind: a PASSIVE tool
+    that writes Beamfind's own store, such as scope_setup_snapshot, gives False, so
+    its ``readOnlyHint`` is false. It changes nothing on the bench, so it is still
+    PASSIVE: unmarked, writing no unit and taking no lease. Anything else given is
+    refused (a tool that isn't PASSIVE is never read-only, and the effect already
+    says so).
     """
     if (
         not isinstance(name, str)
@@ -484,6 +504,14 @@ def tool[F: Callable[..., Awaitable[Any]]](
     if type(always_load) is not bool:
         raise TypeError(
             f"tool {name}: always_load must be True or False, not {always_load!r}"
+        )
+    if read_only is not None and (
+        read_only is not False or effect is not Effect.PASSIVE
+    ):
+        raise ValueError(
+            f"tool {name}: read_only may only be False, and only on a PASSIVE tool"
+            f" that writes Beamfind's own store, not {read_only!r} on a"
+            f" {effect.name} tool; otherwise it follows from the effect"
         )
 
     def declare(fn: F) -> F:
@@ -507,7 +535,7 @@ def tool[F: Callable[..., Awaitable[Any]]](
         setattr(
             fn,
             _MARK,
-            _Declaration(name, title, description, effect, always_load, fn),
+            _Declaration(name, title, description, effect, always_load, fn, read_only),
         )
         return fn
 
@@ -935,7 +963,8 @@ class Driver:
         """This unit's tools, named ``<unit>_<tool>``, sorted by name. Each tool's
         handler is its declared method, bound to this driver; it checks the argument
         and the result are its models'. A PASSIVE tool writes no unit; any other
-        writes this one."""
+        writes this one. A tool is read-only when PASSIVE, unless declared
+        ``read_only=False`` (it writes Beamfind's own store)."""
         if unit_name != self.unit.name:
             raise ValueError(
                 f"the {self.model} driver for {self.unit.name} can't give tools for"
@@ -953,7 +982,7 @@ class Driver:
                     input_model=found.input_model,
                     output_model=found.output_model,
                     effect=declared.effect,
-                    read_only=passive,
+                    read_only=passive and declared.read_only is not False,
                     always_load=declared.always_load,
                     handler=_bind(self, f"{unit_name}_{declared.name}", found),
                     unit=unit_name,

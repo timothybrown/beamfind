@@ -40,6 +40,11 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   absent raises ``Unsupported`` having sent nothing; one whose flag says it's there
   answers. The setup hooks and ``screen_image`` are staged for later tasks:
   ``setups`` and ``screen_image`` skip while they still raise ``Unsupported``.
+- ``writing_hooks_save_first``: each hook that writes the scope's settings keeps
+  the setup first (the class's ``before_first_write``): in a new lease epoch, the
+  setup read (``setup_text``'s messages) comes before the hook's first write and
+  the store keeps one setup more; in the same epoch it isn't read again. A family
+  without setups has nothing to keep.
 - ``arm_single_then_running_turns_false``: a Single, forced once the trigger is
   ready where the family needs that, ends: ``running`` turns False, the counter
   (if any) counts it, and ``trigger_state`` reads only ``TriggerState`` values.
@@ -141,8 +146,9 @@ import pytest
 from conftest import FakeClock, make_unit_config
 
 from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import render
 from beamfind.config import UnitConfig
-from beamfind.instruments.base import ToolError
+from beamfind.instruments.base import DriverServices, ToolError
 from beamfind.journal import Journal
 from beamfind.scope.driver import ScopeDriver, Unsupported
 from beamfind.scope.types import (
@@ -302,7 +308,13 @@ class DeviceTap:
 class ScopeRig:
     """A started worker running ``family`` against its simulated device (behind a
     ``DeviceTap``) on a fake clock. Hooks run inside sequences (``run``, ``call``);
-    ``received`` is every message the device was sent."""
+    ``received`` is every message the device was sent.
+
+    The driver has its services (``DriverServices``), with fakes but for the
+    worker's background schedule: its state directory is under the rig's
+    folder, and ``epoch`` is the unit's lease epoch as ``lease_epoch`` gives it
+    (0, no lease, unless a test sets it; ``before_first_write`` saves when it
+    changes)."""
 
     def __init__(
         self,
@@ -333,6 +345,16 @@ class ScopeRig:
         self.driver = family(self.unit, sleep=self._driver_sleep)
         self.catalog = load_catalog(family.catalog_path())
         self.journal = Journal(journal_dir)
+        self.state_dir = journal_dir / "state"
+        self.epoch = 0
+        # What the class's sequence wrapper (``in_sequence``) sends before a hook:
+        # HEADer OFF, rendered from the family's catalog, where replies carry
+        # headers.
+        self.sequence_start: list[str] = (
+            [render(self.catalog.entry("header").set, {"state": "OFF"})]
+            if family.capabilities.header_mode == "off_command"
+            else []
+        )
         self.worker = InstrumentWorker(
             self.unit,
             self.driver,
@@ -347,6 +369,20 @@ class ScopeRig:
             sleep=self.clock.sleep,
             kernel_log=lambda usb_path, since: [],  # never the real journalctl
             wall=self.clock.wall,
+        )
+        self.driver.attach(
+            DriverServices(
+                wall=self.clock.wall,
+                state_dir=self.state_dir,
+                holds_lease=lambda unit, session: True,
+                lease_epoch=lambda unit: self.epoch,
+                stimulus_snapshot=lambda session, unit, since_wall: ([], None),
+                last_write_elsewhere=lambda session, unit, since_wall: None,
+                running_elsewhere=lambda session, unit: [],
+                schedule_background=self.worker.schedule_background,
+                cancel_background=self.worker.cancel_background,
+                background_scheduled=self.worker.background_scheduled,
+            )
         )
 
     def _driver_sleep(self, seconds: float) -> None:
@@ -403,12 +439,26 @@ class ScopeRig:
             priority=priority,
         )
 
+    async def in_sequence[T](
+        self, fn: Callable[[Any], T], *, writes: bool = True, **options: Any
+    ) -> T:
+        """``fn`` in a sequence of its own, inside the class's sequence wrapper
+        (``ScopeDriver.in_sequence``), as every scope tool runs: HEADer OFF first
+        (``sequence_start``), the body framed as a write sequence when
+        ``writes``. ``options`` go to ``run``."""
+        return await self.run(
+            lambda ctx: self.driver.in_sequence(ctx, fn, writes=writes),
+            writes=writes,
+            **options,
+        )
+
     async def call(self, hook: str, *args: Any, **kwargs: Any) -> Any:
-        """``hook`` on the driver, in a sequence of its own. ``sent`` is then the
-        messages the hook sent, whether it returned or raised: the worker's own
-        before and after it (opening, identity, on_connect and the error read at
-        the item's end) don't count. ``traffic`` is every message of the call,
-        those included."""
+        """``hook`` on the driver, in a sequence of its own inside the class's
+        sequence wrapper (``in_sequence``). ``sent`` is then the messages the hook
+        sent, whether it returned or raised: the worker's own before and after it
+        (opening, identity, on_connect and the error read at the item's end) and
+        the wrapper's (``sequence_start``) don't count. ``traffic`` is every
+        message of the call, those included."""
 
         def sequence(ctx) -> Any:
             mark = len(self.received)
@@ -422,7 +472,7 @@ class ScopeRig:
         self.sent = []
         start = len(self.received)
         try:
-            return await self.run(sequence)
+            return await self.in_sequence(sequence)
         finally:
             self.traffic = self.received[start:]
 
@@ -439,7 +489,7 @@ class ScopeRig:
                 self.in_hook = False
             return value, self.received[mark:]
 
-        return await self.run(sequence)
+        return await self.in_sequence(sequence)
 
     async def writes(self, hook: str, *args: Any) -> tuple[Any, list[str]]:
         """``hook``'s result and the writes it sent: its messages that aren't
@@ -456,7 +506,7 @@ class ScopeRig:
                 getattr(self.driver, hook)(ctx, *args)
             return self.received[mark:]
 
-        return await self.run(sequence)
+        return await self.in_sequence(sequence)
 
     async def stop(self) -> None:
         await self.worker.stop(drain_s=WAIT_S)
@@ -662,10 +712,59 @@ async def check_setups(family, make_sim, tmp_path, **_) -> None:
             return
         try:
             text = await rig.call("setup_text")
+            check = rig.driver.learn_check(text)
         except Unsupported:
             pytest.skip("the setup hooks are staged for a later task")
-        check = rig.driver.learn_check(text)
         assert check.ok, check.problem
+
+
+# Each hook that writes the scope's settings, with arguments every family takes.
+def _writing_hooks(ch: str) -> list[tuple[str, tuple]]:
+    return [
+        ("channel_set", (ch, ChannelChange(volts_per_div=0.5))),
+        ("timebase_set", (TimebaseChange(seconds_per_div=1e-3),)),
+        ("trigger_set", (TriggerChange(mode="normal"),)),
+        ("acquisition_set", (AcquisitionChange(mode="sample"),)),
+        ("run", ()),
+        ("stop", ()),
+        ("arm_single", ()),
+        ("force_trigger", ()),
+    ]
+
+
+def _find(messages: list[str], run: list[str]) -> int | None:
+    """Where ``run`` first comes, whole and in order, in ``messages``."""
+    for i in range(len(messages) - len(run) + 1):
+        if messages[i : i + len(run)] == run:
+            return i
+    return None
+
+
+async def check_writing_hooks_save_first(family, make_sim, tmp_path, **_) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        if not family.supports("setup_text"):
+            return
+        _, reading = await rig.counted("setup_text")
+        assert reading, "setup_text sent nothing"
+        store = rig.driver.setups
+        for hook, args in _writing_hooks(channels(rig)[0]):
+            rig.epoch += 1
+            kept = len(store.list(rig.unit.name))
+            await rig.call(hook, *args)
+            sent = rig.sent
+            writes = [i for i, message in enumerate(sent) if "?" not in message]
+            assert writes, f"{hook} wrote nothing: {sent}"
+            at = _find(sent, reading)
+            assert at is not None and at + len(reading) <= writes[0], (
+                f"{hook} wrote {sent[writes[0]]!r} before keeping the setup: {sent}"
+            )
+            assert len(store.list(rig.unit.name)) == kept + 1, (
+                f"{hook} read the setup but didn't keep it"
+            )
+            await rig.call(hook, *args)
+            assert _find(rig.sent, reading) is None, (
+                f"{hook} kept the setup again in the same lease: {rig.sent}"
+            )
 
 
 async def check_screen_image(family, make_sim, tmp_path, **_) -> None:
@@ -713,7 +812,7 @@ async def check_arm_single_then_running_turns_false(
             states.append(driver.trigger_state(ctx))
             return states, running, counted
 
-        states, running, counted = await rig.run(single)
+        states, running, counted = await rig.in_sequence(single)
         assert running is False, "the Single never ended"
         assert set(states) <= set(TRIGGER_STATES), states
         if family.supports("acquisition_counter"):
@@ -801,9 +900,11 @@ async def check_waveform_read_preconditions(
         with pytest.raises(ToolError):
             await rig.call("waveform_read", beyond, width=1)
         assert rig.sent == [], "nothing is sent for a channel it lacks"
-        # The whole call: nothing but the family's error read after it.
-        assert rig.traffic == [*error_read], (
-            f"the call sent {rig.traffic}, not only the error read {error_read}"
+        # The whole call: nothing but the sequence's start and the family's error
+        # read after it.
+        assert rig.traffic == [*rig.sequence_start, *error_read], (
+            f"the call sent {rig.traffic}, not only {rig.sequence_start} and the"
+            f" error read {error_read}"
         )
         # Width 3 with the channel on and a record to read, so nothing else
         # refuses it.
@@ -837,15 +938,16 @@ async def _check_the_channel_going_off(
     await rig.call("waveform_read", ch, width=1)
     sent = rig.sent
     traffic = rig.traffic
-    assert traffic == [*sent, *error_read], (
-        f"the call sent {traffic}, not the hook's {sent} and then the error read"
-        f" {error_read}"
+    assert traffic == [*rig.sequence_start, *sent, *error_read], (
+        f"the call sent {traffic}, not {rig.sequence_start}, the hook's {sent} and"
+        f" then the error read {error_read}"
     )
     for k, message in enumerate(sent[:-1]):
         if message in on_check:
             continue
         await _a_record(rig, ch)
-        start = len(rig.received)
+        # Where the hook's own messages start, after the sequence's.
+        start = len(rig.received) + len(rig.sequence_start)
 
         def before(text: str, k: int = k, start: int = start) -> None:
             if len(rig.received) - start - 1 == k + 1:
@@ -887,7 +989,7 @@ async def _a_record(rig: ScopeRig, ch: str) -> None:
             rig.clock.sleep(0.05)
         return running
 
-    assert await rig.run(single) is False
+    assert await rig.in_sequence(single) is False
 
 
 async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -> None:
@@ -1091,6 +1193,7 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "setters_return_the_readback": check_setters_return_the_readback,
     "optional_hooks_follow_their_flags": check_optional_hooks_follow_their_flags,
     "setups": check_setups,
+    "writing_hooks_save_first": check_writing_hooks_save_first,
     "screen_image": check_screen_image,
     "arm_single_then_running_turns_false": check_arm_single_then_running_turns_false,
     "run_and_stop_take_effect": check_run_and_stop_take_effect,
