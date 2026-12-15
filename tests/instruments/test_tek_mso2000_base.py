@@ -322,12 +322,34 @@ def test_collect_errors_parses_the_queue():
         "420 Query UNTERMINATED",
     ]
     assert ctx.sent == ["common.esr", "events.all"]
-    # The empty queue (bench 2026-12-13), and the pending-events answer, give none.
-    for empty in (
-        '0,"No events to report - queue empty"',
-        '1,"No events to report - new events pending *ESR?"',
-    ):
-        assert d.collect_errors(FakeCtx({"common.esr": "0", "events.all": empty})) == []
+    # The empty queue (bench 2026-12-13) gives none.
+    empty = '0,"No events to report - queue empty"'
+    assert d.collect_errors(FakeCtx({"common.esr": "0", "events.all": empty})) == []
+
+
+def test_a_pending_event_is_noted_not_dropped():
+    # Code 1: an event came after *ESR? read the register, so ALLEv? can't give it
+    # yet (Prog p. 3-5; the sim's spelling). It isn't "no events": a note says one
+    # is pending.
+    pending = '1,"No events to report - new events pending *ESR?"'
+    ctx = FakeCtx({"common.esr": "0", "events.all": pending})
+    [note] = FAMILY(scope_unit(FAMILY)).collect_errors(ctx)
+    assert "pending" in note and "next call" in note
+
+
+async def test_an_event_between_the_two_reads_is_reported_as_pending(tmp_path):
+    async with rig(tmp_path) as r:
+        # A message the scope refuses arrives between *ESR? and ALLEv?: its event
+        # is queued after *ESR? summarized the register.
+        r.tap.before = lambda text: (
+            r.sim.handle(b"NOTACOMMAND\n") if text == "ALLEv?" else None
+        )
+        first = await r.run(lambda ctx: SimpleNamespace(notes=[]), writes=False)
+        r.tap.before = None
+        assert any("pending" in note for note in first.notes), first.notes
+        # The next call's read reports it.
+        second = await r.run(lambda ctx: SimpleNamespace(notes=[]), writes=False)
+        assert any(note.startswith("113 ") for note in second.notes), second.notes
 
 
 @pytest.mark.parametrize(

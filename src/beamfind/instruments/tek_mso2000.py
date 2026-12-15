@@ -556,8 +556,10 @@ class TekMSO2000Family(ScopeDriver):
     def read_errors(self, ctx: SequenceContext) -> list[str]:
         """``*ESR?`` (which moves the events it summarizes to the queue), then
         ``ALLEv?``, which reads and empties the queue as ``code,"text"`` pairs
-        (Prog 2-67, 2-147), each given as ``"<code> <text>"``. Code 0 or 1 is no
-        event. A reply in neither form is never taken for no errors: it is a reply
+        (Prog 2-67, 2-147), each given as ``"<code> <text>"``. Code 0 is no event;
+        code 1 says events came after ``*ESR?`` read the register, which ALLEv?
+        can't give until the next ``*ESR?`` (Prog p. 3-5), so a note says so and
+        the next call's read reports them. A reply in neither form is never taken for no errors: it is a reply
         the driver can't parse, so ``ctx.poison`` (Global Constraints): nothing
         more is sent on the connection, ALLEv? after a bad ``*ESR?`` included."""
         esr = ctx.query("common.esr")
@@ -570,7 +572,17 @@ class TekMSO2000Family(ScopeDriver):
                 f"ALLEv? read {reply.strip()!r}, not the event queue's"
                 ' code,"text" pairs'
             )
-        return [f"{code} {text}" for code, text in events if code not in (0, 1)]
+        found = []
+        for code, text in events:
+            if code == 1:
+                found.append(
+                    f"an event came after *ESR? read the scope's event register, so"
+                    f" ALLEv? couldn't give it yet ({code} {text}); the next call's"
+                    " error read reports it"
+                )
+            elif code != 0:
+                found.append(f"{code} {text}")
+        return found
 
     def panel_lock_state(self, ctx: SequenceContext) -> PanelLock:
         return _word(ctx.query("lock"), _LOCKS) or "unknown"
