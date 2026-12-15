@@ -358,7 +358,9 @@ def authorize(device: UsbDevice, *, sysfs_root: Path = Path("/sys")) -> None:
 
 class UsbAccess(Protocol):
     """The worker's access to its unit's USB device: ``SysfsUsb`` on the lab
-    machine, or a simulated device's own in simulate mode (``beamfind.sim.usb``)."""
+    machine, or a simulated device's own in simulate mode (``beamfind.sim.usb``).
+    A simulated one has ``simulated = True``: the worker then leaves a
+    re-authorization an earlier run left half done for the real service."""
 
     def find(
         self, vid: str, pids: Iterable[str], usb_serial: str

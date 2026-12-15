@@ -9,6 +9,7 @@ re-authorization as a new connection (docs/Instruments.md, 2026-12-13 13:10Z and
 """
 
 import builtins
+import logging
 import os
 import re
 
@@ -20,6 +21,7 @@ from scope.conformance import SERIAL, scope_unit
 from beamfind.app import App
 from beamfind.config import BenchConfig
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.journal import Journal
 from beamfind.kernlog import kernel_lines as real_kernel_lines
 from beamfind.sim import usb as sim_usb
 from beamfind.sim.tek_mso2000 import SimMSO2000
@@ -245,3 +247,40 @@ async def test_a_simulated_scope_gets_the_simulated_usb_link(tmp_path):
         assert supply._usb is None
         assert supply._kernel_log is sim_usb.kernel_lines
         assert supply._kernel_log is not real_kernel_lines
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("usb_path", "devnum"),
+    [("1-8.1", 41), (SIM_USB_PATH, FIRST_DEVNUM)],
+    ids=["real-path", "sim-path"],
+)
+async def test_simulate_mode_leaves_a_pending_reauthorization_alone(
+    tmp_path, caplog, usb_path, devnum
+):
+    """A re-authorization left half done names a real device, maybe still
+    deauthorized: only the real service, with the real sysfs, can finish it. A
+    simulated run on the same state directory leaves its record pending, writes
+    nothing about it to the journal, and says in the log that it left it."""
+    Journal(tmp_path).reauthorize_started(
+        "scope", usb_path=usb_path, vid=VID, pid=PID, serial=SERIAL, devnum=devnum
+    )
+    clock = FakeClock()
+    app = App(
+        BenchConfig(units={"scope": scope_unit(TekMSO2000Family)}, state_dir=tmp_path),
+        simulate=True,
+        sims={"scope": SimMSO2000(serial=SERIAL, clock=clock.monotonic)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    with caplog.at_level(logging.WARNING, logger="beamfind.workers"):
+        async with srv.running(app):
+            await srv.settle(app)
+    pending = Journal(tmp_path).reauthorize_pending("scope")
+    assert pending is not None and pending["usb_path"] == usb_path
+    audit = (tmp_path / "audit.jsonl").read_text()
+    assert "reauthorize_finished" not in audit
+    assert "half done" not in audit  # no notice about it either
+    assert "left it for the real service" in caplog.text

@@ -3492,7 +3492,9 @@ class InstrumentWorker:
         if the device there is still the one journaled and is this unit's. Its end
         is journaled then, so this happens once; but if the 1 couldn't be written,
         or the device couldn't even be read to try, the start stays pending for the
-        next start-up. Without USB access it is left for a run with it."""
+        next start-up. Without USB access it is left for a run with it, and in
+        simulate mode (USB access that says it is ``simulated``) for the real
+        service: nothing is written to the journal about it, only the log."""
         name = self.unit.name
         try:
             pending = self._journal.reauthorize_pending(name)
@@ -3510,6 +3512,17 @@ class InstrumentWorker:
                 "%s: an earlier run left a re-authorization half done; without USB"
                 " access it isn't finished",
                 name,
+            )
+            return
+        if getattr(self._usb, "simulated", False):
+            # The record names a real device, maybe still deauthorized, which only
+            # the real sysfs can authorize: a simulated run leaves it, untouched.
+            log.warning(
+                "%s: an earlier run left a re-authorization of the USB device at %s"
+                " half done; simulate mode left it for the real service, which"
+                " finishes it at its next start-up",
+                name,
+                pending.get("usb_path"),
             )
             return
         device = UsbDevice(

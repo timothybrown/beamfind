@@ -24,7 +24,10 @@ What it models, and how:
   checked: a new connection, on the same USB path and devnum, as the kernel keeps
   them. A device that changed meanwhile is refused, and nothing is re-authorized.
 - **Authorizing** again at start-up (``authorize``) checks the same identity and
-  does nothing more: the simulated device is never left deauthorized.
+  does nothing more: the simulated device is never left deauthorized. The worker
+  doesn't call it: it says it is simulated (``simulated``), so a re-authorization
+  the journal shows half done, which names a real device, is left for the real
+  service.
 - **The kernel log:** a simulated device has none (``kernel_lines``), and a fault's
   report says so.
 
@@ -87,6 +90,10 @@ def kernel_lines(usb_path: str, since_epoch: float) -> list[str]:
 class SimUsb:
     """The worker's USB access (``SysfsUsb``'s calls) for one simulated device. See
     the module docstring."""
+
+    # A simulated device's link: a re-authorization an earlier run left half done
+    # names a real device, so the worker leaves it for the real service.
+    simulated = True
 
     def __init__(
         self,
