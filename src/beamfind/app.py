@@ -98,6 +98,8 @@ _APPROVED_ROUTES = ("prompt", "arming")
 _FIELDS = (("volts", "V"), ("amps", "A"))
 _LIMITS_WRITTEN = "limits-written.json"
 _NO_BENCH_FILE = "this service has no bench file to write"
+# The freeze's reason until the failure is described (which can't fail either).
+_UNFINISHED = "the bench file was replaced, but the change didn't finish in memory"
 type _LimitsRecord = dict[str, dict[str, dict[str, PolicyValue]]]
 
 
@@ -427,17 +429,26 @@ class App:
             raise ToolError(_NO_BENCH_FILE)
         if self.frozen_reason is not None:
             raise ToolError(BENCH_FILE_FROZEN)
-        driver = self.drivers[unit]
-        old = driver.unit
+        old = self.drivers[unit].unit
+        # Set by the writer the moment the rename lands, before any step that can
+        # fail: from then on any failure freezes, whatever it is (a SystemExit
+        # too) and whether or not it arrives as RenamedButUnfinished.
+        renamed: list[bool] = []
         try:
             return self.bench_file.commit(
-                candidate, op_id, publish=partial(self.swap_unit, unit)
+                candidate,
+                op_id,
+                publish=partial(self.swap_unit, unit),
+                replaced=lambda: renamed.append(True),
             )
-        except RenamedButUnfinished as e:
-            # The freeze first, whatever follows: nothing below may skip it. A swap
-            # that refused the candidate has set it already.
+        except BaseException as e:
+            if not renamed and not isinstance(e, RenamedButUnfinished):
+                raise
+            # The freeze first: nothing below may skip it. A swap that refused the
+            # candidate has set it already.
             refused = self.frozen_reason is not None
-            self.frozen_reason = str(e)
+            self.frozen_reason = _UNFINISHED
+            self.frozen_reason = benchfile.describe_error(e)
             if not refused:
                 self._freeze_targets(unit, old, candidate)
             raise
@@ -452,11 +463,10 @@ class App:
         except Exception as e:  # noqa: BLE001 - logged; the running caps stay
             log.warning(
                 "unit %s: the renamed bench file's limits can't be checked against"
-                " the running driver (%s: %s), so its running caps stay the targets"
+                " the running driver (%s), so its running caps stay the targets"
                 " while frozen",
                 unit,
-                type(e).__name__,
-                e,
+                benchfile.describe_error(e),
             )
             return
         self._frozen_limit_units[unit] = old, new
@@ -470,10 +480,11 @@ class App:
                 update={"units": {**self.config.units, unit: unit_config}}
             )
             driver.replace_unit(unit_config)
-        except Exception as e:
+        except BaseException as e:
             # Refused, or the check itself failed, before anything was assigned:
-            # frozen, with the running policies still the cap targets.
-            self.frozen_reason = str(e) or type(e).__name__
+            # frozen first, with the running policies still the cap targets.
+            self.frozen_reason = _UNFINISHED
+            self.frozen_reason = benchfile.describe_error(e)
             raise
         self.config = updated
         worker = self.workers.get(unit)

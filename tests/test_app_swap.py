@@ -1056,3 +1056,130 @@ async def test_startup_fails_loudly_when_a_required_entry_cant_be_synced(
         assert app.journal is None and not app.workers
     finally:
         parent.chmod(0o700)
+
+
+class UnformattableFailure(Exception):
+    """A failure whose message itself can't be formatted."""
+
+    def __str__(self):
+        raise RuntimeError("cannot format post-rename failure")
+
+
+async def configure_is_frozen(app, client, sim):
+    """A configure above the renamed 5 V limit is refused with the restart text
+    and writes no voltage."""
+    mark = len(sim.sent)
+    result = await client.call_tool(
+        "supply_configure", {"channels": {"CH1": {"volts": 6.0}}}
+    )
+    writes = [s.text for s in sim.sent[mark:] if s.text.startswith("VOLTAGE ")]
+    assert result.is_error and RESTART in text(result) and writes == [], (
+        f"frozen_reason={app.frozen_reason!r}, is_error={result.is_error},"
+        f" voltage writes={writes}"
+    )
+
+
+@pytest.mark.parametrize("failure", ["rename notification", "publish validation"])
+async def test_post_rename_failure_with_broken_str_still_freezes(
+    tmp_path, session, monkeypatch, failure
+):
+    """Sol's third re-review: an error whose message can't be formatted, after
+    the rename, still freezes the service."""
+
+    def fail(_):
+        raise UnformattableFailure()
+
+    path = write_bench(tmp_path)
+    app = from_file(
+        path, **({"on_rename": fail} if failure == "rename notification" else {})
+    )
+    sim = app.sims["supply"]
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        candidate = edit_for(app, {"CH1": {"volts": 5.0}})
+        if failure == "publish validation":
+            monkeypatch.setattr(app.drivers["supply"], "validate_unit", fail)
+        with pytest.raises(RenamedButUnfinished):
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", candidate, "broken-error-text"),
+            )
+        assert path.read_bytes() == candidate.text
+        assert app.config.units["supply"].limits["CH1"]["volts"] == 12.0
+        await configure_is_frozen(app, client, sim)
+
+
+async def test_post_rename_driver_system_exit_still_freezes(
+    tmp_path, session, monkeypatch
+):
+    """Sol's third re-review: a BaseException after the rename, here SystemExit
+    during publication, propagates as itself but still freezes the service."""
+
+    def fail(_):
+        raise SystemExit("driver requested exit during publication")
+
+    path = write_bench(tmp_path)
+    app = from_file(path)
+    sim = app.sims["supply"]
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        candidate = edit_for(app, {"CH1": {"volts": 5.0}})
+        monkeypatch.setattr(app.drivers["supply"], "validate_unit", fail)
+        with pytest.raises(
+            (RuntimeError, SystemExit, RenamedButUnfinished),
+            match="driver requested exit",
+        ):
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", candidate, "driver-system-exit"),
+            )
+        assert path.read_bytes() == candidate.text
+        assert app.config.units["supply"].limits["CH1"]["volts"] == 12.0
+        await configure_is_frozen(app, client, sim)
+
+
+async def test_failed_publication_with_broken_str_keeps_running_cap_targets(
+    tmp_path, session, monkeypatch
+):
+    """Sol's third re-review: a swap refused with an error that can't be
+    formatted still counts as refused, so the running caps stay the targets."""
+    path = write_bench(tmp_path)
+    app = from_file(path)
+    driver = app.drivers["supply"]
+    sim = app.sims["supply"]
+    validate = driver.validate_unit
+    attempts = 0
+
+    def fail_first(unit):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise UnformattableFailure()
+        return validate(unit)
+
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        candidate = edit_for(app, {"CH1": {"volts": 5.0}})
+        monkeypatch.setattr(driver, "validate_unit", fail_first)
+        with pytest.raises(RenamedButUnfinished):
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", candidate, "failed-publication-str"),
+            )
+        assert path.read_bytes() == candidate.text
+        assert driver.unit.limits["CH1"]["volts"] == 12.0 and app.frozen_reason
+        sim.gone = True
+        sim.gone = False
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        vlimit = status.structured_content["channels"]["CH1"]["vlimit"]
+        assert vlimit == 12.0, (
+            f"failed publication retried validation {attempts} times and"
+            f" reconnected with cap {vlimit} V"
+        )

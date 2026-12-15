@@ -38,13 +38,15 @@ file while it runs.
      identity compared with the final check's, and last that of the file a stat
      through the path itself finds, so a link pointed elsewhere after the resolve
      is refused too. Then ``os.replace``.
-  6. The folder is synced, then ``on_rename`` and ``publish`` are called, and the new
-     hash is recorded.
+  6. The caller's ``replaced`` is told the rename landed. The folder is synced, then
+     ``on_rename`` and ``publish`` are called, and the new hash is recorded.
 
   A bench file that is a symbolic link stays one: its target is replaced. A failure
   before the rename is ``BenchFileChanged`` or ``OSError``, with nothing replaced,
   no temporary file and no history copy left. Any failure after it is
-  ``RenamedButUnfinished`` (the caller freezes the service).
+  ``RenamedButUnfinished`` (the caller freezes the service), except a
+  KeyboardInterrupt or SystemExit, which propagates as itself: ``replaced`` lets
+  the caller freeze for those too.
 
   **What's left:** ``os.replace`` is unconditional, so a hand edit saved in the
   instant between step 5's last stat and the rename is still overwritten, and no
@@ -110,6 +112,17 @@ class RenamedButUnfinished(Exception):
     """The new file replaced the old one, but a later step failed: the file on disk
     and the configuration in memory may differ, so the caller freezes the service
     until a restart loads the file."""
+
+
+def describe_error(e: BaseException) -> str:
+    """``e``'s type and message, for a report that must not fail: a message that
+    can't be formatted is named as such."""
+    name = type(e).__name__
+    try:
+        message = str(e)
+    except Exception:  # noqa: BLE001 - the report goes on without the message
+        message = "(its message couldn't be formatted)"
+    return f"{name}: {message}" if message else name
 
 
 @dataclass(frozen=True)
@@ -235,14 +248,18 @@ class BenchFile:
         op_id: str,
         *,
         publish: Callable[[BenchConfig], None],
+        replaced: Callable[[], None] = lambda: None,
     ) -> Written:
         """Write ``candidate`` over the file, keeping the previous version, then
         ``publish`` its configuration. ``op_id`` is the journaled intent's.
 
-        ``on_rename`` and ``publish`` run under the file lock, as ``edit``, ``check``
-        and ``allowed`` do in ``prepare``: none may call this writer again (the lock
-        isn't reentrant) or wait for a worker. A KeyboardInterrupt or SystemExit
-        after the rename propagates as itself, not as RenamedButUnfinished."""
+        ``replaced`` is called the moment the rename has landed, before any later
+        step that can fail, so a caller learns of the rename whatever then goes
+        wrong; it must not raise. ``on_rename`` and ``publish`` run under the file
+        lock, as ``edit``, ``check`` and ``allowed`` do in ``prepare``: none may
+        call this writer again (the lock isn't reentrant) or wait for a worker. A
+        KeyboardInterrupt or SystemExit after the rename propagates as itself, not
+        as RenamedButUnfinished."""
         if not OP_ID.fullmatch(op_id):
             raise ValueError(
                 f"{op_id!r} isn't an operation ID: use letters, digits and dashes"
@@ -268,6 +285,7 @@ class BenchFile:
             except BaseException:
                 history.unlink(missing_ok=True)
                 raise
+            replaced()
             step = "the test hook after the rename"
             try:
                 if self._kill_after_rename:
@@ -283,7 +301,7 @@ class BenchFile:
                 # restart too, whatever the caller does.
                 raise RenamedButUnfinished(
                     f"{self.path} was replaced with the new version, but {step}"
-                    f" failed: {type(e).__name__}: {e}"
+                    f" failed: {describe_error(e)}"
                 ) from e
             self._sha256 = candidate.sha256_after
             return Written(

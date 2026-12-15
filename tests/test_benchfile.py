@@ -1127,7 +1127,12 @@ def test_failures_before_the_rename_leave_the_file_as_it_was(
         monkeypatch.setattr(os, "replace", replace)
 
     with pytest.raises(OSError):
-        bench_file.commit(candidate, OP_ID, publish=called.append)
+        bench_file.commit(
+            candidate,
+            OP_ID,
+            publish=called.append,
+            replaced=lambda: called.append("replaced"),
+        )
     assert path.read_bytes() == original
     assert beside(path) == ["bench.toml"]
     assert history(tmp_path) == []
@@ -1141,12 +1146,17 @@ AFTER_THE_RENAME = ["the kill-after hook", "the folder's sync", "on_rename", "pu
 @pytest.mark.parametrize("failing", AFTER_THE_RENAME)
 def test_after_the_rename_failures_are_reported(tmp_path, monkeypatch, failing):
     """Once the rename has happened, any later failure is RenamedButUnfinished
-    (the caller freezes the service), the new file stays in place, and the new
-    hash isn't recorded, so the writer refuses until a restart too."""
+    (the caller freezes the service), even one whose message can't be formatted;
+    the new file stays in place, and the new hash isn't recorded, so the writer
+    refuses until a restart too."""
     path = write_bench(tmp_path)
 
+    class Unformattable(RuntimeError):
+        def __str__(self) -> str:
+            raise RuntimeError("its message can't be formatted")
+
     def fail(*args) -> None:
-        raise RuntimeError(f"{failing} failed")
+        raise Unformattable(f"{failing} failed")
 
     bench_file = make_bench_file(
         path,
@@ -1174,8 +1184,16 @@ def test_after_the_rename_failures_are_reported(tmp_path, monkeypatch, failing):
 
         monkeypatch.setattr(os, "fsync", fsync)
 
+    told = []
     with pytest.raises(RenamedButUnfinished):
-        bench_file.commit(candidate, OP_ID, publish=publish)
+        bench_file.commit(
+            candidate,
+            OP_ID,
+            publish=publish,
+            replaced=lambda: told.append(path.read_bytes()),
+        )
+    # The caller learned of the rename before the step that failed.
+    assert told == [candidate.text]
     assert path.read_bytes() == candidate.text
     assert beside(path) == ["bench.toml"]
     assert history(tmp_path) == [HISTORY_NAME]
