@@ -58,10 +58,19 @@ COMBINE = (
 )
 FORBIDDEN = "remote key presses and front-panel lockout are forbidden"
 WORKER = "sent or read only by the worker"
-# Ruling R47 (Task 20's review).
+# Ruling R47 (Task 20's review), with the direct-command notes the supply's
+# paragraph of the server's instructions gave until Task 13b moved them here.
 SELECTION = (
-    "the server restores the panel's selection after every sequence; APPLy, through"
-    " command_set, names its channel"
+    "the server puts the panel's selection back after every sequence: direct"
+    " commands, command_query's too, go out in remote mode, and the server hands the"
+    " panel back as it was, with its channel selection; VOLTage and CURRent act on"
+    " the panel's selected channel, and APPLy, through command_set, names its channel"
+)
+# Task 13b: *CLS's reason says what the paragraph said of it (ruling R35).
+CLS = (
+    "sent only by the worker: every direct command, command_query's too, clears the"
+    " supply's status event registers and error queue, as every supply tool that"
+    " writes does, so errors already queued are reported as found before the call"
 )
 NOT_CLASSIFIED = "not classified"
 
@@ -343,7 +352,7 @@ POLICY = [
     # relies on, so they aren't passive (Design 9.1).
     ("common.esr", "query", C, ("internal", WORKER)),
     ("system.error", "query", C, ("internal", WORKER)),
-    ("common.cls", "set", C, ("internal", WORKER)),
+    ("common.cls", "set", C, ("internal", CLS)),
     ("system.remote", "set", C, ("internal", WORKER)),
     ("system.local", "set", C, ("internal", WORKER)),
     ("status.operation.event", "query", C, ("internal", WORKER)),
@@ -513,7 +522,8 @@ def test_internal(cat, text, tool):
     ],
 )
 def test_worker_forms_internal(cat, text):
-    assert parse(cat, text).form.internal == WORKER
+    # *CLS's reason also says what it does to every supply call (Task 13b).
+    assert parse(cat, text).form.internal == (CLS if text == "*CLS" else WORKER)
 
 
 @pytest.mark.parametrize(

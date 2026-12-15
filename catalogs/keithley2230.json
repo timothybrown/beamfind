@@ -11,7 +11,7 @@
       "group": "Status",
       "description": "Clears all event registers and queues, the error queue included. The worker sends it: it clears the status the worker reads.",
       "pattern": "*CLS",
-      "set": {"wire": "*CLS", "effect": "CONFIGURE", "internal": "sent or read only by the worker"}
+      "set": {"wire": "*CLS", "effect": "CONFIGURE", "internal": "sent only by the worker: every direct command, command_query's too, clears the supply's status event registers and error queue, as every supply tool that writes does, so errors already queued are reported as found before the call"}
     },
     {
       "id": "display.state",
@@ -266,7 +266,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
         "verified_on_bench": "2026-12-10 fw 1.15-1.03",
-        "internal": "the server restores the panel's selection after every sequence; APPLy, through command_set, names its channel"
+        "internal": "the server puts the panel's selection back after every sequence: direct commands, command_query's too, go out in remote mode, and the server hands the panel back as it was, with its channel selection; VOLTage and CURRent act on the panel's selected channel, and APPLy, through command_set, names its channel"
       },
       "query": {
         "wire": "INSTRUMENT:SELECT?",

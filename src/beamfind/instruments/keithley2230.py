@@ -965,25 +965,18 @@ def _simulator(
 
 
 # The family's paragraph of the server's instructions (Task 8): what Claude needs to
-# know of these supplies beyond the instrument-neutral text, joined after it.
+# know of these supplies before choosing a tool, beyond the instrument-neutral text,
+# joined after it; at most 600 characters (Task 13b). The turn-on steps are in
+# preview_output_on's and output_on's descriptions, and the direct-command notes in
+# the catalog's refusal reasons (INSTrument:SELect, *CLS and the forms it refuses).
 INSTRUCTIONS_PARAGRAPH = """\
 Keithley 2220/2230 supplies:
-- Remote mode: while a session holds a unit (bench_reserve, or the 3 minutes after \
-its last write) it stays in remote mode, so its panel shows REM and only its local key \
-works; bench_release when you're done hands the panel back. Pressing that key while \
-the unit is held takes it back (see Taken back, above).
-- Turning on outputs: call <unit>_preview_output_on, then call <unit>_output_on with \
-its will_go_live as channels, its expect and timer_s. The master switch turns on every \
-enabled channel, so turn on every channel you want in one call, from all outputs off; \
-first disable the channels you don't want with <unit>_configure (enabled: false).
-- Direct commands, command_query's too, go out in remote mode, and the panel is \
-handed back as it was, with its channel selection; like every supply tool that \
-writes, each clears the status event registers and error queue (*CLS), so errors \
-already queued are reported as found before the call. VOLTage and CURRent act on the \
-panel's selected channel, and APPLy names its channel; INSTrument:SELect is refused, \
-since the selection is put back at the end of every call. command_set refuses a \
-setting for a channel that is on (<unit>_set_live changes one). Every ENERGIZE form \
-is internal or refused: outputs, caps and timers are the supply tools'.
+- Remote mode: a unit stays in it while a session holds it (bench_reserve, or for 3 \
+minutes after a write), so its panel shows REM and only its local key works; \
+bench_release hands the panel back. That key, pressed while held, takes it back.
+- Turning on: the master switch turns on every enabled channel, so turn on every \
+channel you want in one <unit>_output_on call, from every output off; \
+<unit>_preview_output_on gives its arguments.
 """
 
 
@@ -4222,8 +4215,10 @@ class Keithley2230(Driver):
         them holds. timer_s is the proposed dead-man timer: the unit's default, or
         under this session's arming grant on the unit, no longer than the grant's
         seconds left less a minute, so an armed output_on with it fits. blocked lists every reason output_on would refuse now (such as "the master is
-        on"). Call output_on with channels = will_go_live and this expect and
-        timer_s. Reads as status does: it briefly enters remote and hands the panel
+        on"). Then call output_on with channels = will_go_live and this expect and
+        timer_s. Turn on every channel you want in one call, from every output off;
+        to keep a channel off, disable it first with configure (enabled: false), then
+        preview again. Reads as status does: it briefly enters remote and hands the panel
         back as it was, which clears the supply's status event registers and error
         queue (*CLS)."""
         channels = list(args.channels)
@@ -4269,12 +4264,15 @@ class Keithley2230(Driver):
     @tool(name="output_on", title="Turn supply outputs on", effect=Effect.ENERGIZE)
     async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
         """Turn supply channels on, each with its dead-man output timer armed; the
-        user approves each call. Works only with the master output off. The master
-        switch turns on every enabled channel, so channels and expect must name every
-        channel that will go live, with the setpoints the supply holds now
-        (preview_output_on gives them); timer_s is how long each stays on before the
-        supply itself turns it off, or "none" to turn their timers off, so they stay on
-        until turned off: only with the user's approval, never under an arming grant
+        user approves each call. Works only with the master output off, so turn on
+        every channel you want in one call, from every output off. Call
+        preview_output_on first and pass its will_go_live as channels, its expect and
+        its timer_s. The master switch turns on every enabled channel, so channels and
+        expect must name every channel that will go live, with the setpoints the
+        supply holds now; to keep a channel off, disable it first with configure
+        (enabled: false). timer_s is how long each stays on before the supply itself
+        turns it off, or "none" to turn their timers off, so they stay on until
+        turned off: only with the user's approval, never under an arming grant
         (the preview never proposes it). Just before acting it reads everything again and
         refuses if anything differs from expect, or is above the bench limits or the
         supply's caps, giving back the expect the supply's state asks for. Before the

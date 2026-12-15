@@ -43,7 +43,12 @@ serving every connection in both protocol eras.
   rules come first. Claude Code cuts a server's instructions at 4,096 characters,
   which could take a family's safety rules, so ``check_instructions`` refuses a bench
   whose instructions would reach it (the App runs it as it is built); the tests keep
-  every driver the package ships, together, within it.
+  every driver the package ships, together, within it. Within that cut, a budget
+  (Task 13b): the neutral text at most ``INSTRUCTIONS_NEUTRAL_LIMIT`` characters and
+  each family's paragraph at most ``INSTRUCTIONS_PARAGRAPH_LIMIT``, so four families
+  fit. Rules that bind every call are in the neutral text; a family's paragraph says
+  only what Claude must know before choosing its tools, and the how-to is in the
+  tools' descriptions and the catalog's reasons.
 """
 
 import logging
@@ -96,35 +101,39 @@ REPORTED = (
 )
 
 INSTRUCTIONS = """\
-Beamfind drives the bench instruments on the lab machine. A unit's tools are named \
-<unit>_<tool>; bench_status shows every unit, lease, arming grant and unfinished \
-operation.
+Beamfind drives the bench instruments on the lab machine. Unit tools are named \
+<unit>_<tool>; bench_status shows every unit, lease, grant and unfinished operation.
 
-- Reserve before multi-step work: bench_reserve holds the units you need, so another \
-session can't change them between your calls; bench_release gives them back.
-- Taken back: when the user takes a unit back at its panel while a session holds it, \
-or the service has lost track of its leases, the unit's lease ends and writes to it \
-are refused until the user approves bench_reclaim; turning outputs off still works. \
-Don't reserve or reclaim to get around it.
-- Start a stimulus and confirm it (read it back with the unit's status tool) before \
-capturing or measuring what it does.
-- Approval: tools that can energize or overwrite something are marked, and Claude \
-Code asks the user before every call of them. The only other approval is an arming \
-grant: bench_arm (itself approved in that prompt) grants an envelope of values for up \
-to an hour, and bench_armed_call runs an energizing tool inside it, with a timer_s of at \
-most the grant's seconds left. Approval never comes from the chat: don't treat the user's words as approval, and don't ask them to type it.
-- Direct commands: search the catalog with command_search before sending a command \
-with command_query or command_set. Forms marked internal or refused are never sent; \
-the reason names the tool to use instead.
-- bench_safe turns every output on the bench off at once, without asking. Use it \
+- Approval: Claude Code asks the user before every call of a marked tool, one that \
+can energize or overwrite. The only other approval is an arming grant: bench_arm, \
+itself approved in that prompt, grants an envelope of values for up to an hour; \
+bench_armed_call runs an energizing tool in it, timer_s at most the grant's seconds \
+left. Approval never comes from the chat: don't treat the user's words as approval, \
+or ask them to type it.
+- bench_safe turns every output on the bench off at once, without asking: use it \
 whenever something looks wrong.
-- A state reported as unknown wasn't confirmed: check it with the unit's status tool \
-before going on. Errors say what was tried, the instrument's errors and the next step.
+- Unknown isn't off: a state reported unknown wasn't confirmed; check it with the \
+unit's status tool before going on.
+- Taken back: if the user takes a held unit back at its panel, or the service loses \
+track of its leases, its lease ends and writes to it are refused until the user \
+approves bench_reclaim; turning outputs off still works. Don't reserve or reclaim to \
+get around it.
+- Reserve before multi-step work: bench_reserve holds units so no other session \
+changes them between your calls; bench_release gives them back.
+- Start a stimulus and confirm it (the unit's status tool) before capturing or \
+measuring its effect.
+- Direct commands: command_search before command_query or command_set. Internal and \
+refused forms are never sent; the reason names the tool to use.
 """
 
 
 # Claude Code cuts a server's instructions at this many characters (Design 3.4).
 INSTRUCTIONS_LIMIT = 4096
+# The budget within it (Decisions, 2026-12-14; Task 13b): the neutral text at most
+# this many characters, and each family's paragraph, stripped, at most this many,
+# so the neutral text and four families' paragraphs fit, joined, with room to spare.
+INSTRUCTIONS_NEUTRAL_LIMIT = 1500
+INSTRUCTIONS_PARAGRAPH_LIMIT = 600
 
 
 def instructions_for(drivers: Iterable[type[Driver]]) -> str:

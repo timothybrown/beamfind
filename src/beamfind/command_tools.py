@@ -37,8 +37,8 @@ rendered (``catalog.scpi.render``), never the text as typed.
   queries were verified in remote (ruling R33, provisionally under owner question
   O1). Every framed supply sequence sends ``*CLS``, which clears its status event
   registers and error queue (ruling R35): the tools' descriptions say that a
-  unit's framing may, and the supply's paragraph of the server's instructions
-  says that its does (Task 8: the descriptions name no instrument). Inside
+  unit's framing may, and the supply's catalog says that its does, in ``*CLS``'s
+  reason (Task 13b; the descriptions name no instrument, Task 8). Inside
   that framing, just before the query, the driver may refuse it from what the
   framing read (``before_query``): the 2230 and 2220 refuse a query naming channel
   2 unless the framing's INSTRUMENT:COMBINE? read NONE in remote, with no sign of
@@ -742,12 +742,14 @@ def _named_unit(args: BaseModel) -> list[str]:
 
 
 # What every direct command's description ends with: each family's own rules are in
-# its driver's paragraph of the server's instructions (Task 8).
+# its driver's paragraph of the server's instructions (Task 8) and, since Task 13b
+# held that paragraph to a budget, in its catalog's reasons.
 _FRAMED = (
     " It goes out inside the unit's framing, as its driver's own calls do; on some"
     " instruments that clears the status event registers and error queue (*CLS), and"
-    " errors already queued are then reported as found before this call. The"
-    " server's instructions give each instrument's own rules."
+    " errors already queued are then reported as found before this call. Each"
+    " instrument's own rules are in the server's instructions and in its forms'"
+    " reasons, which command_search shows."
 )
 
 DESCRIPTIONS = {

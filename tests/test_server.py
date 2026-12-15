@@ -53,12 +53,15 @@ from beamfind.instruments.keithley2230 import (
     ConfigureResult,
     Keithley2230,
 )
-from beamfind.instruments.loader import load_drivers
+from beamfind.instruments.loader import DROP_IN_PREFIX, load_drivers
 from beamfind.journal import Journal, public_id
 from beamfind.leases import LeaseHeld
 from beamfind.registry import Registry
 from beamfind.server import (
     INSTRUCTIONS,
+    INSTRUCTIONS_LIMIT,
+    INSTRUCTIONS_NEUTRAL_LIMIT,
+    INSTRUCTIONS_PARAGRAPH_LIMIT,
     build_server,
     current_session,
     instructions_for,
@@ -473,6 +476,146 @@ class Unwritten(Driver):
     """A driver class with no paragraph of its own (``Driver``'s default)."""
 
 
+def test_neutral_instructions_within_budget():
+    """Task 13b: the instrument-neutral text keeps to its budget of 1,500
+    characters, so four families' paragraphs fit beside it."""
+    assert INSTRUCTIONS_NEUTRAL_LIMIT == 1500
+    assert len(INSTRUCTIONS) <= INSTRUCTIONS_NEUTRAL_LIMIT
+
+
+def _driver_classes(base: type[Driver] = Driver) -> set[type[Driver]]:
+    """Every Driver subclass defined so far, at any depth."""
+    found = set()
+    for sub in base.__subclasses__():
+        found.add(sub)
+        found |= _driver_classes(sub)
+    return found
+
+
+def test_every_driver_paragraph_within_budget():
+    """Task 13b: each family's paragraph is at most 600 characters, stripped as
+    instructions_for joins it: every driver the loader knows (the package's and
+    its entry points'), and every class a test module defines with a paragraph of
+    its own, so a family added later is held to it without changing this test. A
+    drop-in file's driver is the user's, which check_instructions guards at App
+    build (test_a_bench_whose_instructions_would_be_cut_fails_the_app)."""
+    assert INSTRUCTIONS_PARAGRAPH_LIMIT == 600
+    loaded = set(load_drivers(None).values())
+    assert Keithley2230 in loaded
+    defined = {
+        driver
+        for driver in _driver_classes()
+        if isinstance(driver.__dict__.get("instructions_paragraph"), str)
+        and not driver.__module__.startswith(DROP_IN_PREFIX)
+    }
+    over = {
+        driver.__qualname__: len(driver.instructions_paragraph.strip())
+        for driver in loaded | defined
+        if len(driver.instructions_paragraph.strip()) > INSTRUCTIONS_PARAGRAPH_LIMIT
+    }
+    assert over == {}
+
+
+def test_four_family_bench_fits():
+    """Task 13b: the neutral text and four families' paragraphs, each at the full
+    600 characters and each different, joined as the server joins them, stay
+    under Claude Code's cut; so does the budget itself, with the neutral text at
+    its full 1,500."""
+    families = [
+        type(
+            f"Family{n}",
+            (Driver,),
+            {"instructions_paragraph": str(n) * INSTRUCTIONS_PARAGRAPH_LIMIT},
+        )
+        for n in range(4)
+    ]
+    joined = instructions_for(families)
+    assert len(joined) == len(INSTRUCTIONS) + 4 * (1 + INSTRUCTIONS_PARAGRAPH_LIMIT + 1)
+    assert len(joined) < INSTRUCTIONS_LIMIT
+    worst = INSTRUCTIONS_NEUTRAL_LIMIT + 4 * (1 + INSTRUCTIONS_PARAGRAPH_LIMIT + 1)
+    assert worst < INSTRUCTIONS_LIMIT
+
+
+async def test_supply_detail_moved_to_tools(app):
+    """Task 13b: what the supply's paragraph no longer says lives where Claude reads
+    it when it acts, with the same meaning.
+
+    - The turn-on flow, in the descriptions of supply_preview_output_on and
+      supply_output_on: preview first, then output_on with its will_go_live as
+      channels, its expect and its timer_s; every wanted channel in one call, from
+      every output off; a channel not wanted disabled first with configure.
+    - The direct-command notes, in the supply's direct-command refusals: direct
+      commands, queries too, go out in remote mode and hand the panel back as it
+      was, with its selection; each clears the status event registers and error
+      queue (*CLS), so errors already queued are reported as found before the
+      call; VOLTage and CURRent act on the panel's selected channel, APPLy names
+      its channel, and INSTrument:SELect is refused since the selection is put
+      back; a setting for a live channel is refused, naming set_live; every
+      ENERGIZE form is internal or refused, the outputs' naming the supply tools.
+    """
+    paragraph = Keithley2230.instructions_paragraph
+    preview = app.registry.get("supply_preview_output_on").description
+    on = app.registry.get("supply_output_on").description
+    for description in (preview, on):
+        flat = " ".join(description.split())
+        for words in (
+            "will_go_live",
+            "expect",
+            "timer_s",
+            "every enabled channel",
+            "in one call",
+            "every output off",
+            "configure (enabled: false)",
+        ):
+            assert words in flat, (words, flat)
+    assert "Call preview_output_on first" in " ".join(on.split())
+    assert "Then call output_on" in " ".join(preview.split())
+    # The paragraph keeps only what Claude needs before choosing a tool.
+    assert "will_go_live" not in paragraph and "enabled: false" not in paragraph
+    for gone in ("*CLS", "VOLTage", "APPLy", "INSTrument:SELect", "ENERGIZE"):
+        assert gone not in paragraph, gone
+
+    catalog = app.catalogs["supply"]
+    entries = {entry.id: entry for entry in catalog.entries}
+    selection = entries["instrument.select"].set.internal
+    for words in (
+        "remote mode",
+        "command_query",
+        "hands the panel back as it was, with its channel selection",
+        "VOLTage and CURRent act on the panel's selected channel",
+        "APPLy, through command_set, names its channel",
+    ):
+        assert words in selection, (words, selection)
+    clear = entries["common.cls"].set.internal
+    for words in (
+        "every direct command, command_query's too",
+        "status event registers and error queue",
+        "reported as found before the call",
+    ):
+        assert words in clear, (words, clear)
+    for entry_id in ("source.voltage", "source.current"):
+        when = entries[entry_id].set.refuse_when["selected_channel_live"]
+        assert "set_live" in when, entry_id
+    assert "set_live" in entries["source.apply"].set.refuse_when["named_channel_live"]
+    for entry in catalog.entries:
+        for form in (entry.set, entry.query):
+            if form is not None and form.effect is Effect.ENERGIZE:
+                assert form.internal or form.refused or entry.refused, entry.id
+    for entry_id in ("output.state", "output.enable", "channel.output"):
+        assert "supply_output_on" in entries[entry_id].set.internal, entry_id
+    # And a refusal shows them: the direct-command tools send the reason.
+    async with Client(server=build_server(app), mode="legacy") as c:
+        for command, words in (
+            ("INST:SEL CH2", "hands the panel back as it was"),
+            ("*CLS", "reported as found before the call"),
+        ):
+            result = await c.call_tool(
+                "command_set", {"unit": "supply", "command": command}
+            )
+            assert result.is_error
+            assert words in result.content[0].text, result.content[0].text
+
+
 def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     """Task 8: the server's instructions are the instrument-neutral INSTRUCTIONS,
     then each paragraph of the drivers the bench's units use, once each, after a
@@ -525,14 +668,15 @@ def test_instructions_name_no_particular_machine():
 
 def test_instructions_cover_the_working_rules():
     """The working rules, in the neutral text or, for the supply's own, in its
-    driver's paragraph (Task 8)."""
+    driver's paragraph (Task 8). The turn-on steps (expect, configure to disable a
+    channel) are in the supply's tool descriptions since Task 13b
+    (test_supply_detail_moved_to_tools)."""
     supply_bench = instructions_for([Keithley2230])
     for words in (
         "bench_reserve",
         "confirm",
         "preview_output_on",
-        "expect",
-        "_configure",
+        "_output_on",
         "command_search",
         "bench_safe",
         "arming",
@@ -541,6 +685,33 @@ def test_instructions_cover_the_working_rules():
         assert words in supply_bench, words
     for words in ("bench_reserve", "confirm", "command_search", "bench_safe", "never"):
         assert words in INSTRUCTIONS, words
+    # Every rule that binds every call is in the neutral text (Task 13b).
+    flat = " ".join(INSTRUCTIONS.split())
+    for words in (
+        # Approval: only the prompt for a marked tool, or a grant approved in it.
+        "Claude Code asks the user before every call of a marked tool",
+        "The only other approval is an arming grant",
+        "bench_arm, itself approved in that prompt",
+        "bench_armed_call runs an energizing tool in it",
+        "Approval never comes from the chat",
+        "don't treat the user's words as approval, or ask them to type it",
+        # bench_safe.
+        "bench_safe turns every output on the bench off at once, without asking",
+        "whenever something looks wrong",
+        # Unknown is not off.
+        "Unknown isn't off",
+        "wasn't confirmed; check it with the unit's status tool before going on",
+        # Reserve.
+        "Reserve before multi-step work",
+        "no other session changes them between your calls",
+        # Confirm a stimulus.
+        "Start a stimulus and confirm it",
+        "before capturing or measuring",
+        # Direct commands.
+        "command_search before command_query or command_set",
+        "Internal and refused forms are never sent; the reason names the tool",
+    ):
+        assert words in flat, words
 
 
 def test_instructions_cover_remote_mode():
@@ -551,13 +722,15 @@ def test_instructions_cover_remote_mode():
     assert len(instructions_for([Keithley2230])) < 4096
     for words in ("bench_release", "REM"):
         assert words in paragraph, words
-    assert (
-        "- Remote mode: while a session holds a unit (bench_reserve, or the 3 minutes"
-        " after its last write) it stays in remote mode, so its panel shows REM and"
-        " only its local key works; bench_release when you're done hands the panel"
-        " back. Pressing that key while the unit is held takes it back (see Taken"
-        " back, above).\n"
-    ) in paragraph
+    flat = " ".join(paragraph.split())
+    for words in (
+        "- Remote mode: a unit stays in it while a session holds it",
+        "(bench_reserve, or for 3 minutes after a write)",
+        "its panel shows REM and only its local key works",
+        "bench_release hands the panel back",
+        "That key, pressed while held, takes it back",
+    ):
+        assert words in flat, words
     assert "bench_reclaim" not in paragraph  # the neutral rule's
 
 
@@ -566,15 +739,19 @@ def test_the_takeover_rule_is_instrument_neutral():
     lost track of its leases: final review F14), so the rule for a unit taken back
     is in the neutral text, and a bench whose drivers add nothing has it too (Task
     8's fix round)."""
-    rule = (
-        "- Taken back: when the user takes a unit back at its panel while a session"
-        " holds it, or the service has lost track of its leases, the unit's lease"
-        " ends and writes to it are refused until the user approves bench_reclaim;"
-        " turning outputs off still works. Don't reserve or reclaim to get around"
-        " it.\n"
-    )
-    assert rule in INSTRUCTIONS
-    assert rule in instructions_for([Unwritten])
+    for text in (INSTRUCTIONS, instructions_for([Unwritten])):
+        flat = " ".join(text.split())
+        for words in (
+            "- Taken back: if the user takes a held unit back at its panel",
+            "or the service loses track of its leases",
+            (
+                "its lease ends and writes to it are refused until the user approves"
+                " bench_reclaim"
+            ),
+            "turning outputs off still works",
+            "Don't reserve or reclaim to get around it.",
+        ):
+            assert words in flat, words
 
 
 async def test_server_identifies_itself(app, session):
@@ -1921,7 +2098,7 @@ def test_a_catalog_predicate_the_driver_lacks_fails_the_app(tmp_path, monkeypatc
 LONG_DROP_IN = (
     DROP_IN_2230
     + """\
-    instructions_paragraph = "Check the local fixture before using this unit. " * 30
+    instructions_paragraph = "Check the local fixture before using this unit. " * 90
 """
 )
 
@@ -1948,7 +2125,7 @@ def test_a_bench_whose_instructions_would_be_cut_fails_the_app(tmp_path):
         },
         state_dir=tmp_path / "state",
     )
-    long = ("Check the local fixture before using this unit. " * 30).strip()
+    long = ("Check the local fixture before using this unit. " * 90).strip()
     # The 2230's alone, then the drop-in's paragraph after a blank line.
     total = len(instructions_for([Keithley2230])) + 1 + len(long) + 1
     assert total >= 4096

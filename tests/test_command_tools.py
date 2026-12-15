@@ -390,7 +390,7 @@ async def test_descriptions_name_no_instrument(app):
     """Task 8: the direct-command tools serve every family, so what Claude reads of
     them (each description, and its input's and output's field descriptions and
     examples) names none; a family's own rules are in its driver's paragraph of the
-    server's instructions."""
+    server's instructions and in its catalog's reasons (Task 13b)."""
     tools = await listed(app)
     family = re.compile(r"2220|2230|Keithley|supply", re.IGNORECASE)
     for name in ("command_search", "command_query", "command_set", "command_live"):
@@ -875,10 +875,12 @@ async def test_command_set_refuses_instrument_select(app):
     forms = {form["kind"]: form for form in hits["INSTrument:SELect"]["forms"]}
     assert forms["set"]["status"] == "internal" and "APPLy" in forms["set"]["reason"]
     assert forms["query"]["status"] == "executable"
-    # Its driver's paragraph of the server's instructions says so (Task 8).
-    paragraph = Keithley2230.instructions_paragraph
-    assert "VOLTage and CURRent act on the panel's selected channel" in paragraph
-    assert "APPLy names" in paragraph
+    # The refusal's reason says so, as the driver's paragraph of the server's
+    # instructions did until Task 13b moved it here.
+    reason = forms["set"]["reason"]
+    assert "VOLTage and CURRent act on the panel's selected channel" in reason
+    assert "APPLy, through command_set, names its channel" in reason
+    assert "hands the panel back as it was, with its channel selection" in reason
     # The driver's own selections (the framing's toggle) still go out.
     status = await call(app, "command_query", query("supply", "INST:SEL?"))
     assert not status.is_error, text(status)
