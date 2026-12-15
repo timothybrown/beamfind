@@ -1,7 +1,10 @@
 """The conformance suite itself (``tests/scope/conformance.py``): it runs every
-check past a staged skip, and each of its checks fails a family that breaks the
-contract it checks. The broken families are the Tek family with one hook broken
-on purpose, each driving the simulated MSO2024B."""
+check past a staged skip; the checks with a broken family here fail it, each at
+its own assertion; and the valid families and fixtures here pass. The broken
+families are the Tek family with one hook broken on purpose, each driving the
+simulated MSO2024B. ``identity``, ``arm_single_then_running_turns_false``,
+``poll_hooks_send_one_query`` and ``outputs_inventory`` have no broken family
+here yet."""
 
 import dataclasses
 

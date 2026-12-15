@@ -52,8 +52,8 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   before the next query about its record refuses the read (cleanup after the
   last such query may end well).
 - ``waveform_read_and_to_waveform``: a record of a channel that is on transfers at
-  either width and calibrates: as many codes as the preamble's points, a positive
-  step, finite volts, and the same volts at either width to within one 1-byte
+  either width and calibrates: one code for each ``width`` bytes sent, codes of
+  ``width`` bytes, a positive step, finite volts, and the same volts at either width to within one 1-byte
   level; and a known block, whose codes a wrong byte order or sign would change,
   decodes exactly at either width, whatever the record held.
 - ``to_waveform_marks_rails_and_sentinels_invalid``: in Sample and in Average, at
