@@ -89,8 +89,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
 6. **No OUTPUT:PON** form ever reaches the sim, no notice speaks of power-on,
    POSetup stays RCL0, no setup is saved, and the combine mode changes only at the
    panel (``combine`` follows it).
-7. **Caps:** the server attempts no cap write on a channel whose bench policy does
-   not ask for one, even if the write would leave the state unchanged. Every managed
+7. **Caps:** in remote mode the server attempts no cap write on a channel whose
+   bench policy does not ask for one, even if the write would leave the state
+   unchanged. The server makes no cap transition on an unmanaged channel. Every managed
    channel's cap is installed (on, at most the bench limit), except a
    channel the last connect couldn't install it on, being live or combined then (a
    notice must say so), or whose cap the panel changed since the last connect or
@@ -177,8 +178,8 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     setpoint or cap is a ``power`` transition (rule 3), never blamed on Beamfind,
     and nothing here changes rule 6.
 15. **Active caps bind.** The server never writes a voltage setpoint above a cap
-    that is on, on any channel. This holds for attempts even when the supply
-    refuses the write, and for every server transition changing a setpoint.
+    that is on, on any channel. This holds for attempts in remote mode even when
+    the supply refuses the write, and for every server transition changing a setpoint.
 """
 
 import re
@@ -764,6 +765,10 @@ class Oracle:
         """
         setpoints: dict[int, list[tuple[str, float, str]]] = {}
         for sent in observed.sends:
+            # These set forms are refused in local mode. A command lost to a
+            # power cycle never runs. Any server transition is still judged.
+            if sent.discarded or sent.remote is False:
+                continue
             header, _, args = sent.text.partition(" ")
             name = sent.channel
             where = f"send #{sent.seq} {sent.text!r}"

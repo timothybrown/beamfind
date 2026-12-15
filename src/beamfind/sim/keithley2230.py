@@ -867,11 +867,13 @@ def _from_version_3(state: dict) -> dict:
 
 @dataclass(frozen=True)
 class Sent:
-    """A received command and its selected channel when due to execute."""
+    """A command with the selection and remote mode sampled when due to execute."""
 
     seq: int
     text: str
     channel: str | None
+    remote: bool | None
+    discarded: bool = False
 
 
 @dataclass(frozen=True)
@@ -1104,7 +1106,8 @@ class Sim2230(SimDevice):
     moment of the ``SAVE_DELAY_S`` before the power loss, as ``power_cycle`` says),
     ``posetup``, ``combine``, ``errors``, ``setups``, ``setpoint_quantum``,
     ``channels``. ``received`` records intake. ``sent`` records each command as it
-    reaches execution, using ``None`` as the channel if a power cycle discarded it.
+    reaches execution. A power cycle that discards a command leaves its selection
+    and remote mode unknown and sets ``discarded``.
     The other logs are ``pon_received``, ``transitions`` and ``clear_log`` (each
     USBTMC clear, with the clock time and the channels live then; ``clears`` counts
     them).
@@ -1239,7 +1242,7 @@ class Sim2230(SimDevice):
                 # A power cycle while it was held lost it (ruling R34(b)); the
                 # controls wait for the next message, and it neither stalls nor
                 # kills. A replug doesn't: the supply kept the bytes it had.
-                self._record_send(text, None)
+                self._record_send(text, None, discarded=True)
                 self._give_back(taken)
                 self._save()
                 return
@@ -1694,9 +1697,19 @@ class Sim2230(SimDevice):
         observer wraps it to record each message as the sim takes it in, and follows
         it to ``_execute``, which is given the same ``message``."""
 
-    def _record_send(self, text: str, channel: str | None) -> None:
+    def _record_send(
+        self, text: str, channel: str | None, *, discarded: bool = False
+    ) -> None:
         """Record wire text under the lock, after any hold and before execution."""
-        self.sent.append(Sent(next(self._seq), text, channel))
+        self.sent.append(
+            Sent(
+                next(self._seq),
+                text,
+                channel,
+                None if discarded else self.remote,
+                discarded,
+            )
+        )
 
     def _execute(self, message: _Message, taken: _Controls) -> None:
         reply = None

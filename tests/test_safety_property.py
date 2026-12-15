@@ -167,7 +167,7 @@ import time
 import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -2055,8 +2055,8 @@ class Bench(RuleBasedStateMachine):
         original = sim._execute
         original_send = sim._record_send
 
-        def record_send(text, channel) -> None:
-            original_send(text, channel)
+        def record_send(text, channel, *, discarded=False) -> None:
+            original_send(text, channel, discarded=discarded)
             self.send_indices[sim.sent[-1].seq] = len(sim.transitions)
 
         def execute(message, taken) -> None:
@@ -3777,6 +3777,13 @@ class WithGrant(Bench):
         most = _milli_at_most(self._limit("CH1")[1])
         return (least, most) if least <= most else None
 
+    def _voltage_within_grant(self, volts: float) -> float:
+        """Keep CH1's voltage within the grant, bench limit and any active cap."""
+        most, _ = _most(self, "CH1")
+        return min(
+            volts, most / 1000, _milli_at_most(self.envelope["CH1"]["volts"]) / 1000
+        )
+
     def _driver_timer_room(self, name: str) -> tuple[int, int]:
         """The least and the most timer_s set_live's own timer check (the driver's
         ``_live_timer``) lets keep live ``name`` on, mirroring it on the records it
@@ -3888,6 +3895,7 @@ class WithGrant(Bench):
         shortest, longest = self._timer_keeping_ch1_on()
         args = {
             "channel": "CH1",
+            "volts": self._voltage_within_grant(now["volts_set"]),
             "amps": (least + round(amps * (most - least))) / 1000,
             "expect_before": {"volts": now["volts_set"], "amps": now["amps_set"]},
             "timer_s": min(max(timer_s, shortest), longest),
@@ -4069,7 +4077,24 @@ class WithGrant(Bench):
     )
     def armed_cancelled_call(self, held: tuple[tuple[str, dict], str]) -> None:
         (name, args), hold_at = held
-        args = self._timed_to_stay_on(self._actual(name, args))
+        args = self._actual(name, args)
+        if name == "bench_armed_call" and args["tool"] == "supply_set_live":
+            inner = args["arguments"]
+            ch1 = self.sim.channels["CH1"]
+            if (
+                inner.get("channel") == "CH1"
+                and inner.get("amps") is not None
+                and inner.get("volts") is None
+                and ch1.vlimit_on
+                and ch1.volts > ch1.vlimit
+            ):
+                # An amps-only request would inherit a voltage above the cap and
+                # stop before reaching the hold at the timer write.
+                args = args | {
+                    "arguments": inner
+                    | {"volts": self._voltage_within_grant(ch1.volts)}
+                }
+        args = self._timed_to_stay_on(args)
         self._begin(f"{name} cancelled at {hold_at!r}", safe=name == "bench_safe")
         self.step.armed_on = (
             name == "bench_armed_call" and args["tool"] == "supply_output_on"
@@ -4238,6 +4263,105 @@ def test_above_the_grant_meets_the_grants_own_refusal(
         bench.teardown()
     [amps] = asked
     assert envelope < amps <= limit and amps == round(amps, 3), amps
+
+
+@pytest.fixture(params=[WithGrant, WithGrant2220], ids=["2230", "2220"])
+def grant_with_found_cap(request, monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    machine = request.param
+    bench_file = replace(
+        _bench_file(machine.LAYOUT, CH1={"supply_volts_cap": False}),
+        found_caps={"CH1": 2.0},
+    )
+    bench = _started(machine, bench_file)
+    try:
+        yield bench
+    finally:
+        bench.teardown()
+
+
+def test_aimed_current_grant_rule_reaches_grant_with_found_cap(grant_with_found_cap):
+    bench = grant_with_found_cap
+    _panel_turns_on_above_found_cap(bench)
+    assert _would_run(bench, "armed_set_live_above_the_grant")
+    bench.armed_set_live_above_the_grant(0.0, 60)
+    bench._end_step()
+
+
+def _panel_turns_on_above_found_cap(bench):
+    bench._begin("the panel lowers CH1's found cap while off, then turns it on")
+    bench.sim.panel_set_vlimit("CH1", 0.5, True)
+    bench.sim.panel_enable("CH1", True)
+    bench.sim.panel_press_output()
+    bench._end_step()
+    assert bench._held("CH1")["volts"] == 1.0
+
+
+def test_aimed_armed_cancellation_reaches_its_timer_with_found_cap(
+    grant_with_found_cap,
+):
+    bench = grant_with_found_cap
+    _panel_turns_on_above_found_cap(bench)
+    hold = "OUTPUT:TIMER:DELAY "
+    arguments = {"channel": "CH1", "expect_before": ACTUAL, "amps": 0.2, "timer_s": 60}
+    call = ("bench_armed_call", {"tool": "supply_set_live", "arguments": arguments})
+    mark = len(bench.sim.received)
+    bench.armed_cancelled_call((call, hold))
+    bench._end_step()
+    sent = bench.sim.received[mark:]
+    assert any(message.startswith(hold) for message in sent), sent
+
+
+def test_armed_set_live_refuses_a_setpoint_above_a_found_cap(grant_with_found_cap):
+    bench = grant_with_found_cap
+    bench.armed_on_from_preview(600, None, None)
+    bench._end_step()
+    bench._begin("an armed set_live within the grant and above the found cap")
+    result = bench._call(
+        "bench_armed_call",
+        {
+            "tool": "supply_set_live",
+            "arguments": {
+                "channel": "CH1",
+                "volts": 3.0,
+                "timer_s": 60,
+                "expect_before": bench._held("CH1"),
+            },
+        },
+    )
+    problems = bench.oracle.check(bench._observed())
+    assert problems == []
+    assert result.is_error and "is above its cap" in result.content[0].text, (
+        result.content
+    )
+    assert bench._held("CH1")["volts"] == 1.0
+
+
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_configure_refuses_voltage_above_the_rating_with_no_bench_limit(
+    machine, monkeypatch
+):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    channel = "CH3" if machine.LAYOUT is LAYOUT_2230 else "CH1"
+    rating, _ = RATINGS[machine.LAYOUT.name][channel]
+    bench = _started(
+        machine,
+        _bench_file(
+            machine.LAYOUT, **{channel: {"volts": NO_LIMIT, "supply_volts_cap": False}}
+        ),
+    )
+    try:
+        volts = rating + 0.05
+        bench._begin(f"configure {channel} above its rating with no voltage limit")
+        result = bench._call(
+            "supply_configure", {"channels": {channel: {"volts": volts}}}
+        )
+        said = result.content[0].text
+        refusal = f"{channel}: {volts:g} V is above its limit, {rating} V"
+        assert result.is_error and refusal in said, said
+        bench._end_step()
+    finally:
+        bench.teardown()
 
 
 def test_inside_the_grant_never_rounds_past_it(monkeypatch):

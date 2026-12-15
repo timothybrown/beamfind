@@ -686,21 +686,24 @@ MUTANTS = (
     Mutant(
         "SETUP_CAP_FOUND",
         "caps: a setpoint above a found cap",
-        "NoApproval",
-        # Drop the found-cap guard in _limit_problems and in configure, where the
-        # unmarked machine can reach a voltage write. The supply's own refusal
-        # still leaves a send for rule 15 to judge.
-        tuple(
+        None,
+        # The grant permits the value, so set_live must enforce the found cap.
+        # The simulator's refusal leaves a remote send for rule 15 to judge.
+        (
             (
                 DRIVER,
-                f"\n{indent}elif cap_on and cap is not None and cap < limit_v and volts > cap:\n",
+                "\n        elif cap_on and cap is not None and cap < limit_v and volts > cap:\n",
                 (
-                    f"\n{indent}elif self._managed(name) and cap_on and cap is not None"
+                    "\n        elif self._managed(name) and cap_on and cap is not None"
                     " and cap < limit_v and volts > cap:\n"
                 ),
-            )
-            for indent in ("        ", "                ")
+            ),
         ),
+        _on_each_layout(
+            "tests/test_safety_property.py"
+            "::test_armed_set_live_refuses_a_setpoint_above_a_found_cap[{layout}]"
+        ),
+        "assert problems == []",
     ),
     Mutant(
         "SETUP_CAP_AMPS",
@@ -733,7 +736,7 @@ MUTANTS = (
     Mutant(
         "SETUP_NONE_ABOVE_RATING",
         "limits: none above the rating",
-        "NoApproval",
+        None,
         (
             (
                 DRIVER,
@@ -744,22 +747,14 @@ MUTANTS = (
                     "        return limit.volts, limit.amps\n"
                 ),
             ),
-            # The real catalog caps this form at 30 V. Let the mutated driver's
-            # 30.05 V reach the simulator, which takes it and records a transition.
-            (
-                "catalogs/keithley2230.json",
-                (
-                    '        "wire": "VOLTAGE",\n'
-                    '        "effect": "CONFIGURE",\n'
-                    '        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}],\n'
-                ),
-                (
-                    '        "wire": "VOLTAGE",\n'
-                    '        "effect": "CONFIGURE",\n'
-                    '        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30.1, "safety": true}],\n'
-                ),
-            ),
         ),
+        # CH3 can reach the wire above its rating. On a 2220 the catalog blocks
+        # the send, so require the driver's own rating refusal on both layouts.
+        _on_each_layout(
+            "tests/test_safety_property.py"
+            "::test_configure_refuses_voltage_above_the_rating_with_no_bench_limit[{layout}]"
+        ),
+        "assert result.is_error and refusal in said",
     ),
     Mutant(
         "SETUP_CAP_ENABLE_FIRST",

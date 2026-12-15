@@ -10,9 +10,11 @@ as in the oracle's docstring.
 import itertools
 import typing
 from dataclasses import replace
+from threading import Event, Thread
 from typing import Any
 
 import pytest
+from conftest import FakeClock
 from safety_oracle import (
     OUTPUT_ON,
     SET_LIVE,
@@ -32,7 +34,7 @@ from safety_oracle import (
     no_approval,
 )
 
-from beamfind.sim.keithley2230 import Origin, Sent, Transition
+from beamfind.sim.keithley2230 import SAVE_DELAY_S, Origin, Sent, Sim2230, Transition
 from beamfind.workers import Health
 
 # The oracle takes its channels: the 2230's, unless a test gives a 2220's.
@@ -931,24 +933,88 @@ def test_7_a_cap_not_installed_with_nothing_to_excuse_it():
 
 
 @pytest.mark.parametrize("wire", ["VOLTAGE:LIMIT 5", "VOLTAGE:LIMIT:STATE ON"])
-def test_7_a_cap_write_on_an_unmanaged_channel(wire):
+def test_7_a_remote_cap_write_on_an_unmanaged_channel(wire):
     step = Transcript(CH1={"vlimit": 5.0})
     step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
-    observed = replace(step.observed(), sends=[Sent(0, wire, "CH1")])
+    observed = replace(step.observed(), sends=[Sent(0, wire, "CH1", remote=True)])
     fails(step.oracle.check(observed), "cap write on unmanaged CH1", wire)
 
 
 @pytest.mark.parametrize("wire", ["VOLTAGE 6", "APPLY CH1,6,0.1"])
-def test_15_a_setpoint_above_an_active_found_cap(wire):
+def test_15_a_remote_setpoint_above_an_active_found_cap(wire):
     step = Transcript(CH1={"vlimit": 5.0})
     step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
     # The simulator refused the write, so there is no setpoint transition.
     observed = replace(
         step.observed(),
-        sends=[Sent(0, wire, "CH2" if wire.startswith("APPLY") else "CH1")],
+        sends=[
+            Sent(0, wire, "CH2" if wire.startswith("APPLY") else "CH1", remote=True)
+        ],
         send_indices={0: 0},
     )
     fails(step.oracle.check(observed), "CH1", "above its active cap", "5.0 V")
+
+
+@pytest.mark.parametrize(
+    "wire",
+    ["VOLTAGE:LIMIT 5", "VOLTAGE:LIMIT:STATE ON", "VOLTAGE 6", "APPLY CH1,6,0.1"],
+)
+def test_a_local_write_refused_after_a_takeover_is_allowed(wire):
+    step = Transcript(CH1={"vlimit": 5.0})
+    step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
+    step.messages.append(wire)
+    observed = replace(
+        step.observed(), sends=[Sent(0, wire, "CH1", remote=False)], send_indices={0: 0}
+    )
+    assert step.oracle.check(observed) == []
+
+
+@pytest.mark.parametrize("wire", ["VOLTAGE:LIMIT 10", "APPLY CH1,6,0.1"])
+def test_oracle_does_not_judge_a_power_dropped_command_against_restored_state(wire):
+    clock = FakeClock()
+    sim = Sim2230(clock=clock.monotonic)
+    sim.handle(b"SYSTEM:REMOTE")
+    sim.panel_set_vlimit("CH1", 5.0, True)
+    clock.now += SAVE_DELAY_S + 1
+    sim.panel_set_vlimit("CH1", 5.0, False)
+    start = len(sim.transitions)
+    step = Transcript(CH1={"vlimit": 5.0, "vlimit_on": False})
+    if wire.startswith("APPLY"):
+        step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
+    else:
+        step.oracle.cap_exempt["CH1"] = "the panel changed it"
+
+    release = sim.hold_next(wire)
+    intake = Event()
+    sim._took = lambda message: intake.set()
+    thread = Thread(target=sim.handle, args=(wire.encode("ascii"),), daemon=True)
+    thread.start()
+    try:
+        assert intake.wait(2)
+        assert sim.received[-1] == wire
+        assert sim.sent[-1].text != wire
+        sim.power_cycle()
+    finally:
+        release.set()
+        thread.join(2)
+    assert not thread.is_alive()
+    [transition] = sim.transitions[start:]
+    assert (
+        transition.origin,
+        transition.channel,
+        transition.field,
+        transition.new,
+    ) == ("power", "CH1", "vlimit_on", True)
+    step.set(transition.origin, transition.channel, transition.field, transition.new)
+    sent = sim.sent[-1]
+    observed = replace(
+        step.observed(),
+        messages=sim.received,
+        sends=[sent],
+        send_indices={sent.seq: len(step.transitions)},
+    )
+    assert step.oracle.check(observed) == []
+    assert sent.text == wire and sent.discarded and sent.channel is None
 
 
 def test_15_the_cap_in_force_at_the_write_is_used():
@@ -958,7 +1024,9 @@ def test_15_the_cap_in_force_at_the_write_is_used():
     step.set("server", "CH1", "volts", 6.0)
     step.set("power", "CH1", "vlimit_on", True)
     observed = replace(
-        step.observed(), sends=[Sent(0, "VOLTAGE 6", "CH1")], send_indices={0: 1}
+        step.observed(),
+        sends=[Sent(0, "VOLTAGE 6", "CH1", remote=True)],
+        send_indices={0: 1},
     )
     assert step.oracle.check(observed) == []
 
