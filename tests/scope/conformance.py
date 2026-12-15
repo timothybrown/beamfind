@@ -20,9 +20,9 @@ leaves it (until a family's ``on_connect`` does it itself, ``make_sim`` stands i
 without ``only``, a check that skips ends only itself.
 
 A write is a message without ``?`` (SCPI); the checks count writes and queries so.
-Codes the checks write into a transfer are two's complement, most significant byte
-first, as the Tek's RIBinary sends them; a family with another code format adapts
-``_encode``.
+Codes the checks write into a transfer are in the transfer's own format: the byte
+order and number format its preamble states, and the bits a code carries as the
+waveform's provenance records them (``_format``).
 
 What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 
@@ -819,24 +819,74 @@ async def check_to_waveform_marks_rails_and_sentinels_invalid(
 
 
 # Codes a decode in the wrong byte order (or the wrong sign) can't give back:
-# each one's bytes differ from its swap's.
+# each one's bytes differ from its swap's. Codes of fewer bits than the width are
+# these, of that many bits, moved up into the high bits.
 ORDER_PROBES = {
-    1: [-128, -1, 0, 1, 127],
-    2: [0x0102, 0x0180, -2, 0x1234, -0x1234, 0x7F00, -0x8000],
+    8: [-128, -1, 0, 1, 127],
+    16: [0x0102, 0x0180, -2, 0x1234, -0x1234, 0x7F00, -0x8000],
 }
 
 
-def _check_byte_order(driver: ScopeDriver, raw: RawWaveform) -> None:
-    """``to_waveform`` decodes a known block exactly, whatever the record held."""
-    probe = ORDER_PROBES[raw.width]
-    assert len(raw.codes) >= len(probe) * raw.width
-    codes = _encode(probe, raw.width)
-    wf = driver.to_waveform(
-        dataclasses.replace(raw, codes=codes + raw.codes[len(codes) :])
+@dataclasses.dataclass(frozen=True)
+class _Format:
+    """How a record's codes go on the wire, as the family's own transfer says:
+    ``width`` bytes each, in ``order`` ("big" or "little"), each carrying ``bits``
+    significant bits, the high ones (the rest zero)."""
+
+    width: int
+    order: str
+    bits: int
+
+    @property
+    def step(self) -> int:
+        """The difference between neighbouring codes this format can carry."""
+        return 1 << (8 * self.width - self.bits)
+
+
+def _format(raw: RawWaveform, wf: Waveform) -> _Format:
+    """The transfer's format, from the family's own declarations: the byte order
+    and number format the preamble it read states (``BYT_OR``, ``BN_FMT``), and
+    the bits a code carries as its waveform's provenance records them (``bits``;
+    where it records none, all of the width's)."""
+    width = raw.width
+    signed = raw.preamble.get("BN_FMT", "RI").strip().upper()
+    assert signed == "RI", (
+        f"the transfer's BN_FMT is {signed!r}: the suite writes only signed codes"
+        f" (RI); extend _encode for this family's format"
     )
-    decoded = wf.codes[: len(probe)].astype(np.int64).tolist()
-    assert decoded == probe, (
-        f"width {raw.width}: codes sent as {probe} decoded as {decoded}"
+    order = raw.preamble.get("BYT_OR", "MSB").strip().upper()
+    assert width == 1 or order in ("MSB", "LSB"), f"the transfer's BYT_OR is {order!r}"
+    bits = wf.provenance.get("bits", 8 * width)
+    assert isinstance(bits, int) and 1 <= bits <= 8 * width, ("bits", bits)
+    return _Format(width, "little" if order == "LSB" else "big", bits)
+
+
+def _with_codes(driver: ScopeDriver, raw: RawWaveform, codes: list[int]) -> Waveform:
+    """``raw`` with its first codes replaced by ``codes``, written in the transfer's
+    own format, decoded by the family; each decoded code is checked against the
+    one written."""
+    fmt = _format(raw, driver.to_waveform(raw))
+    assert len(raw.codes) >= len(codes) * fmt.width
+    block = _encode(codes, fmt)
+    wf = driver.to_waveform(
+        dataclasses.replace(raw, codes=block + raw.codes[len(block) :])
+    )
+    decoded = wf.codes[: len(codes)].astype(np.int64).tolist()
+    assert decoded == codes, (
+        f"width {fmt.width}: codes sent as {codes} decoded as {decoded}"
+    )
+    return wf
+
+
+def _check_byte_order(driver: ScopeDriver, raw: RawWaveform) -> None:
+    """``to_waveform`` decodes a known block exactly, whatever the record held. The
+    block is in the transfer's own format, so a code with fewer bits than its
+    width keeps its low bits zero."""
+    fmt = _format(raw, driver.to_waveform(raw))
+    probes = ORDER_PROBES[8 if fmt.bits <= 8 else 16]
+    half = 1 << (fmt.bits - 1)
+    _with_codes(
+        driver, raw, [code * fmt.step for code in probes if -half <= code < half]
     )
 
 
@@ -845,8 +895,8 @@ def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
     rail (``provenance["rails"]``, or the signed type's own where it states none,
     as the summary takes them) or at a sentinel code (``sentinel_codes``, in the
     provenance or its settings) decodes as invalid. The values are the family's
-    to choose; its own tests pin them. Codes are written as two's complement, most
-    significant byte first, as the Tek's RIBinary sends them."""
+    to choose; its own tests pin them. Codes are written in the transfer's own
+    format (``_format``)."""
     width = raw.width
     where = f"{mode} mode, width {width}"
     wf = driver.to_waveform(raw)
@@ -854,22 +904,19 @@ def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
     settings = wf.provenance.get("settings", {})
     sentinels = wf.provenance.get("sentinel_codes", settings.get("sentinel_codes", ()))
     probe = [low, high, *sentinels]
-    assert len(raw.codes) >= len(probe) * width
-    codes = _encode(probe, width)
-    marked = driver.to_waveform(
-        dataclasses.replace(raw, codes=codes + raw.codes[len(codes) :])
-    )
-    assert marked.codes[: len(probe)].tolist() == probe, (where, "decoded codes")
+    marked = _with_codes(driver, raw, probe)
     assert not marked.valid[: len(probe)].any(), (
         f"{where}: a code at a rail or a sentinel code is never valid",
         dict(zip(probe, marked.valid[: len(probe)].tolist(), strict=True)),
     )
 
 
-def _encode(codes: list[int], width: int) -> bytes:
-    """``codes`` as a transfer carries them: two's complement, most significant
-    byte first."""
-    return b"".join(code.to_bytes(width, "big", signed=True) for code in codes)
+def _encode(codes: list[int], fmt: _Format) -> bytes:
+    """``codes`` as a transfer in ``fmt`` carries them: two's complement, in its
+    byte order. A code it can't carry (low bits set that it keeps zero) is the
+    check's own mistake."""
+    assert all(code % fmt.step == 0 for code in codes), (codes, fmt)
+    return b"".join(code.to_bytes(fmt.width, fmt.order, signed=True) for code in codes)
 
 
 def _check_sentinels(family, driver: ScopeDriver, raw: RawWaveform) -> None:

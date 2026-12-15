@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from scope.conformance import CHECKS, _a_record, run_conformance, scope_rig
 
+from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.scope.waveform import signed_rails, validity
 from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
@@ -266,12 +267,14 @@ class LeavesTheDefaultRails(TekMSO2000Family):
 
 
 class ReservesACodeByTheRail(TekMSO2000Family):
-    """Keeps the code just above the low rail as a sentinel, and says so."""
+    """Keeps the code just above the low rail as a sentinel, and says so: the next
+    code the record's format can carry (its low bits zero where it has fewer bits
+    than its width)."""
 
     def to_waveform(self, raw):
         wf = super().to_waveform(raw)
         rails = tuple(wf.provenance["rails"])
-        reserved = [rails[0] + 1]
+        reserved = [rails[0] + (1 << (8 * raw.width - wf.provenance["bits"]))]
         valid = wf.valid & validity(wf.codes, rails=rails, sentinel_codes=reserved)
         return dataclasses.replace(
             wf, valid=valid, provenance=dict(wf.provenance, sentinel_codes=reserved)
@@ -353,3 +356,90 @@ def video_sim(**options):
 
 async def test_the_setter_check_passes_a_scope_left_on_video(tmp_path):
     await check(tmp_path, "setters_return_the_readback", sim=video_sim)
+
+
+# --- The suite reads the family's own transfer format and fields -------------------
+
+
+def sim_of(sim_type, *, clock, serial, **options):
+    sim = sim_type(
+        model="MSO2024B",
+        firmware="v1.56",
+        serial=serial,
+        channels=4,
+        clock=clock,
+        **options,
+    )
+    sim.header = False
+    return sim
+
+
+class LittleEndianSim(SimMSO2000):
+    """A scope that sends 2-byte codes least significant byte first, and says so
+    in its preamble (BYT_Or LSB)."""
+
+    def _preamble_fields(self, ch):
+        return super()._preamble_fields(ch) | {"BYT_OR": "LSB"}
+
+    def _codes(self, ch):
+        codes = super()._codes(ch)
+        if self.data_width != 2:
+            return codes
+        return np.frombuffer(codes, dtype=">i2").astype("<i2").tobytes()
+
+
+class LittleEndianFamily(TekMSO2000Family):
+    """Decodes the little-endian scope correctly."""
+
+    def to_waveform(self, raw):
+        if raw.width == 2:
+            assert raw.preamble["BYT_OR"] == "LSB"
+            raw = dataclasses.replace(
+                raw,
+                preamble=raw.preamble | {"BYT_OR": "MSB"},
+                codes=np.frombuffer(raw.codes, dtype="<i2").astype(">i2").tobytes(),
+            )
+        return super().to_waveform(raw)
+
+
+def little_endian_sim(**options):
+    return sim_of(LittleEndianSim, **options)
+
+
+async def test_the_byte_order_check_follows_the_transfers_byte_order(tmp_path):
+    async with scope_rig(LittleEndianFamily, little_endian_sim, tmp_path) as r:
+        await _a_record(r, "CH1")
+        one = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=1))
+        two = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=2))
+        assert (two.codes == one.codes.astype(np.int16) * 256).all()
+    await check(
+        tmp_path,
+        "waveform_read_and_to_waveform",
+        family=LittleEndianFamily,
+        sim=little_endian_sim,
+    )
+    await check(
+        tmp_path,
+        "to_waveform_marks_rails_and_sentinels_invalid",
+        family=LittleEndianFamily,
+        sim=little_endian_sim,
+    )
+
+
+class ChecksSamplePadding(TekMSO2000Family):
+    """Refuses 2-byte Sample data whose low bytes aren't zero, as 8-bit data
+    padded to 2 bytes always has them (Prog 2-59)."""
+
+    def to_waveform(self, raw):
+        padded = raw.width == 2 and raw.preamble["COMPOSITION"] == "COMPOSITE_YT"
+        if padded and any(raw.codes[1::2]):
+            raise ToolError("8-bit Sample data has zero low bytes", unit="scope")
+        return super().to_waveform(raw)
+
+
+async def test_the_probes_keep_the_transfers_padding(tmp_path):
+    for name in (
+        "waveform_read_and_to_waveform",
+        "to_waveform_marks_rails_and_sentinels_invalid",
+    ):
+        await check(tmp_path, name, family=ChecksSamplePadding)
