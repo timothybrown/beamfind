@@ -25,12 +25,14 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
 - **Probe.** ``CH<x>:PRObe:GAIN`` is the probe's gain, output over input, so a 10x
   probe reads 0.1 (Prog 2-105): the ratio is its inverse. Only "No Probe Detected"
   has been seen on the bench; any other probe is taken to set its own ratio.
-- **The transfer.** ``waveform_read`` is the one path (also Task 24's). A query
-  about an off channel's record goes unanswered and hangs the scope (bench), so
-  ``SELect:CH<x>?`` is read just before each query that can go unanswered, the
-  last one inside the busy marker and right before ``WAVFrm?``. The panel stays
-  live, so this narrows the race rather than closing it; a hang that still
-  happens is recovered by re-authorizing the device (Task 6).
+- **The transfer.** ``waveform_read`` is the one path (also Task 24's). The bench
+  saw ``WFMOutpre:XZEro?`` go unanswered, and hang the scope, with ``DATa:SOUrce``
+  on an off channel. That the other WFMOutpre queries and ``WAVFrm?`` hang the same
+  way is assumed, the stricter assumption, so ``SELect:CH<x>?`` is read just before
+  each of them that is sent, the last one inside the busy marker and right before
+  ``WAVFrm?``. The panel stays live, so this narrows the race rather than closing
+  it; a hang that still happens is recovered by re-authorizing the device (Task
+  6).
 - **Codes.** In Sample (COMPOSITE_YT) the data has 8 bits; asked for 2 bytes a
   point, the scope sends each with a low byte of zero (Prog 2-59). The top 8-bit
   code at width 2 is therefore 0x7F00, which ``to_waveform`` treats as clipped
