@@ -463,3 +463,35 @@ async def test_the_rails_check_fails_a_mask_one_code_too_wide(tmp_path):
             "to_waveform_marks_rails_and_sentinels_invalid",
             family=DropsTheLastUsableAverageCode,
         )
+
+
+class NeedsTheChannelOnUntilTheReplyStarts(SimMSO2000):
+    """A scope that drops a queued waveform reply if its source goes off before
+    the reply's first byte is read."""
+
+    def turn(self, setting, value):
+        super().turn(setting, value)
+        if (
+            setting == f"SELect:{self.data_source}"
+            and value == "OFF"
+            and self._replies
+            and b";#" in self._replies[0].data[:300]
+        ):
+            self._replies.clear()
+
+
+def needs_on_sim(**options):
+    return sim_of(NeedsTheChannelOnUntilTheReplyStarts, **options)
+
+
+async def test_the_select_sweep_turns_the_channel_off_only_between_exchanges(
+    tmp_path,
+):
+    # The Tek checks SELect just before WAVFrm?; the sweep mustn't turn the
+    # channel off after WAVFrm? is sent and before its reply has started.
+    async with scope_rig(TekMSO2000Family, needs_on_sim, tmp_path) as r:
+        await _a_record(r, "CH1")
+        mark = len(r.received)
+        await r.call("waveform_read", "CH1", width=1)
+        assert r.received[mark:][-2:] == ["SELect:CH1?", "WAVFrm?"]
+    await check(tmp_path, "waveform_read_preconditions", sim=needs_on_sim)

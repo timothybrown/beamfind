@@ -51,9 +51,10 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 - ``waveform_read_preconditions``: an off channel, a channel the model lacks and a
   width other than 1 or 2 are refused with a ToolError, the unit stays healthy (no
   query went unanswered), and the next read works; and a channel turned off at the
-  panel after any message of a read but an on-check leaves no query unanswered:
-  the check before the next query about its record refuses the read (cleanup
-  after the last such query may end well).
+  panel between any two messages of a read (one exchange ended, the next not yet
+  sent), except just after an on-check, leaves no query unanswered: the check
+  before the next query about its record refuses the read (cleanup after the
+  last such query may end well).
 - ``waveform_read_and_to_waveform``: a record of a channel that is on transfers at
   either width and calibrates: as many codes as the preamble's points, a positive
   step, finite volts, and the same volts at either width to within one 1-byte
@@ -135,8 +136,11 @@ class DeviceTap:
     - ``received``: each message the port delivered, as text without its LF;
     - ``drop(text)``: True drops the message before the device sees it (a write the
       scope never took);
-    - ``after(text)``: runs once the device has handled the message (a panel press
-      timed against the traffic);
+    - ``before(text)``: runs as the message arrives, before the device handles it,
+      so after the exchange before it has ended (a panel press between messages);
+    - ``after(text)``: runs once the device has handled the message, which for a
+      query may be before its reply is read (a panel press timed against the
+      traffic);
     - ``rewrite(text)``: a function to apply to the whole reply to that message, or
       None to pass it on as it comes. A rewritten reply is collected whole from the
       device first, at the device's own pace, then served in reads of the size each
@@ -149,6 +153,7 @@ class DeviceTap:
         self.device = device
         self.received: list[str] = []
         self.drop: Callable[[str], bool] | None = None
+        self.before: Callable[[str], None] | None = None
         self.after: Callable[[str], None] | None = None
         self.rewrite: Callable[[str], Callable[[bytes], bytes] | None] | None = None
         self._transform: Callable[[bytes], bytes] | None = None
@@ -186,6 +191,8 @@ class DeviceTap:
     def handle(self, message: bytes) -> None:
         text = message.decode("latin-1").removesuffix("\n")
         self.received.append(text)
+        if self.before is not None:
+            self.before(text)
         self._transform = None if self.rewrite is None else self.rewrite(text)
         self._buffer.clear()
         self._out = None
@@ -711,28 +718,29 @@ async def _check_the_channel_going_off(
     """The panel stays live, so the channel can go off at any moment during a
     transfer, and a query about an off channel's record can go unanswered. So the
     family checks the channel (as ``channel_on`` does) again before each such
-    query. For each message of a whole read but the on-checks, the channel goes off
-    at the panel just after it, and no query may go unanswered: the unit stays
-    healthy. The read is refused with a ToolError where a query about the record
-    was still to come; where none was (cleanup after the last one), it may end
-    well. (Off just after an on-check is the race no check can close; the class
-    recovers its hang.)"""
+    query. Between each two messages of a whole read (once one exchange has ended,
+    its reply read, and before the next message is sent), the channel goes off at
+    the panel, and no query may go unanswered: the unit stays healthy. The read is
+    refused with a ToolError where a query about the record was still to come;
+    where none was (cleanup after the last one), it may end well. (Off just after
+    an on-check is the race no check can close, and off while a reply is still
+    coming is the scope's to settle; the class recovers either hang.)"""
     _, on_check = await rig.counted("channel_on", ch)
     await _a_record(rig, ch)
     mark = len(rig.received)
     await rig.call("waveform_read", ch, width=1)
     sent = rig.received[mark:]
-    for k, message in enumerate(sent):
+    for k, message in enumerate(sent[:-1]):
         if message in on_check:
             continue
         await _a_record(rig, ch)
         start = len(rig.received)
 
-        def after(text: str, k: int = k, start: int = start) -> None:
-            if len(rig.received) - start - 1 == k:
+        def before(text: str, k: int = k, start: int = start) -> None:
+            if len(rig.received) - start - 1 == k + 1:
                 channel_off(rig.sim, ch)
 
-        rig.tap.after = after
+        rig.tap.before = before
         try:
             await rig.call("waveform_read", ch, width=1)
         except ToolError:
@@ -742,7 +750,7 @@ async def _check_the_channel_going_off(
                 f"{ch} went off after {message!r}; the read ended in {e!r}"
             ) from e
         finally:
-            rig.tap.after = None
+            rig.tap.before = None
         assert rig.health is Health.OK, (
             f"{ch} went off after {message!r}, and the next query about its record"
             f" went unanswered: no check of the channel came before it"
