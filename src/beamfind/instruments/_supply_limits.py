@@ -24,7 +24,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.journal import JournalError
 from beamfind.limits import ChannelPolicy, LimitsError, classify
-from beamfind.transports.base import TransportError
+from beamfind.transports.base import ContractViolation, TransportError
 from beamfind.workers import Cancelled, Refused, SequenceContext
 
 # The schemas name every channel in the family. The driver checks the unit's layout.
@@ -64,7 +64,12 @@ class SupplyLimitsTools:
     def _read_limits_snapshot(self, ctx: SequenceContext, channels: list[str]) -> dict:
         """Read the requested settings and every output and timer. A snapshot
         has one timestamp, so never copy old output verdicts into a new one.
-        Keep earlier settings from this write sequence on a private copy."""
+        Keep earlier settings from this write sequence on a private copy.
+
+        Only a requested channel's failed read stops the caller. Another
+        channel's refused selection or misfit reply was read to its end, so the
+        descriptor stays usable: that channel is all unknown and the rest are
+        read. A fault that leaves the I/O ambiguous still ends the read."""
         snap = self._read_selected(ctx, channels)
         previous = self._limits_snapshot
         for name in self.layout.channels:
@@ -72,13 +77,28 @@ class SupplyLimitsTools:
                 continue
             if previous is not None:
                 snap["channels"][name] = previous["channels"][name].copy()
-            self._select(ctx, name)
-            self._read_settings(
-                ctx, snap["master"], snap["channels"][name], name, output_only=True
-            )
+            try:
+                self._select(ctx, name)
+                self._read_settings(
+                    ctx, snap["master"], snap["channels"][name], name, output_only=True
+                )
+            except ToolError:
+                # The refused selection was already a sign of local mode.
+                self._unread(snap, name)
+            except ContractViolation:
+                self._unread(snap, name)
+                self._saw(ctx, name, "unknown", None)
         self._store(ctx, snap)
         self._limits_snapshot = snap
         return snap
+
+    @staticmethod
+    def _unread(snap: dict, name: str) -> None:
+        """Nothing of this channel stands: not its output, nor a reading from
+        earlier in the sequence."""
+        channel = dict.fromkeys(snap["channels"][name])
+        channel["live"] = "unknown"
+        snap["channels"][name] = channel
 
     def _check_setpoints(
         self,
@@ -306,12 +326,23 @@ class SupplyLimitsTools:
             ended = app.arming.revoke_exceeding(unit, ceilings, reason="limits lowered")
             outcome["grants_ended"] = ended
             caps = {}
+            failed: ToolError | ContractViolation | None = None
             for name, policy in policies.items():
-                notices.extend(self._tighten_caps(ctx, [name], policies))
-                cap = self._read_caps(ctx, [name])[name]
+                try:
+                    notices.extend(self._tighten_caps(ctx, [name], policies))
+                    cap = self._read_caps(ctx, [name])[name]
+                except (ToolError, ContractViolation) as e:
+                    # Read to its end: the next channel's cap still goes in, and
+                    # this one stays unknown, with its notice below.
+                    failed = failed or e
+                    continue
                 cap.managed = policy["supply_volts_cap"]
                 caps[name] = cap
                 outcome["caps"][name] = cap.model_dump()
+            if failed is not None:
+                for notice in notices:
+                    failed.add_note(notice)
+                raise failed
             if outcome["file"] == "renamed":
                 raise ToolError(" ".join([app.frozen_notice(), *notices]))
             return LimitsResult(

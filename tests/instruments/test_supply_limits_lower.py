@@ -891,6 +891,147 @@ async def test_lower_ambiguous_cap_write_records_each_channel(bench, monkeypatch
         assert "CH2" in text(result) and "5 V" in text(result)
 
 
+def spoil_selection_in(monkeypatch, sim, driver, step, requested, target, spoil):
+    """Spoil ``target``'s selection reply while ``step`` runs for ``requested``."""
+    method, select = getattr(driver, step), driver._select
+    inside = False
+    seen = []
+
+    def wrapped(ctx, channels, *args):
+        nonlocal inside
+        inside = channels == requested
+        try:
+            return method(ctx, channels, *args)
+        finally:
+            if inside:
+                seen.append(ctx.unit.snapshot["channels"][target]["live"])
+            inside = False
+
+    def spoiled(ctx, name):
+        if inside and name == target:
+            spoil("INSTRUMENT:SELECT?")
+        return select(ctx, name)
+
+    monkeypatch.setattr(driver, step, wrapped)
+    monkeypatch.setattr(driver, "_select", spoiled)
+    return seen
+
+
+async def test_later_cap_is_installed_after_another_channels_status_read_fails(
+    bench, layout, monkeypatch
+):
+    # The 2230's CH3 is untouched. The 2220 has no third channel, so its nearest
+    # equivalent is CH2, read for status only during CH1's cap readback.
+    other = "CH3" if layout == "2230" else "CH2"
+    async with bench() as (app, sim, path, client):
+        seen = spoil_selection_in(
+            monkeypatch,
+            sim,
+            app.drivers["supply"],
+            "_read_caps",
+            ["CH1"],
+            other,
+            sim.garble_next,
+        )
+        result = await lower(client, {**CHANGE, "CH2": {"volts": 4}})
+        assert load_bench(path).units["supply"].limits["CH2"]["volts"] == 4
+        assert sim.channels["CH1"].vlimit == 4
+        assert sim.channels["CH2"].vlimit == 4, text(result)
+        assert not result.is_error, text(result)
+        # Unknown, never the off read earlier in the sequence.
+        assert seen == ["unknown"]
+        [op] = app.journal.operations()
+        assert op["status"] == "done"
+
+
+async def test_lower_goes_ahead_when_an_unchanged_channels_preflight_read_fails(
+    bench, monkeypatch
+):
+    async with bench() as (app, sim, path, client):
+        seen = spoil_selection_in(
+            monkeypatch,
+            sim,
+            app.drivers["supply"],
+            "_check_setpoints",
+            ["CH1"],
+            "CH2",
+            sim.garble_next,
+        )
+        result = await lower(client)
+        assert not result.is_error, text(result)
+        assert load_bench(path).units["supply"].limits["CH1"]["volts"] == 4
+        assert sim.channels["CH1"].vlimit == 4
+        assert seen == ["unknown"]
+
+
+async def test_a_changed_channels_failed_read_stops_only_its_own_cap(
+    bench, monkeypatch
+):
+    async with bench() as (app, sim, path, client):
+        spoil_selection_in(
+            monkeypatch,
+            sim,
+            app.drivers["supply"],
+            "_tighten_caps",
+            ["CH1"],
+            "CH1",
+            sim.garble_next,
+        )
+        result = await lower(client, {**CHANGE, "CH2": {"volts": 4}})
+        message = text(result)
+        assert result.is_error
+        assert load_bench(path).units["supply"].limits["CH1"]["volts"] == 4
+        assert sim.channels["CH1"].vlimit == 5
+        assert sim.channels["CH2"].vlimit == 4
+        notice = "CH1's cap at 4 V could not be confirmed"
+        assert notice in message
+        assert app.drivers["supply"]._conditions["cap-skipped:CH1"] == notice
+        assert notice in app.workers["supply"].state.notices
+        [op] = app.journal.operations()
+        assert op["status"] == "unknown"
+        assert op["outcome_detail"]["caps"]["CH1"] == "unknown"
+        assert op["outcome_detail"]["caps"]["CH2"]["vlimit"] == 4
+
+
+async def test_no_later_cap_is_sent_after_ambiguous_io_on_another_channel(
+    bench, layout, monkeypatch
+):
+    # A selection query with no reply poisons the descriptor: nothing more is
+    # sent on it, so CH2's cap stands as not installed, with its notice.
+    other = "CH3" if layout == "2230" else "CH2"
+    async with bench() as (app, sim, _path, client):
+        spoil_selection_in(
+            monkeypatch,
+            sim,
+            app.drivers["supply"],
+            "_read_caps",
+            ["CH1"],
+            other,
+            sim.ignore_next,
+        )
+        mark = len(sim.sent)
+        result = await lower(client, {**CHANGE, "CH2": {"volts": 4}})
+        message = text(result)
+        assert result.is_error
+        assert sim.channels["CH1"].vlimit == 4
+        assert sim.channels["CH2"].vlimit == 30
+        # The recovery that clears the descriptor afterwards only reads.
+        assert not any(
+            s.channel == "CH2" and s.text.startswith("VOLTAGE:LIMIT ")
+            for s in sim.sent[mark:]
+        )
+        [op] = app.journal.operations()
+        assert op["status"] == "unknown"
+        # The fault came in CH1's own readback, so CH1 is unconfirmed too, until
+        # the recovery's reading finds its cap installed and withdraws that notice.
+        for name in ("CH1", "CH2"):
+            assert f"{name}'s cap at 4 V could not be confirmed" in message
+            assert op["outcome_detail"]["caps"][name] == "unknown"
+        notice = "CH2's cap at 4 V could not be confirmed"
+        assert app.drivers["supply"]._conditions["cap-skipped:CH2"] == notice
+        assert notice in app.workers["supply"].state.notices
+
+
 # A stalled writer holds its worker. An intent sync also holds the shared
 # journal lock. In both cases prove the wait before releasing the writer.
 @pytest.mark.xfail(
