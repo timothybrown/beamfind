@@ -784,6 +784,21 @@ async def test_an_unreadable_select_is_refused_not_reported_off(
         assert r.health is Health.OK
 
 
+async def test_channel_on_refuses_an_unreadable_reply(tmp_path):
+    # channel_on answers bool, and unknown is never off: a SELect:CH1? reply in
+    # neither form raises, as the read's own checks do.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.tap.rewrite = lambda text: (
+            (lambda reply: b"?GARBLED?\n") if text == "SELect:CH1?" else None
+        )
+        with pytest.raises(ToolError, match="couldn't read whether CH1 is on"):
+            await r.call("channel_on", "CH1")
+        r.tap.rewrite = None
+        assert await r.call("channel_on", "CH1") is True
+        assert r.health is Health.OK
+
+
 async def test_rejected_source_set_refuses(tmp_path):
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))

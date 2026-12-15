@@ -719,16 +719,20 @@ class TekMSO2000Family(ScopeDriver):
     # Waveform
 
     def channel_on(self, ctx: SequenceContext, ch: str) -> bool:
-        return _switch(self._q(ctx, "select", self._channel(ctx, ch))) is True
+        return self._selected(ctx, ch, self._channel(ctx, ch))
 
-    def _selected(self, ctx: SequenceContext, ch: str, n: int, before: str) -> bool:
+    def _selected(
+        self, ctx: SequenceContext, ch: str, n: int, before: str | None = None
+    ) -> bool:
         """Whether ``ch`` reads as on (``SELect:CH<x>?``). A reply in neither form
         refuses: unknown is never reported as off."""
         on = _switch(self._q(ctx, "select", n))
         if on is None:
             raise ToolError(
-                f"couldn't read whether {ch} is on before {before}; nothing more was"
-                " asked about its record",
+                f"couldn't read whether {ch} is on"
+                if before is None
+                else f"couldn't read whether {ch} is on before {before}; nothing"
+                " more was asked about its record",
                 unit=self.unit.name,
                 command=f"SELect:CH{n}?",
             )

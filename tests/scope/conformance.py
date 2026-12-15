@@ -40,9 +40,9 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   ``acquisition_counter`` send one query a call and wait for nothing (the worker
   owns retrying).
 - ``readbacks_never_invent_values``: with every reply but ``*IDN?`` garbled, each
-  read-back is "not read" (None, ``"unknown"``), ``channel_on`` and
-  ``probe_ratio_settable`` say no, and the polls still send one query and return
-  at once, without waiting.
+  read-back is "not read" (None, ``"unknown"``), ``channel_on`` refuses with a
+  ToolError (never False: unknown is never off), ``probe_ratio_settable`` says
+  no, and the polls still send one query and return at once, without waiting.
 - ``waveform_read_preconditions``: an off channel, a channel the model lacks and a
   width other than 1 or 2 are refused with a ToolError, the unit stays healthy (no
   query went unanswered), and the next read works; and a channel turned off at the
@@ -722,7 +722,9 @@ async def check_readbacks_never_invent_values(family, make_sim, tmp_path, **_) -
             assert await rig.call("acquisition_get") == AcquisitionSettings()
             assert await rig.call("stop_after") is None
             assert await rig.call("panel_lock_state") == "unknown"
-            assert await rig.call("channel_on", ch) is False
+            # channel_on answers bool, and unknown is never off: it refuses.
+            with pytest.raises(ToolError):
+                await rig.call("channel_on", ch)
             assert await rig.call("probe_ratio_settable", ch) is False
             polls = {"running": None, "trigger_state": "unknown"}
             if family.supports("acquisition_counter"):

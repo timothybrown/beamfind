@@ -682,7 +682,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @abstractmethod
     def channel_on(self, ctx: SequenceContext, ch: str) -> bool:
         """Whether ``ch`` is on (displayed): the precondition for every query about
-        its record."""
+        its record. A reply it can't read raises a ToolError, never False: unknown
+        is never reported as off."""
 
     @abstractmethod
     def waveform_read(
