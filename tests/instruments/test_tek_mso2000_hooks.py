@@ -42,7 +42,10 @@ CATALOG = load_catalog(FAMILY.catalog_path())
 
 def make_sim(*, clock, serial, model="MSO2024B", firmware="v1.56", **options):
     """The family's simulated scope, with headers off, as on_connect leaves it."""
-    channels = int(model[-1]) if model[-1] in "24" else 4
+    # The row's channels; a model outside the table, by Tek's naming, its
+    # seventh character (MDO3024: 4).
+    rows = [row for row in TEK_ROWS if row.idn_model == model]
+    channels = rows[0].analog_channels if rows else int(model[6])
     sim = SimMSO2000(
         model=model,
         firmware=firmware,
@@ -545,6 +548,7 @@ async def test_probe_ratio_refused_unless_no_probe(tmp_path):
 
 async def test_a_two_channel_model_refuses_ch3(tmp_path):
     async with rig(tmp_path, model="DPO2012B") as r:
+        assert sorted(r.sim.channels) == ["CH1", "CH2"]
         mark = len(r.received)
         for hook, args in (
             ("channel_get", ("CH3",)),
