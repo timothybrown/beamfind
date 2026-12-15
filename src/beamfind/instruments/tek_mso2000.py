@@ -1,0 +1,884 @@
+"""The Tek MSO/DPO2000 and 2000B family: its model table, read-backs and hooks.
+
+One driver serves the 18 models of the programmer manual's Table 1-2 (Prog p. 1-4:
+the MSO/DPO2000B and the MSO/DPO2000), which share one command set. The bench has
+an MSO2024B on firmware v1.56; every other row is from the manual.
+
+Where each behaviour comes from ("Prog" is the MSO2000B and DPO2000B Series
+Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
+``docs/Instruments.md``, 2026-12-12 and 2026-12-13):
+
+- **Identity.** ``*IDN?`` reads ``TEKTRONIX,<model>,<serial>,CF:91.1CT FV:<fw> ``
+  (bench, a space before the LF every time). The firmware is the ``FV:`` token of
+  the fourth field; a field without exactly one is malformed and refused, nothing
+  written (``parse_firmware``).
+- **Read-backs.** With headers off (Task 15's ``on_connect``), the scope answers
+  the short form of each keyword where the manual gives one (bench: ``SAM``,
+  ``RUNST``, ``EDG``, ``RIS``, ``NON``), switches as ``0`` or ``1`` and numbers in
+  NR3. A reply in none of the forms this module lists is "not read" (None, or
+  ``"unknown"``), never a guess; a sentinel (9.9E37, 9.91E37) is not a reading.
+- **Record length.** ``HORizontal:RECOrdlength?`` reads the record the scope takes,
+  which can be longer than the setting (bench: 125,000 for 100k and 1,250,000 for
+  1M at 1 to 40 ms/div, but 100,000 at 10 us/div). ``Timebase`` carries both: the
+  nominal is 100k for a length up to 125,000 and 1M from 1,000,000 up, and the
+  number read otherwise.
+- **Probe.** ``CH<x>:PRObe:GAIN`` is the probe's gain, output over input, so a 10x
+  probe reads 0.1 (Prog 2-105): the ratio is its inverse. Only "No Probe Detected"
+  has been seen on the bench; any other probe is taken to set its own ratio.
+- **The transfer.** ``waveform_read`` is the one path (also Task 24's). A query
+  about an off channel's record goes unanswered and hangs the scope (bench), so
+  ``SELect:CH<x>?`` is read just before each query that can go unanswered, the
+  last one inside the busy marker and right before ``WAVFrm?``. The panel stays
+  live, so this narrows the race rather than closing it; a hang that still
+  happens is recovered by re-authorizing the device (Task 6).
+- **Codes.** In Sample the data has 8 bits; asked for 2 bytes a point, the scope
+  sends each with a low byte of zero (Prog 2-59). The top 8-bit code at width 2 is
+  therefore 0x7F00, which ``to_waveform`` treats as clipped along with the 16-bit
+  rails.
+"""
+
+import math
+import re
+from collections.abc import Mapping
+from typing import ClassVar, Literal
+
+import numpy as np
+
+from beamfind.catalog.model import WIRE_INFIX
+from beamfind.catalog.scpi import ParsedCommand, render
+from beamfind.instruments.base import ToolError
+from beamfind.numbers import Sentinel, parse_nr3
+from beamfind.scope.driver import (
+    PanelLock,
+    ScopeCapabilities,
+    ScopeDriver,
+    ScopeModelRow,
+    StopAfter,
+)
+from beamfind.scope.types import (
+    AcquisitionChange,
+    AcquisitionSettings,
+    ChannelChange,
+    ChannelSettings,
+    RawWaveform,
+    Timebase,
+    TimebaseChange,
+    TriggerChange,
+    TriggerSettings,
+    TriggerState,
+)
+from beamfind.scope.waveform import Waveform, signed_rails, validity
+from beamfind.sim.tek_mso2000 import simulator as _simulator
+from beamfind.transports.base import ReplyKind
+from beamfind.transports.usbtmc import StbMode
+from beamfind.workers import SequenceContext
+
+MAKER = "TEKTRONIX"
+BENCH_FIRMWARE = frozenset({"v1.56"})
+NOMINAL_LENGTHS = (100_000, 1_000_000)
+# Bandwidth by the model number's third digit: 70, 100 or 200 MHz (Prog p. 1-4).
+_BANDWIDTH = {"0": 70e6, "1": 100e6, "2": 200e6}
+
+
+def _row(model: str, pid: str) -> ScopeModelRow:
+    digits = model[3:7]
+    seen = model == "MSO2024B"
+    return ScopeModelRow(
+        MAKER,
+        model,
+        pid,
+        seen,
+        BENCH_FIRMWARE if seen else frozenset(),
+        analog_channels=int(digits[3]),
+        bandwidth_hz=_BANDWIDTH[digits[2]],
+        record_lengths=NOMINAL_LENGTHS,
+        digital_channels=16 if model.startswith("MSO") else 0,
+        # The manual's range, "depending on the model" (Prog 2-171): the scope's
+        # read-back decides the rest.
+        seconds_per_div=(2e-9, 100.0),
+    )
+
+
+# Prog Table 1-2, p. 1-4.
+TEK_ROWS: tuple[ScopeModelRow, ...] = tuple(
+    _row(model, pid)
+    for model, pid in (
+        ("DPO2002B", "0399"),
+        ("MSO2002B", "039A"),
+        ("DPO2004B", "039B"),
+        ("MSO2004B", "039C"),
+        ("DPO2012B", "039D"),
+        ("MSO2012B", "039E"),
+        ("DPO2014B", "039F"),
+        ("MSO2014B", "03A0"),
+        ("DPO2022B", "03A1"),
+        ("MSO2022B", "03A2"),
+        ("DPO2024B", "03A3"),
+        ("MSO2024B", "03A4"),
+        ("DPO2012", "0372"),
+        ("DPO2014", "0373"),
+        ("DPO2024", "0374"),
+        ("MSO2012", "0376"),
+        ("MSO2014", "0377"),
+        ("MSO2024", "0378"),
+    )
+)
+
+SENTINELS: Mapping[float, str] = {9.9e37: "infinite", 9.91e37: "not a number"}
+
+# The scope's words, short and long (headers off), and the class's word for each.
+_ACQ_MODES = {
+    "SAM": "sample",
+    "SAMPLE": "sample",
+    "AVE": "average",
+    "AVERAGE": "average",
+}
+_STOP_AFTER: dict[str, StopAfter] = {
+    "RUNST": "runstop",
+    "RUNSTOP": "runstop",
+    "SEQ": "sequence",
+    "SEQUENCE": "sequence",
+}
+# TRIGger:A:TYPe takes EDGe, LOGic, PULSe, BUS or VIDeo (Prog 2-341).
+_TRIGGER_TYPES = {
+    "EDG": "edge",
+    "EDGE": "edge",
+    "LOG": "logic",
+    "LOGIC": "logic",
+    "PULS": "pulse",
+    "PULSE": "pulse",
+    "BUS": "bus",
+    "VID": "video",
+    "VIDEO": "video",
+}
+_TRIGGER_MODES = {"AUTO": "auto", "NORM": "normal", "NORMAL": "normal"}
+_SLOPES = {"RIS": "rising", "RISE": "rising", "FALL": "falling"}
+_COUPLINGS = {"AC": "ac", "DC": "dc", "GND": "gnd"}
+# TRIGger:STATE? reads ARMED, AUTO, READY, SAVE or TRIGGER (Prog 2-347).
+_TRIGGER_STATES: dict[str, TriggerState] = {
+    "ARMED": "armed",
+    "READY": "ready",
+    "TRIG": "triggered",
+    "TRIGGER": "triggered",
+    "AUTO": "auto",
+    "SAV": "saved",
+    "SAVE": "saved",
+}
+# The headers TRIGger:STATE? may carry if headers are on, short and long.
+_STATE_HEADERS = ("TRIGGER:STATE ", ":TRIGGER:STATE ", "TRIG:STATE ", ":TRIG:STATE ")
+_LOCKS: dict[str, PanelLock] = {"NON": "unlocked", "NONE": "unlocked", "ALL": "locked"}
+
+# The class's words to the catalog's values.
+_SET_COUPLING = {"ac": "AC", "dc": "DC", "gnd": "GND"}
+_SET_BANDWIDTH = {"20mhz": "TWEnty", "full": "FULl"}
+_SET_TRIGGER_TYPE = {"edge": "EDGe"}
+_SET_TRIGGER_MODE = {"auto": "AUTO", "normal": "NORMal"}
+_SET_SLOPE = {"rising": "RISe", "falling": "FALL"}
+_SET_ACQ_MODE = {"sample": "SAMple", "average": "AVErage"}
+# The waveform composition each acquisition mode needs (Prog 2-126, B-2).
+_COMPOSITION = {"sample": "COMPOSITE_YT", "average": "SINGULAR_YT"}
+
+TWENTY_MHZ = 20e6
+# The scope's one output (User p. 38).
+PROBE_COMP = (
+    "PROBE COMP: a 1 kHz square wave between 0 V and 5 V, always on; no command"
+    " changes it (User p. 38)"
+)
+NO_PROBE = "No Probe Detected"  # CH<x>:PRObe:ID:TYPE? with nothing attached (bench)
+# The WFMOutpre fields in WAVFrm?'s order (Prog 2-352, bench 2026-12-13), upper-case.
+PREAMBLE_FIELDS = (
+    "BYT_NR",
+    "BIT_NR",
+    "ENCDG",
+    "BN_FMT",
+    "BYT_OR",
+    "WFID",
+    "NR_PT",
+    "PT_FMT",
+    "XUNIT",
+    "XINCR",
+    "XZERO",
+    "PT_OFF",
+    "YUNIT",
+    "YMULT",
+    "YOFF",
+    "YZERO",
+    "COMPOSITION",
+    "RECORDLENGTH",
+    "FILTERFREQ",
+)
+# A transfer's time, estimated low on rate: the bench took 0.79 s for 125,000
+# points and 4.95 s for 2.5 MB (about 0.6 s to the first byte, then 454 to 505
+# kB/s overall).
+TRANSFER_START_S = 1.0
+TRANSFER_BPS = 400e3
+BUSY_FACTOR = 3
+_NR1 = re.compile(r"\+?[0-9]+")
+
+
+def _upper(reply: str) -> str:
+    return reply.strip().upper()
+
+
+def _word[T](reply: str, table: Mapping[str, T]) -> T | None:
+    return table.get(_upper(reply))
+
+
+def _switch(reply: str) -> bool | None:
+    return {"0": False, "1": True}.get(reply.strip())
+
+
+def _count(reply: str) -> int | None:
+    text = reply.strip()
+    return int(text) if _NR1.fullmatch(text) else None
+
+
+def _number(reply: str) -> float | None:
+    """The reply's number, or None for a sentinel or a reply that isn't one."""
+    try:
+        value = parse_nr3(reply, SENTINELS)
+    except ValueError:
+        return None
+    return None if isinstance(value, Sentinel) else value
+
+
+def _positive(value: float | None) -> float | None:
+    return value if value is not None and value > 0 else None
+
+
+def _unquoted(reply: str) -> str | None:
+    """A quoted string's text (bench: ``"No Probe Detected"``); None for a reply
+    that isn't one, or is empty."""
+    text = reply.strip()
+    if not re.fullmatch(r'"(?:[^"]|"")*"', text):
+        return None
+    text = text[1:-1].replace('""', '"')
+    return text if text.strip() else None
+
+
+def _nominal(actual: int) -> int:
+    """The record-length setting an actual length reads as (ruling: up to 125,000
+    is 100k, 1,000,000 up is 1M, anything else the number)."""
+    if actual <= 125_000:
+        return 100_000
+    if actual >= 1_000_000:
+        return 1_000_000
+    return actual
+
+
+def split_transfer(reply: bytes) -> tuple[dict[str, str], bytes]:
+    """``WAVFrm?``'s reply split into its 19 preamble fields (at ``;`` outside
+    double quotes) and the definite-length block's data. ValueError, saying why,
+    for a reply in any other form."""
+    fields: list[str] = []
+    start = 0
+    quoted = False
+    i = 0
+    while len(fields) < len(PREAMBLE_FIELDS):
+        if i >= len(reply):
+            raise ValueError("the reply ends inside its preamble")
+        byte = reply[i]
+        if byte == 0x22:  # "
+            quoted = not quoted
+        elif byte == 0x3B and not quoted:  # ;
+            fields.append(reply[start:i].decode("latin-1"))
+            start = i + 1
+        i += 1
+    block = reply[start:]
+    if (
+        len(block) < 2
+        or block[:1] != b"#"
+        or not block[1:2].isdigit()
+        or block[1:2] == b"0"
+    ):
+        raise ValueError("no definite-length block follows the preamble")
+    digits = int(block[1:2])
+    count_text = block[2 : 2 + digits]
+    if len(count_text) != digits or not count_text.isdigit():
+        raise ValueError("the block's byte count is cut short")
+    declared = int(count_text)
+    data = block[2 + digits :]
+    if len(data) != declared:
+        raise ValueError(f"the block declares {declared} bytes but carries {len(data)}")
+    return dict(zip(PREAMBLE_FIELDS, fields, strict=True)), data
+
+
+class TekMSO2000Family(ScopeDriver):
+    """The Tek MSO/DPO2000 and 2000B scopes. See the module docstring."""
+
+    model = "tek_mso2000"
+    models = TEK_ROWS
+    vid = "0699"
+    catalog_file = "tek_mso2000.json"
+    stb_mode = StbMode.NONE
+    simulator = _simulator
+    family_label = "Tek MSO/DPO2000"
+    checked_text = "an MSO2024B on firmware v1.56"
+    untested_sentence = (
+        "The family shares one command set, so it should work; if the scope doesn't"
+        " answer a query, Beamfind quarantines it and tries to recover it."
+    )
+    capabilities: ClassVar[ScopeCapabilities] = ScopeCapabilities(
+        clear_safe_when_busy=False,
+        header_mode="off_command",
+        error_model="queue",
+        single_style="stopafter_sequence",
+        done_check="acq_state",
+        acq_counter=True,
+        counter_resets_on_single=True,
+        force_needs_ready=True,
+        preamble_kind="tek_wfmoutpre",
+        probe_convention="gain",
+        record_length_actual_differs=True,
+        max_points_per_read=None,
+        panel_lock="query_and_release",
+        sentinels=SENTINELS,
+        # Prog 2-102: +/-1 V from 2 to 200 mV/div, +/-25 V above, to 5 V/div.
+        offset_ranges=((0.2, 1.0), (math.inf, 25.0)),
+        # Prog 2-61.
+        average_counts=(2, 4, 8, 16, 32, 64, 128, 256, 512),
+        bw_limits=("20mhz", "full"),
+        supports_setups=True,
+        supports_screenshots=True,
+    )
+
+    # Identity
+
+    @classmethod
+    def parse_firmware(cls, field: str) -> str | None:
+        """The ``FV:`` token's version (``CF:91.1CT FV:v1.56`` gives ``v1.56``), or
+        None for a field without exactly one, or with an empty one."""
+        tokens = [token for token in field.split() if token.startswith("FV:")]
+        if len(tokens) != 1:
+            return None
+        version = tokens[0].removeprefix("FV:")
+        return version or None
+
+    # Helpers
+
+    def _row(self, ctx: SequenceContext) -> ScopeModelRow:
+        identity = ctx.unit.identity
+        if identity is None:  # the worker identifies before any hook runs
+            raise ToolError(
+                f"{self.unit.name} hasn't been identified", unit=self.unit.name
+            )
+        row = identity.row
+        assert isinstance(row, ScopeModelRow)
+        return row
+
+    def _channel(self, ctx: SequenceContext, ch: str) -> int:
+        """``ch``'s number, if this model has it; ToolError, nothing sent, if not."""
+        row = self._row(ctx)
+        count = row.analog_channels
+        match = re.fullmatch(r"CH([1-9])", ch) if isinstance(ch, str) else None
+        if match is None or int(match[1]) > count:
+            names = [f"CH{n}" for n in range(1, count + 1)]
+            listed = (
+                names[0] if count == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+            )
+            raise ToolError(
+                f"{self.unit.name} ({row.idn_model}) has {listed}; there's no {ch!r}",
+                unit=self.unit.name,
+            )
+        return int(match[1])
+
+    def _q(self, ctx: SequenceContext, entry: str, n: int | None = None) -> str:
+        return ctx.query(entry, None if n is None else {"x": n})
+
+    # Session
+
+    def read_errors(self, ctx: SequenceContext) -> list[str]:
+        """``*ESR?`` (which moves the events it summarizes to the queue), then
+        ``ALLEv?``, which reads and empties the queue as ``code,"text"`` pairs
+        (Prog 2-67, 2-147). Code 0 or 1 is no event."""
+        ctx.query("common.esr")
+        reply = ctx.query("events.all").strip()
+        pairs = re.findall(r'(-?\d+),"((?:[^"]|"")*)"(?:,|$)', reply)
+        joined = ",".join(f'{code},"{text}"' for code, text in pairs)
+        if not pairs or joined != reply:
+            return [f"the event queue read {reply!r}"]
+        return [
+            f"{code} {text.replace('""', '"')}"
+            for code, text in pairs
+            if int(code) not in (0, 1)
+        ]
+
+    def panel_lock_state(self, ctx: SequenceContext) -> PanelLock:
+        return _word(ctx.query("lock"), _LOCKS) or "unknown"
+
+    def panel_release(self, ctx: SequenceContext) -> None:
+        """``UNLock ALL`` (Prog 2-348). Connection set-up, not a change to the
+        user's setup, so it saves nothing first."""
+        ctx.send("unlock", {"value": "ALL"})
+
+    # Channels
+
+    def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
+        n = self._channel(ctx, ch)
+        gain = _positive(_number(self._q(ctx, "channel.gain", n)))
+        return ChannelSettings(
+            enabled=_switch(self._q(ctx, "select", n)),
+            volts_per_div=_positive(_number(self._q(ctx, "channel.scale", n))),
+            offset_v=_number(self._q(ctx, "channel.offset", n)),
+            coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
+            probe_ratio=None if gain is None else 1.0 / gain,
+            probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
+            bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),
+        )
+
+    def _bandwidth(self, ctx: SequenceContext, reply: str) -> str | float | None:
+        """``CH<x>:BANdwidth?`` reads a frequency (bench: ``20.0000E+6``)."""
+        value = _positive(_number(reply))
+        if value is None:
+            return None
+        if math.isclose(value, TWENTY_MHZ, rel_tol=1e-6):
+            return "20mhz"
+        if math.isclose(value, self._row(ctx).bandwidth_hz, rel_tol=1e-6):
+            return "full"
+        return value
+
+    def channel_set(
+        self, ctx: SequenceContext, ch: str, change: ChannelChange
+    ) -> ChannelSettings:
+        n = self._channel(ctx, ch)
+        if change.probe_type is not None:
+            raise ToolError(
+                f"{ch}'s probe type is what the probe reports; it can't be set",
+                unit=self.unit.name,
+            )
+        if change.coupling is not None and change.coupling not in _SET_COUPLING:
+            raise ToolError(
+                f"{ch}'s coupling is ac, dc or gnd, not {change.coupling!r}",
+                unit=self.unit.name,
+            )
+        limit = change.bandwidth_limit
+        if limit is not None and limit not in _SET_BANDWIDTH:
+            raise ToolError(
+                f"{ch}'s bandwidth limit is 20mhz or full, not {limit!r}",
+                unit=self.unit.name,
+            )
+        if change.probe_ratio is not None and not self.probe_ratio_settable(ctx, ch):
+            raise ToolError(
+                f"{ch}'s probe sets its own ratio; only with no probe detected can it"
+                " be set",
+                unit=self.unit.name,
+            )
+        self.before_first_write(ctx)
+        # The probe first: the scale and offset are at the probe tip.
+        if change.probe_ratio is not None:
+            ctx.send("channel.gain", {"x": n, "gain": 1.0 / change.probe_ratio})
+        if change.volts_per_div is not None:
+            ctx.send("channel.scale", {"x": n, "volts_per_div": change.volts_per_div})
+        if change.offset_v is not None:
+            ctx.send("channel.offset", {"x": n, "volts": change.offset_v})
+        if change.coupling is not None:
+            ctx.send(
+                "channel.coupling", {"x": n, "coupling": _SET_COUPLING[change.coupling]}
+            )
+        if limit is not None:
+            ctx.send("channel.bandwidth", {"x": n, "limit": _SET_BANDWIDTH[limit]})
+        if change.enabled is not None:
+            ctx.send("select", {"x": n, "state": "ON" if change.enabled else "OFF"})
+        return self.channel_get(ctx, ch)
+
+    def probe_ratio_settable(self, ctx: SequenceContext, ch: str) -> bool:
+        n = self._channel(ctx, ch)
+        return _unquoted(self._q(ctx, "channel.probe_type", n)) == NO_PROBE
+
+    # Timebase
+
+    def timebase_get(self, ctx: SequenceContext) -> Timebase:
+        actual = _count(ctx.query("horizontal.record"))
+        if actual is not None and actual <= 0:
+            actual = None
+        return Timebase(
+            seconds_per_div=_positive(_number(ctx.query("horizontal.scale"))),
+            delay_s=_number(ctx.query("horizontal.delay")),
+            delay_on=_switch(ctx.query("horizontal.delay_mode")),
+            record_length_nominal=None if actual is None else _nominal(actual),
+            record_length_actual=actual,
+        )
+
+    def timebase_set(self, ctx: SequenceContext, change: TimebaseChange) -> Timebase:
+        nominal = change.record_length_nominal
+        lengths = self._row(ctx).record_lengths
+        if nominal is not None and nominal not in lengths:
+            raise ToolError(
+                f"the record length is {' or '.join(map(str, lengths))} points, not"
+                f" {nominal!r}",
+                unit=self.unit.name,
+            )
+        self.before_first_write(ctx)
+        if change.seconds_per_div is not None:
+            ctx.send("horizontal.scale", {"seconds_per_div": change.seconds_per_div})
+        if nominal is not None:
+            ctx.send("horizontal.record", {"points": str(nominal)})
+        if change.delay_on is not None:
+            ctx.send(
+                "horizontal.delay_mode", {"state": "ON" if change.delay_on else "OFF"}
+            )
+        if change.delay_s is not None:
+            ctx.send("horizontal.delay", {"seconds": change.delay_s})
+        return self.timebase_get(ctx)
+
+    # Trigger
+
+    def _source(self, ctx: SequenceContext, reply: str) -> str | None:
+        """The edge source's word: a channel's name, ``line``, a digital channel
+        (``D0`` to ``D15``), ``aux`` or ``ext`` (Prog 2-314)."""
+        text = _upper(reply)
+        if text == "LINE":
+            return "line"
+        if text in ("AUX", "EXT"):
+            return text.lower()
+        if (match := re.fullmatch(r"CH([1-9])", text)) and int(match[1]) <= self._row(
+            ctx
+        ).analog_channels:
+            return text
+        if (match := re.fullmatch(r"D([0-9]|1[0-5])", text)) and self._row(
+            ctx
+        ).digital_channels:
+            return text
+        return None
+
+    def trigger_get(self, ctx: SequenceContext) -> TriggerSettings:
+        source = self._source(ctx, ctx.query("trigger.source"))
+        level = None
+        if source is not None and source.startswith("CH"):
+            level = _number(ctx.query("trigger.level", {"x": int(source[2:])}))
+        holdoff = _number(ctx.query("trigger.holdoff"))
+        return TriggerSettings(
+            type=_word(ctx.query("trigger.type"), _TRIGGER_TYPES),
+            mode=_word(ctx.query("trigger.mode"), _TRIGGER_MODES),
+            source=source,
+            slope=_word(ctx.query("trigger.slope"), _SLOPES),
+            level_v=level,
+            holdoff_s=holdoff if holdoff is not None and holdoff >= 0 else None,
+        )
+
+    def trigger_set(
+        self, ctx: SequenceContext, change: TriggerChange
+    ) -> TriggerSettings:
+        unit = self.unit.name
+        if change.type is not None and change.type not in _SET_TRIGGER_TYPE:
+            raise ToolError(
+                f"the trigger type Beamfind sets is edge, not {change.type!r}",
+                unit=unit,
+            )
+        if change.mode is not None and change.mode not in _SET_TRIGGER_MODE:
+            raise ToolError(
+                f"the trigger mode is auto or normal, not {change.mode!r}", unit=unit
+            )
+        if change.slope is not None and change.slope not in _SET_SLOPE:
+            raise ToolError(
+                f"the trigger slope is rising or falling, not {change.slope!r}",
+                unit=unit,
+            )
+        source = change.source
+        if source is not None and source != "line":
+            self._channel(ctx, source)
+        level_channel = None
+        if change.level_v is not None:
+            if source is None:
+                source_now = self._source(ctx, ctx.query("trigger.source"))
+            else:
+                source_now = source
+            if source_now is None or not source_now.startswith("CH"):
+                raise ToolError(
+                    f"the trigger level is set for a channel source; the source is"
+                    f" {source_now or 'not read'}",
+                    unit=unit,
+                )
+            level_channel = int(source_now[2:])
+        self.before_first_write(ctx)
+        if change.type is not None:
+            ctx.send("trigger.type", {"type": _SET_TRIGGER_TYPE[change.type]})
+        if change.mode is not None:
+            ctx.send("trigger.mode", {"mode": _SET_TRIGGER_MODE[change.mode]})
+        if source is not None:
+            ctx.send("trigger.source", {"source": source.upper()})
+        if change.slope is not None:
+            ctx.send("trigger.slope", {"slope": _SET_SLOPE[change.slope]})
+        if level_channel is not None:
+            ctx.send("trigger.level", {"x": level_channel, "volts": change.level_v})
+        if change.holdoff_s is not None:
+            ctx.send("trigger.holdoff", {"seconds": change.holdoff_s})
+        return self.trigger_get(ctx)
+
+    def trigger_state(self, ctx: SequenceContext) -> TriggerState:
+        """One ``TRIGger:STATE?``; a reply in none of its forms is ``"unknown"``."""
+        text = _upper(ctx.query("trigger.state"))
+        for header in _STATE_HEADERS:
+            if text.startswith(header):
+                text = text.removeprefix(header).strip()
+                break
+        return _TRIGGER_STATES.get(text, "unknown")
+
+    def force_trigger(self, ctx: SequenceContext) -> None:
+        self.before_first_write(ctx)
+        ctx.send("trigger.force", {"value": "FORCe"})
+
+    # Acquisition
+
+    def acquisition_get(self, ctx: SequenceContext) -> AcquisitionSettings:
+        averages = _count(ctx.query("acquire.numavg"))
+        return AcquisitionSettings(
+            mode=_word(ctx.query("acquire.mode"), _ACQ_MODES),
+            averages=averages if averages else None,
+            numacq=_count(ctx.query("acquire.numacq")),
+            running=_switch(ctx.query("acquire.state")),
+        )
+
+    def acquisition_set(
+        self, ctx: SequenceContext, change: AcquisitionChange
+    ) -> AcquisitionSettings:
+        unit = self.unit.name
+        if change.mode is not None and change.mode not in _SET_ACQ_MODE:
+            raise ToolError(
+                f"the acquisition mode is sample or average, not {change.mode!r}",
+                unit=unit,
+            )
+        counts = self.capabilities.average_counts
+        if change.averages is not None and change.averages not in counts:
+            raise ToolError(
+                f"the average count is one of {', '.join(map(str, counts))}, not"
+                f" {change.averages!r}",
+                unit=unit,
+            )
+        self.before_first_write(ctx)
+        if change.mode is not None:
+            ctx.send("acquire.mode", {"mode": _SET_ACQ_MODE[change.mode]})
+        if change.averages is not None:
+            ctx.send("acquire.numavg", {"count": change.averages})
+        return self.acquisition_get(ctx)
+
+    def run(self, ctx: SequenceContext) -> None:
+        self.before_first_write(ctx)
+        ctx.send("acquire.stopafter", {"mode": "RUNSTop"})
+        ctx.send("acquire.state", {"state": "RUN"})
+
+    def stop(self, ctx: SequenceContext) -> None:
+        self.before_first_write(ctx)
+        ctx.send("acquire.state", {"state": "STOP"})
+
+    def arm_single(self, ctx: SequenceContext) -> None:
+        self.before_first_write(ctx)
+        ctx.send("acquire.stopafter", {"mode": "SEQuence"})
+        ctx.send("acquire.state", {"state": "RUN"})
+
+    def running(self, ctx: SequenceContext) -> bool | None:
+        """One ``ACQuire:STATE?``: ``1`` running, ``0`` stopped, else None."""
+        return _switch(ctx.query("acquire.state"))
+
+    def stop_after(self, ctx: SequenceContext) -> StopAfter | None:
+        return _word(ctx.query("acquire.stopafter"), _STOP_AFTER)
+
+    def acquisition_counter(self, ctx: SequenceContext) -> int | None:
+        """One ``ACQuire:NUMACq?``: a whole number, else None."""
+        return _count(ctx.query("acquire.numacq"))
+
+    # Waveform
+
+    def channel_on(self, ctx: SequenceContext, ch: str) -> bool:
+        return _switch(self._q(ctx, "select", self._channel(ctx, ch))) is True
+
+    def _still_on(self, ctx: SequenceContext, ch: str, n: int, before: str) -> None:
+        if _switch(self._q(ctx, "select", n)) is not True:
+            raise ToolError(
+                f"{ch} was turned off before {before}; nothing more was asked about"
+                " its record",
+                unit=self.unit.name,
+                command=f"SELect:CH{n}?",
+                next_step=f"Turn {ch} on, then read it again.",
+            )
+
+    def waveform_read(
+        self, ctx: SequenceContext, ch: str, *, width: Literal[1, 2]
+    ) -> RawWaveform:
+        unit = self.unit.name
+        n = self._channel(ctx, ch)
+        if width not in (1, 2) or isinstance(width, bool):
+            raise ToolError(
+                f"a waveform is read at 1 or 2 bytes a point, not {width!r}", unit=unit
+            )
+        # 1. Only a channel that is on: a query about an off channel's record goes
+        # unanswered, and the scope hangs (bench).
+        if _switch(self._q(ctx, "select", n)) is not True:
+            raise ToolError(
+                f"{ch} is off, so it has no record to read; nothing was transferred",
+                unit=unit,
+                command=f"SELect:CH{n}?",
+                next_step=f"Turn {ch} on and acquire, then read it.",
+            )
+        self.before_first_write(ctx)
+        # 2. The source, read back.
+        ctx.send("data.source", {"source": ch})
+        source = ctx.query("data.source").strip().upper()
+        if source != ch:
+            raise ToolError(
+                f"DATa:SOUrce read {source!r} after it was set to {ch}; nothing was"
+                " transferred",
+                unit=unit,
+                command="DATa:SOUrce?",
+            )
+        # 3. The composition the mode needs, only if the scope lists it.
+        mode = _word(ctx.query("acquire.mode"), _ACQ_MODES)
+        if mode is None:
+            raise ToolError(
+                "the acquisition mode didn't read as sample or average; nothing was"
+                " transferred",
+                unit=unit,
+                command="ACQuire:MODe?",
+            )
+        composition = _COMPOSITION[mode]
+        available = [
+            word.strip().upper() for word in ctx.query("data.available").split(",")
+        ]
+        if composition not in available:
+            raise ToolError(
+                f"{ch}'s record isn't available as {composition}, which {mode} mode"
+                f" needs (the scope lists {', '.join(available)}); nothing was"
+                " transferred",
+                unit=unit,
+                command="DATa:COMPosition:AVAILable?",
+                next_step="Acquire a complete record, then read it.",
+            )
+        ctx.send("data.composition", {"composition": composition})
+        ctx.send("data.resolution", {"resolution": "FULL"})
+        ctx.send("data.encoding", {"encoding": "RIBinary"})
+        ctx.send("data.width", {"bytes": str(width)})
+        ctx.send("data.start", {"point": 1})
+        # 4. SELect just before each query that can go unanswered.
+        self._still_on(ctx, ch, n, "its record length was read")
+        record = _count(ctx.query("wfm.record"))
+        if not record:
+            raise ToolError(
+                "the record length didn't read as a number of points; nothing was"
+                " transferred",
+                unit=unit,
+                command="WFMOutpre:RECOrdlength?",
+            )
+        self._still_on(ctx, ch, n, "its filter frequency was read")
+        filter_hz = _positive(_number(ctx.query("wfm.filter")))
+        # 5. The whole record, inside the busy marker, SELect the last thing first.
+        ctx.send("data.stop", {"point": record})
+        estimate = TRANSFER_START_S + record * width / TRANSFER_BPS
+        with ctx.busy(BUSY_FACTOR * estimate, f"{ch} waveform transfer"):
+            self._still_on(ctx, ch, n, "the transfer")
+            reply = ctx.query_bytes("waveform")
+        # 6. Split and check.
+        try:
+            preamble, codes = split_transfer(reply)
+        except ValueError as e:
+            raise ToolError(
+                f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}",
+                unit=unit,
+                command="WAVFrm?",
+            ) from None
+        byt_nr = _count(preamble["BYT_NR"])
+        nr_pt = _count(preamble["NR_PT"])
+        if byt_nr != width:
+            raise ToolError(
+                f"{ch}'s transfer has {preamble['BYT_NR']} bytes a point, not the"
+                f" {width} bytes a point asked for",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        if nr_pt is None or nr_pt * width != len(codes):
+            raise ToolError(
+                f"{ch}'s transfer says {preamble['NR_PT']} points of {width} bytes but"
+                f" carries {len(codes)} bytes",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        return RawWaveform(ch, preamble, codes, width, filter_hz)
+
+    def to_waveform(self, raw: RawWaveform) -> Waveform:
+        p = raw.preamble
+        width = raw.width
+
+        def refuse(field: str, why: str) -> ToolError:
+            return ToolError(
+                f"{raw.channel}'s preamble {field} {why}: {p.get(field)!r}",
+                unit=self.unit.name,
+            )
+
+        expected = {
+            "ENCDG": "BIN",
+            "BN_FMT": "RI",
+            "PT_FMT": "Y",
+            "XUNIT": '"s"',
+            "YUNIT": '"V"',
+            "PT_OFF": "0",
+        }
+        if width == 2:
+            expected["BYT_OR"] = "MSB"
+        for field, value in expected.items():
+            if p.get(field, "").strip().upper() != value.upper():
+                raise refuse(field, f"isn't {value}")
+        if _count(p.get("BYT_NR", "")) != width:
+            raise refuse("BYT_NR", f"isn't {width}")
+        points = _count(p.get("NR_PT", ""))
+        if points is None or points * width != len(raw.codes):
+            raise refuse("NR_PT", f"doesn't match the {len(raw.codes)} bytes sent")
+        numbers = {}
+        for field in ("XINCR", "XZERO", "YMULT", "YOFF", "YZERO"):
+            value = _number(p.get(field, ""))
+            if value is None:
+                raise refuse(field, "isn't a number")
+            numbers[field] = value
+        if not numbers["XINCR"] > 0:
+            raise refuse("XINCR", "isn't above 0")
+        codes = np.frombuffer(raw.codes, dtype=">i1" if width == 1 else ">i2")
+        rails = signed_rails(width)
+        valid = validity(codes, rails=rails)
+        if width == 2:
+            # 8-bit data in the high byte (Prog 2-59): the top 8-bit code clips.
+            top = (rails[1] + 1) - 256
+            valid &= codes < top
+            rails = (rails[0], top)
+        return Waveform(
+            channel=raw.channel,
+            codes=codes,
+            t0=numbers["XZERO"],
+            dt=numbers["XINCR"],
+            y_mult=numbers["YMULT"],
+            y_off=numbers["YOFF"],
+            y_zero=numbers["YZERO"],
+            valid=valid,
+            provenance={
+                "rails": list(rails),
+                "width": width,
+                "filter_hz": raw.filter_hz,
+                "wfid": _unquoted(p.get("WFID", "")),
+                "composition": p.get("COMPOSITION", "").strip() or None,
+                "record_length": _count(p.get("RECORDLENGTH", "")),
+                "preamble": dict(p),
+            },
+        )
+
+    # Direct commands
+
+    def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
+        """The one setting a direct set names, through its own query, if the bench
+        has verified it: ``{query: reply}``. ``{}`` (nothing sent) for an entry
+        with no line query, or one not verified."""
+        query = parsed.entry.query
+        if (
+            query is None
+            or query.reply is not ReplyKind.LINE
+            or query.verified_on_bench is None
+        ):
+            return {}
+        infixes = {
+            name: parsed.args[name]
+            for name in WIRE_INFIX.findall(query.wire)
+            if name in parsed.args
+        }
+        text = render(query, infixes)
+        return {text: ctx.query(parsed.entry.id, infixes or None).strip()}
+
+    # Outputs
+
+    def outputs_inventory(self) -> list[str]:
+        return [PROBE_COMP]

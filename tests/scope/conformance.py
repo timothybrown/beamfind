@@ -1,0 +1,719 @@
+"""The scope class's conformance suite (design 13), written once for every family.
+
+``run_conformance(family, make_sim, tmp_path=..., only=...)`` runs the class's
+contract against ``family`` driving its own simulator, as the server runs it: a
+real ``InstrumentWorker`` over a ``UsbtmcTransport`` reading blind, around a
+``SimKernelPort`` and the family's simulated device, all on one fake clock. A
+family's test module runs each check as its own test::
+
+    @pytest.mark.parametrize("check", CHECKS)
+    async def test_conformance(check, tmp_path):
+        await run_conformance(MyFamily, make_sim, tmp_path=tmp_path, only=check)
+
+``make_sim(clock=..., serial=...)`` builds the family's simulated device on that
+clock, answering ``*IDN?`` with that serial, set up as the family's ``on_connect``
+leaves it (until a family's ``on_connect`` does it itself, ``make_sim`` stands in).
+
+What it checks, from the hooks' contracts (``beamfind.scope.driver``):
+
+- ``identity``: the simulated scope identifies as one of the family's rows.
+- ``setters_return_the_readback``: each setter writes only the fields given and
+  returns what the getter reads afterwards (the scope rounds).
+- ``optional_hooks_follow_their_flags``: an optional hook whose flag says it's
+  absent raises ``Unsupported`` and sends nothing; one whose flag says it's there
+  answers. The setup hooks and ``screen_image`` are staged for later tasks:
+  ``setups`` and ``screen_image`` skip while they still raise ``Unsupported``.
+- ``arm_single_then_running_turns_false``: a Single, forced once the trigger is
+  ready where the family needs that, ends: ``running`` turns False, the counter
+  (if any) counts it, and ``trigger_state`` reads only ``TriggerState`` values.
+- ``poll_hooks_send_one_query``: ``running``, ``trigger_state`` and
+  ``acquisition_counter`` send one query a call (the worker owns retrying).
+- ``readbacks_never_invent_values``: with every reply but ``*IDN?`` garbled, each
+  read-back is "not read" (None, ``"unknown"``), ``channel_on`` and
+  ``probe_ratio_settable`` say no, and the polls still send one query and return.
+- ``waveform_read_preconditions``: an off channel, a channel the model lacks and a
+  width other than 1 or 2 are refused with a ToolError, the unit stays healthy (no
+  query went unanswered), and the next read works.
+- ``waveform_read_and_to_waveform``: a record of a channel that is on transfers at
+  either width and calibrates: as many codes as the preamble's points, a positive
+  step, finite volts.
+- ``to_waveform_marks_rails_and_sentinels_invalid``: a code at either rail of the
+  width is never valid, and a sentinel in the preamble never decodes as a plain
+  number (a ToolError, or no calibration number at the sentinel's size).
+- ``outputs_inventory``: the scope's own outputs, described, with no I/O.
+
+The class's words, which every family maps its own spellings to: coupling ``ac``,
+``dc``, ``gnd``; trigger mode ``auto``, ``normal``; slope ``rising``, ``falling``;
+acquisition mode ``sample``, ``average``; trigger source a channel's name or
+``line``.
+"""
+
+import asyncio
+import dataclasses
+import itertools
+import math
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import FakeClock, make_unit_config
+
+from beamfind.catalog.model import load_catalog
+from beamfind.config import UnitConfig
+from beamfind.instruments.base import ToolError
+from beamfind.journal import Journal
+from beamfind.scope.driver import ScopeDriver, Unsupported
+from beamfind.scope.types import (
+    TRIGGER_STATES,
+    AcquisitionChange,
+    AcquisitionSettings,
+    ChannelChange,
+    ChannelSettings,
+    RawWaveform,
+    Timebase,
+    TimebaseChange,
+    TriggerChange,
+    TriggerSettings,
+)
+from beamfind.scope.waveform import Waveform, signed_rails
+from beamfind.sim.kernel import SimDevice, SimKernelPort
+from beamfind.transports.usbtmc import UsbtmcTransport
+from beamfind.workers import Authority, Health, InstrumentWorker, Priority
+
+SERIAL = "C000000"  # a scope's placeholder serial (CLAUDE.md)
+READER = Authority("token-a", "session A", "none")
+WAIT_S = 5.0  # real seconds to wait for the worker's thread at teardown
+GARBLED = b"?GARBLED?\n"
+# The hooks whose flag a family may set before their task implements them.
+STAGED = ("setup_text", "learn_check", "setup_send", "screen_image")
+# The optional hooks that take only the context, which a check can call as they are.
+CALLABLE_OPTIONAL = (
+    "read_errors",
+    "panel_release",
+    "acquisition_counter",
+    "record_triggered",
+)
+
+type MakeSim = Callable[..., SimDevice]
+
+
+class DeviceTap:
+    """Stands between ``SimKernelPort`` and a simulated device, passing everything
+    through, and lets a test see and change the traffic at the device:
+
+    - ``received``: each message the port delivered, as text without its LF;
+    - ``drop(text)``: True drops the message before the device sees it (a write the
+      scope never took);
+    - ``after(text)``: runs once the device has handled the message (a panel press
+      timed against the traffic);
+    - ``rewrite(text)``: a function to apply to the whole reply to that message, or
+      None to pass it on as it comes. A rewritten reply is collected whole from the
+      device first, at the device's own pace, then served in reads of the size each
+      asks for.
+
+    A tap wraps the device, never the port: a scope unit accepts only a plain
+    ``SimKernelPort``."""
+
+    def __init__(self, device: SimDevice) -> None:
+        self.device = device
+        self.received: list[str] = []
+        self.drop: Callable[[str], bool] | None = None
+        self.after: Callable[[str], None] | None = None
+        self.rewrite: Callable[[str], Callable[[bytes], bytes] | None] | None = None
+        self._transform: Callable[[bytes], bytes] | None = None
+        self._buffer = bytearray()
+        self._out: bytes | None = None
+        self._size = 1 << 16
+
+    # The device's state, passed through both ways.
+
+    @property
+    def gone(self) -> bool:
+        return self.device.gone
+
+    @gone.setter
+    def gone(self, value: bool) -> None:
+        self.device.gone = value
+
+    @property
+    def stalled(self) -> bool:
+        return self.device.stalled
+
+    @stalled.setter
+    def stalled(self, value: bool) -> None:
+        self.device.stalled = value
+
+    @property
+    def connection(self) -> int:
+        return self.device.connection
+
+    def __getattr__(self, name: str) -> Any:
+        # The device's optional hooks (bulk_out_fault, on_stale_discarded) and its
+        # own attributes, as the port and the tests look for them.
+        return getattr(self.device, name)
+
+    def handle(self, message: bytes) -> None:
+        text = message.decode("latin-1").removesuffix("\n")
+        self.received.append(text)
+        self._transform = None if self.rewrite is None else self.rewrite(text)
+        self._buffer.clear()
+        self._out = None
+        if self.drop is not None and self.drop(text):
+            self._transform = None
+            return
+        self.device.handle(message)
+        if self.after is not None:
+            self.after(text)
+
+    def on_read_request(self, size: int) -> None:
+        self._size = size
+        requested = getattr(self.device, "on_read_request", None)
+        if requested is not None:
+            requested(size)
+
+    def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
+        if self._transform is None:
+            return self.device.next_transfer(max_len)
+        if self._out is None and not self._collect():
+            return None
+        assert self._out is not None
+        data, self._out = self._out[:max_len], self._out[max_len:]
+        if self._out:
+            return data, False
+        self._transform = self._out = None
+        return data, True
+
+    def reply_pending(self) -> bool:
+        if self._transform is None or self._out is not None:
+            return self.device.reply_pending()
+        return not self._collect() and self.device.reply_pending()
+
+    def on_unanswered_read(self) -> None:
+        self.device.on_unanswered_read()
+
+    def clear(self) -> None:
+        self.device.clear()
+
+    def stb(self) -> int:
+        return self.device.stb()
+
+    def _collect(self) -> bool:
+        """Take what the device has ready of the reply being rewritten; once it has
+        come whole, rewrite it. Whether it is ready to serve."""
+        assert self._transform is not None
+        while (chunk := self.device.next_transfer(self._size)) is not None:
+            data, eom = chunk
+            self._buffer += data
+            if eom:
+                self._out = self._transform(bytes(self._buffer))
+                return True
+        return False
+
+
+class ScopeRig:
+    """A started worker running ``family`` against its simulated device (behind a
+    ``DeviceTap``) on a fake clock. Hooks run inside sequences (``run``, ``call``);
+    ``received`` is every message the device was sent."""
+
+    def __init__(
+        self,
+        family: type[ScopeDriver],
+        make_sim: MakeSim,
+        journal_dir: Path,
+        *,
+        unit: UnitConfig | None = None,
+        sim_options: dict[str, Any] | None = None,
+    ) -> None:
+        self.clock = FakeClock()
+        self.family = family
+        self.unit = unit or scope_unit(family)
+        self.sim = make_sim(
+            clock=self.clock.monotonic,
+            serial=self.unit.instrument_serial,
+            **(sim_options or {}),
+        )
+        self.tap = DeviceTap(self.sim)
+        self.driver = family(self.unit, sleep=self.clock.sleep)
+        self.catalog = load_catalog(family.catalog_path())
+        self.journal = Journal(journal_dir)
+        self.worker = InstrumentWorker(
+            self.unit,
+            self.driver,
+            self.open_transport,
+            self.catalog,
+            self.journal,
+            admit=lambda authority, unit, *, label: None,
+            authorize=lambda *args, **kwargs: None,
+            finished=lambda authority, unit, wrote, *, label, stimulus_wall: None,
+            on_generation=lambda unit, generation: None,
+            clock=self.clock.monotonic,
+            sleep=self.clock.sleep,
+            kernel_log=lambda usb_path, since: [],  # never the real journalctl
+            wall=self.clock.wall,
+        )
+
+    def open_transport(self) -> UsbtmcTransport:
+        return UsbtmcTransport(
+            lambda: SimKernelPort(
+                self.tap, self.clock.monotonic, sleep=self.clock.sleep
+            ),
+            self.family.stb_mode,
+            usb_path="1-8.1",
+            clock=self.clock.monotonic,
+            sleep=self.clock.sleep,
+        )
+
+    @property
+    def received(self) -> list[str]:
+        return self.tap.received
+
+    @property
+    def health(self) -> Health:
+        return self.worker.state.health
+
+    @property
+    def row(self):
+        identity = self.worker.state.identity
+        assert identity is not None, "the unit hasn't been identified"
+        return identity.row
+
+    async def initialize(self) -> None:
+        """Start-up (open, identify, on_connect, snapshot), and wait for it."""
+        self.worker.initialize()
+        await self.settle()
+
+    async def settle(self) -> None:
+        await self.run(lambda ctx: None, writes=False, priority=Priority.JOB)
+
+    async def run[T](
+        self,
+        fn: Callable[[Any], T],
+        *,
+        writes: bool = True,
+        priority: Priority = Priority.NORMAL,
+        deadline_s: float = 60.0,
+    ) -> T:
+        return await self.worker.submit(
+            fn,
+            label="test",
+            authority=READER,
+            writes=writes,
+            deadline_s=deadline_s,
+            priority=priority,
+        )
+
+    async def call(self, hook: str, *args: Any, **kwargs: Any) -> Any:
+        """``hook`` on the driver, in a sequence of its own."""
+        return await self.run(
+            lambda ctx: getattr(self.driver, hook)(ctx, *args, **kwargs)
+        )
+
+    async def counted(self, hook: str, *args: Any) -> tuple[Any, list[str]]:
+        """``hook``'s result and the messages it sent, counted inside its sequence
+        (the worker's own reads before and after it don't count)."""
+
+        def sequence(ctx) -> tuple[Any, list[str]]:
+            mark = len(self.received)
+            value = getattr(self.driver, hook)(ctx, *args)
+            return value, self.received[mark:]
+
+        return await self.run(sequence)
+
+    async def stop(self) -> None:
+        await self.worker.stop(drain_s=WAIT_S)
+        thread = self.worker._thread
+        if thread is not None:
+            await asyncio.to_thread(thread.join, WAIT_S)
+            assert not thread.is_alive()
+
+
+def scope_unit(family: type[ScopeDriver], **overrides: Any) -> UnitConfig:
+    """A scope unit on ``family``: no limits or wiring (a scope has no outputs)."""
+    fields = {
+        "name": "scope",
+        "driver": family.model,
+        "usb_serial": SERIAL,
+        "instrument_serial": SERIAL,
+        "limits": {},
+        "wiring": {},
+    } | overrides
+    return make_unit_config(**fields)
+
+
+_rigs = itertools.count()
+
+
+@asynccontextmanager
+async def scope_rig(
+    family: type[ScopeDriver],
+    make_sim: MakeSim,
+    tmp_path: Path,
+    *,
+    initialize: bool = True,
+    unit: UnitConfig | None = None,
+    **sim_options: Any,
+):
+    """A started ``ScopeRig``, initialized unless told not to, stopped at the end."""
+    journal_dir = tmp_path / f"rig-{next(_rigs)}"
+    journal_dir.mkdir()
+    rig = ScopeRig(family, make_sim, journal_dir, unit=unit, sim_options=sim_options)
+    rig.worker.start()
+    try:
+        if initialize:
+            await rig.initialize()
+        yield rig
+    finally:
+        await rig.stop()
+
+
+@contextmanager
+def garbled(tap: DeviceTap) -> Iterator[None]:
+    """Every reply but ``*IDN?``'s reads as nonsense while it lasts."""
+
+    def rewrite(text: str) -> Callable[[bytes], bytes] | None:
+        if text.strip().upper().startswith("*IDN?"):
+            return None
+        return lambda reply: GARBLED
+
+    tap.rewrite = rewrite
+    try:
+        yield
+    finally:
+        tap.rewrite = None
+
+
+def channels(rig: ScopeRig) -> list[str]:
+    return [f"CH{n}" for n in range(1, rig.row.analog_channels + 1)]
+
+
+# --- The checks ----------------------------------------------------------------------
+
+
+async def check_identity(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        assert rig.health is Health.OK, rig.worker.state.health_reason
+        assert rig.row in family.models
+
+
+async def check_setters_return_the_readback(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        ch = channels(rig)[0]
+        before = await rig.call("channel_get", ch)
+        assert isinstance(before, ChannelSettings)
+        # An awkward value, which the scope may round: the read-back is what counts.
+        result = await rig.call("channel_set", ch, ChannelChange(volts_per_div=0.1234))
+        after = await rig.call("channel_get", ch)
+        assert result == after
+        assert after.volts_per_div is not None
+        assert math.isclose(after.volts_per_div, 0.1234, rel_tol=0.02)
+        unchanged = dataclasses.replace(after, volts_per_div=before.volts_per_div)
+        assert unchanged == before, "only the field given is written"
+
+        result = await rig.call(
+            "channel_set", ch, ChannelChange(enabled=True, coupling="ac")
+        )
+        assert result == await rig.call("channel_get", ch)
+        assert (result.enabled, result.coupling) == (True, "ac")
+
+        before_tb = await rig.call("timebase_get")
+        assert isinstance(before_tb, Timebase)
+        result_tb = await rig.call(
+            "timebase_set",
+            TimebaseChange(
+                seconds_per_div=1e-3, record_length_nominal=rig.row.record_lengths[0]
+            ),
+        )
+        after_tb = await rig.call("timebase_get")
+        assert result_tb == after_tb
+        assert math.isclose(after_tb.seconds_per_div, 1e-3, rel_tol=1e-6)
+        assert after_tb.record_length_nominal == rig.row.record_lengths[0]
+        assert after_tb.record_length_actual is not None
+        assert (after_tb.delay_s, after_tb.delay_on) == (
+            before_tb.delay_s,
+            before_tb.delay_on,
+        )
+
+        before_tr = await rig.call("trigger_get")
+        assert isinstance(before_tr, TriggerSettings)
+        result_tr = await rig.call(
+            "trigger_set", TriggerChange(mode="normal", slope="falling")
+        )
+        after_tr = await rig.call("trigger_get")
+        assert result_tr == after_tr
+        assert (after_tr.mode, after_tr.slope) == ("normal", "falling")
+        assert (
+            dataclasses.replace(after_tr, mode=before_tr.mode, slope=before_tr.slope)
+            == before_tr
+        )
+
+        averages = family.capabilities.average_counts[0]
+        result_acq = await rig.call(
+            "acquisition_set", AcquisitionChange(mode="average", averages=averages)
+        )
+        after_acq = await rig.call("acquisition_get")
+        assert isinstance(after_acq, AcquisitionSettings)
+        assert (result_acq.mode, result_acq.averages) == (
+            after_acq.mode,
+            after_acq.averages,
+        )
+        assert (after_acq.mode, after_acq.averages) == ("average", averages)
+
+
+async def check_optional_hooks_follow_their_flags(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        for hook in CALLABLE_OPTIONAL:
+            if family.supports(hook):
+                await rig.counted(hook)  # answers, raising nothing
+            else:
+                with pytest.raises(Unsupported):
+                    await rig.call(hook)
+                assert rig.health is Health.OK
+        absent = [hook for hook in STAGED if not family.supports(hook)]
+        for hook in absent:
+            with pytest.raises(Unsupported):
+                if hook == "learn_check":
+                    rig.driver.learn_check("text")
+                elif hook == "setup_send":
+                    await rig.call(hook, "body")
+                else:
+                    await rig.call(hook)
+
+
+async def check_setups(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        if not family.supports("setup_text"):
+            with pytest.raises(Unsupported):
+                await rig.call("setup_text")
+            return
+        try:
+            text = await rig.call("setup_text")
+        except Unsupported:
+            pytest.skip("the setup hooks are staged for a later task")
+        check = rig.driver.learn_check(text)
+        assert check.ok, check.problem
+
+
+async def check_screen_image(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        if not family.supports("screen_image"):
+            with pytest.raises(Unsupported):
+                await rig.call("screen_image")
+            return
+        try:
+            image = await rig.call("screen_image")
+        except Unsupported:
+            pytest.skip("screen_image is staged for a later task")
+        assert image.png
+
+
+async def check_arm_single_then_running_turns_false(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        clock = rig.clock
+
+        def single(ctx) -> tuple[list[str], bool | None, int | None]:
+            driver = rig.driver
+            driver.arm_single(ctx)
+            states: list[str] = []
+            forced = False
+            end = clock.monotonic() + 30.0
+            running = driver.running(ctx)
+            while running is not False and clock.monotonic() < end:
+                state = driver.trigger_state(ctx)
+                states.append(state)
+                if not forced and state == "ready":
+                    driver.force_trigger(ctx)
+                    forced = True
+                clock.sleep(0.05)
+                running = driver.running(ctx)
+            counted = None
+            if family.supports("acquisition_counter"):
+                end = clock.monotonic() + 5.0
+                while clock.monotonic() < end:
+                    counted = driver.acquisition_counter(ctx)
+                    if counted:
+                        break
+                    clock.sleep(0.05)
+            states.append(driver.trigger_state(ctx))
+            return states, running, counted
+
+        states, running, counted = await rig.run(single)
+        assert running is False, "the Single never ended"
+        assert set(states) <= set(TRIGGER_STATES), states
+        if family.supports("acquisition_counter"):
+            assert counted is not None and counted >= 1
+
+
+async def check_poll_hooks_send_one_query(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        polls = ["running", "trigger_state"]
+        if family.supports("acquisition_counter"):
+            polls.append("acquisition_counter")
+        for hook in polls:
+            value, sent = await rig.counted(hook)
+            assert len(sent) == 1, (hook, sent)
+            assert value is not None and value != "unknown", (hook, value)
+
+
+async def check_readbacks_never_invent_values(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        ch = channels(rig)[0]
+        with garbled(rig.tap):
+            assert await rig.call("channel_get", ch) == ChannelSettings()
+            assert await rig.call("timebase_get") == Timebase()
+            assert await rig.call("trigger_get") == TriggerSettings()
+            assert await rig.call("acquisition_get") == AcquisitionSettings()
+            assert await rig.call("stop_after") is None
+            assert await rig.call("panel_lock_state") == "unknown"
+            assert await rig.call("channel_on", ch) is False
+            assert await rig.call("probe_ratio_settable", ch) is False
+            polls = {"running": None, "trigger_state": "unknown"}
+            if family.supports("acquisition_counter"):
+                polls["acquisition_counter"] = None
+            for hook, unread in polls.items():
+                value, sent = await rig.counted(hook)
+                assert value == unread, (hook, value)
+                assert len(sent) == 1, (hook, sent)
+        assert rig.health is Health.OK
+
+
+async def check_waveform_read_preconditions(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        names = channels(rig)
+        ch = names[0]
+        await rig.call("channel_set", ch, ChannelChange(enabled=False))
+        with pytest.raises(ToolError):
+            await rig.call("waveform_read", ch, width=1)
+        assert rig.health is Health.OK
+        beyond = f"CH{len(names) + 1}"
+        mark = len(rig.received)
+        with pytest.raises(ToolError):
+            await rig.call("waveform_read", beyond, width=1)
+        assert rig.received[mark:] == [], "nothing is sent for a channel it lacks"
+        with pytest.raises((ToolError, ValueError)):
+            await rig.call("waveform_read", ch, width=3)
+        assert rig.health is Health.OK
+        assert await rig.call("channel_get", ch) != ChannelSettings()
+
+
+async def _a_record(rig: ScopeRig, ch: str) -> None:
+    """``ch`` on, then one Single, forced once ready."""
+    await rig.call("channel_set", ch, ChannelChange(enabled=True))
+
+    def single(ctx) -> bool | None:
+        driver = rig.driver
+        driver.arm_single(ctx)
+        end = rig.clock.monotonic() + 30.0
+        forced = False
+        while (running := driver.running(ctx)) is not False:
+            if rig.clock.monotonic() > end:
+                return running
+            if not forced and driver.trigger_state(ctx) == "ready":
+                driver.force_trigger(ctx)
+                forced = True
+            rig.clock.sleep(0.05)
+        return running
+
+    assert await rig.run(single) is False
+
+
+async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        ch = channels(rig)[0]
+        await _a_record(rig, ch)
+        for width in (1, 2):
+            raw = await rig.call("waveform_read", ch, width=width)
+            assert isinstance(raw, RawWaveform)
+            assert (raw.channel, raw.width) == (ch, width)
+            assert raw.codes
+            wf = rig.driver.to_waveform(raw)
+            assert isinstance(wf, Waveform)
+            assert wf.codes.shape[0] == len(raw.codes) // width
+            assert wf.dt > 0
+            assert wf.codes.dtype.itemsize == width
+            import numpy as np
+
+            assert np.isfinite(wf.volts()).all()
+        assert rig.health is Health.OK
+
+
+async def check_to_waveform_marks_rails_and_sentinels_invalid(
+    family, make_sim, tmp_path
+) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        ch = channels(rig)[0]
+        await _a_record(rig, ch)
+        for width in (1, 2):
+            raw = await rig.call("waveform_read", ch, width=width)
+            low, high = signed_rails(width)
+            assert len(raw.codes) >= 3 * width
+            rails = b"".join(
+                code.to_bytes(width, "big", signed=True) for code in (low, high)
+            )
+            railed = dataclasses.replace(raw, codes=rails + raw.codes[2 * width :])
+            wf = rig.driver.to_waveform(railed)
+            assert not wf.valid[0] and not wf.valid[1], "a rail code is never valid"
+            for name, text in raw.preamble.items():
+                if not _is_number(text):
+                    continue
+                for value in family.capabilities.sentinels:
+                    changed = dict(raw.preamble) | {name: f"{value:.4E}"}
+                    try:
+                        wf = rig.driver.to_waveform(
+                            dataclasses.replace(raw, preamble=changed)
+                        )
+                    except ToolError:
+                        continue
+                    numbers = (wf.t0, wf.dt, wf.y_mult, wf.y_off, wf.y_zero)
+                    assert all(abs(n) < 1e36 for n in numbers), (name, numbers)
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
+async def check_outputs_inventory(family, make_sim, tmp_path) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        mark = len(rig.received)
+        outputs = rig.driver.outputs_inventory()
+        assert isinstance(outputs, list)
+        assert all(isinstance(o, str) and o.strip() for o in outputs)
+        assert rig.received[mark:] == []
+
+
+CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
+    "identity": check_identity,
+    "setters_return_the_readback": check_setters_return_the_readback,
+    "optional_hooks_follow_their_flags": check_optional_hooks_follow_their_flags,
+    "setups": check_setups,
+    "screen_image": check_screen_image,
+    "arm_single_then_running_turns_false": check_arm_single_then_running_turns_false,
+    "poll_hooks_send_one_query": check_poll_hooks_send_one_query,
+    "readbacks_never_invent_values": check_readbacks_never_invent_values,
+    "waveform_read_preconditions": check_waveform_read_preconditions,
+    "waveform_read_and_to_waveform": check_waveform_read_and_to_waveform,
+    "to_waveform_marks_rails_and_sentinels_invalid": (
+        check_to_waveform_marks_rails_and_sentinels_invalid
+    ),
+    "outputs_inventory": check_outputs_inventory,
+}
+
+
+async def run_conformance(
+    family: type[ScopeDriver],
+    make_sim: MakeSim,
+    *,
+    tmp_path: Path,
+    only: str | None = None,
+) -> None:
+    """Run the class's checks (``CHECKS``), or only the one named, against
+    ``family`` on the devices ``make_sim`` builds. Each check's state stays under
+    ``tmp_path``."""
+    names = list(CHECKS) if only is None else [only]
+    for name in names:
+        await CHECKS[name](family, make_sim, tmp_path)

@@ -1,0 +1,987 @@
+"""The Tek MSO/DPO2000 family: its model table, identity, read-backs and hooks
+(plan Task 14).
+
+The family runs as the server runs it, through the class's conformance rig
+(``tests/scope/conformance.py``): a real InstrumentWorker over a UsbtmcTransport
+reading blind, around a SimKernelPort and ``SimMSO2000`` on one fake clock. The
+simulated scope starts with headers on, as a new one does; until Task 15's
+``on_connect`` turns them off, ``make_sim`` stands in for it.
+
+Each test cites where its behaviour comes from: the brief, the bench
+(``docs/Instruments.md``, 2026-12-13) or the programmer manual (Prog, 077-0738-00).
+"""
+
+import dataclasses
+from types import SimpleNamespace
+
+import pytest
+from scope.conformance import CHECKS, SERIAL, run_conformance, scope_rig
+
+from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import ParsedCommand, parse
+from beamfind.instruments.base import Identity, ToolError, check_driver
+from beamfind.instruments.loader import load_drivers
+from beamfind.instruments.tek_mso2000 import TEK_ROWS, TekMSO2000Family
+from beamfind.scope.driver import ScopeModelRow
+from beamfind.scope.types import (
+    AcquisitionChange,
+    AcquisitionSettings,
+    ChannelChange,
+    RawWaveform,
+    TimebaseChange,
+)
+from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
+from beamfind.workers import Health
+
+pytestmark = pytest.mark.anyio
+
+FAMILY = TekMSO2000Family
+CATALOG = load_catalog(FAMILY.catalog_path())
+
+
+def make_sim(*, clock, serial, model="MSO2024B", firmware="v1.56", **options):
+    """The family's simulated scope, with headers off, as on_connect leaves it."""
+    channels = int(model[-1]) if model[-1] in "24" else 4
+    sim = SimMSO2000(
+        model=model,
+        firmware=firmware,
+        serial=serial,
+        channels=channels,
+        clock=clock,
+        **options,
+    )
+    sim.header = False
+    return sim
+
+
+def rig(tmp_path, **options):
+    return scope_rig(FAMILY, make_sim, tmp_path, **options)
+
+
+def waveform_queries(messages: list[str]) -> list[str]:
+    """The messages that can go unanswered: the WFMOutpre queries and WAVFrm?."""
+    return [
+        m for m in messages if m.upper().startswith(("WFMO", "WAVF", ":WFMO", ":WAVF"))
+    ]
+
+
+# --- The class's conformance suite ----------------------------------------------------
+
+
+@pytest.mark.parametrize("check", list(CHECKS))
+async def test_conformance(check, tmp_path):
+    await run_conformance(FAMILY, make_sim, tmp_path=tmp_path, only=check)
+
+
+# --- The model table and identity ------------------------------------------------------
+
+# Prog Table 1-2, p. 1-4.
+PIDS = {
+    "DPO2002B": "0399",
+    "MSO2002B": "039A",
+    "DPO2004B": "039B",
+    "MSO2004B": "039C",
+    "DPO2012B": "039D",
+    "MSO2012B": "039E",
+    "DPO2014B": "039F",
+    "MSO2014B": "03A0",
+    "DPO2022B": "03A1",
+    "MSO2022B": "03A2",
+    "DPO2024B": "03A3",
+    "MSO2024B": "03A4",
+    "DPO2012": "0372",
+    "DPO2014": "0373",
+    "DPO2024": "0374",
+    "MSO2012": "0376",
+    "MSO2014": "0377",
+    "MSO2024": "0378",
+}
+
+
+def test_the_table():
+    check_driver(FAMILY)
+    assert FAMILY.models is TEK_ROWS
+    assert [row.idn_model for row in TEK_ROWS] == list(PIDS)
+    bandwidths = {"0": 70e6, "1": 100e6, "2": 200e6}
+    for row in TEK_ROWS:
+        name = row.idn_model
+        assert isinstance(row, ScopeModelRow)
+        assert row.idn_maker == "TEKTRONIX"
+        assert row.pid == PIDS[name]
+        digits = name[3:7]
+        assert row.analog_channels == int(digits[3])
+        assert row.bandwidth_hz == bandwidths[digits[2]]
+        assert row.record_lengths == (100_000, 1_000_000)
+        assert row.digital_channels == (16 if name.startswith("MSO") else 0)
+        assert row.seconds_per_div == (2e-9, 100.0)
+        assert row.name_seen is (name == "MSO2024B")
+        expected = frozenset({"v1.56"}) if name == "MSO2024B" else frozenset()
+        assert row.bench_checked == expected
+    assert FAMILY.vid == "0699"
+    assert FAMILY.model == "tek_mso2000"
+    assert FAMILY.catalog_file == "tek_mso2000.json"
+    assert len(FAMILY.pids()) == 18
+
+
+def test_the_package_loads_it():
+    assert load_drivers(None)["tek_mso2000"] is FAMILY
+
+
+@pytest.mark.parametrize("row", TEK_ROWS, ids=lambda row: row.idn_model)
+async def test_every_row_identifies(tmp_path, row):
+    async with rig(tmp_path, model=row.idn_model) as r:
+        assert r.health is Health.OK, r.worker.state.health_reason
+        identity = r.worker.state.identity
+        assert identity.row is row
+        assert identity.firmware == "v1.56"
+        assert identity.bench_checked is (row.idn_model == "MSO2024B")
+
+
+async def test_model_outside_table_refused_nothing_written(tmp_path):
+    # An MDO is another family (design 6): refused at identity, nothing written.
+    async with rig(tmp_path, model="MDO3024", initialize=False) as r:
+        with pytest.raises(ToolError, match="'MDO3024' isn't one this driver lists"):
+            await r.call("channel_get", "CH1")
+        assert r.worker.state.identity is None
+        assert r.received and set(r.received) == {"*IDN?"}
+
+
+def test_firmware_is_the_fv_token():
+    assert FAMILY.parse_firmware("CF:91.1CT FV:v1.56") == "v1.56"
+    # Every bench *IDN? reply ended with a space before its LF.
+    assert FAMILY.parse_firmware("CF:91.1CT FV:v1.56 ") == "v1.56"
+    for field in ("CF:91.1CT", "", "FV:", "CF:91.1CT FV:v1.56 FV:v1.57", "v1.56"):
+        assert FAMILY.parse_firmware(field) is None, field
+
+
+async def test_firmware_without_fv_refused(tmp_path):
+    async with rig(tmp_path, initialize=False) as r:
+
+        def no_fv(text: str):
+            if text.strip() == "*IDN?":
+                return lambda reply: reply.replace(b"FV:v1.56", b"v1.56")
+            return None
+
+        r.tap.rewrite = no_fv
+        with pytest.raises(ToolError, match="doesn't read as a firmware version"):
+            await r.call("channel_get", "CH1")
+        assert r.received and set(r.received) == {"*IDN?"}
+        assert r.worker.state.identity is None
+
+
+def test_the_untested_notice_names_the_checked_combination():
+    [mso] = [row for row in TEK_ROWS if row.idn_model == "MSO2024B"]
+    [dpo] = [row for row in TEK_ROWS if row.idn_model == "DPO2002B"]
+    assert FAMILY.untested(Identity(mso, SERIAL, "v1.56")) is None
+    notice = FAMILY.untested(Identity(dpo, SERIAL, "v1.56"))
+    assert "Tek MSO/DPO2000" in notice
+    assert "an MSO2024B on firmware v1.56" in notice
+    assert "model DPO2002B on firmware v1.56" in notice
+    assert FAMILY.untested(Identity(mso, SERIAL, "v1.60")) is not None
+
+
+# --- Read-backs in the scope's own spellings -------------------------------------------
+
+
+class FakeCtx:
+    """Stands in for a SequenceContext: each query answers the reply given for its
+    entry, and every command is recorded."""
+
+    def __init__(self, replies: dict[str, str], model: str = "MSO2024B") -> None:
+        [row] = [row for row in TEK_ROWS if row.idn_model == model]
+        self.unit = SimpleNamespace(
+            name="scope", identity=Identity(row, SERIAL, "v1.56")
+        )
+        self.replies = replies
+        self.sent: list[tuple[str, str, dict | None]] = []
+
+    def query(self, entry_id, args=None, *, deadline_s=None) -> str:
+        self.sent.append(("query", entry_id, args))
+        return self.replies[entry_id]
+
+    def send(self, entry_id, args=None) -> None:
+        self.sent.append(("send", entry_id, args))
+
+
+def driver(unit_config) -> TekMSO2000Family:
+    return FAMILY(
+        unit_config(
+            name="scope",
+            driver="tek_mso2000",
+            usb_serial=SERIAL,
+            instrument_serial=SERIAL,
+            limits={},
+            wiring={},
+        )
+    )
+
+
+# What the scope read on the bench with headers off (2026-12-13), and what each
+# reads as. Every one is short where the manual has a short form.
+BENCH_REPLIES = {
+    "acquire.mode": ("SAM", "sample"),
+    "acquire.stopafter": ("RUNST", "runstop"),
+    "trigger.type": ("EDG", "edge"),
+    "trigger.mode": ("AUTO", "auto"),
+    "trigger.source": ("LINE", "line"),
+    "trigger.slope": ("RIS", "rising"),
+    "lock": ("NON", "unlocked"),
+    "acquire.state": ("0", False),
+    "horizontal.delay_mode": ("1", True),
+    "trigger.state": ("SAV", "saved"),
+}
+
+
+async def test_readbacks_accept_the_bench_spellings_only(tmp_path, unit_config):
+    async with rig(tmp_path) as r:
+        acquisition = await r.call("acquisition_get")
+        trigger = await r.call("trigger_get")
+        timebase = await r.call("timebase_get")
+        read = {
+            "acquire.mode": acquisition.mode,
+            "acquire.stopafter": await r.call("stop_after"),
+            "trigger.type": trigger.type,
+            "trigger.mode": trigger.mode,
+            "trigger.source": trigger.source,
+            "trigger.slope": trigger.slope,
+            "lock": await r.call("panel_lock_state"),
+            "acquire.state": acquisition.running,
+            "horizontal.delay_mode": timebase.delay_on,
+            "trigger.state": await r.call("trigger_state"),
+        }
+        audit = r.journal.recent_audit(500)
+    wires = {entry_id: CATALOG.entry(entry_id).query.wire for entry_id in BENCH_REPLIES}
+    replies = {row["command"]: row["reply"] for row in audit if row.get("reply")}
+    for entry_id, (bench, meaning) in BENCH_REPLIES.items():
+        # The sim answers as the bench did, in the short form; the driver reads it.
+        assert replies[wires[entry_id]] == bench, entry_id
+        assert read[entry_id] == meaning, entry_id
+
+    # The long forms read the same; anything else is "not read", never a guess.
+    d = driver(unit_config)
+    long_forms = {
+        "acquire.mode": ("SAMPLE", "AVERAGE", "AVE"),
+        "acquire.stopafter": ("RUNSTOP", "SEQUENCE", "SEQ"),
+        "trigger.slope": ("RISE", "FALL"),
+        "trigger.mode": ("NORMAL", "NORM"),
+    }
+    expect = {
+        "SAMPLE": "sample",
+        "AVERAGE": "average",
+        "AVE": "average",
+        "RUNSTOP": "runstop",
+        "SEQUENCE": "sequence",
+        "SEQ": "sequence",
+        "RISE": "rising",
+        "FALL": "falling",
+        "NORMAL": "normal",
+        "NORM": "normal",
+    }
+    readers = {
+        "acquire.mode": lambda ctx: d.acquisition_get(ctx).mode,
+        "acquire.stopafter": d.stop_after,
+        "trigger.slope": lambda ctx: d.trigger_get(ctx).slope,
+        "trigger.mode": lambda ctx: d.trigger_get(ctx).mode,
+    }
+    base = {entry: "?" for entry in CATALOG_ENTRIES_READ}
+    for entry_id, spellings in long_forms.items():
+        for spelling in spellings:
+            ctx = FakeCtx(base | {entry_id: spelling})
+            assert readers[entry_id](ctx) == expect[spelling], spelling
+        for wrong in ("SAMP", "RISING", "SEQU", "1", "", ":ACQ:MOD SAM", "NORMALLY"):
+            ctx = FakeCtx(base | {entry_id: wrong})
+            assert readers[entry_id](ctx) is None, (entry_id, wrong)
+
+
+# Every query the getters send, so a FakeCtx can answer each.
+CATALOG_ENTRIES_READ = (
+    "acquire.mode",
+    "acquire.numavg",
+    "acquire.numacq",
+    "acquire.state",
+    "acquire.stopafter",
+    "trigger.type",
+    "trigger.mode",
+    "trigger.source",
+    "trigger.slope",
+    "trigger.level",
+    "trigger.holdoff",
+    "trigger.state",
+    "select",
+    "channel.scale",
+    "channel.offset",
+    "channel.coupling",
+    "channel.gain",
+    "channel.probe_type",
+    "channel.bandwidth",
+    "horizontal.scale",
+    "horizontal.delay_mode",
+    "horizontal.delay",
+    "horizontal.record",
+    "lock",
+)
+
+
+@pytest.mark.parametrize(
+    ("reply", "state"),
+    [
+        ("ARMED", "armed"),
+        ("READY", "ready"),
+        ("TRIG", "triggered"),
+        ("TRIGGER", "triggered"),
+        ("AUTO", "auto"),
+        ("SAVE", "saved"),
+        ("SAV", "saved"),
+        ("TRIGGER:STATE READY", "ready"),
+        (":TRIG:STATE TRIG", "triggered"),
+        ("RUNNING", "unknown"),
+        ("", "unknown"),
+        (":ACQ:STATE READY", "unknown"),
+        ("9.91E37", "unknown"),
+    ],
+)
+def test_trigger_state_reads_its_words_and_nothing_else(unit_config, reply, state):
+    ctx = FakeCtx({"trigger.state": reply})
+    assert driver(unit_config).trigger_state(ctx) == state
+    assert ctx.sent == [("query", "trigger.state", None)]  # one query, no retry
+
+
+@pytest.mark.parametrize(
+    ("reply", "limit"),
+    [
+        ("20.0000E+6", "20mhz"),
+        ("200.0000E+6", "full"),
+        ("100.0000E+6", 100e6),  # neither: reported as the number
+        ("9.9100E+37", None),
+        ("TWE", None),
+    ],
+)
+def test_bandwidth_reads_as_its_limit_or_the_number(unit_config, reply, limit):
+    # CH<x>:BANdwidth? reads a frequency (bench: 20.0000E+6); the MSO2024B's full
+    # bandwidth is 200 MHz.
+    ctx = FakeCtx(
+        {entry: "?" for entry in CATALOG_ENTRIES_READ} | {"channel.bandwidth": reply}
+    )
+    assert driver(unit_config).channel_get(ctx, "CH1").bandwidth_limit == limit
+
+
+def test_a_sentinel_is_never_a_reading(unit_config):
+    # 9.9E37 and 9.91E37 are the scope's "no value" (design 6); a read-back holding
+    # one is "not read".
+    replies = {entry: "9.9100E+37" for entry in CATALOG_ENTRIES_READ}
+    d = driver(unit_config)
+    channel = d.channel_get(FakeCtx(replies), "CH1")
+    assert channel.volts_per_div is None and channel.offset_v is None
+    assert channel.probe_ratio is None
+    timebase = d.timebase_get(FakeCtx(replies))
+    assert timebase.seconds_per_div is None and timebase.delay_s is None
+    assert d.trigger_get(FakeCtx(replies)).holdoff_s is None
+
+
+@pytest.mark.parametrize(
+    ("actual", "nominal"),
+    [
+        ("100000", 100_000),  # 10 us/div (bench, WFId)
+        ("125000", 100_000),  # 1 to 40 ms/div (bench)
+        ("1000000", 1_000_000),
+        ("1250000", 1_000_000),  # bench, 1 ms/div
+        ("500000", 500_000),  # neither: reported as the number
+        ("1.25E+6", None),
+        ("0", None),
+    ],
+)
+def test_record_length_actual_and_nominal(unit_config, actual, nominal):
+    ctx = FakeCtx(
+        {entry: "?" for entry in CATALOG_ENTRIES_READ} | {"horizontal.record": actual}
+    )
+    timebase = driver(unit_config).timebase_get(ctx)
+    assert timebase.record_length_nominal == nominal
+    assert timebase.record_length_actual == (None if nominal is None else int(actual))
+
+
+async def test_record_length_follows_the_sim(tmp_path):
+    async with rig(tmp_path) as r:
+        # A new sim: 40 ms/div, 100k nominal, 125,000 taken.
+        first = await r.call("timebase_get")
+        assert (first.record_length_nominal, first.record_length_actual) == (
+            100_000,
+            125_000,
+        )
+        one_m = await r.call(
+            "timebase_set",
+            TimebaseChange(seconds_per_div=1e-3, record_length_nominal=1_000_000),
+        )
+        assert (one_m.record_length_nominal, one_m.record_length_actual) == (
+            1_000_000,
+            1_250_000,
+        )
+        fast = await r.call(
+            "timebase_set",
+            TimebaseChange(seconds_per_div=10e-6, record_length_nominal=100_000),
+        )
+        assert (fast.record_length_nominal, fast.record_length_actual) == (
+            100_000,
+            100_000,
+        )
+        with pytest.raises(ToolError, match="100000 or 1000000"):
+            await r.call("timebase_set", TimebaseChange(record_length_nominal=200_000))
+
+
+async def test_scale_readback_rounds(tmp_path):
+    # CH<x>:SCAle keeps three significant digits (Prog 2-108 to 2-109).
+    async with rig(tmp_path) as r:
+        result = await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.1234))
+        assert result.volts_per_div == pytest.approx(0.123)
+        assert r.sim.channels["CH1"].scale == pytest.approx(0.123)
+
+
+async def test_setters_write_only_the_fields_given(tmp_path):
+    async with rig(tmp_path) as r:
+        mark = len(r.received)
+        await r.call("channel_set", "CH2", ChannelChange(offset_v=0.25))
+        writes = [m for m in r.received[mark:] if "?" not in m]
+        assert writes == ["CH2:OFFSet 2.500000E-01"]
+
+
+async def test_probe_ratio_is_one_over_the_gain(tmp_path):
+    # Tek gives the probe's gain, output over input: a 10x probe reads 0.1
+    # (Prog 2-105).
+    async with rig(tmp_path) as r:
+        result = await r.call("channel_set", "CH1", ChannelChange(probe_ratio=10.0))
+        assert result.probe_ratio == pytest.approx(10.0)
+        assert r.sim.channels["CH1"].gain == pytest.approx(0.1)
+
+
+async def test_probe_ratio_refused_unless_no_probe(tmp_path):
+    # Only "No Probe Detected" has been seen (bench); any other probe is taken to set
+    # its own ratio (Claude's call).
+    async with rig(tmp_path) as r:
+        assert await r.call("probe_ratio_settable", "CH1") is True
+        r.sim.channels["CH1"].probe_type = "TPP0101"
+        assert await r.call("probe_ratio_settable", "CH1") is False
+        mark = len(r.received)
+        with pytest.raises(ToolError, match="sets its own"):
+            await r.call(
+                "channel_set",
+                "CH1",
+                ChannelChange(volts_per_div=1.0, probe_ratio=10.0),
+            )
+        assert all("?" in m for m in r.received[mark:]), "nothing written"
+        assert r.sim.channels["CH1"].gain == 1.0
+
+
+async def test_a_two_channel_model_refuses_ch3(tmp_path):
+    async with rig(tmp_path, model="DPO2012B") as r:
+        mark = len(r.received)
+        for hook, args in (
+            ("channel_get", ("CH3",)),
+            ("channel_set", ("CH3", ChannelChange(enabled=True))),
+            ("channel_on", ("CH3",)),
+        ):
+            with pytest.raises(ToolError, match="CH1 and CH2"):
+                await r.call(hook, *args)
+        assert r.received[mark:] == []
+
+
+# --- Acquisition ------------------------------------------------------------------------
+
+
+async def test_run_stop_and_single_send_the_stopafter_pair(tmp_path):
+    async with rig(tmp_path) as r:
+        mark = len(r.received)
+        await r.call("arm_single")
+        assert r.received[mark:] == ["ACQuire:STOPAfter SEQUENCE", "ACQuire:STATE RUN"]
+        assert await r.call("stop_after") == "sequence"
+        assert await r.call("running") is True
+        mark = len(r.received)
+        await r.call("stop")
+        assert r.received[mark:] == ["ACQuire:STATE STOP"]
+        assert await r.call("running") is False
+        mark = len(r.received)
+        await r.call("run")
+        assert r.received[mark:] == ["ACQuire:STOPAfter RUNSTOP", "ACQuire:STATE RUN"]
+        assert await r.call("stop_after") == "runstop"
+
+
+async def test_acquisition_reads_the_counter_and_averages(tmp_path):
+    async with rig(tmp_path) as r:
+        r.sim.acquire()
+        settings = await r.call("acquisition_get")
+        assert settings == AcquisitionSettings(
+            mode="sample", averages=16, numacq=1, running=False
+        )
+        assert await r.call("acquisition_counter") == 1
+        with pytest.raises(ToolError, match="2, 4, 8"):
+            await r.call("acquisition_set", AcquisitionChange(averages=3))
+
+
+async def test_panel_lock_is_read_and_released(tmp_path):
+    async with rig(tmp_path) as r:
+        assert await r.call("panel_lock_state") == "unlocked"
+        r.sim.lock = "ALL"
+        assert await r.call("panel_lock_state") == "locked"
+        mark = len(r.received)
+        await r.call("panel_release")
+        assert r.received[mark:] == ["UNLock ALL"]
+        assert r.sim.lock == "NON"
+
+
+async def test_read_errors_reads_esr_then_the_queue(tmp_path):
+    async with rig(tmp_path) as r:
+        r.sim.lock = "NON"
+        # The power-on event a new sim holds (bench: 401 "Power on").
+        mark = len(r.received)
+        errors = await r.call("read_errors")
+        assert r.received[mark:] == ["*ESR?", "ALLEv?"]
+        assert errors == ["401 Power on"]
+        assert await r.call("read_errors") == []
+
+
+def test_read_errors_parses_the_queue(unit_config):
+    d = driver(unit_config)
+    ctx = FakeCtx(
+        {
+            "common.esr": "52",
+            "events.all": (
+                '2244,"Source waveform is not active; WFMOutpre:XZEro?",'
+                '420,"Query UNTERMINATED"'
+            ),
+        }
+    )
+    assert d.read_errors(ctx) == [
+        "2244 Source waveform is not active; WFMOutpre:XZEro?",
+        "420 Query UNTERMINATED",
+    ]
+    empty = FakeCtx(
+        {"common.esr": "0", "events.all": '0,"No events to report - queue empty"'}
+    )
+    assert d.read_errors(empty) == []
+    odd = FakeCtx({"common.esr": "0", "events.all": "garbage"})
+    assert d.read_errors(odd) == ["the event queue read 'garbage'"]
+
+
+# --- The waveform transfer ---------------------------------------------------------------
+
+
+async def test_waveform_read_refuses_an_off_channel_without_transfer(tmp_path):
+    async with rig(tmp_path) as r:
+        r.sim.acquire()
+        assert r.sim.channels["CH1"].on is False
+        mark = len(r.received)
+        with pytest.raises(ToolError, match="CH1 is off"):
+            await r.call("waveform_read", "CH1", width=1)
+        assert r.received[mark:] == ["SELect:CH1?"]
+        assert r.health is Health.OK
+        assert not [e for e in r.sim.log if e.kind == "hang"]
+
+
+def _ordering_problems(messages: list[str], ch: str) -> list[str]:
+    """Oracle rule 2 (tests/scope_oracle.py), on the messages of one sequence: each
+    waveform query needs an earlier SELECT:CH<n>? (here, the latest one before it,
+    which read 1), and WAVFrm? an earlier composition check."""
+    messages = [m.upper() for m in messages]
+    problems = []
+    for i, message in enumerate(messages):
+        if message in waveform_queries([message]):
+            if f"SELECT:{ch}?" not in messages[:i]:
+                problems.append(f"{message} without a SELECT:{ch}? before it")
+            if message.startswith("WAVF") and (
+                "DATA:COMPOSITION:AVAILABLE?" not in messages[:i]
+            ):
+                problems.append(f"{message} without a composition check")
+    return problems
+
+
+async def test_waveform_read_checks_select_last_before_each_waveform_query(tmp_path):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        mark = len(r.received)
+        raw = await r.call("waveform_read", "CH1", width=1)
+        sent = r.received[mark:]
+    assert sent == [
+        "SELect:CH1?",
+        "DATa:SOUrce CH1",
+        "DATa:SOUrce?",
+        "ACQuire:MODe?",
+        "DATa:COMPosition:AVAILable?",
+        "DATa:COMPosition COMPOSITE_YT",
+        "DATa:RESOlution FULL",
+        "DATa:ENCdg RIBINARY",
+        "DATa:WIDth 1",
+        "DATa:STARt 1",
+        "SELect:CH1?",
+        "WFMOutpre:RECOrdlength?",
+        "SELect:CH1?",
+        "WFMOutpre:FILTERFreq?",
+        "DATa:STOP 125000",
+        "SELect:CH1?",
+        "WAVFrm?",
+    ]
+    assert _ordering_problems(sent, "CH1") == []
+    assert raw.filter_hz == 200e6
+    assert len(raw.codes) == 125_000
+
+
+async def test_waveform_read_is_marked_busy(tmp_path):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        await r.call("waveform_read", "CH1", width=2)
+        records = [
+            record
+            for record in r.journal.recent_audit(200)
+            if record["type"] in ("busy", "busy_cleared")
+        ]
+        transfer = r.received.index("WAVFrm?")
+    assert [record["type"] for record in records] == ["busy", "busy_cleared"]
+    assert "CH1" in records[0]["reason"]
+    assert transfer > 0
+
+
+@pytest.mark.parametrize(
+    ("off_after", "waveform_queries_sent"),
+    [
+        ("SELect:CH1?", 0),  # the first check read 1, then the panel turned it off
+        ("DATa:STARt 1", 0),
+        ("WFMOutpre:RECOrdlength?", 1),
+        ("DATa:STOP 125000", 2),  # inside the busy marker, just before WAVFrm?
+    ],
+)
+async def test_waveform_read_rechecks_select_before_each_hazardous_query(
+    tmp_path, off_after, waveform_queries_sent
+):
+    # The panel stays live, so CH1 can go off at any moment: the check just before
+    # each query that can go unanswered sees it, and nothing more follows. (A
+    # channel turned off after the last check is the race that remains; Task 6
+    # recovers its hang.)
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        turned = False
+
+        def after(text: str) -> None:
+            nonlocal turned
+            if text == off_after and not turned:
+                turned = True
+                r.sim.turn("SELect:CH1", "OFF")
+
+        r.tap.after = after
+        mark = len(r.received)
+        with pytest.raises(ToolError, match="CH1 was turned off"):
+            await r.call("waveform_read", "CH1", width=1)
+        sent = r.received[mark:]
+        assert sent[-1] == "SELect:CH1?"
+        assert len(waveform_queries(sent)) == waveform_queries_sent
+        assert "WAVFrm?" not in sent
+        assert not [e for e in r.sim.log if e.kind == "hang"]
+        assert r.health is Health.OK
+
+
+async def test_rejected_source_set_refuses(tmp_path):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        # The scope doesn't take the DATa:SOUrce write: it still names CH4.
+        r.tap.drop = lambda text: text.startswith("DATa:SOUrce ")
+        mark = len(r.received)
+        with pytest.raises(ToolError, match="DATa:SOUrce read 'CH4'"):
+            await r.call("waveform_read", "CH1", width=1)
+        sent = r.received[mark:]
+        assert sent[-1] == "DATa:SOUrce?"
+        assert waveform_queries(sent) == []
+
+
+async def test_an_unavailable_composition_is_refused(tmp_path):
+    # Average needs SINGULAR_YT (Prog 2-126, B-2); one the scope doesn't list is
+    # refused before any transfer.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+
+        def rewrite(text):
+            if text == "DATa:COMPosition:AVAILable?":
+                return lambda reply: b"COMPOSITE_ENV\n"
+            return None
+
+        r.tap.rewrite = rewrite
+        mark = len(r.received)
+        with pytest.raises(ToolError, match="COMPOSITE_YT"):
+            await r.call("waveform_read", "CH1", width=1)
+        sent = r.received[mark:]
+        assert sent[-1] == "DATa:COMPosition:AVAILable?"
+        assert waveform_queries(sent) == []
+
+
+async def test_average_mode_reads_singular_yt(tmp_path):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        await r.call("acquisition_set", AcquisitionChange(mode="average", averages=4))
+        r.sim.acquire()
+        mark = len(r.received)
+        raw = await r.call("waveform_read", "CH1", width=2)
+        assert "DATa:COMPosition SINGULAR_YT" in r.received[mark:]
+        assert raw.preamble["COMPOSITION"] == "SINGULAR_YT"
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "problem"),
+    [
+        ("NR_PT", b"125001", "125000 bytes"),
+        ("BYT_NR", b"2", "2 bytes a point"),
+    ],
+)
+async def test_waveform_block_length_checked(tmp_path, field, value, problem):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        index = FIELDS.index(field)
+
+        def rewrite(text):
+            if text != "WAVFrm?":
+                return None
+
+            def change(reply: bytes) -> bytes:
+                head, block = reply.split(b";#", 1)
+                parts = head.split(b";")
+                parts[index] = value
+                return b";".join(parts) + b";#" + block
+
+            return change
+
+        r.tap.rewrite = rewrite
+        with pytest.raises(ToolError, match=problem):
+            await r.call("waveform_read", "CH1", width=1)
+        assert r.health is Health.OK
+
+
+FIELDS = (
+    "BYT_NR",
+    "BIT_NR",
+    "ENCDG",
+    "BN_FMT",
+    "BYT_OR",
+    "WFID",
+    "NR_PT",
+    "PT_FMT",
+    "XUNIT",
+    "XINCR",
+    "XZERO",
+    "PT_OFF",
+    "YUNIT",
+    "YMULT",
+    "YOFF",
+    "YZERO",
+    "COMPOSITION",
+    "RECORDLENGTH",
+    "FILTERFREQ",
+)
+
+
+def preamble(**changes: str) -> dict[str, str]:
+    return {
+        "BYT_NR": "1",
+        "BIT_NR": "8",
+        "ENCDG": "BIN",
+        "BN_FMT": "RI",
+        "BYT_OR": "MSB",
+        "WFID": '"Ch1, DC coupling, 500.0mV/div; odd, 4 points, Sample mode"',
+        "NR_PT": "4",
+        "PT_FMT": "Y",
+        "XUNIT": '"s"',
+        "XINCR": "1.0000E-6",
+        "XZERO": "-5.0000E-3",
+        "PT_OFF": "0",
+        "YUNIT": '"V"',
+        "YMULT": "20.0000E-3",
+        "YOFF": "0.0E+0",
+        "YZERO": "0.0E+0",
+        "COMPOSITION": "COMPOSITE_YT",
+        "RECORDLENGTH": "4",
+        "FILTERFREQ": "200000000",
+    } | changes
+
+
+def preamble_bytes(**changes: str) -> bytes:
+    fields = preamble(**changes)
+    return ";".join(fields[name] for name in FIELDS).encode("latin-1")
+
+
+@pytest.mark.parametrize(
+    ("reply", "problem"),
+    [
+        (preamble_bytes() + b";#14\x01\x02;\x22", None),  # ; and " inside the block
+        (preamble_bytes() + b";#15\x01\x02\x03\x04", "declares 5 bytes"),
+        (preamble_bytes() + b";#14\x01\x02\x03", "declares 4 bytes but carries 3"),
+        (preamble_bytes(NR_PT="5") + b";#14\x01\x02\x03\x04", "5 points"),
+        (preamble_bytes() + b";14\x01\x02\x03\x04", "no definite-length block"),
+        (preamble_bytes() + b";#0\x01\x02\x03\x04", "no definite-length block"),
+        (b"1;8;BIN", "ends inside its preamble"),
+    ],
+)
+def test_the_transfer_is_split_and_checked(unit_config, reply, problem):
+    d = driver(unit_config)
+
+    class Ctx(FakeCtx):
+        def query_bytes(self, entry_id, args=None, *, deadline_s=None):
+            return reply
+
+        def busy(self, seconds, reason):
+            from contextlib import nullcontext
+
+            return nullcontext()
+
+    ctx = Ctx(
+        {
+            "select": "1",
+            "data.source": "CH1",
+            "acquire.mode": "SAM",
+            "data.available": "COMPOSITE_YT,COMPOSITE_ENV",
+            "wfm.record": "4",
+            "wfm.filter": "200000000",
+        }
+    )
+    if problem is None:
+        raw = d.waveform_read(ctx, "CH1", width=1)
+        assert raw.codes == b"\x01\x02;\x22"
+        assert raw.preamble["WFID"].startswith('"Ch1, DC coupling, 500.0mV/div; odd')
+        assert raw.preamble["FILTERFREQ"] == "200000000"
+    else:
+        with pytest.raises(ToolError, match=problem):
+            d.waveform_read(ctx, "CH1", width=1)
+
+
+async def test_waveform_volts_match_the_sim_signal(tmp_path):
+    async with rig(tmp_path) as r:
+        r.sim.signals["CH1"] = Signal("dc", amplitude_v=0.6)
+        r.sim.signals["CH2"] = Signal("sine", amplitude_v=1.0, freq_hz=1e3)
+        for ch in ("CH1", "CH2"):
+            await r.call(
+                "channel_set",
+                ch,
+                ChannelChange(enabled=True, volts_per_div=0.5, offset_v=0.0),
+            )
+        await r.call("timebase_set", TimebaseChange(seconds_per_div=1e-3))
+        r.sim.acquire()
+        dc = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=1))
+        sine = r.driver.to_waveform(await r.call("waveform_read", "CH2", width=1))
+    # 25 levels a division: one level is 20 mV at 0.5 V/div, and the sim's noise is
+    # one level.
+    assert dc.valid.all()
+    assert dc.volts().mean() == pytest.approx(0.6, abs=0.02)
+    assert dc.volts().max() - dc.volts().min() <= 0.041
+    assert sine.volts().max() == pytest.approx(1.0, abs=0.05)
+    assert sine.volts().min() == pytest.approx(-1.0, abs=0.05)
+    # 125,000 points over ten divisions of 1 ms, the trigger mid-record.
+    assert sine.dt == pytest.approx(10e-3 / 125_000)
+    assert sine.t0 == pytest.approx(-5e-3)
+    assert sine.provenance["composition"] == "COMPOSITE_YT"
+
+
+async def test_width2_decodes_big_endian(tmp_path, unit_config):
+    async with rig(tmp_path) as r:
+        r.sim.signals["CH1"] = Signal("sine", amplitude_v=1.0, freq_hz=1e3)
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        one = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=1))
+        two = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=2))
+    assert two.codes.dtype.itemsize == 2
+    assert (two.codes == one.codes.astype("i2") * 256).all()
+    assert two.volts() == pytest.approx(one.volts())
+
+    # RIBinary sends the most significant byte first (Prog 2-127).
+    raw = RawWaveform(
+        "CH1",
+        preamble(BYT_NR="2", BIT_NR="16", NR_PT="3"),
+        b"\x01\x00\xff\x00\x00\x01",
+        2,
+        None,
+    )
+    wf = driver(unit_config).to_waveform(raw)
+    assert wf.codes.tolist() == [256, -256, 1]
+
+
+def test_rails_and_the_8_bit_top_are_never_valid(unit_config):
+    d = driver(unit_config)
+    one = RawWaveform(
+        "CH1",
+        preamble(NR_PT="4"),
+        bytes([0x80, 0x7F, 0x00, 0x7E]),
+        1,
+        None,
+    )
+    assert d.to_waveform(one).valid.tolist() == [False, False, True, True]
+    # In Sample the data has 8 bits and a 2-byte code's low byte is zero (Prog
+    # 2-59), so the top 8-bit code, 0x7F00, is clipped too.
+    two = RawWaveform(
+        "CH1",
+        preamble(BYT_NR="2", BIT_NR="16", NR_PT="5"),
+        b"\x80\x00\x7f\x00\x7f\xff\x7e\x00\x00\x00",
+        2,
+        None,
+    )
+    assert d.to_waveform(two).valid.tolist() == [False, False, False, True, True]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "problem"),
+    [
+        ("YMULT", "9.9100E+37", "YMULT"),
+        ("XINCR", "0.0E+0", "XINCR"),
+        ("PT_OFF", "1", "PT_OFF"),
+        ("ENCDG", "ASC", "ENCDG"),
+        ("BN_FMT", "RP", "BN_FMT"),
+        ("YUNIT", '"A"', "YUNIT"),
+        ("NR_PT", "5", "NR_PT"),
+    ],
+)
+def test_to_waveform_refuses_a_preamble_it_cant_read(
+    unit_config, field, value, problem
+):
+    changed = preamble(**{field: value})
+    raw = RawWaveform("CH1", changed, b"\x01\x02\x03\x04", 1, None)
+    with pytest.raises(ToolError, match=problem):
+        driver(unit_config).to_waveform(raw)
+
+
+# --- Direct commands -------------------------------------------------------------------
+
+
+async def test_direct_snapshot_reads_one_setting(tmp_path):
+    # Design 11: a direct set reads back only what it sets, through its own query.
+    async with rig(tmp_path) as r:
+        parsed = parse(CATALOG, "CH2:SCAle 1.0")
+        mark = len(r.received)
+        snapshot = await r.call("direct_snapshot", parsed)
+        assert r.received[mark:] == ["CH2:SCAle?"]
+        assert list(snapshot) == ["CH2:SCAle?"]
+        assert float(snapshot["CH2:SCAle?"]) == r.sim.channels["CH2"].scale
+
+        level = parse(CATALOG, "TRIGger:A:LEVel:CH3 0.5")
+        mark = len(r.received)
+        assert list(await r.call("direct_snapshot", level)) == ["TRIGger:A:LEVel:CH3?"]
+        assert r.received[mark:] == ["TRIGger:A:LEVel:CH3?"]
+
+        # A form with no query of its own, or one the bench hasn't verified, reads
+        # nothing.
+        mark = len(r.received)
+        force = parse(CATALOG, "DATa:WIDth 2")
+        assert await r.call("direct_snapshot", force) == {}
+        entry = CATALOG.entry("channel.scale")
+        unverified = dataclasses.replace(
+            parsed,
+            entry=entry.model_copy(
+                update={
+                    "query": entry.query.model_copy(update={"verified_on_bench": None})
+                }
+            ),
+        )
+        assert isinstance(unverified, ParsedCommand)
+        assert await r.call("direct_snapshot", unverified) == {}
+        assert r.received[mark:] == []
+
+
+def test_outputs_inventory_names_probe_comp(unit_config):
+    [output] = driver(unit_config).outputs_inventory()
+    assert "PROBE COMP" in output
+    assert "1 kHz" in output and "5 V" in output

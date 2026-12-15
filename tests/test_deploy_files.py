@@ -18,6 +18,7 @@ from beamfind import daemon
 from beamfind.app import App
 from beamfind.config import load_bench
 from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.registry import REQUIRES_USER_INTERACTION
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
@@ -180,28 +181,9 @@ def test_the_udev_rule_covers_both_product_ids():
         )
 
 
-# The MSO/DPO2000 and 2000B family's USB product IDs (vendor 0699), from the
-# programmer manual's Table 1-2 (p. 1-4).
-SCOPE_PIDS = (
-    "0399",  # DPO2002B
-    "039a",  # MSO2002B
-    "039b",  # DPO2004B
-    "039c",  # MSO2004B
-    "039d",  # DPO2012B
-    "039e",  # MSO2012B
-    "039f",  # DPO2014B
-    "03a0",  # MSO2014B
-    "03a1",  # DPO2022B
-    "03a2",  # MSO2022B
-    "03a3",  # DPO2024B
-    "03a4",  # MSO2024B
-    "0372",  # DPO2012
-    "0373",  # DPO2014
-    "0374",  # DPO2024
-    "0376",  # MSO2012
-    "0377",  # MSO2014
-    "0378",  # MSO2024
-)
+# The MSO/DPO2000 and 2000B family's USB product IDs (vendor 0699), as the
+# driver's table lists them (from the programmer manual's Table 1-2, p. 1-4).
+SCOPE_PIDS = TekMSO2000Family.pids()
 
 
 def test_udev_rule_covers_every_scope_pid():
@@ -216,6 +198,7 @@ def test_udev_rule_covers_every_scope_pid():
         if line.strip() and not line.lstrip().startswith("#")
     ]
     assert len(SCOPE_PIDS) == len(set(SCOPE_PIDS)) == 18
+    assert TekMSO2000Family.vid == "0699"
     for pid in SCOPE_PIDS:
         node = (
             'ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*",'
