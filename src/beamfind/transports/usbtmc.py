@@ -258,8 +258,9 @@ class UsbtmcTransport(Transport):
 
     def open(self) -> None:
         """Open a new port. Barred, it takes only a port whose every path to the
-        device this module knows (``_bars_port``): any other is closed unused, and
-        ForeignTransport raised."""
+        device this module knows (``_bars_port``): any other is closed without
+        anything sent through it, and ForeignTransport raised. Its own close is
+        driver code, so it may do I/O of its own."""
         if self._port is not None:
             raise TransportError("already open")
         port = self._open_port()
@@ -267,7 +268,8 @@ class UsbtmcTransport(Transport):
             refusal = ForeignTransport(
                 f"{self._barred}, but its kernel port ({type(port).__qualname__}) is"
                 " neither the real node's nor the simulator's, so its class requests"
-                " can't be barred; it was closed unused and nothing was sent"
+                " can't be barred. Nothing was sent through it, but it was closed,"
+                " and a port's own close may have done I/O"
             )
             try:
                 port.close()
@@ -433,9 +435,10 @@ class NoClassRequests:
     it opens. Either refusal raises ForeignTransport, and ``refused``, when given,
     is told of it first. Everything else passes through.
 
-    The guard bounds the framework's paths to the device: what the worker, the
-    App and the hooks ask of the transport. Driver code itself is trusted: a family
-    that opened the node on its own could send what it liked.
+    Driver code is trusted. The guard bounds the framework's own paths to the
+    device, what the worker, the App and the hooks ask of the transport; it doesn't
+    police a family's own code. A family that opened the node itself, or whose
+    refused port does I/O as it is built or closed, could send what it liked.
     """
 
     def __init__(

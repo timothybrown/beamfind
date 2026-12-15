@@ -362,6 +362,10 @@ def test_a_barred_transport_opens_only_a_port_the_guard_knows(monkeypatch, node)
         guarded.open()
     assert told == [refused.value]
     assert closed == ["closed"]
+    # Its own close is the family's code, so the refusal doesn't claim it sent
+    # nothing.
+    assert "nothing was sent" not in str(refused.value)
+    assert "own close may have done I/O" in str(refused.value)
     with pytest.raises(TransportError, match="not open"):
         guarded.send("MEAS?", clock.monotonic() + 2)
     # The real node's port, and the simulator's, open as before.
