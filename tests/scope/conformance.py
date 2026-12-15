@@ -13,8 +13,8 @@ clock. A family's test module runs each check as its own test::
         )
 
 ``make_sim(clock=..., serial=...)`` builds the family's simulated device on that
-clock, answering ``*IDN?`` with that serial, set up as the family's ``on_connect``
-leaves it (until a family's ``on_connect`` does it itself, ``make_sim`` stands in).
+clock, answering ``*IDN?`` with that serial; the family's ``on_connect`` sets it
+up as each connection opens.
 ``channel_off(device, ch)`` turns a channel off at that device's front panel. Run
 without ``only``, a check that skips ends only itself.
 
@@ -75,8 +75,8 @@ to widen when a family can't:
   setter, poll and refusal counts count so.
 - Channels are named ``CH1`` to ``CHn``, n the row's ``analog_channels``, and
   ``CH<n+1>`` is one the model lacks.
-- ``make_sim`` answers ``*IDN?`` with the serial given and starts as the family's
-  ``on_connect`` leaves it. ``channel_off`` turns a channel off at once, so the
+- ``make_sim`` answers ``*IDN?`` with the serial given, and the family's
+  ``on_connect`` sets it up on each connection. ``channel_off`` turns a channel off at once, so the
   next message finds it off. A query about an off channel's record may go
   unanswered, so a hang (the unit's health) shows a missing check.
 - The read's on-checks are the very messages ``channel_on`` sends: the SELECT
@@ -311,6 +311,8 @@ class ScopeRig:
             **(sim_options or {}),
         )
         self.tap = DeviceTap(self.sim)
+        # What the last ``call``'s hook sent (``call``).
+        self.sent: list[str] = []
         # Every wait the driver makes through its own sleep, in seconds.
         self.driver_sleeps: list[float] = []
         self.driver = family(self.unit, sleep=self._driver_sleep)
@@ -387,10 +389,20 @@ class ScopeRig:
         )
 
     async def call(self, hook: str, *args: Any, **kwargs: Any) -> Any:
-        """``hook`` on the driver, in a sequence of its own."""
-        return await self.run(
-            lambda ctx: getattr(self.driver, hook)(ctx, *args, **kwargs)
-        )
+        """``hook`` on the driver, in a sequence of its own. ``sent`` is then the
+        messages the hook sent, whether it returned or raised: the worker's own
+        before and after it (opening, identity, on_connect and the error read at
+        the item's end) don't count."""
+
+        def sequence(ctx) -> Any:
+            mark = len(self.received)
+            try:
+                return getattr(self.driver, hook)(ctx, *args, **kwargs)
+            finally:
+                self.sent = self.received[mark:]
+
+        self.sent = []
+        return await self.run(sequence)
 
     async def counted(self, hook: str, *args: Any) -> tuple[Any, list[str]]:
         """``hook``'s result and the messages it sent, counted inside its sequence
@@ -751,10 +763,9 @@ async def check_waveform_read_preconditions(
             await rig.call("waveform_read", ch, width=1)
         assert rig.health is Health.OK
         beyond = f"CH{len(names) + 1}"
-        mark = len(rig.received)
         with pytest.raises(ToolError):
             await rig.call("waveform_read", beyond, width=1)
-        assert rig.received[mark:] == [], "nothing is sent for a channel it lacks"
+        assert rig.sent == [], "nothing is sent for a channel it lacks"
         # Width 3 with the channel on and a record to read, so nothing else
         # refuses it.
         await _a_record(rig, ch)
@@ -784,9 +795,8 @@ async def _check_the_channel_going_off(
     coming is the scope's to settle; the class recovers either hang.)"""
     _, on_check = await rig.counted("channel_on", ch)
     await _a_record(rig, ch)
-    mark = len(rig.received)
     await rig.call("waveform_read", ch, width=1)
-    sent = rig.received[mark:]
+    sent = rig.sent
     for k, message in enumerate(sent[:-1]):
         if message in on_check:
             continue

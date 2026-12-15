@@ -1,0 +1,496 @@
+"""The Tek MSO/DPO2000 family's session, errors and recovery (plan Task 15).
+
+Two rigs: the class's conformance rig (``tests/scope/conformance.py``), a worker
+around the simulated scope, for the hooks; and the App in simulate mode, whose
+worker recovers a hung scope through the simulated USB link (``beamfind.sim.usb``),
+for the recovery paths. Faults are injected through the simulated device, never
+by wrapping its port: a scope unit takes only a plain ``SimKernelPort``.
+
+Where each behaviour comes from: the bench (``docs/Instruments.md``, 2026-12-09 and
+2026-12-13), the programmer manual (Prog, 077-0738-00) or the brief.
+"""
+
+import re
+from types import SimpleNamespace
+
+import pytest
+import test_server as srv
+from conftest import FakeClock
+from scope.conformance import READER, SERIAL, scope_rig, scope_unit
+
+from beamfind import app as app_module
+from beamfind.app import App
+from beamfind.config import BenchConfig, ChannelLimit, ConfigError
+from beamfind.instruments.tek_mso2000 import TEK_ROWS, TekMSO2000Family
+from beamfind.server import INSTRUCTIONS_PARAGRAPH_LIMIT, instructions_for
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.tek_mso2000 import SimMSO2000
+from beamfind.sim.usb import NO_KERNEL_LOG
+from beamfind.transports.base import AmbiguousIO
+from beamfind.workers import Health, UnitUnavailable
+
+pytestmark = pytest.mark.anyio
+
+FAMILY = TekMSO2000Family
+
+
+def make_sim(*, clock, serial, model="MSO2024B", **options):
+    """The family's simulated scope as a new one starts: headers on, so the tests
+    go through on_connect."""
+    [row] = [row for row in TEK_ROWS if row.idn_model == model]
+    return SimMSO2000(
+        model=model,
+        serial=serial,
+        channels=row.analog_channels,
+        clock=clock,
+        **options,
+    )
+
+
+def rig(tmp_path, **options):
+    return scope_rig(FAMILY, make_sim, tmp_path, **options)
+
+
+def commands(sim: SimMSO2000, connection: int | None = None) -> list[str]:
+    """The messages the simulated scope received, on ``connection`` if given."""
+    return [
+        e.detail["text"]
+        for e in sim.log
+        if e.kind == "command"
+        and (connection is None or e.detail["connection"] == connection)
+    ]
+
+
+def kinds(sim: SimMSO2000, kind: str) -> list:
+    return [e for e in sim.log if e.kind == kind]
+
+
+class ScopeApp:
+    """The App in simulate mode with one scope unit on ``sim``, on a fake clock,
+    recording every simulated port it opens (the real ``SimKernelPort``s, neither
+    subclassed nor wrapped)."""
+
+    def __init__(self, tmp_path, monkeypatch, sim: SimMSO2000, clock: FakeClock):
+        self.sim = sim
+        self.clock = clock
+        self.ports: list[SimKernelPort] = []
+
+        def port(*args, **kwargs) -> SimKernelPort:
+            built = SimKernelPort(*args, **kwargs)
+            self.ports.append(built)
+            return built
+
+        monkeypatch.setattr(app_module, "SimKernelPort", port)
+        self.app = App(
+            BenchConfig(units={"scope": scope_unit(FAMILY)}, state_dir=tmp_path),
+            simulate=True,
+            sims={"scope": sim},
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+            wall=clock.wall,
+            hand_back_poll_s=None,
+        )
+
+    @property
+    def worker(self):
+        return self.app.workers["scope"]
+
+    @property
+    def driver(self) -> TekMSO2000Family:
+        return self.app.drivers["scope"]
+
+    async def run(self, fn, *, label: str = "test"):
+        return await self.worker.submit(
+            fn, label=label, authority=READER, writes=False, deadline_s=60.0
+        )
+
+    async def running(self):
+        """One ``ACQuire:STATE?`` in a call of its own."""
+        return await self.run(lambda ctx: self.driver.running(ctx))
+
+    async def hang(self) -> AmbiguousIO:
+        """Hang the scope (a read with nothing coming, as after a query about an off
+        channel's record: bench 2026-12-13 13:10Z), then a call meets it; the
+        call's error, once the worker's recovery has run."""
+        self.sim.on_unanswered_read()
+        with pytest.raises(AmbiguousIO) as raised:
+            await self.running()
+        return raised.value
+
+    def class_requests(self) -> dict[str, int]:
+        """Every clear and status-byte read, at the ports and at the device. The
+        kernel port's interface has no abort request: none can be sent."""
+        return {
+            "clear_calls": sum(port.clear_calls for port in self.ports),
+            "stb_calls": sum(port.stb_calls for port in self.ports),
+            "sim clear": len(kinds(self.sim, "clear")),
+            "sim read_stb": len(kinds(self.sim, "read_stb")),
+        }
+
+
+NO_CLASS_REQUESTS = {
+    "clear_calls": 0,
+    "stb_calls": 0,
+    "sim clear": 0,
+    "sim read_stb": 0,
+}
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def scope_app(tmp_path, monkeypatch, clock):
+    def build(**options) -> ScopeApp:
+        sim = make_sim(clock=clock.monotonic, serial=SERIAL, **options)
+        return ScopeApp(tmp_path, monkeypatch, sim, clock)
+
+    return build
+
+
+# --- The untested notice -----------------------------------------------------------
+
+
+async def test_unchecked_model_carries_notice(scope_app):
+    # Only the MSO2024B on v1.56 has been on the bench: any other row carries the
+    # untested notice (the base's builder, untested_notice; its text is Task 26's).
+    s = scope_app(model="DPO2002B")
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        identity = s.worker.state.identity
+        notices = list(s.worker.state.notices)
+    assert s.worker.state.health is Health.OK
+    assert identity.row.idn_model == "DPO2002B"
+    notice = FAMILY.untested(identity)
+    assert notice is not None and "DPO2002B" in notice
+    assert notice in notices
+
+
+async def test_checked_combination_has_no_notice(scope_app):
+    s = scope_app()
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        identity = s.worker.state.identity
+        notices = list(s.worker.state.notices)
+    assert identity.bench_checked
+    assert FAMILY.untested(identity) is None
+    assert not [n for n in notices if FAMILY.family_label in n]
+
+
+# --- on_connect: headers off, and the panel ---------------------------------------
+
+
+async def test_connect_turns_headers_off_first(tmp_path):
+    # A new scope answers with headers on (sim); the read-backs take the bare
+    # values headers off gives (bench 2026-12-13 12:52Z), so on_connect turns them
+    # off before anything else it sends.
+    async with rig(tmp_path) as r:
+        assert r.sim.header is False
+        assert r.received[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]
+        assert await r.call("stop_after") in ("sequence", "runstop")
+
+
+async def test_header_off_is_not_a_write(tmp_path):
+    # HEADer OFF is framing: in a call's own sequence it counts as no write of the
+    # call's, so it leaves no lease (the worker's framing rule).
+    async with rig(tmp_path) as r:
+
+        def connect(ctx) -> bool:
+            r.driver.on_connect(ctx)
+            return ctx._wrote
+
+        mark = len(r.received)
+        assert await r.run(connect) is False
+        assert r.received[mark : mark + 2] == ["HEADer OFF", "LOCk?"]
+
+
+async def test_connect_releases_a_locked_panel_with_notice(scope_app):
+    # LOCk? reads ALL while the panel is locked, and UNLock ALL releases it (Prog
+    # 2-172, 2-348; the bench has read only NON).
+    s = scope_app()
+    s.sim.lock = "ALL"
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        notices = list(s.worker.state.notices)
+        assert await s.running() is False
+    assert s.sim.lock == "NON"
+    sent = commands(s.sim)
+    assert sent[:5] == ["*IDN?", "HEADer OFF", "LOCk?", "UNLock ALL", "LOCk?"]
+    [notice] = [n for n in notices if "panel" in n]
+    assert "scope" in notice
+    assert "locked" in notice and "released it" in notice
+    assert "UNLock ALL" in notice
+
+
+async def test_an_unlocked_panel_is_left_alone(scope_app):
+    s = scope_app()
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        notices = list(s.worker.state.notices)
+    assert "UNLock ALL" not in commands(s.sim)
+    assert not [n for n in notices if "panel" in n]
+
+
+async def test_a_panel_that_stays_locked_is_never_reported_released(tmp_path):
+    # Unknown isn't reported as unlocked: a lock the release didn't end, or one
+    # that can't be read, gets a notice saying so.
+    async with rig(tmp_path) as r:
+        r.sim.lock = "ALL"
+        r.tap.drop = lambda text: text == "UNLock ALL"  # the scope never took it
+
+        def notices(ctx):
+            r.driver.on_connect(ctx)
+            return list(r.worker.state.notices)
+
+        [notice] = [n for n in await r.run(notices) if "panel" in n]
+        assert "released it" not in notice
+        assert "still" in notice
+        r.tap.drop = None
+
+        def garbled(text: str):
+            return (lambda reply: b"?GARBLED?\n") if text == "LOCk?" else None
+
+        r.tap.rewrite = garbled
+        mark = len(r.received)
+        [notice] = [n for n in await r.run(notices) if "panel" in n]
+        assert "couldn't read" in notice
+        assert "UNLock ALL" not in r.received[mark:]  # unknown isn't locked either
+
+
+async def test_the_panel_notice_goes_with_the_next_connection(tmp_path):
+    async with rig(tmp_path) as r:
+        r.sim.lock = "ALL"
+
+        def notices(ctx):
+            r.driver.on_connect(ctx)
+            return [n for n in r.worker.state.notices if "panel" in n]
+
+        assert len(await r.run(notices)) == 1
+        assert await r.run(notices) == []  # released last time: nothing now
+
+
+# --- Errors -------------------------------------------------------------------------
+
+
+async def test_collect_errors_reads_esr_then_allev(tmp_path):
+    # *ESR? moves the events it summarizes to the queue, which ALLEv? then reads
+    # and empties (Prog 2-147, 2-67): a new scope holds 401 "Power on" (bench
+    # 2026-12-13). The worker runs collect_errors at the end of every sequence.
+    async with rig(tmp_path, initialize=False) as r:
+        first = await r.run(lambda ctx: SimpleNamespace(notes=[]))
+        assert "401 Power on" in first.notes
+        assert r.received[-2:] == ["*ESR?", "ALLEv?"]
+        second = await r.run(lambda ctx: SimpleNamespace(notes=[]))
+        assert second.notes == []
+        assert r.received[-2:] == ["*ESR?", "ALLEv?"]
+        assert await r.call("collect_errors") == []
+
+
+class FakeCtx:
+    """Each query answers the reply given for its entry; every one is recorded."""
+
+    def __init__(self, replies: dict[str, str]) -> None:
+        self.replies = replies
+        self.sent: list[str] = []
+
+    def query(self, entry_id: str, args=None, **kwargs) -> str:
+        self.sent.append(entry_id)
+        return self.replies[entry_id]
+
+
+def test_collect_errors_parses_the_queue():
+    d = FAMILY(scope_unit(FAMILY))
+    ctx = FakeCtx(
+        {
+            "common.esr": "52",
+            "events.all": (
+                '2244,"Source waveform is not active; WFMOutpre:XZEro?",'
+                '420,"Query UNTERMINATED"'
+            ),
+        }
+    )
+    assert d.collect_errors(ctx) == [
+        "2244 Source waveform is not active; WFMOutpre:XZEro?",
+        "420 Query UNTERMINATED",
+    ]
+    assert ctx.sent == ["common.esr", "events.all"]
+    # The empty queue (bench 2026-12-13), and the pending-events answer, give none.
+    for empty in (
+        '0,"No events to report - queue empty"',
+        '1,"No events to report - new events pending *ESR?"',
+    ):
+        assert d.collect_errors(FakeCtx({"common.esr": "0", "events.all": empty})) == []
+    # A reply that can't be parsed is unreadable, never "no errors".
+    [odd] = d.collect_errors(FakeCtx({"common.esr": "0", "events.all": "garbage"}))
+    assert "couldn't be read" in odd and "'garbage'" in odd
+    [odd] = d.collect_errors(
+        FakeCtx({"common.esr": "?", "events.all": '0,"No events to report"'})
+    )
+    assert "couldn't be read" in odd and "'?'" in odd
+
+
+# --- Recovery -------------------------------------------------------------------------
+
+
+async def test_recover_quarantines_with_no_io(tmp_path):
+    async with rig(tmp_path) as r:
+        error = AmbiguousIO("read", "ACQuire:STATE?", "no reply")
+
+        def recover(ctx):
+            mark = len(r.received)
+            return r.driver.recover(ctx, error), r.received[mark:]
+
+        health, sent = await r.run(recover)
+    assert health is Health.QUARANTINED
+    assert sent == []
+
+
+def test_the_quarantine_settings():
+    assert FAMILY.quarantine_exit == "reenumeration"
+    assert FAMILY.reauthorize_on_quarantine is True
+    step = FAMILY.quarantine_next_step
+    assert "stopped answering" in step
+    assert "re-authoriz" in step and "USB" in step
+    assert "power-cycle" in step
+    assert "bench_safe" not in step
+    assert SERIAL not in step and not re.search(r"\d{5,}", step)
+
+
+async def test_hang_quarantines_then_worker_reauthorizes_once(scope_app):
+    # A hung scope stayed hung through waiting and a rebind; re-authorizing its USB
+    # device brought it back as a new connection, its settings kept (bench
+    # 2026-12-13 13:10Z and 13:36Z). The worker's quarantine incident re-authorizes
+    # it once and probes the reset link: identity, then on_connect.
+    s = scope_app()
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        generation = s.worker.state.generation
+        s.sim.channels["CH1"].scale = 2.0
+        error = await s.hang()
+        assert s.worker.state.health is Health.OK
+        assert await s.running() is False
+        after = s.worker.state.generation
+    [reauthorization] = kinds(s.sim, "reauthorize")
+    assert reauthorization.detail["was_hung"] and not reauthorization.detail["hung"]
+    fault = error.fault
+    assert "recover returned quarantined" in fault.tried
+    assert "re-authorized its USB device at 1-1" in fault.tried
+    assert "back in service" in fault.tried
+    assert fault.kernel_lines == (NO_KERNEL_LOG,)  # the fault's kernel log lines
+    assert after == generation + 1
+    probe = commands(s.sim, reauthorization.detail["connection"])
+    assert probe[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]  # the new connection's
+    assert "ACQuire:STATE?" in probe
+    assert s.sim.header is False
+    assert s.sim.channels["CH1"].scale == 2.0  # its settings kept
+    assert s.class_requests() == NO_CLASS_REQUESTS
+
+
+async def test_reauthorize_that_doesnt_recover_asks_for_power_cycle(scope_app):
+    # The branch the bench hasn't shown: re-authorizing re-enumerates the scope but
+    # leaves it hung (the sim's reauthorize_recovers=False). The probe fails, the
+    # quarantine stands, and every refusal asks for a power cycle.
+    s = scope_app(reauthorize_recovers=False)
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        error = await s.hang()
+        assert s.worker.state.health is Health.QUARANTINED
+        with pytest.raises(UnitUnavailable) as refused:
+            await s.running()
+    assert len(kinds(s.sim, "reauthorize")) == 1
+    assert "didn't pass" in error.fault.tried
+    assert FAMILY.quarantine_next_step in error.fault.next_step
+    assert FAMILY.quarantine_next_step in str(refused.value)
+    assert "bench_safe" not in str(refused.value)
+    assert s.class_requests() == NO_CLASS_REQUESTS
+
+
+async def test_power_cycle_ends_quarantine_by_reenumeration(scope_app):
+    # A power cycle keeps the settings and loses the acquisition (bench
+    # 2026-12-09), and re-enumerates the scope on a new devnum: the next call
+    # probes that link, and once on_connect has run, the unit is back.
+    s = scope_app(reauthorize_recovers=False)
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        await s.hang()
+        assert s.worker.state.health is Health.QUARANTINED
+        devnum = s.worker._usb.current.devnum
+        s.sim.power_cycle()
+        assert s.sim.header is True  # a power cycle turns headers on again
+        assert await s.running() is False
+        assert s.worker.state.health is Health.OK
+        assert s.worker._usb.current.devnum == devnum + 1
+    assert len(kinds(s.sim, "reauthorize")) == 1  # none for the power cycle
+    [cycle] = kinds(s.sim, "power_cycle")
+    after = commands(s.sim, cycle.detail["connection"])
+    assert after[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]
+    assert s.sim.header is False
+    assert s.class_requests() == NO_CLASS_REQUESTS
+
+
+async def test_no_clear_abort_or_stb_ever_sent(scope_app):
+    """Through every path above on one unit: a locked panel at connect, a hang that
+    a re-authorization ends, one it doesn't, and the power cycle after it. A
+    USBTMC clear sent to a busy MSO2024B hung its USB link until a power cycle
+    (bench 2026-12-09), so neither a clear nor a status-byte read (READ_STB, a
+    class request too) ever reaches the port, and no abort is asked for."""
+    s = scope_app()
+    s.sim.lock = "ALL"
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        await s.hang()
+        assert s.worker.state.health is Health.OK
+        s.sim.reauthorize_recovers = False
+        await s.hang()
+        assert s.worker.state.health is Health.QUARANTINED
+        s.sim.power_cycle()
+        assert await s.running() is False
+        assert s.worker.state.health is Health.OK
+    assert len(kinds(s.sim, "reauthorize")) == 2
+    assert len(s.ports) >= 4
+    assert s.class_requests() == NO_CLASS_REQUESTS
+    assert not any(hasattr(port, "abort") for port in s.ports)
+
+
+# --- The bench file -----------------------------------------------------------------
+
+
+def test_scope_refuses_limits_in_bench_file(tmp_path):
+    # A scope has no outputs: a limit, or a combine mode, has nothing to bound.
+    limited = scope_unit(FAMILY, limits={"CH1": ChannelLimit(volts=5.0, amps=0.1)})
+    with pytest.raises(ConfigError, match="limits"):
+        FAMILY(limited)
+    with pytest.raises(ConfigError, match="limits"):
+        App(BenchConfig(units={"scope": limited}, state_dir=tmp_path))
+    combined = scope_unit(FAMILY).model_copy(update={"combine_allowed": "series"})
+    with pytest.raises(ConfigError, match="combine_allowed"):
+        FAMILY(combined)
+    FAMILY(scope_unit(FAMILY))  # none of either: accepted
+
+
+# --- The instructions paragraph -------------------------------------------------------
+
+
+HARD_CODED_UNIT = re.compile(r"\b(?:supply|scope|meter|generator)_[a-z]")
+
+
+def test_the_instructions_paragraph():
+    paragraph = FAMILY.instructions_paragraph
+    assert 0 < len(paragraph.strip()) <= INSTRUCTIONS_PARAGRAPH_LIMIT
+    assert paragraph.startswith("Tek MSO/DPO2000 scopes:")
+    flat = " ".join(paragraph.split())
+    for words in (
+        "<unit>_capture",  # the capture flow
+        "<unit>_arm",  # arm, then the stimulus, then fetch
+        "<unit>_fetch",
+        'record="on_screen"',  # the record on screen
+        "<unit>_screenshot",
+        "never",  # never a clear
+        "clear",
+        "power-cycle",
+    ):
+        assert words in flat, words
+    assert not HARD_CODED_UNIT.search(paragraph)
+    assert paragraph in instructions_for([FAMILY])

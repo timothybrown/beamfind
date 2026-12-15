@@ -12,7 +12,7 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   (bench, a space before the LF every time). The firmware is the ``FV:`` token of
   the fourth field; a field without exactly one is malformed and refused, nothing
   written (``parse_firmware``).
-- **Read-backs.** With headers off (Task 15's ``on_connect``), the scope answers
+- **Read-backs.** With headers off (``on_connect``), the scope answers
   the short form of each keyword where the manual gives one (bench: ``SAM``,
   ``RUNST``, ``EDG``, ``RIS``, ``NON``), switches as ``0`` or ``1`` and numbers in
   NR3. A reply in none of the forms this module lists is "not read" (None, or
@@ -41,6 +41,22 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   reaches it only when every sample was at the top. Where averaged data clips is
   settled by neither the manual nor the bench, so the stricter guess: at width 2,
   0x7F00 and up are clipped in Average too, as at width 1.
+- **The session.** ``on_connect`` turns response headers off first (framing: it
+  isn't the caller's write), then reads the panel lock and, if the panel is locked,
+  releases it (``UNLock ALL``, Prog 2-348) and leaves a notice that says so; a lock
+  it can't read, or one still read as locked after the release, is reported, never
+  taken for unlocked. ``collect_errors``, which the worker runs at the end of every
+  sequence, reads ``*ESR?`` and then the event queue (``read_errors``).
+- **Recovery.** A scope that stops answering is quarantined at once, with nothing
+  sent: no clear, no abort and no status-byte read, since a clear sent while the
+  MSO2024B was busy hung its USB link until a power cycle (bench 2026-12-09). The
+  worker's report of the fault carries the kernel's lines about the device, and its
+  quarantine incident re-authorizes the USB device once, which brought every hung
+  scope back on the bench (2026-12-13 13:10Z and 13:36Z), then probes the reset
+  link; if that fails, the user is asked for a power cycle
+  (``quarantine_next_step``).
+- **The bench file.** A scope has no outputs, so a unit on this driver takes no
+  ``limits`` and no combine mode (``validate_unit``).
 """
 
 import math
@@ -52,6 +68,7 @@ import numpy as np
 
 from beamfind.catalog.model import WIRE_INFIX
 from beamfind.catalog.scpi import ParsedCommand, render
+from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
 from beamfind.numbers import Sentinel, parse_nr3
 from beamfind.scope.driver import (
@@ -75,9 +92,9 @@ from beamfind.scope.types import (
 )
 from beamfind.scope.waveform import Waveform, signed_rails, validity
 from beamfind.sim.tek_mso2000 import simulator as _simulator
-from beamfind.transports.base import ReplyKind
+from beamfind.transports.base import AmbiguousIO, ReplyKind
 from beamfind.transports.usbtmc import StbMode
-from beamfind.workers import SequenceContext
+from beamfind.workers import Health, SequenceContext
 
 MAKER = "TEKTRONIX"
 BENCH_FIRMWARE = frozenset({"v1.56"})
@@ -224,6 +241,43 @@ TRANSFER_BPS = 400e3
 BUSY_FACTOR = 3
 _NR1 = re.compile(r"\+?[0-9]+")
 
+# What the user can do about a quarantine: the worker's incident has already tried
+# re-authorizing the USB device by then.
+QUARANTINE_NEXT_STEP = (
+    "the scope stopped answering, and Beamfind tried re-authorizing its USB device to"
+    " bring it back; power-cycle the scope (switch it off, then on), and the next"
+    " call checks it once and, if it answers, puts it back in service"
+)
+# The notices on_connect leaves about the front panel's lock (Prog 2-172, 2-348).
+PANEL_RELEASED = (
+    "{unit}'s front panel was locked when Beamfind connected (LOCk? read ALL), so"
+    " Beamfind released it (UNLock ALL): its controls work again"
+)
+PANEL_STILL_LOCKED = (
+    "{unit}'s front panel was locked when Beamfind connected (LOCk? read ALL);"
+    " Beamfind sent UNLock ALL, but LOCk? then read {after}, so its controls may"
+    " still be locked"
+)
+PANEL_UNREAD = (
+    "couldn't read whether {unit}'s front panel is locked when Beamfind connected"
+    " (LOCk? read none of its known replies); if it is, its controls don't work"
+)
+
+# The family's paragraph of the server's instructions: at most 600 characters
+# (server.INSTRUCTIONS_PARAGRAPH_LIMIT). What holds for each tool is in its
+# description.
+INSTRUCTIONS_PARAGRAPH = """\
+Tek MSO/DPO2000 scopes:
+- Capture: set the scope up with <unit>_configure, then <unit>_capture takes a new \
+record; capture_info and capture_window read it.
+- A transient Beamfind causes: <unit>_arm first, then the stimulus, then <unit>_fetch.
+- A record the user took at the panel: <unit>_capture with record="on_screen".
+- <unit>_screenshot shows the screen, even while armed.
+- Beamfind never clears a scope (a clear hung one until a power-cycle). One that \
+stops answering is quarantined; if re-authorizing its USB device doesn't bring it \
+back, ask the user to power-cycle it.
+"""
+
 
 def _upper(reply: str) -> str:
     return reply.strip().upper()
@@ -322,6 +376,10 @@ class TekMSO2000Family(ScopeDriver):
     stb_mode = StbMode.NONE
     simulator = _simulator
     family_label = "Tek MSO/DPO2000"
+    instructions_paragraph = INSTRUCTIONS_PARAGRAPH
+    quarantine_exit = "reenumeration"
+    reauthorize_on_quarantine = True
+    quarantine_next_step = QUARANTINE_NEXT_STEP
     checked_text = "an MSO2024B on firmware v1.56"
     untested_sentence = (
         "The family shares one command set, so it should work; if the scope doesn't"
@@ -394,19 +452,97 @@ class TekMSO2000Family(ScopeDriver):
     def _q(self, ctx: SequenceContext, entry: str, n: int | None = None) -> str:
         return ctx.query(entry, None if n is None else {"x": n})
 
+    # The bench file
+
+    def validate_unit(self, unit: UnitConfig) -> None:
+        """A scope has no outputs: refuse ``limits``, and a ``combine_allowed``
+        other than ``"none"``, which would have nothing to bound."""
+        if unit.limits:
+            raise ConfigError(
+                f"unit {unit.name}: a scope has no outputs, so it takes no limits;"
+                f" remove its limits for {', '.join(sorted(unit.limits))}"
+            )
+        if unit.combine_allowed != "none":
+            raise ConfigError(
+                f"unit {unit.name}: a scope has no outputs to combine, so its"
+                f' combine_allowed is "none", not {unit.combine_allowed!r}'
+            )
+
     # Session
+
+    def on_connect(self, ctx: SequenceContext) -> None:
+        """A connection's set-up: response headers off first, so every read-back
+        is the bare value (inside ``ctx.framing()``: connection set-up, never the
+        caller's write); then the panel lock. A locked panel is released
+        (``panel_release``, with no ``before_first_write``: it isn't a change to
+        the user's setup) and read again. The notice it leaves (released, still
+        locked, or not read) stands until the next connection's set-up, which
+        replaces it."""
+        with ctx.framing():
+            ctx.send("header", {"state": "OFF"})
+        unit = self.unit.name
+        notice = None
+        lock = self.panel_lock_state(ctx)
+        if lock == "locked":
+            self.panel_release(ctx)
+            after = self.panel_lock_state(ctx)
+            if after == "unlocked":
+                notice = PANEL_RELEASED.format(unit=unit)
+            else:
+                notice = PANEL_STILL_LOCKED.format(
+                    unit=unit,
+                    after="ALL" if after == "locked" else "none of its known replies",
+                )
+        elif lock == "unknown":
+            notice = PANEL_UNREAD.format(unit=unit)
+        self._panel_notice(ctx, notice)
+
+    def _panel_notice(self, ctx: SequenceContext, notice: str | None) -> None:
+        """Make ``notice`` the unit's one standing panel notice, or with None,
+        withdraw the last one. The list is replaced, never changed."""
+        old = getattr(self, "_panel_text", None)
+        self._panel_text = notice
+
+        def edit(notices: list[str]) -> list[str]:
+            kept = [n for n in notices if n != old]
+            if notice is not None and notice not in kept:
+                kept.append(notice)
+            return kept
+
+        if old is not None or notice is not None:
+            ctx.edit_notices(edit)
+
+    def collect_errors(self, ctx: SequenceContext) -> list[str]:
+        """The worker's read of the errors at the end of every sequence:
+        ``read_errors``, ``*ESR?`` then ``ALLEv?``."""
+        return self.read_errors(ctx)
+
+    def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
+        """Quarantine, sending nothing: never a clear, an abort or a status-byte
+        read (a clear hung a busy MSO2024B's USB link until a power cycle, bench
+        2026-12-09). The worker records the fault with the kernel's lines about the
+        device and its hub (``kernlog.kernel_lines``), then its quarantine incident
+        re-authorizes the USB device once and probes the reset link
+        (``reauthorize_on_quarantine``)."""
+        return Health.QUARANTINED
 
     def read_errors(self, ctx: SequenceContext) -> list[str]:
         """``*ESR?`` (which moves the events it summarizes to the queue), then
         ``ALLEv?``, which reads and empties the queue as ``code,"text"`` pairs
-        (Prog 2-67, 2-147). Code 0 or 1 is no event."""
-        ctx.query("common.esr")
+        (Prog 2-67, 2-147). Code 0 or 1 is no event. A reply in neither form is
+        reported as unreadable, never as no errors."""
+        found = []
+        esr = ctx.query("common.esr").strip()
+        if not _NR1.fullmatch(esr):
+            found.append(
+                f"the event status register couldn't be read: *ESR? read {esr!r}"
+            )
         reply = ctx.query("events.all").strip()
         pairs = re.findall(r'(-?\d+),"((?:[^"]|"")*)"(?:,|$)', reply)
         joined = ",".join(f'{code},"{text}"' for code, text in pairs)
         if not pairs or joined != reply:
-            return [f"the event queue read {reply!r}"]
-        return [
+            return [*found, f"the event queue couldn't be read: ALLEv? read {reply!r}"]
+        return found + [
             f"{code} {text.replace('""', '"')}"
             for code, text in pairs
             if int(code) not in (0, 1)

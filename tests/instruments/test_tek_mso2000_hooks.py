@@ -4,8 +4,8 @@
 The family runs as the server runs it, through the class's conformance rig
 (``tests/scope/conformance.py``): a real InstrumentWorker over a UsbtmcTransport
 reading blind, around a SimKernelPort and ``SimMSO2000`` on one fake clock. The
-simulated scope starts with headers on, as a new one does; until Task 15's
-``on_connect`` turns them off, ``make_sim`` stands in for it.
+simulated scope starts with headers on, as a new one does, and the family's
+``on_connect`` turns them off as each connection opens.
 
 Each test cites where its behaviour comes from: the brief, the bench
 (``docs/Instruments.md``, 2026-12-13) or the programmer manual (Prog, 077-0738-00).
@@ -41,7 +41,8 @@ CATALOG = load_catalog(FAMILY.catalog_path())
 
 
 def make_sim(*, clock, serial, model="MSO2024B", firmware="v1.56", **options):
-    """The family's simulated scope, with headers off, as on_connect leaves it."""
+    """The family's simulated scope, as a new one starts (headers on): each
+    connection's on_connect turns them off."""
     # The row's channels; a model outside the table, by Tek's naming, its
     # seventh character (MDO3024: 4).
     rows = [row for row in TEK_ROWS if row.idn_model == model]
@@ -54,7 +55,6 @@ def make_sim(*, clock, serial, model="MSO2024B", firmware="v1.56", **options):
         clock=clock,
         **options,
     )
-    sim.header = False
     return sim
 
 
@@ -513,9 +513,8 @@ async def test_scale_readback_rounds(tmp_path):
 
 async def test_setters_write_only_the_fields_given(tmp_path):
     async with rig(tmp_path) as r:
-        mark = len(r.received)
         await r.call("channel_set", "CH2", ChannelChange(offset_v=0.25))
-        writes = [m for m in r.received[mark:] if "?" not in m]
+        writes = [m for m in r.sent if "?" not in m]
         assert writes == ["CH2:OFFSet 2.500000E-01"]
 
 
@@ -535,14 +534,13 @@ async def test_probe_ratio_refused_unless_no_probe(tmp_path):
         assert await r.call("probe_ratio_settable", "CH1") is True
         r.sim.channels["CH1"].probe_type = "TPP0101"
         assert await r.call("probe_ratio_settable", "CH1") is False
-        mark = len(r.received)
         with pytest.raises(ToolError, match="sets its own"):
             await r.call(
                 "channel_set",
                 "CH1",
                 ChannelChange(volts_per_div=1.0, probe_ratio=10.0),
             )
-        assert all("?" in m for m in r.received[mark:]), "nothing written"
+        assert all("?" in m for m in r.sent), "nothing written"
         assert r.sim.channels["CH1"].gain == 1.0
 
 
@@ -553,14 +551,13 @@ async def test_an_unreadable_probe_type_refuses_the_ratio_saying_so(tmp_path):
         r.tap.rewrite = lambda text: (
             (lambda reply: b"?GARBLED?\n") if text == "CH1:PRObe:ID:TYPE?" else None
         )
-        mark = len(r.received)
         with pytest.raises(ToolError, match="couldn't read CH1's probe type"):
             await r.call(
                 "channel_set",
                 "CH1",
                 ChannelChange(volts_per_div=1.0, probe_ratio=10.0),
             )
-        sent = r.received[mark:]
+        sent = r.sent
         assert "CH1:PRObe:ID:TYPE?" in sent
         assert all("?" in m for m in sent), "nothing written"
 
@@ -568,7 +565,6 @@ async def test_an_unreadable_probe_type_refuses_the_ratio_saying_so(tmp_path):
 async def test_a_two_channel_model_refuses_ch3(tmp_path):
     async with rig(tmp_path, model="DPO2012B") as r:
         assert sorted(r.sim.channels) == ["CH1", "CH2"]
-        mark = len(r.received)
         for hook, args in (
             ("channel_get", ("CH3",)),
             ("channel_set", ("CH3", ChannelChange(enabled=True))),
@@ -576,7 +572,7 @@ async def test_a_two_channel_model_refuses_ch3(tmp_path):
         ):
             with pytest.raises(ToolError, match="CH1 and CH2"):
                 await r.call(hook, *args)
-        assert r.received[mark:] == []
+            assert r.sent == [], hook
 
 
 # --- Acquisition ------------------------------------------------------------------------
@@ -584,18 +580,15 @@ async def test_a_two_channel_model_refuses_ch3(tmp_path):
 
 async def test_run_stop_and_single_send_the_stopafter_pair(tmp_path):
     async with rig(tmp_path) as r:
-        mark = len(r.received)
         await r.call("arm_single")
-        assert r.received[mark:] == ["ACQuire:STOPAfter SEQUENCE", "ACQuire:STATE RUN"]
+        assert r.sent == ["ACQuire:STOPAfter SEQUENCE", "ACQuire:STATE RUN"]
         assert await r.call("stop_after") == "sequence"
         assert await r.call("running") is True
-        mark = len(r.received)
         await r.call("stop")
-        assert r.received[mark:] == ["ACQuire:STATE STOP"]
+        assert r.sent == ["ACQuire:STATE STOP"]
         assert await r.call("running") is False
-        mark = len(r.received)
         await r.call("run")
-        assert r.received[mark:] == ["ACQuire:STOPAfter RUNSTOP", "ACQuire:STATE RUN"]
+        assert r.sent == ["ACQuire:STOPAfter RUNSTOP", "ACQuire:STATE RUN"]
         assert await r.call("stop_after") == "runstop"
 
 
@@ -616,19 +609,17 @@ async def test_panel_lock_is_read_and_released(tmp_path):
         assert await r.call("panel_lock_state") == "unlocked"
         r.sim.lock = "ALL"
         assert await r.call("panel_lock_state") == "locked"
-        mark = len(r.received)
         await r.call("panel_release")
-        assert r.received[mark:] == ["UNLock ALL"]
+        assert r.sent == ["UNLock ALL"]
         assert r.sim.lock == "NON"
 
 
 async def test_read_errors_reads_esr_then_the_queue(tmp_path):
-    async with rig(tmp_path) as r:
-        r.sim.lock = "NON"
-        # The power-on event a new sim holds (bench: 401 "Power on").
-        mark = len(r.received)
+    async with rig(tmp_path, initialize=False) as r:
+        # The power-on event a new sim holds (bench: 401 "Power on"), read in the
+        # first call, before the worker's own read at its end.
         errors = await r.call("read_errors")
-        assert r.received[mark:] == ["*ESR?", "ALLEv?"]
+        assert r.received[-4:] == ["*ESR?", "ALLEv?", "*ESR?", "ALLEv?"]
         assert errors == ["401 Power on"]
         assert await r.call("read_errors") == []
 
@@ -653,7 +644,9 @@ def test_read_errors_parses_the_queue(unit_config):
     )
     assert d.read_errors(empty) == []
     odd = FakeCtx({"common.esr": "0", "events.all": "garbage"})
-    assert d.read_errors(odd) == ["the event queue read 'garbage'"]
+    assert d.read_errors(odd) == [
+        "the event queue couldn't be read: ALLEv? read 'garbage'"
+    ]
 
 
 # --- The waveform transfer ---------------------------------------------------------------
@@ -663,10 +656,9 @@ async def test_waveform_read_refuses_an_off_channel_without_transfer(tmp_path):
     async with rig(tmp_path) as r:
         r.sim.acquire()
         assert r.sim.channels["CH1"].on is False
-        mark = len(r.received)
         with pytest.raises(ToolError, match="CH1 is off"):
             await r.call("waveform_read", "CH1", width=1)
-        assert r.received[mark:] == ["SELect:CH1?"]
+        assert r.sent == ["SELect:CH1?"]
         assert r.health is Health.OK
         assert not [e for e in r.sim.log if e.kind == "hang"]
 
@@ -692,9 +684,8 @@ async def test_waveform_read_checks_select_last_before_each_waveform_query(tmp_p
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
-        mark = len(r.received)
         raw = await r.call("waveform_read", "CH1", width=1)
-        sent = r.received[mark:]
+        sent = r.sent
     assert sent == [
         "SELect:CH1?",
         "DATa:SOUrce CH1",
@@ -783,10 +774,9 @@ async def test_waveform_read_rechecks_select_before_each_hazardous_query(
                 r.sim.turn("SELect:CH1", "OFF")
 
         r.tap.after = after
-        mark = len(r.received)
         with pytest.raises(ToolError, match="CH1 was turned off"):
             await r.call("waveform_read", "CH1", width=1)
-        sent = r.received[mark:]
+        sent = r.sent
         assert sent[-1] == "SELect:CH1?"
         assert len(waveform_queries(sent)) == waveform_queries_sent
         assert "WAVFrm?" not in sent
@@ -815,10 +805,9 @@ async def test_an_unreadable_select_is_refused_not_reported_off(
             return None
 
         r.tap.rewrite = garble
-        mark = len(r.received)
         with pytest.raises(ToolError, match="couldn't read whether CH1 is on"):
             await r.call("waveform_read", "CH1", width=1)
-        sent = r.received[mark:]
+        sent = r.sent
         assert sent[-1] == "SELect:CH1?"
         assert len(waveform_queries(sent)) == max(0, garbled_check - 2)
         assert "WAVFrm?" not in sent
@@ -847,10 +836,9 @@ async def test_rejected_source_set_refuses(tmp_path):
         r.sim.acquire()
         # The scope doesn't take the DATa:SOUrce write: it still names CH4.
         r.tap.drop = lambda text: text.startswith("DATa:SOUrce ")
-        mark = len(r.received)
         with pytest.raises(ToolError, match="DATa:SOUrce read 'CH4'"):
             await r.call("waveform_read", "CH1", width=1)
-        sent = r.received[mark:]
+        sent = r.sent
         assert sent[-1] == "DATa:SOUrce?"
         assert waveform_queries(sent) == []
 
@@ -868,10 +856,9 @@ async def test_an_unavailable_composition_is_refused(tmp_path):
             return None
 
         r.tap.rewrite = rewrite
-        mark = len(r.received)
         with pytest.raises(ToolError, match="COMPOSITE_YT"):
             await r.call("waveform_read", "CH1", width=1)
-        sent = r.received[mark:]
+        sent = r.sent
         assert sent[-1] == "DATa:COMPosition:AVAILable?"
         assert waveform_queries(sent) == []
 
@@ -881,9 +868,8 @@ async def test_average_mode_reads_singular_yt(tmp_path):
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         await r.call("acquisition_set", AcquisitionChange(mode="average", averages=4))
         r.sim.acquire()
-        mark = len(r.received)
         raw = await r.call("waveform_read", "CH1", width=2)
-        assert "DATa:COMPosition SINGULAR_YT" in r.received[mark:]
+        assert "DATa:COMPosition SINGULAR_YT" in r.sent
         assert raw.preamble["COMPOSITION"] == "SINGULAR_YT"
 
 
@@ -896,10 +882,9 @@ async def test_a_composition_write_that_didnt_take_is_refused(tmp_path):
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
         r.tap.drop = lambda text: text == "DATa:COMPosition SINGULAR_YT"
-        mark = len(r.received)
         with pytest.raises(ToolError, match="DATa:COMPosition read 'COMPOSITE_YT'"):
             await r.call("waveform_read", "CH1", width=2)
-        sent = r.received[mark:]
+        sent = r.sent
         assert sent[-1] == "DATa:COMPosition?"
         assert waveform_queries(sent) == []
         assert r.health is Health.OK
@@ -1063,17 +1048,16 @@ async def test_a_record_length_past_the_largest_is_refused(tmp_path, length, ref
             if text == "WFMOutpre:RECOrdlength?"
             else None
         )
-        mark = len(r.received)
         if refused:
             with pytest.raises(ToolError, match="record length"):
                 await r.call("waveform_read", "CH1", width=1)
-            sent = r.received[mark:]
+            sent = r.sent
             assert sent[-1] == "WFMOutpre:RECOrdlength?"
         else:
             # Believed, then the preamble's 125,000 points don't match it.
             with pytest.raises(ToolError, match="of the record's 1250000 points"):
                 await r.call("waveform_read", "CH1", width=1)
-            assert "WAVFrm?" in r.received[mark:]
+            assert "WAVFrm?" in r.sent
         assert r.health is Health.OK
 
 
@@ -1267,22 +1251,20 @@ async def test_direct_snapshot_reads_one_setting(tmp_path):
     # Design 11: a direct set reads back only what it sets, through its own query.
     async with rig(tmp_path) as r:
         parsed = parse(CATALOG, "CH2:SCAle 1.0")
-        mark = len(r.received)
         snapshot = await r.call("direct_snapshot", parsed)
-        assert r.received[mark:] == ["CH2:SCAle?"]
+        assert r.sent == ["CH2:SCAle?"]
         assert list(snapshot) == ["CH2:SCAle?"]
         assert float(snapshot["CH2:SCAle?"]) == r.sim.channels["CH2"].scale
 
         level = parse(CATALOG, "TRIGger:A:LEVel:CH3 0.5")
-        mark = len(r.received)
         assert list(await r.call("direct_snapshot", level)) == ["TRIGger:A:LEVel:CH3?"]
-        assert r.received[mark:] == ["TRIGger:A:LEVel:CH3?"]
+        assert r.sent == ["TRIGger:A:LEVel:CH3?"]
 
         # A form with no query of its own, or one the bench hasn't verified, reads
         # nothing.
-        mark = len(r.received)
         force = parse(CATALOG, "DATa:WIDth 2")
         assert await r.call("direct_snapshot", force) == {}
+        assert r.sent == []
         entry = CATALOG.entry("channel.scale")
         unverified = dataclasses.replace(
             parsed,
@@ -1294,7 +1276,7 @@ async def test_direct_snapshot_reads_one_setting(tmp_path):
         )
         assert isinstance(unverified, ParsedCommand)
         assert await r.call("direct_snapshot", unverified) == {}
-        assert r.received[mark:] == []
+        assert r.sent == []
 
 
 @pytest.mark.parametrize(
@@ -1314,10 +1296,9 @@ async def test_a_direct_command_naming_a_channel_the_model_lacks_is_refused(
     # header or its argument, is refused before anything is sent for it.
     async with rig(tmp_path, model="DPO2012B") as r:
         parsed = parse(CATALOG, text)
-        mark = len(r.received)
         with pytest.raises(ToolError, match="CH1 and CH2"):
             await r.call(hook, parsed)
-        assert r.received[mark:] == []
+        assert r.sent == []
         # CH2 is the model's own.
         await r.call(
             hook, parse(CATALOG, text.replace("CH3", "CH2").replace("CH4", "CH2"))

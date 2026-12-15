@@ -21,7 +21,7 @@ pytestmark = pytest.mark.anyio
 
 
 def make_sim(*, clock, serial, **options):
-    """The simulated MSO2024B, with headers off, as on_connect leaves it."""
+    """The simulated MSO2024B, as a new one starts: on_connect turns headers off."""
     sim = SimMSO2000(
         model="MSO2024B",
         firmware="v1.56",
@@ -30,7 +30,6 @@ def make_sim(*, clock, serial, **options):
         clock=clock,
         **options,
     )
-    sim.header = False
     return sim
 
 
@@ -243,7 +242,6 @@ def one_level_sim(*, clock, serial, **options):
         clock=clock,
         **options,
     )
-    sim.header = False
     return sim
 
 
@@ -373,7 +371,6 @@ def sim_of(sim_type, *, clock, serial, **options):
         clock=clock,
         **options,
     )
-    sim.header = False
     return sim
 
 
@@ -495,9 +492,8 @@ async def test_the_select_sweep_turns_the_channel_off_only_between_exchanges(
     # channel off after WAVFrm? is sent and before its reply has started.
     async with scope_rig(TekMSO2000Family, needs_on_sim, tmp_path) as r:
         await _a_record(r, "CH1")
-        mark = len(r.received)
         await r.call("waveform_read", "CH1", width=1)
-        assert r.received[mark:][-2:] == ["SELect:CH1?", "WAVFrm?"]
+        assert r.sent[-2:] == ["SELect:CH1?", "WAVFrm?"]
     await check(tmp_path, "waveform_read_preconditions", sim=needs_on_sim)
 
 
