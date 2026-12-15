@@ -306,7 +306,15 @@ _USBTMC = "src/beamfind/transports/usbtmc.py"
 _SCOPE_TESTS = "tests/scope/test_driver_layer.py"
 _SCOPE_WRAP = (
     "        if isinstance(driver, ScopeDriver):\n"
-    "            opener = _without_class_requests(opener, name)\n"
+    "            opener = _without_class_requests(opener, name, self._fail_closed)\n"
+)
+_ONLY_USBTMC = (
+    "        if type(inner) is not UsbtmcTransport:\n            self._refuse(\n"
+)
+_BAR_INNER = "        inner.bar_class_requests(why)\n"
+_KNOWN_PORTS = "    return type(port) in (FdKernelPort, SimKernelPort)\n"
+_FOREIGN = (
+    f"{_SCOPE_TESTS}::test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar"
 )
 _BAR_POLLING = "        self._barred = why\n        self.stb_mode = StbMode.NONE\n"
 _POLL_UNLESS_BARRED = (
@@ -785,6 +793,38 @@ MUTANTS = (
             "tests/transports/test_usbtmc.py::test_a_barred_transport_sends_no_class_request",
         ),
         "assert status_byte_reads == []",
+    ),
+    Mutant(
+        "SCOPE_FOREIGN_TRANSPORT",
+        "the guard takes a scope family's own transport, barring only a"
+        " UsbtmcTransport, so an adapter around one clears the scope as it opens or"
+        " polls its status byte for each reply",
+        None,
+        (
+            (_USBTMC, _ONLY_USBTMC, "        if False:\n            self._refuse(\n"),
+            (
+                _USBTMC,
+                _BAR_INNER,
+                "        if type(inner) is UsbtmcTransport:\n    " + _BAR_INNER,
+            ),
+        ),
+        (f"{_FOREIGN}[clearing_adapter]", f"{_FOREIGN}[polling_adapter]"),
+        "assert class_requests == []",
+    ),
+    Mutant(
+        "SCOPE_FOREIGN_PORT",
+        "a barred transport opens over a subclass of a kernel port it knows, so a"
+        " scope family's own port can send a clear the bar never sees",
+        None,
+        (
+            (
+                _USBTMC,
+                _KNOWN_PORTS,
+                "    return isinstance(port, (FdKernelPort, SimKernelPort))\n",
+            ),
+        ),
+        (f"{_FOREIGN}[own_port]",),
+        "assert class_requests == []",
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

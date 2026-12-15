@@ -13,7 +13,9 @@ the instrument supports it, and treats any I/O that fails partway as ambiguous.
 
 For an instrument a class control request could hang (the scope: a clear sent while
 the MSO2024B was busy hung its USB link until a power cycle), ``NoClassRequests``
-wraps the transport its worker uses, so no clear or status-byte read reaches it.
+wraps the transport its worker uses, so no clear or status-byte read reaches it. It
+takes only a UsbtmcTransport over a kernel port this package knows, the real node's
+or the simulator's, since only their paths to the device it can bar.
 """
 
 import errno
@@ -27,7 +29,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from enum import StrEnum, auto
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, NoReturn, Protocol
 
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -197,6 +199,11 @@ class ClassRequestRefused(TransportError):
     it reached the port: nothing was sent."""
 
 
+class ForeignTransport(TransportError):
+    """A transport or kernel port that ``NoClassRequests`` refuses, before anything
+    is sent through it, because it can't bar its class control requests."""
+
+
 class StbMode(StrEnum):
     """How receive() waits for a reply; set per driver from the bench probe."""
 
@@ -250,9 +257,24 @@ class UsbtmcTransport(Transport):
         self.stb_mode = StbMode.NONE
 
     def open(self) -> None:
+        """Open a new port. Barred, it takes only a port whose every path to the
+        device this module knows (``_bars_port``): any other is closed unused, and
+        ForeignTransport raised."""
         if self._port is not None:
             raise TransportError("already open")
-        self._port = self._open_port()
+        port = self._open_port()
+        if self._barred is not None and not _bars_port(port):
+            refusal = ForeignTransport(
+                f"{self._barred}, but its kernel port ({type(port).__qualname__}) is"
+                " neither the real node's nor the simulator's, so its class requests"
+                " can't be barred; it was closed unused and nothing was sent"
+            )
+            try:
+                port.close()
+            except Exception as e:  # noqa: BLE001 - the refusal is what matters
+                refusal.add_note(f"closing the port failed too: {e!r}")
+            raise refusal
+        self._port = port
         self.poisoned = False
         self._why = ""
 
@@ -386,27 +408,52 @@ def _refused(why: str, request: str) -> str:
     return f"{why}, so the {request} was refused; nothing was sent"
 
 
+def _bars_port(port: KernelPort) -> bool:
+    """Whether a barred transport can keep every class request off ``port``: only
+    the real node's port and the simulator's, whose every path to the device this
+    package knows, so a family's own port, a subclass of either included, is not."""
+    from beamfind.sim.kernel import SimKernelPort  # the simulator imports this module
+
+    return type(port) in (FdKernelPort, SimKernelPort)
+
+
 class NoClassRequests:
     """The transport a unit's worker uses when no USBTMC class control request may
-    reach the device (the App's for a scope unit), around whatever transport the
-    unit's opener returns, a driver's own ``open_transport``'s included.
+    reach the device (the App's for a scope unit), around the transport the unit's
+    opener returns, a driver's own ``open_transport``'s included.
 
     ``clear`` and ``read_stb`` raise ClassRequestRefused and send nothing, whoever
-    asks: a hook holds this transport as ``ctx.transport``. A UsbtmcTransport inside
-    is barred as well (``bar_class_requests``), so it never polls the status byte
-    for a reply and refuses a class request at its own port. A transport of another
-    kind that polls the status byte (its ``stb_mode`` isn't NONE) can't be barred,
-    so it is refused here, before it opens. Everything else passes through.
+    asks: a hook holds this transport as ``ctx.transport``. The transport inside is
+    barred as well (``bar_class_requests``), so it never polls the status byte for
+    a reply, refuses a class request at its own port, and opens only a kernel port
+    whose every path to the device this package knows (``_bars_port``). So inside
+    goes only a UsbtmcTransport itself, never a subclass: any other transport could
+    send a class request from its own open or receive, so it is refused here, before
+    it opens. Either refusal raises ForeignTransport, and ``refused``, when given,
+    is told of it first. Everything else passes through.
+
+    The guard bounds the framework's paths to the device: what the worker, the
+    App and the hooks ask of the transport. Driver code itself is trusted: a family
+    that opened the node on its own could send what it liked.
     """
 
-    def __init__(self, inner: Transport, why: str) -> None:
-        if isinstance(inner, UsbtmcTransport):
-            inner.bar_class_requests(why)
-        elif getattr(inner, "stb_mode", StbMode.NONE) is not StbMode.NONE:
-            raise TransportError(
-                f"{why}, but its transport polls the status byte and can't be told"
-                " not to; nothing was opened"
+    def __init__(
+        self,
+        inner: Transport,
+        why: str,
+        *,
+        refused: Callable[[ForeignTransport], None] | None = None,
+    ) -> None:
+        self._refused = refused
+        if type(inner) is not UsbtmcTransport:
+            self._refuse(
+                ForeignTransport(
+                    f"{why}, but its transport ({type(inner).__qualname__}) isn't a"
+                    " UsbtmcTransport, so its class requests can't be barred; nothing"
+                    " was opened"
+                )
             )
+        inner.bar_class_requests(why)
         self._inner = inner
         self._why = why
 
@@ -429,7 +476,10 @@ class NoClassRequests:
         return getattr(self._inner, name)
 
     def open(self) -> None:
-        self._inner.open()
+        try:
+            self._inner.open()
+        except ForeignTransport as e:
+            self._refuse(e)
 
     def close(self) -> None:
         self._inner.close()
@@ -448,6 +498,11 @@ class NoClassRequests:
 
     def poison(self, reason: str) -> None:
         self._inner.poison(reason)
+
+    def _refuse(self, error: ForeignTransport) -> NoReturn:
+        if self._refused is not None:
+            self._refused(error)
+        raise error
 
 
 def _unwrap(contract: ReplyContract, raw: bytes) -> bytes:

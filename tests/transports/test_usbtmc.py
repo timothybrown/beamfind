@@ -10,6 +10,7 @@ import pytest
 from conftest import FakeClock, ScriptedDevice
 
 from beamfind.sim.kernel import SimKernelPort
+from beamfind.transports import usbtmc
 from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
@@ -272,7 +273,7 @@ def test_a_barred_transport_sends_no_class_request():
     assert plain_port.stb_calls >= 1 and plain_port.clear_calls == 1
 
 
-def test_no_class_requests_wraps_whatever_transport_a_scope_opens():
+def test_no_class_requests_bars_the_usbtmc_transport_inside():
     clock = FakeClock()
     dev = ScriptedDevice({b"MEAS?\n": [(b"1.5\n", True)]}, clock=clock.monotonic)
     port = SimKernelPort(dev, clock=clock.monotonic)
@@ -301,11 +302,78 @@ def test_no_class_requests_wraps_whatever_transport_a_scope_opens():
     assert guarded.poisoned and t.poisoned
     guarded.close()
 
-    class Polling:
-        stb_mode = StbMode.POLL
 
-    with pytest.raises(TransportError, match="polls the status byte"):
-        NoClassRequests(Polling(), "scope: no class requests")  # type: ignore[arg-type]
+def test_no_class_requests_takes_only_a_usbtmc_transport():
+    """A transport of any other kind, a UsbtmcTransport subclass included, could
+    send a class request where no bar reaches it, so it is refused before it opens,
+    whatever its stb_mode, and whoever asked to hear of a refusal is told."""
+    port = SimKernelPort(ScriptedDevice({}))
+
+    class Quiet:
+        stb_mode = StbMode.NONE
+        opened = False
+
+        def open(self) -> None:
+            self.opened = True
+
+    class Subclass(UsbtmcTransport):
+        pass
+
+    quiet = Quiet()
+    told: list[TransportError] = []
+    for transport in (quiet, Subclass(lambda: port, StbMode.NONE)):
+        with pytest.raises(usbtmc.ForeignTransport) as refused:
+            NoClassRequests(
+                transport,  # type: ignore[arg-type]
+                "scope: no class requests",
+                refused=told.append,
+            )
+        assert told[-1] is refused.value
+        assert type(transport).__qualname__ in str(refused.value)
+        assert "nothing was opened" in str(refused.value)
+    assert not quiet.opened
+    assert (port.stb_calls, port.clear_calls) == (0, 0)
+
+
+def test_a_barred_transport_opens_only_a_port_the_guard_knows(monkeypatch, node):
+    """Barred, a transport opens only a kernel port whose every path to the device
+    this module knows, the real node's or the simulator's. Any other is closed
+    unused and refused, and NoClassRequests tells whoever asked."""
+    clock = FakeClock()
+    closed: list[str] = []
+
+    class OwnPort(SimKernelPort):
+        def close(self) -> None:
+            closed.append("closed")
+            super().close()
+
+    told: list[TransportError] = []
+    guarded = NoClassRequests(
+        UsbtmcTransport(
+            lambda: OwnPort(ScriptedDevice({}), clock=clock.monotonic),
+            StbMode.NONE,
+            clock=clock.monotonic,
+            sleep=clock.sleep,
+        ),
+        "scope: no class requests",
+        refused=told.append,
+    )
+    with pytest.raises(usbtmc.ForeignTransport, match="OwnPort") as refused:
+        guarded.open()
+    assert told == [refused.value]
+    assert closed == ["closed"]
+    with pytest.raises(TransportError, match="not open"):
+        guarded.send("MEAS?", clock.monotonic() + 2)
+    # The real node's port, and the simulator's, open as before.
+    monkeypatch.setattr(fcntl, "ioctl", lambda *args, **kwargs: 0)
+    for open_port in (
+        lambda: FdKernelPort(node),
+        lambda: SimKernelPort(ScriptedDevice({}), clock=clock.monotonic),
+    ):
+        t = UsbtmcTransport(open_port, StbMode.NONE)
+        t.bar_class_requests("scope: no class requests")
+        t.open()
+        t.close()
 
 
 def test_scripted_device_keeps_unread_replies():

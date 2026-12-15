@@ -27,7 +27,11 @@ App is built once, before the first is accepted (Design 5.1).
 - **A scope unit's transport** sends no USBTMC class control request: every
   transport its worker opens, its driver's own ``open_transport``'s included, is
   wrapped in ``NoClassRequests`` (Global Constraints: a clear sent while the
-  MSO2024B was busy hung its USB link until a power cycle).
+  MSO2024B was busy hung its USB link until a power cycle). One the guard can't
+  bar, anything but a UsbtmcTransport over the real node's or the simulator's
+  port, fails the unit closed at its first open, which start-up makes: it never
+  connects, a notice says why, and it takes no call but bench_safe's
+  (``unattached``), as for a failed attach.
 - **stop()** sets ``draining`` first, so no new call starts, drains every worker at
   once, then waits for them together. ``unfinished`` then names each unit whose work
   didn't finish, with why, in words that say whether anything was journaled.
@@ -102,7 +106,12 @@ from beamfind.scope.driver import ScopeDriver
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.transports.base import Transport
 from beamfind.transports.discovery import SysfsUsb
-from beamfind.transports.usbtmc import NoClassRequests, StbMode, UsbtmcTransport
+from beamfind.transports.usbtmc import (
+    ForeignTransport,
+    NoClassRequests,
+    StbMode,
+    UsbtmcTransport,
+)
 from beamfind.workers import (
     HAND_BACK_POLL_S,
     TAKEN_BACK,
@@ -192,7 +201,8 @@ class App:
         # Made by start().
         self.workers: dict[str, InstrumentWorker] = {}
         # The units whose drivers attached their services (``Driver.attach``), and
-        # why calls to each unit without outputs whose driver didn't are refused.
+        # why calls to each unit without outputs whose driver didn't are refused,
+        # or to each scope unit whose opener gave a transport the guard can't bar.
         self.attached: set[str] = set()
         self._unattached: dict[str, str] = {}
         self.journal: Journal | None = None
@@ -390,7 +400,7 @@ class App:
         else:
             opener = _device_opener(driver, unit)
         if isinstance(driver, ScopeDriver):
-            opener = _without_class_requests(opener, name)
+            opener = _without_class_requests(opener, name, self._fail_closed)
         assert self.journal is not None
         return InstrumentWorker(
             unit,
@@ -460,11 +470,29 @@ class App:
             else:
                 self.attached.add(name)
 
+    def _fail_closed(self, name: str, error: ForeignTransport) -> None:
+        """Refuse every call to scope unit ``name`` but bench_safe's from now on, as
+        for a failed attach, with a notice: its opener gave a transport the guard
+        can't bar (``_without_class_requests``). On the unit's worker thread, once,
+        at its first open; its worker never connects."""
+        why = str(error).removeprefix(f"{name}: ")
+        refusal = (
+            f"{name} takes no calls: {why}. Its driver's open_transport must return a"
+            " UsbtmcTransport over the real node's port; restart the service once it"
+            " does"
+        )
+        log.error("%s", refusal)
+        self._unattached[name] = refusal
+        self.workers[name].refuse_calls(refusal)
+        self.notices.append(refusal)
+
     def unattached(self, unit: str | None) -> str | None:
-        """Why a call to ``unit`` is refused because its driver couldn't attach
-        its services (``_attach_drivers``), or None: the server asks before a unit's
-        own tool runs. Never for a unit with outputs, nor for a tool of no unit,
-        such as bench_safe."""
+        """Why a call to ``unit`` is refused because it couldn't be set up as the
+        service started, or None: its driver couldn't attach its services
+        (``_attach_drivers``), or, a scope, its opener gave a transport the guard
+        can't bar (``_fail_closed``). The server asks before a unit's own tool runs.
+        Never for a unit with outputs, nor for a tool of no unit, such as
+        bench_safe."""
         if unit is None:
             return None
         return self._unattached.get(unit)
@@ -774,18 +802,35 @@ def _sim_opener(
 
 
 def _without_class_requests(
-    opener: Callable[[], Transport], unit: str
+    opener: Callable[[], Transport],
+    unit: str,
+    fail_closed: Callable[[str, ForeignTransport], None],
 ) -> Callable[[], Transport]:
     """``opener``, its every transport wrapped so that no USBTMC class control
     request reaches the device (``NoClassRequests``): a scope unit's, its driver's
-    own ``open_transport``'s included (Global Constraints)."""
+    own ``open_transport``'s included (Global Constraints).
+
+    A transport the guard can't bar (ForeignTransport, as it is built or as it
+    opens) fails the unit closed: ``fail_closed`` is told once, and from then on
+    every open fails before ``opener`` is asked, so the unit never connects. The
+    guard bounds the framework's paths to the device; driver code is trusted."""
     why = (
         f"{unit}: no USBTMC clear or status-byte read is sent to a scope (one sent"
         " while the MSO2024B was busy hung its USB link until a power cycle)"
     )
+    refusals: list[ForeignTransport] = []  # the first, once there is one
+
+    def refused(error: ForeignTransport) -> None:
+        if not refusals:
+            refusals.append(error)
+            fail_closed(unit, error)
 
     def open_transport() -> Transport:
-        return NoClassRequests(opener(), why)
+        if refusals:
+            raise ForeignTransport(
+                f"{refusals[0]}; nothing is opened until the service restarts"
+            )
+        return NoClassRequests(opener(), why, refused=refused)
 
     return open_transport
 

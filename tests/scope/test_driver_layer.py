@@ -918,6 +918,123 @@ async def test_a_scope_reads_replies_without_polling_the_status_byte(
     assert connected  # it still talks: each reply is read at once
 
 
+class Adapter:
+    """A transport of a family's own around a UsbtmcTransport, forwarding every
+    call: what it does inside, such as clearing the device as it opens or polling
+    the status byte for each reply, is out of the guard's reach."""
+
+    def __init__(self, backend: UsbtmcTransport, clock: FakeClock, *, clears: bool):
+        self._backend = backend
+        self._clock = clock
+        self._clears = clears
+        self.usb_path = backend.usb_path
+        self.node = backend.node
+
+    @property
+    def poisoned(self) -> bool:
+        return self._backend.poisoned
+
+    def open(self) -> None:
+        self._backend.open()
+        if self._clears:
+            self._backend.clear(self._clock.monotonic() + 2)
+
+    def close(self) -> None:
+        self._backend.close()
+
+    def send(self, command: str, deadline: float) -> None:
+        self._backend.send(command, deadline)
+
+    def receive(self, contract, deadline: float) -> bytes:
+        return self._backend.receive(contract, deadline)
+
+    def read_stb(self, deadline: float) -> int:
+        return self._backend.read_stb(deadline)
+
+    def clear(self, deadline: float) -> None:
+        self._backend.clear(deadline)
+
+    def poison(self, reason: str) -> None:
+        self._backend.poison(reason)
+
+
+class PortThatClears(SimKernelPort):
+    """A kernel port of a family's own that clears the device before each write."""
+
+    def write(self, data: bytes) -> int:
+        self.clear()
+        return super().write(data)
+
+
+def foreign_transport(kind: str, sim: SimMSO2000, clock: FakeClock):
+    """What a family's open_transport returns, for each kind of transport whose
+    class requests the guard can't bar."""
+    port = PortThatClears if kind == "own_port" else SimKernelPort
+    transport = UsbtmcTransport(
+        lambda: port(sim, clock=clock.monotonic, sleep=clock.sleep),
+        StbMode.POLL if kind == "polling_adapter" else StbMode.NONE,
+        clock=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    if kind == "own_port":
+        return transport
+    return Adapter(transport, clock, clears=kind == "clearing_adapter")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["clearing_adapter", "polling_adapter", "own_port"])
+async def test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar(
+    tmp_path, monkeypatch, kind
+):
+    """A family's open_transport that returns a transport of its own around a
+    UsbtmcTransport, or a UsbtmcTransport over a kernel port of its own, could send
+    a class request where the guard can't stop it. So at its first open, which
+    start-up makes, the scope unit fails closed: nothing reaches the device, it never
+    connects, a notice says why, every call to it but bench_safe's is refused as for
+    a failed attach, and its opener isn't asked again."""
+    monkeypatch.setattr("beamfind.app.SysfsUsb", lambda path: None)
+    clock = FakeClock()
+    sim = SimMSO2000(serial="C000000", clock=clock.monotonic)
+    opened: list[str] = []
+
+    class Adapts(SimScope):
+        @classmethod
+        def open_transport(cls, unit):
+            opened.append(kind)
+            return foreign_transport(kind, sim, clock)
+
+    app = scope_app(tmp_path, monkeypatch, Adapts, clock)
+    session = srv.new_session()
+    async with srv.running(app, session):
+        await srv.settle(app)
+        connected = app.workers["scope"].state.connected
+        notices = list(app.notices)
+        outcomes: list[str] = []
+        for route in ("none", "safe"):
+            try:
+                outcomes.append(
+                    await app.workers["scope"].submit(
+                        lambda ctx: "ran",
+                        label=f"{route} call",
+                        authority=Authority(session.token, session.label, route),
+                        writes=False,
+                        deadline_s=2.0,
+                    )
+                )
+            except Exception as e:  # noqa: BLE001 - checked below
+                outcomes.append(f"{type(e).__name__}: {e}")
+    class_requests = [e.kind for e in sim.log if e.kind in ("clear", "read_stb")]
+    assert class_requests == []
+    assert not connected
+    assert opened == [kind]
+    refusal = app.unattached("scope")
+    assert refusal is not None
+    assert "can't be barred" in refusal
+    assert refusal in notices
+    assert outcomes[0] == f"UnitUnavailable: {refusal}"
+    assert outcomes[1] != "ran"
+
+
 @pytest.mark.anyio
 async def test_a_scope_that_could_not_attach_takes_no_calls(tmp_path, monkeypatch):
     """A scope whose driver couldn't attach its services refuses every call to it
