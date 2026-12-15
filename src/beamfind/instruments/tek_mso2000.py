@@ -362,6 +362,39 @@ def parse_events(reply: str) -> list[tuple[int, str]] | None:
     return events
 
 
+# The form of each preamble field the conversion needs (to_waveform), whatever
+# its value: a word, a quoted string, a whole number or an NR3 number (a
+# sentinel included).
+_PREAMBLE_WORDS = ("ENCDG", "BN_FMT", "BYT_OR", "PT_FMT", "COMPOSITION")
+_PREAMBLE_QUOTED = ("XUNIT", "YUNIT")
+_PREAMBLE_WHOLE = ("BYT_NR", "NR_PT", "PT_OFF")
+_PREAMBLE_NUMBERS = ("XINCR", "XZERO", "YMULT", "YOFF", "YZERO")
+_PREAMBLE_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+_QUOTED = re.compile(r'"(?:[^"]|"")*"')
+
+
+def malformed_fields(preamble: Mapping[str, str]) -> list[str]:
+    """The preamble fields the conversion needs that aren't in their form: a
+    reply the driver can't parse, as against a field in its form whose value the
+    conversion then refuses."""
+    bad = []
+    for name in _PREAMBLE_WORDS:
+        if not _PREAMBLE_WORD.fullmatch(preamble.get(name, "").strip()):
+            bad.append(name)
+    for name in _PREAMBLE_QUOTED:
+        if not _QUOTED.fullmatch(preamble.get(name, "").strip()):
+            bad.append(name)
+    for name in _PREAMBLE_WHOLE:
+        if _count(preamble.get(name, "")) is None:
+            bad.append(name)
+    for name in _PREAMBLE_NUMBERS:
+        try:
+            parse_nr3(preamble.get(name, ""), SENTINELS)
+        except ValueError:
+            bad.append(name)
+    return bad
+
+
 def split_transfer(reply: bytes) -> tuple[dict[str, str], bytes]:
     """``WAVFrm?``'s reply split into its 19 preamble fields (at ``;`` outside
     double quotes) and the definite-length block's data. ValueError, saying why,
@@ -1057,13 +1090,15 @@ class TekMSO2000Family(ScopeDriver):
             preamble, codes = split_transfer(reply)
         except ValueError as e:
             ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}")
+        bad = malformed_fields(preamble)
+        if bad:
+            ctx.poison(
+                f"{ch}'s transfer has a preamble field in no form it takes: "
+                + ", ".join(f"{name} {preamble[name]!r}" for name in bad)
+            )
         byt_nr = _count(preamble["BYT_NR"])
         nr_pt = _count(preamble["NR_PT"])
-        if byt_nr is None or nr_pt is None:
-            ctx.poison(
-                f"{ch}'s transfer has BYT_NR {preamble['BYT_NR']!r} and NR_PT"
-                f" {preamble['NR_PT']!r}, not numbers"
-            )
+        assert byt_nr is not None and nr_pt is not None  # malformed_fields
         if nr_pt * byt_nr != len(codes):
             ctx.poison(
                 f"{ch}'s transfer says {nr_pt} points of {byt_nr} bytes but carries"

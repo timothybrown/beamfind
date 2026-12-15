@@ -24,7 +24,11 @@ from beamfind.app import App
 from beamfind.catalog.model import load_catalog
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError
 from beamfind.instruments.base import ToolError
-from beamfind.instruments.tek_mso2000 import TEK_ROWS, TekMSO2000Family
+from beamfind.instruments.tek_mso2000 import (
+    PREAMBLE_FIELDS,
+    TEK_ROWS,
+    TekMSO2000Family,
+)
 from beamfind.scope.types import ChannelChange
 from beamfind.server import INSTRUCTIONS_PARAGRAPH_LIMIT, instructions_for
 from beamfind.sim.kernel import SimKernelPort
@@ -539,13 +543,41 @@ async def test_an_unreadable_event_queue_ends_all_io(tmp_path):
         assert any("'garbage'" in note for note in result.notes), result.notes
 
 
+def with_field(name: str, value: bytes):
+    """A rewrite of a WAVFrm? reply with its preamble field ``name`` replaced."""
+
+    def change(reply: bytes) -> bytes:
+        head, block = reply.split(b";#", 1)
+        parts = head.split(b";")
+        parts[PREAMBLE_FIELDS.index(name)] = value
+        return b";".join(parts) + b";#" + block
+
+    return change
+
+
 @pytest.mark.parametrize(
     "malform",
     [
         lambda reply: b"not a WAVFrm frame\n",  # no preamble, no block
         lambda reply: reply[:-11] + reply[-1:],  # the block cut short
+        # A preamble field the conversion needs, in no form it takes.
+        with_field("XINCR", b"garbled XINCR"),
+        with_field("YMULT", b""),
+        with_field("PT_OFF", b"zero"),
+        with_field("XUNIT", b"s"),  # a unit is a quoted string
+        with_field("ENCDG", b"B I N"),
+        with_field("COMPOSITION", b'"COMPOSITE_YT"'),
     ],
-    ids=["no-block", "short-block"],
+    ids=[
+        "no-block",
+        "short-block",
+        "xincr",
+        "ymult",
+        "pt-off",
+        "xunit",
+        "encdg",
+        "composition",
+    ],
 )
 async def test_a_malformed_transfer_ends_all_io(tmp_path, malform):
     # A WAVFrm? reply in the wrong form: ambiguous I/O, so nothing follows it on
@@ -554,10 +586,40 @@ async def test_a_malformed_transfer_ends_all_io(tmp_path, malform):
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
         r.tap.rewrite = lambda text: malform if text == "WAVFrm?" else None
-        with pytest.raises(AmbiguousIO, match="WAVFrm"):
+        with pytest.raises(AmbiguousIO, match="WAVFrm|preamble"):
             await r.call("waveform_read", "CH1", width=1)
         assert r.received[-1] == "WAVFrm?"
         assert r.health is Health.QUARANTINED
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("BYT_OR", b"LSB"),  # another byte order: a family may decode it
+        ("BN_FMT", b"RP"),
+        ("XINCR", b"9.9000E+37"),  # a sentinel is NR3, not a malformed field
+        ("XUNIT", b'"Hz"'),
+    ],
+)
+async def test_a_well_formed_preamble_in_other_words_is_left_to_the_conversion(
+    tmp_path, name, value
+):
+    # Only the form is waveform_read's to judge: a field in its form but with a
+    # value the conversion doesn't take is to_waveform's refusal (a ToolError),
+    # with the scope in service and its error read as usual.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.rewrite = lambda text: (
+            with_field(name, value) if text == "WAVFrm?" else None
+        )
+        raw = await r.call("waveform_read", "CH1", width=1)
+        assert raw.preamble[name] == value.decode()
+        assert r.traffic[-2:] == ["*ESR?", "ALLEv?"]
+        assert r.health is Health.OK
+        if name != "BYT_OR":  # width 1: the byte order doesn't matter
+            with pytest.raises(ToolError, match=name):
+                r.driver.to_waveform(raw)
 
 
 async def test_a_read_back_in_a_word_it_doesnt_know_is_only_not_read(tmp_path):
