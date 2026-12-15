@@ -1030,6 +1030,43 @@ async def test_a_turn_off_unproven_twice_still_says_nothing_was_written(
 
 
 @layouts
+@pytest.mark.parametrize("channels", [None, ["CH1"]], ids=["master", "CH1"])
+async def test_a_turn_off_that_leaves_a_channel_on_names_bench_safe(
+    make_rig, unit_config, layout, channels
+):
+    # Sol's re-review of Task 5b: the supply ignores OUTPUT OFF (or CHANNEL:OUTPUT
+    # OFF), so the turn-off returns with CH1 still on: it says bench_safe still
+    # turns the outputs off.
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, "CH1")
+    if channels is None:
+        rig.sim.ignore_next("OUTPUT OFF")
+    else:
+        rig.sim.ignore_next("CHANNEL:OUTPUT OFF")
+        rig.sim.ignore_next("OUTPUT:ENABLE 0")
+    args = {} if channels is None else {"channels": channels}
+    report = await rig.call("output_off", args)
+    assert report.outputs["CH1"] == "on"
+    assert any("CH1" in n and "bench_safe" in n for n in report.notes), report.notes
+
+
+@layouts
+async def test_a_turn_off_of_one_channel_says_nothing_of_another_left_on(
+    make_rig, unit_config, layout
+):
+    # Only the channels the call turns off are its business: another left on is
+    # no failure of it.
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    other = OTHER[layout.name]
+    panel_on(rig.sim, "CH1", other)
+    report = await rig.call("output_off", {"channels": [other]})
+    assert report.outputs[other] == "off" and report.outputs["CH1"] == "on"
+    assert not [n for n in report.notes if "bench_safe" in n], report.notes
+
+
+@layouts
 async def test_cap_notices_only_for_managed_channels(make_rig, unit_config, layout):
     managed = OTHER[layout.name]
     rig = make_rig(**opt_in_cap_options(unit_config, layout, ch1_volts="none"))

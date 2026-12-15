@@ -4550,7 +4550,16 @@ class Keithley2230(Driver):
                     f" has only {_listed(self.layout.channels)}), so there was"
                     " nothing to turn off there"
                 )
-            return self._turn_off(ctx, channels)
+            report = self._turn_off(ctx, channels)
+            # A channel this call turned off that doesn't read off after it (the
+            # supply ignored the off, or it couldn't be read): bench_safe still
+            # turns it off (CLAUDE.md). Others left on aren't this call's business.
+            targets = self.layout.channels if channels is None else channels
+            left = [n for n in targets if report.outputs.get(n) != "off"]
+            if left:
+                read = ", ".join(f"{n} reads {report.outputs.get(n)}" for n in left)
+                ctx.note(f"{read} after this turn-off; {STILL_OFF}")
+            return report
 
         return await self._submit(
             call, "output_off", turn_off, writes=True, priority=Priority.SAFE
