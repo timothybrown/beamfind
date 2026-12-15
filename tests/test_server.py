@@ -2183,6 +2183,29 @@ def test_a_drop_in_paragraph_over_its_budget_fails_the_app(tmp_path):
     App(config, drivers_dir=folder)
 
 
+def test_a_bench_over_both_budgets_names_the_overlong_class(tmp_path):
+    """Task 13b's fix round 2: when the joined text is over Claude Code's cut and a
+    driver's paragraph is over its own budget too, the refusal names both: the
+    total and the cut, and the class, its length and the 600 limit."""
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    (folder / "bench2230.py").write_text(
+        DROP_IN_2230 + "    instructions_paragraph = 'x' * 3000\n"
+    )
+    config = BenchConfig(
+        units={"supply": make_unit_config(driver="dropin2230")},
+        state_dir=tmp_path / "state",
+    )
+    with pytest.raises(ConfigError) as caught:
+        App(config, drivers_dir=folder)
+    message = str(caught.value)
+    assert "4,096" in message and "3,000" in message, message
+    assert "Bench2230 (dropin2230)'s instructions_paragraph is 3,000 characters" in (
+        message
+    )
+    assert "at most 600" in message, message
+
+
 class Loady(Driver):
     """A driver whose status tool asks to be loaded upfront."""
 

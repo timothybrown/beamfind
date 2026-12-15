@@ -147,19 +147,25 @@ def instructions_for(drivers: Iterable[type[Driver]]) -> str:
     return "\n".join([INSTRUCTIONS, *(f"{p}\n" for p in paragraphs if p)])
 
 
-def _check_paragraphs(drivers: Iterable[type[Driver]]) -> None:
-    """Raise ConfigError naming the first of ``drivers`` whose paragraph, stripped,
-    is over ``INSTRUCTIONS_PARAGRAPH_LIMIT``, with its length."""
-    for driver in dict.fromkeys(drivers):
-        length = len(driver.instructions_paragraph.strip())
-        if length > INSTRUCTIONS_PARAGRAPH_LIMIT:
-            raise ConfigError(
-                f"{driver.__qualname__} ({driver.model})'s instructions_paragraph is"
-                f" {length:,} characters, and each family's is at most"
-                f" {INSTRUCTIONS_PARAGRAPH_LIMIT:,}: keep in it only what Claude must"
-                " know before choosing the family's tools, and move the rest into the"
-                " tools' descriptions"
-            )
+def _overlong(drivers: Iterable[type[Driver]]) -> list[str]:
+    """For each of ``drivers`` whose paragraph, stripped, is over
+    ``INSTRUCTIONS_PARAGRAPH_LIMIT``: a sentence naming its class, model and
+    length, and the limit."""
+    return [
+        f"{driver.__qualname__} ({driver.model})'s instructions_paragraph is"
+        f" {length:,} characters, and each family's is at most"
+        f" {INSTRUCTIONS_PARAGRAPH_LIMIT:,}"
+        for driver in dict.fromkeys(drivers)
+        if (length := len(driver.instructions_paragraph.strip()))
+        > INSTRUCTIONS_PARAGRAPH_LIMIT
+    ]
+
+
+# What a refusal for a paragraph over its budget asks for.
+TRIM_PARAGRAPH = (
+    "keep in a paragraph only what Claude must know before choosing the family's"
+    " tools, and move the rest into the tools' descriptions"
+)
 
 
 def check_instructions(units: Mapping[str, type[Driver]]) -> None:
@@ -168,10 +174,13 @@ def check_instructions(units: Mapping[str, type[Driver]]) -> None:
     ``INSTRUCTIONS_LIMIT`` characters or more, giving the total, the neutral text's
     length and each driver's paragraph's; or, if they fit, if a driver's paragraph,
     stripped, is over ``INSTRUCTIONS_PARAGRAPH_LIMIT``, naming the class and its
-    length (Task 13b's fix round: a drop-in is held to the budget too)."""
+    length (Task 13b's fix round: a drop-in is held to the budget too). A refusal
+    for the total names any such paragraph too."""
     text = instructions_for(units.values())
+    overlong = _overlong(units.values())
     if len(text) < INSTRUCTIONS_LIMIT:
-        _check_paragraphs(units.values())
+        if overlong:
+            raise ConfigError(f"{'; '.join(overlong)}: {TRIM_PARAGRAPH}")
         return
     names: dict[type[Driver], list[str]] = {}
     for unit, driver in units.items():
@@ -192,7 +201,12 @@ def check_instructions(units: Mapping[str, type[Driver]]) -> None:
         f"the server's instructions for this bench would be {len(text):,} characters,"
         f" and Claude Code cuts them at {INSTRUCTIONS_LIMIT:,}: the neutral text"
         f" {len(INSTRUCTIONS):,}, then each driver's paragraph: {'; '.join(shown)};"
-        " shorten a driver's instructions_paragraph"
+        + "".join(f" {sentence};" for sentence in overlong)
+        + (
+            f" {TRIM_PARAGRAPH}"
+            if overlong
+            else " shorten a driver's instructions_paragraph"
+        )
     )
 
 
