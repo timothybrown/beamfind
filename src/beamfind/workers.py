@@ -160,7 +160,7 @@ from beamfind.transports.base import (
 from beamfind.transports.discovery import (
     REAUTHORIZE_PAUSE_S,
     DiscoveryError,
-    SysfsUsb,
+    UsbAccess,
     UsbDevice,
     hub_path,
     serial_matches,
@@ -1292,7 +1292,7 @@ class InstrumentWorker:
         hand_back_poll_s: float | None = None,
         try_hold: Callable[[str, float], Hold | None] | None = None,
         wall: Callable[[], float] = time.time,
-        usb: SysfsUsb | None = None,
+        usb: UsbAccess | None = None,
     ) -> None:
         self.unit = unit
         self.state = UnitState(name=unit.name)
@@ -1384,10 +1384,11 @@ class InstrumentWorker:
         # daemon's exit (Task 22); None after a stop() that returned True.
         self.unfinished: str | None = None
         # A quarantine on a unit that leaves it by re-enumeration (the driver's
-        # quarantine_exit): the USB access its incident uses (None without any, as
-        # when simulated), the incident under way, if any, which the worker thread
-        # replaces under the lock, and how many there have been. Whether start-up
-        # has looked for a re-authorization an earlier run left half done.
+        # quarantine_exit): the USB access its incident uses (``SysfsUsb``, a
+        # simulated device's ``SimUsb``, or None without any), the incident under
+        # way, if any, which the worker thread replaces under the lock, and how
+        # many there have been. Whether start-up has looked for a re-authorization
+        # an earlier run left half done.
         self._usb = usb
         self._reenumerates = driver.quarantine_exit == "reenumeration"
         # Whether the unit has outputs: only then do refusals and notices say that
@@ -3153,8 +3154,7 @@ class InstrumentWorker:
         reset = False
         if self._usb is None:
             result = (
-                "re-authorization isn't available: the service has no USB access to"
-                " it (simulated)"
+                "re-authorization isn't available: the service has no USB access to it"
             )
         elif failure is not None:
             result = (

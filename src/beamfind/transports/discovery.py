@@ -35,6 +35,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from beamfind.transports.base import DeviceGone, TransportError
 from beamfind.transports.usbtmc import (
@@ -353,6 +354,25 @@ def authorize(device: UsbDevice, *, sysfs_root: Path = Path("/sys")) -> None:
             )
         assert directory is not None
         _write_one(directory, device)
+
+
+class UsbAccess(Protocol):
+    """The worker's access to its unit's USB device: ``SysfsUsb`` on the lab
+    machine, or a simulated device's own in simulate mode (``beamfind.sim.usb``)."""
+
+    def find(
+        self, vid: str, pids: Iterable[str], usb_serial: str
+    ) -> UsbDevice | None: ...
+
+    def device_at(self, usb_path: str) -> UsbDevice | None: ...
+
+    def has_node(self, device: UsbDevice) -> bool: ...
+
+    def reauthorize(
+        self, device: UsbDevice, *, sleep: Callable[[float], None]
+    ) -> None: ...
+
+    def authorize(self, device: UsbDevice) -> None: ...
 
 
 @dataclass(frozen=True)

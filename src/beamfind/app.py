@@ -56,7 +56,10 @@ App is built once, before the first is accepted (Design 5.1).
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
   every open, as a replug would. Simulators are refused without simulate mode: a test
-  that forgot it must not open the real instruments.
+  that forgot it must not open the real instruments. A simulated unit's kernel log
+  is the simulated one, which reads nothing, and a simulated unit that leaves a
+  quarantine by re-enumeration (a scope) gets its device's simulated USB link
+  (``SimUsb``) in place of the real ``/sys``, so its recovery runs simulated too.
 - **The worker's gate** (Global Constraints, Task 11): ``admit`` claims the unit's
   lease as an item leaves the queue, ``authorize`` checks an energizing commit's
   final values, ``finished`` ends the claim, and ``on_generation`` ends the grants on
@@ -109,11 +112,14 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import Driver, DriverServices
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
+from beamfind.kernlog import kernel_lines
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.registry import Registry
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.driver import ScopeDriver
 from beamfind.sim.kernel import SimDevice, SimKernelPort
+from beamfind.sim.usb import SimUsb
+from beamfind.sim.usb import kernel_lines as sim_kernel_lines
 from beamfind.transports.base import Transport
 from beamfind.transports.discovery import SysfsUsb
 from beamfind.transports.usbtmc import (
@@ -424,11 +430,21 @@ class App:
     def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
         driver = self.drivers[name]
         if self.simulate:
+            # The simulated USB link (never the real /sys) of a unit that leaves a
+            # quarantine by re-enumeration, so its recovery runs simulated too.
+            usb = _sim_usb(type(driver), unit, self.sims[name])
             opener = _sim_opener(
-                self.sims[name], type(driver).stb_mode, self.monotonic, self.sleep
+                self.sims[name],
+                type(driver).stb_mode,
+                self.monotonic,
+                self.sleep,
+                usb_path=None if usb is None else usb.usb_path,
             )
+            kernel_log = sim_kernel_lines  # never the real journalctl
         else:
+            usb = SysfsUsb(Path("/sys"))  # where a scope's recovery re-authorizes it
             opener = _device_opener(driver, unit)
+            kernel_log = kernel_lines
         if isinstance(driver, ScopeDriver):
             opener = _without_class_requests(opener, name, self._fail_closed)
         assert self.journal is not None
@@ -449,9 +465,8 @@ class App:
             hand_back_poll_s=self._hand_back_poll_s,
             try_hold=self.try_hold,
             wall=self.wall,
-            # The real sysfs, where a scope's recovery re-authorizes its USB
-            # device; none when simulated, so its quarantine then stands.
-            usb=None if self.simulate else SysfsUsb(Path("/sys")),
+            kernel_log=kernel_log,
+            usb=usb,
         )
 
     def _attach_drivers(self) -> None:
@@ -816,20 +831,41 @@ def _sim_opener(
     stb_mode: StbMode,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    *,
+    usb_path: str | None = None,
 ) -> Callable[[], Transport]:
     """A fresh transport and simulated port around the unit's one simulator on every
-    open. The simulator is this function's argument, so each unit's opener keeps its
-    own (no loop variable for a lambda to capture late)."""
+    open, on ``usb_path`` (its simulated USB link's, or None without one). The
+    simulator is this function's argument, so each unit's opener keeps its own (no
+    loop variable for a lambda to capture late)."""
 
     def open_transport() -> Transport:
         return UsbtmcTransport(
             lambda: SimKernelPort(sim, clock=clock, sleep=sleep),
             stb_mode,
+            usb_path=usb_path,
             clock=clock,
             sleep=sleep,
         )
 
     return open_transport
+
+
+def _sim_usb(cls: type[Driver], unit: UnitConfig, sim: SimDevice) -> SimUsb | None:
+    """The simulated USB link of a simulated unit that leaves a quarantine by
+    re-enumeration: its driver's vendor ID, the product ID of the row for the
+    simulated device's model (any row's, for a model the table lacks, which its
+    identity check refuses) and the bench file's USB serial. None for any other
+    unit, or a driver that lists no USB IDs: its quarantine then stands, as the
+    worker says."""
+    pids = [row.pid for row in cls.models if row.pid is not None]
+    if cls.quarantine_exit != "reenumeration" or cls.vid is None or not pids:
+        return None
+    model = getattr(sim, "model", None)
+    own = [
+        row.pid for row in cls.models if row.pid is not None and row.idn_model == model
+    ]
+    return SimUsb(sim, vid=cls.vid, pid=(own or pids)[0], usb_serial=unit.usb_serial)
 
 
 def _without_class_requests(

@@ -690,9 +690,9 @@ async def test_a_wedged_answer_quarantines_a_unit_that_reenumerates(make_rig):
 
 
 async def test_without_usb_access_the_quarantine_stands(make_rig, tmp_path):
-    """Simulated, the App gives the worker no USB access: the incident says
-    re-authorization isn't available, nothing is opened, and the quarantine
-    stands."""
+    """Without USB access (a driver that lists no USB IDs, simulated), the
+    incident says re-authorization isn't available, nothing is opened, and the
+    quarantine stands."""
     rig = make_rig()
     rig.worker._usb = None
     await rig.initialize()
