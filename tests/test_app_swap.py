@@ -1183,3 +1183,32 @@ async def test_failed_publication_with_broken_str_keeps_running_cap_targets(
             f"failed publication retried validation {attempts} times and"
             f" reconnected with cap {vlimit} V"
         )
+
+
+async def test_startup_propagates_fsync_permission_error_after_successful_ancestor_open(
+    tmp_path, monkeypatch
+):
+    """Sol's third re-review: only an ancestor that can't be opened is skipped; a
+    PermissionError from fsync on a folder that opened still fails start-up."""
+    ancestor = tmp_path / "ancestor"
+    state = ancestor / "writable" / "state"
+    state.parent.mkdir(parents=True)
+    path = write_bench(tmp_path)
+    path.write_text(
+        path.read_text().replace(
+            json.dumps(str(tmp_path / "state")), json.dumps(str(state)), 1
+        )
+    )
+    fsync = os.fsync
+    inode = ancestor.stat().st_ino
+
+    def fail_ancestor_fsync(fd):
+        if os.fstat(fd).st_ino == inode:
+            raise PermissionError(errno.EPERM, "fsync blocked after open succeeded")
+        return fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_ancestor_fsync)
+    app = from_file(path)
+    with pytest.raises(PermissionError, match="fsync blocked after open succeeded"):
+        await app.start()
+    assert app.journal is None and not app.workers

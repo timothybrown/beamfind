@@ -623,7 +623,7 @@ def _make_folder(folder: Path, *, sync_ancestors: bool = False) -> None:
     from the root, including existing entries a previous start could not sync.
     Those older ancestors are synced only where they can be: one that can't be
     opened, such as a folder Beamfind didn't make that it may search but not read,
-    is skipped. ``folder``'s entry and each entry made now are synced or raise."""
+    is skipped; a failed fsync of one that opened still raises. ``folder``'s entry and each entry made now are synced or raise."""
     missing = []
     above = folder
     while not above.is_dir():
@@ -647,12 +647,20 @@ def _make_folder(folder: Path, *, sync_ancestors: bool = False) -> None:
             continue
         try:
             _sync_folder(parent)
-        except PermissionError as e:
+        except _UnopenableFolder as e:
             log.debug("skipped syncing %s, which can't be opened: %s", parent, e)
 
 
+class _UnopenableFolder(PermissionError):
+    """A folder that couldn't be opened to sync it: still a PermissionError, so it
+    fails a sync that must happen, but told apart from a failed fsync."""
+
+
 def _sync_folder(folder: Path) -> None:
-    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    except PermissionError as e:
+        raise _UnopenableFolder(e.errno, e.strerror, e.filename) from e
     try:
         os.fsync(fd)
     finally:
