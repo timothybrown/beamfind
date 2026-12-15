@@ -30,7 +30,8 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 - ``setters_return_the_readback``: each setter writes the fields given, one write
   each and nothing else, and returns what the getter reads afterwards (the scope
   rounds). An edge setting goes with the type set to edge, since the scope may
-  have been left on another type.
+  have been left on another type; where it was, the fields not given may read
+  differently under edge, and only the fields given are checked.
 - ``optional_hooks_follow_their_flags``: an optional hook whose flag says it's
   absent raises ``Unsupported`` having sent nothing; one whose flag says it's there
   answers. The setup hooks and ``screen_image`` are staged for later tasks:
@@ -503,9 +504,8 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path, **_) -> 
         assert isinstance(before_tr, TriggerSettings)
         # The slope is the edge trigger's, so the type goes with it: the scope may
         # have been left on another type.
-        result_tr, writes = await rig.writes(
-            "trigger_set", TriggerChange(type="edge", mode="normal", slope="falling")
-        )
+        change = TriggerChange(type="edge", mode="normal", slope="falling")
+        result_tr, writes = await rig.writes("trigger_set", change)
         _one_write_a_field(writes, 3)
         after_tr = await rig.call("trigger_get")
         assert result_tr == after_tr
@@ -514,12 +514,21 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path, **_) -> 
             "normal",
             "falling",
         )
-        assert after_tr.holdoff_s == before_tr.holdoff_s
+        # The fields not given are the type's own: where the type changed, what
+        # can be read of them may change too (a field not read before may be read
+        # now). Where it was already edge, each field read before is unchanged.
         if before_tr.type == "edge":
-            assert (after_tr.source, after_tr.level_v) == (
-                before_tr.source,
-                before_tr.level_v,
-            )
+            given = {
+                f.name
+                for f in dataclasses.fields(change)
+                if getattr(change, f.name) is not None
+            }
+            for field in dataclasses.fields(TriggerSettings):
+                earlier = getattr(before_tr, field.name)
+                if field.name not in given and earlier is not None:
+                    assert getattr(after_tr, field.name) == earlier, (
+                        f"trigger_set changed {field.name}, which wasn't given"
+                    )
 
         averages = family.capabilities.average_counts[0]
         result_acq, writes = await rig.writes(

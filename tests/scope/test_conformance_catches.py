@@ -495,3 +495,28 @@ async def test_the_select_sweep_turns_the_channel_off_only_between_exchanges(
         await r.call("waveform_read", "CH1", width=1)
         assert r.received[mark:][-2:] == ["SELect:CH1?", "WAVFrm?"]
     await check(tmp_path, "waveform_read_preconditions", sim=needs_on_sim)
+
+
+class EdgeOnlyHoldoffSim(SimMSO2000):
+    """A scope whose holdoff reads only under an edge trigger."""
+
+    def _holdoff(self, call):
+        if self.trigger_type == "VID":
+            call.none()
+            return "N/A"
+        return super()._holdoff(call)
+
+
+def video_edge_only_holdoff_sim(**options):
+    sim = sim_of(EdgeOnlyHoldoffSim, **options)
+    sim.turn("TRIGger:A:TYPe", "VIDeo")
+    return sim
+
+
+async def test_the_setter_check_lets_an_unrequested_field_become_readable(tmp_path):
+    async with scope_rig(TekMSO2000Family, video_edge_only_holdoff_sim, tmp_path) as r:
+        before = await r.call("trigger_get")
+        assert (before.type, before.holdoff_s) == ("video", None)
+    await check(
+        tmp_path, "setters_return_the_readback", sim=video_edge_only_holdoff_sim
+    )
