@@ -62,9 +62,10 @@ def validity(
 @dataclass(frozen=True, eq=False)
 class Waveform:
     """One channel's record: its ``codes`` (a one-dimensional numpy int8 or int16
-    array, in either byte order, kept in the machine's own), the time of the first sample ``t0`` and the step ``dt`` in seconds, the
-    vertical map ``y_mult``, ``y_off`` and ``y_zero``, ``valid`` (a bool array, one
-    per code) and ``provenance`` (how it was taken, JSON-able).
+    array, in either byte order, kept in the machine's own), the time of the first
+    sample ``t0`` and the step ``dt`` in seconds, the vertical map ``y_mult``,
+    ``y_off`` and ``y_zero``, ``valid`` (a bool array, one per code) and
+    ``provenance`` (how it was taken, JSON-able).
 
     It keeps read-only copies of the arrays and a copy of the provenance, so
     nothing the family holds can change it."""

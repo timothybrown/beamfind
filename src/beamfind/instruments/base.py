@@ -1035,8 +1035,8 @@ def _check_layers(cls: type[Driver]) -> None:
 
     Each is checked before any runs, one a subclass shadows included: a classmethod
     whose function returns plainly, since an async or generator one would never run
-    its body. The families' run first, the base first among them; then the
-    framework's layers (the base's and each equipment class's), so an equipment
+    its body. The families' run first, the base-most family first; then the
+    framework's layers (Driver's and each equipment class's), so an equipment
     class's rules have the last word. Each only checks (``_run_check``): one that
     rebinds, adds or deletes an attribute of any class in the driver's ancestry is
     refused, naming itself and what it changed, and the change is undone however

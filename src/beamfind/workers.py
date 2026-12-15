@@ -1472,10 +1472,12 @@ class InstrumentWorker:
         (``authority.safe_epochs``), or, without that, since now.
 
         A quarantined unit refuses every call but a bench_safe item's, which passes
-        ``allow_unhealthy=True`` (ledger ruling R1), and so does one told to
-        (``refuse_calls``). One that leaves a quarantine by re-enumeration takes
-        every call, and its worker refuses each unless it finds a reset USB link to
-        probe and the probe passes (``_check_health``). While the worker drains,
+        ``allow_unhealthy=True`` (ledger ruling R1). A unit told to refuse its calls
+        (``refuse_calls``) refuses every call but those of route ``"safe"``,
+        bench_safe's, whatever ``allow_unhealthy`` says. One that leaves a
+        quarantine by re-enumeration takes every call, and its worker refuses each
+        unless it finds a reset USB link to probe and the probe passes
+        (``_check_health``). While the worker drains,
         only bench_safe's items (route ``"safe"``) are taken, until stop()'s marker
         leaves the queue: turning off is never blocked by a condition that isn't a
         safety problem (ruling R36).
@@ -1543,7 +1545,8 @@ class InstrumentWorker:
     def refuse_calls(self, reason: str) -> None:
         """From now on, refuse every call but bench_safe's (route ``"safe"``) as it
         is submitted, with ``reason``: for a unit whose driver lacks what its
-        sequences need (the App's attach failed). Only for a unit without outputs,
+        sequences need (the App's attach failed), or a scope whose opener gave a
+        transport the guard refused (``App._fail_closed``). Only for a unit without outputs,
         so no turn-off is ever refused for it. It can't be undone."""
         if self._output_bearing:
             raise ValueError(

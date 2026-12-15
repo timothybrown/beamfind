@@ -29,9 +29,10 @@ App is built once, before the first is accepted (Design 5.1).
   wrapped in ``NoClassRequests`` (Global Constraints: a clear sent while the
   MSO2024B was busy hung its USB link until a power cycle). One the guard can't
   bar, anything but a UsbtmcTransport over the real node's or the simulator's
-  port, fails the unit closed at its first open, which start-up makes: it never
-  connects, a notice says why, and it takes no call but bench_safe's
-  (``unattached``), as for a failed attach.
+  port, fails the unit closed at the first open that yields one, which may be the
+  first, made at start-up, or a later one after a re-enumeration, once the unit
+  has connected: from then it never connects, a notice says why, and it takes no
+  call but bench_safe's (``unattached``), as for a failed attach.
 - **stop()** sets ``draining`` first, so no new call starts, drains every worker at
   once, then waits for them together. ``unfinished`` then names each unit whose work
   didn't finish, with why, in words that say whether anything was journaled.
@@ -474,7 +475,8 @@ class App:
         """Refuse every call to scope unit ``name`` but bench_safe's from now on, as
         for a failed attach, with a notice: its opener gave a transport the guard
         can't bar (``_without_class_requests``). On the unit's worker thread, once,
-        at its first open; its worker never connects."""
+        at the first open that yields one, which may come after a re-enumeration
+        once the unit has connected; from then its worker never connects."""
         why = str(error).removeprefix(f"{name}: ")
         refusal = (
             f"{name} takes no calls: {why}. Its driver's open_transport must return a"
