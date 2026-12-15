@@ -55,9 +55,11 @@
   driver refuses the writes). ``reclaim`` withdraws it (``bench_reclaim``, Task 32).
 
 One lock covers every method: workers call them from their own threads. ``check_write``,
-``snapshot``, ``holds_lease`` and ``lease_epoch`` only read; the others may write the
-file, under the lock.
-``try_snapshot`` never waits for the lock, for a reader on the event loop.
+``snapshot``, ``holds_lease``, ``lease_epoch`` and ``setup_kept`` only read; the
+others may write the file, under the lock, but for ``mark_setup_kept``, which makes
+its mark under the lock and writes the file outside it, so a scope's save that
+stalls on the disk holds up no turn-off. A text written late never replaces a newer
+one. ``try_snapshot`` never waits for the lock, for a reader on the event loop.
 """
 
 import hashlib
