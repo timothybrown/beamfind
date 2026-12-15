@@ -1071,6 +1071,42 @@ async def test_a_family_without_setups_keeps_none(tmp_path):
 # --- Round 2: cancellation, the lease file, refusal texts ----------------------------
 
 
+async def test_a_reservation_after_a_lease_that_saved_is_its_own_after_a_crash(
+    tmp_path,
+):
+    """The lease file as reserve leaves it already holds the new reservation's own
+    number, so a service that stops before writing the file again doesn't take
+    it for the lease before, whose setup was kept: its first write keeps the
+    setup again (Sol's re-review)."""
+    reserve = {"units": ["scope"], "minutes": 10, "purpose": "review", "label": "r"}
+    async with (
+        scope_app(tmp_path) as (app, sim, session, clock),
+        srv.connected(app, "legacy", session) as client,
+    ):
+        assert not (await client.call_tool("bench_reserve", reserve)).is_error
+        await write(app, session, scale(1.0))
+        assert len(saved(app)) == 1
+        released = await client.call_tool("bench_release", {"units": ["scope"]})
+        assert not released.is_error
+        assert not (await client.call_tool("bench_reserve", reserve)).is_error
+        # The file as the reservation left it: what a crash now would keep.
+        image = (tmp_path / "leases.json").read_bytes()
+    (tmp_path / "leases.json").write_bytes(image)
+    restarted = app_at(tmp_path, sim, clock)
+    reset = srv.current_session.set(session)
+    try:
+        async with srv.running(restarted, session):
+            await srv.settle(restarted)
+            assert restarted.leases.holds_lease("scope", session.token)
+            start = len(commands(sim))
+            async with srv.connected(restarted, "legacy", session):
+                await write(restarted, session, scale(2.0))
+            assert SAVE in commands(sim)[start:]
+            assert len(saved(restarted)) == 2
+    finally:
+        srv.current_session.reset(reset)
+
+
 @asynccontextmanager
 async def mixed_bench(tmp_path):
     """The example bench's supply, its CH1 live from the panel, beside a scope."""

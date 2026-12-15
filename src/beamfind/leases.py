@@ -360,18 +360,25 @@ class LeaseManager:
             for unit in units:
                 self._check(unit, key, now)
             before = dict(self._leases)
+            epochs = dict(self._epochs)
+            claimed = {unit: claim.epoch for unit, claim in self._claims.items()}
             beginning = [u for u in units if self._live_lease(u, now) is None]
             for unit in units:
                 self._leases[unit] = _Lease(
                     key, public_id(session), label, purpose, now + minutes * 60
                 )
+            # Numbered before the save, so the file holds each new lease's own
+            # number: one saved with the number before it would be taken, after
+            # a sudden stop, for the lease before, whose setup was kept.
+            for unit in beginning:
+                self._number_lease(unit, key, None)
             try:
                 self._save(now)
             except BaseException:
-                self._leases = before
+                self._leases, self._epochs = before, epochs
+                for unit, epoch in claimed.items():
+                    self._claims[unit].epoch = epoch
                 raise
-            for unit in beginning:
-                self._number_lease(unit, key, None)
             self._tidy(now)
 
     def release(self, units: list[str], session: str) -> None:

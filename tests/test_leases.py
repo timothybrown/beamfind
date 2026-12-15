@@ -1120,6 +1120,30 @@ def test_a_reserve_that_cant_be_saved_leaves_the_epoch(manager, monkeypatch):
     assert manager.lease_epoch("supply") == 1
 
 
+@pytest.mark.parametrize("claimed", [False, True])
+def test_the_file_a_reservation_leaves_holds_its_own_number(
+    manager, tmp_path, wall, claimed
+):
+    """Task 16, round 2: reserve numbers a lease it begins before it saves, so
+    the file as reserve leaves it (all a sudden stop would keep) never gives the
+    new reservation the number of the lease before, whose setup was kept. With
+    its session's call running, the reservation takes the claim's number."""
+    connect(manager, A)
+    manager.reserve(["scope"], A, "A", 10, "first")
+    manager.mark_setup_kept("scope", manager.lease_epoch("scope"))
+    manager.release(["scope"], A)
+    if claimed:
+        manager.claim("scope", A, "A")
+    manager.reserve(["scope"], A, "A", 10, "second")
+    epoch = manager.lease_epoch("scope")
+    assert epoch != manager.setup_kept("scope")
+    data = json.loads((tmp_path / LEASES_FILE).read_text())
+    assert data["epochs"]["scope"] == epoch
+    reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
+    assert reloaded.lease_epoch("scope") == epoch
+    assert reloaded.setup_kept("scope") != epoch
+
+
 def test_take_back_ends_every_lease_and_survives_a_restart(manager, tmp_path, wall):
     connect(manager, A, B)
     manager.reserve(["supply"], A, "A", 10, "probing")
