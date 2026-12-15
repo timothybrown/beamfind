@@ -3974,6 +3974,9 @@ class WithGrant(Bench):
             {"tool": "command_live", "arguments": {"unit": UNIT, "command": command}},
         )
         assert result.is_error, "a grant covered command_live"
+        # Its own guard's refusal, not any refusal (Sol's review of Task 8).
+        said = result.content[0].text
+        assert "command_live isn't a unit's energizing tool" in said, said
 
     @rule(
         call=st.one_of(

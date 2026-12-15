@@ -72,6 +72,7 @@ import os
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -504,8 +505,17 @@ class App:
 
     def _freeze(self, e: BaseException) -> None:
         """Freeze the service for ``e``: first, to a fixed reason, then to ``e``
-        described (which can't fail either), logged as an error."""
-        self.frozen_reason = _UNFINISHED
+        described (which can't fail either), logged as an error. The freeze is
+        published under every worker's commit barrier, so each commit in flight
+        either refuses at its commit point or committed before it (Sol's review of
+        Task 8). The barriers are held briefly, never across I/O."""
+        try:
+            with ExitStack() as barriers:
+                for name in sorted(self.workers):
+                    barriers.enter_context(self.workers[name].commit_barrier())
+                self.frozen_reason = _UNFINISHED
+        finally:
+            self.frozen_reason = _UNFINISHED  # frozen, whatever happened above
         self.frozen_reason = benchfile.describe_error(e)
         log.error("%s", self.frozen_notice())
 

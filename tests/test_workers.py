@@ -1008,6 +1008,26 @@ async def test_commit_values_must_be_channel_limits(make_bench):
     assert bench.journal.operations() == []
 
 
+async def test_an_intent_that_fails_to_format_leaves_the_item_running(make_bench):
+    """Sol's review of Task 8 (Minor 3): a value that passes authorize but can't be
+    written into the intent puts the item back to running, so the sequence can still
+    commit (backlog 2's M3)."""
+    bench = make_bench()
+    states = []
+
+    def sequence(ctx):
+        malformed = {"CH1": ChannelLimit.model_construct(volts=1.0)}
+        try:
+            ctx.commit(Effect.ENERGIZE, {}, malformed)
+        except AttributeError:
+            states.append(ctx._item.state.name)
+        return ctx.commit(Effect.ENERGIZE, {}, CH1)
+
+    op_id = await bench.run(sequence)
+    assert states == ["RUNNING"]
+    assert isinstance(op_id, str)
+
+
 # Admission and finishing
 
 

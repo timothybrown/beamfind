@@ -12,6 +12,7 @@ route forced on its item; the armable test runs a stub driver's marked tool thro
 the server.
 """
 
+import os
 import threading
 from contextlib import asynccontextmanager
 
@@ -36,11 +37,13 @@ from beamfind.instruments.base import (
 )
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.sim.keithley2230 import Sim2230
+from beamfind.transports.base import DeadlineExceeded
 from beamfind.workers import (
     AFTER_INTENT,
     BENCH_FILE_FROZEN,
     CALLER_GONE,
     IDN_ENTRY,
+    RAISE_NOT_APPLIED,
     Authority,
     Refused,
     _ItemState,
@@ -167,7 +170,7 @@ def during_the_sync(app: App, monkeypatch, change) -> None:
     monkeypatch.setattr(app.journal, "intent", intent)
 
 
-def refused_after_intent(app: App, start: str = AFTER_INTENT) -> dict:
+def refused_after_intent(app: App, start: str = RAISE_NOT_APPLIED) -> dict:
     """The one operation, journaled failed by the gate after its intent, its reason
     starting ``start`` (a raise's, unless another commit's is given)."""
     [op] = app.journal.operations()
@@ -215,7 +218,7 @@ async def test_raise_commit_needs_the_prompt_route(bench, session):
 async def test_authorize_limits_refuses_every_route_but_the_prompt(bench, session):
     before = in_force(bench)
     after = changed(before, "CH1", volts=12.0)
-    for route in ("none", "arming", "safe"):
+    for route in ("none", "arming", "safe", "forged"):
         authority = Authority(session.token, session.label, route, grant_id="g")
         with pytest.raises(Refused, match=PROMPT_ONLY):
             bench.authorize_limits(authority, "supply", 1, before, after)
@@ -289,18 +292,28 @@ async def test_raise_commit_checks_the_whole_channel(bench, session):
 # The recheck and the second check
 
 
-async def test_recheck_runs_after_the_journal_outside_the_lock(bench, session):
-    """The recheck runs once the intent is synced, without the item's lock (it can
-    take it), and the reason it returns refuses the raise, journaled failed."""
+async def test_recheck_runs_after_the_journal_outside_the_lock(
+    bench, session, monkeypatch
+):
+    """The recheck runs once the intent's sync has finished (the journal's fsync
+    seen to return), without the item's lock (a probe that doesn't wait takes it),
+    and the reason it returns refuses the raise, journaled failed."""
     before = in_force(bench)
-    seen: dict = {}
+    fsync = os.fsync
+    seen: list[str] = []
+
+    def observed_fsync(fd):
+        fsync(fd)
+        seen.append("synced")
+
+    monkeypatch.setattr("beamfind.journal.os.fsync", observed_fsync)
 
     def observing(ctx):
         def recheck():
-            seen["locked"] = ctx._item.lock.locked()
-            seen["pending"] = [op["status"] for op in bench.journal.operations()]
-            ctx.check_cancelled()  # takes the item's lock
-            seen["took the lock"] = True
+            free = ctx._item.lock.acquire(blocking=False)
+            if free:
+                ctx._item.lock.release()
+            seen.append(f"recheck, the item's lock {'free' if free else 'held'}")
             return "CH1 changed during the sync"
 
         return recheck
@@ -308,11 +321,55 @@ async def test_recheck_runs_after_the_journal_outside_the_lock(bench, session):
     outcome = await attempt(
         bench, session, before, changed(before, "CH1", volts=12.0), recheck=observing
     )
-    assert seen == {"locked": False, "pending": ["pending"], "took the lock": True}
+    # The intent's sync, the recheck, then the failed outcome's sync.
+    assert seen == ["synced", "recheck, the item's lock free", "synced"], seen
     assert isinstance(outcome, Refused), outcome
     assert "CH1 changed during the sync" in outcome.reason
     op = refused_after_intent(bench)
     assert "CH1 changed during the sync" in op["outcome_detail"]["reason"]
+
+
+async def test_a_recheck_that_sent_queries_never_says_nothing_was_sent(bench, session):
+    """The recheck reads the supply, so a raise it refuses wasn't applied, but its
+    queries were sent: the outcome says so, never "nothing was sent"."""
+    sim = bench.sims["supply"]
+    before = in_force(bench)
+    mark = len(sim.received)
+
+    def asking(ctx):
+        def recheck():
+            ctx.query(IDN_ENTRY)
+            return "a test's refusal"
+
+        return recheck
+
+    outcome = await attempt(
+        bench, session, before, changed(before, "CH1", volts=12.0), recheck=asking
+    )
+    assert isinstance(outcome, Refused), outcome
+    assert "*IDN?" in sim.received[mark:]
+    reason = refused_after_intent(bench)["outcome_detail"]["reason"]
+    assert "the raise was never applied" in reason
+    assert "nothing was sent" not in reason, reason
+
+
+async def test_the_raise_commits_the_proposal_its_intent_synced(bench, session):
+    """A proposal changed after the intent was written is refused: the gate checks
+    and journals one copy of before and after, taken as it begins."""
+    before = in_force(bench)
+    after = changed(before, "CH1", volts=12.0)
+
+    def changing(ctx):
+        def recheck():
+            after["CH1"]["volts"] = 24.0
+
+        return recheck
+
+    outcome = await attempt(bench, session, before, after, recheck=changing)
+    op = refused_after_intent(bench)
+    assert op["detail"]["after"]["CH1"]["volts"] == 12.0
+    assert isinstance(outcome, Refused), outcome
+    assert "changed after its intent was written" in outcome.reason
 
 
 async def test_bench_safe_during_the_recheck_refuses(bench, session):
@@ -619,6 +676,37 @@ async def test_bench_safe_begun_before_a_raise_commits_wins(bench, session):
     refused_after_intent(bench)
     assert not results["safe"].is_error, text(results["safe"])
     assert sim.live() == set()
+
+
+@pytest.mark.parametrize("change", ["deadline", "freeze"])
+async def test_a_deadline_or_freeze_at_the_commit_point_refuses(
+    bench, session, clock, change
+):
+    """Sol's review: the deadline passing, or another unit's bench-file change
+    freezing the service, after the second check refuses the raise at the commit
+    point."""
+    worker = bench.workers["supply"]
+    before = in_force(bench)
+    if change == "deadline":
+        at_the_second_check(worker, "_authorize_limits", lambda: clock.sleep(6))
+    else:
+        at_the_second_check(
+            worker,
+            "_authorize_limits",
+            lambda: bench._freeze(RuntimeError("another unit's change failed")),
+        )
+    try:
+        outcome = await attempt(
+            bench, session, before, changed(before, "CH1", volts=12.0)
+        )
+    finally:
+        bench.frozen_reason = None
+    if change == "deadline":
+        assert isinstance(outcome, DeadlineExceeded), outcome
+    else:
+        assert isinstance(outcome, Refused), outcome
+        assert BENCH_FILE_FROZEN in outcome.reason
+    refused_after_intent(bench)
 
 
 # armable

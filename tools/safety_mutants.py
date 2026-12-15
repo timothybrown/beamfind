@@ -285,7 +285,7 @@ _PROMPT_ONLY = '        if route != "prompt":\n'
 _RAISE_SECOND_CHECK = "                    self._raise_checked_again(ctx, authorize)\n"
 # The commit point: the last checks and the transition to COMMITTED, one step that
 # begin_safe serializes with (Sol's review of Task 8).
-_COMMIT_POINT = "            self._at_commit_point(ctx, generation)\n"
+_COMMIT_POINT = "            self._at_commit_point(ctx, generation, nothing)\n"
 _AT_THE_POINT = f"{_RAISE_TESTS}::test_bench_safe_begun_at_the_commit_point_refuses"
 _COMMIT_POINT_TESTS = (
     _AT_THE_POINT + "_an_output_on[{layout}]",
