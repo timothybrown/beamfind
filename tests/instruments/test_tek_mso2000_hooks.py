@@ -958,6 +958,43 @@ def test_rails_and_the_8_bit_top_are_never_valid(unit_config):
         None,
     )
     assert d.to_waveform(two).valid.tolist() == [False, False, False, True, True]
+    assert d.to_waveform(two).provenance["rails"] == [-32768, 32512]
+
+
+def test_averaged_16_bit_points_are_valid_up_to_the_16_bit_rail(unit_config):
+    # Average's SINGULAR_YT is native 16-bit data (Prog 2-126), so 0x7F00 to 0x7FFE
+    # are readings: only the 16-bit rails clip.
+    fields = preamble(
+        BYT_NR="2",
+        BIT_NR="16",
+        NR_PT="5",
+        COMPOSITION="SINGULAR_YT",
+        WFID='"Ch1, DC coupling, 5 points, Average mode"',
+    )
+    raw = RawWaveform("CH1", fields, bytes.fromhex("7eff 7f00 7ffe 7fff 8000"), 2, None)
+    wf = driver(unit_config).to_waveform(raw)
+    assert wf.codes.tolist() == [32511, 32512, 32766, 32767, -32768]
+    assert wf.valid.tolist() == [True, True, True, False, False]
+    assert wf.provenance["rails"] == [-32768, 32767]
+    # At one byte a point, the 8-bit rails, as in Sample.
+    one = RawWaveform(
+        "CH1",
+        preamble(NR_PT="3", COMPOSITION="SINGULAR_YT"),
+        bytes([0x80, 0x7F, 0x7E]),
+        1,
+        None,
+    )
+    assert driver(unit_config).to_waveform(one).valid.tolist() == [False, False, True]
+
+
+def test_a_composition_it_doesnt_read_is_refused(unit_config):
+    # COMPOSITE_ENV is min/max pairs (Prog 2-126), which waveform_read never asks
+    # for: its codes aren't one point each.
+    raw = RawWaveform(
+        "CH1", preamble(COMPOSITION="COMPOSITE_ENV"), b"\x01\x02\x03\x04", 1, None
+    )
+    with pytest.raises(ToolError, match="COMPOSITION"):
+        driver(unit_config).to_waveform(raw)
 
 
 @pytest.mark.parametrize(

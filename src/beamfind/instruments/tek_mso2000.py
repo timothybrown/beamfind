@@ -31,10 +31,11 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   last one inside the busy marker and right before ``WAVFrm?``. The panel stays
   live, so this narrows the race rather than closing it; a hang that still
   happens is recovered by re-authorizing the device (Task 6).
-- **Codes.** In Sample the data has 8 bits; asked for 2 bytes a point, the scope
-  sends each with a low byte of zero (Prog 2-59). The top 8-bit code at width 2 is
-  therefore 0x7F00, which ``to_waveform`` treats as clipped along with the 16-bit
-  rails.
+- **Codes.** In Sample (COMPOSITE_YT) the data has 8 bits; asked for 2 bytes a
+  point, the scope sends each with a low byte of zero (Prog 2-59). The top 8-bit
+  code at width 2 is therefore 0x7F00, which ``to_waveform`` treats as clipped
+  along with the 16-bit rails. Average's SINGULAR_YT is native 16-bit data (Prog
+  2-126), so at width 2 only the 16-bit rails clip.
 """
 
 import math
@@ -177,6 +178,9 @@ _SET_SLOPE = {"rising": "RISe", "falling": "FALL"}
 _SET_ACQ_MODE = {"sample": "SAMple", "average": "AVErage"}
 # The waveform composition each acquisition mode needs (Prog 2-126, B-2).
 _COMPOSITION = {"sample": "COMPOSITE_YT", "average": "SINGULAR_YT"}
+# Each composition's native width in bits: Sample's COMPOSITE_YT is 8-bit, and
+# Average's SINGULAR_YT 16-bit (Prog 2-126).
+_NATIVE_BITS = {"COMPOSITE_YT": 8, "SINGULAR_YT": 16}
 
 TWENTY_MHZ = 20e6
 # The scope's one output (User p. 38).
@@ -848,11 +852,15 @@ class TekMSO2000Family(ScopeDriver):
             numbers[field] = value
         if not numbers["XINCR"] > 0:
             raise refuse("XINCR", "isn't above 0")
+        composition = p.get("COMPOSITION", "").strip().upper()
+        if composition not in _NATIVE_BITS:
+            raise refuse("COMPOSITION", "isn't COMPOSITE_YT or SINGULAR_YT")
         codes = np.frombuffer(raw.codes, dtype=">i1" if width == 1 else ">i2")
         rails = signed_rails(width)
         valid = validity(codes, rails=rails)
-        if width == 2:
-            # 8-bit data in the high byte (Prog 2-59): the top 8-bit code clips.
+        if 8 * width > _NATIVE_BITS[composition]:
+            # 8-bit data asked for at 2 bytes comes in the high byte with a zero
+            # low byte (Prog 2-59), so the top 8-bit code, 0x7F00, is its rail.
             top = (rails[1] + 1) - 256
             valid &= codes < top
             rails = (rails[0], top)
@@ -870,7 +878,7 @@ class TekMSO2000Family(ScopeDriver):
                 "width": width,
                 "filter_hz": raw.filter_hz,
                 "wfid": _unquoted(p.get("WFID", "")),
-                "composition": p.get("COMPOSITION", "").strip() or None,
+                "composition": composition,
                 "record_length": _count(p.get("RECORDLENGTH", "")),
                 "preamble": dict(p),
             },

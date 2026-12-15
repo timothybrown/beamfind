@@ -37,9 +37,11 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 - ``waveform_read_and_to_waveform``: a record of a channel that is on transfers at
   either width and calibrates: as many codes as the preamble's points, a positive
   step, finite volts.
-- ``to_waveform_marks_rails_and_sentinels_invalid``: a code at either rail of the
-  width is never valid, and a sentinel in the preamble never decodes as a plain
-  number (a ToolError, or no calibration number at the sentinel's size).
+- ``to_waveform_marks_rails_and_sentinels_invalid``: in Sample and in Average, at
+  either width, a code at the rails the family states for the record
+  (``provenance["rails"]``) or at the type's own is never valid, and a code just
+  inside them is; and a sentinel in the preamble never decodes as a plain number
+  (a ToolError, or no calibration number at the sentinel's size).
 - ``outputs_inventory``: the scope's own outputs, described, with no I/O.
 
 The class's words, which every family maps its own spellings to: coupling ``ac``,
@@ -643,30 +645,56 @@ async def check_to_waveform_marks_rails_and_sentinels_invalid(
 ) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         ch = channels(rig)[0]
-        await _a_record(rig, ch)
-        for width in (1, 2):
-            raw = await rig.call("waveform_read", ch, width=width)
-            low, high = signed_rails(width)
-            assert len(raw.codes) >= 3 * width
-            rails = b"".join(
-                code.to_bytes(width, "big", signed=True) for code in (low, high)
+        averages = family.capabilities.average_counts[0]
+        for mode in ("sample", "average"):
+            await rig.call(
+                "acquisition_set", AcquisitionChange(mode=mode, averages=averages)
             )
-            railed = dataclasses.replace(raw, codes=rails + raw.codes[2 * width :])
-            wf = rig.driver.to_waveform(railed)
-            assert not wf.valid[0] and not wf.valid[1], "a rail code is never valid"
-            for name, text in raw.preamble.items():
-                if not _is_number(text):
-                    continue
-                for value in family.capabilities.sentinels:
-                    changed = dict(raw.preamble) | {name: f"{value:.4E}"}
-                    try:
-                        wf = rig.driver.to_waveform(
-                            dataclasses.replace(raw, preamble=changed)
-                        )
-                    except ToolError:
-                        continue
-                    numbers = (wf.t0, wf.dt, wf.y_mult, wf.y_off, wf.y_zero)
-                    assert all(abs(n) < 1e36 for n in numbers), (name, numbers)
+            await _a_record(rig, ch)
+            for width in (1, 2):
+                raw = await rig.call("waveform_read", ch, width=width)
+                _check_rails(rig.driver, raw, mode)
+                _check_sentinels(family, rig.driver, raw)
+
+
+def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
+    """The rails the family states for this record (``provenance["rails"]``, which
+    the summary counts clipped codes by) are never valid, nor are the type's own,
+    and the codes just inside them are. Codes are written as two's complement, most
+    significant byte first, as the Tek's RIBinary sends them."""
+    width = raw.width
+    where = f"{mode} mode, width {width}"
+    wf = driver.to_waveform(raw)
+    assert "rails" in wf.provenance, f"{where}: provenance names no rails"
+    low, high = wf.provenance["rails"]
+    type_low, type_high = signed_rails(width)
+    assert type_low <= low < high <= type_high, (where, low, high)
+    probe = [type_low, type_high, low, high, low + 1, high - 1]
+    assert len(raw.codes) >= len(probe) * width
+    codes = b"".join(code.to_bytes(width, "big", signed=True) for code in probe)
+    railed = driver.to_waveform(
+        dataclasses.replace(raw, codes=codes + raw.codes[len(codes) :])
+    )
+    assert railed.codes[: len(probe)].tolist() == probe, (where, "decoded codes")
+    assert railed.valid[: len(probe)].tolist() == [False] * 4 + [True] * 2, (
+        f"{where}: a code at a rail is never valid, and one just inside is",
+        railed.valid[: len(probe)].tolist(),
+    )
+
+
+def _check_sentinels(family, driver: ScopeDriver, raw: RawWaveform) -> None:
+    """A sentinel in any numeric preamble field never decodes as a plain number."""
+    for name, text in raw.preamble.items():
+        if not _is_number(text):
+            continue
+        for value in family.capabilities.sentinels:
+            changed = dict(raw.preamble) | {name: f"{value:.4E}"}
+            try:
+                wf = driver.to_waveform(dataclasses.replace(raw, preamble=changed))
+            except ToolError:
+                continue
+            numbers = (wf.t0, wf.dt, wf.y_mult, wf.y_off, wf.y_zero)
+            assert all(abs(n) < 1e36 for n in numbers), (name, numbers)
 
 
 def _is_number(text: str) -> bool:
