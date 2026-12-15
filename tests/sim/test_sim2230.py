@@ -31,6 +31,7 @@ from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import render
 from beamfind.sim import keithley2230
 from beamfind.sim.keithley2230 import (
+    DEFAULT_AMPS,
     SAVE_DELAY_S,
     SIM_ASSUMPTIONS,
     Sim2230,
@@ -53,6 +54,7 @@ NO_ERROR = '0, "No error"'
 INVALID = '170, "Invalid command"'
 EXECUTION = '-200, "Execution error"'
 OUT_OF_RANGE = '-222, "Data out of range"'
+OVERFLOWED = '120, "Parameter overflowed"'
 WRONG_TYPE = '140, "Wrong type of parameter(s)"'
 BAD_SUFFIX = '114, "Numeric suffix is invalid value"'
 # The catalog entries the 2230 driver sends (Tasks 15 and 16).
@@ -1073,17 +1075,22 @@ def test_sent_records_channel_and_shared_order_when_command_runs(model):
 
 def test_voltage_limit_refuses(bench):
     # p. 2-35: VOLTage:LIMit sets the highest voltage the selected channel can be
-    # programmed to; brief: a VOLTAGE above an active cap is refused with -222.
+    # programmed to; the bench (2026-12-15) refused a VOLTAGE above an active cap
+    # with 120. APPLy and a step up weren't tried: refused the same way.
     sim = bench.sim
     bench.remote("CH1")
     bench.send("VOLTAGE:LIMIT 5", "VOLTAGE 6")
     assert sim.channels["CH1"].volts == 6.0  # the cap is off
     bench.send("VOLTAGE 1", "VOLTAGE:LIMIT:STATE ON", "VOLTAGE 6")
     assert sim.channels["CH1"].volts == 1.0
-    assert sim.errors == [OUT_OF_RANGE]
+    assert sim.errors == [OVERFLOWED]
     bench.send("VOLTAGE 5", "APPLY CH1,5.001,0.1")
     assert sim.channels["CH1"].volts == 5.0
-    assert sim.errors == [OUT_OF_RANGE, OUT_OF_RANGE]
+    assert sim.channels["CH1"].amps == DEFAULT_AMPS
+    assert sim.errors == [OVERFLOWED, OVERFLOWED]
+    bench.send("VOLTAGE:STEP 1", "VOLTAGE:UP")
+    assert sim.channels["CH1"].volts == 5.0
+    assert sim.errors == [OVERFLOWED] * 3
     # Above the channel's range, cap or not (p. 2-32: 0 to the maximum).
     bench.send("INSTRUMENT:SELECT CH3", "VOLTAGE 6.2", "CURRENT 5.1")
     assert sim.channels["CH3"].volts == 1.0
@@ -2399,7 +2406,7 @@ SETTLED_BY = {
         "2026-12-11 16:29Z and 2026-12-12 12:57Z to 13:07Z"
     ),
     "A channel that went live with its timer off": None,
-    "A VOLTage (or APPLy)": None,
+    "A VOLTage above an active cap": None,
     "Does the 2230 accept VOLTage:LIMit below": None,
     "Ranges:": None,
     "Only plain NRf numbers": None,

@@ -144,6 +144,7 @@ UNMATCHED_QUOTE = (160, "Unmatched quotation mark in parameters (single/double)"
 TOO_LONG = (191, "Too many char")
 CONFLICT = (-221, "Settings conflict")
 OUT_OF_RANGE = (-222, "Data out of range")
+OVERFLOWED = (120, "Parameter overflowed")  # above an active cap (bench, 2026-12-15)
 
 SIM_ASSUMPTIONS: list[str] = [
     (
@@ -231,8 +232,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " (later toggles resume it). Not yet settled: the bench hasn't tried it."
     ),
     (
-        "A VOLTage (or APPLy) above an active cap is refused with -222: p. 2-35 says"
-        " the cap limits what can be programmed; the firmware's error wasn't seen. A"
+        'A VOLTage above an active cap is refused with 120, "Parameter'
+        ' overflowed", and changes nothing (bench 2026-12-15, fw 1.15-1.03, one'
+        " channel with every output off). APPLy and VOLTage:UP above it are refused"
+        " the same way, a guess: the bench didn't try them. A"
         " cap acts only while its state is on: one lowered or turned on below a live"
         " channel's setpoint lowers that setpoint and the output. A"
         " channel that isn't live keeps a setpoint above its cap, and turning it on"
@@ -1789,16 +1792,15 @@ class Sim2230(SimDevice):
         return self.channels[self.selected]
 
     def _checked(self, ch: str, quantity: str, value: float) -> float:
-        """A setpoint for ``ch``, quantized; -222 outside its range or above an
-        active cap."""
+        """A setpoint for ``ch``, quantized; -222 outside its range, and 120 for a
+        voltage above an active cap (SIM_ASSUMPTIONS)."""
         value = self._quantize(value)
         state = self.channels[ch]
-        if quantity == "volts":
-            above_cap = state.vlimit_on and value > state.vlimit
-            if not 0 <= value <= self.volts_max[ch] or above_cap:
-                raise _Refused(OUT_OF_RANGE)
-        elif not 0 <= value <= self.amps_max[ch]:
+        top = self.volts_max[ch] if quantity == "volts" else self.amps_max[ch]
+        if not 0 <= value <= top:
             raise _Refused(OUT_OF_RANGE)
+        if quantity == "volts" and state.vlimit_on and value > state.vlimit:
+            raise _Refused(OVERFLOWED)
         return value
 
     def _target(self, text: str, allow_all: bool = False) -> str:
