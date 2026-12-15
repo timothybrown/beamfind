@@ -423,3 +423,29 @@ def test_prompt_set_form_loads_as_an_ordinary_set():
     form = catalog_of(entry, queries_require_verification=True).entry("meter.range").set
     assert not is_request("set", form)
     assert form.internal is None and form.verified_on_bench is None
+
+
+def test_catalog_notes_are_optional_and_short():
+    """Task 13b's fix round: a catalog may carry notes, which command_search shows
+    once with any hit from it. They are optional, never blank, and at most
+    CATALOG_NOTES_LIMIT (300) characters, so a family's notes stay a few lines;
+    every shipped catalog keeps to it."""
+    from beamfind.catalog.model import CATALOG_NOTES_LIMIT, load_catalog
+
+    assert CATALOG_NOTES_LIMIT == 300
+    data = json.loads(MINI.read_text())
+    assert Catalog.model_validate(data).notes is None
+    full = "x" * CATALOG_NOTES_LIMIT
+    assert Catalog.model_validate({**data, "notes": full}).notes == full
+    with pytest.raises(ValidationError, match="300"):
+        Catalog.model_validate({**data, "notes": full + "x"})
+    with pytest.raises(ValidationError, match="blank"):
+        Catalog.model_validate({**data, "notes": "  "})
+    catalogs = Path(__file__).resolve().parents[2] / "catalogs"
+    for path in catalogs.glob("*.json"):
+        if path.name.endswith((".index.json", ".index-review.json")) or (
+            "learn-headers" in path.name
+        ):
+            continue
+        notes = load_catalog(path).notes
+        assert notes is None or len(notes) <= CATALOG_NOTES_LIMIT, path.name

@@ -530,6 +530,54 @@ async def test_command_search_reads_the_index_beside_the_catalog(fake_app):
         )
 
 
+# What every 2230 direct command goes out with: the catalog's notes (Task 13b's fix
+# round, replacing what the supply's paragraph of the server's instructions said).
+FRAMING_NOTES = (
+    "Direct commands, command_query's too, go out in remote mode, and the panel is"
+    " handed back as it was, with its channel selection. Like every supply tool that"
+    " writes, each clears the status event registers and error queue (*CLS), so"
+    " errors already queued are reported as found before the call."
+)
+
+
+@pytest.mark.parametrize(
+    ("words", "header", "tool"),
+    [("*IDN", "*IDN?", "command_query"), ("APPLy", "[SOURce:]APPly", "command_set")],
+)
+async def test_command_search_shows_the_catalogs_notes_once(app, words, header, tool):
+    """Task 13b's fix round: an ordinary lookup, the search the instructions ask
+    for before a direct command, gives the unit's catalog's notes, once for the
+    result: on the 2230, how its framing treats every direct command."""
+    assert app.catalogs["supply"].notes == FRAMING_NOTES
+    result = await call(app, "command_search", {"unit": "supply", "query": words})
+    assert not result.is_error, text(result)
+    content = result.structured_content
+    hit = next(h for h in content["hits"] if h["header"] == header)
+    assert any(form["tool"] == tool for form in hit["forms"])
+    assert content["catalog_notes"] == FRAMING_NOTES
+    assert text(result).count(FRAMING_NOTES) == 1  # the summary shows them too
+    assert all("catalog_notes" not in h for h in content["hits"])
+    tools = await listed(app)
+    jsonschema.validate(content, tools["command_search"].output_schema)
+
+
+async def test_command_search_shows_no_notes_without_a_catalog_hit(app, fake_app):
+    """A catalog without notes gives none; nor does a search with no hit in the
+    catalog, which has no form for them to cover."""
+    assert fake_app.catalogs["fake"].notes is None
+    result = await call(
+        fake_app, "command_search", {"unit": "fake", "query": "boost version"}
+    )
+    assert not result.is_error, text(result)
+    assert result.structured_content["catalog_notes"] is None
+    nothing = await call(
+        app, "command_search", {"unit": "supply", "query": "xyzzy plugh"}
+    )
+    assert not nothing.is_error, text(nothing)
+    assert nothing.structured_content["hits"] == []
+    assert nothing.structured_content["catalog_notes"] is None
+
+
 @pytest.fixture
 async def psu_app(tmp_path, session, clock):
     """The example supply under another name, psu, simulated and started."""
@@ -643,9 +691,10 @@ async def test_command_search_finds_the_micro_sign_as_mu(fake_app):
 async def test_command_search_lists_the_2230s_arguments_as_before(app):
     """Plan 2 Task 1's review (Sol): an argument's nr3 is left out unless it is set,
     so the 2230's results don't grow. Writing "nr3": false took this search past
-    SUMMARY_MAX, to the compact form, which leaves the arguments out."""
+    SUMMARY_MAX, to the compact form, which leaves the arguments out. Two hits, since
+    Task 13b's fix round added the catalog's notes to every result with a hit."""
     result = await call(
-        app, "command_search", {"unit": "supply", "query": "parallel", "limit": 3}
+        app, "command_search", {"unit": "supply", "query": "parallel", "limit": 2}
     )
     assert not result.is_error, text(result)
     summary = json.loads(text(result))
@@ -927,7 +976,10 @@ async def test_command_set_refuses_instrument_select(app):
     reason = forms["set"]["reason"]
     assert "VOLTage and CURRent act on the panel's selected channel" in reason
     assert "APPLy, through command_set, names its channel" in reason
-    assert "hands the panel back as it was, with its channel selection" in reason
+    # The search that found it gives the catalog's notes: the panel is handed back
+    # with its channel selection after every direct command (Task 13b's fix round).
+    notes = found.structured_content["catalog_notes"]
+    assert "the panel is handed back as it was, with its channel selection" in notes
     # The driver's own selections (the framing's toggle) still go out.
     status = await call(app, "command_query", query("supply", "INST:SEL?"))
     assert not status.is_error, text(status)
@@ -1275,7 +1327,11 @@ def test_compact_summaries_put_notes_first():
         command_tools.SetResult(**fields),
         command_tools.LiveResult(op_id="op-1", **fields),
         command_tools.SearchResult(
-            unit="supply", words=["voltage"], hits=[hit] * 100, notes=notes
+            unit="supply",
+            words=["voltage"],
+            catalog_notes=None,
+            hits=[hit] * 100,
+            notes=notes,
         ),
     ]
     for result in results:

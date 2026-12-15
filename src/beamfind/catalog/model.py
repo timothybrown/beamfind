@@ -7,8 +7,10 @@ check that each wire parses back to its own entry.
 
 A reason (``refused``, ``internal``, a ``refuse_when`` text) that names one of a
 unit's own tools spells the unit ``<unit>`` (``UNIT_PLACEHOLDER``), as in
-``<unit>_set_live``: the direct-command tools show it with the unit's own name
-(Task 13b's fix round).
+``<unit>_set_live``: the direct-command tools show it with the unit's own name. A
+catalog's optional ``notes`` say what holds for every direct command on the model,
+at most ``CATALOG_NOTES_LIMIT`` characters; command_search shows them once with any
+hit from the catalog (Task 13b's fix round).
 """
 
 import itertools
@@ -447,8 +449,10 @@ def _forms(entry: Entry) -> list[tuple[Literal["set", "query"], Form]]:
     return [(kind, form) for kind, form in pairs if form is not None]
 
 
-# How a reason spells the unit in one of its tools' names (module docstring).
+# How a reason spells the unit in one of its tools' names, and the longest a
+# catalog's notes may be (module docstring).
 UNIT_PLACEHOLDER = "<unit>"
+CATALOG_NOTES_LIMIT = 300
 
 
 class Catalog(_Model):
@@ -456,6 +460,7 @@ class Catalog(_Model):
     dialect: Literal["scpi"]
     queries_require_verification: bool = False
     predicates: list[str] = []  # the refuse_when keys the driver can evaluate
+    notes: Annotated[Reason, Field(max_length=CATALOG_NOTES_LIMIT)] | None = None
     entries: list[Entry]
 
     _by_id: dict[str, Entry] = PrivateAttr(default_factory=dict)

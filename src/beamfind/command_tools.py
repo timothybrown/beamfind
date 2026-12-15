@@ -14,9 +14,10 @@ rendered (``catalog.scpi.render``), never the text as typed.
   description and each form's status (``classify``): executable, with the tool that
   sends it; internal (only the server sends it; the reason names the tool to use);
   refused (never sent, and why); or unverified (a query the bench hasn't verified,
-  where the catalog requires it). A reason that names a unit's tool as
-  ``<unit>_…`` is shown, here and in every refusal, with the unit's own name (Task
-  13b's fix round).
+  where the catalog requires it). With any hit from the catalog it gives the
+  catalog's ``notes`` once (``catalog_notes``: on the 2230, how its framing treats
+  every direct command; Task 13b's fix round). A reason that names a unit's tool
+  as ``<unit>_…`` is shown, here and in every refusal, with the unit's own name.
 - **command_query** (PASSIVE), **command_set** (CONFIGURE) and **command_live**
   (ENERGIZE, so marked: the user approves each call in Claude Code's prompt) parse
   the command with the very Catalog instance the unit's worker holds
@@ -395,6 +396,12 @@ class SearchHit(BaseModel):
 class SearchResult(ToolResult):
     unit: str
     words: list[str] = Field(description="The words searched for")
+    catalog_notes: str | None = Field(
+        description=(
+            "What holds for every direct command on this unit, from its catalog: read"
+            " it before sending one. Null if the catalog has none or no hit is in it"
+        )
+    )
     hits: list[SearchHit] = Field(description="Best first")
 
     def summary(self) -> str:
@@ -404,6 +411,7 @@ class SearchResult(ToolResult):
                 "notes": self.notes,
                 "unit": self.unit,
                 "words": self.words,
+                "catalog_notes": self.catalog_notes,
                 "hits": [
                     {
                         "header": hit.header,
@@ -583,7 +591,15 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
         _hit(catalog, by_header.get(found.header), found, unit)
         for found in search_index(index, args.query, args.limit, descriptions)
     ]
-    return SearchResult(unit=unit, words=words, hits=hits, notes=notes)
+    # The catalog's notes, once, with any hit that has forms from it (Task 13b).
+    shown = catalog.notes if any(hit.forms for hit in hits) else None
+    return SearchResult(
+        unit=unit,
+        words=words,
+        catalog_notes=None if shown is None else _for_unit(shown, unit),
+        hits=hits,
+        notes=notes,
+    )
 
 
 # The sequences
@@ -777,7 +793,8 @@ DESCRIPTIONS = {
         " status: executable, with the tool that sends it (command_query, command_set"
         " or command_live); internal (only the server sends it; the reason names the"
         " tool to use); refused (never sent, and why); or unverified (a query the"
-        " bench hasn't verified). Search before sending a direct command."
+        " bench hasn't verified). catalog_notes says what holds for every direct"
+        " command on the unit. Search before sending a direct command."
     ),
     "command_query": (
         "Send one query from a unit's catalog and return its reply and the"

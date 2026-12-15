@@ -544,20 +544,21 @@ async def test_supply_detail_moved_to_tools(app):
       supply_output_on: preview first, then output_on with its will_go_live as
       channels, its expect and its timer_s; every wanted channel in one call, from
       every output off; a channel not wanted disabled first with configure.
-    - The direct-command notes, in the supply's direct-command refusals: direct
-      commands, queries too, go out in remote mode and hand the panel back as it
-      was, with its selection; each clears the status event registers and error
-      queue (*CLS), so errors already queued are reported as found before the
-      call; VOLTage and CURRent act on the panel's selected channel, APPLy names
-      its channel, and INSTrument:SELect is refused since the selection is put
-      back; a setting for a live channel is refused, naming set_live; every
-      ENERGIZE form is internal or refused, the outputs' naming the supply tools.
+    - The direct-command notes: the general ones in the supply catalog's notes,
+      which command_search gives with any hit from it (direct commands, queries
+      too, go out in remote mode and hand the panel back as it was, with its
+      selection; each clears the status event registers and error queue (*CLS),
+      so errors already queued are reported as found before the call); the rest
+      in its refusals (VOLTage and CURRent act on the panel's selected channel,
+      APPLy names its channel, and INSTrument:SELect is refused since the
+      selection is put back; a setting for a live channel is refused, naming the
+      unit's set_live; every ENERGIZE form is internal or refused, the outputs'
+      naming the unit's tools).
     """
     paragraph = Keithley2230.instructions_paragraph
-    preview = app.registry.get("supply_preview_output_on").description
-    on = app.registry.get("supply_output_on").description
-    for description in (preview, on):
-        flat = " ".join(description.split())
+    preview = " ".join(app.registry.get("supply_preview_output_on").description.split())
+    on = " ".join(app.registry.get("supply_output_on").description.split())
+    for flat in (preview, on):
         for words in (
             "will_go_live",
             "expect",
@@ -568,31 +569,29 @@ async def test_supply_detail_moved_to_tools(app):
             "configure (enabled: false)",
         ):
             assert words in flat, (words, flat)
-    assert "Call preview_output_on first" in " ".join(on.split())
-    assert "Then call output_on" in " ".join(preview.split())
+    assert "Call preview_output_on first" in on
+    assert "Then call output_on" in preview
     # The paragraph keeps only what Claude needs before choosing a tool.
     assert "will_go_live" not in paragraph and "enabled: false" not in paragraph
     for gone in ("*CLS", "VOLTage", "APPLy", "INSTrument:SELect", "ENERGIZE"):
         assert gone not in paragraph, gone
 
     catalog = app.catalogs["supply"]
+    for words in (
+        "Direct commands, command_query's too, go out in remote mode",
+        "the panel is handed back as it was, with its channel selection",
+        "each clears the status event registers and error queue (*CLS)",
+        "errors already queued are reported as found before the call",
+    ):
+        assert words in catalog.notes, (words, catalog.notes)
     entries = {entry.id: entry for entry in catalog.entries}
     selection = entries["instrument.select"].set.internal
     for words in (
-        "remote mode",
-        "command_query",
-        "hands the panel back as it was, with its channel selection",
+        "the server puts the panel's selection back after every sequence",
         "VOLTage and CURRent act on the panel's selected channel",
         "APPLy, through command_set, names its channel",
     ):
         assert words in selection, (words, selection)
-    clear = entries["common.cls"].set.internal
-    for words in (
-        "every direct command, command_query's too",
-        "status event registers and error queue",
-        "reported as found before the call",
-    ):
-        assert words in clear, (words, clear)
     for entry_id in ("source.voltage", "source.current"):
         when = entries[entry_id].set.refuse_when["selected_channel_live"]
         assert "<unit>_set_live" in when, entry_id
@@ -604,11 +603,14 @@ async def test_supply_detail_moved_to_tools(app):
                 assert form.internal or form.refused or entry.refused, entry.id
     for entry_id in ("output.state", "output.enable", "channel.output"):
         assert "<unit>_output_on" in entries[entry_id].set.internal, entry_id
-    # And a refusal shows them: the direct-command tools send the reason.
+    # And the tools show them: the search gives the notes, a refusal its reason,
+    # each with the unit's own name.
     async with Client(server=build_server(app), mode="legacy") as c:
+        found = await c.call_tool("command_search", {"unit": "supply", "query": "*IDN"})
+        assert found.structured_content["catalog_notes"] == catalog.notes
         for command, words in (
-            ("INST:SEL CH2", "hands the panel back as it was"),
-            ("*CLS", "reported as found before the call"),
+            ("INST:SEL CH2", "VOLTage and CURRent act on the panel's selected channel"),
+            ("OUTP OFF", "use supply_output_on, supply_output_off or supply_configure"),
         ):
             result = await c.call_tool(
                 "command_set", {"unit": "supply", "command": command}
