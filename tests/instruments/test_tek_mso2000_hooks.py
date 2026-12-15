@@ -32,6 +32,7 @@ from beamfind.scope.types import (
     TriggerChange,
 )
 from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
+from beamfind.transports.base import AmbiguousIO
 from beamfind.workers import Health
 
 pytestmark = pytest.mark.anyio
@@ -212,6 +213,11 @@ class FakeCtx:
 
     def send(self, entry_id, args=None) -> None:
         self.sent.append(("send", entry_id, args))
+
+    def poison(self, reason: str):
+        """As the worker's: nothing more is sent, and AmbiguousIO is raised."""
+        self.sent.append(("poison", reason, None))
+        raise AmbiguousIO("read", "", reason)
 
 
 def driver(unit_config) -> TekMSO2000Family:
@@ -643,10 +649,10 @@ def test_read_errors_parses_the_queue(unit_config):
         {"common.esr": "0", "events.all": '0,"No events to report - queue empty"'}
     )
     assert d.read_errors(empty) == []
+    # A reply that can't be parsed is ambiguous I/O: nothing more is sent.
     odd = FakeCtx({"common.esr": "0", "events.all": "garbage"})
-    assert d.read_errors(odd) == [
-        "the event queue couldn't be read: ALLEv? read 'garbage'"
-    ]
+    with pytest.raises(AmbiguousIO, match="ALLEv\\? read 'garbage'"):
+        d.read_errors(odd)
 
 
 # --- The waveform transfer ---------------------------------------------------------------
@@ -910,8 +916,8 @@ async def test_a_transfer_shorter_than_the_record_is_refused(tmp_path):
 @pytest.mark.parametrize(
     ("field", "value", "problem"),
     [
-        ("NR_PT", b"125001", "125000 bytes"),
-        ("BYT_NR", b"2", "2 bytes a point"),
+        ("NR_PT", b"125001", "125001 points of 1 bytes but carries 125000"),
+        ("BYT_NR", b"2", "125000 points of 2 bytes but carries 125000"),
     ],
 )
 async def test_waveform_block_length_checked(tmp_path, field, value, problem):
@@ -933,9 +939,12 @@ async def test_waveform_block_length_checked(tmp_path, field, value, problem):
             return change
 
         r.tap.rewrite = rewrite
-        with pytest.raises(ToolError, match=problem):
+        # A preamble that disagrees with its own block is a reply in the wrong
+        # form: ambiguous I/O, so nothing more is sent, the error read included.
+        with pytest.raises(AmbiguousIO, match=problem):
             await r.call("waveform_read", "CH1", width=1)
-        assert r.health is Health.OK
+        assert r.received[-1] == "WAVFrm?"
+        assert r.health is Health.QUARANTINED
 
 
 FIELDS = (
@@ -990,19 +999,49 @@ def preamble_bytes(**changes: str) -> bytes:
     return ";".join(fields[name] for name in FIELDS).encode("latin-1")
 
 
+# A reply in the wrong form (no block, a block cut short or padded, a preamble
+# that isn't numbers or disagrees with its own block) is ambiguous I/O
+# (AmbiguousIO, through ctx.poison); a well-formed one that isn't what was asked
+# for (another width) is refused with the scope left in service (ToolError).
 @pytest.mark.parametrize(
-    ("reply", "problem"),
+    ("reply", "error", "problem"),
     [
-        (preamble_bytes() + b";#14\x01\x02;\x22", None),  # ; and " inside the block
-        (preamble_bytes() + b";#15\x01\x02\x03\x04", "declares 5 bytes"),
-        (preamble_bytes() + b";#14\x01\x02\x03", "declares 4 bytes but carries 3"),
-        (preamble_bytes(NR_PT="5") + b";#14\x01\x02\x03\x04", "5 points"),
-        (preamble_bytes() + b";14\x01\x02\x03\x04", "no definite-length block"),
-        (preamble_bytes() + b";#0\x01\x02\x03\x04", "no definite-length block"),
-        (b"1;8;BIN", "ends inside its preamble"),
+        (preamble_bytes() + b";#14\x01\x02;\x22", None, None),  # ; and " in the block
+        (preamble_bytes() + b";#15\x01\x02\x03\x04", AmbiguousIO, "declares 5 bytes"),
+        (
+            preamble_bytes() + b";#14\x01\x02\x03",
+            AmbiguousIO,
+            "declares 4 bytes but carries 3",
+        ),
+        (
+            preamble_bytes(NR_PT="5") + b";#14\x01\x02\x03\x04",
+            AmbiguousIO,
+            "5 points of 1 bytes but carries 4",
+        ),
+        (
+            preamble_bytes(BYT_NR="one") + b";#14\x01\x02\x03\x04",
+            AmbiguousIO,
+            "BYT_NR",
+        ),
+        (
+            preamble_bytes() + b";14\x01\x02\x03\x04",
+            AmbiguousIO,
+            "no definite-length block",
+        ),
+        (
+            preamble_bytes() + b";#0\x01\x02\x03\x04",
+            AmbiguousIO,
+            "no definite-length block",
+        ),
+        (b"1;8;BIN", AmbiguousIO, "ends inside its preamble"),
+        (
+            preamble_bytes(BYT_NR="2", NR_PT="2") + b";#14\x01\x02\x03\x04",
+            ToolError,
+            "2 bytes a point",
+        ),
     ],
 )
-def test_the_transfer_is_split_and_checked(unit_config, reply, problem):
+def test_the_transfer_is_split_and_checked(unit_config, reply, error, problem):
     d = driver(unit_config)
 
     class Ctx(FakeCtx):
@@ -1025,14 +1064,17 @@ def test_the_transfer_is_split_and_checked(unit_config, reply, problem):
             "wfm.filter": "200000000",
         }
     )
-    if problem is None:
+    if error is None:
         raw = d.waveform_read(ctx, "CH1", width=1)
         assert raw.codes == b"\x01\x02;\x22"
         assert raw.preamble["WFID"].startswith('"Ch1, DC coupling, 500.0mV/div; odd')
         assert raw.preamble["FILTERFREQ"] == "200000000"
     else:
-        with pytest.raises(ToolError, match=problem):
+        with pytest.raises(error, match=problem):
             d.waveform_read(ctx, "CH1", width=1)
+        poisoned = [step for step in ctx.sent if step[0] == "poison"]
+        assert len(poisoned) == (error is AmbiguousIO)
+        assert ctx.sent[-1][0] == "poison" or error is ToolError
 
 
 @pytest.mark.parametrize(("length", "refused"), [(1_250_000, False), (1_250_001, True)])

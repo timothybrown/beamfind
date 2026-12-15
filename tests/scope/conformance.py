@@ -90,8 +90,9 @@ to widen when a family can't:
   ``sample``. Each field given is one write. Where the trigger was already on
   edge, the fields not given read the same afterwards.
 - ``run`` leaves ``stop_after`` at ``runstop``, ``arm_single`` at ``sequence``.
-- ``?GARBLED?`` is a reply no read-back takes for a value, and ``*IDN?`` is the
-  only reply left alone while replies are garbled.
+- ``?GARBLED?`` is a reply no read-back takes for a value. While replies are
+  garbled, only the hook's own are (``garbled``): ``*IDN?`` and the worker's own
+  messages around the hook, its error read included, are left alone.
 - The driver waits only through the ``sleep`` it is given, so the polls' waits
   are counted there.
 - A transfer is 1 or 2 bytes a code, and one acquisition read at either width
@@ -313,6 +314,8 @@ class ScopeRig:
         self.tap = DeviceTap(self.sim)
         # What the last ``call``'s hook sent (``call``).
         self.sent: list[str] = []
+        # Whether a hook of ``call`` or ``counted`` is running (``garbled``).
+        self.in_hook = False
         # Every wait the driver makes through its own sleep, in seconds.
         self.driver_sleeps: list[float] = []
         self.driver = family(self.unit, sleep=self._driver_sleep)
@@ -396,9 +399,11 @@ class ScopeRig:
 
         def sequence(ctx) -> Any:
             mark = len(self.received)
+            self.in_hook = True
             try:
                 return getattr(self.driver, hook)(ctx, *args, **kwargs)
             finally:
+                self.in_hook = False
                 self.sent = self.received[mark:]
 
         self.sent = []
@@ -410,7 +415,11 @@ class ScopeRig:
 
         def sequence(ctx) -> tuple[Any, list[str]]:
             mark = len(self.received)
-            value = getattr(self.driver, hook)(ctx, *args)
+            self.in_hook = True
+            try:
+                value = getattr(self.driver, hook)(ctx, *args)
+            finally:
+                self.in_hook = False
             return value, self.received[mark:]
 
         return await self.run(sequence)
@@ -480,19 +489,22 @@ async def scope_rig(
 
 
 @contextmanager
-def garbled(tap: DeviceTap) -> Iterator[None]:
-    """Every reply but ``*IDN?``'s reads as nonsense while it lasts."""
+def garbled(rig: ScopeRig) -> Iterator[None]:
+    """Every reply to a hook's own message (``call``, ``counted``) but ``*IDN?``'s
+    reads as nonsense while it lasts. The worker's own messages around the hook
+    are left alone: its error read at the end of the item is the family's, and a
+    reply there it can't parse is ambiguous I/O, which isn't what this checks."""
 
     def rewrite(text: str) -> Callable[[bytes], bytes] | None:
-        if text.strip().upper().startswith("*IDN?"):
+        if not rig.in_hook or text.strip().upper().startswith("*IDN?"):
             return None
         return lambda reply: GARBLED
 
-    tap.rewrite = rewrite
+    rig.tap.rewrite = rewrite
     try:
         yield
     finally:
-        tap.rewrite = None
+        rig.tap.rewrite = None
 
 
 def channels(rig: ScopeRig) -> list[str]:
@@ -728,7 +740,7 @@ async def _poll(rig: ScopeRig, hook: str) -> tuple[Any, list[str], list[float]]:
 async def check_readbacks_never_invent_values(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         ch = channels(rig)[0]
-        with garbled(rig.tap):
+        with garbled(rig):
             assert await rig.call("channel_get", ch) == ChannelSettings()
             assert await rig.call("timebase_get") == Timebase()
             assert await rig.call("trigger_get") == TriggerSettings()

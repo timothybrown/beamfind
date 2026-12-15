@@ -22,6 +22,7 @@ from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError
 from beamfind.instruments.tek_mso2000 import TEK_ROWS, TekMSO2000Family
+from beamfind.scope.types import ChannelChange
 from beamfind.server import INSTRUCTIONS_PARAGRAPH_LIMIT, instructions_for
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import SimMSO2000
@@ -289,7 +290,8 @@ async def test_collect_errors_reads_esr_then_allev(tmp_path):
 
 
 class FakeCtx:
-    """Each query answers the reply given for its entry; every one is recorded."""
+    """Each query answers the reply given for its entry; every one is recorded, and
+    ``poison`` as the worker's does: it records why and raises AmbiguousIO."""
 
     def __init__(self, replies: dict[str, str]) -> None:
         self.replies = replies
@@ -298,6 +300,10 @@ class FakeCtx:
     def query(self, entry_id: str, args=None, **kwargs) -> str:
         self.sent.append(entry_id)
         return self.replies[entry_id]
+
+    def poison(self, reason: str):
+        self.sent.append(f"poison: {reason}")
+        raise AmbiguousIO("read", "", reason)
 
 
 def test_collect_errors_parses_the_queue():
@@ -322,13 +328,126 @@ def test_collect_errors_parses_the_queue():
         '1,"No events to report - new events pending *ESR?"',
     ):
         assert d.collect_errors(FakeCtx({"common.esr": "0", "events.all": empty})) == []
-    # A reply that can't be parsed is unreadable, never "no errors".
-    [odd] = d.collect_errors(FakeCtx({"common.esr": "0", "events.all": "garbage"}))
-    assert "couldn't be read" in odd and "'garbage'" in odd
-    [odd] = d.collect_errors(
-        FakeCtx({"common.esr": "?", "events.all": '0,"No events to report"'})
-    )
-    assert "couldn't be read" in odd and "'?'" in odd
+
+
+@pytest.mark.parametrize(
+    ("reply", "events"),
+    [
+        # The bench's text, with the header it names and a space at its end.
+        (
+            '100,"Command error; Command not allowed; :SET "',
+            ["100 Command error; Command not allowed; :SET "],
+        ),
+        # Commas and semicolons inside the text, and a second event after it.
+        (
+            '2244,"Source waveform is not active; WFMOutpre:XZEro?",401,"Power on"',
+            ["2244 Source waveform is not active; WFMOutpre:XZEro?", "401 Power on"],
+        ),
+        # Quotes inside the text, doubled as IEEE 488.2 quotes them, or not doubled.
+        (
+            '113,"Undefined header; MESSage:SHOW ""hi"""',
+            ['113 Undefined header; MESSage:SHOW "hi"'],
+        ),
+        (
+            '113,"Undefined header; MESSage:SHOW "hi""',
+            ['113 Undefined header; MESSage:SHOW "hi"'],
+        ),
+        # With headers on (a HEADer OFF that didn't take: the sim's form).
+        (':ALLE 401,"Power on"', ["401 Power on"]),
+        (':ALLEV 0,"No events to report - queue empty"', []),
+        # A trailing space, as the scope ends some replies (bench).
+        ('401,"Power on" ', ["401 Power on"]),
+    ],
+)
+def test_the_event_queue_is_read_in_every_form_it_comes_in(reply, events):
+    # So an ordinary event never takes the scope out of service.
+    ctx = FakeCtx({"common.esr": "0", "events.all": reply})
+    assert FAMILY(scope_unit(FAMILY)).collect_errors(ctx) == events
+    assert ctx.sent == ["common.esr", "events.all"]
+
+
+@pytest.mark.parametrize(
+    ("esr", "queue", "sent", "problem"),
+    [
+        ("?", '0,"No events to report"', ["common.esr"], "\\*ESR\\? read '\\?'"),
+        ("", '0,"No events to report"', ["common.esr"], "\\*ESR\\? read ''"),
+        ("0", "garbage", ["common.esr", "events.all"], "ALLEv\\? read 'garbage'"),
+        ("0", "", ["common.esr", "events.all"], "ALLEv\\? read ''"),
+        ("0", '0,"unterminated', ["common.esr", "events.all"], "ALLEv"),
+        ("0", '401,"Power on",x', ["common.esr", "events.all"], "ALLEv"),
+    ],
+)
+def test_an_error_reply_that_cant_be_parsed_poisons(esr, queue, sent, problem):
+    # Never "no errors": a reply in neither form is ambiguous I/O (ctx.poison), so
+    # nothing more is sent: no ALLEv? after an *ESR? that can't be read.
+    ctx = FakeCtx({"common.esr": esr, "events.all": queue})
+    with pytest.raises(AmbiguousIO, match=problem):
+        FAMILY(scope_unit(FAMILY)).collect_errors(ctx)
+    assert ctx.sent[:-1] == sent
+    assert ctx.sent[-1].startswith("poison: ")
+
+
+def garble(*texts: str, reply: bytes = b"?GARBLED?\n"):
+    """A tap rewrite: the replies to ``texts`` read as ``reply``."""
+    return lambda text: (lambda _: reply) if text in texts else None
+
+
+async def test_an_unreadable_event_status_register_ends_all_io(tmp_path):
+    # The worker's error read at the end of the call meets a reply it can't parse:
+    # nothing more goes to the scope (no ALLEv?), and the unit is quarantined. The
+    # call's own result stands, with the fault in its notes.
+    async with rig(tmp_path) as r:
+        r.tap.rewrite = garble("*ESR?")
+        mark = len(r.received)
+        result = await r.run(lambda ctx: SimpleNamespace(notes=[]), writes=False)
+        assert r.received[mark:] == ["*ESR?"]
+        assert r.health is Health.QUARANTINED
+        assert any("'?GARBLED?'" in note for note in result.notes), result.notes
+        with pytest.raises(UnitUnavailable):
+            await r.run(lambda ctx: None, writes=False)
+        assert r.received[mark:] == ["*ESR?"]
+
+
+async def test_an_unreadable_event_queue_ends_all_io(tmp_path):
+    async with rig(tmp_path) as r:
+        r.tap.rewrite = garble("ALLEv?", reply=b"garbage\n")
+        mark = len(r.received)
+        result = await r.run(lambda ctx: SimpleNamespace(notes=[]), writes=False)
+        assert r.received[mark:] == ["*ESR?", "ALLEv?"]
+        assert r.health is Health.QUARANTINED
+        assert any("'garbage'" in note for note in result.notes), result.notes
+
+
+@pytest.mark.parametrize(
+    "malform",
+    [
+        lambda reply: b"not a WAVFrm frame\n",  # no preamble, no block
+        lambda reply: reply[:-11] + reply[-1:],  # the block cut short
+    ],
+    ids=["no-block", "short-block"],
+)
+async def test_a_malformed_transfer_ends_all_io(tmp_path, malform):
+    # A WAVFrm? reply in the wrong form: ambiguous I/O, so nothing follows it on
+    # the transport, the error read included, and the unit is quarantined.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.rewrite = lambda text: malform if text == "WAVFrm?" else None
+        with pytest.raises(AmbiguousIO, match="WAVFrm"):
+            await r.call("waveform_read", "CH1", width=1)
+        assert r.received[-1] == "WAVFrm?"
+        assert r.health is Health.QUARANTINED
+
+
+async def test_a_read_back_in_a_word_it_doesnt_know_is_only_not_read(tmp_path):
+    # The boundary: a status read-back that came whole, in a word the family
+    # doesn't know, is "not read", not ambiguous I/O. The scope stays in service,
+    # and the error read follows as usual.
+    async with rig(tmp_path) as r:
+        r.tap.rewrite = garble("ACQuire:STATE?")
+        assert await r.call("running") is None
+        assert r.received[-3:] == ["ACQuire:STATE?", "*ESR?", "ALLEv?"]
+        assert r.health is Health.OK
 
 
 # --- Recovery -------------------------------------------------------------------------

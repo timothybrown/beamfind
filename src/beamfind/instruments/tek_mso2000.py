@@ -15,8 +15,11 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
 - **Read-backs.** With headers off (``on_connect``), the scope answers
   the short form of each keyword where the manual gives one (bench: ``SAM``,
   ``RUNST``, ``EDG``, ``RIS``, ``NON``), switches as ``0`` or ``1`` and numbers in
-  NR3. A reply in none of the forms this module lists is "not read" (None, or
+  NR3. A read-back in none of the forms this module lists is "not read" (None, or
   ``"unknown"``), never a guess; a sentinel (9.9E37, 9.91E37) is not a reading.
+  A transfer (``WAVFrm?``) or an error read (``*ESR?``, ``ALLEv?``) in the wrong
+  form is instead a reply the driver can't parse: ``ctx.poison``, so nothing more
+  is sent on that connection and the unit is quarantined (Global Constraints).
 - **Record length.** ``HORizontal:RECOrdlength?`` reads the record the scope takes,
   which can be longer than the setting (bench: 125,000 for 100k and 1,250,000 for
   1M at 1 to 40 ms/div, but 100,000 at 10 us/div). ``Timebase`` carries both: the
@@ -329,6 +332,30 @@ def _nominal(actual: int) -> int:
     return actual
 
 
+# ALLEv?'s reply: code,"text" pairs, one after another, with a header first while
+# headers are on (the sim's ``:ALLE``). The text is taken as it comes, quotes inside
+# it doubled (IEEE 488.2) or not, so an ordinary event is always read.
+_ALLEV_HEADER = re.compile(r":?ALLE(?:V)?\s+", re.IGNORECASE)
+_EVENT_SPLIT = re.compile(r'(?<="),(?=-?\d+,")')
+_EVENT = re.compile(r'(-?\d+),"(.*)"', re.DOTALL)
+
+
+def parse_events(reply: str) -> list[tuple[int, str]] | None:
+    """ALLEv?'s reply as (code, text) pairs (Prog 2-67), or None for a reply in
+    no form the scope gives."""
+    text = reply.strip()
+    header = _ALLEV_HEADER.match(text)
+    if header is not None:
+        text = text[header.end() :]
+    events = []
+    for piece in _EVENT_SPLIT.split(text):
+        event = _EVENT.fullmatch(piece)
+        if event is None:
+            return None
+        events.append((int(event[1]), event[2].replace('""', '"')))
+    return events
+
+
 def split_transfer(reply: bytes) -> tuple[dict[str, str], bytes]:
     """``WAVFrm?``'s reply split into its 19 preamble fields (at ``;`` outside
     double quotes) and the definite-length block's data. ValueError, saying why,
@@ -529,24 +556,21 @@ class TekMSO2000Family(ScopeDriver):
     def read_errors(self, ctx: SequenceContext) -> list[str]:
         """``*ESR?`` (which moves the events it summarizes to the queue), then
         ``ALLEv?``, which reads and empties the queue as ``code,"text"`` pairs
-        (Prog 2-67, 2-147). Code 0 or 1 is no event. A reply in neither form is
-        reported as unreadable, never as no errors."""
-        found = []
-        esr = ctx.query("common.esr").strip()
-        if not _NR1.fullmatch(esr):
-            found.append(
-                f"the event status register couldn't be read: *ESR? read {esr!r}"
+        (Prog 2-67, 2-147), each given as ``"<code> <text>"``. Code 0 or 1 is no
+        event. A reply in neither form is never taken for no errors: it is a reply
+        the driver can't parse, so ``ctx.poison`` (Global Constraints): nothing
+        more is sent on the connection, ALLEv? after a bad ``*ESR?`` included."""
+        esr = ctx.query("common.esr")
+        if not _NR1.fullmatch(esr.strip()):
+            ctx.poison(f"*ESR? read {esr.strip()!r}, not the event register's number")
+        reply = ctx.query("events.all")
+        events = parse_events(reply)
+        if events is None:
+            ctx.poison(
+                f"ALLEv? read {reply.strip()!r}, not the event queue's"
+                ' code,"text" pairs'
             )
-        reply = ctx.query("events.all").strip()
-        pairs = re.findall(r'(-?\d+),"((?:[^"]|"")*)"(?:,|$)', reply)
-        joined = ",".join(f'{code},"{text}"' for code, text in pairs)
-        if not pairs or joined != reply:
-            return [*found, f"the event queue couldn't be read: ALLEv? read {reply!r}"]
-        return found + [
-            f"{code} {text.replace('""', '"')}"
-            for code, text in pairs
-            if int(code) not in (0, 1)
-        ]
+        return [f"{code} {text}" for code, text in events if code not in (0, 1)]
 
     def panel_lock_state(self, ctx: SequenceContext) -> PanelLock:
         return _word(ctx.query("lock"), _LOCKS) or "unknown"
@@ -992,28 +1016,31 @@ class TekMSO2000Family(ScopeDriver):
         with ctx.busy(BUSY_FACTOR * estimate, f"{ch} waveform transfer"):
             self._still_on(ctx, ch, n, "the transfer")
             reply = ctx.query_bytes("waveform")
-        # 6. Split and check.
+        # 6. Split and check. A reply in the wrong form (no block, a block of
+        # another length than it declares, a preamble that isn't numbers or
+        # disagrees with its own block) is one the driver can't parse: ambiguous
+        # I/O (Global Constraints), so nothing more is sent, the error read
+        # included. A well-formed one that isn't what was asked for is refused.
         try:
             preamble, codes = split_transfer(reply)
         except ValueError as e:
-            raise ToolError(
-                f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}",
-                unit=unit,
-                command="WAVFrm?",
-            ) from None
+            ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}")
         byt_nr = _count(preamble["BYT_NR"])
         nr_pt = _count(preamble["NR_PT"])
+        if byt_nr is None or nr_pt is None:
+            ctx.poison(
+                f"{ch}'s transfer has BYT_NR {preamble['BYT_NR']!r} and NR_PT"
+                f" {preamble['NR_PT']!r}, not numbers"
+            )
+        if nr_pt * byt_nr != len(codes):
+            ctx.poison(
+                f"{ch}'s transfer says {nr_pt} points of {byt_nr} bytes but carries"
+                f" {len(codes)} bytes"
+            )
         if byt_nr != width:
             raise ToolError(
-                f"{ch}'s transfer has {preamble['BYT_NR']} bytes a point, not the"
-                f" {width} bytes a point asked for",
-                unit=unit,
-                command="WAVFrm?",
-            )
-        if nr_pt is None or nr_pt * width != len(codes):
-            raise ToolError(
-                f"{ch}'s transfer says {preamble['NR_PT']} points of {width} bytes but"
-                f" carries {len(codes)} bytes",
+                f"{ch}'s transfer has {byt_nr} bytes a point, not the {width} bytes a"
+                " point asked for",
                 unit=unit,
                 command="WAVFrm?",
             )
