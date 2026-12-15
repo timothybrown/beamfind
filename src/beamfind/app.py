@@ -18,9 +18,12 @@ App is built once, before the first is accepted (Design 5.1).
   with None there are no drop-ins.
 - **start()** creates the state directory, the journal and the lease manager, reads
   the journal's incomplete intents (for bench_status), and opens the capture store.
-  Opening the store clears abandoned stages and the leftovers of an interrupted
-  prune; start-up prunes nothing, since the capture path prunes before each
-  capture. A store that can't open becomes a notice in bench_status. Start-up
+  Opening the store writes nothing (it only checks its folders' types), so a disk
+  that stalls writes can't hold up start-up and bench_safe with it: the store's
+  first stage clears abandoned stages, and its next prune clears what an
+  interrupted prune left in ``.trash``. Start-up prunes nothing, since the capture
+  path prunes before each capture. A store that can't open becomes a notice in
+  bench_status. Start-up
   builds the workers, lends each driver its services (``Driver.attach``: the
   leases, the stimulus stamps, the wall clock, the state directory and its
   worker's background schedule), starts the workers, freezes the registry and

@@ -1,11 +1,13 @@
 """Read saved scope captures through the in-process MCP server."""
 
 import builtins
+import errno
 import importlib
 import json
 import shutil
 import sys
 import threading
+from pathlib import Path
 
 import anyio
 import numpy as np
@@ -13,8 +15,21 @@ import pytest
 from conftest import FakeClock
 from mcp import Client
 from test_bench_tools import turn_on_ch1
-from test_server import connected, example, new_session, running, sim_on, text, wait_for
+from test_server import (
+    DRAIN_S,
+    WAIT_S,
+    connected,
+    example,
+    new_session,
+    open_connection,
+    running,
+    settle,
+    sim_on,
+    text,
+    wait_for,
+)
 
+from beamfind import stores
 from beamfind.app import App, SessionInfo
 from beamfind.config import BenchConfig
 from beamfind.scope.captures import CaptureStore
@@ -195,7 +210,7 @@ async def test_default_window_on_full_length_channel_stays_under_30000_character
     assert raw.structured_content["times_s"] == [time_s]
 
 
-async def test_app_start_keeps_expired_captures_and_clears_leftovers(tmp_path):
+async def test_app_start_keeps_expired_captures_and_leftovers(tmp_path):
     clock = FakeClock()
     root = tmp_path / "captures"
     store = CaptureStore(root, clock=clock.wall)
@@ -214,12 +229,105 @@ async def test_app_start_keeps_expired_captures_and_clears_leftovers(tmp_path):
 
     app = App(BenchConfig(units={}, state_dir=tmp_path), wall=clock.wall)
     async with running(app):
-        assert not abandoned.exists()
-        assert not retired.exists()
+        # Opening the store writes nothing: the first stage clears the stages
+        # and the next prune the trash.
+        assert abandoned.is_dir()
+        assert retired.is_dir()
         # Give a prune running beside start-up, if there were one, time to act.
         await anyio.sleep(0.2)
         assert [record.id for record in app.capture_store.list()] == [expired.id]
     assert (root / expired.id).is_dir()
+    assert abandoned.is_dir()
+    assert retired.is_dir()
+
+
+async def test_app_start_creates_no_capture_folder(tmp_path):
+    app = App(BenchConfig(units={}, state_dir=tmp_path), wall=FakeClock().wall)
+    async with running(app):
+        assert app.capture_store is not None
+        assert app.capture_store.list() == []
+    assert not (tmp_path / "captures").exists()
+
+
+async def test_stalled_store_writes_do_not_hold_up_start_or_bench_safe(
+    tmp_path, monkeypatch
+):
+    clock = FakeClock()
+    sim = sim_on(clock)
+    root = tmp_path / "captures"
+    published = save(
+        CaptureStore(root, clock=clock.wall), clock, np.array([2, 4], dtype=np.int8)
+    )
+    abandoned = root / ".staging" / "c-20261214-000000-abcd"
+    abandoned.mkdir()
+    (abandoned / "CH1.bin").write_bytes(b"\x01")
+    retired = root / ".trash" / "interrupted"
+    retired.mkdir(parents=True)
+    (retired / "CH1.bin").write_bytes(b"\x01")
+
+    # A disk that serves reads but stalls writes, under the capture folder only:
+    # the journal and the leases share the module-level functions patched here.
+    release = threading.Event()
+    stalled = []
+
+    def stalling(name, real, applies=lambda *args: True):
+        def blocked(*args, **kwargs):
+            if applies(*args):
+                stalled.append(name)
+                if not release.wait(2):
+                    raise OSError(errno.EIO, f"stalled {name}")
+            return real(*args, **kwargs)
+
+        return blocked
+
+    def under_root(path, *_):
+        path = Path(path)
+        return path == root or root in path.parents
+
+    monkeypatch.setattr(
+        Path, "mkdir", stalling("mkdir", Path.mkdir, applies=under_root)
+    )
+    monkeypatch.setattr(
+        shutil, "rmtree", stalling("rmtree", shutil.rmtree, applies=under_root)
+    )
+    monkeypatch.setattr(
+        stores, "_sync_directory", stalling("sync", stores._sync_directory)
+    )
+    app = App(
+        example(tmp_path),
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        wall=clock.wall,
+        sleep=clock.sleep,
+    )
+    session = new_session()
+    try:
+        with anyio.fail_after(1.5):
+            await app.start()
+        await open_connection(app, session)
+        async with connected(app, "legacy", session) as client:
+            await turn_on_ch1(client)
+            assert sim.live() == {"CH1"}
+            safe = await client.call_tool("bench_safe", {})
+            assert not safe.is_error, text(safe)
+            assert safe.structured_content["all_off"] is True
+            assert not sim.live()
+            listed = await client.call_tool("capture_list", {})
+            assert not listed.is_error, text(listed)
+            ids = [entry["id"] for entry in listed.structured_content["captures"]]
+            assert ids == [published.id]
+        assert stalled == []
+        assert abandoned.is_dir()
+        assert retired.is_dir()
+    finally:
+        release.set()
+        with anyio.move_on_after(WAIT_S):
+            await settle(app)
+        await anyio.to_thread.run_sync(
+            app.leases.connection_closed, session.token, session.connection_id
+        )
+        assert await app.stop(DRAIN_S)
 
 
 async def test_capture_store_startup_failure_leaves_bench_safe_available(tmp_path):
@@ -340,7 +448,7 @@ async def test_list_keeps_healthy_captures_when_one_manifest_is_unreadable(
 async def test_list_reports_unavailable_capture_root(bench, root_is_file):
     app, _, client = bench
     root = app.capture_store.root
-    shutil.rmtree(root)
+    assert not root.exists()
     if root_is_file:
         root.touch()
     result = await client.call_tool("capture_list", {})

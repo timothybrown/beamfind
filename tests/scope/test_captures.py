@@ -178,7 +178,7 @@ def test_published_context_leaves_a_new_stage_intact(tmp_path, monkeypatch):
         assert staging.is_dir()
 
 
-def test_unpublished_staging_never_listed_and_cleaned_at_start(tmp_path):
+def test_unpublished_staging_never_listed_and_cleared_by_the_first_stage(tmp_path):
     clock = FakeClock()
     root = tmp_path / "captures"
     store = CaptureStore(root, clock=clock.wall)
@@ -196,9 +196,57 @@ def test_unpublished_staging_never_listed_and_cleaned_at_start(tmp_path):
     unrelated.mkdir(parents=True)
     assert [item.id for item in store.list()] == [record.id]
     restarted = CaptureStore(root, clock=clock.wall)
-    assert not abandoned.exists()
-    assert unrelated.is_dir()
+    # Opening writes nothing: the leftover stays until the first stage.
+    assert abandoned.is_dir()
     assert restarted.list() == [record]
+    with restarted.stage() as first:
+        assert not abandoned.exists()
+        add_channel(first)
+        # A second stage, made while the first is open, doesn't clear it.
+        with restarted.stage() as second:
+            assert first._staging.path.is_dir()
+            add_channel(second)
+        assert first._staging.path.is_dir()
+        published = publish(first, clock)
+    assert unrelated.is_dir()
+    assert {item.id for item in restarted.list()} == {record.id, published.id}
+
+
+def test_opening_writes_nothing_and_the_first_stage_makes_the_folders(tmp_path):
+    clock = FakeClock()
+    root = tmp_path / "state" / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+    assert not root.parent.exists()
+    assert store.list() == []
+    assert store.prune() == []
+    # The capture path checks space before it stages: a missing root is
+    # measured at its nearest existing parent.
+    store.check_space(0)
+    with pytest.raises(CaptureRefused, match="free"):
+        store.check_space(2**62)
+    assert not root.parent.exists()
+    with store.stage() as stage:
+        add_channel(stage)
+        record = publish(stage, clock)
+    assert (root / ".staging").is_dir()
+    assert store.list() == [record]
+
+
+@pytest.mark.parametrize("entry", ["root", ".staging", ".trash"])
+@pytest.mark.parametrize("kind", ["symlink", "file"])
+def test_open_refuses_a_root_or_hidden_folder_that_is_not_a_real_directory(
+    tmp_path, entry, kind
+):
+    root = tmp_path / "captures"
+    path = root if entry == "root" else root / entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "symlink":
+        (tmp_path / "elsewhere").mkdir()
+        path.symlink_to(tmp_path / "elsewhere")
+    else:
+        path.touch()
+    with pytest.raises(CaptureRefused, match="real directory"):
+        CaptureStore(root, clock=FakeClock().wall)
 
 
 def test_check_space_refuses_with_numbers(tmp_path, monkeypatch):
@@ -279,7 +327,7 @@ def test_prune_ignores_over_budget_backups_and_expired_kept_copies(tmp_path):
     assert backup.is_dir()
 
 
-def test_interrupted_prune_hides_record_and_reopening_cleans_trash(
+def test_interrupted_prune_hides_record_and_the_next_prune_cleans_trash(
     tmp_path, monkeypatch
 ):
     clock = FakeClock()
@@ -302,7 +350,7 @@ def test_interrupted_prune_hides_record_and_reopening_cleans_trash(
     [leftover] = (root / ".trash").iterdir()
     assert (leftover / "manifest.json").is_file()
 
-    # Opening the store finishes the deletion, as the next prune would.
+    # Opening the store leaves the trash; the next prune finishes the deletion.
     stray = root / ".trash" / "stray-file"
     stray.write_bytes(b"\x01")
     target = tmp_path / "outside"
@@ -311,9 +359,13 @@ def test_interrupted_prune_hides_record_and_reopening_cleans_trash(
     link = root / ".trash" / "link"
     link.symlink_to(target)
     reopened = CaptureStore(root, clock=clock.wall)
-    assert not leftover.exists()
+    assert leftover.is_dir()
     assert reopened.list() == []
+    with reopened.stage() as stage:
+        add_channel(stage)
+    assert leftover.is_dir()
     assert reopened.prune() == []
+    assert not leftover.exists()
     assert stray.is_file()
     assert link.is_symlink()
     assert (target / "kept").is_file()
@@ -328,15 +380,6 @@ def test_next_prune_cleans_trash_without_reopening(tmp_path):
     (leftover / "CH1.bin").write_bytes(b"\x01")
     assert store.prune() == []
     assert not leftover.exists()
-
-
-def test_open_refuses_a_symlinked_trash(tmp_path):
-    root = tmp_path / "captures"
-    root.mkdir()
-    (tmp_path / "elsewhere").mkdir()
-    (root / ".trash").symlink_to(tmp_path / "elsewhere")
-    with pytest.raises(CaptureRefused, match="trash"):
-        CaptureStore(root, clock=FakeClock().wall)
 
 
 def test_prune_retires_expired_and_over_budget_captures_and_logs_each(tmp_path, caplog):

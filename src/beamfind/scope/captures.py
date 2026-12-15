@@ -5,6 +5,7 @@ import logging
 import re
 import secrets
 import shutil
+import stat
 import threading
 import time
 from collections import Counter
@@ -34,6 +35,7 @@ log = logging.getLogger(__name__)
 
 _CAPTURE_ID = re.compile(r"c-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
 _STAGING = ".staging"
+_TRASH = ".trash"
 
 
 class CaptureRefused(StoreRefused):
@@ -84,6 +86,18 @@ def _decode_manifest(capture_id: str, data: bytes) -> CaptureRecord:
     except (OSError, ValueError, OverflowError) as error:
         raise ValueError("capture timestamp is outside the supported range") from error
     return record
+
+
+def _real_directory(path: Path, what: str) -> bool:
+    """Whether ``path`` exists, read with ``lstat``; refuse anything there but a
+    real directory."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(mode):
+        raise CaptureRefused(f"{what} must be a real directory")
+    return True
 
 
 class CaptureStaging:
@@ -161,9 +175,15 @@ class CaptureStaging:
 class CaptureStore:
     """Published captures and their retention policy, shared by the app's threads.
 
-    Opening the store clears abandoned stages and finishes deleting what an
-    interrupted prune left in ``.trash``. It prunes nothing: the capture path
-    (Task 21) calls ``prune`` before ``check_space``, on the capture limiter.
+    Opening the store writes nothing, so a disk that stalls writes can't hold
+    up start-up: it only checks, with ``lstat``, that the root, ``.staging`` and
+    ``.trash`` are real directories where they exist, and a missing root lists
+    as empty. The first ``stage()`` makes the folders and clears the stages an
+    earlier process abandoned, once, before it makes its own; a stage this
+    store made is never cleared. ``prune`` first finishes deleting what an
+    interrupted prune left in ``.trash``; nothing else clears it. Opening
+    prunes nothing: the capture path (Task 21) calls ``prune`` before
+    ``check_space``, on the capture limiter.
 
     The pin callback runs under the store lock. It must avoid locks that a
     thread calling publish or prune might hold.
@@ -188,30 +208,40 @@ class CaptureStore:
         self._lock = threading.Lock()
         self._prune_lock = threading.Lock()
         self._readers: Counter[str] = Counter()
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        staging = root / _STAGING
-        if staging.is_symlink():
-            raise CaptureRefused(
-                "the capture staging directory must be a real directory"
-            )
-        staging.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._stages_cleared = False
+        if _real_directory(root, "the capture directory"):
+            _real_directory(root / _STAGING, "the capture staging directory")
+            _real_directory(root / _TRASH, "the capture trash directory")
+
+    def _clear_abandoned_stages(self) -> None:
+        """Make the folders and remove stages an earlier process left. Runs
+        under the store lock, before this store's first stage."""
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _real_directory(self.root, "the capture directory")
+        staging = self.root / _STAGING
+        if not _real_directory(staging, "the capture staging directory"):
+            staging.mkdir(mode=0o700)
         for child in staging.iterdir():
             if not child.is_symlink() and child.is_dir():
                 shutil.rmtree(child)
-        try:
-            clean_trash(root)
-        except StoreRefused as error:
-            raise CaptureRefused(str(error)) from error
+        self._stages_cleared = True
 
     def check_space(self, expected_bytes: int) -> None:
+        """Refuse unless the disk holds ``expected_bytes`` and the margin. Before
+        the first stage makes the root, measure its nearest existing parent."""
+        measured = self.root
+        while not measured.exists() and measured.parent != measured:
+            measured = measured.parent
         try:
-            free_space_check(self.root, expected_bytes, self._margin_bytes)
+            free_space_check(measured, expected_bytes, self._margin_bytes)
         except StoreRefused as error:
             raise CaptureRefused(str(error)) from error
 
     def stage(self) -> CaptureStaging:
         stamp = datetime.fromtimestamp(self._clock(), UTC).strftime("%Y%m%d-%H%M%S")
         with self._lock:
+            if not self._stages_cleared:
+                self._clear_abandoned_stages()
             for _ in range(256):
                 capture_id = f"c-{stamp}-{secrets.token_hex(2)}"
                 if (self.root / capture_id).exists():
@@ -311,12 +341,16 @@ class CaptureStore:
         """Retire expired captures, then the oldest until the total fits the
         budget, skipping any open or pinned; return the retired IDs.
 
-        Only capture-ID folders count or go. Each is renamed into ``.trash``
-        under the store lock, logged, synced and deleted. Calls are serialised.
+        It first finishes deleting what an interrupted prune left in
+        ``.trash``. Only capture-ID folders count or go. Each is renamed into
+        ``.trash`` under the store lock, logged, synced and deleted. Calls are
+        serialised. A missing root has nothing to prune.
         The capture path (Task 21) calls this before ``check_space``, on the
         capture limiter, never on an instrument worker or the event loop.
         """
         with self._prune_lock:
+            if not _real_directory(self.root, "the capture directory"):
+                return []
             clean_trash(self.root)
             with self._lock:
                 readers = set(self._readers)
