@@ -1,0 +1,932 @@
+"""The scope equipment class layer: ``ScopeDriver``, its model rows, capabilities,
+hooks and types, and the services the App lends every driver (``Driver.attach``).
+
+``ScopeDriver`` has no model, so the loader never loads it alone; a family
+subclasses it, names its model and implements the hooks. The class checks the
+family with ``check_driver``, so a family that would clear the scope, or trust a
+stop it can't tell from a finished Single, never loads."""
+
+import dataclasses
+import math
+import threading
+from collections.abc import Callable
+from typing import Any, Literal, get_args
+
+import pytest
+import test_server as srv
+from conftest import FakeClock, make_unit_config
+
+from beamfind.app import App
+from beamfind.config import ConfigError, UnitConfig
+from beamfind.instruments import loader
+from beamfind.instruments.base import Driver, DriverServices, ModelRow, check_driver
+from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.scope import driver as scope_driver
+from beamfind.scope.driver import (
+    ScopeCapabilities,
+    ScopeDriver,
+    ScopeModelRow,
+    Unsupported,
+)
+from beamfind.scope.types import (
+    AcquisitionChange,
+    AcquisitionSettings,
+    ChannelChange,
+    ChannelSettings,
+    LearnCheck,
+    RawWaveform,
+    ScreenImage,
+    Timebase,
+    TimebaseChange,
+    TriggerChange,
+    TriggerSettings,
+    TriggerState,
+)
+from beamfind.scope.waveform import Waveform
+from beamfind.transports.base import AmbiguousIO
+from beamfind.transports.usbtmc import StbMode
+from beamfind.workers import UnitState
+
+ROW = ScopeModelRow(
+    "ACME",
+    "SCOPE4",
+    "1234",
+    True,
+    frozenset({"1.0"}),
+    analog_channels=4,
+    bandwidth_hz=100e6,
+    record_lengths=(1_000, 10_000),
+    seconds_per_div=(1e-9, 10.0),
+)
+# Every flag set the way a Tek-like family sets it: every optional hook present.
+CAPABILITIES = ScopeCapabilities(
+    clear_safe_when_busy=False,
+    header_mode="off_command",
+    error_model="queue",
+    single_style="stopafter_sequence",
+    done_check="acq_state",
+    acq_counter=True,
+    counter_resets_on_single=True,
+    force_needs_ready=True,
+    preamble_kind="tek_wfmoutpre",
+    probe_convention="gain",
+    record_length_actual_differs=True,
+    max_points_per_read=None,
+    panel_lock="query_and_release",
+    sentinels={9.9e37: "infinite", 9.91e37: "not a number"},
+    offset_ranges=((0.2, 1.0), (math.inf, 25.0)),
+    average_counts=(2, 4, 8, 16),
+    bw_limits=("20mhz", "full"),
+    supports_setups=True,
+    supports_screenshots=True,
+)
+# Every optional hook's flag off.
+BARE = dataclasses.replace(
+    CAPABILITIES,
+    error_model="none",
+    panel_lock="unknown",
+    acq_counter=False,
+    counter_resets_on_single=False,
+    done_check="trigger_status",
+    supports_setups=False,
+    supports_screenshots=False,
+)
+OPTIONAL = (
+    "read_errors",
+    "panel_release",
+    "acquisition_counter",
+    "record_triggered",
+    "setup_text",
+    "learn_check",
+    "setup_send",
+    "screen_image",
+)
+PNG = b"\x89PNG\r\n\x1a\n" + b"rest"
+
+
+def scope_unit(**overrides) -> UnitConfig:
+    """A scope unit on the test family: no limits (a scope has no outputs)."""
+    fields = {
+        "name": "scope",
+        "driver": "mini_scope",
+        "usb_serial": "C000000",
+        "instrument_serial": "C000000",
+        "limits": {},
+        "wiring": {},
+    } | overrides
+    return make_unit_config(**fields)
+
+
+class MiniScope(ScopeDriver):
+    """A family for these tests: every required hook, each optional one, plain
+    values, no I/O."""
+
+    model = "mini_scope"
+    models = (ROW,)
+    vid = "abcd"
+    catalog_file = "tek_mso2000.json"
+    family_label = "ACME scope"
+    checked_text = "a SCOPE4 on firmware 1.0"
+    untested_sentence = "It should work."
+    capabilities = CAPABILITIES
+
+    def panel_lock_state(self, ctx) -> Literal["locked", "unlocked", "unknown"]:
+        return "unlocked"
+
+    def channel_get(self, ctx, ch: str) -> ChannelSettings:
+        return ChannelSettings(enabled=True)
+
+    def channel_set(self, ctx, ch: str, change: ChannelChange) -> ChannelSettings:
+        return ChannelSettings(enabled=change.enabled)
+
+    def probe_ratio_settable(self, ctx, ch: str) -> bool:
+        return True
+
+    def timebase_get(self, ctx) -> Timebase:
+        return Timebase()
+
+    def timebase_set(self, ctx, change: TimebaseChange) -> Timebase:
+        return Timebase()
+
+    def trigger_get(self, ctx) -> TriggerSettings:
+        return TriggerSettings()
+
+    def trigger_set(self, ctx, change: TriggerChange) -> TriggerSettings:
+        return TriggerSettings()
+
+    def trigger_state(self, ctx) -> TriggerState:
+        return "ready"
+
+    def force_trigger(self, ctx) -> None:
+        pass
+
+    def acquisition_get(self, ctx) -> AcquisitionSettings:
+        return AcquisitionSettings()
+
+    def acquisition_set(self, ctx, change: AcquisitionChange) -> AcquisitionSettings:
+        return AcquisitionSettings()
+
+    def run(self, ctx) -> None:
+        pass
+
+    def stop(self, ctx) -> None:
+        pass
+
+    def arm_single(self, ctx) -> None:
+        pass
+
+    def running(self, ctx) -> bool | None:
+        return False
+
+    def stop_after(self, ctx) -> Literal["sequence", "runstop"] | None:
+        return "sequence"
+
+    def channel_on(self, ctx, ch: str) -> bool:
+        return True
+
+    def waveform_read(self, ctx, ch: str, *, width: Literal[1, 2]) -> RawWaveform:
+        return RawWaveform(ch, {}, b"", width, None)
+
+    def to_waveform(self, raw: RawWaveform) -> Waveform:
+        raise NotImplementedError
+
+    def outputs_inventory(self) -> list[str]:
+        return ["PROBE COMP"]
+
+    # The optional hooks, each with its flag on in CAPABILITIES.
+
+    def read_errors(self, ctx) -> list[str]:
+        return []
+
+    def panel_release(self, ctx) -> None:
+        pass
+
+    def acquisition_counter(self, ctx) -> int | None:
+        return 1
+
+    def setup_text(self, ctx) -> str:
+        return "SETUP"
+
+    def learn_check(self, text: str) -> LearnCheck:
+        return LearnCheck(True, None, text, None)
+
+    def setup_send(self, ctx, body: str) -> None:
+        pass
+
+    def screen_image(self, ctx) -> ScreenImage:
+        return ScreenImage(PNG, {}, True)
+
+
+def bare_family() -> type[MiniScope]:
+    """MiniScope with every optional flag off and none of the optional hooks but
+    record_triggered, which a family without a counter needs."""
+    # Built whole, since an abstract class's missing hooks are fixed when it is made.
+    namespace: dict[str, Any] = {
+        name: value
+        for name, value in vars(MiniScope).items()
+        if not name.startswith("__") and name not in OPTIONAL
+    }
+    namespace |= {
+        "model": "bare_scope",
+        "capabilities": BARE,
+        "record_triggered": lambda self, ctx: True,
+    }
+    return type("BareScope", (ScopeDriver,), namespace)
+
+
+def family(**changes) -> type[MiniScope]:
+    """MiniScope with its capabilities changed."""
+    return type(
+        "Changed",
+        (MiniScope,),
+        {"capabilities": dataclasses.replace(CAPABILITIES, **changes)},
+    )
+
+
+class Ctx:
+    """Stands in for a SequenceContext: ``poison`` records its reason and raises
+    AmbiguousIO, as the real one does."""
+
+    def __init__(self) -> None:
+        self.unit = UnitState("scope")
+        self.poisoned: list[str] = []
+
+    def poison(self, reason: str):
+        self.poisoned.append(reason)
+        raise AmbiguousIO("read", "TRIGGER:STATE?", reason)
+
+
+# The class alone
+
+
+def test_scope_driver_is_not_loadable_alone(tmp_path):
+    assert not hasattr(ScopeDriver, "model")
+    assert ScopeDriver not in loader.load_drivers(None).values()
+    # Its own module defines no driver.
+    with pytest.raises(ConfigError, match="defines no driver"):
+        loader._drivers_in(scope_driver, "beamfind.scope.driver")
+    # Nor does a drop-in that only imports it, or subclasses it without a model.
+    (tmp_path / "half.py").write_text(
+        "from beamfind.scope.driver import ScopeDriver\n"
+        "class Half(ScopeDriver):\n"
+        "    pass\n"
+    )
+    with pytest.raises(ConfigError, match="defines no driver"):
+        loader.load_drivers(tmp_path)
+    # Checking or building it alone is refused: it names no model.
+    with pytest.raises(TypeError, match="model"):
+        check_driver(ScopeDriver)
+    with pytest.raises(TypeError):
+        ScopeDriver(scope_unit())
+    # A family that names its model and implements the hooks loads and builds.
+    check_driver(MiniScope)
+    built = MiniScope(scope_unit())
+    assert built.unit.name == "scope"
+
+
+def test_scope_driver_has_no_outputs_and_ends_quarantine_by_reenumeration():
+    assert ScopeDriver.output_bearing is False
+    assert ScopeDriver.quarantine_exit == "reenumeration"
+    assert MiniScope.output_bearing is False
+    assert MiniScope.quarantine_exit == "reenumeration"
+    # A scope family can't take outputs on under the class's re-enumeration exit.
+    with pytest.raises(TypeError, match="output-bearing"):
+        check_driver(type("Outputs", (MiniScope,), {"output_bearing": True}))
+
+
+def test_class_refuses_clear_safe_when_busy():
+    """The class never clears a scope (Global Constraints): a family whose
+    capabilities say a clear is safe while busy is refused at check_driver, and so
+    is one that would poll the status byte (READ_STB is a class control request
+    too)."""
+    clears = family(clear_safe_when_busy=True)
+    with pytest.raises(TypeError, match="clear_safe_when_busy"):
+        check_driver(clears)
+    with pytest.raises(TypeError, match="clear_safe_when_busy"):
+        clears(scope_unit())
+    polls = type("Polls", (MiniScope,), {"stb_mode": StbMode.POLL})
+    with pytest.raises(TypeError, match="stb_mode"):
+        check_driver(polls)
+
+
+def test_a_familys_own_check_class_cannot_skip_the_classs_rules():
+    """check_driver runs every layer's own check_class, so a family that defines
+    its own, without calling the class's, still meets the class's rules."""
+
+    class Lax(MiniScope):
+        capabilities = dataclasses.replace(CAPABILITIES, clear_safe_when_busy=True)
+
+        @classmethod
+        def check_class(cls) -> None:
+            pass
+
+    with pytest.raises(TypeError, match="clear_safe_when_busy"):
+        check_driver(Lax)
+
+    class Strict(MiniScope):
+        @classmethod
+        def check_class(cls) -> None:
+            raise TypeError("Strict's own rule")
+
+    with pytest.raises(TypeError, match="Strict's own rule"):
+        check_driver(Strict)
+
+
+def test_absent_counter_requires_trigger_status_done_check():
+    """Without an acquisition counter a finished Single shows only in the trigger
+    status, so the done check must be that; and since a stop at the panel looks the
+    same, the family must also say whether the record held came from a trigger."""
+    with pytest.raises(TypeError, match="done_check"):
+        check_driver(family(acq_counter=False, counter_resets_on_single=False))
+    without_trigger_check = family(
+        acq_counter=False, counter_resets_on_single=False, done_check="trigger_status"
+    )
+    with pytest.raises(TypeError, match="record_triggered"):
+        check_driver(without_trigger_check)
+    check_driver(
+        type(
+            "TellsTriggered",
+            (without_trigger_check,),
+            {"record_triggered": lambda self, ctx: None},
+        )
+    )
+    # With a counter, either done check passes.
+    check_driver(family(done_check="trigger_status", acq_counter=True))
+    check_driver(bare_family())
+
+
+def test_capabilities_must_be_given_and_be_scope_capabilities():
+    missing = type("NoCaps", (ScopeDriver,), dict(vars(MiniScope)))
+    del missing.capabilities
+    with pytest.raises(TypeError, match="capabilities"):
+        check_driver(missing)
+    with pytest.raises(TypeError, match="capabilities"):
+        check_driver(type("Dict", (MiniScope,), {"capabilities": {"acq_counter": 1}}))
+
+
+def test_rows_must_be_scope_rows():
+    row = ModelRow("ACME", "SCOPE4", "1234", True, frozenset({"1.0"}))
+    with pytest.raises(TypeError, match="ScopeModelRow"):
+        check_driver(type("Plain", (MiniScope,), {"models": (row,)}))
+    second = dataclasses.replace(
+        ROW, idn_model="SCOPE2", analog_channels=2, bench_checked=frozenset()
+    )
+    check_driver(type("Two", (MiniScope,), {"models": (ROW, second)}))
+
+
+def test_required_hooks_are_abstract():
+    """A family that leaves a required hook out never loads, and names it."""
+    for hook in ("channel_get", "waveform_read", "outputs_inventory", "running"):
+        namespace = {k: v for k, v in vars(MiniScope).items() if k != hook}
+        missing = type("Missing", (ScopeDriver,), namespace)
+        with pytest.raises(TypeError, match=hook):
+            check_driver(missing)
+        with pytest.raises(TypeError):
+            missing(scope_unit())
+
+
+@pytest.mark.parametrize(
+    ("hook", "body"),
+    [
+        ("channel_get", "async def channel_get(self, ctx, ch): pass"),
+        ("channel_get", "def channel_get(self, ctx): pass"),
+        ("channel_set", "def channel_set(self, ctx, ch): pass"),
+        ("running", "def running(self, ctx):\n    yield None"),
+        ("waveform_read", "def waveform_read(self, ctx, ch): pass"),
+        ("to_waveform", "def to_waveform(self, ctx, raw): pass"),
+        ("learn_check", "def learn_check(self, ctx, text): pass"),
+        ("outputs_inventory", "def outputs_inventory(self, ctx): pass"),
+        ("trigger_state", "trigger_state = staticmethod(lambda ctx: 'ready')"),
+        ("read_errors", "read_errors = []"),
+    ],
+    ids=[
+        "async",
+        "no channel",
+        "no change",
+        "generator",
+        "no width",
+        "a context it doesn't take",
+        "learn_check with a context",
+        "outputs_inventory with a context",
+        "staticmethod",
+        "not callable",
+    ],
+)
+def test_scope_hooks_are_plain_sync_methods_with_their_signatures(hook, body):
+    namespace: dict[str, Any] = {}
+    exec(body, namespace)  # noqa: S102 - test fixtures
+    bad = type("Bad", (MiniScope,), {hook: namespace[hook]})
+    with pytest.raises(TypeError, match=hook):
+        check_driver(bad)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "attach",
+        "supports",
+        "poll_running",
+        "poll_trigger_state",
+        "poll_acquisition_counter",
+        "before_first_write",
+    ],
+)
+def test_a_family_does_not_override_the_class_layer(method):
+    def override(self, *args, **kwargs):
+        return None
+
+    replacement = classmethod(override) if method == "supports" else override
+    bad = type("Bad", (MiniScope,), {method: replacement})
+    with pytest.raises(TypeError, match=method):
+        check_driver(bad)
+
+
+def test_a_family_does_not_override_the_services_property():
+    def override(self):
+        return None
+
+    with pytest.raises(TypeError, match="services"):
+        check_driver(type("Bad", (MiniScope,), {"services": property(override)}))
+
+
+# Optional hooks
+
+
+def test_optional_hook_default_raises_unsupported():
+    bare = bare_family()
+    check_driver(bare)
+    built = bare(scope_unit(driver="bare_scope"))
+    ctx = Ctx()
+    calls: list[Callable[[], object]] = [
+        lambda: built.read_errors(ctx),
+        lambda: built.panel_release(ctx),
+        lambda: built.acquisition_counter(ctx),
+        lambda: built.setup_text(ctx),
+        lambda: built.learn_check("SETUP"),
+        lambda: built.setup_send(ctx, "SETUP"),
+        lambda: built.screen_image(ctx),
+    ]
+    for call in calls:
+        with pytest.raises(Unsupported):
+            call()
+    assert ctx.poisoned == []
+    # Each optional hook's flag says it is absent; the class checks the flag and
+    # never calls an absent hook.
+    for hook in OPTIONAL:
+        expected = hook == "record_triggered"
+        assert bare.supports(hook) is expected, hook
+    # The full family has each but record_triggered (it has a counter), and that
+    # default raises Unsupported too.
+    for hook in OPTIONAL:
+        assert MiniScope.supports(hook) is (hook != "record_triggered"), hook
+    with pytest.raises(Unsupported):
+        MiniScope(scope_unit()).record_triggered(ctx)
+    # Every required hook is supported; a name that is no hook is a mistake.
+    assert MiniScope.supports("channel_get") and bare.supports("waveform_read")
+    with pytest.raises(ValueError, match="no_such_hook"):
+        MiniScope.supports("no_such_hook")
+
+
+def test_the_counter_poll_never_calls_an_absent_hook():
+    called: list[str] = []
+
+    def counter(self, ctx):
+        called.append("acquisition_counter")
+        return 1
+
+    bare = type("Counting", (bare_family(),), {"acquisition_counter": counter})
+    with pytest.raises(Unsupported):
+        bare(scope_unit(driver="bare_scope")).poll_acquisition_counter(Ctx())
+    assert called == []
+
+
+# The wait path (Tasks 21 and 23): a reply in no known form is ambiguous I/O
+
+
+@pytest.mark.parametrize(
+    ("hook", "value", "poll"),
+    [
+        ("running", None, "poll_running"),
+        ("running", "1", "poll_running"),
+        ("trigger_state", "unknown", "poll_trigger_state"),
+        ("trigger_state", "READY", "poll_trigger_state"),
+        ("acquisition_counter", None, "poll_acquisition_counter"),
+        ("acquisition_counter", -1, "poll_acquisition_counter"),
+        ("acquisition_counter", True, "poll_acquisition_counter"),
+    ],
+)
+def test_a_wait_poll_poisons_on_a_reply_in_no_known_form(hook, value, poll):
+    odd = type("Odd", (MiniScope,), {hook: lambda self, ctx: value})
+    ctx = Ctx()
+    with pytest.raises(AmbiguousIO):
+        getattr(odd(scope_unit()), poll)(ctx)
+    assert len(ctx.poisoned) == 1
+    assert "scope" in ctx.poisoned[0]
+
+
+def test_a_wait_poll_passes_known_replies_through():
+    ctx = Ctx()
+    built = MiniScope(scope_unit())
+    assert built.poll_running(ctx) is False
+    assert built.poll_trigger_state(ctx) == "ready"
+    assert built.poll_acquisition_counter(ctx) == 1
+    for state in get_args(TriggerState):
+        if state == "unknown":
+            continue
+        reads = type("Reads", (MiniScope,), {"trigger_state": lambda s, c, v=state: v})
+        assert reads(scope_unit()).poll_trigger_state(ctx) == state
+    assert ctx.poisoned == []
+    # Outside a wait the hooks' own answers stand: "not read" is no fault there.
+    odd = type("Odd", (MiniScope,), {"running": lambda self, ctx: None})
+    assert odd(scope_unit()).running(ctx) is None
+    assert ctx.poisoned == []
+
+
+# The services
+
+
+def services_for(tmp_path) -> DriverServices:
+    return DriverServices(
+        wall=lambda: 1.0,
+        state_dir=tmp_path,
+        holds_lease=lambda unit, session: False,
+        lease_epoch=lambda unit: 0,
+        stimulus_snapshot=lambda session, unit, since_wall: ([], None),
+        last_write_elsewhere=lambda session, unit, since_wall: None,
+        running_elsewhere=lambda session, unit: [],
+        schedule_background=lambda *args, **kwargs: None,
+        cancel_background=lambda key: None,
+        background_scheduled=lambda key: False,
+    )
+
+
+def test_a_scope_driver_has_no_services_until_attached(tmp_path):
+    built = MiniScope(scope_unit())
+    with pytest.raises(RuntimeError, match="attach"):
+        built.services  # noqa: B018 - the property refuses
+    services = services_for(tmp_path)
+    built.attach(services)
+    assert built.services is services
+    # Once only: a second attach would swap what the driver relies on.
+    with pytest.raises(RuntimeError, match="once"):
+        built.attach(services_for(tmp_path))
+    with pytest.raises(TypeError):
+        MiniScope(scope_unit()).attach({"wall": None})
+
+
+def test_driver_services_are_checked(tmp_path):
+    services = services_for(tmp_path)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        services.wall = lambda: 2.0  # type: ignore[misc]
+    with pytest.raises(TypeError, match="holds_lease"):
+        dataclasses.replace(services, holds_lease=None)
+    with pytest.raises(TypeError, match="state_dir"):
+        dataclasses.replace(services, state_dir=str(tmp_path))
+    # The base driver's attach takes them and does nothing.
+    assert Driver.attach(Keithley2230.__new__(Keithley2230), services) is None
+
+
+class Attached2230(Keithley2230):
+    """The 2230's driver, recording when the App attaches its services and when the
+    worker first calls one of its hooks."""
+
+    def __init__(self, unit: UnitConfig, **kwargs: Any) -> None:
+        super().__init__(unit, **kwargs)
+        self.events: list[tuple] = []
+        self.thread_at_attach: threading.Thread | None = None
+
+    def attach(self, services: DriverServices) -> None:
+        self.events.append(("attach", services))
+        self.thread_at_attach = threading.current_thread()
+
+    def identify(self, ctx):
+        self.events.append(("identify",))
+        return super().identify(ctx)
+
+
+class CannotAttach(Keithley2230):
+    def attach(self, services: DriverServices) -> None:
+        raise RuntimeError("the attach broke")
+
+
+@pytest.mark.anyio
+async def test_app_attaches_services_before_any_tool(tmp_path, monkeypatch, clock):
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers", lambda drivers_dir: {"keithley2230": Attached2230}
+    )
+    config = srv.example(tmp_path)
+    app = App(
+        config,
+        simulate=True,
+        sims={"supply": srv.sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    driver = app.drivers["supply"]
+    assert isinstance(driver, Attached2230)
+    # Building the App (beamfindd --check) attaches nothing: no state, no worker.
+    assert driver.events == []
+    session = srv.new_session()
+    async with srv.running(app, session):
+        await srv.settle(app)
+        # Once, before the worker's first hook (its start-up identify), on the
+        # starting thread, not the worker's.
+        kinds = [event[0] for event in driver.events]
+        assert kinds.count("attach") == 1
+        assert kinds[0] == "attach"
+        assert "identify" in kinds
+        assert driver.thread_at_attach is threading.current_thread()
+        services = driver.events[0][1]
+        assert isinstance(services, DriverServices)
+        worker = app.workers["supply"]
+        assert services.wall is app.wall
+        assert services.state_dir == config.state_dir
+        assert services.holds_lease == app.leases.holds_lease
+        assert services.lease_epoch == app.leases.lease_epoch
+        assert services.stimulus_snapshot == app.stimulus_snapshot
+        assert services.last_write_elsewhere == app.last_write_elsewhere
+        assert services.running_elsewhere == app.running_elsewhere
+        assert services.schedule_background == worker.schedule_background
+        assert services.cancel_background == worker.cancel_background
+        assert services.background_scheduled == worker.background_scheduled
+
+        # The lease services take the session's raw token, as a hook's
+        # ctx.authority.session carries it.
+        token = session.token
+        assert services.holds_lease("supply", token) is False
+        before = services.lease_epoch("supply")
+        app.leases.claim("supply", token, session.label)
+        app.leases.unclaim("supply", token, session.label, True)
+        assert services.holds_lease("supply", token) is True
+        assert services.lease_epoch("supply") > before
+        assert services.holds_lease("supply", srv.new_session().token) is False
+        assert services.running_elsewhere(token, "scope") == []
+        assert services.stimulus_snapshot(token, "scope", 0.0) == ([], None)
+        # The background schedule is the unit's worker's.
+        assert services.background_scheduled("watch") is False
+        services.schedule_background(
+            "watch", lambda ctx: True, interval_s=60.0, deadline_s=1.0
+        )
+        assert worker.background_scheduled("watch") is True
+        services.cancel_background("watch")
+        assert services.background_scheduled("watch") is False
+
+
+@pytest.mark.anyio
+async def test_a_driver_that_cannot_attach_is_a_notice_not_a_crash(
+    tmp_path, monkeypatch, clock
+):
+    """A driver whose attach fails leaves the service running, bench_safe
+    included, with a notice saying why; that driver stays without its services."""
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers", lambda drivers_dir: {"keithley2230": CannotAttach}
+    )
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        sims={"supply": srv.sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    async with srv.running(app, srv.new_session()):
+        await srv.settle(app)
+        notices = [n for n in app.notices if "attach" in n]
+        assert len(notices) == 1
+        assert "supply" in notices[0] and "the attach broke" in notices[0]
+        assert app.workers["supply"].state.connected
+
+
+# The types
+
+
+SETTINGS = (
+    ChannelSettings,
+    ChannelChange,
+    Timebase,
+    TimebaseChange,
+    TriggerSettings,
+    TriggerChange,
+    AcquisitionSettings,
+    AcquisitionChange,
+)
+
+
+def test_types_default_to_not_read():
+    """None means "not read" (or, in a change, "leave as is"), and it is the only
+    default: no type makes up a value for a field nobody read."""
+    for kind in SETTINGS:
+        value = kind()
+        fields = dataclasses.fields(kind)
+        assert fields, kind
+        for field in fields:
+            assert getattr(value, field.name) is None, (kind, field.name)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            value.__setattr__(fields[0].name, None)
+    assert [f.name for f in dataclasses.fields(ChannelSettings)] == [
+        "enabled",
+        "volts_per_div",
+        "offset_v",
+        "coupling",
+        "probe_ratio",
+        "probe_type",
+        "bandwidth_limit",
+    ]
+    assert [f.name for f in dataclasses.fields(ChannelChange)] == [
+        f.name for f in dataclasses.fields(ChannelSettings)
+    ]
+    assert [f.name for f in dataclasses.fields(Timebase)] == [
+        "seconds_per_div",
+        "delay_s",
+        "delay_on",
+        "record_length_nominal",
+        "record_length_actual",
+    ]
+    assert [f.name for f in dataclasses.fields(TriggerSettings)] == [
+        "type",
+        "mode",
+        "source",
+        "slope",
+        "level_v",
+        "holdoff_s",
+    ]
+    assert [f.name for f in dataclasses.fields(AcquisitionSettings)] == [
+        "mode",
+        "averages",
+        "numacq",
+        "running",
+    ]
+    assert get_args(TriggerState) == (
+        "armed",
+        "ready",
+        "triggered",
+        "auto",
+        "saved",
+        "unknown",
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "value"),
+    [
+        (ChannelSettings, "volts_per_div", math.nan),
+        (ChannelSettings, "volts_per_div", 0.0),
+        (ChannelSettings, "volts_per_div", "0.5"),
+        (ChannelSettings, "offset_v", math.inf),
+        (ChannelSettings, "enabled", 1),
+        (ChannelSettings, "coupling", ""),
+        (ChannelSettings, "probe_ratio", -10.0),
+        (ChannelSettings, "bandwidth_limit", math.nan),
+        (ChannelChange, "volts_per_div", True),
+        (Timebase, "record_length_nominal", 0),
+        (Timebase, "record_length_nominal", "AUTO"),
+        (Timebase, "record_length_actual", 1.5),
+        (Timebase, "record_length_actual", "auto"),
+        (Timebase, "delay_on", "1"),
+        (TimebaseChange, "seconds_per_div", -1.0),
+        (TriggerSettings, "level_v", math.nan),
+        (TriggerSettings, "holdoff_s", -1e-9),
+        (TriggerSettings, "source", 1),
+        (TriggerChange, "slope", ""),
+        (AcquisitionSettings, "numacq", -1),
+        (AcquisitionSettings, "averages", 0),
+        (AcquisitionSettings, "running", "yes"),
+        (AcquisitionChange, "averages", 2.0),
+    ],
+)
+def test_types_refuse_a_value_that_isnt_a_reading(kind, field, value):
+    with pytest.raises((TypeError, ValueError), match=field):
+        kind(**{field: value})
+
+
+def test_types_take_readings():
+    settings = ChannelSettings(
+        enabled=True,
+        volts_per_div=1,
+        offset_v=-0.25,
+        coupling="dc",
+        probe_ratio=10,
+        probe_type="No Probe Detected",
+        bandwidth_limit=2.5e7,
+    )
+    # Whole numbers are kept as floats, so a reading's type never depends on it.
+    assert type(settings.volts_per_div) is float
+    assert type(settings.probe_ratio) is float
+    assert ChannelSettings(bandwidth_limit="20mhz").bandwidth_limit == "20mhz"
+    # A record length is a count of points, or "auto" where the family has it (the
+    # Rigol desk check's memory depth AUTO).
+    assert Timebase(record_length_nominal="auto").record_length_nominal == "auto"
+    assert TimebaseChange(record_length_nominal=100_000).record_length_nominal == (
+        100_000
+    )
+    assert AcquisitionSettings(mode="sample", averages=16, numacq=0, running=False)
+
+
+def test_raw_waveform_learn_check_and_screen_image_are_checked():
+    raw = RawWaveform("CH1", {"BYT_NR": "1"}, b"\x00\x01", 1, None)
+    assert raw.filter_hz is None
+    RawWaveform("CH1", {}, b"\x00\x01", 2, 2e8)
+    for args in (
+        ("CH1", {}, b"\x00\x01\x02", 2, None),  # not whole points
+        ("CH1", {}, b"\x00", 3, None),  # no such width
+        ("CH1", {}, "codes", 1, None),
+        ("CH1", {"BYT_NR": 1}, b"", 1, None),
+        ("", {}, b"", 1, None),
+        ("CH1", {}, b"", 1, math.nan),
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            RawWaveform(*args)
+    assert LearnCheck(True, None, "body", "MSO2024B").ok
+    assert not LearnCheck(False, "it names *IDN?", None, None).ok
+    for args in (
+        (True, "a problem", "body", None),  # passed, yet a problem
+        (True, None, None, None),  # passed, with nothing to send
+        (False, None, None, None),  # refused, saying no why
+        (False, "why", "body", None),  # refused, with something to send
+        (1, None, "body", None),
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            LearnCheck(*args)
+    image = ScreenImage(PNG, {"inksaver": ("ON", "OFF")}, True)
+    assert image.changed == {"inksaver": ("ON", "OFF")}
+    for args in (
+        (b"GIF89a", {}, True),  # not a PNG
+        (PNG, {"inksaver": "ON"}, True),
+        (PNG, {}, None),
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            ScreenImage(*args)
+
+
+# Rows and capabilities
+
+
+def test_scope_rows_are_checked():
+    assert ROW.digital_channels == 0
+    assert type(ROW.bandwidth_hz) is float
+    for change in (
+        {"analog_channels": 0},
+        {"analog_channels": True},
+        {"bandwidth_hz": 0.0},
+        {"bandwidth_hz": math.inf},
+        {"record_lengths": ()},
+        {"record_lengths": (10_000, 1_000)},
+        {"record_lengths": (1_000, 1_000)},
+        {"record_lengths": [1_000]},
+        {"digital_channels": -1},
+        {"seconds_per_div": (10.0, 1e-9)},
+        {"seconds_per_div": (0.0, 1.0)},
+        {"seconds_per_div": (1e-9,)},
+    ):
+        with pytest.raises((TypeError, ValueError), match=next(iter(change))):
+            dataclasses.replace(ROW, **change)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("clear_safe_when_busy", 0),
+        ("header_mode", "on"),
+        ("error_model", "QUEUE"),
+        ("single_style", "single"),
+        ("done_check", "busy"),
+        ("acq_counter", None),
+        ("preamble_kind", "rigol"),
+        ("probe_convention", "ratio"),
+        ("max_points_per_read", 0),
+        ("max_points_per_read", 1.5),
+        ("panel_lock", "lock"),
+        ("sentinels", {math.nan: "not a number"}),
+        ("sentinels", {9.9e37: ""}),
+        ("offset_ranges", ()),
+        ("offset_ranges", ((1.0, 25.0), (0.2, 1.0))),
+        ("offset_ranges", ((0.2, -1.0),)),
+        ("offset_ranges", ((0.2, math.inf),)),
+        ("offset_ranges", ((0.2, 1.0, 3.0),)),
+        ("average_counts", (4, 2)),
+        ("average_counts", (1, 2)),
+        ("bw_limits", ("",)),
+        ("bw_limits", ("full", "full")),
+        ("supports_setups", "yes"),
+    ],
+)
+def test_capabilities_are_checked(field, value):
+    with pytest.raises((TypeError, ValueError), match=field):
+        dataclasses.replace(CAPABILITIES, **{field: value})
+
+
+def test_capabilities_keep_their_sentinels_read_only():
+    table = {9.9e37: "infinite"}
+    capabilities = dataclasses.replace(CAPABILITIES, sentinels=table)
+    table[1.0] = "changed afterwards"
+    assert dict(capabilities.sentinels) == {9.9e37: "infinite"}
+    with pytest.raises(TypeError):
+        capabilities.sentinels[2.0] = "no"  # type: ignore[index]
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()

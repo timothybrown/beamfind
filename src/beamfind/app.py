@@ -17,9 +17,11 @@ App is built once, before the first is accepted (Design 5.1).
   the bench file, by default ``~/.config/beamfind/instruments/`` (Task 22);
   with None there are no drop-ins.
 - **start()** creates the state directory, the journal and the lease manager, reads
-  the journal's incomplete intents (for bench_status), builds and starts the workers,
-  freezes the registry and queues each worker's initialization. It never waits for a
-  device, so the tool list answers while units initialize.
+  the journal's incomplete intents (for bench_status), builds the workers, lends
+  each driver its services (``Driver.attach``: the leases, the stimulus stamps, the
+  wall clock, the state directory and its worker's background schedule), starts the
+  workers, freezes the registry and queues each worker's initialization. It never
+  waits for a device, so the tool list answers while units initialize.
 - **stop()** sets ``draining`` first, so no new call starts, drains every worker at
   once, then waits for them together. ``unfinished`` then names each unit whose work
   didn't finish, with why, in words that say whether anything was journaled.
@@ -85,7 +87,7 @@ from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import Driver
+from beamfind.instruments.base import Driver, DriverServices
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
@@ -271,6 +273,7 @@ class App:
             name: self._worker(name, unit) for name, unit in self.config.units.items()
         }
         try:
+            self._attach_drivers()
             assert self.leases is not None
             # A takeover from before this start keeps its notice (Task 31), saying
             # why if the lease file couldn't be read (F14).
@@ -397,6 +400,35 @@ class App:
             # device; none when simulated, so its quarantine then stands.
             usb=None if self.simulate else SysfsUsb(Path("/sys")),
         )
+
+    def _attach_drivers(self) -> None:
+        """Lend each driver its services (``Driver.attach``), once its worker is
+        built and before any worker starts. A driver whose attach fails goes on
+        without them: a notice says so, and the service still starts, so bench_safe
+        stays available for every unit."""
+        assert self.leases is not None
+        for name, worker in self.workers.items():
+            services = DriverServices(
+                wall=self.wall,
+                state_dir=self.config.state_dir,
+                holds_lease=self.leases.holds_lease,
+                lease_epoch=self.leases.lease_epoch,
+                stimulus_snapshot=self.stimulus_snapshot,
+                last_write_elsewhere=self.last_write_elsewhere,
+                running_elsewhere=self.running_elsewhere,
+                schedule_background=worker.schedule_background,
+                cancel_background=worker.cancel_background,
+                background_scheduled=worker.background_scheduled,
+            )
+            try:
+                self.drivers[name].attach(services)
+            except Exception as e:
+                log.exception("%s: the driver couldn't attach its services", name)
+                self.notices.append(
+                    f"{name}: its driver couldn't attach its services"
+                    f" ({type(e).__name__}: {e}); its tools that need them refuse"
+                    " (the service log has more)"
+                )
 
     def hold(self, unit: str) -> Hold:
         """Who holds the unit (module docstring): ``"taken_back"``, ``"held"`` or
@@ -592,13 +624,13 @@ class App:
                 units[unit] = (stimulus_wall, self._recorded, label)
 
     def stimulus_snapshot(
-        self, session_key: str, unit: str, since_wall: float
+        self, session: str, unit: str, since_wall: float
     ) -> tuple[list[tuple[str, str]], tuple[str, float, str] | None]:
         """``running_elsewhere`` and ``last_write_elsewhere`` together, from one look
         under one lock: a call that ends meanwhile is seen either running or
         stamped, never neither. The scope's fetch asks this. Any thread may call it;
         it never waits on I/O."""
-        key = _session_hash(session_key)
+        key = _session_hash(session)
         with self._writes_lock:
             return (
                 self._running_on_others(key, unit),
@@ -606,21 +638,21 @@ class App:
             )
 
     def last_write_elsewhere(
-        self, session_key: str, unit: str, since_wall: float
+        self, session: str, unit: str, since_wall: float
     ) -> tuple[str, float, str] | None:
         """The newest ``(unit, stimulus_wall, label)`` that ``finished`` remembered
-        for the session whose token is ``session_key``, on any unit but ``unit``,
-        with ``stimulus_wall`` at or after ``since_wall``; None if there is none.
-        Newest by ``stimulus_wall``: a long call can end after a shorter one that
-        sent its stimulus later. Of two at one time, the one recorded later."""
-        return self.stimulus_snapshot(session_key, unit, since_wall)[1]
+        for the session whose token is ``session``, on any unit but ``unit``, with
+        ``stimulus_wall`` at or after ``since_wall``; None if there is none. Newest
+        by ``stimulus_wall``: a long call can end after a shorter one that sent its
+        stimulus later. Of two at one time, the one recorded later."""
+        return self.stimulus_snapshot(session, unit, since_wall)[1]
 
-    def running_elsewhere(self, session_key: str, unit: str) -> list[tuple[str, str]]:
+    def running_elsewhere(self, session: str, unit: str) -> list[tuple[str, str]]:
         """The ``(unit, label)`` of each call by the session whose token is
-        ``session_key`` that was admitted on a unit other than ``unit`` and hasn't
+        ``session`` that was admitted on a unit other than ``unit`` and hasn't
         finished, bench_safe's included: its stimulus may have gone out already, but
         its stamp isn't there until it finishes."""
-        key = _session_hash(session_key)
+        key = _session_hash(session)
         with self._writes_lock:
             return self._running_on_others(key, unit)
 

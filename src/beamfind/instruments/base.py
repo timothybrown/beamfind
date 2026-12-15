@@ -27,11 +27,16 @@ declares its tools with ``@tool``.
 - **Write sequences** are framed by ``write_sequence``: ``begin_write``, the body,
   then ``end_write`` inside ``ctx.cleanup()`` (ruling R27), however the body ends.
 - **Checks.** ``check_driver`` checks a driver class whole: its attributes, its hooks
-  and its tools, with the tools' models resolved. The loader runs it on every driver
-  before any is used, and every driver's construction runs it again.
+  and its tools, with the tools' models resolved, then each layer's own rules
+  (``check_class``: an equipment class's, such as the scope's, then its family's).
+  The loader runs it on every driver before any is used, and every driver's
+  construction runs it again.
+- **Services.** ``attach`` hands a driver what the App lends it beyond its
+  sequences (``DriverServices``), once, as the App starts.
 """
 
 import base64
+import dataclasses
 import inspect
 import math
 import re
@@ -280,6 +285,51 @@ def untested_notice(
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
     )
+
+
+@dataclass(frozen=True)
+class DriverServices:
+    """What the App lends one driver beyond its unit's sequences (``Driver.attach``):
+    the leases, the stimulus stamps, the wall clock, the state directory and its
+    unit's worker's background schedule. A hook holds only its ``SequenceContext``,
+    and a driver is built from its unit alone, so these reach a driver no other way.
+
+    - ``wall()``: the App's wall clock, which dates leases and stimulus stamps.
+    - ``state_dir``: the bench file's state directory.
+    - ``holds_lease(unit, session)`` and ``lease_epoch(unit)``: the lease manager's.
+      ``session`` is the session's raw token, as a hook's ``ctx.authority.session``
+      carries it, never its hash: the lease manager hashes it.
+    - ``stimulus_snapshot(session, unit, since_wall)``,
+      ``last_write_elsewhere(session, unit, since_wall)`` and
+      ``running_elsewhere(session, unit)``: the App's, with the same raw token.
+      Note the order: the session comes first here, the unit first in
+      ``holds_lease``.
+    - ``schedule_background``, ``cancel_background`` and ``background_scheduled``:
+      the unit's own worker's (``InstrumentWorker``).
+    """
+
+    wall: Callable[[], float]
+    state_dir: Path
+    holds_lease: Callable[[str, str], bool]
+    lease_epoch: Callable[[str], int]
+    stimulus_snapshot: Callable[
+        [str, str, float],
+        tuple[list[tuple[str, str]], tuple[str, float, str] | None],
+    ]
+    last_write_elsewhere: Callable[[str, str, float], tuple[str, float, str] | None]
+    running_elsewhere: Callable[[str, str], list[tuple[str, str]]]
+    schedule_background: Callable[..., None]
+    cancel_background: Callable[[str], None]
+    background_scheduled: Callable[[str], bool]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.state_dir, Path):
+            raise TypeError(f"state_dir must be a Path, not {self.state_dir!r}")
+        for field in dataclasses.fields(self):
+            if field.name != "state_dir" and not callable(getattr(self, field.name)):
+                raise TypeError(
+                    f"{field.name} must be callable, not {getattr(self, field.name)!r}"
+                )
 
 
 @dataclass(frozen=True)
@@ -601,7 +651,23 @@ class Driver:
             )
         return open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
 
+    @classmethod
+    def check_class(cls) -> None:
+        """An equipment class's or family's own rules for a driver class, beyond
+        ``check_driver``'s: raise TypeError naming what is wrong. ``check_driver``
+        calls the one each class in the driver's ancestry defines itself, the base
+        first, after its own checks, so a subclass that defines its own can't skip
+        a layer's rules. The base has none."""
+
     # Hooks: they run on the worker's thread and return plain values.
+
+    def attach(self, services: DriverServices) -> None:
+        """Take what the App lends this driver (``DriverServices``): the App calls
+        it once, as it starts, after building the driver and its unit's worker and
+        before the worker runs anything, so before any tool. A failure is the
+        App's notice, never a failed start, and the driver goes on without them.
+        Building an App alone (``beamfindd --check``) never calls it. On the event
+        loop's thread: no I/O. The base keeps nothing."""
 
     def validate_unit(self, unit: UnitConfig) -> None:
         """Refuse a unit this driver can't serve, such as limits for a channel it
@@ -934,7 +1000,22 @@ def check_driver(cls: type) -> None:
                 " the base versions would read as nothing on, no errors and nothing"
                 " to frame"
             )
+    _check_layers(cls)
     _tools(cls)
+
+
+def _check_layers(cls: type[Driver]) -> None:
+    """Each class's own ``check_class`` in the driver's ancestry, the base first:
+    whatever a subclass defines, every layer's rules run."""
+    for klass in reversed(cls.__mro__):
+        own = vars(klass).get("check_class")
+        if own is None:
+            continue
+        if not isinstance(own, classmethod):
+            raise TypeError(
+                f"{klass.__qualname__}.check_class must be a classmethod, not {own!r}"
+            )
+        own.__func__(cls)
 
 
 # Driver's own methods, which a driver doesn't override: tools come only from @tool
@@ -1150,6 +1231,8 @@ def _check_checked_text(cls: type[Driver], name: str) -> None:
 # Each hook, with the parameters after self (or cls) its signature must take:
 # positional, then keyword.
 _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "check_class": ((), ()),
+    "attach": (("services",), ()),
     "validate_unit": (("unit",), ()),
     "begin_write": (("ctx",), ("turning_off",)),
     "end_write": (("ctx",), ()),
@@ -1178,8 +1261,8 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 }
 # The hooks that are classmethods, so they can run on the driver class with no
 # instance (the setup assistant builds the untested notice for a device that isn't a
-# unit yet). Every other hook is a plain method.
-_CLASS_HOOKS = frozenset({"parse_firmware", "untested"})
+# unit yet; check_driver checks a class). Every other hook is a plain method.
+_CLASS_HOOKS = frozenset({"parse_firmware", "untested", "check_class"})
 # The hooks an output-bearing driver must implement itself: the base versions would
 # read as "nothing on", "no errors" and "nothing to frame".
 _OUTPUT_HOOKS = (
