@@ -801,6 +801,15 @@ class TekMSO2000Family(ScopeDriver):
                 unit=unit,
                 command="WAVFrm?",
             )
+        # DATa:STARt 1 to DATa:STOP <record>: the whole record, or a write that
+        # didn't take left an older range standing.
+        if nr_pt != record:
+            raise ToolError(
+                f"{ch}'s transfer carries {nr_pt} of the record's {record} points,"
+                " not the whole record; nothing was kept",
+                unit=unit,
+                command="WAVFrm?",
+            )
         return RawWaveform(ch, preamble, codes, width, filter_hz)
 
     def to_waveform(self, raw: RawWaveform) -> Waveform:

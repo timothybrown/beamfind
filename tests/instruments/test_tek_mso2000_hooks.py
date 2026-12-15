@@ -743,6 +743,23 @@ async def test_a_composition_write_that_didnt_take_is_refused(tmp_path):
         assert r.health is Health.OK
 
 
+async def test_a_transfer_shorter_than_the_record_is_refused(tmp_path):
+    # A DATa:STOP write that doesn't take leaves the last one (125000) standing: the
+    # block agrees with its own preamble, but it is a slice of a 1,250,000-point
+    # record, so it is refused rather than passed off as the whole record.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        small = await r.call("waveform_read", "CH1", width=1)
+        assert len(small.codes) == 125_000
+        await r.call("timebase_set", TimebaseChange(record_length_nominal=1_000_000))
+        r.sim.acquire()
+        r.tap.drop = lambda text: text == "DATa:STOP 1250000"
+        with pytest.raises(ToolError, match="125000 of the record's 1250000 points"):
+            await r.call("waveform_read", "CH1", width=1)
+        assert r.health is Health.OK
+
+
 @pytest.mark.parametrize(
     ("field", "value", "problem"),
     [
