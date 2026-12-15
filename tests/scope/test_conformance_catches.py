@@ -446,7 +446,8 @@ async def test_the_probes_keep_the_transfers_padding(tmp_path):
 
 
 class DropsTheLastUsableAverageCode(TekMSO2000Family):
-    """Marks 0x7FFE invalid in Average at 2 bytes, a code one below its rail."""
+    """Marks the code one below its top rail (0x7EFF, a reading) invalid in
+    Average at 2 bytes."""
 
     def to_waveform(self, raw):
         wf = super().to_waveform(raw)

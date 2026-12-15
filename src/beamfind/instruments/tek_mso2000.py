@@ -34,8 +34,11 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
 - **Codes.** In Sample (COMPOSITE_YT) the data has 8 bits; asked for 2 bytes a
   point, the scope sends each with a low byte of zero (Prog 2-59). The top 8-bit
   code at width 2 is therefore 0x7F00, which ``to_waveform`` treats as clipped
-  along with the 16-bit rails. Average's SINGULAR_YT is native 16-bit data (Prog
-  2-126), so at width 2 only the 16-bit rails clip.
+  along with the 16-bit rails. Average's SINGULAR_YT is 16-bit data (Prog 2-126
+  says only that), averaged from 8-bit samples, so it can't go above 0x7F00 and
+  reaches it only when every sample was at the top. Where averaged data clips is
+  settled by neither the manual nor the bench, so the stricter guess: at width 2,
+  0x7F00 and up are clipped in Average too, as at width 1.
 """
 
 import math
@@ -905,9 +908,12 @@ class TekMSO2000Family(ScopeDriver):
         valid = validity(codes, rails=rails)
         # The bits each code carries: at most the data's own, the high ones.
         bits = min(8 * width, _NATIVE_BITS[composition])
-        if 8 * width > bits:
-            # 8-bit data asked for at 2 bytes comes in the high byte with a zero
-            # low byte (Prog 2-59), so the top 8-bit code, 0x7F00, is its rail.
+        if width == 2:
+            # Sample's 8-bit data comes in the high byte with a zero low byte
+            # (Prog 2-59), so the top 8-bit code, 0x7F00, is its rail. Average's
+            # 16-bit data averages those 8-bit samples, so it reaches 0x7F00 only
+            # when every one sat at the top: the stricter guess clips it there too
+            # (neither the manual nor the bench settles it).
             top = (rails[1] + 1) - 256
             valid &= codes < top
             rails = (rails[0], top)

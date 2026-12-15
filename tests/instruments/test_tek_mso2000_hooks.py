@@ -1020,6 +1020,23 @@ async def test_waveform_volts_match_the_sim_signal(tmp_path):
     assert sine.provenance["composition"] == "COMPOSITE_YT"
 
 
+async def test_a_clipped_average_reads_as_clipped_at_either_width(tmp_path):
+    # 10 V on CH1 at 0.5 V a division is far off the screen: every point is
+    # clipped, at either width, in Average as in Sample.
+    async with rig(tmp_path) as r:
+        r.sim.signals["CH1"] = Signal("dc", amplitude_v=10.0)
+        await r.call(
+            "channel_set", "CH1", ChannelChange(enabled=True, volts_per_div=0.5)
+        )
+        await r.call("acquisition_set", AcquisitionChange(mode="average", averages=4))
+        r.sim.acquire()
+        for width in (1, 2):
+            raw = await r.call("waveform_read", "CH1", width=width)
+            wf = r.driver.to_waveform(raw)
+            assert wf.provenance["composition"] == "SINGULAR_YT"
+            assert not wf.valid.any(), width
+
+
 async def test_width2_decodes_big_endian(tmp_path, unit_config):
     async with rig(tmp_path) as r:
         r.sim.signals["CH1"] = Signal("sine", amplitude_v=1.0, freq_hz=1e3)
@@ -1066,21 +1083,27 @@ def test_rails_and_the_8_bit_top_are_never_valid(unit_config):
     assert d.to_waveform(two).provenance["rails"] == [-32768, 32512]
 
 
-def test_averaged_16_bit_points_are_valid_up_to_the_16_bit_rail(unit_config):
-    # Average's SINGULAR_YT is native 16-bit data (Prog 2-126), so 0x7F00 to 0x7FFE
-    # are readings: only the 16-bit rails clip.
+def test_averaged_points_clip_at_the_8_bit_top_too(unit_config):
+    # Average's SINGULAR_YT is 16-bit data (Prog 2-126), but it averages 8-bit
+    # samples scaled by 256, so it can't go above 0x7F00 and reaches it only when
+    # every sample sat at the top. Where averaged data clips is settled by neither
+    # the manual nor the bench, so the stricter guess: 0x7F00 and up are clipped,
+    # as at width 1. The codes below it are readings, 0x7EFF included.
     fields = preamble(
         BYT_NR="2",
         BIT_NR="16",
-        NR_PT="5",
+        NR_PT="6",
         COMPOSITION="SINGULAR_YT",
-        WFID='"Ch1, DC coupling, 5 points, Average mode"',
+        WFID='"Ch1, DC coupling, 6 points, Average mode"',
     )
-    raw = RawWaveform("CH1", fields, bytes.fromhex("7eff 7f00 7ffe 7fff 8000"), 2, None)
+    raw = RawWaveform(
+        "CH1", fields, bytes.fromhex("7eff 7f00 7ffe 7fff 8000 8001"), 2, None
+    )
     wf = driver(unit_config).to_waveform(raw)
-    assert wf.codes.tolist() == [32511, 32512, 32766, 32767, -32768]
-    assert wf.valid.tolist() == [True, True, True, False, False]
-    assert wf.provenance["rails"] == [-32768, 32767]
+    assert wf.codes.tolist() == [32511, 32512, 32766, 32767, -32768, -32767]
+    assert wf.valid.tolist() == [True, False, False, False, False, True]
+    assert wf.provenance["rails"] == [-32768, 32512]
+    assert wf.provenance["bits"] == 16
     # At one byte a point, the 8-bit rails, as in Sample.
     one = RawWaveform(
         "CH1",
