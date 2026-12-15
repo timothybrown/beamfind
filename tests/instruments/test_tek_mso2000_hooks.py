@@ -705,16 +705,35 @@ async def test_waveform_read_is_marked_busy(tmp_path):
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
-        await r.call("waveform_read", "CH1", width=2)
+        # Where the marker went up and came down among the messages sent, and how
+        # long it was set for.
+        marks: list[tuple[str, int, float | None]] = []
+        busy, cleared = r.journal.busy, r.journal.busy_cleared
+
+        def marked(unit, until_wall, reason):
+            marks.append(("busy", len(r.received), until_wall - r.clock.wall()))
+            busy(unit, until_wall, reason)
+
+        def unmarked(unit):
+            marks.append(("cleared", len(r.received), None))
+            cleared(unit)
+
+        r.journal.busy, r.journal.busy_cleared = marked, unmarked
+        raw = await r.call("waveform_read", "CH1", width=2)
         records = [
             record
             for record in r.journal.recent_audit(200)
             if record["type"] in ("busy", "busy_cleared")
         ]
-        transfer = r.received.index("WAVFrm?")
+        (_, up, seconds), (_, down, _) = marks
+        inside = r.received[up:down]
     assert [record["type"] for record in records] == ["busy", "busy_cleared"]
     assert "CH1" in records[0]["reason"]
-    assert transfer > 0
+    # The last SELect check and the transfer, and nothing else, inside it.
+    assert inside == ["SELect:CH1?", "WAVFrm?"]
+    # Long enough for the record at the bench's own pace: about 0.6 s to the first
+    # byte, then 505 kB/s at width 2 (bench 2026-12-13).
+    assert seconds >= 0.6 + len(raw.codes) / 505e3
 
 
 @pytest.mark.parametrize(
