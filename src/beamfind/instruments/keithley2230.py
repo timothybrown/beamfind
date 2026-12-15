@@ -1361,7 +1361,10 @@ class Keithley2230(Driver):
            Menu never counts. A proof that fails on a held unit means the user
            pressed Menu during this framing: a takeover. A write is then refused,
            and a read fails; a turn-off (``_turning_off``) enters remote once more,
-           as in 3, and goes on (backlog 4: a Menu press never stops a stop).
+           as in 3, and goes on (backlog 4: a Menu press never stops a stop). So
+           does a turn-off whose proof fails just after its own SYSTEM:REMOTE, as
+           when Menu is pressed between the two on a unit not held (Task 5b): once,
+           and no takeover is reported, as there is no hold to take back.
         5. After the proof, if ``ctx.remote_hold()`` is ``"held"``, the mode is
            recorded ``"held"``, and the selection INSTRUMENT:SELECT? then reads is
            the held selection.
@@ -1403,6 +1406,7 @@ class Keithley2230(Driver):
         # Backlog 4 (N3): the reply of a proof that failed on the user's Menu key,
         # once a turn-off has entered remote again after it.
         refused: str | None = None
+        checked = still  # the takeover check proved remote: no SYSTEM:REMOTE first
         while True:
             if not still:
                 # Ruling R76 (D5): only a unit the check didn't prove in remote is
@@ -1443,8 +1447,28 @@ class Keithley2230(Driver):
                     self._saw_local(ctx)
                     refused, still = reply, False
                     continue
-            raise self._unproven(ctx, still, refused, reply, found)
-        if refused is not None:
+            if (
+                not still
+                and refused is None
+                and code is not None
+                and self._turning_off is ctx
+            ):
+                # Task 5b: refused just after this framing's own SYSTEM:REMOTE, as
+                # when the user presses Menu between the two. A turn-off goes past
+                # that as past a takeover: once more, from "unknown", and the
+                # refusal is a sign of local mode (R73).
+                self._saw_local(ctx)
+                refused = reply
+                continue
+            raise self._unproven(ctx, still, refused, reply, found, checked=checked)
+        if refused is not None and not checked:
+            ctx.note(
+                f"{self._name(ctx)} refused *CLS just after SYSTEM:REMOTE during this"
+                f" turn-off ({refused!r}), as it does when its Menu key is pressed"
+                " between the two, so it entered remote mode once more to turn the"
+                " outputs off, and returns to local at the end"
+            )
+        elif refused is not None:
             ctx.note(
                 f"the user took {self._name(ctx)}'s panel back during this call (its Menu key:"
                 f" *CLS was refused after the takeover check passed, {refused!r}), so"
@@ -1616,10 +1640,13 @@ class Keithley2230(Driver):
         refused: str | None,
         reply: str,
         found: list[str],
+        *,
+        checked: bool,
     ) -> ToolError:
         """begin_write's refusal when its remote proof failed (``reply``): after a
         takeover check that passed (``still``, no SYSTEM:REMOTE sent), after the
-        turn-off's one re-entry (``refused``: the first proof's reply), or after
+        turn-off's one re-entry (``refused``: the first proof's reply, after the
+        takeover check if ``checked``, else after SYSTEM:REMOTE), or after
         SYSTEM:REMOTE."""
         errors = [*found, reply]
         if still:
@@ -1629,6 +1656,14 @@ class Keithley2230(Driver):
                 f" was refused (it left {reply!r} in its error queue)"
             )
             tried = "the takeover check, then *CLS, then SYSTEM:ERROR?"
+        elif refused is not None and not checked:
+            what = (
+                f"{self._name(ctx)} didn't enter remote mode: a setting sent after"
+                f" SYSTem:REMote was refused twice (*CLS left {refused!r}, then"
+                f" {reply!r}, in its error queue)"
+            )
+            tried = "SYSTEM:REMOTE, then *CLS and SYSTEM:ERROR?, twice"
+            errors = [*found, refused, reply]
         elif refused is not None:
             what = (
                 f"{self._name(ctx)} left remote mode after the takeover check passed (*CLS"

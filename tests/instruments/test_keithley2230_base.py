@@ -964,6 +964,71 @@ async def test_a_turn_off_that_fails_names_bench_safe(make_rig, unit_config, lay
     assert "bench_safe" in said, said
 
 
+def menu_at_the_first_cls(rig, monkeypatch) -> list[bool]:
+    """The user presses Menu just before the first *CLS: after the call's own
+    SYSTEM:REMOTE, before its remote proof. Returns the list that records it."""
+    original = rig.sim.handle
+    pressed: list[bool] = []
+
+    def handle(message: bytes) -> None:
+        if message == b"*CLS\n" and not pressed:
+            pressed.append(rig.sim.remote)
+            rig.sim.press_menu()
+        original(message)
+
+    monkeypatch.setattr(rig.sim, "handle", handle)
+    return pressed
+
+
+@layouts
+@pytest.mark.parametrize("stop", ["output_off", "bench_safe"])
+async def test_a_first_contact_turn_off_enters_remote_again_after_menu(
+    make_rig, unit_config, layout, stop, monkeypatch
+):
+    # Sol's re-review of Task 5b: a turn-off that is the first call on a connection
+    # not set up enters remote itself; the user presses Menu between its
+    # SYSTEM:REMOTE and its *CLS. A turn-off goes past that, as a held one does:
+    # it enters remote once more and turns CH1 off, and says what happened.
+    rig = make_rig(**rig_options(unit_config, layout))
+    panel_on(rig.sim, "CH1")
+    pressed = menu_at_the_first_cls(rig, monkeypatch)
+    if stop == "bench_safe":
+        report = await bench_safe_item(rig)
+    else:
+        report = await rig.call("output_off")
+    assert pressed == [True]
+    assert set(report.outputs.values()) == {"off"}, report.outputs
+    assert not rig.sim.live()
+    assert rig.sim.received.count("SYSTEM:REMOTE") >= 2
+    assert any("entered remote mode once more" in n for n in report.notes), report.notes
+    assert not rig.sim.remote
+
+
+@layouts
+async def test_a_turn_off_unproven_twice_still_says_nothing_was_written(
+    make_rig, unit_config, layout, monkeypatch
+):
+    # The one re-entry is one: a 2230 that refuses the proof again (Menu pressed
+    # at both) is reported as not in remote, and nothing is written.
+    rig = make_rig(**rig_options(unit_config, layout))
+    panel_on(rig.sim, "CH1")
+    original = rig.sim.handle
+
+    def handle(message: bytes) -> None:
+        if message == b"*CLS\n":
+            rig.sim.press_menu()
+        original(message)
+
+    monkeypatch.setattr(rig.sim, "handle", handle)
+    with pytest.raises(ToolError) as failed:
+        await rig.call("output_off")
+    assert "nothing was written" in failed.value.what
+    assert "bench_safe" in str(failed.value)
+    assert rig.sim.received.count("SYSTEM:REMOTE") == 2
+    assert "OUTPUT OFF" not in rig.sim.received
+    assert rig.sim.live() == {"CH1"}
+
+
 @layouts
 async def test_cap_notices_only_for_managed_channels(make_rig, unit_config, layout):
     managed = OTHER[layout.name]
