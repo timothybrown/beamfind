@@ -13,6 +13,7 @@ from beamfind.journal import public_id
 from beamfind.leases import (
     AUTO_PURPOSE,
     CLAIM_PURPOSE,
+    GRACE_S,
     LEASES_FILE,
     LeaseHeld,
     LeaseManager,
@@ -1031,6 +1032,91 @@ def test_lease_epoch_counts_new_leases_including_reservations(manager, wall):
     manager.reserve(["supply"], B, "B", 10, "logging")
     assert manager.lease_epoch("supply") == 5
     assert manager.lease_epoch("dmm") == 0
+
+
+@pytest.mark.parametrize("ending", ["expiry", "release", "grace"])
+def test_a_lease_ending_during_a_call_leaves_its_automatic_lease_a_new_epoch(
+    manager, wall, ending
+):
+    """Task 8, Sol's review: a call that starts inside a live lease keeps that
+    lease's number, but if the lease ends while the call runs (it expires, is
+    released, or its holder's grace runs out), the automatic lease the call's write
+    leaves is a lease of its own, and gets a number no earlier lease had, though the
+    claim kept the unit from other sessions throughout."""
+    connect(manager, A, B)
+    minutes = 10 if ending == "grace" else 1
+    manager.reserve(["scope"], A, "A", minutes, "capturing")
+    reserved = manager.lease_epoch("scope")
+    manager.claim("scope", A, "A")
+    assert manager.lease_epoch("scope") == reserved  # inside the reservation
+    if ending == "expiry":
+        wall.sleep(60)
+    elif ending == "release":
+        manager.release(["scope"], A)
+    else:
+        manager.connection_closed(A, f"conn-{A}")
+        assert manager.holds_lease("scope", A)
+        wall.sleep(GRACE_S)
+        assert not manager.holds_lease("scope", A)
+        manager.connection_opened(A, "returning")
+    assert not manager.holds_lease("scope", A)
+    with pytest.raises(LeaseHeld):
+        manager.claim("scope", B, "B")  # the claim still holds the unit
+    manager.unclaim("scope", A, "A", wrote=True)
+    assert manager.holds_lease("scope", A)
+    assert manager.lease_epoch("scope") == reserved + 1
+
+
+def test_a_claims_own_epoch_numbers_only_the_first_lease_after_it(manager, wall):
+    """Task 8: a claim that starts with no live lease takes the next number at once,
+    for the lease that follows it, so a save made during its call covers that
+    lease: the automatic lease its write leaves, or a reservation its session makes
+    while it runs. Once a lease has used the number, a later one gets a new one."""
+    connect(manager, A, B)
+    manager.claim("supply", A, "A")
+    assert manager.lease_epoch("supply") == 1
+    manager.reserve(["supply"], A, "A", 10, "probing")  # the lease that follows
+    assert manager.lease_epoch("supply") == 1
+    manager.unclaim("supply", A, "A", wrote=True)  # inside it: the same lease
+    assert manager.holds_lease("supply", A)
+    assert manager.lease_epoch("supply") == 1
+    manager.release(["supply"], A)
+    manager.claim("supply", A, "A")
+    assert manager.lease_epoch("supply") == 2
+    manager.reserve(["supply"], A, "A", 10, "probing")  # takes the claim's 2
+    manager.release(["supply"], A)  # and ends while the call runs
+    manager.unclaim("supply", A, "A", wrote=True)
+    assert manager.holds_lease("supply", A)
+    assert manager.lease_epoch("supply") == 3
+    # The public touch numbers a lease it begins, and keeps a live one's.
+    wall.sleep(AUTO_S)
+    manager.touch("supply", A, "A")
+    assert manager.lease_epoch("supply") == 4
+    manager.touch("supply", A, "A")
+    assert manager.lease_epoch("supply") == 4
+
+
+def test_a_reserve_that_cant_be_saved_leaves_the_epoch(manager, monkeypatch):
+    """Task 8: a reservation that isn't saved isn't made, so it numbers nothing, and
+    a running claim's number is still there for the lease its write leaves."""
+    connect(manager, A, B)
+
+    def fail(src, dst):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(leases_module.os, "replace", fail)
+        with pytest.raises(OSError):
+            manager.reserve(["supply"], A, "A", 60, "x")
+        assert manager.lease_epoch("supply") == 0
+        manager.claim("supply", A, "A")
+        assert manager.lease_epoch("supply") == 1
+        with pytest.raises(OSError):
+            manager.reserve(["supply"], A, "A", 60, "x")
+        assert manager.lease_epoch("supply") == 1
+    manager.unclaim("supply", A, "A", wrote=True)
+    assert manager.holds_lease("supply", A)
+    assert manager.lease_epoch("supply") == 1
 
 
 def test_take_back_ends_every_lease_and_survives_a_restart(manager, tmp_path, wall):

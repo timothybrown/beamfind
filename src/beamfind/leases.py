@@ -29,11 +29,18 @@
   skipped. A lease ending
   later than any lease could (the wall clock stepped back) is kept, ending no later
   than one set at the load could.
-- **Each lease is numbered** (``lease_epoch``), unit by unit, in memory: a claim or
-  a reservation that starts while the unit has no live lease begins a new one, so
-  each lease, automatic or reserved, has its own number, and a claim or a
-  reservation inside a live lease keeps it. ``holds_lease`` tells a session's live
-  lease from its running call's claim (Task 8; Plan 2's setup save and arm watch).
+- **Each lease is numbered** (``lease_epoch``), unit by unit, in memory, so Plan
+  2's setup save and arm watch can tell a new lease from one they have seen (Task
+  8). Every lease, a reservation or an automatic lease, gets a number no earlier
+  lease on the unit had, unless it carries on the session's own live lease (a
+  longer reservation, or a write inside it), which keeps that lease's number. A
+  claim that starts with no live lease takes the next number at once, so a save
+  made in its call has it, and the first lease after it (its write's automatic
+  lease, or a reservation its session makes while it runs) takes that number
+  rather than another; a lease after that one gets a new number, even while the
+  same call runs (a lease that ends during a call isn't continued by the call's
+  automatic lease). A claim inside a live lease keeps that lease's number.
+  ``holds_lease`` tells a session's live lease from its running call's claim.
 - **Taken back** (Design 5.2, remote while held; Task 31). When the user takes a
   unit's front panel back (its local key or its power switch), ``take_back`` ends
   every lease on it, whoever holds it, and records the takeover, which persists
@@ -171,6 +178,9 @@ class _Claim:
     holder: str
     holder_id: str
     label: str
+    # The number the claim took, starting with no live lease, for the first lease
+    # after it; None once a lease has it, or if the claim started inside one.
+    epoch: int | None = None
 
 
 @dataclass
@@ -248,9 +258,10 @@ class LeaseManager:
         with self._lock:
             now = self._clock()
             self._check(unit, key, now)
+            epoch = None
             if self._live_lease(unit, now) is None:
-                self._begin_lease(unit)
-            self._claims[unit] = _Claim(key, public_id(session), label)
+                epoch = self._new_epoch(unit)
+            self._claims[unit] = _Claim(key, public_id(session), label, epoch)
 
     def unclaim(self, unit: str, session: str, label: str, wrote: bool) -> None:
         """End the call's claim; if it wrote, set the automatic lease. The claim ends
@@ -259,7 +270,9 @@ class LeaseManager:
         with self._lock:
             now = self._clock()
             claim = self._claims.get(unit)
+            epoch = None  # the claim's own number, for the lease its write leaves
             if claim is not None and claim.holder == key:
+                epoch = claim.epoch
                 del self._claims[unit]
             elif claim is not None:
                 log.warning(
@@ -270,7 +283,7 @@ class LeaseManager:
                 )
             try:
                 if wrote:
-                    self._touch(unit, key, session, _text(label, "label"))
+                    self._touch(unit, key, session, _text(label, "label"), epoch)
             finally:
                 self._tidy(now)
 
@@ -342,7 +355,7 @@ class LeaseManager:
                 self._leases = before
                 raise
             for unit in beginning:
-                self._begin_lease(unit)
+                self._number_lease(unit, key, None)
             self._tidy(now)
 
     def release(self, units: list[str], session: str) -> None:
@@ -434,8 +447,8 @@ class LeaseManager:
             return lease is not None and lease.holder == key
 
     def lease_epoch(self, unit: str) -> int:
-        """The number of ``unit``'s latest lease (the module docstring): 0 before its
-        first since this manager started."""
+        """``unit``'s latest lease number (the module docstring), a running claim's
+        included: 0 before the first since this manager started."""
         with self._lock:
             return self._epochs.get(unit, 0)
 
@@ -587,7 +600,11 @@ class LeaseManager:
                 unit, lease.label, lease.holder_id, lease.purpose, self._end(lease)
             )
 
-    def _touch(self, unit: str, key: str, session: str, label: str) -> None:
+    def _touch(
+        self, unit: str, key: str, session: str, label: str, epoch: int | None = None
+    ) -> None:
+        """``touch``, under the lock; ``epoch`` is the number of the claim whose
+        write this is, if it took one (``unclaim``)."""
         if unit in self._taken_back:
             return  # no lease on a unit the user took back
         state = self._sessions.get(key)
@@ -611,12 +628,25 @@ class LeaseManager:
         if lease is not None and lease.expires >= until:
             return
         self._leases[unit] = _Lease(key, public_id(session), label, AUTO_PURPOSE, until)
+        if lease is None:  # a new lease, not the session's own live one carried on
+            self._number_lease(unit, key, epoch)
         self._persist(now)
 
-    def _begin_lease(self, unit: str) -> None:
-        """A claim or a reservation starts on a unit with no live lease: number the
-        lease it begins."""
+    def _new_epoch(self, unit: str) -> int:
+        """The unit's next lease number, taken now."""
         self._epochs[unit] = self._epochs.get(unit, 0) + 1
+        return self._epochs[unit]
+
+    def _number_lease(self, unit: str, key: str, epoch: int | None) -> None:
+        """A lease has begun on a unit with no live lease (the module docstring): it
+        takes the number its session's running claim took, if no lease has had that
+        number yet (``epoch``, the claim's own, from its write; or the claim's, still
+        running, for a reservation), and otherwise a new one."""
+        claim = self._claims.get(unit)
+        if epoch is None and claim is not None and claim.holder == key:
+            epoch, claim.epoch = claim.epoch, None
+        if epoch is None or epoch != self._epochs.get(unit):
+            self._new_epoch(unit)
 
     def _end(self, lease: _Lease) -> float:
         """When the lease ends: its expiry, or its holder's grace if that's sooner."""
