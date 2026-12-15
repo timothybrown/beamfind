@@ -1212,3 +1212,117 @@ async def test_startup_propagates_fsync_permission_error_after_successful_ancest
     with pytest.raises(PermissionError, match="fsync blocked after open succeeded"):
         await app.start()
     assert app.journal is None and not app.workers
+
+
+def two_units(tmp_path, *, supply_ch1=12.0):
+    """A bench file with ``supply`` (CH1 at ``supply_ch1``) and ``second``, whose
+    CH1 is 12 V; and the App on it."""
+    body = EXAMPLE.read_text()
+    second = body.replace("units.supply", "units.second").replace("1234567", "7654321")
+    first = body.replace("volts = 12.0", f"volts = {supply_ch1}", 1)
+    path = write_bench(tmp_path, first + "\n" + second)
+    return path, from_file(path, second_serial="7654321")
+
+
+def record_both(app, tmp_path, *, supply_ch1, second_ch1):
+    """limits-written.json as Beamfind last wrote it, CH1 of each unit given."""
+    recorded = {
+        name: {ch: dict(app.drivers[name].policy(ch)) for ch in ("CH1", "CH2", "CH3")}
+        for name in ("supply", "second")
+    }
+    recorded["supply"]["CH1"] = policy(supply_ch1)
+    recorded["second"]["CH1"] = policy(second_ch1)
+    record(limits_record(tmp_path), recorded)
+
+
+def journal_lower(app, path, unit="supply"):
+    """An unfinished limits_lower of ``unit``'s CH1, 12 V to 5 V, whose renamed
+    file is the one on disk: a crash after the rename, before the record."""
+    journal = Journal(app.config.state_dir)
+    journal.intent(
+        journal.new_op_id(),
+        session=None,
+        label=f"{unit}_limits_lower",
+        unit=unit,
+        generation=1,
+        effect=Effect.CONFIGURE,
+        route="none",
+        grant_id=None,
+        channels=["CH1"],
+        values={},
+        detail={
+            "kind": "limits_lower",
+            "before": {"CH1": policy(12.0)},
+            "after": {"CH1": policy(5.0)},
+            "reason": "lowered",
+            "sha256_before": "0" * 64,
+            "sha256_after": hashlib.sha256(path.read_bytes()).hexdigest(),
+        },
+    )
+
+
+async def test_adoption_after_one_units_crash_keeps_another_units_hand_raise(tmp_path):
+    """Opus review I1: a crash after the rename of ``supply``'s lower adopts only
+    ``supply``'s limits. ``second``'s CH1, raised by hand from the 5 V Beamfind
+    wrote, keeps its notice, and its record keeps 5 V."""
+    path, app = two_units(tmp_path, supply_ch1=5.0)
+    record_both(app, tmp_path, supply_ch1=12.0, second_ch1=5.0)
+    journal_lower(app, path)
+    async with running(app):
+        assert not app.hand_raised.get("supply")
+        lines = app.hand_raised.get("second", [])
+        assert any("CH1 volts raised by hand: 5.0 → 12.0" in n for n in lines), lines
+        saved = json.loads(limits_record(tmp_path).read_text())
+        assert saved["supply"]["CH1"] == policy(5.0)
+        assert saved["second"]["CH1"] == policy(5.0)
+
+
+async def test_one_units_swap_keeps_another_units_hand_raise(tmp_path, session):
+    """Opus review: a limits change on ``supply`` clears only ``supply``'s
+    hand-raise lines; ``second``'s stands, in its status too."""
+    _, app = two_units(tmp_path)
+    record_both(app, tmp_path, supply_ch1=5.0, second_ch1=5.0)
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        [second_line] = app.hand_raised["second"]
+        assert app.hand_raised["supply"]
+        candidate = edit_for(app, {"CH1": {"volts": 4.0}})
+        await submit_write(
+            app,
+            session,
+            "supply",
+            lambda: app.commit_bench("supply", candidate, "lower-supply"),
+        )
+        assert not app.hand_raised.get("supply")
+        assert app.hand_raised["second"] == [second_line]
+        bench = await client.call_tool("bench_status", {})
+        assert not bench.is_error, text(bench)
+        units = {u["name"]: u for u in bench.structured_content["units"]}
+        assert second_line in units["second"]["notices"]
+        assert not any("by hand" in n for n in units["supply"]["notices"])
+        saved = json.loads(limits_record(tmp_path).read_text())
+        assert saved["second"]["CH1"] == policy(5.0)
+
+
+async def test_hand_raise_lines_survive_a_reconnect(tmp_path, session):
+    """Opus review: a hand-raise line stands across a replug."""
+    path = write_bench(tmp_path)
+    app = from_file(path)
+    recorded = {
+        name: dict(app.drivers["supply"].policy(name)) for name in ("CH1", "CH2", "CH3")
+    }
+    recorded["CH1"] = policy(5.0)
+    record(limits_record(tmp_path), {"supply": recorded})
+    sim = app.sims["supply"]
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        [line] = app.hand_raised["supply"]
+        generation = app.workers["supply"].state.generation
+        sim.gone = True
+        sim.gone = False
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        assert app.workers["supply"].state.generation == generation + 1
+        assert line in status.structured_content["notices"]
+        bench = await client.call_tool("bench_status", {})
+        assert line in bench.structured_content["units"][0]["notices"]

@@ -333,10 +333,17 @@ class App:
                 )
                 raw = None
 
-        if raw is None or self._adopt_limits(writer.sha256):
+        if raw is None:
             self._limits_written = current
         else:
-            self._limits_written, repaired = self._compare_limits(raw, current)
+            # A crash between a limits change's rename and its record: the file is
+            # that change's, so its unit's limits are adopted with no notice. Every
+            # other unit is compared with the record as usual.
+            adopted = self._adopt_limits(writer.sha256)
+            baselines = raw
+            if adopted in current:
+                baselines = {**raw, adopted: current[adopted]}
+            self._limits_written, repaired = self._compare_limits(baselines, current)
             # JSON numbers and booleans can compare equal even after type repair.
             if not repaired and self._limits_written == raw:
                 return
@@ -345,23 +352,27 @@ class App:
         except OSError as e:
             self._limits_record_problem(f"couldn't save {_LIMITS_WRITTEN}: {e}")
 
-    def _adopt_limits(self, loaded_hash: str | None) -> bool:
+    def _adopt_limits(self, loaded_hash: str | None) -> str | None:
+        """The unit whose limits change wrote the loaded file, if the newest limits
+        intent did and didn't fail (nothing is renamed on a failure); else None."""
         assert self.journal is not None
         if loaded_hash is None:
-            return False
+            return None
         try:
             operations = self.journal.operations()
         except JournalError as e:
             self._limits_record_problem(f"couldn't check the last limits change: {e}")
-            return False
+            return None
         for op in reversed(operations):
             detail = op["detail"]
             if detail.get("kind") in ("limits_lower", "limits_raise"):
-                return (
+                if (
                     op["status"] in ("pending", "done", "unknown")
                     and detail.get("sha256_after") == loaded_hash
-                )
-        return False
+                ):
+                    return op["unit"]
+                return None
+        return None
 
     def _compare_limits(
         self, raw: dict, current: _LimitsRecord
