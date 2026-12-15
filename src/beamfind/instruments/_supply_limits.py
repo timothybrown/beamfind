@@ -71,6 +71,11 @@ class SupplyLimitsTools:
         self._store(ctx, snap)
         problems = []
         for name in channels:
+            if snap["channels"][name]["live"] == "unknown":
+                problems.append(
+                    f"{name}'s output state couldn't be read on {self._name(ctx)}"
+                    " and nothing was changed"
+                )
             for field, symbol in (("volts", "V"), ("amps", "A")):
                 value = snap["channels"][name][f"{field}_set"]
                 bound = getattr(ceilings[name], field)
@@ -91,7 +96,14 @@ class SupplyLimitsTools:
     def _read_caps(
         self, ctx: SequenceContext, channels: list[str]
     ) -> dict[str, CapRead]:
+        """Refresh these channels in the snapshot started by _check_setpoints
+        in this sequence. Each read replaces the whole channel, even if a new
+        reading is unknown. Never mutate a snapshot visible to bench_status."""
         snap = self._read_selected(ctx, channels)
+        previous = ctx.unit.snapshot
+        if previous is not None:
+            for name in previous["channels"].keys() - channels:
+                snap["channels"][name] = previous["channels"][name]
         self._store(ctx, snap)
         return {
             name: CapRead(

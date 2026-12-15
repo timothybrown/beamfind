@@ -21,7 +21,7 @@ from tests import test_server as server
 from tests.conftest import FakeClock
 from tests.test_app_swap import EXAMPLE, edit_for, submit_write, write_bench
 from tests.test_command_tools import panel_on
-from tests.test_server import connected, running, settle, text
+from tests.test_server import connected, running, settle, text, wait_for
 
 pytestmark = pytest.mark.anyio
 session = server.session
@@ -37,7 +37,7 @@ def layout(request):
 @pytest.fixture
 def bench(tmp_path, layout, session):
     @asynccontextmanager
-    async def start(*, volts=5.0, managed=True, file=True, **options):
+    async def start(*, volts=5.0, managed=True, file=True, second=False, **options):
         body = EXAMPLE.read_text().replace("volts = 12.0", f"volts = {volts}")
         body = body.replace("volts = 6.0", "volts = 30.0").replace(
             "volts = 0.0", "volts = 5.0"
@@ -48,12 +48,21 @@ def bench(tmp_path, layout, session):
             )
         if not managed:
             body = body.replace(", supply_volts_cap = true", "")
-        path = write_bench(tmp_path, body)
         clock = FakeClock()
-        sim = Sim2230(model=f"{layout}-30-1", clock=clock.monotonic)
+        model = f"{layout}-30-1"
+        sim = Sim2230(model=model, clock=clock.monotonic)
+        sims = {"supply": sim}
+        if second:
+            body += "\n" + body.replace("units.supply", "units.second").replace(
+                "1234567", "7654321"
+            )
+            sims["second"] = Sim2230(
+                model=model, clock=clock.monotonic, serial="7654321"
+            )
+        path = write_bench(tmp_path, body)
         kwargs = {
             "simulate": True,
-            "sims": {"supply": sim},
+            "sims": sims,
             "monotonic": clock.monotonic,
             "sleep": clock.sleep,
             "wall": clock.wall,
@@ -207,6 +216,28 @@ async def test_lower_checks_changed_channels_setpoints(bench):
         assert set(result.structured_content["after"]) == {"CH1"}
         reads = [s for s in sim.sent[mark:] if s.text in ("VOLTAGE?", "CURRENT?")]
         assert reads and all(s.channel == "CH1" and s.remote for s in reads)
+
+
+async def test_lower_refuses_unknown_preflight_output(bench, monkeypatch):
+    async with bench() as (app, sim, path, client):
+        before = path.read_bytes()
+        prepared = []
+        prepare = app.bench_file.prepare
+
+        def observe(*args, **kwargs):
+            prepared.append(True)
+            return prepare(*args, **kwargs)
+
+        monkeypatch.setattr(app.bench_file, "prepare", observe)
+        sim.garble_next("CHANNEL:OUTPUT?")
+        result = await lower(client)
+        assert result.is_error, (
+            "lower wrote the file with an unreadable CH1 output state"
+        )
+        assert "CH1's output state couldn't be read" in text(result)
+        assert "nothing was changed" in text(result)
+        assert not prepared
+        no_change(app, path, before)
 
 
 @pytest.mark.parametrize("live", [False, True])
@@ -653,6 +684,20 @@ async def test_lower_reports_the_latest_state_to_bench_status(bench):
         assert status.structured_content["units"][0]["outputs"]["CH1"] == "on"
 
 
+async def test_lower_preserves_earlier_changed_channels_in_status(bench):
+    async with bench() as (_app, sim, _path, client):
+        panel_on(sim, "CH1")
+        result = await lower(client, {**CHANGE, "CH2": {"volts": 4}})
+        assert not result.is_error, text(result)
+        assert sim.live() == {"CH1"}
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert unit["outputs"]["CH1"] == "on"
+        assert "CH1" in unit["found_on"] and "CH1" in unit["no_timer"]
+        assert unit["outputs"]["CH2"] == "off"
+        assert unit["snapshot"]["channels"]["CH2"]["vlimit"] == 4
+
+
 async def test_lower_ambiguous_cap_write_records_each_channel(bench, monkeypatch):
     from beamfind.transports.base import AmbiguousIO
 
@@ -673,3 +718,112 @@ async def test_lower_ambiguous_cap_write_records_each_channel(bench, monkeypatch
         assert op["outcome_detail"]["caps"]["CH1"]["vlimit"] == 4
         assert op["outcome_detail"]["caps"]["CH2"] == "unknown"
         assert "CH2" in text(result) and "5 V" in text(result)
+
+
+# A stalled writer holds its worker. An intent sync also holds the shared
+# journal lock. In both cases prove the wait before releasing the writer.
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Open Questions 25: a turn-off waits on another item's disk I/O",
+)
+@pytest.mark.parametrize("off_tool", ["bench_safe", "supply_output_off"])
+async def test_a_pending_turn_off_isnt_held_by_its_units_bench_file_write(
+    bench, monkeypatch, off_tool
+):
+    async with bench() as (app, sim, _path, client):
+        panel_on(sim, "CH1")
+        worker = app.workers["supply"]
+        held, release = threading.Event(), threading.Event()
+        keep = app.bench_file._keep
+
+        def hold_history_sync(*args):
+            held.set()
+            if not release.wait(server.WAIT_S):
+                raise TimeoutError("history hold was never released")
+            return keep(*args)
+
+        monkeypatch.setattr(app.bench_file, "_keep", hold_history_sync)
+        lowering = asyncio.create_task(lower(client))
+        stopping = None
+        try:
+            await wait_for(held.is_set)
+            if sim.live() != {"CH1"}:
+                pytest.fail("CH1 must be live before requesting a stop")
+            stopping = asyncio.create_task(client.call_tool(off_tool, {}))
+            await wait_for(lambda: worker.state.queued > 0 or stopping.done())
+            live_while_held = set(sim.live())
+        finally:
+            release.set()
+            changed = await lowering
+            if stopping is not None:
+                await stopping
+        if changed.is_error:
+            pytest.fail(text(changed))
+        if sim.live():
+            pytest.fail("turn-off did not work even after the writer resumed")
+    assert not live_while_held, (
+        "the pending turn-off left CH1 on until the file writer resumed"
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Open Questions 25: a turn-off waits on another item's disk I/O",
+)
+@pytest.mark.parametrize("off_tool", ["bench_safe", "second_output_off"])
+async def test_other_units_stop_survives_a_lower_intent_sync(
+    bench, monkeypatch, off_tool
+):
+    async with bench(second=True) as (app, _sim, _path, client):
+        sim = app.sims["second"]
+        panel_on(sim, "CH1")
+        other = app.workers["second"]
+        journal = app.journal
+        stalled, audited, release = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
+        append, audit = journal._append, journal.audit
+
+        def wait_in_sync(path, kind, build, *, sync):
+            if (
+                kind == "intent"
+                and sync
+                and build()["detail"]["kind"] == "limits_lower"
+            ):
+                stalled.set()
+                if not release.wait(server.WAIT_S):
+                    raise TimeoutError("intent hold was never released")
+            return append(path, kind, build, sync=sync)
+
+        def wait_in_audit(session, unit, command, *args, **kwargs):
+            if unit == "second" and stalled.is_set() and not release.is_set():
+                audited.set()
+            return audit(session, unit, command, *args, **kwargs)
+
+        monkeypatch.setattr(journal, "_append", wait_in_sync)
+        monkeypatch.setattr(journal, "audit", wait_in_audit)
+        lowering = asyncio.create_task(lower(client))
+        stopping = None
+        try:
+            await wait_for(stalled.is_set)
+            if sim.live() != {"CH1"}:
+                pytest.fail("second's CH1 must be live before requesting a stop")
+            stopping = asyncio.create_task(client.call_tool(off_tool, {}))
+            await wait_for(lambda: audited.is_set() or stopping.done())
+            if not stopping.done():
+                # The other worker is auditing its first command. Advance the
+                # shared fake clock past its deadline before releasing the lock.
+                app.sleep(other._current.deadline_s + 1)
+        finally:
+            release.set()
+            if stopping is not None:
+                await stopping
+            await lowering
+        live_after = set(sim.live())
+    assert not live_after, (
+        f"{off_tool} left second's CH1 on after the lower stopped stalling"
+    )

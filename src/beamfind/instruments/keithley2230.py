@@ -2048,10 +2048,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         swap, or when another unit's change froze the service, the running
         policy's. A cap is never turned off or loosened while frozen.
 
-        It fails only on a transport fault (ruling R36(a)): the worker refuses every
-        call that writes while on_connect fails, supply_output_off included. So a
-        combined mode, a channel whose state is unknown, a cap it can't read or
-        install, or any other refusal skips what it affects, with a notice that
+        It fails only on a transport fault (ruling R36(a)). SAFE-priority turn-offs
+        (supply_output_off and bench_safe) skip this set-up once identity is
+        verified. The worker refuses other writes if set-up fails. A combined
+        mode, a channel whose state is unknown, a cap it can't read or install,
+        or any other refusal skips what it affects, with a notice that
         stands until a later reading shows the condition cleared. The writes that
         depend on them refuse on their own (configure, check_limits, output_on).
 
