@@ -73,7 +73,8 @@ from beamfind.workers import (
 pytestmark = pytest.mark.anyio
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "deploy" / "bench.example.toml"
+# The tests' supply-only bench: the example bench file's supply unit alone.
+BENCH = ROOT / "tests" / "fixtures" / "bench.toml"
 UNMARKED = ROOT / "deploy" / "unmarked-tools.txt"
 MODES = ["legacy", "2026-07-28"]
 WAIT_S = 10.0  # real seconds a test waits for a worker
@@ -88,7 +89,8 @@ RESTARTING = "Beamfind is restarting; call again in a few seconds"
 
 
 def example(state_dir: Path) -> BenchConfig:
-    return load_bench(EXAMPLE).model_copy(update={"state_dir": state_dir})
+    """The tests' supply-only bench (``BENCH``), with its state under ``state_dir``."""
+    return load_bench(BENCH).model_copy(update={"state_dir": state_dir})
 
 
 def new_session(label: str = "session A") -> SessionInfo:
@@ -201,8 +203,8 @@ def clock() -> FakeClock:
 
 @pytest.fixture
 async def app(example_config, session, clock):
-    """The example bench, simulated on a fake clock, started, with ``session``'s
-    connection open."""
+    """The tests' supply-only bench (``example``), simulated on a fake clock,
+    started, with ``session``'s connection open."""
     built = App(
         example_config,
         simulate=True,

@@ -49,7 +49,8 @@ def short_socket_path() -> Iterator[Path]:
 
 
 def make_unit_config(**overrides) -> UnitConfig:
-    """A valid unit: the example bench file's supply, with ``overrides`` replacing fields.
+    """A valid unit: the tests' bench file's supply (``tests/fixtures/bench.toml``),
+    with ``overrides`` replacing fields.
 
     Tests build every UnitConfig through this (the ``unit_config`` fixture), never
     directly, so a new required field is added here and nowhere else.
@@ -59,7 +60,7 @@ def make_unit_config(**overrides) -> UnitConfig:
         "driver": "keithley2230",
         "usb_serial": "1234567",
         "instrument_serial": "1234567",
-        # deploy/bench.example.toml's limits and wiring
+        # tests/fixtures/bench.toml's limits and wiring
         "limits": {
             "CH1": {"volts": 12.0, "amps": 1.0},
             "CH2": {"volts": 6.0, "amps": 0.1},
@@ -81,7 +82,7 @@ def unit_config() -> Callable[..., UnitConfig]:
     return make_unit_config
 
 
-# A two-channel Keithley 2220's limits and wiring: the example bench file's CH1 and
+# A two-channel Keithley 2220's limits and wiring: the tests' bench file's CH1 and
 # CH2, without CH3. ``unit_config(limits=LIMITS_2220, wiring=WIRING_2220)`` is a
 # valid 2220 unit.
 LIMITS_2220 = {

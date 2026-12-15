@@ -3,7 +3,7 @@
 ``Fake2230`` behaves as the bench notes say the 2230 does: settings are refused with
 -200 until ``SYSTEM:REMOTE``, an unanswered query wedges it until a USBTMC clear, and
 per-channel queries read the selected channel. It answers every query it doesn't know
-with ``0``. Its default identity is the example bench file's 2230 on the bench-checked
+with ``0``. Its default identity is the tests' bench file's 2230 on the bench-checked
 firmware, and the command line takes its unit from a bench file written in tmp_path.
 """
 
@@ -31,11 +31,12 @@ from tools import probe_2230 as probe
 
 REPO = Path(__file__).resolve().parents[2]
 CATALOG = REPO / "catalogs" / "keithley2230.json"
-EXAMPLE = REPO / "deploy" / "bench.example.toml"
+# The tests' supply-only bench: the example bench file's supply unit alone.
+BENCH = REPO / "tests" / "fixtures" / "bench.toml"
 
-# The example bench file's 2230, on the firmware the driver's table says the bench
+# The tests' bench file's 2230, on the firmware the driver's table says the bench
 # checked.
-UNIT = load_bench(EXAMPLE).units["supply"]
+UNIT = load_bench(BENCH).units["supply"]
 USB_SERIAL, SERIAL = UNIT.usb_serial, UNIT.instrument_serial
 CHECKED = frozenset().union(*(row.bench_checked for row in Keithley2230.models))
 FIRMWARE = min(CHECKED)
@@ -1164,10 +1165,10 @@ def test_unplugged_mid_run_stops(plan):
 def bench_file(
     tmp_path, *others: str, usb_serial=USB_SERIAL, two_channels=False
 ) -> Path:
-    """The example bench file, plus each of ``others``: a copy of its unit named
+    """The tests' bench file, plus each of ``others``: a copy of its unit named
     ``name`` (``name:driver``, else keithley2230) with the serials OTHER_SERIAL."""
-    example = EXAMPLE.read_text(encoding="utf-8")
-    supply = example.replace(
+    bench = BENCH.read_text(encoding="utf-8")
+    supply = bench.replace(
         f'usb_serial = "{USB_SERIAL}"', f'usb_serial = "{usb_serial}"'
     )
     if two_channels:
@@ -1175,7 +1176,7 @@ def bench_file(
     parts = [f'state_dir = "{tmp_path / "state"}"\n', supply]
     for other in others:
         name, _, driver = other.partition(":")
-        part = example.replace("[units.supply", f"[units.{name}")
+        part = bench.replace("[units.supply", f"[units.{name}")
         part = part.replace(f'"{USB_SERIAL}"', f'"{OTHER_SERIAL}"')
         part = part.replace(f'"{SERIAL}"', f'"{OTHER_SERIAL}"')
         if driver:

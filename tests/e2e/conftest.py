@@ -4,7 +4,7 @@ boundary, so a crash is a real crash.
 - **The daemon** is ``python -m beamfind.daemon --simulate``, a process of its own,
   with ``--sim-state``: the simulated 2230 keeps its whole state in a file, so the
   instrument outlives the daemon, as the real one outlives a crash. The bench file is
-  the example's unit with its ``state_dir`` under ``tmp_path``, and ``HOME`` is inside
+  the tests' supply unit with its ``state_dir`` under ``tmp_path``, and ``HOME`` is inside
   ``tmp_path``, so nothing reaches the real ``~/.config`` or state directory.
   ``kill_after`` reaches the simulator as ``BEAMFIND_TEST_KILL_AFTER``: the daemon
   SIGKILLs itself once the simulator has handled that message.
@@ -49,7 +49,8 @@ from beamfind.journal import AUDIT, INTENTS, public_id
 from beamfind.sim.keithley2230 import Sim2230
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE = ROOT / "deploy" / "bench.example.toml"
+# The tests' supply-only bench: the example bench file's supply unit alone.
+BENCH = ROOT / "tests" / "fixtures" / "bench.toml"
 # Real seconds: a process to start and answer, or to exit; a daemon told to stop at
 # the end before it is killed; how often to look again.
 PROCESS_S = 60.0
@@ -58,7 +59,7 @@ POLL_S = 0.05
 # The bridge's --reconnect-limit (the brief's value): long enough for a daemon to
 # start again, short enough that a broken reconnection fails a test.
 RECONNECT_LIMIT_S = 20
-SIM_FILE = "supply.json"  # the example's unit is "supply"
+SIM_FILE = "supply.json"  # the bench file's unit is "supply"
 # The bench's load on CH1, as the daemon's simulator has it (the 2230 driver's).
 SIM_LOADS = {"CH1": 10.0}
 # A UUID4 in canonical form: the shape of a session token.
@@ -72,13 +73,11 @@ LOGGED_SESSION = re.compile(r"\bsession ([0-9a-f]{12})\b")
 
 
 def write_bench(directory: Path, state_dir: Path) -> Path:
-    """The example bench file, with its unit and wiring_date as they are and
-    ``state_dir`` set, as ``directory/bench.toml``."""
+    """The tests' supply-only bench file, with its unit and wiring_date as they
+    are and ``state_dir`` set, as ``directory/bench.toml``."""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "bench.toml"
-    path.write_text(
-        f"state_dir = {json.dumps(str(state_dir))}\n\n{EXAMPLE.read_text()}"
-    )
+    path.write_text(f"state_dir = {json.dumps(str(state_dir))}\n\n{BENCH.read_text()}")
     return path
 
 

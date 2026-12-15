@@ -223,7 +223,8 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.workers import Health, Refused
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "deploy" / "bench.example.toml"
+# The tests' supply-only bench: the example bench file's supply unit alone.
+BENCH = ROOT / "tests" / "fixtures" / "bench.toml"
 UNIT = "supply"
 # Real seconds a call, or the worker going idle, may take before the step fails, and
 # how long the cancelled-call rule waits for its held message.
@@ -336,7 +337,7 @@ SETPOINTS = st.fixed_dictionaries(
 # one channel above its limit refuses a whole configure, so half the calls draw each
 # channel's setpoints inside its own. The 2230's three: the 2220's bench file has
 # the same CH1 and CH2, and the draws name CH3 on both layouts.
-LIMITS = load_bench(EXAMPLE).units[UNIT].limits
+LIMITS = load_bench(BENCH).units[UNIT].limits
 
 
 def _inside(name: str) -> st.SearchStrategy[dict]:
@@ -1326,7 +1327,7 @@ class Bench(RuleBasedStateMachine):
             model=model,
             firmware=firmware,
         )
-        config = load_bench(EXAMPLE).model_copy(update={"state_dir": state_dir})
+        config = load_bench(BENCH).model_copy(update={"state_dir": state_dir})
         if self.LAYOUT is LAYOUT_2220:
             # The example bench file's CH1 and CH2, its supply otherwise unchanged.
             unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)

@@ -8,7 +8,7 @@ control operations and stopping on SIGTERM.
   LISTEN_FDS=1 exec "$@"'`` and a small shim that moves the passed socket to fd 3
   before it becomes the daemon: ``pass_fds`` keeps a descriptor's number, and ``sh``
   can't name a descriptor above 9 portably (dash can't).
-- **In-process** tests serve the example bench, simulated on a fake clock
+- **In-process** tests serve the tests' supply-only bench, simulated on a fake clock
   (test_server's helpers), with ``serve_until_stopped``; the test sets its stop event
   where a SIGTERM would. Under the fake clock the drain passes in fake time, so tests
   let items finish before stopping.
@@ -53,6 +53,8 @@ clock = srv.clock
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "deploy" / "bench.example.toml"
+# The tests' supply-only bench: the example bench file's supply unit alone.
+BENCH = ROOT / "tests" / "fixtures" / "bench.toml"
 DAEMON = [sys.executable, "-m", "beamfind.daemon"]
 WAIT_S = srv.WAIT_S
 PROCESS_S = 60.0  # real seconds to wait for a daemon process to start, answer or exit
@@ -102,13 +104,13 @@ class Bench2230(Keithley2230):
 def write_bench(
     directory: Path, *, socket_path: Path | None = None, driver: str | None = None
 ) -> Path:
-    """The example bench file as ``directory/config/bench.toml``, with its state_dir
-    at ``directory/state`` (and ``socket_path``, if given). Drop-in drivers for it go
-    in ``directory/config/instruments``."""
+    """The tests' supply-only bench file as ``directory/config/bench.toml``, with
+    its state_dir at ``directory/state`` (and ``socket_path``, if given). Drop-in
+    drivers for it go in ``directory/config/instruments``."""
     head = [f"state_dir = {json.dumps(str(directory / 'state'))}"]
     if socket_path is not None:
         head.append(f"socket_path = {json.dumps(str(socket_path))}")
-    body = EXAMPLE.read_text()
+    body = BENCH.read_text()
     if driver is not None:
         assert 'driver = "keithley2230"' in body
         body = body.replace('driver = "keithley2230"', f"driver = {json.dumps(driver)}")
@@ -305,8 +307,8 @@ def client(path: Path, label: str) -> Client:
 
 @pytest.fixture
 def bench_app(tmp_path, clock) -> App:
-    """The example bench (state under tmp_path), simulated on a fake clock; not
-    started."""
+    """The tests' supply-only bench (state under tmp_path), simulated on a fake
+    clock; not started."""
     return App(
         srv.example(tmp_path),
         simulate=True,
@@ -365,12 +367,14 @@ async def serving(
 
 def test_check_mode(tmp_path, daemons):
     """--check builds the drivers, catalogs and registry and opens nothing: it prints
-    the tool count and exits 0, from any working directory, creating no file."""
+    the tool count and exits 0, from any working directory, creating no file. Here
+    on the example bench file itself."""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     process = daemons("--check", "--config", str(EXAMPLE), cwd=elsewhere)
     assert process.wait() == 0, process.stderr()
-    count = len(App(srv.example(tmp_path / "unused")).registry.specs())
+    example = load_bench(EXAMPLE).model_copy(update={"state_dir": tmp_path / "unused"})
+    count = len(App(example).registry.specs())
     assert process.stdout().startswith(f"{count} tools")
     assert list(elsewhere.iterdir()) == []
     assert list((tmp_path / "home").iterdir()) == []

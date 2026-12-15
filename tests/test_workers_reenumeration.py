@@ -48,7 +48,7 @@ USB_PATH = "3-2.1"
 READER = Authority("token-a", "session A", "none")
 SAFE = Authority("token-a", "session A", "safe")
 NEXT_STEP = "the fake scope stopped answering: power-cycle it, then call again"
-DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
+TESTS = Path(__file__).resolve().parent
 
 
 class ScopeDouble(FakeDriver):
@@ -1119,8 +1119,8 @@ def test_check_driver_keeps_reenumeration_for_units_without_outputs():
 
 def test_the_app_gives_real_units_sysfs_and_simulated_ones_none(tmp_path):
     config_file = tmp_path / "bench.toml"
-    example = (DEPLOY / "bench.example.toml").read_text(encoding="utf-8")
-    config_file.write_text(f'state_dir = "{tmp_path / "state"}"\n{example}')
+    bench = (TESTS / "fixtures" / "bench.toml").read_text(encoding="utf-8")
+    config_file.write_text(f'state_dir = "{tmp_path / "state"}"\n{bench}')
     config = load_bench(config_file)
     for simulate, usb in ((False, SysfsUsb(Path("/sys"))), (True, None)):
         app = App(config, simulate=simulate)
