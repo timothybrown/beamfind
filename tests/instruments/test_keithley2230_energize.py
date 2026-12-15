@@ -284,6 +284,10 @@ async def test_the_owners_model_on_other_firmware_is_untested(make_rig):
 async def test_preview_lists_every_channel_that_would_go_live(make_rig):
     rig = await ready(make_rig)
     rig.sim.panel_enable("CH3", True)
+    # Above its 0 V limit: the panel turns off the cap the connect installed, which
+    # had lowered CH3's setpoint to 0 V, and sets 1 V.
+    rig.sim.panel_set_vlimit("CH3", 0, False)
+    rig.sim.panel_set("CH3", volts=1)
     rig.sim.panel_select("CH2")
     preview = await call(rig, "preview_output_on", {"channels": ["CH1"]})
     assert preview.will_go_live == ["CH1", "CH3"]
@@ -398,7 +402,8 @@ async def test_output_on_refuses_when_enabled_set_differs(make_rig):
     with pytest.raises(ToolError) as e:
         await call(rig, "output_on", on_args(CH1_5V))
     text = str(e.value)
-    full = {"CH1": {"volts": 5.0, "amps": 0.2}, "CH3": {"volts": 1.0, "amps": 0.1}}
+    # CH3's 0 V cap, installed at connect, lowered its setpoint to 0 V.
+    full = {"CH1": {"volts": 5.0, "amps": 0.2}, "CH3": {"volts": 0.0, "amps": 0.1}}
     assert expect_text(full) in text
     assert "supply_configure" in text
     enables = {ch: s.enabled for ch, s in rig.sim.channels.items()}
@@ -653,7 +658,7 @@ async def test_front_panel_change_between_preview_and_output_on_refused(make_rig
     rig.sim.panel_enable("CH3", True)
     with pytest.raises(ToolError) as e:
         await call(rig, "output_on", args)
-    full = CH1_5V | {"CH3": {"volts": 1.0, "amps": 0.1}}
+    full = CH1_5V | {"CH3": {"volts": 0.0, "amps": 0.1}}  # lowered by its cap
     assert expect_text(full) in str(e.value)
     assert "OUTPUT ON" not in rig.sim.received
     assert ops(rig) == []
@@ -1272,6 +1277,8 @@ async def test_set_live_changes_a_live_channel(make_rig):
 @pytest.mark.usefixtures("set_live_enabled")
 async def test_set_live_refuses_an_off_channel(make_rig):
     rig = await ready(make_rig)
+    # From here: the connect's cap lowered CH3's setpoint to its 0 V cap.
+    del rig.sim.transitions[:]
     with pytest.raises(ToolError, match="it's off: use supply_configure"):
         await call(rig, "set_live", live_args(volts=4.0))
     assert ops(rig) == []

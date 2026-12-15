@@ -764,7 +764,8 @@ async def test_unread_cap_is_not_off(make_rig, unit_config, layout, reply):
 async def test_cap_value_verified_before_enabled(make_rig, unit_config, layout):
     rig = make_rig(**opt_in_cap_options(unit_config, layout))
     managed = OTHER[layout.name]
-    rig.sim.refuse_cap_below_setpoint = True
+    # The value write is lost (no effect, no error), so its readback doesn't match.
+    rig.sim.ignore_next("VOLTAGE:LIMIT 3.6")
     rig.sim.panel_set(managed, volts=5, amps=0.2)
     await rig.initialize()
     assert "VOLTAGE:LIMIT 3.6" in rig.sim.received
@@ -1285,8 +1286,11 @@ async def test_panel_setpoint_above_soft_limit_is_reported(make_rig, unit_config
         "CH1": {"volts": 5.0, "amps": 1.0, "supply_volts_cap": True}
     }
     rig = make_rig(unit=unit_config(limits=limits))
-    rig.sim.panel_set("CH1", volts=8)  # before the cap is installed at connect
     await rig.initialize()
+    # Above the cap installed at connect, which the 2230 would have lowered it to
+    # (bench 2026-12-15), so the panel turns the cap off first.
+    rig.sim.panel_set_vlimit("CH1", 5, False)
+    rig.sim.panel_set("CH1", volts=8)
 
     def above(notices: list[str]) -> list[str]:
         return [n for n in notices if n.startswith("CH1") and "8 V" in n]

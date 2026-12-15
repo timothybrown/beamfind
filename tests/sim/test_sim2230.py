@@ -1030,16 +1030,56 @@ def test_a_timer_whose_channel_stops_being_live_outside_the_sim_ends(bench):
 # --- Limits ------------------------------------------------------------------------
 
 
+# The bench check of 2026-12-15 (fw 1.15-1.03): CH3 of a 2230-30-1, every output
+# off and nothing connected, writes in remote mode unless a step says otherwise.
+# On a 2220 the same is played on CH2, which the bench hasn't checked.
+CAP_CHANNEL = {"2230-30-1": "CH3", "2220-30-1": "CH2"}
+
+
+def setpoint(bench: Bench) -> tuple[str, str]:
+    return bench.ask("VOLTAGE?"), bench.ask("CURRENT?")
+
+
 @pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
-def test_refused_cap_below_setpoint(model):
+def test_caps_on_an_off_channel_as_the_bench_showed(model):
     bench = Bench(model=model)
-    bench.sim.refuse_cap_below_setpoint = True
-    bench.remote("CH2")
-    bench.send("VOLTAGE 6", "VOLTAGE:LIMIT 5")
-    assert bench.sim.errors == [OUT_OF_RANGE]
-    assert bench.sim.channels["CH2"].vlimit == bench.sim.volts_max["CH2"]
-    bench.send("VOLTAGE:LIMIT 6")
-    assert bench.sim.channels["CH2"].vlimit == 6.0
+    sim, channel = bench.sim, CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send("CURRENT 0.1")
+    # 1. A setpoint, a cap above it and the cap turned on are each taken.
+    bench.send("VOLTAGE 2", "VOLTAGE:LIMIT 4", "VOLTAGE:LIMIT:STATE ON")
+    assert bench.ask("VOLTAGE?") == "2"
+    assert bench.ask("VOLTAGE:LIMIT?") == "4"
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "1"
+    # 2. An active cap on an off channel can be raised.
+    bench.send("VOLTAGE:LIMIT 5")
+    assert bench.ask("VOLTAGE:LIMIT?") == "5"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    # 3. Turning the cap off keeps the setpoints.
+    bench.send("VOLTAGE:LIMIT:STATE OFF")
+    assert setpoint(bench) == ("2", "0.1")
+    # 4. A setpoint above an active cap is refused with 120 and changes nothing.
+    bench.send("VOLTAGE:LIMIT 4", "VOLTAGE:LIMIT:STATE ON", "VOLTAGE 4.5")
+    assert bench.ask("SYSTEM:ERROR?") == OVERFLOWED
+    assert bench.ask("VOLTAGE?") == "2"
+    # 5. An active cap written below the setpoint is taken and lowers it to the cap.
+    bench.send("VOLTAGE 3", "VOLTAGE:LIMIT 2")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE?") == "2"
+    assert bench.ask("VOLTAGE:LIMIT?") == "2"
+    # 6. An inactive cap below the setpoint is taken and the setpoint kept; turning
+    # it on lowers the setpoint to it.
+    bench.send("VOLTAGE:LIMIT:STATE OFF", "VOLTAGE:LIMIT 4", "VOLTAGE 3")
+    bench.send("VOLTAGE:LIMIT 2")
+    assert bench.ask("VOLTAGE?") == "3"
+    assert bench.ask("VOLTAGE:LIMIT?") == "2"
+    bench.send("VOLTAGE:LIMIT:STATE ON")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE?") == "2"
+    assert sim.live() == set()
+    assert Transition(bench.clock.now, "server", channel, "volts", 3.0, 2.0) in (
+        sim.transitions
+    )
 
 
 @pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
@@ -1098,8 +1138,8 @@ def test_voltage_limit_refuses(bench):
 
 
 def test_cap_below_a_live_setpoint_lowers_it():
-    # Brief: a vlimit set below a live channel's setpoint lowers that setpoint and
-    # the output (an assumption).
+    # A cap going active below a setpoint lowers it (bench 2026-12-15, outputs
+    # off); on a live channel the output follows it, which the bench hasn't tried.
     bench = Bench(loads={"CH1": 100.0})
     sim = bench.sim
     sim.panel_set("CH1", volts=10, amps=1)
@@ -1111,9 +1151,9 @@ def test_cap_below_a_live_setpoint_lowers_it():
     assert Transition(bench.clock.now, "server", "CH1", "volts", 10.0, 8.0) in (
         sim.transitions
     )
-    # A channel that isn't live keeps its setpoint (SIM_ASSUMPTIONS).
+    # A channel that isn't live is lowered too, as the bench showed.
     bench.send("INSTRUMENT:SELECT CH2", "VOLTAGE:LIMIT:STATE ON", "VOLTAGE:LIMIT 8")
-    assert sim.channels["CH2"].volts == 10.0
+    assert sim.channels["CH2"].volts == 8.0
 
 
 def test_panel_set_is_held_to_the_cap(bench):
@@ -1379,7 +1419,8 @@ def test_leaving_panel_combine_changes_channel_settings(bench, modes):
     sim = bench.sim
     sim.panel_set("CH1", volts=1.25, amps=0.2)
     sim.panel_set("CH2", volts=5, amps=0.1)
-    for name, cap in zip(CHANNELS, (15, 6, 0), strict=True):
+    # CH3's cap is above its 1 V setpoint, which a cap below would lower.
+    for name, cap in zip(CHANNELS, (15, 6, 2), strict=True):
         sim.panel_set_vlimit(name, cap, True)
     for mode in modes:
         sim.panel_combine(mode)
@@ -1393,7 +1434,7 @@ def test_leaving_panel_combine_changes_channel_settings(bench, modes):
     assert (ch1.volts, ch1.amps, ch1.vlimit, ch1.vlimit_on) == (1.25, 0.1, 10.5, False)
     assert (ch2.volts, ch2.amps, ch2.vlimit, ch2.vlimit_on) == (1.25, 0.1, 10.5, False)
     assert ch2.enabled
-    assert (ch3.volts, ch3.amps, ch3.vlimit, ch3.vlimit_on) == (1, 0.1, 0, True)
+    assert (ch3.volts, ch3.amps, ch3.vlimit, ch3.vlimit_on) == (1, 0.1, 2, True)
     assert not sim.master and not sim.live()
     assert len(sim.transitions) == 7
     assert {transition.origin for transition in sim.transitions} == {"panel"}
@@ -2406,8 +2447,8 @@ SETTLED_BY = {
         "2026-12-11 16:29Z and 2026-12-12 12:57Z to 13:07Z"
     ),
     "A channel that went live with its timer off": None,
-    "A VOLTage above an active cap": None,
-    "Does the 2230 accept VOLTage:LIMit below": None,
+    "Caps on a channel that is off:": "2026-12-15, fw 1.15-1.03",
+    "Caps beyond that check:": None,
     "Ranges:": None,
     "Only plain NRf numbers": None,
     "Argument errors:": None,

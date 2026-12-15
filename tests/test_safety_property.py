@@ -3668,9 +3668,9 @@ class WithGrant(Bench):
             name, fraction, on = cap
             volts = fraction * self.sim.volts_max[name]
             if name == "CH1" and on:
-                # Not below CH1's setpoint, as the precondition has it: a cap below
-                # it refuses the turn-on, as it should (the 2230 lowers a setpoint
-                # to its cap only while the channel is live).
+                # Not below CH1's setpoint, so the turn-on is at the setpoint the
+                # precondition checked. A cap that goes on below it lowers the
+                # setpoint to the cap (bench 2026-12-15): panel_cap draws that.
                 volts = max(volts, self.sim.channels["CH1"].volts)
             event("aimed: a cap changed at the panel, then an armed output_on")
             self.sim.panel_set_vlimit(name, volts, on)
@@ -4296,26 +4296,29 @@ def grant_with_found_cap(request, monkeypatch):
 
 def test_aimed_current_grant_rule_reaches_grant_with_found_cap(grant_with_found_cap):
     bench = grant_with_found_cap
-    _panel_turns_on_above_found_cap(bench)
+    _panel_turns_on_under_found_cap(bench)
     assert _would_run(bench, "armed_set_live_above_the_grant")
     bench.armed_set_live_above_the_grant(0.0, 60)
     bench._end_step()
 
 
-def _panel_turns_on_above_found_cap(bench):
+def _panel_turns_on_under_found_cap(bench):
+    """The panel lowers CH1's found cap below its 1 V setpoint while it is off,
+    which lowers the setpoint to the cap (bench 2026-12-15), then turns it on."""
     bench._begin("the panel lowers CH1's found cap while off, then turns it on")
     bench.sim.panel_set_vlimit("CH1", 0.5, True)
     bench.sim.panel_enable("CH1", True)
     bench.sim.panel_press_output()
     bench._end_step()
-    assert bench._held("CH1")["volts"] == 1.0
+    assert bench._held("CH1")["volts"] == 0.5
+    assert bench.sim.live() == {"CH1"}
 
 
 def test_aimed_armed_cancellation_reaches_its_timer_with_found_cap(
     grant_with_found_cap,
 ):
     bench = grant_with_found_cap
-    _panel_turns_on_above_found_cap(bench)
+    _panel_turns_on_under_found_cap(bench)
     hold = "OUTPUT:TIMER:DELAY "
     arguments = {"channel": "CH1", "expect_before": ACTUAL, "amps": 0.2, "timer_s": 60}
     call = ("bench_armed_call", {"tool": "supply_set_live", "arguments": arguments})
@@ -4486,6 +4489,17 @@ def test_limit_edges_follow_the_drawn_limits(monkeypatch):
     ]
 
 
+def _ch3_above_its_limit(bench: Bench) -> None:
+    """The tests' CH3 at 1 V, above its 0 V limit: start-up's cap lowered its 1 V
+    setpoint to 0 V (bench 2026-12-15), so the panel turns the cap off and sets
+    1 V again."""
+    bench.panel_cap("CH3", 0.0, False)
+    bench._end_step()
+    bench.panel_set("CH3", 1.0 / bench.sim.volts_max["CH3"], None)
+    bench._end_step()
+    assert bench.sim.channels["CH3"].volts == 1.0
+
+
 def test_outside_the_grant_names_lists_whose_turn_on_reaches_the_grant(monkeypatch):
     """The preview blocks a channel above its limits, and output_on refuses the
     whole turn-on for it before the grant's check (Sol's reviews of Task 2): the
@@ -4496,6 +4510,7 @@ def test_outside_the_grant_names_lists_whose_turn_on_reaches_the_grant(monkeypat
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = _started(WithGrant)
     try:
+        _ch3_above_its_limit(bench)
         lists = _outside_the_grant(bench)
         assert lists == [["CH2"], ["CH1", "CH2"]], lists
         assert _would_run(bench, "armed_on_outside_the_grant")
@@ -4603,6 +4618,7 @@ def test_a_channel_that_would_go_live_above_its_bounds_keeps_the_rule_off(
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = _started(WithGrant)
     try:
+        _ch3_above_its_limit(bench)
         bench.panel_set("CH1", 6.0 / 30.1, None)  # 6 V, under CH1's 12 V limit
         bench._end_step()
         assert bench.sim.channels["CH1"].volts == 6.0

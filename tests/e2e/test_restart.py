@@ -315,7 +315,13 @@ async def test_power_cycle_while_the_daemon_is_down(
 
     sim = sim_state(sim_dir)
     assert "OUTPUT ON" not in sim["received"][received:]  # nothing replayed
-    assert server_energy(sim, since) == []
+    # The power cycle brought back CH3's setpoint and cap from before the first
+    # connect installed the cap, so the new connect installs it again, which
+    # lowers the setpoint to it (bench 2026-12-15): a decrease, never a replay.
+    assert [
+        (t["channel"], t["field"], t["new"] < t["old"])
+        for t in server_energy(sim, since)
+    ] in ([], [("CH3", "volts", True)])
     assert sim["master"] is False and sim["remote"] is False
     assert ops(state) == ([intent], {})  # still no outcome
     assert_no_token(tmp_path, {me}, replies)

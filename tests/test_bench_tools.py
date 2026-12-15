@@ -2502,12 +2502,15 @@ async def test_incomplete_intent_and_found_on_reported_at_start(
     assert unit["outputs"]["CH1"] == "on"
     assert unit["found_on"] == ["CH1"]
     # Nothing was replayed: initialization read the supply and installed the caps
-    # of the channels that were off, and changed nothing that delivers energy.
+    # of the channels that were off, and changed nothing that delivers energy but
+    # CH3's setpoint, which its 0 V cap lowered from 1 V (bench 2026-12-15).
     assert "OUTPUT ON" not in sim.received
     energy = ("master", "enabled", "live", "volts", "amps", "timer_on", "timer_delay")
-    assert not [
-        t for t in sim.transitions if t.origin == "server" and t.field in energy
-    ]
+    assert [
+        (t.channel, t.field, t.old, t.new)
+        for t in sim.transitions
+        if t.origin == "server" and t.field in energy
+    ] == [("CH3", "volts", 1.0, 0.0)]
     assert sim.live() == {"CH1"}
 
 

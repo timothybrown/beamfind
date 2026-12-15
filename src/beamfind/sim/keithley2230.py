@@ -232,24 +232,25 @@ SIM_ASSUMPTIONS: list[str] = [
         " (later toggles resume it). Not yet settled: the bench hasn't tried it."
     ),
     (
-        'A VOLTage above an active cap is refused with 120, "Parameter'
-        ' overflowed", and changes nothing (bench 2026-12-15, fw 1.15-1.03, one'
-        " channel with every output off). APPLy and VOLTage:UP above it are refused"
-        " the same way, a guess: the bench didn't try them. A"
-        " cap acts only while its state is on: one lowered or turned on below a live"
-        " channel's setpoint lowers that setpoint and the output. A"
-        " channel that isn't live keeps a setpoint above its cap, and turning it on"
-        " doesn't clamp it. The panel's V-set is held to an active cap. Not yet"
-        " settled on the bench."
+        "Caps on a channel that is off: VOLTage:LIMit and VOLTage:LIMit:STATe are"
+        " taken and read back as written, and an active cap can be raised. Turning a"
+        " cap off keeps the setpoints. A VOLTage above an active cap is refused with"
+        ' 120, "Parameter overflowed", and changes nothing. A cap that goes active'
+        " below the setpoint, whether its value is written below it while the cap is"
+        " on or the cap is turned on with its value below it, lowers the setpoint to"
+        " the cap, without an error. A cap written below the setpoint while it is off"
+        " is taken, and the setpoint is kept. Seen on one channel of a 2230-30-1, in"
+        " remote mode, with every output off and nothing connected."
+        " Settled on the bench (2026-12-15, fw 1.15-1.03)."
     ),
     (
-        "Does the 2230 accept VOLTage:LIMit below the selected channel's setpoint?"
-        " For a channel that is off, the default accepts the cap and keeps the"
-        " setpoint. With refuse_cap_below_setpoint enabled, the sim refuses the cap,"
-        " leaves the old cap in place and assumes a -222 error. The switch also"
-        " refuses a cap below a live channel's setpoint, where the default lowers"
-        " the setpoint when the cap is active."
-        " Not yet settled on the bench."
+        "Caps beyond that check: APPLy and VOLTage:UP above an active cap are"
+        " refused with 120, as VOLTage is. A cap that goes active below a live"
+        " channel's setpoint lowers it as it does an off channel's, and the output"
+        " follows the setpoint down. *RCL of a setup whose cap is on below its"
+        " setpoint, and the panel's Max Volt Set, lower it the same way, and the"
+        " panel's V-set is held to an active cap. A 2220, and other firmware, do as"
+        " the 2230-30-1 on fw 1.15-1.03 did. Not yet settled on the bench."
     ),
     (
         "Ranges: 0 to 30.1 V on CH1 and CH2 and 0 to 6.1 V on CH3 (what a never-set"
@@ -1095,8 +1096,6 @@ class Sim2230(SimDevice):
       firmware the bench hasn't checked might (SIM_ASSUMPTIONS); a plain attribute a
       test may set later too. ``clear_log`` still records what was live before it,
       and the drop is recorded as ``clear`` transitions.
-    - ``refuse_cap_below_setpoint``: refuse a cap below the channel's setpoint with
-      -222, an alternate behavior for tests (SIM_ASSUMPTIONS).
     - ``seq``: an optional counter shared with observers for numbering ``sent``.
     - ``serial``: the third field of its ``*IDN?`` reply (``SERIAL`` by default); a
       simulated unit is given its bench file's ``instrument_serial``.
@@ -1134,7 +1133,6 @@ class Sim2230(SimDevice):
         timer_on_starts_count: bool = False,
         answers_read_stb: bool = False,
         clear_drops_outputs: bool = False,
-        refuse_cap_below_setpoint: bool = False,
         seq: Iterator[int] | None = None,
         serial: str = SERIAL,
         model: str = "2230-30-1",
@@ -1157,7 +1155,6 @@ class Sim2230(SimDevice):
         self.timer_on_starts_count = timer_on_starts_count
         self.answers_read_stb = answers_read_stb
         self.clear_drops_outputs = clear_drops_outputs
-        self.refuse_cap_below_setpoint = refuse_cap_below_setpoint
         self.serial = serial
 
         self.remote = False
@@ -1661,9 +1658,10 @@ class Sim2230(SimDevice):
         return state.amps * load, state.amps
 
     def _hold_to_cap(self, ch: str) -> None:
-        """An active cap below a live channel's setpoint lowers the setpoint."""
+        """An active cap below the channel's setpoint lowers the setpoint to it, live
+        or not (bench 2026-12-15, outputs off); a live output follows it."""
         state = self.channels[ch]
-        if state.vlimit_on and ch in self._live() and state.volts > state.vlimit:
+        if state.vlimit_on and state.volts > state.vlimit:
             self._set(ch, "volts", state.vlimit)
 
     def _ready(self) -> bool:
@@ -2101,8 +2099,6 @@ class Sim2230(SimDevice):
     def _set_vlimit(self, call: _Call) -> None:
         volts = self._quantize(_number(call.one()))
         if not 0 <= volts <= self.volts_max[self.selected]:
-            raise _Refused(OUT_OF_RANGE)
-        if self.refuse_cap_below_setpoint and volts < self._sel().volts:
             raise _Refused(OUT_OF_RANGE)
         self._set(self.selected, "vlimit", volts)
         self._hold_to_cap(self.selected)
