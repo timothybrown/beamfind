@@ -405,6 +405,25 @@ def test_absent_counter_requires_trigger_status_done_check():
     check_driver(bare_family())
 
 
+@pytest.mark.parametrize(
+    "hook", ["acquisition_counter", "panel_release", "read_errors"]
+)
+def test_a_capability_flag_needs_its_hook(hook):
+    """A flag that says a hook is there needs the family's own, not the class's
+    stub that raises Unsupported. (The setup and screen flags stay staged for
+    their tasks.)"""
+    stub = type("Stub", (MiniScope,), {hook: vars(ScopeDriver)[hook]})
+    with pytest.raises(TypeError, match=hook):
+        check_driver(stub)
+
+
+def test_a_family_without_a_counter_cannot_reset_it():
+    no_counter = dataclasses.replace(BARE, counter_resets_on_single=True)
+    impossible = type("Impossible", (bare_family(),), {"capabilities": no_counter})
+    with pytest.raises(TypeError, match="counter_resets_on_single"):
+        check_driver(impossible)
+
+
 def test_capabilities_must_be_given_and_be_scope_capabilities():
     missing = type("NoCaps", (ScopeDriver,), dict(vars(MiniScope)))
     del missing.capabilities

@@ -16,7 +16,9 @@ implements the hooks.
 - **Hooks** are plain sync methods. Those that talk to the scope take the
   ``SequenceContext`` first. The required ones are abstract. Each optional one is
   paired with a capability flag (``supports``) and by default raises
-  ``Unsupported``: the class checks the flag and never calls an absent hook.
+  ``Unsupported``: the class checks the flag and never calls an absent hook, and a
+  flag that says a hook is there needs the family's own (the setup hooks and
+  ``screen_image`` stay staged for their tasks).
 - **Read-backs never guess.** A hook returns None (or ``"unknown"``) for a reply in
   none of the family's known forms: "not read". Where a wait loop reads the run
   state, the trigger state or the acquisition counter (``poll_running``,
@@ -320,6 +322,17 @@ _OPTIONAL: dict[str, tuple[str, Callable[[ScopeCapabilities], bool]]] = {
     "setup_send": ("supports_setups", lambda c: c.supports_setups),
     "screen_image": ("supports_screenshots", lambda c: c.supports_screenshots),
 }
+# The optional hooks a family whose flag says so must implement, with why where
+# it isn't plain. (The setup hooks and screen_image stay staged: a family may set
+# their flags before its later tasks implement them.)
+_NEEDED: dict[str, str] = {
+    "read_errors": "",
+    "panel_release": "",
+    "acquisition_counter": "",
+    "record_triggered": (
+        ", and a stop at the panel shows the same trigger status as a finished Single"
+    ),
+}
 # Each hook, with the parameters after self its signature must take: positional,
 # then keyword.
 _SCOPE_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -385,7 +398,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def check_class(cls) -> None:
         """The class's rules for a family (``Driver.check_class``): capabilities
         given; never a clear, nor a status-byte poll; a done check a stop at the
-        panel can't pass for; scope rows; every required hook, each a plain sync
+        panel can't pass for; no counter reset without a counter; a hook behind
+        each flag that says so; scope rows; every required hook, each a plain sync
         method with its signature; and the class's own methods left alone."""
         name = cls.__qualname__
         capabilities = getattr(cls, "capabilities", None)
@@ -411,12 +425,19 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 ' "trigger_status": the acquisition state alone can\'t show a'
                 " Single finished rather than stopped"
             )
-        if not capabilities.acq_counter and _is_default(cls, "record_triggered"):
+        if capabilities.counter_resets_on_single and not capabilities.acq_counter:
             raise TypeError(
-                f"{name} has no acquisition counter, so it must implement"
-                " record_triggered: a stop at the panel shows the same trigger status"
-                " as a finished Single"
+                f"{name}.capabilities.counter_resets_on_single is True, but it has no"
+                " acquisition counter to reset"
             )
+        for hook, why in _NEEDED.items():
+            flag, present = _OPTIONAL[hook]
+            if present(capabilities) and _is_default(cls, hook):
+                raise TypeError(
+                    f"{name}'s capabilities say it has {hook} ({flag}),"
+                    f" so it must implement it: the class's own only raises"
+                    f" Unsupported{why}"
+                )
         rows = [row for row in cls.models if not isinstance(row, ScopeModelRow)]
         if rows:
             raise TypeError(
