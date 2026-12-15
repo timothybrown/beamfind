@@ -467,12 +467,21 @@ class TekMSO2000Family(ScopeDriver):
                 f"{ch}'s bandwidth limit is 20mhz or full, not {limit!r}",
                 unit=self.unit.name,
             )
-        if change.probe_ratio is not None and not self.probe_ratio_settable(ctx, ch):
-            raise ToolError(
-                f"{ch}'s probe sets its own ratio; only with no probe detected can it"
-                " be set",
-                unit=self.unit.name,
-            )
+        if change.probe_ratio is not None:
+            probe = self._probe_type(ctx, ch)
+            if probe is None:
+                raise ToolError(
+                    f"couldn't read {ch}'s probe type, so its probe ratio wasn't set;"
+                    " nothing was written",
+                    unit=self.unit.name,
+                    command=f"CH{self._channel(ctx, ch)}:PRObe:ID:TYPE?",
+                )
+            if probe != NO_PROBE:
+                raise ToolError(
+                    f"{ch}'s probe sets its own ratio; only with no probe detected can"
+                    " it be set",
+                    unit=self.unit.name,
+                )
         self.before_first_write(ctx)
         # The probe first: the scale and offset are at the probe tip.
         if change.probe_ratio is not None:
@@ -492,8 +501,11 @@ class TekMSO2000Family(ScopeDriver):
         return self.channel_get(ctx, ch)
 
     def probe_ratio_settable(self, ctx: SequenceContext, ch: str) -> bool:
-        n = self._channel(ctx, ch)
-        return _unquoted(self._q(ctx, "channel.probe_type", n)) == NO_PROBE
+        return self._probe_type(ctx, ch) == NO_PROBE
+
+    def _probe_type(self, ctx: SequenceContext, ch: str) -> str | None:
+        """``ch``'s probe type as read (``CH<x>:PRObe:ID:TYPE?``), or None."""
+        return _unquoted(self._q(ctx, "channel.probe_type", self._channel(ctx, ch)))
 
     # Timebase
 

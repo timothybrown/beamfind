@@ -546,6 +546,25 @@ async def test_probe_ratio_refused_unless_no_probe(tmp_path):
         assert r.sim.channels["CH1"].gain == 1.0
 
 
+async def test_an_unreadable_probe_type_refuses_the_ratio_saying_so(tmp_path):
+    # A probe type that can't be read isn't a probe that sets its own ratio: the
+    # refusal says it couldn't be read, and nothing is written.
+    async with rig(tmp_path) as r:
+        r.tap.rewrite = lambda text: (
+            (lambda reply: b"?GARBLED?\n") if text == "CH1:PRObe:ID:TYPE?" else None
+        )
+        mark = len(r.received)
+        with pytest.raises(ToolError, match="couldn't read CH1's probe type"):
+            await r.call(
+                "channel_set",
+                "CH1",
+                ChannelChange(volts_per_div=1.0, probe_ratio=10.0),
+            )
+        sent = r.received[mark:]
+        assert "CH1:PRObe:ID:TYPE?" in sent
+        assert all("?" in m for m in sent), "nothing written"
+
+
 async def test_a_two_channel_model_refuses_ch3(tmp_path):
     async with rig(tmp_path, model="DPO2012B") as r:
         assert sorted(r.sim.channels) == ["CH1", "CH2"]
