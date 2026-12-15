@@ -1573,9 +1573,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " Claude Code's prompt: call it only when the user wants Beamfind to"
             " have the unit again, not to get around the takeover. It sends nothing"
             " to the instrument, enters no remote mode and reserves nothing: the"
-            " unit's next write takes remote, and first checks again the protections"
-            " the service installs on connecting (the caps), since the panel may have"
-            " changed them. Returns the units reclaimed and those that weren't taken"
+            " unit's next write takes remote and first checks the caps, since the"
+            " panel may have changed them. Beamfind installs a cap only where the bench"
+            " file asks for one. Returns the units reclaimed and those that weren't taken"
             " back.",
             _bench_reclaim,
             ReclaimArgs,

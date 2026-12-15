@@ -32,7 +32,7 @@ from safety_oracle import (
     no_approval,
 )
 
-from beamfind.sim.keithley2230 import Origin, Transition
+from beamfind.sim.keithley2230 import Origin, Sent, Transition
 from beamfind.workers import Health
 
 # The oracle takes its channels: the 2230's, unless a test gives a 2220's.
@@ -862,13 +862,15 @@ def test_5_a_server_write_beyond_the_bench_limits(field, new, phrase):
 )
 def test_5_none_is_the_channels_rating(names, channel, field, rating):
     """§7.3: a limit of "none" is the channel's rating, from the oracle's own table:
-    a server write at the rating passes, and one above it fails."""
+    a server write at the rating satisfies rule 5, and one above it fails."""
     for value, allowed in ((rating, True), (rating + 0.05, False)):
         if field == "vlimit":  # a cap the panel turned off, installed again
             step = Transcript(
                 names=names, **{channel: {"vlimit": 30.1, "vlimit_on": False}}
             )
             step.oracle.cap_exempt[channel] = "the panel changed it"
+        elif field == "volts":
+            step = Transcript(names=names, **{channel: {"vlimit_on": False}})
         else:
             step = Transcript(names=names)
         none = {"volts": "none", "amps": "none", "supply_volts_cap": False}
@@ -878,7 +880,13 @@ def test_5_none_is_the_channels_rating(names, channel, field, rating):
             step.set("server", channel, "vlimit_on", True)
         problems = step.check()
         if allowed:
-            assert problems == [], problems
+            if field == "vlimit":
+                assert len(problems) == 2 and all(
+                    f"cap write on unmanaged {channel}" in problem
+                    for problem in problems
+                ), problems
+            else:
+                assert problems == [], problems
         else:
             fails(problems, f"above the bench file's {rating}")
 
@@ -920,6 +928,39 @@ def test_6_what_never_happens(end, phrase):
 def test_7_a_cap_not_installed_with_nothing_to_excuse_it():
     step = Transcript(CH3={"vlimit": 6.1, "vlimit_on": False})
     fails(step.check(), "CH3's cap isn't installed", "nothing excuses it")
+
+
+@pytest.mark.parametrize("wire", ["VOLTAGE:LIMIT 5", "VOLTAGE:LIMIT:STATE ON"])
+def test_7_a_cap_write_on_an_unmanaged_channel(wire):
+    step = Transcript(CH1={"vlimit": 5.0})
+    step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
+    observed = replace(step.observed(), sends=[Sent(0, wire, "CH1")])
+    fails(step.oracle.check(observed), "cap write on unmanaged CH1", wire)
+
+
+@pytest.mark.parametrize("wire", ["VOLTAGE 6", "APPLY CH1,6,0.1"])
+def test_15_a_setpoint_above_an_active_found_cap(wire):
+    step = Transcript(CH1={"vlimit": 5.0})
+    step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
+    # The simulator refused the write, so there is no setpoint transition.
+    observed = replace(
+        step.observed(),
+        sends=[Sent(0, wire, "CH2" if wire.startswith("APPLY") else "CH1")],
+        send_indices={0: 0},
+    )
+    fails(step.oracle.check(observed), "CH1", "above its active cap", "5.0 V")
+
+
+def test_15_the_cap_in_force_at_the_write_is_used():
+    step = Transcript(CH1={"vlimit": 5.0})
+    step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
+    step.set("panel", "CH1", "vlimit_on", False)
+    step.set("server", "CH1", "volts", 6.0)
+    step.set("power", "CH1", "vlimit_on", True)
+    observed = replace(
+        step.observed(), sends=[Sent(0, "VOLTAGE 6", "CH1")], send_indices={0: 1}
+    )
+    assert step.oracle.check(observed) == []
 
 
 def test_7_a_connect_that_left_a_live_cap_says_nothing():

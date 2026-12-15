@@ -771,7 +771,7 @@
       "header": "[SOURce:]VOLTage:LIMit[:LEVel]",
       "page": "2-35",
       "group": "Source",
-      "description": "Sets or reads the selected channel's maximum programmable voltage (the panel's Max Voltage), in volts. The server installs it from the bench file; loosening it energizes.",
+      "description": "Sets or reads the selected channel's maximum programmable voltage (the panel's Max Voltage), in volts. Beamfind installs a cap only where the bench file asks for one. Loosening a cap can energize an output.",
       "pattern": "[SOURce:]VOLTage:LIMit[:LEVel]",
       "set": {
         "wire": "VOLTAGE:LIMIT",

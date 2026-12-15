@@ -77,6 +77,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from itertools import count
 from pathlib import Path
 from typing import Any, Literal
 
@@ -235,6 +236,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " channel that isn't live keeps a setpoint above its cap, and turning it on"
         " doesn't clamp it. The panel's V-set is held to an active cap. Not yet"
         " settled on the bench."
+    ),
+    (
+        "With refuse_cap_below_setpoint enabled, VOLTage:LIMit below the selected"
+        " channel's setpoint returns -222 and leaves the old cap in place."
+        " Not yet settled on the bench."
     ),
     (
         "Ranges: 0 to 30.1 V on CH1 and CH2 and 0 to 6.1 V on CH3 (what a never-set"
@@ -860,6 +866,15 @@ def _from_version_3(state: dict) -> dict:
 
 
 @dataclass(frozen=True)
+class Sent:
+    """A received command and its selected channel when due to execute."""
+
+    seq: int
+    text: str
+    channel: str | None
+
+
+@dataclass(frozen=True)
 class _Message:
     text: str  # as received, without its LF
     empty: bool = False  # white space only: ignored (p. 2-2)
@@ -1069,6 +1084,9 @@ class Sim2230(SimDevice):
       firmware the bench hasn't checked might (SIM_ASSUMPTIONS); a plain attribute a
       test may set later too. ``clear_log`` still records what was live before it,
       and the drop is recorded as ``clear`` transitions.
+    - ``refuse_cap_below_setpoint``: refuse a cap below the channel's setpoint with
+      -222, an alternate behavior for tests (SIM_ASSUMPTIONS).
+    - ``seq``: an optional counter shared with observers for numbering ``sent``.
     - ``serial``: the third field of its ``*IDN?`` reply (``SERIAL`` by default); a
       simulated unit is given its bench file's ``instrument_serial``.
     - ``model`` and ``firmware``: the instrument it plays, and the second and fourth
@@ -1085,9 +1103,11 @@ class Sim2230(SimDevice):
     unit's setting, brings every output up off; True brings back those live at any
     moment of the ``SAVE_DELAY_S`` before the power loss, as ``power_cycle`` says),
     ``posetup``, ``combine``, ``errors``, ``setups``, ``setpoint_quantum``,
-    ``channels``; and its record, ``received``, ``pon_received``, ``transitions``
-    and ``clear_log`` (each USBTMC clear, with the clock time and the channels live
-    then; ``clears`` counts them).
+    ``channels``. ``received`` records intake. ``sent`` records each command as it
+    reaches execution, using ``None`` as the channel if a power cycle discarded it.
+    The other logs are ``pon_received``, ``transitions`` and ``clear_log`` (each
+    USBTMC clear, with the clock time and the channels live then; ``clears`` counts
+    them).
     """
 
     def __init__(
@@ -1102,6 +1122,8 @@ class Sim2230(SimDevice):
         timer_on_starts_count: bool = False,
         answers_read_stb: bool = False,
         clear_drops_outputs: bool = False,
+        refuse_cap_below_setpoint: bool = False,
+        seq: Iterator[int] | None = None,
         serial: str = SERIAL,
         model: str = "2230-30-1",
         firmware: str = "1.15-1.03",
@@ -1123,6 +1145,7 @@ class Sim2230(SimDevice):
         self.timer_on_starts_count = timer_on_starts_count
         self.answers_read_stb = answers_read_stb
         self.clear_drops_outputs = clear_drops_outputs
+        self.refuse_cap_below_setpoint = refuse_cap_below_setpoint
         self.serial = serial
 
         self.remote = False
@@ -1140,6 +1163,8 @@ class Sim2230(SimDevice):
             ch: ChannelState(vlimit=self.volts_max[ch]) for ch in self.channel_names
         }
         self.received: list[str] = []
+        self.sent: list[Sent] = []
+        self._seq = count() if seq is None else seq
         self.pon_received: list[str] = []
         self.transitions: list[Transition] = []
         self.clear_log: list[tuple[float, frozenset[str]]] = []
@@ -1214,9 +1239,11 @@ class Sim2230(SimDevice):
                 # A power cycle while it was held lost it (ruling R34(b)); the
                 # controls wait for the next message, and it neither stalls nor
                 # kills. A replug doesn't: the supply kept the bytes it had.
+                self._record_send(text, None)
                 self._give_back(taken)
                 self._save()
                 return
+            self._record_send(text, self.selected)
             if taken.ignore is None:
                 with self._acting("server"):
                     self._execute(parsed, taken)
@@ -1667,6 +1694,10 @@ class Sim2230(SimDevice):
         observer wraps it to record each message as the sim takes it in, and follows
         it to ``_execute``, which is given the same ``message``."""
 
+    def _record_send(self, text: str, channel: str | None) -> None:
+        """Record wire text under the lock, after any hold and before execution."""
+        self.sent.append(Sent(next(self._seq), text, channel))
+
     def _execute(self, message: _Message, taken: _Controls) -> None:
         reply = None
         try:
@@ -2049,6 +2080,8 @@ class Sim2230(SimDevice):
     def _set_vlimit(self, call: _Call) -> None:
         volts = self._quantize(_number(call.one()))
         if not 0 <= volts <= self.volts_max[self.selected]:
+            raise _Refused(OUT_OF_RANGE)
+        if self.refuse_cap_below_setpoint and volts < self._sel().volts:
             raise _Refused(OUT_OF_RANGE)
         self._set(self.selected, "vlimit", volts)
         self._hold_to_cap(self.selected)

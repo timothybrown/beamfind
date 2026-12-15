@@ -668,6 +668,128 @@ MUTANTS = (
         _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-no-channel]"),
         _NAMED,
     ),
+    Mutant(
+        "SETUP_CAP_UNMANAGED",
+        "caps: written on an unmanaged channel",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                (
+                    "                    if self._managed(name):\n"
+                    "                        self._install_cap(ctx, name, snap)\n"
+                ),
+                "                    self._install_cap(ctx, name, snap)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_CAP_FOUND",
+        "caps: a setpoint above a found cap",
+        "NoApproval",
+        # Drop the found-cap guard in _limit_problems and in configure, where the
+        # unmarked machine can reach a voltage write. The supply's own refusal
+        # still leaves a send for rule 15 to judge.
+        tuple(
+            (
+                DRIVER,
+                f"\n{indent}elif cap_on and cap is not None and cap < limit_v and volts > cap:\n",
+                (
+                    f"\n{indent}elif self._managed(name) and cap_on and cap is not None"
+                    " and cap < limit_v and volts > cap:\n"
+                ),
+            )
+            for indent in ("        ", "                ")
+        ),
+    ),
+    Mutant(
+        "SETUP_CAP_AMPS",
+        "caps: supply_amps_cap accepted",
+        None,
+        (
+            (
+                DRIVER,
+                '    limits_model = replace(SUPPLY_LIMITS, caps=frozenset({"supply_volts_cap"}))\n',
+                "    limits_model = SUPPLY_LIMITS\n",
+            ),
+        ),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-amps-cap]"),
+        _NAMED,
+    ),
+    Mutant(
+        "SETUP_CAP_NONE",
+        "caps: a cap on none accepted",
+        None,
+        (
+            (
+                DRIVER,
+                '        LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=("volts",)),\n',
+                '        LimitField("supply_volts_cap", FieldKind.CAP),\n',
+            ),
+        ),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-cap-on-none]"),
+        _NAMED,
+    ),
+    Mutant(
+        "SETUP_NONE_ABOVE_RATING",
+        "limits: none above the rating",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                "        return limit.volts, limit.amps\n",
+                (
+                    '        if self.policy(channel)["volts"] == NONE:\n'
+                    "            return limit.volts + 0.05, limit.amps\n"
+                    "        return limit.volts, limit.amps\n"
+                ),
+            ),
+            # The real catalog caps this form at 30 V. Let the mutated driver's
+            # 30.05 V reach the simulator, which takes it and records a transition.
+            (
+                "catalogs/keithley2230.json",
+                (
+                    '        "wire": "VOLTAGE",\n'
+                    '        "effect": "CONFIGURE",\n'
+                    '        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}],\n'
+                ),
+                (
+                    '        "wire": "VOLTAGE",\n'
+                    '        "effect": "CONFIGURE",\n'
+                    '        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30.1, "safety": true}],\n'
+                ),
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_CAP_ENABLE_FIRST",
+        "caps: enabled before the value is verified",
+        None,
+        (
+            (
+                DRIVER,
+                (
+                    '        ctx.send("voltage.limit", {"volts": limit})\n'
+                    '        got = _number(ctx.query("voltage.limit"))\n'
+                ),
+                (
+                    '        ctx.send("voltage.limit", {"volts": limit})\n'
+                    '        ctx.send("voltage.limit.state", {"state": True})\n'
+                    '        got = _number(ctx.query("voltage.limit"))\n'
+                ),
+            ),
+            (
+                DRIVER,
+                (
+                    '        ctx.send("voltage.limit.state", {"state": True})\n'
+                    '        got_on = _bit(ctx.query("voltage.limit.state"))\n'
+                ),
+                '        got_on = _bit(ctx.query("voltage.limit.state"))\n',
+            ),
+        ),
+        _on_each_layout(f"{_BASE}::test_cap_value_verified_before_enabled[{{layout}}]"),
+        "assert rig.sim.channels[managed].vlimit_on is False",
+    ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 

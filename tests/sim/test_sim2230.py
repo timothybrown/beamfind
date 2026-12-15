@@ -21,6 +21,7 @@ import re
 import signal
 import threading
 import time
+from itertools import count
 from pathlib import Path
 
 import pytest
@@ -1027,6 +1028,49 @@ def test_a_timer_whose_channel_stops_being_live_outside_the_sim_ends(bench):
 # --- Limits ------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_refused_cap_below_setpoint(model):
+    bench = Bench(model=model)
+    bench.sim.refuse_cap_below_setpoint = True
+    bench.remote("CH2")
+    bench.send("VOLTAGE 6", "VOLTAGE:LIMIT 5")
+    assert bench.sim.errors == [OUT_OF_RANGE]
+    assert bench.sim.channels["CH2"].vlimit == bench.sim.volts_max["CH2"]
+    bench.send("VOLTAGE:LIMIT 6")
+    assert bench.sim.channels["CH2"].vlimit == 6.0
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_sent_records_channel_and_shared_order_when_command_runs(model):
+    seq = count(20)
+    sim = Sim2230(model=model, seq=seq)
+    sim.handle(b"SYSTEM:REMOTE\n")
+    assert next(seq) == 21
+    release = sim.hold_next("VOLTAGE:LIMIT 8")
+    worker = threading.Thread(
+        target=sim.handle, args=(b"VOLTAGE:LIMIT 8\n",), daemon=True
+    )
+    worker.start()
+    try:
+        end = time.monotonic() + 5
+        while sim.received[-1] != "VOLTAGE:LIMIT 8":
+            assert time.monotonic() < end
+            time.sleep(0.001)
+        sim.panel_select("CH2")
+        assert next(seq) == 22
+    finally:
+        release.set()
+        worker.join(5)
+    sim.ignore_next("VOLTAGE:LIMIT 9")
+    sim.handle(b"VOLTAGE:LIMIT 9\n")
+    assert [(send.seq, send.text, send.channel) for send in sim.sent] == [
+        (20, "SYSTEM:REMOTE", "CH1"),
+        (23, "VOLTAGE:LIMIT 8", "CH2"),
+        (24, "VOLTAGE:LIMIT 9", "CH2"),
+    ]
+    assert sim.channels["CH2"].vlimit == 8.0
+
+
 def test_voltage_limit_refuses(bench):
     # p. 2-35: VOLTage:LIMit sets the highest voltage the selected channel can be
     # programmed to; brief: a VOLTAGE above an active cap is refused with -222.
@@ -1735,6 +1779,7 @@ def test_a_power_cycle_drops_a_held_message(monkeypatch):
     writer.join(5)
     assert sim.master is False
     assert sim.channels["CH1"].enabled is True
+    assert (sim.sent[-1].text, sim.sent[-1].channel) == ("OUTPUT ON", None)
     assert sim.errors == []
     assert kills == []
     bench.transport = bench.reopen()
@@ -2355,6 +2400,7 @@ SETTLED_BY = {
     ),
     "A channel that went live with its timer off": None,
     "A VOLTage (or APPLy)": None,
+    "With refuse_cap_below_setpoint enabled": None,
     "Ranges:": None,
     "Only plain NRf numbers": None,
     "Argument errors:": None,

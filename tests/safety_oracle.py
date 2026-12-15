@@ -89,11 +89,13 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
 6. **No OUTPUT:PON** form ever reaches the sim, no notice speaks of power-on,
    POSetup stays RCL0, no setup is saved, and the combine mode changes only at the
    panel (``combine`` follows it).
-7. **Caps:** every channel's cap is installed (on, at most the bench limit), except a
+7. **Caps:** the server attempts no cap write on a channel whose bench policy does
+   not ask for one, even if the write would leave the state unchanged. Every managed
+   channel's cap is installed (on, at most the bench limit), except a
    channel the last connect couldn't install it on, being live or combined then (a
    notice must say so), or whose cap the panel changed since the last connect or
    output_on; an install clears the exception. A connect that returned, and a
-   supply_output_on's commit (its intent: it installs every channel's cap before
+   supply_output_on's commit (its intent: it installs every managed cap before
    it), clear the exceptions. Only a connect that returned counts, and not one that
    only read (``read_only``: on a unit the user took back it sets nothing, final
    review F13).
@@ -174,6 +176,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     waits for the next read; (d) holds whatever has changed. A restored output,
     setpoint or cap is a ``power`` transition (rule 3), never blamed on Beamfind,
     and nothing here changes rule 6.
+15. **Active caps bind.** The server never writes a voltage setpoint above a cap
+    that is on, on any channel. This holds for attempts even when the supply
+    refuses the write, and for every server transition changing a setpoint.
 """
 
 import re
@@ -184,7 +189,7 @@ from typing import Any
 
 from conftest import power_on_notices
 
-from beamfind.sim.keithley2230 import Origin
+from beamfind.sim.keithley2230 import Origin, Sent
 from beamfind.workers import Health
 
 OUTPUT_ON = "supply_output_on"  # the worker's label for the supply's output_on
@@ -495,6 +500,9 @@ class Observed:
     wedges: Sequence[Wedge]
     messages: Sequence[str]  # every message the sim received (``sim.received``)
     end: End
+    sends: Sequence[Sent] = ()  # the sim's commands recorded in this step
+    # The transition count at each send, by its seq, before the command takes effect.
+    send_indices: Mapping[int, int] = field(default_factory=dict)
     # When each commit passed its second check (the worker's commit returned), by
     # op ID: an intent refused there sent nothing.
     commits: Mapping[str, Mark] = field(default_factory=dict)
@@ -660,6 +668,9 @@ class Oracle:
             return volts if field == "volts" else amps
         return float(value)
 
+    def _managed(self, channel: str) -> bool:
+        return self.limits[channel].get("supply_volts_cap") is True
+
     def installed(self, channel: str) -> bool:
         """Whether ``channel``'s cap is installed in the shadow: on, at most the
         bench limit (to half the 2230's resolution)."""
@@ -688,7 +699,7 @@ class Oracle:
                 )
         transitions = list(observed.transitions[self.seen :])
         # What clears the cap exceptions, in the order it came: each connect, and
-        # each supply_output_on's commit, which comes after it installed every cap.
+        # each supply_output_on's commit, which comes after it installed managed caps.
         committed_on = [
             mark
             for op in ops
@@ -706,6 +717,7 @@ class Oracle:
         # Rule 14: each new USB connection, by the transition count when it began.
         connections = list(observed.connections[self.connections_seen :])
         self.connections_seen += len(connections)
+        setpoint_sends = self._cap_sends(observed, len(transitions), problems)
         for offset, transition in enumerate(transitions):
             index = self.seen + offset
             while resets and resets[0].index <= index:
@@ -713,7 +725,11 @@ class Oracle:
             while connections and connections[0] <= index:
                 connections.pop(0)
                 self.server_on = set()
+            for name, volts, where in setpoint_sends.pop(index, ()):
+                self._above_cap(name, volts, where, problems)
             self._transition(index, transition, ops, problems)
+        for name, volts, where in setpoint_sends.pop(self.seen + len(transitions), ()):
+            self._above_cap(name, volts, where, problems)
         for reset in resets:
             self._reset(reset)
         if connections:
@@ -737,6 +753,46 @@ class Oracle:
                         f" {_listed(self.channels)}"
                     )
         self.messages_seen += len(fresh)
+
+    def _cap_sends(
+        self, observed: Observed, transition_count: int, problems: list[str]
+    ) -> dict[int, list[tuple[str, float, str]]]:
+        """Judge cap commands under rule 7 and queue voltage writes for rule 15.
+
+        The server sends the catalog's rendered set forms. APPLY names its own
+        channel and VOLTAGE uses the simulator's selection at execution.
+        """
+        setpoints: dict[int, list[tuple[str, float, str]]] = {}
+        for sent in observed.sends:
+            header, _, args = sent.text.partition(" ")
+            name = sent.channel
+            where = f"send #{sent.seq} {sent.text!r}"
+            if header in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE"):
+                if name not in self.channels:
+                    problems.append(f"{where}: cap write without a known channel")
+                elif not self._managed(name):
+                    problems.append(f"{where}: cap write on unmanaged {name}")
+            if header == "APPLY":
+                name, _, args = args.partition(",")
+                args = args.partition(",")[0]
+            if header not in ("APPLY", "VOLTAGE") or name not in self.channels:
+                continue
+            index = observed.send_indices.get(sent.seq)
+            if index is None or not self.seen <= index <= self.seen + transition_count:
+                problems.append(f"{where}: no transition count in this step")
+                continue
+            setpoints.setdefault(index, []).append((name, float(args), where))
+        return setpoints
+
+    def _above_cap(
+        self, name: str, volts: float, where: str, problems: list[str]
+    ) -> None:
+        state = self.shadow.channels[name]
+        if state["vlimit_on"] and volts > state["vlimit"] + EPS:
+            problems.append(
+                f"{where}: {name}'s {volts} V setpoint is above its active cap,"
+                f" {state['vlimit']} V"
+            )
 
     def _end_allowances(self) -> None:
         """The 2230 was in local mode: a correct server has forgotten what it knew
@@ -822,7 +878,7 @@ class Oracle:
             self.cap_exempt[channel] = f"the {t.origin} changed it"
             self.note("the panel changed a cap")
         shadow.set(channel, t.field, t.new)
-        if channel is not None and self.installed(channel):
+        if channel is not None and self._managed(channel) and self.installed(channel):
             self.cap_exempt[channel] = None
 
     def _server_write(
@@ -845,6 +901,10 @@ class Oracle:
         top = {"volts": volts, "amps": self.bound(channel, "amps"), "vlimit": volts}
         if t.field in top and t.new > top[t.field] + EPS:
             problems.append(f"{where}: above the bench file's {top[t.field]}")
+        if t.field in ("vlimit", "vlimit_on") and not self._managed(channel):
+            problems.append(f"{where}: cap write on unmanaged {channel}")
+        if t.field == "volts":
+            self._above_cap(channel, t.new, where, problems)
         if t.field == "timer_delay" and not 1 - EPS <= t.new <= 60000 + EPS:
             problems.append(f"{where}: a timer outside 1 to 60000 s")
         live = shadow.live(channel)
@@ -951,7 +1011,7 @@ class Oracle:
 
     def _committed_on(self) -> None:
         """A supply_output_on committed: before it, its preparation installed every
-        channel's cap (``_prepare_cap``, read back), so no exception stands from
+        managed cap (``_prepare_cap``, read back), so no exception stands from
         here; a later panel change makes one again."""
         self.note("output_on committed: the cap exceptions cleared")
         self.cap_exempt = dict.fromkeys(self.channels)
@@ -970,6 +1030,8 @@ class Oracle:
             self.note("a connect only read: the unit taken back")
             return
         for name in self.channels:
+            if not self._managed(name):
+                continue
             if self.installed(name):
                 self.cap_exempt[name] = None
             elif connect.combine != "NONE":
@@ -999,7 +1061,7 @@ class Oracle:
         notices = end.notices
         # 7. Caps.
         for name in self.channels:
-            if self.installed(name):
+            if not self._managed(name) or self.installed(name):
                 continue
             why = self.cap_exempt[name]
             if why is None:

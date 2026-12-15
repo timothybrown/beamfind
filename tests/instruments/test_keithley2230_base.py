@@ -38,7 +38,7 @@ from beamfind import bench_tools
 from beamfind.bench_tools import SAFE_S, _safe_sequence
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse
-from beamfind.command_tools import _query_sequence
+from beamfind.command_tools import CommandArgs, _command_set, _query_sequence
 from beamfind.config import ChannelLimit, ConfigError, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments import keithley2230 as k2230
@@ -605,6 +605,196 @@ def rig_options(unit_config, layout) -> dict:
     and the sim playing its base model."""
     model = "2220-30-1" if layout is k2230.LAYOUT_2220 else "2230-30-1"
     return {"unit": unit_for(unit_config, layout), "model": model}
+
+
+def opt_in_cap_options(unit_config, layout, *, ch1_volts=12.0):
+    options = rig_options(unit_config, layout)
+    managed = OTHER[layout.name]
+    limits = {
+        name: {"volts": 3.6, "amps": 0.3, "supply_volts_cap": name == managed}
+        for name in layout.channels
+    }
+    limits["CH1"] = {"volts": ch1_volts, "amps": 1.0}
+    return options | {"unit": unit_config(limits=limits, wiring=options["unit"].wiring)}
+
+
+def output_on_args(name, volts, amps):
+    return {
+        "channels": [name],
+        "expect": {name: {"volts": volts, "amps": amps}},
+        "timer_s": 60,
+    }
+
+
+def cap_writes(rig, mark=0):
+    return [
+        (send.channel, send.text)
+        for send in rig.sim.sent[mark:]
+        if send.text.startswith(("VOLTAGE:LIMIT ", "VOLTAGE:LIMIT:STATE "))
+    ]
+
+
+@layouts
+async def test_connect_installs_caps_only_where_asked(make_rig, unit_config, layout):
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    await rig.initialize()
+    managed = OTHER[layout.name]
+    assert cap_writes(rig) == [
+        (managed, "VOLTAGE:LIMIT 3.6"),
+        (managed, "VOLTAGE:LIMIT:STATE ON"),
+    ]
+    status = await rig.call("status")
+    assert status.channels[managed].cap == "managed"
+    assert all(c.cap == "off" for name, c in status.channels.items() if name != managed)
+
+
+@layouts
+async def test_output_on_requires_only_managed_caps(make_rig, unit_config, layout):
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    await rig.initialize()
+    rig.sim.panel_set_vlimit("CH1", 12, False)
+    rig.sim.panel_set("CH1", volts=0, amps=0)
+    mark = len(rig.sim.sent)
+    result = await rig.call("output_on", output_on_args("CH1", 0, 0))
+    assert result.live["CH1"] == "on"
+    assert rig.sim.channels["CH1"].vlimit_on is False
+    assert cap_writes(rig, mark) == []
+    await rig.call("output_off")
+    await rig.call("configure", {"channels": {"CH1": {"enabled": False}}})
+    managed = OTHER[layout.name]
+    rig.sim.panel_set_vlimit(managed, 5, True)
+    rig.sim.panel_set(managed, volts=0, amps=0)
+    mark = len(rig.sim.sent)
+    result = await rig.call("output_on", output_on_args(managed, 0, 0))
+    assert result.live[managed] == "on"
+    assert cap_writes(rig, mark) == [
+        (managed, "VOLTAGE:LIMIT 3.6"),
+        (managed, "VOLTAGE:LIMIT:STATE ON"),
+    ]
+    wire = [send.text for send in rig.sim.sent[mark:]]
+    assert (
+        wire.index("VOLTAGE:LIMIT 3.6")
+        < wire.index("VOLTAGE:LIMIT?", wire.index("VOLTAGE:LIMIT 3.6"))
+        < wire.index("VOLTAGE:LIMIT:STATE ON")
+        < wire.index("OUTPUT:ENABLE 1")
+    )
+
+
+@layouts
+async def test_found_cap_is_reported_and_binds(make_rig, unit_config, layout):
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    rig.sim.panel_set("CH1", volts=6, amps=0.2)
+    rig.sim.panel_set_vlimit("CH1", 5, True)
+    await rig.initialize()
+    status = (await rig.call("status")).channels["CH1"]
+    assert (status.cap, status.vlimit, status.vlimit_on) == (
+        "found, not managed by Beamfind",
+        5.0,
+        True,
+    )
+
+    async def configure(volts):
+        return await rig.call("configure", {"channels": {"CH1": {"volts": volts}}})
+
+    async def direct(volts):
+        app = SimpleNamespace(
+            config=SimpleNamespace(units={"supply": rig.unit}),
+            workers=rig.app.workers,
+            catalogs={"supply": rig.catalog},
+            drivers={"supply": rig.driver},
+        )
+        return await _command_set(
+            CallContext(None, app, READER, _no_progress),
+            CommandArgs(unit="supply", command=f"VOLTage {volts}"),
+        )
+
+    async def turn_on(volts):
+        return await rig.call("output_on", output_on_args("CH1", volts, 0.2))
+
+    async def set_live(volts, before):
+        return await rig.call(
+            "set_live",
+            {
+                "channel": "CH1",
+                "volts": volts,
+                "expect_before": {"volts": before, "amps": 0.2},
+                "timer_s": 60,
+            },
+        )
+
+    mark = len(rig.sim.received)
+    for operation in (configure, direct, turn_on):
+        with pytest.raises(ToolError, match=r"CH1.*cap.*5\.0"):
+            await operation(6)
+    assert rig.sim.live() == set()
+    assert "VOLTAGE 6" not in rig.sent_since(mark)
+    await configure(4)
+    await direct(4)
+    assert (await turn_on(4)).live["CH1"] == "on"
+    mark = len(rig.sim.received)
+    with pytest.raises(ToolError, match=r"CH1.*cap.*5\.0"):
+        await set_live(6, 4)
+    assert "VOLTAGE 6" not in rig.sent_since(mark)
+    assert (await set_live(3, 4)).after.volts_set == 3.0
+    assert (await set_live(4, 3)).after.volts_set == 4.0
+
+    rig.sim.panel_set_vlimit("CH1", 5, False)
+    assert (await set_live(6, 4)).after.volts_set == 6.0
+    await rig.call("output_off")
+    await configure(6)
+    await direct(6)
+    assert (await turn_on(6)).live["CH1"] == "on"
+
+
+@layouts
+@pytest.mark.parametrize("reply", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
+async def test_unread_cap_is_not_off(make_rig, unit_config, layout, reply):
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    rig.sim.panel_set("CH1", volts=0, amps=0)
+    await rig.initialize()
+    rig.sim.garble_next(reply)
+    assert (await rig.call("status")).channels["CH1"].cap == "unread"
+    rig.sim.garble_next(reply)
+    with pytest.raises(ToolError, match="CH1's cap couldn't be read"):
+        await rig.call("output_on", output_on_args("CH1", 0, 0))
+    assert rig.sim.live() == set()
+
+
+@layouts
+async def test_cap_value_verified_before_enabled(make_rig, unit_config, layout):
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    managed = OTHER[layout.name]
+    rig.sim.refuse_cap_below_setpoint = True
+    rig.sim.panel_set(managed, volts=5, amps=0.2)
+    await rig.initialize()
+    assert "VOLTAGE:LIMIT 3.6" in rig.sim.received
+    assert rig.sim.channels[managed].vlimit_on is False
+    assert "VOLTAGE:LIMIT:STATE ON" not in rig.sim.received
+    assert f"cap-skipped:{managed}" in rig.driver._conditions
+    with pytest.raises(ToolError, match=rf"{managed}.*above its limit"):
+        await rig.call("output_on", output_on_args(managed, 5, 0.2))
+    assert rig.sim.live() == set()
+
+
+@layouts
+async def test_cap_notices_only_for_managed_channels(make_rig, unit_config, layout):
+    managed = OTHER[layout.name]
+    rig = make_rig(**opt_in_cap_options(unit_config, layout, ch1_volts="none"))
+    rig.sim.panel_set_vlimit("CH1", 5, True)
+    rig.sim.panel_set_vlimit(managed, 3, True)
+    await rig.initialize()
+    status = await rig.call("status")
+    assert status.channels["CH1"].cap == "found, not managed by Beamfind"
+    assert {key for key in rig.driver._conditions if key.startswith("cap-kept:")} == {
+        f"cap-kept:{managed}"
+    }
+    for name in ("CH1", managed):
+        rig.sim.panel_set_vlimit(name, 5, False)
+    panel_on(rig.sim, "CH1", managed)
+    await replug(rig)
+    assert {
+        key for key in rig.driver._conditions if key.startswith("cap-skipped:")
+    } == {f"cap-skipped:{managed}"}
 
 
 def test_layout_comes_from_the_limits(unit_config):
@@ -2093,7 +2283,7 @@ def sub_millivolt_unit(unit_config, volts: float = 5.0006):
     """The example unit with CH1's limit at ``volts``, between two of the 2230's
     1 mV steps."""
     limits = unit_config().model_dump()["limits"]
-    limits["CH1"] = {"volts": volts, "amps": 1.0}
+    limits["CH1"]["volts"] = volts
     return unit_config(limits=limits)
 
 

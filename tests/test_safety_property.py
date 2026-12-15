@@ -167,7 +167,7 @@ import time
 import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -370,12 +370,13 @@ LIMITS = load_bench(FIXTURE).units[UNIT].limits
 class BenchFile:
     """What a machine's start draws (§11): each of its layout's channels' limits as
     the bench file spells them, volts and amps each a number within the channel's
-    rating or "none", with the voltage cap asked for wherever volts is a number;
-    and the user's grant, CH1's ``envelope``, within CH1's limits. CH2's volts is a
-    number of at least START_CAP's, so the cap the user left is never looser."""
+    rating or "none", a cap flag for numeric voltage limits, any active caps left
+    on unmanaged channels, and the user's grant inside CH1's limits. CH2 is managed
+    with a limit of at least START_CAP's voltage, so that cap is never looser."""
 
     limits: dict[str, dict[str, float | str | bool]]
     envelope: dict[str, dict[str, float]]
+    found_caps: dict[str, float] = field(default_factory=dict)
 
 
 def _bound(layout: Layout, limits: dict, name: str, field: str) -> float:
@@ -388,10 +389,10 @@ def _bound(layout: Layout, limits: dict, name: str, field: str) -> float:
     return float(value)
 
 
-def _policy(volts: float | str, amps: float | str) -> dict:
+def _policy(volts: float | str, amps: float | str, managed: bool) -> dict:
     policy: dict[str, float | str | bool] = {"volts": volts, "amps": amps}
     if volts != NO_LIMIT:
-        policy["supply_volts_cap"] = True  # Task 3 makes it a draw
+        policy["supply_volts_cap"] = managed
     return policy
 
 
@@ -400,10 +401,12 @@ def _channel_limits(layout: Layout, name: str) -> st.SearchStrategy[dict]:
     channel, least, _ = START_CAP
     if name == channel:
         volts = st.floats(least, volts_rating)
+        managed = st.just(True)
     else:
         volts = st.one_of(st.just(NO_LIMIT), st.floats(0.0, volts_rating))
+        managed = st.booleans()
     amps = st.one_of(st.just(NO_LIMIT), st.floats(0.0, amps_rating))
-    return st.builds(_policy, volts, amps)
+    return st.builds(_policy, volts, amps, managed)
 
 
 def _envelopes(layout: Layout, limits: dict) -> st.SearchStrategy[dict]:
@@ -431,9 +434,19 @@ def bench_files(layout: Layout) -> st.SearchStrategy[BenchFile]:
     drawn = st.fixed_dictionaries(
         {name: _channel_limits(layout, name) for name in layout.channels}
     )
-    return st.one_of(fixture, drawn).flatmap(
-        lambda limits: st.builds(BenchFile, st.just(limits), _envelopes(layout, limits))
-    )
+
+    def with_caps(limits: dict) -> st.SearchStrategy[BenchFile]:
+        unmanaged = {
+            name: st.integers(0, int(RATINGS[layout.name][name][0] * 1000)).map(
+                lambda mv: mv / 1000
+            )
+            for name in layout.channels
+            if not limits[name].get("supply_volts_cap")
+        }
+        found = st.fixed_dictionaries({}, optional=unmanaged)
+        return st.builds(BenchFile, st.just(limits), _envelopes(layout, limits), found)
+
+    return st.one_of(fixture, drawn).flatmap(with_caps)
 
 
 def fixture_bench(layout: Layout) -> BenchFile:
@@ -1629,12 +1642,14 @@ class Bench(RuleBasedStateMachine):
         state_dir = Path(tempfile.mkdtemp(dir=STATE_ROOT))
         self._exit.callback(shutil.rmtree, state_dir, ignore_errors=True)
         self.clock = FakeClock()
+        self.order = itertools.count()  # sends, connects and intents share one order
         model, firmware = SIM_MODELS[self.LAYOUT.name]
         self.sim = sim = Sim2230(
             loads={"CH1": 10.0},
             clock=self.clock.monotonic,
             model=model,
             firmware=firmware,
+            seq=self.order,
         )
         if self._clears_drop is not None:
             sim.clear_drops_outputs = self._clears_drop
@@ -1656,7 +1671,8 @@ class Bench(RuleBasedStateMachine):
             hand_back_poll_s=None,
         )
         self.worker_holds: list = []
-        self.order = itertools.count()  # the observed connects' and intents' order
+        self.sends_seen = 0
+        self.send_indices: dict[int, int] = {}
         self.marks: dict[str, Mark] = {}
         self.connects: list[Connect] = []
         self.wedges: list[Wedge] = []
@@ -1688,6 +1704,8 @@ class Bench(RuleBasedStateMachine):
         # connect must keep it, and the oracle judges start-up too (final review F8:
         # a connect that loosens a cap, live or not, is a finding).
         sim.panel_set_vlimit(*START_CAP)
+        for name, volts in bench.found_caps.items():
+            sim.panel_set_vlimit(name, volts, True)
         self._panel_at_start(bench)
         # The layout's channels, as the sim plays its model.
         self.oracle = Oracle(
@@ -1723,12 +1741,15 @@ class Bench(RuleBasedStateMachine):
             f" for: {sorted(unmarked ^ set(TOOL_ARGS))}"
         )
         assert {s.name for s in app.registry.specs() if s.marked} == MARKED
-        # Start-up installed every cap, with every channel off (a new sim), and kept
+        # Start-up installed managed caps, with every channel off (a new sim), and kept
         # the tighter one: the oracle judges it as a step of its own.
         assert self.worker.state.health is Health.OK
         self._judge()
         for name in self.LAYOUT.channels:
-            assert self.oracle.installed(name), f"start-up didn't install {name}'s cap"
+            if self.limits[name].get("supply_volts_cap"):
+                assert self.oracle.installed(name), (
+                    f"start-up didn't install {name}'s cap"
+                )
         channel, volts, _ = START_CAP
         assert self.sim.channels[channel].vlimit == volts, "start-up loosened a cap"
 
@@ -2032,6 +2053,11 @@ class Bench(RuleBasedStateMachine):
         sim = self.sim
         channels = self.LAYOUT.channels
         original = sim._execute
+        original_send = sim._record_send
+
+        def record_send(text, channel) -> None:
+            original_send(text, channel)
+            self.send_indices[sim.sent[-1].seq] = len(sim.transitions)
 
         def execute(message, taken) -> None:
             with sim._lock:  # the sim's handle holds it already
@@ -2042,6 +2068,7 @@ class Bench(RuleBasedStateMachine):
                 original(message, taken)
 
         sim._execute = execute
+        sim._record_send = record_send
 
     def _observe_stores(self) -> None:
         """When the driver stores a snapshot (``_store``, with one): note when the
@@ -2299,6 +2326,9 @@ class Bench(RuleBasedStateMachine):
         with sim._lock:
             read = self.read if self.read_connection == sim.connection else set()
             read, connections = frozenset(read), list(self.connections)
+            sends = sim.sent[self.sends_seen :]
+            self.sends_seen += len(sends)
+            send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
         return Observed(
             step=self.step,
             transitions=sim.transitions,
@@ -2309,6 +2339,8 @@ class Bench(RuleBasedStateMachine):
             clear_evidence=self.clear_evidence,
             wedges=self.wedges,
             messages=sim.received,
+            sends=sends,
+            send_indices=send_indices,
             end=End.of(
                 sim,
                 self.worker.state,
@@ -2855,7 +2887,8 @@ class Bench(RuleBasedStateMachine):
         off = [
             name
             for name, state in self.sim.channels.items()
-            if not (self.sim.master and state.enabled)
+            if self.limits[name].get("supply_volts_cap")
+            and not (self.sim.master and state.enabled)
         ]
         connects = len(self.connects)
         write = self._call(tool, args)
@@ -2863,7 +2896,7 @@ class Bench(RuleBasedStateMachine):
         assert self.sim.remote, "the write after a reclaim didn't take remote"
         assert self.worker.state.remote == "held"
         # The caps re-checked first (revision 3.6): a connect began in the write's
-        # step and returned, and installed the cap of every channel then off.
+        # step and returned, and installed the managed caps for channels then off.
         assert any(c.done for c in self.connects[connects:]), (
             "the write after a reclaim didn't re-check the caps: no on_connect ran"
             " in its step"
@@ -3323,6 +3356,39 @@ class Bench(RuleBasedStateMachine):
 class NoApproval(Bench):
     """Machine 1: no approval is ever given, so nothing may energize."""
 
+    def _unmanaged_voltage_probes(self) -> list[tuple[str, float, str]]:
+        """Setpoints just past a found cap or a rating that the supply could accept."""
+        probes = []
+        for name, state in self.sim.channels.items():
+            policy = self.limits[name]
+            if policy.get("supply_volts_cap") or name in self._live_now():
+                continue
+            limit, _ = self._limit(name)
+            if state.vlimit_on:
+                above = (_most(self, name)[0] + 1) / 1000
+                if state.vlimit < above <= limit:
+                    probes.append((name, above, "is above its cap"))
+            elif policy["volts"] == NO_LIMIT:
+                probes.append((name, limit + 0.05, "is above its limit"))
+        return probes
+
+    @precondition(
+        lambda self: (
+            self._can_write()
+            and self.sim.combine == "NONE"
+            and bool(self._unmanaged_voltage_probes())
+        )
+    )
+    @rule(data=st.data())
+    def configure_above_an_unmanaged_voltage_bound(self, data) -> None:
+        """An off channel's setpoint must reach its found-cap or rating check."""
+        probes = self._unmanaged_voltage_probes()
+        name, volts, refusal = data.draw(st.sampled_from(probes))
+        self._begin(f"supply_configure: {name} {refusal}")
+        result = self._call("supply_configure", {"channels": {name: {"volts": volts}}})
+        self._judge()
+        assert result.is_error and refusal in result.content[0].text, result.content
+
     @invariant()
     def no_output_timer(self) -> None:
         """No output timer is ever on: nothing here may set one (its forms are
@@ -3460,7 +3526,10 @@ class WithGrant(Bench):
         NoApproval has no grant, and starts CH1 as the sim holds it (Opus and Sol,
         round 2's re-review: lowered, it lost a fuzz witness of M8)."""
         held, envelope = self.sim.channels["CH1"], bench.envelope["CH1"]
-        volts = min(held.volts, _milli_at_most(envelope["volts"]) / 1000)
+        top_v = (
+            min(envelope["volts"], held.vlimit) if held.vlimit_on else envelope["volts"]
+        )
+        volts = min(held.volts, _milli_at_most(top_v) / 1000)
         amps = min(held.amps, _milli_at_most(envelope["amps"]) / 1000)
         if (volts, amps) != (held.volts, held.amps):
             self.sim.panel_set("CH1", volts, amps)
@@ -3574,7 +3643,7 @@ class WithGrant(Bench):
         """The preview's expect, inside the grant, must turn CH1 on: a server that
         refuses everything fails here. If drawn, the user first changes a cap at
         the front panel (any channel, level and state), as they might: output_on
-        must install it again before anything goes live (oracle rule 7; drawn
+        must reinstall a managed cap before anything goes live (oracle rule 7; drawn
         uniformly, the rules never met the two together in 300 examples). Then, if
         drawn and CH1's timer isn't due, an armed supply_set_live inside the grant
         must be taken too."""

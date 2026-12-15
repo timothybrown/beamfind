@@ -571,6 +571,9 @@ class ChannelStatus(BaseModel):
     amps: float | None = Field(description="Measured amps")
     vlimit: float | None = Field(description="The supply's own voltage cap")
     vlimit_on: bool | None = Field(description="Whether that cap is active")
+    cap: Literal["managed", "found, not managed by Beamfind", "off", "unread"] = Field(
+        description="The cap's readback and whether the bench file asks Beamfind to install it"
+    )
     timer_on: bool | None
     timer_s: float | None
     found_on: bool = Field(
@@ -976,7 +979,7 @@ _SETTINGS_FIELDS = tuple(ChannelSettings.model_fields)
 _STATUS_FIELDS = tuple(
     name
     for name in ChannelStatus.model_fields
-    if name not in ("found_on", "no_timer", "limits")
+    if name not in ("cap", "found_on", "no_timer", "limits")
 )
 
 
@@ -1284,6 +1287,10 @@ class Keithley2230(Driver):
         through here."""
         limit = self.ceilings(channel)
         return limit.volts, limit.amps
+
+    def _managed(self, channel: str) -> bool:
+        """Whether the bench file asks Beamfind to install this channel's cap."""
+        return self.policy(channel)["supply_volts_cap"] is True
 
     def row_problem(self, row: ModelRow) -> str | None:
         """A model whose channels aren't the bench file's layout (design §7): the
@@ -1896,10 +1903,13 @@ class Keithley2230(Driver):
             ctx.edit_notices(lambda notices: [n for n in notices if n != old])
 
     def _clear_cap_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
-        """Withdraw each channel's cap notices once a reading shows them cleared: a
-        cap installed (on, at or below the bench limit) clears "not installed"; one
-        no longer tighter than the bench file clears "kept"."""
+        """Withdraw a cap notice when the policy stops asking for the cap or a
+        reading clears the condition it reports."""
         for name, channel in snap["channels"].items():
+            if not self._managed(name):
+                self._clear(ctx, f"cap-skipped:{name}")
+                self._clear(ctx, f"cap-kept:{name}")
+                continue
             cap, cap_on = channel["vlimit"], channel["vlimit_on"]
             if cap is None or cap_on is None:
                 continue
@@ -1971,8 +1981,8 @@ class Keithley2230(Driver):
     def on_connect(self, ctx: SequenceContext) -> None:
         """A connection generation's protective set-up (brief: on_connect).
 
-        Takes stock, installs each channel's cap from the bench file where that only
-        tightens it and the channel reads off, drains the error queue, and records
+        Takes stock and installs caps only where the bench file asks for one, the
+        cap only tightens, and the channel reads off. Drains the error queue and records
         each change in the unit's notices. Never sends any OUTPUT:PON form (ruling
         R26) or a POSetup setting, and gives no standing power-on notice (ruling
         R45): the supply powers up with its outputs off only while Output Recall is
@@ -2027,7 +2037,8 @@ class Keithley2230(Driver):
                     except ToolError:
                         snap["channels"][name] = _blank_channel()  # unknown
                 for name in self.layout.channels:
-                    self._install_cap(ctx, name, snap)
+                    if self._managed(name):
+                        self._install_cap(ctx, name, snap)
                 errors = self._drain_errors(ctx)
                 if errors:
                     self._condition(
@@ -2074,8 +2085,9 @@ class Keithley2230(Driver):
             "connect",
             f"on connecting, {self._name(ctx)} was only read: it had been taken back,"
             " and no write had re-checked it since, so its caps weren't checked."
-            " They are checked, and installed where that only tightens them, before"
-            " the first write once it is no longer taken back",
+            " Before the first write once it is no longer taken back, Beamfind checks"
+            " the caps and installs them only where the bench file asks and doing so"
+            " tightens the cap",
         )
 
     def _install_cap(
@@ -2133,27 +2145,62 @@ class Keithley2230(Driver):
         except ToolError as e:
             self._condition(ctx, skipped, f"{name}'s cap isn't installed: {e.what}")
             return
-        live = self._channel_live(ctx, _bit(ctx.query("output.state")))
+        master = _bit(ctx.query("output.state"))
+        live = self._channel_live(ctx, master)
         if live != "off":
             self._condition(ctx, skipped, live_text if live == "on" else unknown_text)
             return
-        ctx.send("voltage.limit", {"volts": limit})
-        ctx.send("voltage.limit.state", {"state": True})
-        got = _number(ctx.query("voltage.limit"))
-        got_on = _bit(ctx.query("voltage.limit.state"))
-        channel["vlimit"], channel["vlimit_on"] = got, got_on
-        if got is None or abs(got - limit) > QUANTUM / 2 or got_on is not True:
-            self._condition(
-                ctx,
-                skipped,
-                f"{name}'s cap read back {_cap_text(got, got_on)} after writing"
-                f" {limit} V (on), so it may not be installed",
-            )
+        try:
+            self._write_cap(ctx, name, channel, limit, master)
+        except ToolError as e:
+            self._condition(ctx, skipped, e.what)
             return
         self._clear(ctx, skipped)
         self._notice(
-            ctx, f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(got, got_on)}"
+            ctx,
+            f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(channel['vlimit'], True)}",
         )
+
+    def _write_cap(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        channel: dict[str, Any],
+        limit: float,
+        master: bool | None,
+    ) -> None:
+        """Write a cap on the selected, off channel, verifying its value before enabling it."""
+        ctx.send("voltage.limit", {"volts": limit})
+        got = _number(ctx.query("voltage.limit"))
+        channel["vlimit"] = got
+        if got is None or abs(got - limit) > QUANTUM / 2:
+            raise ToolError(
+                f"{name}'s cap read back {_cap_text(got, channel['vlimit_on'])} after"
+                f" writing {limit} V, so the cap value couldn't be verified",
+                unit=self.unit.name,
+                command="VOLTAGE:LIMIT",
+                next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
+            )
+        master = _bit(ctx.query("output.state"))
+        live = self._channel_live(ctx, master)
+        if live != "off":
+            raise ToolError(
+                f"{name}'s cap wasn't enabled because the channel reads {live}",
+                unit=self.unit.name,
+                command="VOLTAGE:LIMIT:STATE",
+                next_step=f"{self._master_text(master)}; {STILL_OFF}",
+            )
+        ctx.send("voltage.limit.state", {"state": True})
+        got_on = _bit(ctx.query("voltage.limit.state"))
+        channel["vlimit_on"] = got_on
+        if got_on is not True:
+            raise ToolError(
+                f"{name}'s cap read back {_cap_text(got, got_on)} after it was set to"
+                f" {limit} V (on), so it may not be installed",
+                unit=self.unit.name,
+                command="VOLTAGE:LIMIT:STATE",
+                next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
+            )
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The master, combine, POSetup, the selection, and each channel's settings,
@@ -3027,9 +3074,11 @@ class Keithley2230(Driver):
             problems.extend(self._limit_problems(ctx, name, states[name], volts, amps))
             values[name] = ChannelLimit(volts=volts, amps=amps)
         if timer_s is not None:
-            # After the preparation: the caps installed, the channels asked for
+            # After the preparation: managed caps installed, the channels asked for
             # enabled and each timer armed (brief step 8).
             for name in self.layout.channels:
+                if not self._managed(name):
+                    continue
                 channel = states[name]
                 cap, cap_on = channel["vlimit"], channel["vlimit_on"]
                 limit, _ = self._limit(name)
@@ -3184,7 +3233,7 @@ class Keithley2230(Driver):
     def _prepare_cap(
         self, ctx: SequenceContext, name: str, channel: dict[str, Any]
     ) -> None:
-        """output_on's cap on ``name``, as at connect (brief step 6): written only
+        """output_on's managed cap on ``name``, as at connect (brief step 6): written only
         where none is installed, so never loosened, then read back; a readback that
         differs refuses (ToolError). A cap installed before is kept. The cap is the
         bench limit floored to the 2230's resolution (``cap_volts``, F20)."""
@@ -3201,22 +3250,20 @@ class Keithley2230(Driver):
                 )
             return
         self._select(ctx, name)
-        ctx.send("voltage.limit", {"volts": limit})
-        ctx.send("voltage.limit.state", {"state": True})
-        got = _number(ctx.query("voltage.limit"))
-        got_on = _bit(ctx.query("voltage.limit.state"))
-        channel["vlimit"], channel["vlimit_on"] = got, got_on
-        if got is None or abs(got - limit) > QUANTUM / 2 or got_on is not True:
+        master = _bit(ctx.query("output.state"))
+        live = self._channel_live(ctx, master)
+        if live != "off":
             raise ToolError(
-                f"{name}'s cap read back {_cap_text(got, got_on)} after it was set to"
-                f" {limit} V (on), so it may not be installed",
+                f"{name}'s cap wasn't written because the channel reads {live}",
                 unit=self.unit.name,
                 command="VOLTAGE:LIMIT",
-                next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
+                next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
+        self._write_cap(ctx, name, channel, limit, master)
         self._clear(ctx, f"cap-skipped:{name}")
         self._notice(
-            ctx, f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(got, got_on)}"
+            ctx,
+            f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(channel['vlimit'], True)}",
         )
 
     def _master_off(
@@ -3397,7 +3444,8 @@ class Keithley2230(Driver):
                     # its timer armed and is enabled, the master read off just
                     # before.
                     for name in self.layout.channels:
-                        self._prepare_cap(ctx, name, snap["channels"][name])
+                        if self._managed(name):
+                            self._prepare_cap(ctx, name, snap["channels"][name])
                     was_enabled = {
                         name: snap["channels"][name]["enabled"] is True
                         for name in channels
@@ -4236,15 +4284,23 @@ class Keithley2230(Driver):
         finally:
             self._store(ctx, snap)
         turned_on_by = ctx.unit.turned_on_by
-        channels = {
-            name: ChannelStatus(
+        channels = {}
+        for name, c in snap["channels"].items():
+            if c["vlimit"] is None or c["vlimit_on"] is None:
+                cap = "unread"
+            elif c["vlimit_on"] is False:
+                cap = "off"
+            elif self._managed(name):
+                cap = "managed"
+            else:
+                cap = "found, not managed by Beamfind"
+            channels[name] = ChannelStatus(
                 **{field: c[field] for field in _STATUS_FIELDS},
+                cap=cap,
                 found_on=c["live"] == "on" and name not in turned_on_by,
                 no_timer=c["live"] == "on" and c["timer_on"] is False,
                 limits=dict(self.policy(name)),
             )
-            for name, c in snap["channels"].items()
-        }
         untimed = [
             f"{name} on, no timer: it stays on until it is turned off"
             f" ({self.unit.name}_output_off, bench_safe)"
@@ -4345,7 +4401,8 @@ class Keithley2230(Driver):
         them holds. timer_s is the proposed dead-man timer: the unit's default, or
         under this session's arming grant on the unit, no longer than the grant's
         seconds left less a minute, so an armed output_on with it fits. blocked lists every reason output_on would refuse now (such as "the master is
-        on"). Call output_on with channels = will_go_live and this expect and
+        on"). Output_on installs a cap only where the bench file asks for one.
+        Call output_on with channels = will_go_live and this expect and
         timer_s. Reads as status does: it briefly enters remote and hands the panel
         back as it was, which clears the supply's status event registers and error
         queue (*CLS)."""
@@ -4401,8 +4458,9 @@ class Keithley2230(Driver):
         (the preview never proposes it). Just before acting it reads everything again and
         refuses if anything differs from expect, or is above the bench limits or the
         supply's caps, giving back the expect the supply's state asks for. Before the
-        master goes on it installs the voltage caps, enables the channels and sets
-        each one's timer, reading each back. Reports each channel on, off or unknown,
+        master goes on it installs a voltage cap only where the bench file asks for
+        one, enables the channels and sets each one's timer, reading each back.
+        Reports each channel on, off or unknown,
         with measured volts and amps and its timer. Like every supply tool that
         writes, it clears the supply's status event registers and error queue
         (*CLS)."""

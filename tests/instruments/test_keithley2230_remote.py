@@ -887,6 +887,58 @@ async def unplugged(rig) -> None:
     assert rig.state.remote == "local"
 
 
+@base.layouts
+async def test_prepare_cap_rereads_the_channel(
+    make_rig, unit_config, layout, monkeypatch
+):
+    rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
+    await rig.initialize()
+    managed = base.OTHER[layout.name]
+    rig.sim.panel_set_vlimit(managed, 5, True)
+    rig.sim.panel_set(managed, volts=0, amps=0)
+    check_on = rig.driver._check_on
+
+    def check_then_press_output(ctx, snap, channels, stated, timer_s, *, combine_reply):
+        result = check_on(
+            ctx, snap, channels, stated, timer_s, combine_reply=combine_reply
+        )
+        if timer_s is None:
+            panel_on(rig.sim, managed)
+        return result
+
+    monkeypatch.setattr(rig.driver, "_check_on", check_then_press_output)
+    mark = len(rig.sim.received)
+    with pytest.raises(ToolError):
+        await rig.call("output_on", base.output_on_args(managed, 0, 0))
+    assert rig.sim.live() == {managed}
+    assert caps_written(rig.sent_since(mark)) == []
+    assert rig.sim.channels[managed].vlimit == 5.0
+
+
+@base.layouts
+async def test_texts_say_caps_only_where_asked(make_rig, unit_config, layout):
+    rig = await taken_back_rig(make_rig, **base.rig_options(unit_config, layout))
+    await unplugged(rig)
+    await rig.run(lambda ctx: None, writes=False)
+    [notice] = [n for n in rig.state.notices if "was only read" in n]
+    reclaim = next(
+        spec
+        for spec in bench_tools.bench_tool_specs(rig.app)
+        if spec.name == "bench_reclaim"
+    )
+    cap_entry = next(
+        entry for entry in rig.catalog.entries if entry.id == "voltage.limit"
+    )
+    for description in (
+        notice,
+        reclaim.description,
+        rig.specs["supply_output_on"].description,
+        rig.specs["supply_preview_output_on"].description,
+        cap_entry.description,
+    ):
+        assert "only where the bench file asks" in description
+
+
 async def test_a_replug_while_taken_back_connects_reading_only(make_rig):
     """F13: the new connection's on_connect reads what local mode answers and sets
     nothing: no SYSTEM:REMOTE, no selection, no cap (the user's CH1 cap stays off).
