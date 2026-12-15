@@ -45,10 +45,10 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   settled by neither the manual nor the bench, so the stricter guess: at width 2,
   0x7F00 and up are clipped in Average too, as at width 1.
 - **The session.** ``on_connect`` turns response headers off first (framing: it
-  isn't the caller's write), then reads the panel lock and, if the panel is locked,
-  releases it (``UNLock ALL``, Prog 2-348) and leaves a notice that says so; a lock
-  it can't read, or one still read as locked after the release, is reported, never
-  taken for unlocked. ``collect_errors``, which the worker runs at the end of every
+  isn't the caller's write), then reads the panel lock and, unless it reads
+  unlocked, releases it (``UNLock ALL``, Prog 2-348), reads it again and leaves a
+  notice that says so. A lock still not read as unlocked is never taken for
+  unlocked: set-up isn't complete, so the worker runs it again at the next call. ``collect_errors``, which the worker runs at the end of every
   sequence, reads ``*ESR?`` and then the event queue (``read_errors``).
 - **Recovery.** A scope that stops answering is quarantined at once, with nothing
   sent: no clear, no abort and no status-byte read, since a clear sent while the
@@ -193,6 +193,8 @@ _TRIGGER_STATES: dict[str, TriggerState] = {
 # The headers TRIGger:STATE? may carry if headers are on, short and long.
 _STATE_HEADERS = ("TRIGGER:STATE ", ":TRIGGER:STATE ", "TRIG:STATE ", ":TRIG:STATE ")
 _LOCKS: dict[str, PanelLock] = {"NON": "unlocked", "NONE": "unlocked", "ALL": "locked"}
+# LOCk?'s header, which comes first while headers are on (the sim's ``:LOC``).
+_LOCK_HEADER = re.compile(r":?LOC(?:K)?\s+", re.IGNORECASE)
 
 # The class's words to the catalog's values.
 _SET_COUPLING = {"ac": "AC", "dc": "DC", "gnd": "GND"}
@@ -252,18 +254,22 @@ QUARANTINE_NEXT_STEP = (
     " call checks it once and, if it answers, puts it back in service"
 )
 # The notices on_connect leaves about the front panel's lock (Prog 2-172, 2-348).
+# {found} is one of PANEL_FOUND's.
+PANEL_FOUND = {
+    "locked": "was locked when Beamfind connected (LOCk? read ALL)",
+    "unknown": (
+        "couldn't be read as locked or unlocked when Beamfind connected (LOCk? read"
+        " none of its known replies)"
+    ),
+}
 PANEL_RELEASED = (
-    "{unit}'s front panel was locked when Beamfind connected (LOCk? read ALL), so"
-    " Beamfind released it (UNLock ALL): its controls work again"
+    "{unit}'s front panel {found}, so Beamfind released it (UNLock ALL): it now"
+    " reads unlocked, and its controls work"
 )
 PANEL_STILL_LOCKED = (
-    "{unit}'s front panel was locked when Beamfind connected (LOCk? read ALL);"
-    " Beamfind sent UNLock ALL, but LOCk? then read {after}, so its controls may"
-    " still be locked"
-)
-PANEL_UNREAD = (
-    "couldn't read whether {unit}'s front panel is locked when Beamfind connected"
-    " (LOCk? read none of its known replies); if it is, its controls don't work"
+    "{unit}'s front panel {found}; Beamfind sent UNLock ALL, but LOCk? then read"
+    " {after}, so its controls may still be locked. Beamfind tries again at the"
+    " next call"
 )
 
 # The family's paragraph of the server's instructions: at most 600 characters
@@ -500,29 +506,36 @@ class TekMSO2000Family(ScopeDriver):
     def on_connect(self, ctx: SequenceContext) -> None:
         """A connection's set-up: response headers off first, so every read-back
         is the bare value (inside ``ctx.framing()``: connection set-up, never the
-        caller's write); then the panel lock. A locked panel is released
-        (``panel_release``, with no ``before_first_write``: it isn't a change to
-        the user's setup) and read again. The notice it leaves (released, still
-        locked, or not read) stands until the next connection's set-up, which
-        replaces it."""
+        caller's write); then the panel lock. A panel not read as unlocked (locked,
+        or a reply in no known form) is released (``panel_release``, with no
+        ``before_first_write``: it isn't a change to the user's setup) and read
+        again. A notice says what was found and done, and stands until the next
+        set-up replaces it. If the lock still doesn't read as unlocked, set-up
+        isn't complete: it raises, so the worker runs it again at the next call
+        (once a call) and refuses calls that write until it completes."""
         with ctx.framing():
             ctx.send("header", {"state": "OFF"})
         unit = self.unit.name
-        notice = None
         lock = self.panel_lock_state(ctx)
-        if lock == "locked":
-            self.panel_release(ctx)
-            after = self.panel_lock_state(ctx)
-            if after == "unlocked":
-                notice = PANEL_RELEASED.format(unit=unit)
-            else:
-                notice = PANEL_STILL_LOCKED.format(
-                    unit=unit,
-                    after="ALL" if after == "locked" else "none of its known replies",
-                )
-        elif lock == "unknown":
-            notice = PANEL_UNREAD.format(unit=unit)
-        self._panel_notice(ctx, notice)
+        if lock == "unlocked":
+            self._panel_notice(ctx, None)
+            return
+        found = PANEL_FOUND[lock]
+        self.panel_release(ctx)
+        after = self.panel_lock_state(ctx)
+        if after == "unlocked":
+            self._panel_notice(ctx, PANEL_RELEASED.format(unit=unit, found=found))
+            return
+        read = "ALL" if after == "locked" else "none of its known replies"
+        self._panel_notice(
+            ctx, PANEL_STILL_LOCKED.format(unit=unit, found=found, after=read)
+        )
+        raise ToolError(
+            f"{unit}'s front panel didn't read as unlocked after UNLock ALL (LOCk?"
+            f" read {read}); set-up runs again at the next call",
+            unit=unit,
+            command="LOCk?",
+        )
 
     def _panel_notice(self, ctx: SequenceContext, notice: str | None) -> None:
         """Make ``notice`` the unit's one standing panel notice, or with None,
@@ -585,7 +598,14 @@ class TekMSO2000Family(ScopeDriver):
         return found
 
     def panel_lock_state(self, ctx: SequenceContext) -> PanelLock:
-        return _word(ctx.query("lock"), _LOCKS) or "unknown"
+        """``LOCk?`` (Prog 2-172): bare, or after its header while headers are on
+        (a HEADer OFF that didn't take), so a locked panel never reads as unknown
+        for that alone."""
+        reply = ctx.query("lock").strip()
+        header = _LOCK_HEADER.match(reply)
+        if header is not None:
+            reply = reply[header.end() :]
+        return _word(reply, _LOCKS) or "unknown"
 
     def panel_release(self, ctx: SequenceContext) -> None:
         """``UNLock ALL`` (Prog 2-348). Connection set-up, not a change to the

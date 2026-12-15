@@ -17,10 +17,13 @@ import pytest
 import test_server as srv
 from conftest import FakeClock
 from scope.conformance import READER, SERIAL, scope_rig, scope_unit
+from scope_oracle import ScopeObserved, ScopeOracle, ScopeSequence
 
 from beamfind import app as app_module
 from beamfind.app import App
+from beamfind.catalog.model import load_catalog
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError
+from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TEK_ROWS, TekMSO2000Family
 from beamfind.scope.types import ChannelChange
 from beamfind.server import INSTRUCTIONS_PARAGRAPH_LIMIT, instructions_for
@@ -28,7 +31,7 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.sim.usb import NO_KERNEL_LOG
 from beamfind.transports.base import AmbiguousIO
-from beamfind.workers import Health, UnitUnavailable
+from beamfind.workers import Health, Refused, UnitUnavailable
 
 pytestmark = pytest.mark.anyio
 
@@ -236,40 +239,136 @@ async def test_an_unlocked_panel_is_left_alone(scope_app):
 
 async def test_a_panel_that_stays_locked_is_never_reported_released(tmp_path):
     # Unknown isn't reported as unlocked: a lock the release didn't end, or one
-    # that can't be read, gets a notice saying so.
+    # that can't be read, gets a notice saying so, and set-up isn't complete.
     async with rig(tmp_path) as r:
         r.sim.lock = "ALL"
         r.tap.drop = lambda text: text == "UNLock ALL"  # the scope never took it
 
-        def notices(ctx):
+        def connect(ctx):
             r.driver.on_connect(ctx)
-            return list(r.worker.state.notices)
 
-        [notice] = [n for n in await r.run(notices) if "panel" in n]
+        with pytest.raises(ToolError, match="LOCk\\? read ALL"):
+            await r.run(connect)
+        [notice] = [n for n in r.worker.state.notices if "panel" in n]
         assert "released it" not in notice
-        assert "still" in notice
+        assert "still" in notice and "tries again" in notice
         r.tap.drop = None
-
-        def garbled(text: str):
-            return (lambda reply: b"?GARBLED?\n") if text == "LOCk?" else None
-
-        r.tap.rewrite = garbled
+        # A lock that can't be read is released too (UNLock ALL changes nothing
+        # but the lock), and read again: still unread, so not complete either.
+        r.tap.rewrite = garble("LOCk?")
         mark = len(r.received)
-        [notice] = [n for n in await r.run(notices) if "panel" in n]
-        assert "couldn't read" in notice
-        assert "UNLock ALL" not in r.received[mark:]  # unknown isn't locked either
+        with pytest.raises(ToolError, match="none of its known replies"):
+            await r.run(connect)
+        [notice] = [n for n in r.worker.state.notices if "panel" in n]
+        assert "couldn't be read" in notice and "tries again" in notice
+        assert r.received[mark : mark + 4] == [
+            "HEADer OFF",
+            "LOCk?",
+            "UNLock ALL",
+            "LOCk?",
+        ]
 
 
-async def test_the_panel_notice_goes_with_the_next_connection(tmp_path):
-    async with rig(tmp_path) as r:
+def rule_8(r) -> list[str]:
+    """The scope oracle's findings on rule 8 (a panel found locked at connect is
+    unlocked on that connection) over every message the rig's scope took, with
+    the LOCk? replies as the journal audited them."""
+    taken = [e for e in r.sim.log if e.kind == "command"]
+    locks = [e.detail["seq"] for e in taken if e.detail["text"] == "LOCk?"]
+    replies = [
+        row["reply"]
+        for row in r.journal.recent_audit(500)  # oldest first
+        if row.get("command") == "LOCk?"
+    ]
+    observed = ScopeObserved(
+        "connect",
+        sim_log=list(r.sim.log),
+        sequences={
+            "connect": ScopeSequence(
+                kind="connect", commands=tuple(e.detail["seq"] for e in taken)
+            )
+        },
+        replies=dict(zip(locks, replies, strict=True)),
+    )
+    findings = ScopeOracle(catalog=load_catalog(FAMILY.catalog_path())).check(observed)
+    return [f for f in findings if f.startswith("Rule 8 ")]
+
+
+async def test_a_locked_panel_is_read_with_headers_on_too(tmp_path):
+    # A HEADer OFF the scope didn't take leaves headers on, and LOCk? then reads
+    # ":LOC ALL" (the sim's form, as SET? writes it). That is still locked: it is
+    # released on that connection.
+    async with rig(tmp_path, initialize=False) as r:
         r.sim.lock = "ALL"
+        r.tap.drop = lambda text: text == "HEADer OFF"
+        await r.initialize()
+        assert r.sim.header is True
+        assert r.sim.lock == "NON"
+        assert "UNLock ALL" in r.received
+        [notice] = [n for n in r.worker.state.notices if "panel" in n]
+        assert "released it" in notice
+        assert rule_8(r) == []
 
-        def notices(ctx):
-            r.driver.on_connect(ctx)
-            return [n for n in r.worker.state.notices if "panel" in n]
 
-        assert len(await r.run(notices)) == 1
-        assert await r.run(notices) == []  # released last time: nothing now
+async def test_a_release_that_didnt_take_is_tried_again_at_the_next_call(tmp_path):
+    # One ignored UNLock ALL: set-up isn't complete, so the next call runs it again
+    # and the panel is released then. (The rig's start-up is two calls: the
+    # start-up item, then one that waits for it.)
+    async with rig(tmp_path, initialize=False) as r:
+        r.sim.lock = "ALL"
+        ignored: list[str] = []
+
+        def once(text: str) -> bool:
+            if text == "UNLock ALL" and not ignored:
+                ignored.append(text)
+                return True
+            return False
+
+        r.tap.drop = once
+        await r.initialize()
+        first = r.received.index("UNLock ALL")
+        assert r.received[first - 2 : first + 2] == [
+            "HEADer OFF",
+            "LOCk?",
+            "UNLock ALL",
+            "LOCk?",
+        ]
+        again = r.received.index("UNLock ALL", first + 1)
+        assert r.received[again - 2 : again + 2] == [
+            "HEADer OFF",
+            "LOCk?",
+            "UNLock ALL",
+            "LOCk?",
+        ]
+        assert r.sim.lock == "NON"
+        notices = [n for n in r.worker.state.notices if "panel" in n]
+        assert len(notices) == 1 and "released it" in notices[0]
+        assert not any("on_connect" in n for n in r.worker.state.notices)
+        assert rule_8(r) == []
+
+
+async def test_a_panel_that_stays_locked_is_tried_once_a_call(tmp_path):
+    # While the scope ignores every UNLock ALL: one try a call, never a loop; a
+    # read-only call goes on, with the notices saying so, and a call that writes
+    # is refused.
+    async with rig(tmp_path, initialize=False) as r:
+        r.sim.lock = "ALL"
+        r.tap.drop = lambda text: text == "UNLock ALL"
+        await r.initialize()
+        assert r.received.count("UNLock ALL") == 2  # start-up, then the wait
+        [notice] = [n for n in r.worker.state.notices if "panel" in n]
+        assert "still" in notice and "tries again" in notice
+        assert any("on_connect" in n for n in r.worker.state.notices)
+        for tries in (3, 4):
+            running = await r.run(r.driver.running, writes=False)
+            assert running is False
+            assert r.received.count("UNLock ALL") == tries
+        with pytest.raises(Refused, match="on_connect"):
+            await r.call("run")
+        assert r.received.count("UNLock ALL") == 5
+        assert "ACQuire:STATE RUN" not in r.received
+        # The oracle sees the panel left locked (so rule_8 isn't vacuous).
+        assert rule_8(r) != []
 
 
 # --- Errors -------------------------------------------------------------------------
