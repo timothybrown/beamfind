@@ -17,7 +17,7 @@ import test_server as srv
 from conftest import FakeClock, make_unit_config
 
 from beamfind.app import App
-from beamfind.config import ConfigError, UnitConfig
+from beamfind.config import BenchConfig, ConfigError, UnitConfig
 from beamfind.instruments import loader
 from beamfind.instruments.base import Driver, DriverServices, ModelRow, check_driver
 from beamfind.instruments.keithley2230 import Keithley2230
@@ -43,8 +43,11 @@ from beamfind.scope.types import (
     TriggerState,
 )
 from beamfind.scope.waveform import Waveform
-from beamfind.transports.base import AmbiguousIO
-from beamfind.transports.usbtmc import StbMode
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.tek_mso2000 import SimMSO2000
+from beamfind.transports import usbtmc
+from beamfind.transports.base import AmbiguousIO, TransportError
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import UnitState
 
 ROW = ScopeModelRow(
@@ -767,6 +770,92 @@ async def test_a_driver_that_cannot_attach_is_a_notice_not_a_crash(
         assert len(notices) == 1
         assert "supply" in notices[0] and "the attach broke" in notices[0]
         assert app.workers["supply"].state.connected
+
+
+# A scope in an App, on the simulated MSO2024B
+
+
+class SimScope(MiniScope):
+    """MiniScope with the simulated MSO2024B's identity, to run in an App."""
+
+    models = (dataclasses.replace(ROW, idn_maker="TEKTRONIX", idn_model="MSO2024B"),)
+    checked_text = "an MSO2024B on firmware 1.0"
+
+
+def scope_app(tmp_path, monkeypatch, family, clock, sim=None) -> App:
+    """An App whose one unit is a scope on ``family``: on ``sim`` when given, else
+    through the family's own ``open_transport``."""
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers", lambda drivers_dir: {"mini_scope": family}
+    )
+    return App(
+        BenchConfig(units={"scope": scope_unit()}, state_dir=tmp_path),
+        simulate=sim is not None,
+        sims=None if sim is None else {"scope": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("request_name", ["clear", "read_stb"])
+async def test_a_scope_hook_cannot_send_a_class_request(
+    tmp_path, monkeypatch, request_name
+):
+    """A clear or a status-byte read sent to a busy MSO2024B hung its USB link until
+    a power cycle (bench), so the transport a scope unit's worker uses refuses both
+    before they reach the port, whatever a hook asks (Global Constraints)."""
+    refused: list[BaseException] = []
+
+    class Asks(SimScope):
+        def on_connect(self, ctx) -> None:
+            try:
+                getattr(ctx.transport, request_name)(ctx.deadline)
+            except TransportError as e:
+                refused.append(e)
+                raise
+
+    clock = FakeClock()
+    sim = SimMSO2000(serial="C000000", clock=clock.monotonic)
+    app = scope_app(tmp_path, monkeypatch, Asks, clock, sim)
+    async with srv.running(app):
+        await srv.settle(app)
+    class_requests = [e.kind for e in sim.log if e.kind in ("clear", "read_stb")]
+    assert class_requests == []
+    assert refused
+    assert all(isinstance(e, usbtmc.ClassRequestRefused) for e in refused)
+    assert all("nothing was sent" in str(e) for e in refused)
+
+
+@pytest.mark.anyio
+async def test_a_scope_reads_replies_without_polling_the_status_byte(
+    tmp_path, monkeypatch
+):
+    """A family's own open_transport that asks to poll the status byte for each
+    reply still gets a transport that reads at once and never polls."""
+    monkeypatch.setattr("beamfind.app.SysfsUsb", lambda path: None)
+    clock = FakeClock()
+    sim = SimMSO2000(serial="C000000", clock=clock.monotonic)
+
+    class Polls(SimScope):
+        @classmethod
+        def open_transport(cls, unit):
+            return UsbtmcTransport(
+                lambda: SimKernelPort(sim, clock=clock.monotonic, sleep=clock.sleep),
+                StbMode.POLL,
+                clock=clock.monotonic,
+                sleep=clock.sleep,
+            )
+
+    app = scope_app(tmp_path, monkeypatch, Polls, clock)
+    async with srv.running(app):
+        await srv.settle(app)
+        connected = app.workers["scope"].state.connected
+    status_byte_reads = [e.kind for e in sim.log if e.kind == "read_stb"]
+    assert status_byte_reads == []
+    assert connected  # it still talks: each reply is read at once
 
 
 # The types

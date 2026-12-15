@@ -27,7 +27,9 @@ from beamfind.transports.usbtmc import (
     MSG_IN_ATTR,
     READ_STB,
     SET_TIMEOUT,
+    ClassRequestRefused,
     FdKernelPort,
+    NoClassRequests,
     StbMode,
     UsbtmcTransport,
     _ioc,
@@ -248,6 +250,62 @@ def test_failed_clear_keeps_the_late_reply(monkeypatch):
         port.clear()
     clock.sleep(1.0)
     assert port.read(100) == b""
+
+
+def test_a_barred_transport_sends_no_class_request():
+    """Barred (a scope's), a transport refuses a clear or a status-byte read before
+    it reaches the port, and reads each reply at once rather than polling for MAV,
+    whatever stb_mode it was built with."""
+    t, port, _, clock = make({b"MEAS?\n": [(b"1.5\n", True)]}, StbMode.POLL)
+    t.bar_class_requests("scope: no class requests")
+    assert t.stb_mode is StbMode.NONE
+    for request in (t.clear, t.read_stb):
+        with pytest.raises(ClassRequestRefused, match="nothing was sent"):
+            request(clock.monotonic() + 2)
+    assert query(t, clock, "MEAS?") == b"1.5"
+    assert (port.stb_calls, port.clear_calls) == (0, 0)
+    assert not t.poisoned
+    # Unbarred, as for the supply, the same transport clears and polls as before.
+    plain, plain_port, _, clock = make({b"MEAS?\n": [(b"1.5\n", True)]}, StbMode.POLL)
+    assert query(plain, clock, "MEAS?") == b"1.5"
+    plain.clear(clock.monotonic() + 2)
+    assert plain_port.stb_calls >= 1 and plain_port.clear_calls == 1
+
+
+def test_no_class_requests_wraps_whatever_transport_a_scope_opens():
+    clock = FakeClock()
+    dev = ScriptedDevice({b"MEAS?\n": [(b"1.5\n", True)]}, clock=clock.monotonic)
+    port = SimKernelPort(dev, clock=clock.monotonic)
+    t = UsbtmcTransport(
+        lambda: port,
+        StbMode.POLL,
+        "1-2",
+        clock=clock.monotonic,
+        sleep=clock.sleep,
+        node="/dev/usbtmc0",
+    )
+    guarded = NoClassRequests(t, "scope: no class requests")
+    guarded.open()
+    assert (guarded.usb_path, guarded.node, guarded.device) == (
+        "1-2",
+        "/dev/usbtmc0",
+        None,
+    )
+    for request in (guarded.clear, guarded.read_stb):
+        with pytest.raises(ClassRequestRefused, match="scope: no class requests"):
+            request(clock.monotonic() + 2)
+    guarded.send("MEAS?", clock.monotonic() + 2)
+    assert guarded.receive(LINE, clock.monotonic() + 2) == b"1.5"
+    assert (port.stb_calls, port.clear_calls) == (0, 0)
+    guarded.poison("a reply in no known form")
+    assert guarded.poisoned and t.poisoned
+    guarded.close()
+
+    class Polling:
+        stb_mode = StbMode.POLL
+
+    with pytest.raises(TransportError, match="polls the status byte"):
+        NoClassRequests(Polling(), "scope: no class requests")  # type: ignore[arg-type]
 
 
 def test_scripted_device_keeps_unread_replies():

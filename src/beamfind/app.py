@@ -22,6 +22,10 @@ App is built once, before the first is accepted (Design 5.1).
   wall clock, the state directory and its worker's background schedule), starts the
   workers, freezes the registry and queues each worker's initialization. It never
   waits for a device, so the tool list answers while units initialize.
+- **A scope unit's transport** sends no USBTMC class control request: every
+  transport its worker opens, its driver's own ``open_transport``'s included, is
+  wrapped in ``NoClassRequests`` (Global Constraints: a clear sent while the
+  MSO2024B was busy hung its USB link until a power cycle).
 - **stop()** sets ``draining`` first, so no new call starts, drains every worker at
   once, then waits for them together. ``unfinished`` then names each unit whose work
   didn't finish, with why, in words that say whether anything was journaled.
@@ -92,10 +96,11 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.registry import Registry
+from beamfind.scope.driver import ScopeDriver
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.transports.base import Transport
 from beamfind.transports.discovery import SysfsUsb
-from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
+from beamfind.transports.usbtmc import NoClassRequests, StbMode, UsbtmcTransport
 from beamfind.workers import (
     HAND_BACK_POLL_S,
     TAKEN_BACK,
@@ -378,6 +383,8 @@ class App:
             )
         else:
             opener = _device_opener(driver, unit)
+        if isinstance(driver, ScopeDriver):
+            opener = _without_class_requests(opener, name)
         assert self.journal is not None
         return InstrumentWorker(
             unit,
@@ -730,6 +737,23 @@ def _sim_opener(
             clock=clock,
             sleep=sleep,
         )
+
+    return open_transport
+
+
+def _without_class_requests(
+    opener: Callable[[], Transport], unit: str
+) -> Callable[[], Transport]:
+    """``opener``, its every transport wrapped so that no USBTMC class control
+    request reaches the device (``NoClassRequests``): a scope unit's, its driver's
+    own ``open_transport``'s included (Global Constraints)."""
+    why = (
+        f"{unit}: no USBTMC clear or status-byte read is sent to a scope (one sent"
+        " while the MSO2024B was busy hung its USB link until a power cycle)"
+    )
+
+    def open_transport() -> Transport:
+        return NoClassRequests(opener(), why)
 
     return open_transport
 

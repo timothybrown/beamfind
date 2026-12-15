@@ -33,6 +33,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
     kept = {"M1", "M2", "M3", "M5", "M6", "M7", "M8", "R", "T", "I", "L", "C", "N"}
     kept |= {"D", "F", "U", "V", "K", "SUPPLY_SIGN", "SUPPLY_REOPEN", "E1"}
     kept |= {"B", "S", "Q", "E", "G", "H", "P", "W"}  # Plan 2
+    kept |= {"SCOPE_CLASS_REQUESTS", "SCOPE_STB_POLL"}  # Plan 2, the scope
     assert kept <= set(names)
     assert len(set(names)) == len(names)
 

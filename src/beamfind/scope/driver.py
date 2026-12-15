@@ -28,8 +28,11 @@ implements the hooks.
 - **Never clear.** A USBTMC clear sent while the MSO2024B was busy hung its USB link
   until a power cycle (bench), so the class refuses a family whose capabilities say
   a clear is safe while busy, and one that would poll the status byte (READ_STB is
-  a class control request too). A scope has no outputs, so its quarantine ends by
-  re-enumeration (the worker's quarantine incident).
+  a class control request too). Whatever a hook or a family's own
+  ``open_transport`` does, the App wraps the transport a scope unit's worker uses
+  so that neither request reaches the device (``NoClassRequests``). A scope has no
+  outputs, so its quarantine ends by re-enumeration (the worker's quarantine
+  incident).
 - **Services.** The App attaches the driver's ``DriverServices`` once as it starts
   (``attach``); until then ``services`` refuses, so nothing reaches the leases, the
   stimulus stamps or the background schedule without them.

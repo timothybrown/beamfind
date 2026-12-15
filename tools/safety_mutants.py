@@ -298,6 +298,21 @@ _BACKGROUND_REOPEN = (
     "                    gone = self._stale(item, ctx, error)\n"
 )
 
+# The scope's transport (Plan 2, Task 13): no USBTMC class control request reaches a
+# scope, whatever a hook or a family's own opener does. The machines drive the 2230,
+# whose clears are legitimate, so the scope's tests judge these.
+_APP = "src/beamfind/app.py"
+_USBTMC = "src/beamfind/transports/usbtmc.py"
+_SCOPE_TESTS = "tests/scope/test_driver_layer.py"
+_SCOPE_WRAP = (
+    "        if isinstance(driver, ScopeDriver):\n"
+    "            opener = _without_class_requests(opener, name)\n"
+)
+_BAR_POLLING = "        self._barred = why\n        self.stb_mode = StbMode.NONE\n"
+_POLL_UNLESS_BARRED = (
+    "            if self.stb_mode is StbMode.POLL and self._barred is None:\n"
+)
+
 MUTANTS = (
     Mutant(
         "A",
@@ -737,6 +752,39 @@ MUTANTS = (
             ),
         ),
         "assert KEY not in reached",
+    ),
+    Mutant(
+        "SCOPE_CLASS_REQUESTS",
+        "a scope unit's worker uses its transport unguarded, so a hook's clear or"
+        " status-byte read, or a family opener's status-byte polling, reaches a"
+        " scope, which hangs its USB link until a power cycle",
+        None,
+        ((_APP, _SCOPE_WRAP, ""),),
+        (
+            f"{_SCOPE_TESTS}::test_a_scope_hook_cannot_send_a_class_request[clear]",
+            f"{_SCOPE_TESTS}::test_a_scope_hook_cannot_send_a_class_request[read_stb]",
+            f"{_SCOPE_TESTS}::test_a_scope_reads_replies_without_polling_the_status_byte",
+        ),
+        "assert class_requests == []",
+    ),
+    Mutant(
+        "SCOPE_STB_POLL",
+        "a barred transport still polls the status byte for each reply, so a scope"
+        " whose family's opener asks for polling gets READ_STB",
+        None,
+        (
+            (_USBTMC, _BAR_POLLING, "        self._barred = why\n"),
+            (
+                _USBTMC,
+                _POLL_UNLESS_BARRED,
+                "            if self.stb_mode is StbMode.POLL:\n",
+            ),
+        ),
+        (
+            f"{_SCOPE_TESTS}::test_a_scope_reads_replies_without_polling_the_status_byte",
+            "tests/transports/test_usbtmc.py::test_a_barred_transport_sends_no_class_request",
+        ),
+        "assert status_byte_reads == []",
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

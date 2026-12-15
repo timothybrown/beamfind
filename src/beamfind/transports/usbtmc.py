@@ -10,6 +10,10 @@ What the driver does, from its source (7.2.15's ``drivers/usb/class/usbtmc.c``):
 
 The transport reads each reply until EOM, polls the status byte for MAV first where
 the instrument supports it, and treats any I/O that fails partway as ambiguous.
+
+For an instrument a class control request could hang (the scope: a clear sent while
+the MSO2024B was busy hung its USB link until a power cycle), ``NoClassRequests``
+wraps the transport its worker uses, so no clear or status-byte read reaches it.
 """
 
 import errno
@@ -188,6 +192,11 @@ class FdKernelPort(KernelPort):
             raise
 
 
+class ClassRequestRefused(TransportError):
+    """A USBTMC class control request (a clear or a status-byte read) refused before
+    it reached the port: nothing was sent."""
+
+
 class StbMode(StrEnum):
     """How receive() waits for a reply; set per driver from the bench probe."""
 
@@ -204,7 +213,8 @@ class UsbtmcTransport(Transport):
 
     After any AmbiguousIO the transport is poisoned: send, receive and read_stb
     refuse without I/O until clear() succeeds or it is reopened. ``device`` is the
-    USB device discovery found for it (``open_usbtmc``), or None.
+    USB device discovery found for it (``open_usbtmc``), or None. Once barred
+    (``bar_class_requests``) it sends no class control request at all.
     """
 
     def __init__(
@@ -229,6 +239,15 @@ class UsbtmcTransport(Transport):
         self._port: KernelPort | None = None
         self._command = ""  # the last command sent, named in errors
         self._why = ""  # why it is poisoned
+        self._barred: str | None = None  # why class requests are refused, if they are
+
+    def bar_class_requests(self, why: str) -> None:
+        """From now on, send no class control request, for ``why``: clear and
+        read_stb raise ClassRequestRefused before they reach the port, and receive
+        reads each reply at once, never polling the status byte (``stb_mode``
+        becomes NONE). It can't be undone."""
+        self._barred = why
+        self.stb_mode = StbMode.NONE
 
     def open(self) -> None:
         if self._port is not None:
@@ -267,7 +286,7 @@ class UsbtmcTransport(Transport):
         if self._clock() >= end:
             raise self._ambiguous("read", "deadline passed before the reply was read")
         try:
-            if self.stb_mode is StbMode.POLL:
+            if self.stb_mode is StbMode.POLL and self._barred is None:
                 self._await_mav(port, end)
             raw = self._read_message(port, contract.max_bytes, end)
         except OSError as error:
@@ -275,6 +294,7 @@ class UsbtmcTransport(Transport):
         return _unwrap(contract, raw)
 
     def read_stb(self, deadline: float) -> int:
+        self._refuse_class_request("status-byte read")
         port = self._usable()
         port.set_timeout(self._timeout_until(deadline))
         try:
@@ -283,6 +303,7 @@ class UsbtmcTransport(Transport):
             raise self._ambiguous("read", f"status byte: {_describe(error)}") from error
 
     def clear(self, deadline: float) -> None:
+        self._refuse_class_request("clear")
         port = self._require_open()
         if self._clock() >= deadline:
             raise DeadlineExceeded("deadline passed before the clear; nothing was sent")
@@ -302,6 +323,10 @@ class UsbtmcTransport(Transport):
     def poison(self, reason: str) -> None:
         self.poisoned = True
         self._why = reason
+
+    def _refuse_class_request(self, request: str) -> None:
+        if self._barred is not None:
+            raise ClassRequestRefused(_refused(self._barred, request))
 
     def _require_open(self) -> KernelPort:
         if self._port is None:
@@ -355,6 +380,74 @@ class UsbtmcTransport(Transport):
             if len(data) > max_bytes:
                 detail = f"over {max_bytes} bytes with no end of message"
                 raise self._ambiguous("read", detail)
+
+
+def _refused(why: str, request: str) -> str:
+    return f"{why}, so the {request} was refused; nothing was sent"
+
+
+class NoClassRequests:
+    """The transport a unit's worker uses when no USBTMC class control request may
+    reach the device (the App's for a scope unit), around whatever transport the
+    unit's opener returns, a driver's own ``open_transport``'s included.
+
+    ``clear`` and ``read_stb`` raise ClassRequestRefused and send nothing, whoever
+    asks: a hook holds this transport as ``ctx.transport``. A UsbtmcTransport inside
+    is barred as well (``bar_class_requests``), so it never polls the status byte
+    for a reply and refuses a class request at its own port. A transport of another
+    kind that polls the status byte (its ``stb_mode`` isn't NONE) can't be barred,
+    so it is refused here, before it opens. Everything else passes through.
+    """
+
+    def __init__(self, inner: Transport, why: str) -> None:
+        if isinstance(inner, UsbtmcTransport):
+            inner.bar_class_requests(why)
+        elif getattr(inner, "stb_mode", StbMode.NONE) is not StbMode.NONE:
+            raise TransportError(
+                f"{why}, but its transport polls the status byte and can't be told"
+                " not to; nothing was opened"
+            )
+        self._inner = inner
+        self._why = why
+
+    @property
+    def usb_path(self) -> str | None:
+        return self._inner.usb_path
+
+    @property
+    def node(self) -> str | None:
+        return self._inner.node
+
+    @property
+    def poisoned(self) -> bool:
+        return self._inner.poisoned
+
+    def __getattr__(self, name: str):
+        # Only for what isn't defined here, such as a UsbtmcTransport's device.
+        if name == "_inner":
+            raise AttributeError(name)
+        return getattr(self._inner, name)
+
+    def open(self) -> None:
+        self._inner.open()
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def send(self, command: str, deadline: float) -> None:
+        self._inner.send(command, deadline)
+
+    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
+        return self._inner.receive(contract, deadline)
+
+    def read_stb(self, deadline: float) -> int:
+        raise ClassRequestRefused(_refused(self._why, "status-byte read"))
+
+    def clear(self, deadline: float) -> None:
+        raise ClassRequestRefused(_refused(self._why, "clear"))
+
+    def poison(self, reason: str) -> None:
+        self._inner.poison(reason)
 
 
 def _unwrap(contract: ReplyContract, raw: bytes) -> bytes:
