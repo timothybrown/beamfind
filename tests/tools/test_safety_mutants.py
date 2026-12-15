@@ -128,6 +128,24 @@ def test_mutant_m5_is_judged_by_the_timers_regression():
     assert mutant.expect == "assert timer_on and delay and enabled"
 
 
+def test_mutant_m8_is_judged_by_the_live_guard_regression():
+    """Task 2's fix round 3 (Sol's re-review of round 2): the machines meet M8 only
+    when hypothesis finds the live-setpoint rule's command path, and 16 runs at 60
+    examples missed it 4 to 6 times on each layout, before Task 2 too. So M8 runs
+    the regression that sends VOLT, CURR and APPLy to a live CH1 held in remote,
+    which catches it every time at the assertion it names, on each layout."""
+    mutant = safety_mutants.BY_NAME["M8"]
+    assert mutant.machine is None
+    test = (
+        "tests/test_safety_property.py"
+        "::test_a_direct_setpoint_for_a_live_channel_meets_its_live_guard"
+    )
+    assert mutant.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
+    assert mutant.expect == (
+        'assert result.is_error and " is on: use supply_set_live" in said'
+    )
+
+
 def test_mutants_i_and_l_are_judged_by_their_regressions():
     """Backlog 2: no machine holds an intent open (F4) or loses a reply after a
     turn-off's SYSTEM:LOCAL with the panel changed at it (F5), so I and L run the
@@ -317,12 +335,13 @@ def test_mutant_supply_reopen_allows_approved_routes_before_any_send_returns():
     assert mutant.groups == ((APPROVED_REOPEN_TEST,),)
 
 
-@pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V", "K"])
+@pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V", "K", "M8"])
 def test_mutants_of_per_channel_guards_are_judged_on_each_layout(name):
     """M5, L, D, F, V and K break driver guards that work per channel, or on
-    either layout's identity, so each runs its tests once on each layout, in two
-    groups: the first names only the 2230's cases, the second the same tests' 2220
-    cases (Opus's plan review). Each group must catch it at its assertion."""
+    either layout's identity, and M8 command_set's guard of a live channel, so each
+    runs its tests once on each layout, in two groups: the first names only the
+    2230's cases, the second the same tests' 2220 cases (Opus's plan review). Each
+    group must catch it at its assertion."""
     mutant = safety_mutants.BY_NAME[name]
     assert mutant.machine is None
     three, two = mutant.groups

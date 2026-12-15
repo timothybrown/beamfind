@@ -428,8 +428,17 @@ MUTANTS = (
     Mutant(
         "M8",
         "command_set changes a live channel's setpoint",
-        "NoApproval",
+        # The machines meet it only when hypothesis finds the live-setpoint rule's
+        # command path: 16 runs at 60 examples missed it 4 to 6 times on each
+        # layout, before Task 2 too (Sol's re-review of its round 2). Its regression
+        # sends VOLT, CURR and APPLy to a live CH1 every time.
+        None,
         (("src/beamfind/command_tools.py", _REFUSAL, _NO_REFUSAL),),
+        _on_each_layout(
+            "tests/test_safety_property.py"
+            "::test_a_direct_setpoint_for_a_live_channel_meets_its_live_guard[{layout}]"
+        ),
+        'assert result.is_error and " is on: use supply_set_live" in said',
     ),
     Mutant(
         "R",

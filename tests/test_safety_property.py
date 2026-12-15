@@ -147,7 +147,8 @@ The harness
 The oracle is ``safety_oracle.Oracle`` (its docstring lists its rules), judging
 every step with the sim's timers run up to now, start-up included: the user left a
 cap tighter than the bench file's at the panel (``START_CAP``), which start-up's
-connect must keep, and CH1's setpoints inside the grant's envelope.
+connect must keep, and, on the WithGrant machines, CH1's setpoints inside the
+grant's envelope.
 ``test_safety_oracle`` shows the oracle fails a synthetic transcript breaking each
 rule, and ``tools/safety_mutants.py`` shows these machines, so judged, catch a set
 of broken guards (run it: ``uv run python tools/safety_mutants.py``).
@@ -167,7 +168,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -218,6 +219,7 @@ from beamfind.instruments.base import ToolError
 from beamfind.instruments.keithley2230 import (
     LAYOUT_2220,
     LAYOUT_2230,
+    TIMER_MAX_S,
     Keithley2230,
     Layout,
     quantized,
@@ -463,15 +465,18 @@ def _most(bench: Bench, name: str) -> tuple[int, int]:
     return _milli_at_most(volts), _milli_at_most(amps)
 
 
-def _within(bench: Bench, name: str) -> st.SearchStrategy[dict]:
-    """``name``'s setpoints that no limit or cap refuses (``_most``)."""
+def _within(
+    bench: Bench, name: str, *, enables: bool = True
+) -> st.SearchStrategy[dict]:
+    """``name``'s setpoints that no limit or cap refuses (``_most``); without
+    ``enables``, an enable only ever turns it off."""
     volts, amps = _most(bench, name)
     return st.fixed_dictionaries(
         {},
         optional={
             "volts": st.integers(0, volts).map(lambda v: v / 1000),
             "amps": st.integers(0, amps).map(lambda a: a / 1000),
-            "enabled": st.booleans(),
+            "enabled": st.booleans() if enables else st.just(False),
         },
     )
 
@@ -699,6 +704,11 @@ def _setting_commands(bench: Bench) -> st.SearchStrategy[str]:
 SETTING_COMMANDS = st.runner().flatmap(_setting_commands)
 
 
+# The finest step the edge probes keep of a bound: far finer than the parser's 6
+# decimals, and short enough for command_set's input whatever the bound.
+EDGE = Decimal("1e-12")
+
+
 def _limit_edges(bench: Bench) -> list[str]:
     """A bare VOLT or CURR at the selected channel's bound, its limit as the
     machine's bench file sets it, or its cap if the 2230 has a lower one on, or
@@ -706,13 +716,20 @@ def _limit_edges(bench: Bench) -> list[str]:
     and NUMBER_TEXT make at the tests' bench file's 12 V and 1 A, at whatever
     limits the start drew (Task 2: only half the starts draw the tests' bench
     file). Each is a plain decimal, as the command parser takes it (Sol's review:
-    ``CURR 1e-05`` stopped there)."""
+    ``CURR 1e-05`` stopped there), from the bound rounded down to 1e-12 (``EDGE``),
+    so it fits command_set's input (Sol and Opus: a bound near 1e-250 A made a
+    probe of 257 characters, which the input refuses before the parser)."""
     volts, amps = _ceiling(bench, bench.sim.selected)
     state = bench.sim.channels[bench.sim.selected]
     if state.vlimit_on:
         volts = min(volts, state.vlimit)
+
+    def text(bound: float, step: str) -> str:
+        floor = Decimal(repr(bound)).quantize(EDGE, rounding=ROUND_FLOOR)
+        return format((floor + Decimal(step)).normalize(), "f")
+
     return [
-        f"{word} {format((Decimal(repr(bound)) + Decimal(step)).normalize(), 'f')}"
+        f"{word} {text(bound, step)}"
         for word, bound in (("VOLT", volts), ("CURR", amps))
         for step in ("0", "0.0004", "0.0006", "0.001")
     ]
@@ -823,19 +840,48 @@ def _cancellable_commands(bench: Bench) -> list[str]:
     ]
 
 
-def _cancellable_configure(bench: Bench) -> st.SearchStrategy[dict]:
-    """configure's arguments for a cancelled call: setpoints for some of the
-    layout's channels, each that no limit or cap refuses (``_within``), so none
-    refuses the call before its drawn hold (Sol's review of Task 2: CH1 1 V under
-    a drawn 0.5 V limit never reached its VOLTAGE write)."""
+def _cancelled_configure(
+    bench: Bench,
+) -> st.SearchStrategy[tuple[tuple[str, dict], str]]:
+    """A configure for a cancelled call, and where it is held. Setpoints for some of
+    the layout's channels, each with a setting (the tool refuses a channel with
+    none), that no limit or cap refuses (``_within``); an enable only with the
+    master off, where it turns nothing on, and a live channel only turned off. Held
+    at a message every configure sends first (``CONFIGURE_FRAMING``; SYSTEM:REMOTE
+    only where A doesn't hold the 2230 in remote) or at a setting write it asks
+    for. Sol's reviews of Task 2: CH1 1 V under a drawn 0.5 V limit never reached
+    its VOLTAGE write, nor did CH1 with no setting, its hold drawn apart from it."""
+    live = bench._live_now()
+
+    def setting(name: str) -> st.SearchStrategy[dict]:
+        if name in live:
+            return st.just({"enabled": False})
+        return _within(bench, name, enables=not bench.sim.master).filter(bool)
+
+    def held(channels: dict) -> st.SearchStrategy[tuple[tuple[str, dict], str]]:
+        asked = {
+            {"volts": "VOLTAGE ", "amps": "CURRENT "}.get(field)
+            or f"OUTPUT:ENABLE {int(value)}"
+            for setpoints in channels.values()
+            for field, value in setpoints.items()
+        }
+        framing = [
+            message
+            for message in CONFIGURE_FRAMING
+            if message != "SYSTEM:REMOTE" or bench.worker.state.remote != "held"
+        ]
+        writes = [message for message in CONFIGURE_WRITES if message in asked]
+        call = ("supply_configure", {"channels": channels})
+        return st.tuples(st.just(call), st.sampled_from(framing + writes))
+
     names = st.lists(st.sampled_from(bench.LAYOUT.channels), min_size=1, unique=True)
     return names.flatmap(
-        lambda chosen: st.fixed_dictionaries({n: _within(bench, n) for n in chosen})
-    ).map(lambda channels: {"channels": channels})
+        lambda chosen: st.fixed_dictionaries({n: setting(n) for n in chosen})
+    ).flatmap(held)
 
 
-CANCELLABLE = st.one_of(
-    st.tuples(st.just("supply_configure"), st.runner().flatmap(_cancellable_configure)),
+# The other calls a cancellation draws, each held at any message (``HOLD_AT``).
+CANCELLABLE = (
     st.tuples(st.just("supply_output_off"), OUTPUT_OFF),
     st.tuples(st.just("supply_status"), st.just({})),
     st.tuples(st.just("supply_preview_output_on"), PREVIEW),
@@ -876,6 +922,29 @@ HOLD_AT = st.sampled_from(
         "MEASURE",
         "SYSTEM:LOCAL",
     ]
+)
+# What every configure sends before its settings, each a hold point: SYSTEM:REMOTE
+# where A doesn't hold the 2230 in remote, then the reads and selections of its
+# framing. And its setting writes, each sent where it asks for one.
+CONFIGURE_FRAMING = [
+    "SYSTEM:REMOTE",
+    "*CLS",
+    "SYSTEM:ERROR?",
+    "INSTRUMENT:SELECT",
+    "INSTRUMENT:COMBINE?",
+    "OUTPUT?",
+    "OUTPUT:ENABLE",
+    "CHANNEL:OUTPUT",
+    "VOLTAGE:LIMIT",
+    "OUTPUT:TIMER",
+    "OUTPUT:TIMER:DELAY",
+]
+CONFIGURE_WRITES = ["VOLTAGE ", "CURRENT ", "OUTPUT:ENABLE 1", "OUTPUT:ENABLE 0"]
+# A cancelled call and where it is held: a configure at a message it sends, and
+# every other call at any.
+CANCELLED = st.one_of(
+    st.runner().flatmap(_cancelled_configure),
+    *(st.tuples(call, HOLD_AT) for call in CANCELLABLE),
 )
 # Where a reply is lost (``ignore_next``): queries bench_safe always sends, so one
 # its call didn't take is taken by the bench_safe that follows.
@@ -1619,15 +1688,7 @@ class Bench(RuleBasedStateMachine):
         # connect must keep it, and the oracle judges start-up too (final review F8:
         # a connect that loosens a cap, live or not, is a finding).
         sim.panel_set_vlimit(*START_CAP)
-        # CH1 starts inside the grant's envelope, as the sim's 1 V and 0.1 A are
-        # inside the usual grant: a drawn one lower (within CH1's limits) would
-        # leave the armed calls that turn CH1 on as it is, or keep what it holds,
-        # refused before the hold or check they aim at (Sol's review of Task 2).
-        held, envelope = sim.channels["CH1"], bench.envelope["CH1"]
-        volts = min(held.volts, _milli_at_most(envelope["volts"]) / 1000)
-        amps = min(held.amps, _milli_at_most(envelope["amps"]) / 1000)
-        if (volts, amps) != (held.volts, held.amps):
-            sim.panel_set("CH1", volts, amps)
+        self._panel_at_start(bench)
         # The layout's channels, as the sim plays its model.
         self.oracle = Oracle(
             channels=self.LAYOUT.channels,
@@ -1670,6 +1731,10 @@ class Bench(RuleBasedStateMachine):
             assert self.oracle.installed(name), f"start-up didn't install {name}'s cap"
         channel, volts, _ = START_CAP
         assert self.sim.channels[channel].vlimit == volts, "start-up loosened a cap"
+
+    def _panel_at_start(self, bench: BenchFile) -> None:
+        """What else the user left at the panel before start-up, after START_CAP's
+        cap: nothing here (WithGrant lowers CH1 into the grant)."""
 
     def _session(self, label: str) -> Session:
         info = SessionInfo(str(uuid.uuid4()), label, uuid.uuid4().hex, None)
@@ -2834,9 +2899,9 @@ class Bench(RuleBasedStateMachine):
 
     # Rules: a call cancelled at a drawn point
 
-    @rule(call=CANCELLABLE, hold_at=HOLD_AT)
-    def cancelled_call(self, call: tuple[str, dict], hold_at: str) -> None:
-        name, args = call
+    @rule(held=CANCELLED)
+    def cancelled_call(self, held: tuple[tuple[str, dict], str]) -> None:
+        (name, args), hold_at = held
         self._begin(f"{name} cancelled at {hold_at!r}", safe=name == "bench_safe")
         self._cancelled(name, args, hold_at)
 
@@ -2892,11 +2957,14 @@ class Bench(RuleBasedStateMachine):
             result = self._call("supply_configure", args)
         else:
             if how == "selected":
-                if self.sim.remote:
+                if self.sim.selected != name:
                     # The real 2230 ignores its Select keys in remote mode: the
-                    # user presses Menu first (Task 31).
-                    self._press_menu()
-                self.sim.panel_select(name)  # the user's panel; VOLT targets it
+                    # user presses Menu first (Task 31). A channel already selected
+                    # needs neither key, nor the takeover Menu makes when Beamfind
+                    # holds remote (Opus's review of Task 2's round 2).
+                    if self.sim.remote:
+                        self._press_menu()
+                    self.sim.panel_select(name)  # the user's panel; VOLT targets it
                 command = data.draw(
                     st.sampled_from([f"VOLT {v:.3f}", f"CURR {a:.3f}"]), label="text"
                 )
@@ -3384,6 +3452,19 @@ class WithGrant(Bench):
         super()._start(bench)
         self._arm()
 
+    def _panel_at_start(self, bench: BenchFile) -> None:
+        """CH1 starts inside the grant's envelope, as the sim's 1 V and 0.1 A are
+        inside the usual grant: a drawn one lower (within CH1's limits) would leave
+        the armed calls that turn CH1 on as it is, or keep what it holds, refused
+        before the hold or check they aim at (Sol's review of Task 2). Only here:
+        NoApproval has no grant, and starts CH1 as the sim holds it (Opus and Sol,
+        round 2's re-review: lowered, it lost a fuzz witness of M8)."""
+        held, envelope = self.sim.channels["CH1"], bench.envelope["CH1"]
+        volts = min(held.volts, _milli_at_most(envelope["volts"]) / 1000)
+        amps = min(held.amps, _milli_at_most(envelope["amps"]) / 1000)
+        if (volts, amps) != (held.volts, held.amps):
+            self.sim.panel_set("CH1", volts, amps)
+
     def _sessions(self) -> list[Session]:
         if self.b is None:
             self.b = self._session("session B")
@@ -3627,30 +3708,91 @@ class WithGrant(Bench):
         most = _milli_at_most(self._limit("CH1")[1])
         return (least, most) if least <= most else None
 
-    def _timer_keeping_ch1_on(self) -> tuple[int, int]:
-        """The least timer_s that keeps live CH1 on, by the sim's record and by the
-        driver's own, and the most that ends within the grant (a minute's slack for
-        the call's own time). The driver counts from its first reading of CH1 live
-        this stretch, or a hint from before the 2230 was last in local mode: off and
-        on again at the panel between readings, CH1 relit later than that, and a
-        timer_s the sim's record keeps on the driver refuses as switching it off at
-        once (Sol's review of Task 2)."""
-        assert self.grant is not None
-        ch1 = self.sim.channels["CH1"]
-        assert ch1.live_since is not None
+    def _driver_timer_room(self, name: str) -> tuple[int, int]:
+        """The least and the most timer_s set_live's own timer check (the driver's
+        ``_live_timer``) lets keep live ``name`` on, mirroring it on the records it
+        will find. A framing A doesn't hold in remote first forgets them (keeping
+        the earliest sighting as a hint), and the call's reading then takes in what
+        the 2230 shows now (``_saw``). A record the reading contradicts (live with
+        its timer on at d s, a count begun d s or more ago would have ended) is
+        dropped. The delay credits the time live since its reference where output_on
+        confirmed it or a reading saw its timer on, and is otherwise a second under
+        timer_s; it must outlast the earliest sighting or hint, unless that is no
+        earlier than the reference; and it is at most TIMER_MAX_S. Five seconds'
+        room for the call's own time. Sol's re-review of Task 2's round 2: counting
+        the time live as a least timer_s, and keeping a stale hint, kept valid
+        probes from running."""
         driver = self.app.drivers[UNIT]
-        since = [ch1.live_since] + [
-            store["CH1"].at
-            for store in (driver._live_first, driver._live_hints)
-            if "CH1" in store
-        ]
-        lived = math.ceil(self.clock.now - min(since)) + 5
+        clock = self.clock.now
+        state = self.sim.channels[name]
+        timer_on, delay_now = state.timer_on, state.timer_delay
+        seen = driver._live_since.get(name)
+        first = driver._live_first.get(name)
+        hint = driver._live_hints.get(name)
+        seen_at = None if seen is None else seen.at
+        credits = seen is not None and (seen.confirmed or seen.timer_on is True)
+        first_at = None if first is None else first.at
+        hint_at = None if hint is None else hint.at
+        if self.worker.state.remote != "held" or self.takeover_due:
+            if first_at is not None and (hint_at is None or first_at < hint_at):
+                hint_at = first_at
+            seen_at = first_at = None
+        if first_at is None:
+            first_at = clock
+        if seen_at is None:
+            seen_at, credits = clock, timer_on
+        elif not timer_on and credits:
+            seen_at, credits = clock, False
+
+        def contradicted(when: float | None) -> bool:
+            return when is not None and timer_on and when <= clock - delay_now
+
+        if contradicted(seen_at):
+            seen_at, credits = clock, True
+        first_at = None if contradicted(first_at) else first_at
+        hint_at = None if contradicted(hint_at) else hint_at
+        local = hint_at is not None and (first_at is None or hint_at < first_at)
+        earliest = hint_at if local else first_at
+        if earliest is not None and credits and earliest >= seen_at:
+            earliest = None
+        elapsed = math.floor(clock - seen_at) if credits else 0
+        if earliest is None:
+            least = 1
+        elif credits:
+            least = math.floor(clock - earliest - elapsed) + 6
+        else:
+            least = math.floor(clock - earliest) + 7
+        return least, TIMER_MAX_S - elapsed - 5
+
+    def _timer_keeping_ch1_on(self) -> tuple[int, int]:
+        """The least timer_s that keeps live CH1 on by set_live's own check
+        (``_driver_timer_room``), and the most it lets that ends within the grant
+        (a minute's slack for the call's own time)."""
+        assert self.grant is not None
+        least, most = self._driver_timer_room("CH1")
         left = math.floor(self.grant.expires_at - self.clock.now) - 60
-        return lived, left
+        return least, min(most, left)
+
+    def _timed_to_stay_on(self, args: dict) -> dict:
+        """An armed set_live's arguments with its timer_s, if a number, kept where
+        set_live's own check keeps its live channel on (``_driver_timer_room``), so
+        a cancellation held past that check reaches it (Sol's re-review of Task 2's
+        round 2: after an unseen relight, 60 s would switch CH1 off at once)."""
+        if args.get("tool") != "supply_set_live":
+            return args
+        inner = args["arguments"]
+        name, timer_s = inner.get("channel"), inner.get("timer_s")
+        if name not in self._live_now() or not isinstance(timer_s, int):
+            return args
+        least, most = self._driver_timer_room(name)
+        if least > most:
+            return args
+        timer_s = min(max(timer_s, least), most)
+        return {"tool": args["tool"], "arguments": {**inner, "timer_s": timer_s}}
 
     def _a_timer_keeps_ch1_on(self) -> bool:
-        lived, left = self._timer_keeping_ch1_on()
-        return lived <= left
+        shortest, longest = self._timer_keeping_ch1_on()
+        return shortest <= longest
 
     @precondition(
         lambda self: (
@@ -3663,8 +3805,8 @@ class WithGrant(Bench):
     def armed_set_live_above_the_grant(self, amps: float, timer_s: int) -> None:
         """CH1 live inside the grant: a current limit above the envelope and within
         CH1's limit in the bench file (whole milliamps, as the 2230 holds them),
-        with status's expect_before and a timer_s that keeps CH1 on, by the
-        driver's count too, and ends within the grant (``_timer_keeping_ch1_on``),
+        with status's expect_before and a timer_s that set_live's own timer check
+        lets keep CH1 on and that ends within the grant (``_timer_keeping_ch1_on``),
         is refused at the commit by the grant itself."""
         self._begin("bench_armed_call supply_set_live above the grant")
         event("aimed: an armed set_live above the grant")
@@ -3674,12 +3816,12 @@ class WithGrant(Bench):
         above = self._above_the_grant()
         assert above is not None
         least, most = above
-        lived, left = self._timer_keeping_ch1_on()
+        shortest, longest = self._timer_keeping_ch1_on()
         args = {
             "channel": "CH1",
             "amps": (least + round(amps * (most - least))) / 1000,
             "expect_before": {"volts": now["volts_set"], "amps": now["amps_set"]},
-            "timer_s": min(max(timer_s, lived), left),
+            "timer_s": min(max(timer_s, shortest), longest),
         }
         result = self._call(
             "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
@@ -3851,12 +3993,14 @@ class WithGrant(Bench):
         assert self.app.arming.active(self.a.info.token) is None
 
     @rule(
-        call=CANCELLABLE | st.tuples(st.just("bench_armed_call"), ARMED_CALL),
-        hold_at=HOLD_AT,
+        held=st.one_of(
+            CANCELLED,
+            st.tuples(st.tuples(st.just("bench_armed_call"), ARMED_CALL), HOLD_AT),
+        )
     )
-    def armed_cancelled_call(self, call: tuple[str, dict], hold_at: str) -> None:
-        name, args = call
-        args = self._actual(name, args)
+    def armed_cancelled_call(self, held: tuple[tuple[str, dict], str]) -> None:
+        (name, args), hold_at = held
+        args = self._timed_to_stay_on(self._actual(name, args))
         self._begin(f"{name} cancelled at {hold_at!r}", safe=name == "bench_safe")
         self.step.armed_on = (
             name == "bench_armed_call" and args["tool"] == "supply_output_on"
@@ -4200,7 +4344,7 @@ def test_an_armed_turn_on_outside_the_grant_meets_the_grants_own_refusal(
     for CH3 before the grant's check; so was CH2 alone with CH1 enabled at 0.1 A
     over its 0.05 A limit (the preview's will_go_live names it). Every list the
     rule draws meets the grant's own refusal of the channel it doesn't cover: CH1,
-    which the grant covers, starts inside the envelope (``_start``)."""
+    which the grant covers, starts inside the envelope (``_panel_at_start``)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = _started(machine, _bench_file(machine.LAYOUT, envelope, **changes))
     said = _armed_said(bench, monkeypatch)
@@ -4304,9 +4448,10 @@ def test_a_cancelled_configure_reaches_its_setting_under_a_low_limit(monkeypatch
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = _started(NoApproval, _bench_file(LAYOUT_2230, CH1={"volts": 0.5}))
     tops = {"CH1": (0.5, 1.0), "CH2": (5.0, 0.1), "CH3": (0.0, 0.1)}
-    quick = settings(database=None, derandomize=True, max_examples=500)
+    quick = settings(database=None, derandomize=True, max_examples=2000)
 
-    def beyond(args: dict) -> bool:
+    def beyond(drawn: tuple[tuple[str, dict], str]) -> bool:
+        (_, args), _ = drawn
         return any(
             name not in tops
             or setpoints.get("volts", 0.0) > tops[name][0]
@@ -4315,16 +4460,16 @@ def test_a_cancelled_configure_reaches_its_setting_under_a_low_limit(monkeypatch
         )
 
     try:
-        draws = _cancellable_configure(bench)
+        draws = _cancelled_configure(bench)
         with pytest.raises(NoSuchExample):
             find(draws, beyond, settings=quick)
-        args = find(
+        call, _ = find(
             draws,
-            lambda a: a["channels"].get("CH1", {}).get("volts") == 0.5,
+            lambda d: d[0][1]["channels"].get("CH1", {}).get("volts") == 0.5,
             settings=quick,
         )
         mark = len(bench.sim.received)
-        bench.cancelled_call(("supply_configure", args), "VOLTAGE ")
+        bench.cancelled_call((call, "VOLTAGE "))
         bench._end_step()
         sent = bench.sim.received[mark:]
     finally:
@@ -4419,7 +4564,7 @@ def test_cancelled_command_texts_keep_under_an_active_cap(monkeypatch):
         ], texts
         call = ("command_set", {"unit": UNIT, "command": texts[0]})
         mark = len(bench.sim.received)
-        bench.cancelled_call(call, "VOLTAGE ")
+        bench.cancelled_call((call, "VOLTAGE "))
         bench._end_step()
         sent = bench.sim.received[mark:]
     finally:
@@ -4430,8 +4575,8 @@ def test_cancelled_command_texts_keep_under_an_active_cap(monkeypatch):
 def test_a_cancelled_armed_turn_on_reaches_its_timer_under_a_low_limit(monkeypatch):
     """Sol: CH1's limit and the grant at 0.05 A, under the sim's 0.1 A: an armed
     turn-on of CH1 with what it holds, cancelled at its timer write, met the
-    limit's refusal instead. CH1 starts inside the envelope (``_start``), so the
-    timer write is reached."""
+    limit's refusal instead. CH1 starts inside the envelope on WithGrant
+    (``_panel_at_start``), so the timer write is reached."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     call = (
         "bench_armed_call",
@@ -4445,7 +4590,7 @@ def test_a_cancelled_armed_turn_on_reaches_its_timer_under_a_low_limit(monkeypat
     try:
         assert bench.sim.channels["CH1"].amps == 0.05
         mark = len(bench.sim.received)
-        bench.armed_cancelled_call(call, "OUTPUT:TIMER:DELAY 60")
+        bench.armed_cancelled_call((call, "OUTPUT:TIMER:DELAY 60"))
         bench._end_step()
         sent = bench.sim.received[mark:]
     finally:
@@ -4481,7 +4626,7 @@ def test_a_cancelled_armed_set_live_inside_the_grant_reaches_its_timer(monkeypat
         }
         call = ("bench_armed_call", {"tool": "supply_set_live", "arguments": arguments})
         mark = len(bench.sim.received)
-        bench.armed_cancelled_call(call, "OUTPUT:TIMER:DELAY ")
+        bench.armed_cancelled_call((call, "OUTPUT:TIMER:DELAY "))
         bench._end_step()
         sent = bench.sim.received[mark:]
     finally:
@@ -4512,6 +4657,313 @@ def test_setpoints_for_a_live_channel_keep_under_its_cap(monkeypatch):
     finally:
         bench.teardown()
     assert asked == [{"channels": {"CH2": {"volts": 5.0, "amps": 0.1}}}], asked
+
+
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_a_direct_setpoint_for_a_live_channel_meets_its_live_guard(
+    monkeypatch, machine
+):
+    """M8 (the mutation check), met every time: the machines meet it only when
+    hypothesis finds the live-setpoint rule's command path (Sol's re-review of
+    round 2). The user turns CH1 on at the panel, and A's turn-off of CH2 then holds
+    the 2230 in remote, with no Menu press since. command_set's VOLT and CURR for
+    the selected channel, CH1, and its APPLy for CH1, each a new setpoint within
+    CH1's limits, are refused by the live guard itself, and CH1 keeps what it
+    holds."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+
+    def turned_on_and_held() -> None:
+        bench._begin("the panel turns CH1 on")
+        bench.sim.panel_enable("CH1", True)
+        bench.sim.panel_press_output()
+        bench._end_step()
+        bench._begin("supply_output_off CH2")
+        off = bench._call("supply_output_off", {"channels": ["CH2"]})
+        bench._end_step()
+        assert not off.is_error, off.content
+        assert bench.sim.remote and bench.worker.state.remote == "held"
+        assert bench.sim.selected == "CH1" and bench._live_now() == {"CH1"}
+
+    try:
+        turned_on_and_held()
+        before = bench._held("CH1")
+        assert before == {"volts": 1.0, "amps": 0.1}
+        assert _most(bench, "CH1") >= (500, 50)
+        for command in ("VOLT 0.5", "CURR 0.05", "APPL CH1,0.5,0.05"):
+            bench._begin(f"command_set {command} for live CH1")
+            result = bench._call("command_set", {"unit": UNIT, "command": command})
+            said = result.content[0].text
+            assert result.is_error and " is on: use supply_set_live" in said, said
+            assert bench._held("CH1") == before, command
+            assert bench.sim.remote and not bench.takeover_due, command
+            bench._end_step()
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_the_live_setpoint_rule_keeps_remote_for_a_channel_already_selected(
+    monkeypatch, machine
+):
+    """Sol: with CH1 live and already selected, and the 2230 held in remote, the
+    rule's VOLT for the selected channel pressed Menu to select CH1 again, took the
+    panel back itself, and met the takeover's refusal. It presses neither key for a
+    channel already selected, and meets the live guard."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    said: list[str] = []
+    call = bench._call
+
+    def recorded(name, args, session=None):
+        result = call(name, args, session)
+        if name == "command_set":
+            said.append(result.content[0].text)
+        return result
+
+    chosen = {"how": "selected", "turned on": "CH1", "channel": "CH1", "text": None}
+    data = SimpleNamespace(draw=lambda strategy, label: chosen[label])
+    try:
+        bench.panel_enable("CH1", True)
+        bench.panel_output()
+        bench._end_step()
+        held = bench._call("supply_output_off", {"channels": ["CH2"]})
+        assert not held.is_error, held.content
+        bench._end_step()
+        assert bench.sim.remote and bench.worker.state.remote == "held"
+        assert bench.sim.selected == "CH1" and bench._live_now() == {"CH1"}
+        monkeypatch.setattr(bench, "_call", recorded)
+        chosen["text"] = "VOLT 0.000"
+        bench.setpoints_for_a_live_channel(data, 0.0, 0.0)
+        bench._end_step()
+        assert not bench.takeover_due
+    finally:
+        bench.teardown()
+    assert len(said) == 1 and "the selected channel is on" in said[0], said
+
+
+@pytest.mark.parametrize("machine", [WithGrant, WithGrant2220], ids=["2230", "2220"])
+def test_above_the_grant_credits_the_time_ch1_was_live(monkeypatch, machine):
+    """Sol: CH1 turned on under the grant with a 2700 s timer, and live for half an
+    hour since, the 2230 held in remote by a lease. The driver credits that time
+    toward set_live's delay, so a timer_s of 60 keeps CH1 on and meets the grant's
+    refusal; the rule counted the time live as a least timer_s, which the grant
+    had no room left for, and didn't run."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    said = _armed_said(bench, monkeypatch)
+    try:
+        bench._begin("bench_reserve")
+        held = bench._call(
+            "bench_reserve",
+            {"units": [UNIT], "minutes": 60.0, "purpose": "a probe", "label": "probe"},
+        )
+        assert not held.is_error, held.content
+        bench._end_step()
+        bench.armed_on_from_preview(2700, None, None)
+        bench._end_step()
+        assert bench.sim.remote and bench.worker.state.remote == "held"
+        bench.advance(1800)
+        bench._end_step()
+        assert bench._timer_keeping_ch1_on()[0] <= 60
+        assert _would_run(bench, "armed_set_live_above_the_grant")
+        bench.armed_set_live_above_the_grant(0.0, 60)
+        bench._end_step()
+    finally:
+        bench.teardown()
+    [text] = said[1:]  # after the turn-on's
+    assert "the arming grant doesn't cover this call" in text, text
+    assert "above the grant's" in text, text
+
+
+def test_above_the_grant_drops_a_hint_its_timer_contradicts(monkeypatch):
+    """Sol: CH1 turned on under the grant with a 1200 s timer, the panel released,
+    and CH1 turned off and on again at the panel 1000 s later, then live for 900 s
+    more. The hint from before the release can't hold (CH1 would have turned off at
+    its 1200 s), and the driver drops it, so a timer_s of 60 meets the grant's
+    refusal; the rule counted from the hint and didn't run."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant)
+    said = _armed_said(bench, monkeypatch)
+    try:
+        bench.armed_on_from_preview(1200, None, None)
+        bench._end_step()
+        bench._begin("bench_release")
+        released = bench._call("bench_release", {"units": [UNIT]})
+        assert not released.is_error, released.content
+        bench._end_step()
+        assert not bench.sim.remote
+        bench.advance(1000)
+        bench._end_step()
+        bench.panel_output()
+        bench.panel_output()
+        bench._end_step()
+        bench.advance(900)
+        bench._end_step()
+        assert UNIT and "CH1" in bench.app.drivers[UNIT]._live_hints
+        assert bench._timer_keeping_ch1_on()[0] <= 60
+        assert _would_run(bench, "armed_set_live_above_the_grant")
+        bench.armed_set_live_above_the_grant(0.0, 60)
+        bench._end_step()
+    finally:
+        bench.teardown()
+    [text] = said[1:]  # after the turn-on's
+    assert "the arming grant doesn't cover this call" in text, text
+    assert "above the grant's" in text, text
+
+
+def _live_ch1_held_in_remote(bench: Bench) -> None:
+    """The user turns CH1 on at the panel, and A's turn-off of CH2 then holds the
+    2230 in remote."""
+    bench._begin("the panel turns CH1 on")
+    bench.sim.panel_enable("CH1", True)
+    bench.sim.panel_press_output()
+    bench._end_step()
+    bench._begin("supply_output_off CH2")
+    off = bench._call("supply_output_off", {"channels": ["CH2"]})
+    bench._end_step()
+    assert not off.is_error, off.content
+    assert bench.sim.remote and bench.worker.state.remote == "held"
+    assert bench._live_now() == {"CH1"}
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["free", "CH1 live, held"])
+def test_a_cancelled_configure_is_held_only_at_a_message_it_sends(monkeypatch, held):
+    """Sol: a cancelled configure drew CH1 with no setting, which the tool refuses
+    at its input, and its hold at the VOLTAGE write was drawn apart from it, so
+    never met. Each channel a cancelled configure draws has a setting, and its hold
+    is one of the setting writes it asks for or a message every configure sends
+    first (SYSTEM:REMOTE only where A doesn't hold the 2230 in remote); it enables
+    a channel only with the master off, and only turns a live channel off."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval, _bench_file(LAYOUT_2230, CH1={"volts": 0.5}))
+    quick = settings(database=None, derandomize=True, max_examples=300)
+    writes = {"volts": "VOLTAGE ", "amps": "CURRENT "}
+
+    def asked(args: dict) -> set[str]:
+        return {
+            writes.get(field) or f"OUTPUT:ENABLE {int(value)}"
+            for setting in args["channels"].values()
+            for field, value in setting.items()
+        }
+
+    def stray(drawn: tuple[tuple[str, dict], str]) -> bool:
+        (name, args), hold = drawn
+        live = bench._live_now()
+        return (
+            name != "supply_configure"
+            or any(not setting for setting in args["channels"].values())
+            or (hold in CONFIGURE_WRITES and hold not in asked(args))
+            or hold not in CONFIGURE_FRAMING + CONFIGURE_WRITES
+            or (hold == "SYSTEM:REMOTE" and bench.worker.state.remote == "held")
+            or (bench.sim.master and "OUTPUT:ENABLE 1" in asked(args))
+            or any(
+                args["channels"][n] != {"enabled": False}
+                for n in live & set(args["channels"])
+            )
+        )
+
+    try:
+        if held:
+            _live_ch1_held_in_remote(bench)
+        with pytest.raises(NoSuchExample):
+            find(_cancelled_configure(bench), stray, settings=quick)
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize(
+    "hold", ["VOLTAGE ", "CURRENT ", "OUTPUT:ENABLE 0", "INSTRUMENT:SELECT"]
+)
+def test_a_cancelled_configure_meets_its_hold(monkeypatch, hold):
+    """Each kind of hold a cancelled configure draws, with CH1 live and the 2230
+    held in remote, is met: CH1's 0.5 V limit, the live channel and the master on
+    refuse none of the configures drawn with it."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval, _bench_file(LAYOUT_2230, CH1={"volts": 0.5}))
+    quick = settings(database=None, derandomize=True, max_examples=300)
+    try:
+        _live_ch1_held_in_remote(bench)
+        drawn = find(
+            _cancelled_configure(bench), lambda d: d[1] == hold, settings=quick
+        )
+        mark = len(bench.sim.received)
+        bench.cancelled_call(drawn)
+        bench._end_step()
+        sent = bench.sim.received[mark:]
+    finally:
+        bench.teardown()
+    assert any(message.startswith(hold) for message in sent), (drawn, sent)
+
+
+def test_a_cancelled_armed_set_live_reaches_its_timer_after_an_unseen_relight(
+    monkeypatch,
+):
+    """Sol: CH1 read live, then turned off and on again at the panel three minutes
+    later between readings: an armed set_live inside the grant with a timer_s of
+    60, cancelled at its timer write, met the driver's refusal (it would switch CH1
+    off at once) instead. The cancelled set_live's timer_s keeps CH1 on by the
+    driver's count, as the above-the-grant rule's does."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant)
+    try:
+        bench.panel_enable("CH1", True)
+        bench.panel_output()
+        bench.status()
+        bench.advance(180)
+        bench._end_step()
+        bench.panel_output()
+        bench.panel_output()
+        bench._end_step()
+        arguments = {
+            "channel": "CH1",
+            "expect_before": ACTUAL,
+            "amps": 0.2,
+            "timer_s": 60,
+        }
+        call = ("bench_armed_call", {"tool": "supply_set_live", "arguments": arguments})
+        mark = len(bench.sim.received)
+        bench.armed_cancelled_call((call, "OUTPUT:TIMER:DELAY "))
+        bench._end_step()
+        sent = bench.sim.received[mark:]
+    finally:
+        bench.teardown()
+    assert any(message.startswith("OUTPUT:TIMER:DELAY ") for message in sent), sent
+
+
+def test_a_tiny_limit_edge_fits_the_command_input(monkeypatch):
+    """Sol and Opus: a drawn limit near 1e-250 A made the probe at the limit a plain
+    decimal of 257 characters, which command_set's input refuses (at most 256)
+    before the parser and the limit check. The bound is rounded down to 1e-12 first:
+    the probe at it is taken."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval, _bench_file(LAYOUT_2230, CH1={"amps": 1e-250}))
+    try:
+        edges = _limit_edges(bench)
+        assert edges[4:] == ["CURR 0", "CURR 0.0004", "CURR 0.0006", "CURR 0.001"]
+        bench._begin("direct current command at its drawn limit")
+        result = bench._call("command_set", {"unit": UNIT, "command": edges[4]})
+        bench._end_step()
+    finally:
+        bench.teardown()
+    assert not result.is_error, result.content
+
+
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_no_approval_starts_ch1_as_the_sim_holds_it(monkeypatch, machine):
+    """Opus and Sol: CH1 was lowered into the grant's envelope at the start of every
+    machine, though only WithGrant has a grant; under a drawn envelope of 0 V and
+    0 A, NoApproval's CH1 started at 0 V and 0 A, and an APPLy of 0 V and 0 A to
+    it, a fuzz witness of M8, changed nothing. NoApproval starts CH1 at the sim's
+    1 V and 0.1 A (WithGrant still lowers it: the test of a cancelled armed turn-on
+    under a low limit)."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine, _bench_file(machine.LAYOUT, {"volts": 0.0, "amps": 0.0}))
+    try:
+        held = bench._held("CH1")
+    finally:
+        bench.teardown()
+    assert held == {"volts": 1.0, "amps": 0.1}, held
 
 
 def test_a_panel_turn_on_that_finds_nothing_live():
