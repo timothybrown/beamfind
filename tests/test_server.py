@@ -499,8 +499,9 @@ def test_every_driver_paragraph_within_budget():
     instructions_for joins it: every driver the loader knows (the package's and
     its entry points'), and every class a test module defines with a paragraph of
     its own, so a family added later is held to it without changing this test. A
-    drop-in file's driver is the user's, which check_instructions guards at App
-    build (test_a_bench_whose_instructions_would_be_cut_fails_the_app)."""
+    drop-in file's driver is the user's, which check_instructions reports at App
+    build (test_a_drop_in_paragraph_over_its_budget_is_a_notice), and refuses on a
+    bench past the cut (test_a_bench_whose_instructions_would_be_cut_fails_the_app)."""
     assert INSTRUCTIONS_PARAGRAPH_LIMIT == 600
     loaded = set(load_drivers(None).values())
     assert Keithley2230 in loaded

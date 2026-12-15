@@ -967,8 +967,10 @@ def _simulator(
 # The family's paragraph of the server's instructions (Task 8): what Claude needs to
 # know of these supplies before choosing a tool, beyond the instrument-neutral text,
 # joined after it; at most 600 characters (Task 13b). The turn-on steps are in
-# preview_output_on's and output_on's descriptions, and the direct-command notes in
-# the catalog's refusal reasons (INSTrument:SELect, *CLS and the forms it refuses).
+# preview_output_on's and output_on's descriptions; what holds for every direct
+# command is in the catalog's notes, which command_search gives, and the rest in
+# its reasons (INSTrument:SELect, the live-channel refusals and the forms it
+# refuses).
 INSTRUCTIONS_PARAGRAPH = """\
 Keithley 2220/2230 supplies:
 - Remote mode: a unit stays in it while a session holds it (bench_reserve, or for 3 \

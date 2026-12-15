@@ -46,9 +46,11 @@ serving every connection in both protocol eras.
   every driver the package ships, together, within it. Within that cut, a budget
   (Task 13b): the neutral text at most ``INSTRUCTIONS_NEUTRAL_LIMIT`` characters and
   each family's paragraph at most ``INSTRUCTIONS_PARAGRAPH_LIMIT``, so four families
-  fit. Rules that bind every call are in the neutral text; a family's paragraph says
+  fit. The tests hold the package's drivers to it; a configured driver over it, on
+  a bench whose instructions fit, is a logged warning and a start-up notice.
+  Rules that bind every call are in the neutral text; a family's paragraph says
   only what Claude must know before choosing its tools, and the how-to is in the
-  tools' descriptions and the catalog's reasons.
+  tools' descriptions and the catalog's notes and reasons.
 """
 
 import logging
