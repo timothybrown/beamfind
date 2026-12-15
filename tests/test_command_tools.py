@@ -533,10 +533,10 @@ async def test_command_search_reads_the_index_beside_the_catalog(fake_app):
 # What every 2230 direct command goes out with: the catalog's notes (Task 13b's fix
 # round, replacing what the supply's paragraph of the server's instructions said).
 FRAMING_NOTES = (
-    "Direct commands, command_query's too, go out in remote mode, and the panel is"
-    " handed back as it was, with its channel selection. Like every supply tool that"
-    " writes, each clears the status event registers and error queue (*CLS), so"
-    " errors already queued are reported as found before the call."
+    "Direct commands, queries too, go out in remote mode, and the panel is handed"
+    " back as it was, selection included. VOLTage and CURRent act on its selected"
+    " channel; APPLy names one. Each clears the status registers and error queue"
+    " (*CLS), so errors already queued are reported as found before the call."
 )
 
 
@@ -1087,7 +1087,7 @@ async def test_command_set_refuses_instrument_select(app):
     # The search that found it gives the catalog's notes: the panel is handed back
     # with its channel selection after every direct command (Task 13b's fix round).
     notes = found.structured_content["catalog_notes"]
-    assert "the panel is handed back as it was, with its channel selection" in notes
+    assert "the panel is handed back as it was, selection included" in notes
     # The driver's own selections (the framing's toggle) still go out.
     status = await call(app, "command_query", query("supply", "INST:SEL?"))
     assert not status.is_error, text(status)

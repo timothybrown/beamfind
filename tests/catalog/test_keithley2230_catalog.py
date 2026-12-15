@@ -70,10 +70,10 @@ SELECTION = (
 # Task 13b's fix round: what holds for every direct command, which the paragraph
 # said until Task 13b, in the catalog's notes (ruling R35 for *CLS).
 NOTES = (
-    "Direct commands, command_query's too, go out in remote mode, and the panel is"
-    " handed back as it was, with its channel selection. Like every supply tool that"
-    " writes, each clears the status event registers and error queue (*CLS), so"
-    " errors already queued are reported as found before the call."
+    "Direct commands, queries too, go out in remote mode, and the panel is handed"
+    " back as it was, selection included. VOLTage and CURRent act on its selected"
+    " channel; APPLy names one. Each clears the status registers and error queue"
+    " (*CLS), so errors already queued are reported as found before the call."
 )
 NOT_CLASSIFIED = "not classified"
 

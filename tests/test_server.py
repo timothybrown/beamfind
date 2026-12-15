@@ -547,15 +547,15 @@ async def test_supply_detail_moved_to_tools(app):
       channels, its expect and its timer_s; every wanted channel in one call, from
       every output off; a channel not wanted disabled first with configure.
     - The direct-command notes: the general ones in the supply catalog's notes,
-      which command_search gives with any hit from it (direct commands, queries
-      too, go out in remote mode and hand the panel back as it was, with its
-      selection; each clears the status event registers and error queue (*CLS),
-      so errors already queued are reported as found before the call); the rest
-      in its refusals (VOLTage and CURRent act on the panel's selected channel,
-      APPLy names its channel, and INSTrument:SELect is refused since the
-      selection is put back; a setting for a live channel is refused, naming the
-      unit's set_live; every ENERGIZE form is internal or refused, the outputs'
-      naming the unit's tools).
+      which command_search gives, in its text too, with any hit from it (direct
+      commands, queries too, go out in remote mode and hand the panel back as it
+      was, with its selection; VOLTage and CURRent act on the panel's selected
+      channel and APPLy names one, Task 13b's fix round 3; each clears the status
+      registers and error queue (*CLS), so errors already queued are reported as
+      found before the call); the rest in its refusals (INSTrument:SELect is
+      refused since the selection is put back, which says the channel facts too;
+      a setting for a live channel is refused, naming the unit's set_live; every
+      ENERGIZE form is internal or refused, the outputs' naming the unit's tools).
     """
     paragraph = Keithley2230.instructions_paragraph
     preview = " ".join(app.registry.get("supply_preview_output_on").description.split())
@@ -589,9 +589,10 @@ async def test_supply_detail_moved_to_tools(app):
 
     catalog = app.catalogs["supply"]
     for words in (
-        "Direct commands, command_query's too, go out in remote mode",
-        "the panel is handed back as it was, with its channel selection",
-        "each clears the status event registers and error queue (*CLS)",
+        "Direct commands, queries too, go out in remote mode",
+        "the panel is handed back as it was, selection included",
+        "VOLTage and CURRent act on its selected channel; APPLy names one",
+        "Each clears the status registers and error queue (*CLS)",
         "errors already queued are reported as found before the call",
     ):
         assert words in catalog.notes, (words, catalog.notes)
@@ -619,6 +620,13 @@ async def test_supply_detail_moved_to_tools(app):
     async with Client(server=build_server(app), mode="legacy") as c:
         found = await c.call_tool("command_search", {"unit": "supply", "query": "*IDN"})
         assert found.structured_content["catalog_notes"] == catalog.notes
+        # An ordinary ten-hit search, whose text is the compact form, still says
+        # which channel VOLTage acts on, in its text.
+        voltage = await c.call_tool(
+            "command_search", {"unit": "supply", "query": "voltage"}
+        )
+        assert '"args"' not in voltage.content[0].text  # the compact form
+        assert "selected channel" in voltage.content[0].text
         for command, words in (
             ("INST:SEL CH2", "VOLTage and CURRent act on the panel's selected channel"),
             ("OUTP OFF", "use supply_output_on, supply_output_off or supply_configure"),
