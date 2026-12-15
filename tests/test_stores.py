@@ -11,6 +11,7 @@ from beamfind import stores
 from beamfind.stores import (
     PublishUncertain,
     StoreRefused,
+    make_directories,
     write_json_atomic,
 )
 
@@ -157,3 +158,45 @@ def test_a_failed_folder_sync_says_the_file_is_in_place(tmp_path, monkeypatch):
     assert isinstance(caught.value.__cause__, OSError)
     assert json.loads(path.read_text(encoding="utf-8")) == {"new": True}
     assert entries(tmp_path) == ["record.json"]
+
+
+def test_make_directories_syncs_the_parent_of_each_it_makes(tmp_path, monkeypatch):
+    (tmp_path / "a").mkdir()
+    target = tmp_path / "a" / "b" / "c"
+    synced: list[os.stat_result] = []
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        synced.append(os.fstat(fd))
+        real_fsync(fd)
+
+    monkeypatch.setattr(stores.os, "fsync", fsync)
+    old = os.umask(0o077)
+    try:
+        make_directories(target, mode=0o700)
+    finally:
+        os.umask(old)
+    monkeypatch.undo()
+    assert target.is_dir()
+    for made in (tmp_path / "a" / "b", target):
+        assert stat.S_IMODE(made.stat().st_mode) == 0o700
+
+    # Each new directory's entry is synced in its parent: a and b, not tmp_path,
+    # whose entry for a was already there.
+    def same(directory):
+        return [s for s in synced if os.path.samestat(s, directory.stat())]
+
+    assert len(same(tmp_path / "a")) == 1
+    assert len(same(tmp_path / "a" / "b")) == 1
+    assert same(tmp_path) == []
+    # Nothing to make: nothing synced.
+    synced.clear()
+    monkeypatch.setattr(stores.os, "fsync", fsync)
+    make_directories(target, mode=0o700)
+    assert synced == []
+
+
+def test_make_directories_refuses_a_file_in_the_way(tmp_path):
+    (tmp_path / "a").write_text("not a folder")
+    with pytest.raises(OSError):
+        make_directories(tmp_path / "a" / "b", mode=0o700)

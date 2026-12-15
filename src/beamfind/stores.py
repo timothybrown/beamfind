@@ -52,6 +52,12 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def sync_directory(path) -> None:
+    """Sync ``path``, a directory, so the entries made in it last: to confirm a
+    record whose write was ``PublishUncertain``."""
+    _sync_directory(Path(path))
+
+
 def write_json_atomic(path, value, *, mode: int = 0o600) -> None:
     """Write ``value`` as JSON to ``path``, so that a reader finds either the old
     file whole or the new one whole, never part of one.
@@ -92,6 +98,26 @@ def write_json_atomic(path, value, *, mode: int = 0o600) -> None:
         _sync_directory(path.parent)
     except OSError as error:
         raise PublishUncertain(path.name) from error
+
+
+def make_directories(path, *, mode: int = 0o700) -> None:
+    """Make ``path`` and any of its missing ancestors, each with ``mode`` (as
+    ``mkdir`` gives it, under the umask), and sync the parent of each one made,
+    so its entry lasts. One that exists is left as it is; a file in the way is
+    the OSError ``mkdir`` raises."""
+    path = Path(path)
+    missing = []
+    while not path.exists():
+        missing.append(path)
+        if path.parent == path:
+            break
+        path = path.parent
+    for directory in reversed(missing):
+        try:
+            directory.mkdir(mode=mode)
+        except FileExistsError:
+            continue  # made meanwhile; mkdir below it refuses if it isn't one
+        _sync_directory(directory.parent)
 
 
 class Staging:

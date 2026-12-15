@@ -5,6 +5,10 @@ kept on the laptop.
   (``<state_dir>/scope/<unit>/setups/``), holding the record's fields and the
   text, written atomically (``write_json_atomic``: a temporary file, synced,
   then renamed), owner-only. A reader never finds half a setup.
+- **Durable:** each directory the store makes has its entry synced in its
+  parent (``make_directories``). A record whose folder couldn't be synced after
+  the rename is in place, but its durability is uncertain: the save raises
+  ``SetupUncertain`` with its record, and ``confirm`` syncs the folder again.
 - **IDs** are ``s-YYYYMMDD-HHMMSS-<4 hex>``, the time in UTC on the store's clock.
 - **No limit** on how many are kept: they are small (about 9 kB).
 - **Opening the store writes nothing:** the root is made with the first save.
@@ -27,7 +31,13 @@ from typing import Literal, get_args
 
 from pydantic import TypeAdapter
 
-from beamfind.stores import StoreRefused, write_json_atomic
+from beamfind import stores
+from beamfind.stores import (
+    PublishUncertain,
+    StoreRefused,
+    make_directories,
+    write_json_atomic,
+)
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +48,18 @@ _SETUP_ID = re.compile(r"s-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
 
 class SetupRefused(StoreRefused):
     """A setup can't be saved or read."""
+
+
+class SetupUncertain(SetupRefused):
+    """The setup is stored, and a reader finds it (``record``), but its folder
+    couldn't be synced, so whether it lasts a power cut is uncertain."""
+
+    def __init__(self, record: SetupRecord, error: BaseException) -> None:
+        self.record = record
+        super().__init__(
+            f"setup {record.id} is stored, but its folder couldn't be synced"
+            f" ({error}), so whether it lasts a power cut is uncertain"
+        )
 
 
 @dataclass(frozen=True)
@@ -91,7 +113,8 @@ class SetupStore:
     ) -> SetupRecord:
         """Store ``text`` under a new ID and return its record. SetupRefused for
         empty text or an unknown reason; an OSError if the disk refuses, with
-        nothing left that a reader would take for a setup."""
+        nothing left that a reader would take for a setup; SetupUncertain, with
+        the record, if it was stored but its folder couldn't be synced."""
         if not isinstance(text, str) or not text.strip():
             raise SetupRefused("a setup's text can't be empty")
         if reason not in REASONS:
@@ -121,8 +144,25 @@ class SetupStore:
                 bytes=len(text.encode("utf-8")),
                 text=text,
             )
-            write_json_atomic(path, asdict(stored))
+            try:
+                write_json_atomic(path, asdict(stored))
+            except PublishUncertain as error:
+                raise SetupUncertain(
+                    _record(stored), error.__cause__ or error
+                ) from error
         return _record(stored)
+
+    def confirm(self, setup_id: str) -> SetupRecord:
+        """Sync the folder of a setup whose save was SetupUncertain, and return its
+        record; SetupUncertain again if the sync fails, and SetupRefused for one
+        that can't be read."""
+        with self._lock:
+            record = _record(self._read(setup_id))
+            try:
+                stores.sync_directory(self.root)
+            except OSError as error:
+                raise SetupUncertain(record, error) from error
+        return record
 
     def get(self, setup_id: str) -> tuple[SetupRecord, str]:
         """The setup's record and its text. SetupRefused for an ID that isn't one,
@@ -157,7 +197,7 @@ class SetupStore:
         return records
 
     def _make_root(self) -> None:
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_directories(self.root, mode=0o700)
         if self.root.is_symlink() or not self.root.is_dir():
             raise SetupRefused("the setup directory must be a real directory")
 

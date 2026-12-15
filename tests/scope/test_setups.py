@@ -35,7 +35,12 @@ from beamfind.instruments.base import (
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.journal import public_id
 from beamfind.scope.driver import SetupListArgs, SetupSnapshotArgs
-from beamfind.scope.setups import SetupRecord, SetupRefused, SetupStore
+from beamfind.scope.setups import (
+    SetupRecord,
+    SetupRefused,
+    SetupStore,
+    SetupUncertain,
+)
 from beamfind.scope.types import ChannelChange, TriggerChange
 from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.workers import Authority
@@ -162,6 +167,56 @@ def test_store_refuses_what_isnt_a_setup(tmp_path):
     with pytest.raises(SetupRefused, match="another ID"):
         store.get("s-20251206-000002-abcd")
     assert store.list("scope") == [kept]
+
+
+def test_store_syncs_each_directory_it_makes(tmp_path, monkeypatch):
+    store, _, root = store_at(tmp_path)
+    synced: list = []
+    real_fsync = stores.os.fsync
+
+    def fsync(fd):
+        if stat.S_ISDIR(stores.os.fstat(fd).st_mode):
+            synced.append(stores.os.fstat(fd))
+        real_fsync(fd)
+
+    monkeypatch.setattr(stores.os, "fsync", fsync)
+    save(store)
+    # Every directory from tmp_path down holds an entry made now, so each is
+    # synced: tmp_path for state, ... and setups for the record itself.
+    for directory in (tmp_path, *(root.parents[i] for i in range(3)), root):
+        assert any(stores.os.path.samestat(directory.stat(), s) for s in synced), (
+            directory
+        )
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+
+
+def test_an_uncertain_save_names_its_record_and_can_be_confirmed(tmp_path, monkeypatch):
+    store, _, root = store_at(tmp_path)
+    save(store)  # the directories exist
+    real_sync = stores._sync_directory
+    fail = [True]
+
+    def sync(path):
+        if fail[0] and path == root:
+            raise OSError(5, "Input/output error")
+        real_sync(path)
+
+    monkeypatch.setattr(stores, "_sync_directory", sync)
+    with pytest.raises(SetupUncertain) as caught:
+        save(store, "*RST;:CH2:SCA 1.0")
+    record = caught.value.record
+    # The record is in place: a reader finds it.
+    assert store.get(record.id) == (record, "*RST;:CH2:SCA 1.0")
+    assert record.id in str(caught.value)
+    assert "uncertain" in str(caught.value)
+    # Confirming it syncs the folder again.
+    with pytest.raises(SetupUncertain):
+        store.confirm(record.id)
+    fail[0] = False
+    assert store.confirm(record.id) == record
+    # One that isn't there can't be confirmed.
+    with pytest.raises(SetupRefused, match="no setup"):
+        store.confirm("s-20251206-000000-abcd")
 
 
 # --- The sequence wrapper and the save, on the rig --------------------------------
