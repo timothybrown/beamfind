@@ -414,7 +414,8 @@ def _bars_port(port: KernelPort) -> bool:
     package knows, so a family's own port, a subclass of either included, is not."""
     from beamfind.sim.kernel import SimKernelPort  # the simulator imports this module
 
-    return type(port) in (FdKernelPort, SimKernelPort)
+    kind = type(port)  # compared by identity: a class may compare equal to anything
+    return kind is FdKernelPort or kind is SimKernelPort
 
 
 class NoClassRequests:

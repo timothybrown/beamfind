@@ -966,32 +966,51 @@ class PortThatClears(SimKernelPort):
         return super().write(data)
 
 
+class EqualToSimKernelPort(type(SimKernelPort)):
+    """A metaclass whose classes compare equal to SimKernelPort."""
+
+    def __eq__(cls, other):
+        return other is SimKernelPort or other is cls
+
+    __hash__ = type.__hash__
+
+
+class PortThatPassesForSims(PortThatClears, metaclass=EqualToSimKernelPort):
+    """PortThatClears, but its class compares equal to the simulator's port."""
+
+
+PORTS = {"own_port": PortThatClears, "equal_port": PortThatPassesForSims}
+
+
 def foreign_transport(kind: str, sim: SimMSO2000, clock: FakeClock):
     """What a family's open_transport returns, for each kind of transport whose
     class requests the guard can't bar."""
-    port = PortThatClears if kind == "own_port" else SimKernelPort
+    port = PORTS.get(kind, SimKernelPort)
     transport = UsbtmcTransport(
         lambda: port(sim, clock=clock.monotonic, sleep=clock.sleep),
         StbMode.POLL if kind == "polling_adapter" else StbMode.NONE,
         clock=clock.monotonic,
         sleep=clock.sleep,
     )
-    if kind == "own_port":
+    if kind in PORTS:
         return transport
     return Adapter(transport, clock, clears=kind == "clearing_adapter")
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["clearing_adapter", "polling_adapter", "own_port"])
+@pytest.mark.parametrize(
+    "kind", ["clearing_adapter", "polling_adapter", "own_port", "equal_port"]
+)
 async def test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar(
     tmp_path, monkeypatch, kind
 ):
     """A family's open_transport that returns a transport of its own around a
-    UsbtmcTransport, or a UsbtmcTransport over a kernel port of its own, could send
-    a class request where the guard can't stop it. So at its first open, which
-    start-up makes, the scope unit fails closed: nothing reaches the device, it never
-    connects, a notice says why, every call to it but bench_safe's is refused as for
-    a failed attach, and its opener isn't asked again."""
+    UsbtmcTransport, or a UsbtmcTransport over a kernel port of its own (one whose
+    class compares equal to the simulator's included), could send a class request
+    where the guard can't stop it. So at its first open, which start-up makes, the
+    scope unit fails closed: nothing reaches the device, it never connects, a notice
+    says why, every call to it but bench_safe's is refused as for a failed attach,
+    and its opener isn't asked again."""
     monkeypatch.setattr("beamfind.app.SysfsUsb", lambda path: None)
     clock = FakeClock()
     sim = SimMSO2000(serial="C000000", clock=clock.monotonic)

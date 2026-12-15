@@ -312,7 +312,7 @@ _ONLY_USBTMC = (
     "        if type(inner) is not UsbtmcTransport:\n            self._refuse(\n"
 )
 _BAR_INNER = "        inner.bar_class_requests(why)\n"
-_KNOWN_PORTS = "    return type(port) in (FdKernelPort, SimKernelPort)\n"
+_KNOWN_PORTS = "    return kind is FdKernelPort or kind is SimKernelPort\n"
 _FOREIGN = (
     f"{_SCOPE_TESTS}::test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar"
 )
@@ -823,7 +823,7 @@ MUTANTS = (
                 "    return isinstance(port, (FdKernelPort, SimKernelPort))\n",
             ),
         ),
-        (f"{_FOREIGN}[own_port]",),
+        (f"{_FOREIGN}[own_port]", f"{_FOREIGN}[equal_port]"),
         "assert class_requests == []",
     ),
 )
