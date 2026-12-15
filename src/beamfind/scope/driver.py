@@ -403,12 +403,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @classmethod
     def check_class(cls) -> None:
-        """The class's rules for a family (``Driver.check_class``): capabilities
-        given; never a clear, nor a status-byte poll; a done check a stop at the
-        panel can't pass for; no counter reset without a counter; a hook behind
-        each flag that says so; scope rows; every required hook, each a plain sync
-        method with its signature; and the class's own methods left alone."""
+        """The class's rules for a family (``Driver.check_class``): no outputs;
+        capabilities given; never a clear, nor a status-byte poll; a done check a
+        stop at the panel can't pass for; no counter reset without a counter; a hook
+        behind each flag that says so; scope rows; every required hook, each a plain
+        sync method with its signature; and the class's own methods left alone."""
         name = cls.__qualname__
+        if cls.output_bearing is not False:
+            raise TypeError(
+                f"{name}.output_bearing must be False: a scope has no outputs, and"
+                " a scope's calls are refused, when they must be, only on a unit"
+                " without outputs"
+            )
         capabilities = getattr(cls, "capabilities", None)
         if not isinstance(capabilities, ScopeCapabilities):
             raise TypeError(

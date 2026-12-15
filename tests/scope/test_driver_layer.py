@@ -308,6 +308,28 @@ def test_scope_driver_has_no_outputs_and_ends_quarantine_by_reenumeration():
         check_driver(type("Outputs", (MiniScope,), {"output_bearing": True}))
 
 
+def test_a_scope_family_cannot_take_outputs_on():
+    """A scope has no outputs: a family that says it has, with every output hook
+    and a quarantine bench_safe ends, is refused all the same, since the App would
+    refuse its calls (``refuse_calls``) only for a unit without outputs."""
+    hooks = {
+        "make_safe": lambda self, ctx: None,
+        "emergency_off": lambda self, ctx: None,
+        "snapshot": lambda self, ctx: {},
+        "busy_reasons": lambda self, state: [],
+        "collect_errors": lambda self, ctx: [],
+        "begin_write": lambda self, ctx, *, turning_off=False: [],
+        "end_write": lambda self, ctx: None,
+    }
+    outputs = type(
+        "Outputs",
+        (MiniScope,),
+        {"output_bearing": True, "quarantine_exit": "safe", **hooks},
+    )
+    with pytest.raises(TypeError, match=r"Outputs\.output_bearing must be False"):
+        check_driver(outputs)
+
+
 def test_class_refuses_clear_safe_when_busy():
     """The class never clears a scope (Global Constraints): a family whose
     capabilities say a clear is safe while busy is refused at check_driver, and so

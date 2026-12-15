@@ -464,8 +464,8 @@ class App:
                     f"{name} takes no calls: {failure} as the service started;"
                     " restart the service (the service log has more)"
                 )
-                self._unattached[name] = refusal
                 worker.refuse_calls(refusal)
+                self._unattached[name] = refusal
                 self.notices.append(refusal)
             else:
                 self.attached.add(name)
@@ -482,8 +482,8 @@ class App:
             " does"
         )
         log.error("%s", refusal)
-        self._unattached[name] = refusal
         self.workers[name].refuse_calls(refusal)
+        self._unattached[name] = refusal
         self.notices.append(refusal)
 
     def unattached(self, unit: str | None) -> str | None:
