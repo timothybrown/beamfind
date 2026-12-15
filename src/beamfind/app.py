@@ -8,8 +8,10 @@ App is built once, before the first is accepted (Design 5.1).
   one per unit, loads each catalog and fills the registry. It opens no device and
   creates or writes no file, so a check never changes anything. A driver that can't
   load, a unit naming a driver that doesn't exist, a catalog naming a live-state
-  predicate its driver can't establish, or two tools with one name raise
-  ``ConfigError``: the service doesn't start.
+  predicate its driver can't establish, two tools with one name, or drivers whose
+  paragraphs would take the server's instructions to Claude Code's cut
+  (``server.check_instructions``, Task 8) raise ``ConfigError``: the service doesn't
+  start.
 - **Drivers** are the package's, the entry points', and the drop-in files in
   ``drivers_dir`` (Design 6). The daemon passes the ``instruments`` folder beside
   the bench file, by default ``~/.config/beamfind/instruments/`` (Task 22);
@@ -231,6 +233,9 @@ class App:
                 self.sims[name] = sim
         for spec in [*bench_tool_specs(self), *command_tool_specs(self)]:
             self.registry.add(spec)
+        from beamfind.server import check_instructions  # server imports this module
+
+        check_instructions({name: type(d) for name, d in self.drivers.items()})
 
     def _simulator(
         self,

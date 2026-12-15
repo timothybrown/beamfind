@@ -1861,6 +1861,54 @@ def test_a_catalog_predicate_the_driver_lacks_fails_the_app(tmp_path, monkeypatc
         App(example(tmp_path))
 
 
+LONG_DROP_IN = (
+    DROP_IN_2230
+    + """\
+    instructions_paragraph = "Check the local fixture before using this unit. " * 30
+"""
+)
+
+
+def test_a_bench_whose_instructions_would_be_cut_fails_the_app(tmp_path):
+    """Task 8, Sol's review: Claude Code cuts a server's instructions at 4,096
+    characters, which could take a family's safety rules, so an App whose bench's
+    drivers' paragraphs would take the instructions past that is refused, like any
+    other driver or bench file problem. The refusal gives the total and each
+    configured driver's paragraph's length; the package's own drivers fit
+    (test_instructions_join_driver_paragraphs_under_budget)."""
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    (folder / "bench2230.py").write_text(LONG_DROP_IN)
+    config = BenchConfig(
+        units={
+            "supply": make_unit_config(),
+            "second": make_unit_config(
+                name="second",
+                driver="dropin2230",
+                usb_serial="7654321",
+                instrument_serial="7654321",
+            ),
+        },
+        state_dir=tmp_path / "state",
+    )
+    long = ("Check the local fixture before using this unit. " * 30).strip()
+    # The 2230's alone, then the drop-in's paragraph after a blank line.
+    total = len(instructions_for([Keithley2230])) + 1 + len(long) + 1
+    assert total >= 4096
+    with pytest.raises(ConfigError) as caught:
+        App(config, drivers_dir=folder)
+    message = str(caught.value)
+    assert f"{total:,} characters" in message, message
+    assert "4,096" in message
+    assert f"the neutral text {len(INSTRUCTIONS):,}" in message, message
+    paragraph = len(Keithley2230.instructions_paragraph.strip())
+    assert f"keithley2230 (unit supply) {paragraph:,}" in message, message
+    assert f"dropin2230 (unit second) {len(long):,}" in message, message
+    # The same drop-in with the 2230's own paragraph adds nothing: it fits.
+    (folder / "bench2230.py").write_text(DROP_IN_2230)
+    App(config, drivers_dir=folder)
+
+
 class Loady(Driver):
     """A driver whose status tool asks to be loaded upfront."""
 

@@ -38,12 +38,14 @@ serving every connection in both protocol eras.
 - **The instructions** (``instructions_for``) are the instrument-neutral
   ``INSTRUCTIONS``, then the paragraph of each driver the bench's units use
   (``Driver.instructions_paragraph``), each once, after a blank line: the neutral
-  rules come first, so Claude Code's cut at 4,096 characters would take a family's
-  text before them (the tests keep every driver the package ships within it).
+  rules come first. Claude Code cuts a server's instructions at 4,096 characters,
+  which could take a family's safety rules, so ``check_instructions`` refuses a bench
+  whose instructions would reach it (the App runs it as it is built); the tests keep
+  every driver the package ships, together, within it.
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -60,6 +62,7 @@ from pydantic import BaseModel, ValidationError
 
 from beamfind import __version__
 from beamfind.app import App, SessionInfo
+from beamfind.config import ConfigError
 from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.leases import LeaseHeld
 from beamfind.transports.base import TransportError
@@ -114,6 +117,10 @@ before going on. Errors say what was tried, the instrument's errors and the next
 """
 
 
+# Claude Code cuts a server's instructions at this many characters (Design 3.4).
+INSTRUCTIONS_LIMIT = 4096
+
+
 def instructions_for(drivers: Iterable[type[Driver]]) -> str:
     """The server's instructions for a bench whose units use ``drivers``: the
     instrument-neutral ``INSTRUCTIONS``, then each driver's own paragraph, in the
@@ -123,6 +130,37 @@ def instructions_for(drivers: Iterable[type[Driver]]) -> str:
         driver.instructions_paragraph.strip() for driver in drivers
     )
     return "\n".join([INSTRUCTIONS, *(f"{p}\n" for p in paragraphs if p)])
+
+
+def check_instructions(units: Mapping[str, type[Driver]]) -> None:
+    """Raise ConfigError if the instructions for a bench whose units use these
+    drivers (unit name -> driver class, in the bench file's order) would be
+    ``INSTRUCTIONS_LIMIT`` characters or more, giving the total, the neutral text's
+    length and each driver's paragraph's."""
+    text = instructions_for(units.values())
+    if len(text) < INSTRUCTIONS_LIMIT:
+        return
+    names: dict[type[Driver], list[str]] = {}
+    for unit, driver in units.items():
+        names.setdefault(driver, []).append(unit)
+    first: dict[str, str] = {}  # a paragraph -> the model that first had it
+    shown = []
+    for driver, units_of in names.items():
+        paragraph = driver.instructions_paragraph.strip()
+        where = (
+            f"{driver.model} (unit{'s' * (len(units_of) > 1)} {', '.join(units_of)})"
+        )
+        if paragraph and paragraph in first:
+            shown.append(f"{where} the same as {first[paragraph]}'s, counted once")
+        else:
+            first.setdefault(paragraph, driver.model)
+            shown.append(f"{where} {len(paragraph):,}")
+    raise ConfigError(
+        f"the server's instructions for this bench would be {len(text):,} characters,"
+        f" and Claude Code cuts them at {INSTRUCTIONS_LIMIT:,}: the neutral text"
+        f" {len(INSTRUCTIONS):,}, then each driver's paragraph: {'; '.join(shown)};"
+        " shorten a driver's instructions_paragraph"
+    )
 
 
 # The session of the connection a call came on; the connection layer sets it (Task
