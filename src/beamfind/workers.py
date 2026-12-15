@@ -1390,6 +1390,8 @@ class InstrumentWorker:
         # Whether the unit has outputs: only then do refusals and notices say that
         # turning them off still works (Task 8).
         self._output_bearing = driver.output_bearing
+        # Why every call but bench_safe's is refused (``refuse_calls``), if it is.
+        self._refusal: str | None = None
         self._incident: QuarantineIncident | None = None
         self._incidents = 0
         # The USB device of the last connection opened, read as it opened: a
@@ -1470,12 +1472,13 @@ class InstrumentWorker:
         (``authority.safe_epochs``), or, without that, since now.
 
         A quarantined unit refuses every call but a bench_safe item's, which passes
-        ``allow_unhealthy=True`` (ledger ruling R1). One that leaves a quarantine by
-        re-enumeration takes every call, and its worker refuses each unless it finds
-        a reset USB link to probe and the probe passes (``_check_health``). While the
-        worker drains, only bench_safe's items (route ``"safe"``) are taken, until
-        stop()'s marker leaves the queue: turning off is never blocked by a condition
-        that isn't a safety problem (ruling R36).
+        ``allow_unhealthy=True`` (ledger ruling R1), and so does one told to
+        (``refuse_calls``). One that leaves a quarantine by re-enumeration takes
+        every call, and its worker refuses each unless it finds a reset USB link to
+        probe and the probe passes (``_check_health``). While the worker drains,
+        only bench_safe's items (route ``"safe"``) are taken, until stop()'s marker
+        leaves the queue: turning off is never blocked by a condition that isn't a
+        safety problem (ruling R36).
         """
         if type(writes) is not bool:
             raise TypeError(f"writes must be True or False, not {writes!r}")
@@ -1494,6 +1497,8 @@ class InstrumentWorker:
         with self._lock:
             if self._stopped or (self.draining and authority.route != "safe"):
                 raise UnitUnavailable(f"{self.unit.name}: {RESTARTING}", self.state)
+            if self._refusal is not None and authority.route != "safe":
+                raise UnitUnavailable(self._refusal, self.state)
             if (
                 self.state.health is Health.QUARANTINED
                 and not allow_unhealthy
@@ -1534,6 +1539,19 @@ class InstrumentWorker:
                     item.state = _ItemState.CANCELLED
                     item.cancel_reason = CALLER_GONE
             raise
+
+    def refuse_calls(self, reason: str) -> None:
+        """From now on, refuse every call but bench_safe's (route ``"safe"``) as it
+        is submitted, with ``reason``: for a unit whose driver lacks what its
+        sequences need (the App's attach failed). Only for a unit without outputs,
+        so no turn-off is ever refused for it. It can't be undone."""
+        if self._output_bearing:
+            raise ValueError(
+                f"{self.unit.name} has outputs: refusing its calls would refuse its"
+                " turn-off too"
+            )
+        with self._lock:
+            self._refusal = reason
 
     def begin_safe(self) -> int:
         """Start a bench_safe: every item submitted before now is refused at its commit."""

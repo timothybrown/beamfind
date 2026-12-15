@@ -21,7 +21,9 @@ App is built once, before the first is accepted (Design 5.1).
   each driver its services (``Driver.attach``: the leases, the stimulus stamps, the
   wall clock, the state directory and its worker's background schedule), starts the
   workers, freezes the registry and queues each worker's initialization. It never
-  waits for a device, so the tool list answers while units initialize.
+  waits for a device, so the tool list answers while units initialize. A unit
+  without outputs whose driver couldn't attach takes no call but bench_safe's
+  (``unattached``).
 - **A scope unit's transport** sends no USBTMC class control request: every
   transport its worker opens, its driver's own ``open_transport``'s included, is
   wrapped in ``NoClassRequests`` (Global Constraints: a clear sent while the
@@ -189,6 +191,10 @@ class App:
         self.arming = Arming(monotonic)
         # Made by start().
         self.workers: dict[str, InstrumentWorker] = {}
+        # The units whose drivers attached their services (``Driver.attach``), and
+        # why calls to each unit without outputs whose driver didn't are refused.
+        self.attached: set[str] = set()
+        self._unattached: dict[str, str] = {}
         self.journal: Journal | None = None
         self.leases: LeaseManager | None = None
         # The journal's intents with no outcome, read at start (bench_status).
@@ -410,32 +416,58 @@ class App:
 
     def _attach_drivers(self) -> None:
         """Lend each driver its services (``Driver.attach``), once its worker is
-        built and before any worker starts. A driver whose attach fails goes on
-        without them: a notice says so, and the service still starts, so bench_safe
-        stays available for every unit."""
+        built and before any worker starts, recording each unit that attached
+        (``attached``). A failed attach doesn't stop the service: a notice says so,
+        and bench_safe stays available for every unit. A unit without outputs whose
+        driver didn't attach takes no other call (``unattached``; its worker refuses
+        them too); one with outputs takes them, so its turn-off is never refused
+        for it, and its driver goes on without the services."""
         assert self.leases is not None
         for name, worker in self.workers.items():
-            services = DriverServices(
-                wall=self.wall,
-                state_dir=self.config.state_dir,
-                holds_lease=self.leases.holds_lease,
-                lease_epoch=self.leases.lease_epoch,
-                stimulus_snapshot=self.stimulus_snapshot,
-                last_write_elsewhere=self.last_write_elsewhere,
-                running_elsewhere=self.running_elsewhere,
-                schedule_background=worker.schedule_background,
-                cancel_background=worker.cancel_background,
-                background_scheduled=worker.background_scheduled,
-            )
+            driver = self.drivers[name]
             try:
-                self.drivers[name].attach(services)
+                services = DriverServices(
+                    wall=self.wall,
+                    state_dir=self.config.state_dir,
+                    holds_lease=self.leases.holds_lease,
+                    lease_epoch=self.leases.lease_epoch,
+                    stimulus_snapshot=self.stimulus_snapshot,
+                    last_write_elsewhere=self.last_write_elsewhere,
+                    running_elsewhere=self.running_elsewhere,
+                    schedule_background=worker.schedule_background,
+                    cancel_background=worker.cancel_background,
+                    background_scheduled=worker.background_scheduled,
+                )
+                driver.attach(services)
             except Exception as e:
                 log.exception("%s: the driver couldn't attach its services", name)
-                self.notices.append(
-                    f"{name}: its driver couldn't attach its services"
-                    f" ({type(e).__name__}: {e}); its tools that need them refuse"
-                    " (the service log has more)"
+                failure = (
+                    f"its driver couldn't attach its services ({type(e).__name__}: {e})"
                 )
+                if driver.output_bearing:
+                    self.notices.append(
+                        f"{name}: {failure}; its tools that need them fail (the"
+                        " service log has more)"
+                    )
+                    continue
+                refusal = (
+                    f"{name} takes no calls: {failure} as the service started;"
+                    " restart the service (the service log has more)"
+                )
+                self._unattached[name] = refusal
+                worker.refuse_calls(refusal)
+                self.notices.append(refusal)
+            else:
+                self.attached.add(name)
+
+    def unattached(self, unit: str | None) -> str | None:
+        """Why a call to ``unit`` is refused because its driver couldn't attach
+        its services (``_attach_drivers``), or None: the server asks before a unit's
+        own tool runs. Never for a unit with outputs, nor for a tool of no unit,
+        such as bench_safe."""
+        if unit is None:
+            return None
+        return self._unattached.get(unit)
 
     def hold(self, unit: str) -> Hold:
         """Who holds the unit (module docstring): ``"taken_back"``, ``"held"`` or

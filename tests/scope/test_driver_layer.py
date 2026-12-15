@@ -18,8 +18,16 @@ from conftest import FakeClock, make_unit_config
 
 from beamfind.app import App
 from beamfind.config import BenchConfig, ConfigError, UnitConfig
+from beamfind.effects import Effect
 from beamfind.instruments import loader
-from beamfind.instruments.base import Driver, DriverServices, ModelRow, check_driver
+from beamfind.instruments.base import (
+    CallContext,
+    Driver,
+    DriverServices,
+    ModelRow,
+    check_driver,
+    tool,
+)
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.scope import driver as scope_driver
 from beamfind.scope.driver import (
@@ -48,7 +56,7 @@ from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.transports import usbtmc
 from beamfind.transports.base import AmbiguousIO, TransportError
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
-from beamfind.workers import UnitState
+from beamfind.workers import Authority, UnitState, UnitUnavailable
 
 ROW = ScopeModelRow(
     "ACME",
@@ -856,6 +864,103 @@ async def test_a_scope_reads_replies_without_polling_the_status_byte(
     status_byte_reads = [e.kind for e in sim.log if e.kind == "read_stb"]
     assert status_byte_reads == []
     assert connected  # it still talks: each reply is read at once
+
+
+@pytest.mark.anyio
+async def test_a_scope_that_could_not_attach_takes_no_calls(tmp_path, monkeypatch):
+    """A scope whose driver couldn't attach its services refuses every call to it
+    before the call reaches its tool's handler or its worker, saying why; bench_safe
+    still runs."""
+    entered: list[str] = []
+
+    class WithTool(SimScope):
+        @tool(name="status", title="Status", effect=Effect.PASSIVE)
+        async def status(self, call: CallContext, args: srv.NoArgs) -> srv.Reached:
+            """Read the scope's state."""
+            entered.append("handler")
+            await call.app.workers["scope"].submit(
+                lambda ctx: None,
+                label="scope_status",
+                authority=call.authority,
+                writes=False,
+                deadline_s=2.0,
+            )
+            entered.append("worker")
+            return srv.Reached()
+
+    def cannot_attach(self, services) -> None:
+        raise RuntimeError("the attach broke")
+
+    clock = FakeClock()
+    sim = SimMSO2000(serial="C000000", clock=clock.monotonic)
+    app = scope_app(tmp_path, monkeypatch, WithTool, clock, sim)
+    monkeypatch.setattr(ScopeDriver, "attach", cannot_attach)
+    session = srv.new_session()
+    async with srv.running(app, session):
+        await srv.settle(app)
+        notices = list(app.notices)
+        async with srv.connected(app, "2026-07-28", session) as client:
+            refused = await client.call_tool("scope_status", {})
+            safe = await client.call_tool("bench_safe", {})
+        # A call that doesn't come through the unit's own tools, such as a direct
+        # command, is refused as it reaches the worker; bench_safe's items pass.
+        try:
+            direct = await app.workers["scope"].submit(
+                lambda ctx: "ran",
+                label="direct",
+                authority=Authority(session.token, session.label, "none"),
+                writes=False,
+                deadline_s=2.0,
+            )
+        except UnitUnavailable as e:
+            direct = str(e)
+        safe_item = await app.workers["scope"].submit(
+            lambda ctx: "ran",
+            label="bench_safe",
+            authority=Authority(session.token, session.label, "safe"),
+            writes=False,
+            deadline_s=2.0,
+        )
+    assert entered == []
+    assert refused.is_error
+    assert "scope" in srv.text(refused) and "the attach broke" in srv.text(refused)
+    assert direct != "ran" and "the attach broke" in direct
+    assert not safe.is_error, srv.text(safe)
+    assert safe_item == "ran"
+    assert any("the attach broke" in notice for notice in notices)
+    assert "scope" not in app.attached
+
+
+@pytest.mark.anyio
+async def test_a_supply_that_could_not_attach_still_takes_calls(
+    tmp_path, monkeypatch, clock
+):
+    """A unit with outputs is never refused for a failed attach: that would block
+    its own turn-off for a reason that isn't a safety problem."""
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers", lambda drivers_dir: {"keithley2230": CannotAttach}
+    )
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        sims={"supply": srv.sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    session = srv.new_session()
+    async with srv.running(app, session):
+        await srv.settle(app)
+        result = await app.workers["supply"].submit(
+            lambda ctx: "ran",
+            label="supply_status",
+            authority=Authority(session.token, session.label, "none"),
+            writes=False,
+            deadline_s=2.0,
+        )
+    assert result == "ran"
+    assert "supply" not in app.attached
 
 
 # The types

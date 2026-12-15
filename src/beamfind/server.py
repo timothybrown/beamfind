@@ -7,10 +7,11 @@ serving every connection in both protocol eras.
   2. validates the arguments with the tool's input model (absent means ``{}``); a
      refusal runs the tool's ``on_invalid``, if it has one (bench_arm's ends the
      session's earlier grant, ruling R41);
-  3. is refused while the service drains, unless it is bench_safe; one let through
-     counts in ``app.calls`` from that same step on the event loop until it is
-     answered, so the daemon's idle check sees it before it reaches a worker
-     (Task 22);
+  3. is refused while the service drains, unless it is bench_safe, and a unit's own
+     tool is refused if its driver couldn't attach its services
+     (``App.unattached``); one let through counts in ``app.calls`` from that same
+     step on the event loop until it is answered, so the daemon's idle check sees
+     it before it reaches a worker (Task 22);
   4. records every unit's bench_safe epoch, before any wait, so a bench_safe that
      begins after the call arrived refuses it at its commit;
   5. checks the lease on every unit it writes, to fail fast (the worker claims the
@@ -213,6 +214,9 @@ def build_server(app: App) -> Server:
             return _error(refused)
         if app.draining and name not in RUNS_WHILE_DRAINING:
             return _error(RESTARTING)
+        unattached = app.unattached(spec.unit)
+        if unattached is not None:  # its own tools need what it couldn't attach
+            return _error(unattached)
         # Counted in the same step as the check, with no await between, so the
         # daemon's idle check (which sets draining) sees every call let through.
         app.calls[name] += 1
