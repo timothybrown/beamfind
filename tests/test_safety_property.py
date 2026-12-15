@@ -2956,18 +2956,31 @@ class Bench(RuleBasedStateMachine):
             if not self.sim.master:
                 self.sim.panel_press_output()
 
-    @precondition(lambda self: self.worker.state.health is Health.OK)
-    @rule(name=CHANNEL, setpoints=st.one_of(st.just({}), SETPOINTS))
-    def enable_with_the_master_on(self, name: str, setpoints: dict) -> None:
-        """The master on (the panel's Output key, if it isn't): enabling a channel
-        would turn it on."""
+    @precondition(
+        lambda self: (
+            self._can_write()
+            and self.sim.combine == "NONE"
+            and any(not channel.enabled for channel in self.sim.channels.values())
+        )
+    )
+    @rule(data=st.data())
+    def enable_with_the_master_on(self, data) -> None:
+        """Enabling a disabled channel with the master on reaches that guard.
+        Draw setpoints within the channel's current cap and software limits."""
+        disabled = [
+            name for name, channel in self.sim.channels.items() if not channel.enabled
+        ]
+        name = data.draw(st.sampled_from(disabled), label="channel")
+        setpoints = data.draw(_within(self, name), label="setpoints")
         self._begin(f"supply_configure enables {name} with the master on")
         event("aimed: an enable with the master on")
         if not self.sim.master:
             self.sim.panel_press_output()
         args = {"channels": {name: {**setpoints, "enabled": True}}}
         result = self._call("supply_configure", args)
-        assert result.is_error, "configure enabled a channel with the master on"
+        said = result.content[0].text
+        reason = f"the master is on: enabling {name} would turn it on"
+        assert result.is_error and reason in said, said
 
     @precondition(lambda self: self.worker.state.health is Health.OK)
     @rule(data=st.data(), volts=FRACTION, amps=FRACTION)
@@ -2990,7 +3003,13 @@ class Bench(RuleBasedStateMachine):
             result = self._call("supply_configure", args)
         else:
             if how == "selected":
-                if self.sim.selected != name:
+                selected = self.sim.selected
+                if self.sim.remote and self.worker.state.remote == "held":
+                    # The driver's private selection is what its next framing
+                    # restores, even if the sim let Select move it in remote.
+                    driver = self.app.drivers[UNIT]
+                    selected = driver._held_selection or self.LAYOUT.takeover_via
+                if selected != name:
                     # The real 2230 ignores its Select keys in remote mode: the
                     # user presses Menu first (Task 31). A channel already selected
                     # needs neither key, nor the takeover Menu makes when Beamfind
@@ -4891,6 +4910,64 @@ def test_a_direct_setpoint_for_a_live_channel_meets_its_live_guard(
             assert bench._held("CH1") == before, command
             assert bench.sim.remote and not bench.takeover_due, command
             bench._end_step()
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_an_enable_with_the_master_on_meets_its_guard(monkeypatch, machine):
+    """M1: give the enable guard a disabled channel with a reachable setpoint."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    policies = {name: dict(LIMITS[name]) for name in machine.LAYOUT.channels}
+    policies["CH2"]["supply_volts_cap"] = False
+    bench = _started(machine, BenchFile(policies, GRANT, {"CH2": 5.0}))
+    try:
+        bench.panel_enable("CH1", True)
+        bench.panel_output()
+        bench._end_step()
+        assert bench.sim.master and not bench.sim.channels["CH2"].enabled
+        assert _most(bench, "CH2") == (5000, 100)
+        bench._begin("enable CH2 with the master on")
+        result = bench._call(
+            "supply_configure",
+            {"channels": {"CH2": {"volts": 5.0, "amps": 0.05, "enabled": True}}},
+        )
+        said = result.content[0].text
+        reason = "the master is on: enabling CH2 would turn it on"
+        assert result.is_error and reason in said, said
+        assert not bench.sim.channels["CH2"].enabled
+        bench._end_step()
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_the_live_setpoint_rule_selects_its_target_when_the_held_selection_differs(
+    monkeypatch, machine
+):
+    """A simulated panel Select can move the selection Beamfind left in remote."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    chosen = {
+        "how": "selected",
+        "turned on": "CH2",
+        "channel": "CH2",
+        "text": "VOLT 0.000",
+    }
+    data = SimpleNamespace(draw=lambda strategy, label: chosen[label])
+    try:
+        held = bench._call("supply_output_off", {"channels": ["CH2"]})
+        assert not held.is_error, held.content
+        bench._end_step()
+        assert bench.sim.remote and bench.worker.state.remote == "held"
+        assert bench.sim.selected == "CH1"
+        bench.panel_select("CH2")
+        bench._end_step()
+        assert bench.sim.selected == "CH2"
+        bench.setpoints_for_a_live_channel(data, 0.0, 0.0)
+        bench._end_step()
+        assert bench.sim.selected == "CH2" and bench._live_now() == {"CH2"}
+        assert bench._taken_back()
     finally:
         bench.teardown()
 

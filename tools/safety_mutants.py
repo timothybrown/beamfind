@@ -294,7 +294,7 @@ MUTANTS = (
     Mutant(
         "M1",
         "configure enables a channel with the master on",
-        "NoApproval",
+        None,
         (
             (DRIVER, _ENABLE, _ENABLE.replace(":\n", " and False:\n")),
             (
@@ -303,6 +303,11 @@ MUTANTS = (
                 "                        if _bit(reply) is not False and False:\n",
             ),
         ),
+        _on_each_layout(
+            "tests/test_safety_property.py"
+            "::test_an_enable_with_the_master_on_meets_its_guard[{layout}]"
+        ),
+        "assert result.is_error and reason in said",
     ),
     Mutant(
         "M2",
