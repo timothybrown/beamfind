@@ -388,13 +388,18 @@ def test_a_check_class_that_changes_the_class_is_refused(layer, setting):
     assert f"{checked.__qualname__}.{attribute}" in str(refused.value)
 
 
+@pytest.mark.parametrize("ends", ["returns", "raises", "is_interrupted"])
 @pytest.mark.parametrize("change", ["rebinds", "adds", "deletes"])
-def test_a_refused_check_class_leaves_nothing_changed(change):
+def test_a_refused_check_class_leaves_nothing_changed(change, ends):
     """A check_class that changes a class its driver inherits from is refused, and
-    the change is undone, so no driver loaded later inherits it."""
+    the change is undone, so no driver loaded later inherits it: whether the check
+    returns, raises an error of its own (which the refusal names as its cause), or
+    is interrupted (an interrupt stays an interrupt)."""
 
     class Base(MiniScope):
         note = "kept"
+
+    own_error = TypeError("the family is invalid")
 
     def check_class(cls) -> None:
         if change == "rebinds":
@@ -403,6 +408,10 @@ def test_a_refused_check_class_leaves_nothing_changed(change):
             Base.added = "added"
         else:
             del Base.note
+        if ends == "raises":
+            raise own_error
+        if ends == "is_interrupted":
+            raise KeyboardInterrupt
 
     class Changes(Base):
         pass
@@ -410,8 +419,14 @@ def test_a_refused_check_class_leaves_nothing_changed(change):
     Changes.check_class = classmethod(check_class)
     before = dict(vars(Base))
     attribute = "added" if change == "adds" else "note"
-    with pytest.raises(TypeError, match=re.escape(f"{Base.__qualname__}.{attribute}")):
-        check_driver(Changes)
+    if ends == "is_interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            check_driver(Changes)
+    else:
+        changed = re.escape(f"{Base.__qualname__}.{attribute}")
+        with pytest.raises(TypeError, match=changed) as refused:
+            check_driver(Changes)
+        assert refused.value.__cause__ is (own_error if ends == "raises" else None)
     assert dict(vars(Base)) == before
 
 
