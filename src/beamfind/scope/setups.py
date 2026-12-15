@@ -59,10 +59,12 @@ class SetupUncertain(SetupRefused):
 
     def __init__(self, record: SetupRecord, error: BaseException) -> None:
         self.record = record
-        super().__init__(
-            f"setup {record.id} is stored, but its folder couldn't be synced"
-            f" ({error}), so whether it lasts a power cut is uncertain"
+        # What is uncertain, and why, for a caller's own sentence.
+        self.uncertainty = (
+            f"its folder couldn't be synced ({error}), so whether it lasts a power"
+            " cut is uncertain"
         )
+        super().__init__(f"setup {record.id} is stored, but {self.uncertainty}")
 
 
 @dataclass(frozen=True)

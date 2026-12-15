@@ -67,6 +67,7 @@ implements the hooks.
 import dataclasses
 import inspect
 import itertools
+import logging
 import math
 import time
 from abc import ABCMeta, abstractmethod
@@ -95,7 +96,12 @@ from beamfind.instruments.base import (
 )
 from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
-from beamfind.scope.setups import SetupReason, SetupRecord, SetupStore
+from beamfind.scope.setups import (
+    SetupReason,
+    SetupRecord,
+    SetupStore,
+    SetupUncertain,
+)
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -115,6 +121,8 @@ from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import SequenceContext
+
+log = logging.getLogger(__name__)
 
 PanelLock = Literal["locked", "unlocked", "unknown"]
 StopAfter = Literal["sequence", "runstop"]
@@ -449,6 +457,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # The lease epoch whose setup was last saved, by unit: 0 (no lease yet)
         # until the first save (``before_write``).
         self.saved_epoch: dict[str, int] = {}
+        # A save before the first change whose folder couldn't be synced, by
+        # unit: its lease epoch and the record, which the next write in that
+        # lease syncs again rather than keeping another.
+        self._uncertain: dict[str, tuple[int, str]] = {}
         self._arm_permit: ArmPermit | None = None
         self._setups: SetupStore | None = None
 
@@ -681,7 +693,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         the lease has ended, and records nothing then, so the next lease's first
         change still saves; nor for a family without setups (``supports_setups``
         False). A write with no session never changes the epoch, so it never
-        saves. A save that fails refuses the write: ToolError, nothing changed."""
+        saves. A save that fails refuses the write: ToolError, nothing changed. A
+        save stored whose folder couldn't be synced refuses it too, naming the
+        record; the next write in the lease syncs that record again instead of
+        keeping another."""
         unit = self.unit.name
         epoch = self.services.lease_epoch(unit)
         if self.saved_epoch.get(unit, 0) == epoch:
@@ -689,19 +704,55 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if self._arm_permit == "cleanup" or not self.supports("setup_text"):
             return
         ctx.check_cancelled()
-        try:
-            self._save_setup(ctx, "before the first change")
-        except (StoreRefused, OSError) as e:
-            raise ToolError(
-                f"couldn't keep {unit}'s setup before the first change in this"
-                f" lease ({e}); nothing was changed",
-                unit=unit,
-                command="SET?",
-                next_step="check the state directory's disk, then call again",
-            ) from e
+        if not self._confirm_uncertain(ctx, epoch):
+            try:
+                self._save_setup(ctx, "before the first change")
+            except SetupUncertain as e:
+                self._uncertain[unit] = (epoch, e.record.id)
+                raise self._uncertain_refusal(e) from e
+            except (StoreRefused, OSError) as e:
+                raise ToolError(
+                    f"couldn't keep {unit}'s setup before the first change in this"
+                    f" lease ({e}); nothing was changed",
+                    unit=unit,
+                    command="SET?",
+                    next_step="check the state directory's disk, then call again",
+                ) from e
         self.saved_epoch[unit] = epoch
         # SET? took seconds: a caller gone meanwhile gets no write.
         ctx.check_cancelled()
+
+    def _confirm_uncertain(self, ctx: SequenceContext, epoch: int) -> bool:
+        """Whether this lease's save is a record stored before whose folder
+        couldn't be synced, now synced (``SetupStore.confirm``). One that still
+        can't be synced refuses the write again; one that can't be read (gone,
+        or damaged) is forgotten, and the setup is read and kept anew."""
+        unit = self.unit.name
+        pending = self._uncertain.pop(unit, None)
+        if pending is None or pending[0] != epoch:
+            return False
+        try:
+            self.setups.confirm(pending[1])
+        except SetupUncertain as e:
+            self._uncertain[unit] = pending
+            raise self._uncertain_refusal(e) from e
+        except StoreRefused as e:
+            log.warning("%s: %s; its setup is read again", unit, e)
+            return False
+        return True
+
+    def _uncertain_refusal(self, error: SetupUncertain) -> ToolError:
+        unit = self.unit.name
+        return ToolError(
+            f"kept {unit}'s setup before the first change in this lease as"
+            f" {error.record.id}, but {error.uncertainty}; nothing was changed",
+            unit=unit,
+            command="SET?",
+            next_step=(
+                "check the state directory's disk, then call again: the next write"
+                f" in this lease syncs {error.record.id} again before it is sent"
+            ),
+        )
 
     def _save_setup(self, ctx: SequenceContext, reason: SetupReason) -> SetupRecord:
         """Read the setup and store it with ``reason``, the unit's identity and the
@@ -712,6 +763,15 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 f"{self.unit.name} hasn't been identified", unit=self.unit.name
             )
         text = self.setup_text(ctx)
+        if not isinstance(text, str) or not text.strip():
+            raise ToolError(
+                f"{self.unit.name}'s reply to SET? was empty, so its setup couldn't"
+                " be kept; nothing was changed",
+                unit=self.unit.name,
+                command="SET?",
+                next_step="call again; if the reply stays empty, the scope's"
+                " status and its error queue may say why",
+            )
         session = ctx.authority.session
         return self.setups.save(
             text,
@@ -964,6 +1024,16 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return SetupSnapshotOut(
                 setup=SetupInfo.of(self._save_setup(ctx, "asked for"))
             )
+        except SetupUncertain as e:
+            raise ToolError(
+                f"read {self.unit.name}'s setup and kept it as {e.record.id}, but"
+                f" {e.uncertainty}",
+                unit=self.unit.name,
+                next_step=(
+                    f"{e.record.id} is listed and can be used; check the state"
+                    " directory's disk"
+                ),
+            ) from e
         except (StoreRefused, OSError) as e:
             raise ToolError(
                 f"read {self.unit.name}'s setup, but couldn't keep it ({e})",
