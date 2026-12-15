@@ -787,8 +787,9 @@ class SequenceContext:
         4. Under the lock again, every check again, ``authorize_limits`` included,
            and the same connection. Only then is the raise committed.
 
-        A refusal at 3 or 4 journals the intent's outcome as failed, with nothing
-        sent, and raises.
+        A refusal at 3 or 4 journals the intent's outcome as failed (``refused
+        after the intent was written; the raise was never applied``: the recheck's
+        reads may have been sent, the raise wasn't), and raises.
         """
         return self._worker._commit_limits(self, before, after, detail, recheck)
 
@@ -1223,7 +1224,8 @@ class InstrumentWorker:
             return await item.future
         except asyncio.CancelledError:
             # Never held for long: a commit syncs its intent outside the item's lock
-            # (F4, F16). One writing its intent (COMMITTING) hasn't committed.
+            # (F4, F16). One COMMITTING (writing its intent, or a raise in its
+            # recheck) hasn't committed.
             with item.lock:
                 if item.state in (
                     _ItemState.QUEUED,
@@ -1460,9 +1462,10 @@ class InstrumentWorker:
         service log, and it returns False; a later stop() returns False again (for a
         bench_safe item, while it still runs). A committed item whose sequence has
         returned, with its outcome journaled, but is still reading the error queue,
-        doesn't count as running, and nor does one still writing its intent: its
-        commit checks again after the intent, and refuses (F4). If the item can't be
-        checked within ``drain_s`` (its lock is held, as by a commit whose
+        doesn't count as running, and nor does one still COMMITTING (writing its
+        intent, or a raise running its recheck, whose reads may still be on the
+        wire): its commit checks again after that, and refuses (F4). If the item
+        can't be checked within ``drain_s`` (its lock is held, as by a commit whose
         ``authorize`` hangs), it is reported in the service log and to its caller,
         and it returns False: nothing is journaled for it.
 
@@ -3094,8 +3097,9 @@ class InstrumentWorker:
                 item.authority.route == "safe" and item.state is not _ItemState.FINISHED
             )
             if not turning_off and item.state is not _ItemState.COMMITTED:
-                # It never committed, and its commit refuses now: one writing its
-                # intent (COMMITTING) checks again once the intent is written (F4).
+                # It never committed, and its commit refuses now: one COMMITTING
+                # (writing its intent, or a raise in its recheck) checks again
+                # before it commits (F4).
                 if item.state is _ItemState.COMMITTING:
                     # Backlog 2's M1: the service log says why the next start may
                     # list that intent as unfinished. What the call wrote before
