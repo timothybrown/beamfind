@@ -497,10 +497,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         return value
 
     def before_first_write(self, ctx: SequenceContext) -> None:
-        """Called before a sequence's first change to the scope, by the class before
-        each writing hook and by a family's hook that writes internally. The save of
-        the setup before the first change in a lease (Design 8) comes here later;
-        for now it does nothing."""
+        """Does nothing yet, and nothing calls it yet. It is where the save of the
+        setup before a lease's first change will go (Design 8): the class will
+        call it before each writing hook, and a family's hook that writes inside a
+        read will call it first."""
 
     def _absent(self, hook: str) -> str:
         flag = _OPTIONAL[hook][0]
@@ -570,8 +570,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @abstractmethod
     def trigger_state(self, ctx: SequenceContext) -> TriggerState:
-        """The trigger state as read; ``"unknown"`` for a reply in none of the known
-        forms (in a wait loop the class reads it with ``poll_trigger_state``)."""
+        """The trigger state as read. On a reply in none of the known forms, return
+        ``"unknown"`` at once, sending nothing more: in a wait loop the class reads
+        it with ``poll_trigger_state``, which treats that as ambiguous I/O."""
 
     @abstractmethod
     def force_trigger(self, ctx: SequenceContext) -> None:
@@ -606,8 +607,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @abstractmethod
     def running(self, ctx: SequenceContext) -> bool | None:
-        """Whether the scope is acquiring; None: not read (in a wait loop the class
-        reads it with ``poll_running``)."""
+        """Whether the scope is acquiring. On a reply in none of the known forms,
+        return None (not read) at once, sending nothing more: in a wait loop the
+        class reads it with ``poll_running``, which treats that as ambiguous
+        I/O."""
 
     @abstractmethod
     def stop_after(self, ctx: SequenceContext) -> StopAfter | None:
@@ -616,8 +619,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         not read."""
 
     def acquisition_counter(self, ctx: SequenceContext) -> int | None:
-        """The acquisition count; None: not read (in a wait loop the class reads it
-        with ``poll_acquisition_counter``). Optional: flag ``acq_counter``."""
+        """The acquisition count. On a reply in none of the known forms, return None
+        (not read) at once, sending nothing more: in a wait loop the class reads it
+        with ``poll_acquisition_counter``, which treats that as ambiguous I/O.
+        Optional: flag ``acq_counter``."""
         raise Unsupported(self._absent("acquisition_counter"))
 
     def record_triggered(self, ctx: SequenceContext) -> bool | None:

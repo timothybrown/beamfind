@@ -832,6 +832,7 @@ def test_raw_waveform_learn_check_and_screen_image_are_checked():
     for args in (
         ("CH1", {}, b"\x00\x01\x02", 2, None),  # not whole points
         ("CH1", {}, b"\x00", 3, None),  # no such width
+        ("CH1", {}, b"\x00", 1.0, None),  # a width is a whole number of bytes
         ("CH1", {}, "codes", 1, None),
         ("CH1", {"BYT_NR": 1}, b"", 1, None),
         ("", {}, b"", 1, None),
@@ -844,6 +845,7 @@ def test_raw_waveform_learn_check_and_screen_image_are_checked():
     for args in (
         (True, "a problem", "body", None),  # passed, yet a problem
         (True, None, None, None),  # passed, with nothing to send
+        (True, None, "", None),  # passed, with an empty setup to send
         (False, None, None, None),  # refused, saying no why
         (False, "why", "body", None),  # refused, with something to send
         (1, None, "body", None),

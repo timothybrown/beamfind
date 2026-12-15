@@ -286,7 +286,7 @@ class RawWaveform:
             raise TypeError(
                 f"RawWaveform.codes are bytes, not {type(self.codes).__name__}"
             )
-        if self.width not in (1, 2) or isinstance(self.width, bool):
+        if type(self.width) is not int or self.width not in (1, 2):
             raise ValueError(f"RawWaveform.width is 1 or 2 bytes, not {self.width!r}")
         if len(self.codes) % self.width:
             raise ValueError(
@@ -316,9 +316,9 @@ class LearnCheck:
     def __post_init__(self) -> None:
         if not isinstance(self.ok, bool):
             raise TypeError(f"LearnCheck.ok is True or False, not {self.ok!r}")
-        if self.ok and (self.problem is not None or not isinstance(self.body, str)):
+        if self.ok and (self.problem is not None or not _word(self.body)):
             raise ValueError(
-                "a LearnCheck that passed has a body to send and no problem"
+                "a LearnCheck that passed has a non-empty body to send and no problem"
             )
         if not self.ok and (not _word(self.problem) or self.body is not None):
             raise ValueError(
