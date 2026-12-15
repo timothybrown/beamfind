@@ -1025,10 +1025,14 @@ async def test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar(
     where the guard can't stop it. So at its first open, which start-up makes, the
     scope unit fails closed: nothing reaches the device, it never connects, a notice
     says why, every call to it but bench_safe's is refused as for a failed attach,
-    and its opener isn't asked again."""
+    and its opener isn't asked again. bench_safe still turns off a live supply
+    output beside it."""
     monkeypatch.setattr("beamfind.app.SysfsUsb", lambda path: None)
     clock = FakeClock()
     sim = SimMSO2000(serial="C000000", clock=clock.monotonic)
+    supply = srv.sim_on(clock)
+    supply.panel_enable("CH1", True)
+    supply.panel_press_output()
     opened: list[str] = []
 
     class Adapts(SimScope):
@@ -1037,10 +1041,34 @@ async def test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar(
             opened.append(kind)
             return foreign_transport(kind, sim, clock)
 
-    app = scope_app(tmp_path, monkeypatch, Adapts, clock)
+    class Supply(Keithley2230):
+        @classmethod
+        def open_transport(cls, unit):
+            return UsbtmcTransport(
+                lambda: SimKernelPort(supply, clock=clock.monotonic, sleep=clock.sleep),
+                cls.stb_mode,
+                clock=clock.monotonic,
+                sleep=clock.sleep,
+            )
+
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers",
+        lambda drivers_dir: {"mini_scope": Adapts, "keithley2230": Supply},
+    )
+    app = App(
+        BenchConfig(
+            units={**srv.example(tmp_path).units, "scope": scope_unit()},
+            state_dir=tmp_path,
+        ),
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
     session = srv.new_session()
     async with srv.running(app, session):
         await srv.settle(app)
+        live_before = supply.live()
         connected = app.workers["scope"].state.connected
         notices = list(app.notices)
         outcomes: list[str] = []
@@ -1057,6 +1085,8 @@ async def test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar(
                 )
             except Exception as e:  # noqa: BLE001 - checked below
                 outcomes.append(f"{type(e).__name__}: {e}")
+        async with srv.connected(app, "2026-07-28", session) as client:
+            safe = await client.call_tool("bench_safe", {})
     class_requests = [e.kind for e in sim.log if e.kind in ("clear", "read_stb")]
     assert class_requests == []
     assert not connected
@@ -1067,6 +1097,10 @@ async def test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar(
     assert refusal in notices
     assert outcomes[0] == f"UnitUnavailable: {refusal}"
     assert outcomes[1] != "ran"
+    assert live_before == {"CH1"}
+    assert not safe.is_error, srv.text(safe)
+    assert supply.master is False
+    assert supply.live() == set()
 
 
 @pytest.mark.anyio
