@@ -1,6 +1,7 @@
 """The scope class's conformance suite (design 13), written once for every family.
 
-``run_conformance(family, make_sim, tmp_path=..., only=...)`` runs the class's
+``run_conformance(family, make_sim, tmp_path=..., only=..., channel_off=...)`` runs
+the class's
 contract against ``family`` driving its own simulator, as the server runs it: a
 real ``InstrumentWorker`` over a ``UsbtmcTransport`` reading blind, around a
 ``SimKernelPort`` and the family's simulated device, all on one fake clock. A
@@ -8,35 +9,50 @@ family's test module runs each check as its own test::
 
     @pytest.mark.parametrize("check", CHECKS)
     async def test_conformance(check, tmp_path):
-        await run_conformance(MyFamily, make_sim, tmp_path=tmp_path, only=check)
+        await run_conformance(
+            MyFamily, make_sim, tmp_path=tmp_path, only=check, channel_off=off
+        )
 
 ``make_sim(clock=..., serial=...)`` builds the family's simulated device on that
 clock, answering ``*IDN?`` with that serial, set up as the family's ``on_connect``
 leaves it (until a family's ``on_connect`` does it itself, ``make_sim`` stands in).
+``channel_off(device, ch)`` turns a channel off at that device's front panel. Run
+without ``only``, a check that skips ends only itself.
+
+A write is a message without ``?`` (SCPI); the checks count writes and queries so.
 
 What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 
 - ``identity``: the simulated scope identifies as one of the family's rows.
-- ``setters_return_the_readback``: each setter writes only the fields given and
-  returns what the getter reads afterwards (the scope rounds).
+- ``setters_return_the_readback``: each setter writes the fields given, one write
+  each and nothing else, and returns what the getter reads afterwards (the scope
+  rounds).
 - ``optional_hooks_follow_their_flags``: an optional hook whose flag says it's
-  absent raises ``Unsupported`` and sends nothing; one whose flag says it's there
+  absent raises ``Unsupported`` having sent nothing; one whose flag says it's there
   answers. The setup hooks and ``screen_image`` are staged for later tasks:
   ``setups`` and ``screen_image`` skip while they still raise ``Unsupported``.
 - ``arm_single_then_running_turns_false``: a Single, forced once the trigger is
   ready where the family needs that, ends: ``running`` turns False, the counter
   (if any) counts it, and ``trigger_state`` reads only ``TriggerState`` values.
+- ``run_and_stop_take_effect``: after ``run`` the scope reads as running, until
+  stopped; after ``stop`` it reads as stopped; ``run`` and ``arm_single`` set
+  ``stop_after``.
 - ``poll_hooks_send_one_query``: ``running``, ``trigger_state`` and
-  ``acquisition_counter`` send one query a call (the worker owns retrying).
+  ``acquisition_counter`` send one query a call and wait for nothing (the worker
+  owns retrying).
 - ``readbacks_never_invent_values``: with every reply but ``*IDN?`` garbled, each
   read-back is "not read" (None, ``"unknown"``), ``channel_on`` and
-  ``probe_ratio_settable`` say no, and the polls still send one query and return.
+  ``probe_ratio_settable`` say no, and the polls still send one query and return
+  at once, without waiting.
 - ``waveform_read_preconditions``: an off channel, a channel the model lacks and a
   width other than 1 or 2 are refused with a ToolError, the unit stays healthy (no
-  query went unanswered), and the next read works.
+  query went unanswered), and the next read works; and a channel turned off at the
+  panel after any message of a read but an on-check is caught by the check before
+  the next query about its record.
 - ``waveform_read_and_to_waveform``: a record of a channel that is on transfers at
   either width and calibrates: as many codes as the preamble's points, a positive
-  step, finite volts.
+  step, finite volts, and the same volts at either width to within one 1-byte
+  level.
 - ``to_waveform_marks_rails_and_sentinels_invalid``: in Sample and in Average, at
   either width, a code at the rails the family states for the record
   (``provenance["rails"]``) or at the type's own is never valid, and a code just
@@ -59,6 +75,7 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from conftest import FakeClock, make_unit_config
 
@@ -99,6 +116,7 @@ CALLABLE_OPTIONAL = (
 )
 
 type MakeSim = Callable[..., SimDevice]
+type ChannelOff = Callable[[SimDevice, str], None]
 
 
 class DeviceTap:
@@ -237,7 +255,9 @@ class ScopeRig:
             **(sim_options or {}),
         )
         self.tap = DeviceTap(self.sim)
-        self.driver = family(self.unit, sleep=self.clock.sleep)
+        # Every wait the driver makes through its own sleep, in seconds.
+        self.driver_sleeps: list[float] = []
+        self.driver = family(self.unit, sleep=self._driver_sleep)
         self.catalog = load_catalog(family.catalog_path())
         self.journal = Journal(journal_dir)
         self.worker = InstrumentWorker(
@@ -255,6 +275,10 @@ class ScopeRig:
             kernel_log=lambda usb_path, since: [],  # never the real journalctl
             wall=self.clock.wall,
         )
+
+    def _driver_sleep(self, seconds: float) -> None:
+        self.driver_sleeps.append(seconds)
+        self.clock.sleep(seconds)
 
     def open_transport(self) -> UsbtmcTransport:
         return UsbtmcTransport(
@@ -320,6 +344,23 @@ class ScopeRig:
             mark = len(self.received)
             value = getattr(self.driver, hook)(ctx, *args)
             return value, self.received[mark:]
+
+        return await self.run(sequence)
+
+    async def writes(self, hook: str, *args: Any) -> tuple[Any, list[str]]:
+        """``hook``'s result and the writes it sent: its messages that aren't
+        queries (SCPI: no ``?``)."""
+        value, sent = await self.counted(hook, *args)
+        return value, [message for message in sent if "?" not in message]
+
+    async def refused(self, hook: str, *args: Any) -> list[str]:
+        """What ``hook`` sent before it raised ``Unsupported``, which it must."""
+
+        def sequence(ctx) -> list[str]:
+            mark = len(self.received)
+            with pytest.raises(Unsupported):
+                getattr(self.driver, hook)(ctx, *args)
+            return self.received[mark:]
 
         return await self.run(sequence)
 
@@ -393,19 +434,22 @@ def channels(rig: ScopeRig) -> list[str]:
 # --- The checks ----------------------------------------------------------------------
 
 
-async def check_identity(family, make_sim, tmp_path) -> None:
+async def check_identity(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         assert rig.health is Health.OK, rig.worker.state.health_reason
         assert rig.row in family.models
 
 
-async def check_setters_return_the_readback(family, make_sim, tmp_path) -> None:
+async def check_setters_return_the_readback(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         ch = channels(rig)[0]
         before = await rig.call("channel_get", ch)
         assert isinstance(before, ChannelSettings)
         # An awkward value, which the scope may round: the read-back is what counts.
-        result = await rig.call("channel_set", ch, ChannelChange(volts_per_div=0.1234))
+        result, writes = await rig.writes(
+            "channel_set", ch, ChannelChange(volts_per_div=0.1234)
+        )
+        _one_write_a_field(writes, 1)
         after = await rig.call("channel_get", ch)
         assert result == after
         assert after.volts_per_div is not None
@@ -413,20 +457,22 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path) -> None:
         unchanged = dataclasses.replace(after, volts_per_div=before.volts_per_div)
         assert unchanged == before, "only the field given is written"
 
-        result = await rig.call(
+        result, writes = await rig.writes(
             "channel_set", ch, ChannelChange(enabled=True, coupling="ac")
         )
+        _one_write_a_field(writes, 2)
         assert result == await rig.call("channel_get", ch)
         assert (result.enabled, result.coupling) == (True, "ac")
 
         before_tb = await rig.call("timebase_get")
         assert isinstance(before_tb, Timebase)
-        result_tb = await rig.call(
+        result_tb, writes = await rig.writes(
             "timebase_set",
             TimebaseChange(
                 seconds_per_div=1e-3, record_length_nominal=rig.row.record_lengths[0]
             ),
         )
+        _one_write_a_field(writes, 2)
         after_tb = await rig.call("timebase_get")
         assert result_tb == after_tb
         assert math.isclose(after_tb.seconds_per_div, 1e-3, rel_tol=1e-6)
@@ -439,9 +485,10 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path) -> None:
 
         before_tr = await rig.call("trigger_get")
         assert isinstance(before_tr, TriggerSettings)
-        result_tr = await rig.call(
+        result_tr, writes = await rig.writes(
             "trigger_set", TriggerChange(mode="normal", slope="falling")
         )
+        _one_write_a_field(writes, 2)
         after_tr = await rig.call("trigger_get")
         assert result_tr == after_tr
         assert (after_tr.mode, after_tr.slope) == ("normal", "falling")
@@ -451,9 +498,10 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path) -> None:
         )
 
         averages = family.capabilities.average_counts[0]
-        result_acq = await rig.call(
+        result_acq, writes = await rig.writes(
             "acquisition_set", AcquisitionChange(mode="average", averages=averages)
         )
+        _one_write_a_field(writes, 2)
         after_acq = await rig.call("acquisition_get")
         assert isinstance(after_acq, AcquisitionSettings)
         assert (result_acq.mode, result_acq.averages) == (
@@ -463,27 +511,37 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path) -> None:
         assert (after_acq.mode, after_acq.averages) == ("average", averages)
 
 
-async def check_optional_hooks_follow_their_flags(family, make_sim, tmp_path) -> None:
+def _one_write_a_field(writes: list[str], fields: int) -> None:
+    """A setter writes the fields it was given, one write each, and nothing else,
+    even a write that would leave a setting as it was."""
+    assert len(writes) == fields, (
+        f"{fields} field(s) given, but the setter wrote {writes}"
+    )
+
+
+async def check_optional_hooks_follow_their_flags(
+    family, make_sim, tmp_path, **_
+) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         for hook in CALLABLE_OPTIONAL:
             if family.supports(hook):
                 await rig.counted(hook)  # answers, raising nothing
             else:
-                with pytest.raises(Unsupported):
-                    await rig.call(hook)
+                sent = await rig.refused(hook)
+                assert sent == [], f"{hook} is absent, but sent {sent} first"
                 assert rig.health is Health.OK
         absent = [hook for hook in STAGED if not family.supports(hook)]
         for hook in absent:
-            with pytest.raises(Unsupported):
-                if hook == "learn_check":
+            if hook == "learn_check":
+                with pytest.raises(Unsupported):
                     rig.driver.learn_check("text")
-                elif hook == "setup_send":
-                    await rig.call(hook, "body")
-                else:
-                    await rig.call(hook)
+                continue
+            args = ("body",) if hook == "setup_send" else ()
+            sent = await rig.refused(hook, *args)
+            assert sent == [], f"{hook} is absent, but sent {sent} first"
 
 
-async def check_setups(family, make_sim, tmp_path) -> None:
+async def check_setups(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         if not family.supports("setup_text"):
             with pytest.raises(Unsupported):
@@ -497,7 +555,7 @@ async def check_setups(family, make_sim, tmp_path) -> None:
         assert check.ok, check.problem
 
 
-async def check_screen_image(family, make_sim, tmp_path) -> None:
+async def check_screen_image(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         if not family.supports("screen_image"):
             with pytest.raises(Unsupported):
@@ -510,7 +568,9 @@ async def check_screen_image(family, make_sim, tmp_path) -> None:
         assert image.png
 
 
-async def check_arm_single_then_running_turns_false(family, make_sim, tmp_path) -> None:
+async def check_arm_single_then_running_turns_false(
+    family, make_sim, tmp_path, **_
+) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         clock = rig.clock
 
@@ -547,18 +607,41 @@ async def check_arm_single_then_running_turns_false(family, make_sim, tmp_path) 
             assert counted is not None and counted >= 1
 
 
-async def check_poll_hooks_send_one_query(family, make_sim, tmp_path) -> None:
+async def check_run_and_stop_take_effect(family, make_sim, tmp_path, **_) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        await rig.call("stop")
+        assert await rig.call("running") is False, "stopped, but reads as running"
+        await rig.call("run")
+        assert await rig.call("running") is True, "run, but reads as stopped"
+        assert await rig.call("stop_after") == "runstop"
+        await rig.call("stop")
+        assert await rig.call("running") is False, "stopped, but reads as running"
+        await rig.call("arm_single")
+        assert await rig.call("stop_after") == "sequence"
+        await rig.call("stop")
+        assert await rig.call("running") is False, "stopped, but reads as running"
+
+
+async def check_poll_hooks_send_one_query(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         polls = ["running", "trigger_state"]
         if family.supports("acquisition_counter"):
             polls.append("acquisition_counter")
         for hook in polls:
-            value, sent = await rig.counted(hook)
+            value, sent, waits = await _poll(rig, hook)
             assert len(sent) == 1, (hook, sent)
+            assert waits == [], f"{hook} waited {waits}"
             assert value is not None and value != "unknown", (hook, value)
 
 
-async def check_readbacks_never_invent_values(family, make_sim, tmp_path) -> None:
+async def _poll(rig: ScopeRig, hook: str) -> tuple[Any, list[str], list[float]]:
+    """A poll hook's value, the messages it sent and the waits it made."""
+    mark = len(rig.driver_sleeps)
+    value, sent = await rig.counted(hook)
+    return value, sent, rig.driver_sleeps[mark:]
+
+
+async def check_readbacks_never_invent_values(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         ch = channels(rig)[0]
         with garbled(rig.tap):
@@ -574,13 +657,18 @@ async def check_readbacks_never_invent_values(family, make_sim, tmp_path) -> Non
             if family.supports("acquisition_counter"):
                 polls["acquisition_counter"] = None
             for hook, unread in polls.items():
-                value, sent = await rig.counted(hook)
+                # One query, and back at once: no retry, no wait (the class's
+                # poll_* wrappers treat the unknown as ambiguous I/O).
+                value, sent, waits = await _poll(rig, hook)
                 assert value == unread, (hook, value)
                 assert len(sent) == 1, (hook, sent)
+                assert waits == [], f"{hook} waited {waits} on an unknown reply"
         assert rig.health is Health.OK
 
 
-async def check_waveform_read_preconditions(family, make_sim, tmp_path) -> None:
+async def check_waveform_read_preconditions(
+    family, make_sim, tmp_path, *, channel_off: ChannelOff, **_
+) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         names = channels(rig)
         ch = names[0]
@@ -597,6 +685,52 @@ async def check_waveform_read_preconditions(family, make_sim, tmp_path) -> None:
             await rig.call("waveform_read", ch, width=3)
         assert rig.health is Health.OK
         assert await rig.call("channel_get", ch) != ChannelSettings()
+        await _check_the_channel_going_off(rig, ch, channel_off)
+
+
+async def _check_the_channel_going_off(
+    rig: ScopeRig, ch: str, channel_off: ChannelOff
+) -> None:
+    """The panel stays live, so the channel can go off at any moment during a
+    transfer, and a query about an off channel's record can go unanswered. So the
+    family checks the channel (as ``channel_on`` does) again before each such
+    query. For each message of a whole read but the on-checks and the transfer
+    itself, the channel goes off at the panel just after it: the read must be
+    refused with a ToolError and the unit stay healthy. (Off just after an
+    on-check is the race no check can close; the class recovers its hang.)"""
+    _, on_check = await rig.counted("channel_on", ch)
+    await _a_record(rig, ch)
+    mark = len(rig.received)
+    await rig.call("waveform_read", ch, width=1)
+    sent = rig.received[mark:]
+    for k, message in enumerate(sent[:-1]):
+        if message in on_check:
+            continue
+        await _a_record(rig, ch)
+        start = len(rig.received)
+
+        def after(text: str, k: int = k, start: int = start) -> None:
+            if len(rig.received) - start - 1 == k:
+                channel_off(rig.sim, ch)
+
+        rig.tap.after = after
+        try:
+            await rig.call("waveform_read", ch, width=1)
+        except ToolError:
+            pass
+        except Exception as e:  # any other end is the failure
+            raise AssertionError(
+                f"{ch} went off after {message!r}; the read ended in {e!r}"
+            ) from e
+        else:
+            raise AssertionError(f"{ch} went off after {message!r}, yet it was read")
+        finally:
+            rig.tap.after = None
+        assert rig.health is Health.OK, (
+            f"{ch} went off after {message!r}, and the next query about its record"
+            f" went unanswered: no check of the channel came before it"
+            f" ({rig.received[start:]})"
+        )
 
 
 async def _a_record(rig: ScopeRig, ch: str) -> None:
@@ -620,10 +754,11 @@ async def _a_record(rig: ScopeRig, ch: str) -> None:
     assert await rig.run(single) is False
 
 
-async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path) -> None:
+async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         ch = channels(rig)[0]
         await _a_record(rig, ch)
+        read = {}
         for width in (1, 2):
             raw = await rig.call("waveform_read", ch, width=width)
             assert isinstance(raw, RawWaveform)
@@ -634,14 +769,24 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path) -> Non
             assert wf.codes.shape[0] == len(raw.codes) // width
             assert wf.dt > 0
             assert wf.codes.dtype.itemsize == width
-            import numpy as np
-
             assert np.isfinite(wf.volts()).all()
+            read[width] = wf
         assert rig.health is Health.OK
+        # The same record at either width: the same volts, to within one level of
+        # the 1-byte codes (a 2-byte decode in the wrong byte order is far off).
+        one, two = read[1], read[2]
+        assert np.ptp(one.codes) > 0, "the record is flat, so this proves nothing"
+        assert one.codes.shape == two.codes.shape
+        valid = one.valid & two.valid
+        gap = np.abs(one.volts() - two.volts())[valid]
+        assert gap.size and gap.max() <= abs(one.y_mult), (
+            f"the 2-byte record's volts differ from the 1-byte one's by up to"
+            f" {gap.max()} V; one 1-byte level is {abs(one.y_mult)} V"
+        )
 
 
 async def check_to_waveform_marks_rails_and_sentinels_invalid(
-    family, make_sim, tmp_path
+    family, make_sim, tmp_path, **_
 ) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         ch = channels(rig)[0]
@@ -705,7 +850,7 @@ def _is_number(text: str) -> bool:
     return True
 
 
-async def check_outputs_inventory(family, make_sim, tmp_path) -> None:
+async def check_outputs_inventory(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         mark = len(rig.received)
         outputs = rig.driver.outputs_inventory()
@@ -721,6 +866,7 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "setups": check_setups,
     "screen_image": check_screen_image,
     "arm_single_then_running_turns_false": check_arm_single_then_running_turns_false,
+    "run_and_stop_take_effect": check_run_and_stop_take_effect,
     "poll_hooks_send_one_query": check_poll_hooks_send_one_query,
     "readbacks_never_invent_values": check_readbacks_never_invent_values,
     "waveform_read_preconditions": check_waveform_read_preconditions,
@@ -738,18 +884,20 @@ async def run_conformance(
     *,
     tmp_path: Path,
     only: str | None = None,
+    channel_off: ChannelOff,
 ) -> None:
     """Run the class's checks (``CHECKS``), or only the one named, against
-    ``family`` on the devices ``make_sim`` builds. Each check's state stays under
-    ``tmp_path``. A check that skips (a staged hook) ends only itself: the rest
-    still run, and the skips are reported together once they have."""
+    ``family`` on the devices ``make_sim`` builds; ``channel_off(device, ch)``
+    turns a channel off at the simulated device's front panel. Each check's state
+    stays under ``tmp_path``. A check that skips (a staged hook) ends only itself:
+    the rest still run, and the skips are reported together once they have."""
     if only is not None:
-        await CHECKS[only](family, make_sim, tmp_path)
+        await CHECKS[only](family, make_sim, tmp_path, channel_off=channel_off)
         return
     skipped = []
     for name in list(CHECKS):
         try:
-            await CHECKS[name](family, make_sim, tmp_path)
+            await CHECKS[name](family, make_sim, tmp_path, channel_off=channel_off)
         except pytest.skip.Exception as e:
             skipped.append(f"{name}: {e.msg}")
     if skipped:

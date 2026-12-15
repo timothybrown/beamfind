@@ -26,13 +26,18 @@ def make_sim(*, clock, serial, **options):
     return sim
 
 
+def channel_off(sim, ch: str) -> None:
+    """Turn ``ch`` off at the simulated scope's front panel."""
+    sim.turn(f"SELect:{ch}", "OFF")
+
+
 async def test_a_staged_skip_ends_only_its_own_check(tmp_path, monkeypatch):
     # Run without only=, a check that skips (a staged hook) mustn't keep the
     # checks after it from running; the skip is reported once all have run.
     ran = []
 
     def stand_in(name):
-        async def check(family, make_sim, tmp_path):
+        async def check(family, make_sim, tmp_path, **_):
             ran.append(name)
             if name == "setups":
                 pytest.skip("staged")
@@ -42,5 +47,114 @@ async def test_a_staged_skip_ends_only_its_own_check(tmp_path, monkeypatch):
     for name in list(CHECKS):
         monkeypatch.setitem(CHECKS, name, stand_in(name))
     with pytest.raises(pytest.skip.Exception, match="setups: staged"):
-        await run_conformance(TekMSO2000Family, make_sim, tmp_path=tmp_path)
+        await run_conformance(
+            TekMSO2000Family, make_sim, tmp_path=tmp_path, channel_off=channel_off
+        )
     assert ran == list(CHECKS)
+
+
+# --- Families each broken in one way, and the check that must fail them ------------
+
+
+class ExtraSetterWrite(TekMSO2000Family):
+    """Rewrites the coupling, unasked, with its own value, so the settings end up
+    as asked; the write is still one the change didn't give."""
+
+    def channel_set(self, ctx, ch, change):
+        if change.volts_per_div is not None:
+            n = self._channel(ctx, ch)
+            coupling = ctx.query("channel.coupling", {"x": n}).strip()
+            ctx.send("channel.coupling", {"x": n, "coupling": coupling})
+        return super().channel_set(ctx, ch, change)
+
+
+class NoSelectRecheck(TekMSO2000Family):
+    """Checks the channel once, at the start, and never again."""
+
+    def _still_on(self, ctx, ch, n, before):
+        pass
+
+
+class SwappedBytes(TekMSO2000Family):
+    """Decodes 2-byte codes least significant byte first."""
+
+    def to_waveform(self, raw):
+        import dataclasses
+
+        import numpy as np
+
+        wf = super().to_waveform(raw)
+        if raw.width != 2:
+            return wf
+        return dataclasses.replace(wf, codes=np.frombuffer(raw.codes, dtype="<i2"))
+
+
+class WaitingPoll(TekMSO2000Family):
+    """Waits a little and asks again when the trigger state reads as unknown."""
+
+    def trigger_state(self, ctx):
+        state = super().trigger_state(ctx)
+        if state == "unknown":
+            self.sleep(0.25)
+            state = super().trigger_state(ctx)
+        return state
+
+
+class SleepingPoll(TekMSO2000Family):
+    """Waits after an unknown run state, without asking again."""
+
+    def running(self, ctx):
+        value = super().running(ctx)
+        if value is None:
+            self.sleep(0.25)
+        return value
+
+
+class NoRunStop(TekMSO2000Family):
+    """Run and Stop send nothing."""
+
+    def run(self, ctx):
+        pass
+
+    def stop(self, ctx):
+        pass
+
+
+class AbsentHookAsks(TekMSO2000Family):
+    """An absent optional hook that queries the scope before raising Unsupported."""
+
+    def record_triggered(self, ctx):
+        ctx.query("acquire.state")
+        return super().record_triggered(ctx)
+
+
+@pytest.mark.parametrize(
+    ("family", "check"),
+    [
+        (ExtraSetterWrite, "setters_return_the_readback"),
+        (NoSelectRecheck, "waveform_read_preconditions"),
+        (SwappedBytes, "waveform_read_and_to_waveform"),
+        (WaitingPoll, "readbacks_never_invent_values"),
+        (SleepingPoll, "readbacks_never_invent_values"),
+        (NoRunStop, "run_and_stop_take_effect"),
+        (AbsentHookAsks, "optional_hooks_follow_their_flags"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else value.__name__,
+)
+async def test_the_check_fails_a_family_that_breaks_it(tmp_path, family, check):
+    with pytest.raises(AssertionError):
+        await run_conformance(
+            family, make_sim, tmp_path=tmp_path, only=check, channel_off=channel_off
+        )
+
+
+@pytest.mark.parametrize("check", list(CHECKS))
+async def test_the_sound_family_passes_every_check(tmp_path, check):
+    # The control: the same checks pass the family as it is.
+    await run_conformance(
+        TekMSO2000Family,
+        make_sim,
+        tmp_path=tmp_path,
+        only=check,
+        channel_off=channel_off,
+    )

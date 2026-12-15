@@ -55,6 +55,11 @@ def make_sim(*, clock, serial, model="MSO2024B", firmware="v1.56", **options):
     return sim
 
 
+def channel_off(sim, ch: str) -> None:
+    """Turn ``ch`` off at the simulated scope's front panel."""
+    sim.turn(f"SELect:{ch}", "OFF")
+
+
 def rig(tmp_path, **options):
     return scope_rig(FAMILY, make_sim, tmp_path, **options)
 
@@ -71,7 +76,9 @@ def waveform_queries(messages: list[str]) -> list[str]:
 
 @pytest.mark.parametrize("check", list(CHECKS))
 async def test_conformance(check, tmp_path):
-    await run_conformance(FAMILY, make_sim, tmp_path=tmp_path, only=check)
+    await run_conformance(
+        FAMILY, make_sim, tmp_path=tmp_path, only=check, channel_off=channel_off
+    )
 
 
 # --- The model table and identity ------------------------------------------------------
