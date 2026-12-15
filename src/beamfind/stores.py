@@ -151,7 +151,9 @@ def _trash_directory(root: Path) -> Path:
 
 
 def clean_trash(root: Path) -> None:
-    """Finish deleting records retired by an interrupted prune at startup."""
+    """Finish deleting records an interrupted prune retired into trash.
+
+    Files and symlinks in the trash are left alone."""
     trash = _trash_directory(root)
     try:
         paths = list(trash.iterdir())

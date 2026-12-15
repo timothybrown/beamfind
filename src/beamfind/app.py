@@ -18,15 +18,15 @@ App is built once, before the first is accepted (Design 5.1).
   with None there are no drop-ins.
 - **start()** creates the state directory, the journal and the lease manager, reads
   the journal's incomplete intents (for bench_status), and opens the capture store.
-  Opening the store clears abandoned stages. Capture retention clears trash and
-  prunes in a daemon thread that can finish independently of startup and shutdown.
-  Capture store failures become notices in bench_status. Start-up builds the workers,
-  lends each driver its services (``Driver.attach``: the leases, the stimulus stamps,
-  the wall clock, the state directory and its worker's background schedule), starts the
-  workers, freezes the registry and queues each worker's initialization. It never
-  waits for a device, so the tool list answers while units initialize. A unit
-  without outputs whose driver couldn't attach takes no call but bench_safe's
-  (``unattached``).
+  Opening the store clears abandoned stages and the leftovers of an interrupted
+  prune; start-up prunes nothing, since the capture path prunes before each
+  capture. A store that can't open becomes a notice in bench_status. Start-up
+  builds the workers, lends each driver its services (``Driver.attach``: the
+  leases, the stimulus stamps, the wall clock, the state directory and its
+  worker's background schedule), starts the workers, freezes the registry and
+  queues each worker's initialization. It never waits for a device, so the tool
+  list answers while units initialize. A unit without outputs whose driver
+  couldn't attach takes no call but bench_safe's (``unattached``).
 - **A scope unit's transport** sends no USBTMC class control request: every
   transport its worker opens, its driver's own ``open_transport``'s included, is
   wrapped in ``NoClassRequests`` (Global Constraints: a clear sent while the
@@ -82,7 +82,6 @@ App is built once, before the first is accepted (Design 5.1).
   writes need bench_reclaim.
 """
 
-import asyncio
 import hashlib
 import logging
 import math
@@ -215,7 +214,8 @@ class App:
         self.journal: Journal | None = None
         self.leases: LeaseManager | None = None
         self.capture_store: CaptureStore | None = None
-        # bench_safe's audit writes need the default thread permits.
+        # Capture reads take these permits, so bench_safe's audit writes keep the
+        # default thread permits.
         self.capture_read_limiter = anyio.CapacityLimiter(4)
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
@@ -326,40 +326,6 @@ class App:
             with anyio.CancelScope(shield=True):
                 await self.stop(0.0)
             raise
-        if self.capture_store is not None:
-            self._start_capture_retention(self.capture_store)
-
-    def _start_capture_retention(self, store: CaptureStore) -> None:
-        loop = asyncio.get_running_loop()
-        limiter = self.capture_read_limiter
-
-        def retain() -> None:
-            try:
-                store.prune()
-            except Exception as error:
-                self.notices.append(
-                    f"couldn't prune the capture store at start: {error}"
-                )
-                log.exception("couldn't prune the capture store at start")
-            finally:
-                try:
-                    loop.call_soon_threadsafe(limiter.release_on_behalf_of, worker)
-                except RuntimeError:
-                    if not loop.is_closed():
-                        raise
-
-        # Like the instrument worker threads, this thread can outlive a drain.
-        worker = threading.Thread(target=retain, name="capture-retention", daemon=True)
-        try:
-            limiter.acquire_on_behalf_of_nowait(worker)
-            try:
-                worker.start()
-            except Exception:
-                limiter.release_on_behalf_of(worker)
-                raise
-        except Exception as error:
-            self.notices.append(f"couldn't start capture retention: {error}")
-            log.exception("couldn't start capture retention")
 
     def _open_state(self) -> None:
         """Open the journal, leases and captures, and read incomplete intents off

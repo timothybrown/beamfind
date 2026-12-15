@@ -3,10 +3,12 @@
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
 from contextlib import ExitStack
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -277,7 +279,7 @@ def test_prune_ignores_over_budget_backups_and_expired_kept_copies(tmp_path):
     assert backup.is_dir()
 
 
-def test_interrupted_prune_hides_record_and_next_prune_cleans_trash(
+def test_interrupted_prune_hides_record_and_reopening_cleans_trash(
     tmp_path, monkeypatch
 ):
     clock = FakeClock()
@@ -300,10 +302,103 @@ def test_interrupted_prune_hides_record_and_next_prune_cleans_trash(
     [leftover] = (root / ".trash").iterdir()
     assert (leftover / "manifest.json").is_file()
 
+    # Opening the store finishes the deletion, as the next prune would.
+    stray = root / ".trash" / "stray-file"
+    stray.write_bytes(b"\x01")
+    target = tmp_path / "outside"
+    target.mkdir()
+    (target / "kept").write_bytes(b"\x01")
+    link = root / ".trash" / "link"
+    link.symlink_to(target)
     reopened = CaptureStore(root, clock=clock.wall)
+    assert not leftover.exists()
     assert reopened.list() == []
     assert reopened.prune() == []
+    assert stray.is_file()
+    assert link.is_symlink()
+    assert (target / "kept").is_file()
+
+
+def test_next_prune_cleans_trash_without_reopening(tmp_path):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+    leftover = root / ".trash" / "interrupted"
+    leftover.mkdir(parents=True)
+    (leftover / "CH1.bin").write_bytes(b"\x01")
+    assert store.prune() == []
     assert not leftover.exists()
+
+
+def test_open_refuses_a_symlinked_trash(tmp_path):
+    root = tmp_path / "captures"
+    root.mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    (root / ".trash").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(CaptureRefused, match="trash"):
+        CaptureStore(root, clock=FakeClock().wall)
+
+
+def test_prune_retires_expired_and_over_budget_captures_and_logs_each(tmp_path, caplog):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+
+    def save():
+        with store.stage() as stage:
+            add_channel(stage)
+            return publish(stage, clock)
+
+    expired = save()
+    clock.sleep(7 * 86400 + 1)
+    oversized = save()
+    # Prune counts every byte in a record. A sparse file exercises the default
+    # budget while keeping the saved waveform readable.
+    with (root / oversized.id / "padding").open("wb") as file:
+        file.truncate(2 * 1024**3 + 1)
+    clock.sleep(1)
+    kept = save()
+    with caplog.at_level(logging.INFO, logger="beamfind.stores"):
+        assert store.prune() == [expired.id, oversized.id]
+    assert store.list() == [kept]
+    assert list((root / ".trash").iterdir()) == []
+    for removed in (expired, oversized):
+        assert not (root / removed.id).exists()
+        assert removed.id in caplog.text
+
+
+def test_prune_logs_a_retired_capture_when_a_later_rename_fails(
+    tmp_path, monkeypatch, caplog
+):
+    clock = FakeClock()
+    root = tmp_path / "captures"
+    store = CaptureStore(root, clock=clock.wall)
+
+    def save():
+        with store.stage() as stage:
+            add_channel(stage)
+            return publish(stage, clock)
+
+    first = save()
+    clock.sleep(1)
+    second = save()
+    clock.sleep(8 * 86400)
+    rename = Path.rename
+
+    def fail_second_retirement(source, destination):
+        if source == root / second.id:
+            raise OSError(errno.EIO, "injected failure for the second capture")
+        return rename(source, destination)
+
+    monkeypatch.setattr(Path, "rename", fail_second_retirement)
+    with (
+        caplog.at_level(logging.INFO, logger="beamfind.stores"),
+        pytest.raises(OSError, match="injected failure"),
+    ):
+        store.prune()
+    assert first.id in caplog.text
+    assert second.id not in caplog.text
+    assert store.list() == [second]
 
 
 def test_load_detects_a_corrupt_file(tmp_path):

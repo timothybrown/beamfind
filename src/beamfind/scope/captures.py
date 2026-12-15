@@ -161,6 +161,10 @@ class CaptureStaging:
 class CaptureStore:
     """Published captures and their retention policy, shared by the app's threads.
 
+    Opening the store clears abandoned stages and finishes deleting what an
+    interrupted prune left in ``.trash``. It prunes nothing: the capture path
+    (Task 21) calls ``prune`` before ``check_space``, on the capture limiter.
+
     The pin callback runs under the store lock. It must avoid locks that a
     thread calling publish or prune might hold.
     """
@@ -194,6 +198,10 @@ class CaptureStore:
         for child in staging.iterdir():
             if not child.is_symlink() and child.is_dir():
                 shutil.rmtree(child)
+        try:
+            clean_trash(root)
+        except StoreRefused as error:
+            raise CaptureRefused(str(error)) from error
 
     def check_space(self, expected_bytes: int) -> None:
         try:
@@ -300,6 +308,14 @@ class CaptureStore:
             return numpy.frombuffer(data, dtype=dtype)
 
     def prune(self) -> list[str]:
+        """Retire expired captures, then the oldest until the total fits the
+        budget, skipping any open or pinned; return the retired IDs.
+
+        Only capture-ID folders count or go. Each is renamed into ``.trash``
+        under the store lock, logged, synced and deleted. Calls are serialised.
+        The capture path (Task 21) calls this before ``check_space``, on the
+        capture limiter, never on an instrument worker or the event loop.
+        """
         with self._prune_lock:
             clean_trash(self.root)
             with self._lock:

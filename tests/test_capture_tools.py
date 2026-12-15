@@ -1,10 +1,8 @@
 """Read saved scope captures through the in-process MCP server."""
 
 import builtins
-import errno
 import importlib
 import json
-import logging
 import shutil
 import sys
 import threading
@@ -14,10 +12,9 @@ import numpy as np
 import pytest
 from conftest import FakeClock
 from mcp import Client
-from test_bench_tools import panel_on, turn_on_ch1
+from test_bench_tools import turn_on_ch1
 from test_server import connected, example, new_session, running, sim_on, text, wait_for
 
-from beamfind import daemon, stores
 from beamfind.app import App, SessionInfo
 from beamfind.config import BenchConfig
 from beamfind.scope.captures import CaptureStore
@@ -198,187 +195,37 @@ async def test_default_window_on_full_length_channel_stays_under_30000_character
     assert raw.structured_content["times_s"] == [time_s]
 
 
-@pytest.mark.parametrize("phase", ["retirement", "trash cleanup"])
-async def test_stalled_startup_retention_allows_emergency_reply_and_shutdown(
-    tmp_path, monkeypatch, caplog, phase
-):
+async def test_app_start_keeps_expired_captures_and_clears_leftovers(tmp_path):
     clock = FakeClock()
     root = tmp_path / "captures"
     store = CaptureStore(root, clock=clock.wall)
-    record = save(store, clock, np.array([2, 4], dtype=np.int8))
-    clock.sleep(8 * 86400)
-    trash = root / ".trash"
-    if phase == "trash cleanup":
-        leftover = trash / "interrupted"
-        leftover.mkdir(parents=True)
-        (leftover / "CH1.bin").write_bytes(b"\x01")
-    sim = sim_on(clock)
-    panel_on(sim, "CH1")
-    assert sim.live() == {"CH1"}
-    app = App(
-        example(tmp_path),
-        simulate=True,
-        sims={"supply": sim},
-        monotonic=clock.monotonic,
-        wall=clock.wall,
-        sleep=clock.sleep,
-    )
-
-    syncing = threading.Event()
-    release_sync = threading.Event()
-    sync = stores._sync_directory
-
-    def stall_sync(path):
-        if (
-            path == root
-            and not syncing.is_set()
-            and (phase == "trash cleanup" or not (root / record.id).exists())
-        ):
-            syncing.set()
-            assert release_sync.wait(5), "the test did not release directory sync"
-        sync(path)
-
-    stop = anyio.Event()
-    answered = anyio.Event()
-    stopped = anyio.Event()
-
-    async def serve_in_process(listener, serving_app, server, control_answer):
-        assert serving_app is app
-        token = current_session.set(new_session())
-        try:
-            async with Client(server, mode="legacy") as client:
-                result = await client.call_tool("bench_safe", {})
-                assert not result.is_error, text(result)
-                assert result.structured_content["all_off"] is True
-                listed = await client.call_tool("capture_list", {})
-                assert not listed.is_error, text(listed)
-                answered.set()
-        finally:
-            current_session.reset(token)
-        await anyio.sleep_forever()
-
-    async def run_daemon():
-        assert (
-            await daemon.serve_until_stopped(app, None, 10, stop, release="test")
-            == daemon.EXIT_OK
-        )
-        stopped.set()
-
-    monkeypatch.setattr(stores, "_sync_directory", stall_sync)
-    monkeypatch.setattr(daemon, "serve", serve_in_process)
-    limiter = anyio.to_thread.current_default_thread_limiter()
-    original_tokens = limiter.total_tokens
-    limiter.total_tokens = 1
-    try:
-        with caplog.at_level(logging.INFO):
-            async with anyio.create_task_group() as group:
-                group.start_soon(run_daemon)
-                try:
-                    await wait_for(syncing.is_set, timeout=3)
-                    with anyio.move_on_after(0.5):
-                        await answered.wait()
-                    replied_while_stalled = answered.is_set()
-                    live_while_stalled = sim.live()
-                    stop.set()
-                    with anyio.move_on_after(0.5):
-                        await stopped.wait()
-                    stopped_while_stalled = stopped.is_set()
-                finally:
-                    release_sync.set()
-                    stop.set()
-            await wait_for(
-                lambda: not (root / record.id).exists() and not list(trash.iterdir()),
-                timeout=3,
-            )
-    finally:
-        limiter.total_tokens = original_tokens
-    assert not live_while_stalled and replied_while_stalled, (
-        "bench_safe waited for retention"
-    )
-    assert stopped_while_stalled, "the App waited for retention at shutdown"
-    assert record.id in caplog.text
-
-
-async def test_startup_logs_a_retired_capture_when_a_later_rename_fails(
-    tmp_path, monkeypatch, caplog
-):
-    clock = FakeClock()
-    root = tmp_path / "captures"
-    store = CaptureStore(root, clock=clock.wall)
-    codes = np.array([2, 4], dtype=np.int8)
-    first = save(store, clock, codes)
-    clock.sleep(1)
-    second = save(store, clock, codes)
-    clock.sleep(8 * 86400)
-    rename = stores.os.rename
-
-    def fail_second_retirement(source, destination):
-        if source == root / second.id:
-            raise OSError(errno.EIO, "injected failure for the second capture")
-        rename(source, destination)
-
-    monkeypatch.setattr(stores.os, "rename", fail_second_retirement)
-    app = App(BenchConfig(units={}, state_dir=tmp_path), wall=clock.wall)
-    with caplog.at_level(logging.INFO):
-        async with running(app):
-            await wait_for(
-                lambda: any("couldn't prune" in note for note in app.notices)
-            )
-            assert [item.id for item in app.capture_store.list()] == [second.id]
-    assert first.id in caplog.text
-
-
-async def test_app_start_prunes_expired_and_over_budget_captures_and_cleans_staging(
-    tmp_path, caplog
-):
-    clock = FakeClock()
-    root = tmp_path / "captures"
-    store = CaptureStore(root, clock=clock.wall)
-    codes = np.array([2, 4], dtype=np.int8)
-    expired = save(store, clock, codes)
-    clock.sleep(7 * 86400 + 1)
-    oversized = save(store, clock, codes)
-    # Retention counts all bytes in a record. A sparse file exercises the default
-    # budget while keeping the saved waveform readable.
-    with (root / oversized.id / "padding").open("wb") as file:
+    expired = save(store, clock, np.array([2, 4], dtype=np.int8))
+    # Past both the default age and the default budget. A sparse file keeps the
+    # saved waveform readable.
+    with (root / expired.id / "padding").open("wb") as file:
         file.truncate(2 * 1024**3 + 1)
-    clock.sleep(1)
-    kept = save(store, clock, codes)
+    clock.sleep(8 * 86400)
     abandoned = root / ".staging" / "c-20261214-000000-abcd"
     abandoned.mkdir()
     (abandoned / "CH1.bin").write_bytes(b"\x01")
+    retired = root / ".trash" / "interrupted"
+    retired.mkdir(parents=True)
+    (retired / "CH1.bin").write_bytes(b"\x01")
 
     app = App(BenchConfig(units={}, state_dir=tmp_path), wall=clock.wall)
-    with caplog.at_level(logging.INFO, logger="beamfind.stores"):
-        async with running(app):
-            assert not abandoned.exists()
-            await wait_for(
-                lambda: (
-                    not (root / expired.id).exists()
-                    and not (root / oversized.id).exists()
-                    and not list((root / ".trash").iterdir())
-                )
-            )
-            assert [record.id for record in app.capture_store.list()] == [kept.id]
-    for removed in (expired, oversized):
-        assert not (root / removed.id).exists()
-        assert removed.id in caplog.text
+    async with running(app):
+        assert not abandoned.exists()
+        assert not retired.exists()
+        # Give a prune running beside start-up, if there were one, time to act.
+        await anyio.sleep(0.2)
+        assert [record.id for record in app.capture_store.list()] == [expired.id]
+    assert (root / expired.id).is_dir()
 
 
-@pytest.mark.parametrize("failure", ["open", "prune"])
-async def test_capture_store_startup_failure_leaves_bench_safe_available(
-    tmp_path, monkeypatch, failure
-):
+async def test_capture_store_startup_failure_leaves_bench_safe_available(tmp_path):
     clock = FakeClock()
     sim = sim_on(clock)
-    if failure == "open":
-        (tmp_path / "captures").touch()
-    else:
-
-        def refuse_prune(self):
-            raise OSError("injected prune failure")
-
-        monkeypatch.setattr(CaptureStore, "prune", refuse_prune)
+    (tmp_path / "captures").touch()
     app = App(
         example(tmp_path),
         simulate=True,
@@ -389,25 +236,13 @@ async def test_capture_store_startup_failure_leaves_bench_safe_available(
     )
     session = new_session()
     async with running(app, session), connected(app, "legacy", session) as client:
-        if failure == "prune":
-            await wait_for(
-                lambda: any("injected prune failure" in note for note in app.notices)
-            )
         status = await client.call_tool("bench_status", {})
         assert not status.is_error, text(status)
         notices = status.structured_content["notices"]
-        if failure == "open":
-            assert any(
-                "couldn't open the capture store" in notice for notice in notices
-            )
-        else:
-            assert any("injected prune failure" in notice for notice in notices)
+        assert any("couldn't open the capture store" in notice for notice in notices)
         listed = await client.call_tool("capture_list", {})
-        if failure == "open":
-            assert listed.is_error
-            assert "unavailable" in text(listed)
-        else:
-            assert not listed.is_error, text(listed)
+        assert listed.is_error
+        assert "unavailable" in text(listed)
 
         await turn_on_ch1(client)
         assert sim.live() == {"CH1"}
