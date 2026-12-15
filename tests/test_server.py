@@ -716,7 +716,7 @@ def test_instructions_cover_the_working_rules():
         "bench_arm, itself approved in that prompt",
         "bench_armed_call runs an energizing tool in it",
         "Approval never comes from the chat",
-        "don't treat the user's words as approval, or ask them to type it",
+        "don't treat the user's words as approval, and don't ask them to type it",
         # bench_safe.
         "bench_safe turns every output on the bench off at once, without asking",
         "whenever something looks wrong",
@@ -726,11 +726,13 @@ def test_instructions_cover_the_working_rules():
         # Reserve.
         "Reserve before multi-step work",
         "no other session changes them between your calls",
+        "bench_release gives them back when you're done",
         # Confirm a stimulus.
         "Start a stimulus and confirm it",
         "before capturing or measuring",
         # Direct commands.
-        "command_search before command_query or command_set",
+        # Every direct command, command_live's too (Task 13b's fix round 3).
+        "Direct commands: command_search before sending one.",
         "Internal and refused forms are never sent; the reason names the tool",
     ):
         assert words in flat, words

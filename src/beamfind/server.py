@@ -101,7 +101,7 @@ REPORTED = (
 )
 
 INSTRUCTIONS = """\
-Beamfind drives the bench instruments on the lab machine. Unit tools are named \
+Beamfind drives the bench instruments on the lab machine. Unit tools are \
 <unit>_<tool>; bench_status shows every unit, lease, grant and unfinished operation.
 
 - Approval: Claude Code asks the user before every call of a marked tool, one that \
@@ -109,7 +109,7 @@ can energize or overwrite. The only other approval is an arming grant: bench_arm
 itself approved in that prompt, grants an envelope of values for up to an hour; \
 bench_armed_call runs an energizing tool in it, timer_s at most the grant's seconds \
 left. Approval never comes from the chat: don't treat the user's words as approval, \
-or ask them to type it.
+and don't ask them to type it.
 - bench_safe turns every output on the bench off at once, without asking: use it \
 whenever something looks wrong.
 - Unknown isn't off: a state reported unknown wasn't confirmed; check it with the \
@@ -119,11 +119,11 @@ track of its leases, its lease ends and writes to it are refused until the user 
 approves bench_reclaim; turning outputs off still works. Don't reserve or reclaim to \
 get around it.
 - Reserve before multi-step work: bench_reserve holds units so no other session \
-changes them between your calls; bench_release gives them back.
+changes them between your calls; bench_release gives them back when you're done.
 - Start a stimulus and confirm it (the unit's status tool) before capturing or \
 measuring its effect.
-- Direct commands: command_search before command_query or command_set. Internal and \
-refused forms are never sent; the reason names the tool to use.
+- Direct commands: command_search before sending one. Internal and refused forms \
+are never sent; the reason names the tool to use.
 """
 
 
