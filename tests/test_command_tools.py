@@ -629,8 +629,8 @@ async def test_reasons_name_the_units_own_tools(psu_app):
 def psu_with_refusals(tmp_path, monkeypatch, session, clock):
     """A factory for the example supply, named psu, on a copy of the 2230 catalog
     whose ``refused`` reasons name its tools with <unit>: SYSTem:VERSion? refused at
-    the entry or at the form, DISPlay's set form, and MEASure:VOLTage?, which the
-    driver's own status sends."""
+    the entry or at the form (its description names one too), DISPlay's set form,
+    and MEASure:VOLTage?, which the driver's own status sends."""
 
     @asynccontextmanager
     async def build(level: str):
@@ -641,6 +641,7 @@ def psu_with_refusals(tmp_path, monkeypatch, session, clock):
             "use <unit>_status"
         )
         entries["display.state"]["set"]["refused"] = "use <unit>_configure instead"
+        version["description"] += " <unit>_status reads the firmware."
         entries["measure.voltage"]["query"]["refused"] = (
             "use <unit>_preview_output_on for setpoints"
         )
@@ -693,6 +694,7 @@ async def test_refused_reasons_name_the_units_own_tools(psu_with_refusals, level
             )
             [form] = hit["forms"]
             assert form["reason"] == "use psu_status"
+            assert hit["description"].endswith(" psu_status reads the firmware.")
             if level == "entry":
                 assert hit["refused"] == "use psu_status"
             mark = len(sim.received)

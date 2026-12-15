@@ -5,8 +5,9 @@ arguments, and every direct command is parsed against an entry's ``pattern``
 (``catalog.scpi``). The header matching both use lives here, so loading a catalog can
 check that each wire parses back to its own entry.
 
-A reason (``refused``, ``internal``, a ``refuse_when`` text) that names one of a
-unit's own tools spells the unit ``<unit>`` (``UNIT_PLACEHOLDER``), as in
+A reason (``refused``, ``internal``, a ``refuse_when`` text), an entry's
+description or the catalog's notes that name one of a unit's own tools spell the
+unit ``<unit>`` (``UNIT_PLACEHOLDER``), as in
 ``<unit>_set_live``: ``for_unit`` gives it the unit's own name on every path that
 shows a catalog's text to Claude (command_search, the direct-command tools'
 refusals, the worker's refusals). A

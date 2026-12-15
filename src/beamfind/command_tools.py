@@ -553,7 +553,7 @@ def _hit(
         header=found.header,
         page=found.page,
         group=found.group,
-        description=entry.description,
+        description=for_unit(entry.description, unit),
         pattern=entry.pattern,
         infixes={
             name: InfixRange(min=low, max=high)

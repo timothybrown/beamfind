@@ -3,6 +3,7 @@ written in NR3, and how enumerated values may be spelt; and for forms (Task 2): 
 form that answers, and a raw form that sends a checked learn string as it is."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -449,3 +450,60 @@ def test_catalog_notes_are_optional_and_short():
             continue
         notes = load_catalog(path).notes
         assert notes is None or len(notes) <= CATALOG_NOTES_LIMIT, path.name
+
+
+# A unit tool's name with a default unit name in front: what a catalog would say if
+# it named the example bench's unit instead of writing <unit>_ (Task 13b).
+HARD_CODED_UNIT = re.compile(r"\b(?:supply|scope|meter|generator)_[a-z]")
+
+
+def _hard_coded_unit_tools(catalog: Catalog) -> list[str]:
+    """Each place a catalog's own text names a unit tool by a default unit name:
+    its notes, and each entry's description and reasons."""
+    found = []
+    texts = [("notes", catalog.notes)]
+    for entry in catalog.entries:
+        texts += [
+            (f"{entry.id} description", entry.description),
+            (f"{entry.id} refused", entry.refused),
+        ]
+        for kind in ("set", "query"):
+            form = getattr(entry, kind)
+            if form is None:
+                continue
+            texts += [
+                (f"{entry.id} {kind} refused", form.refused),
+                (f"{entry.id} {kind} internal", form.internal),
+                *(
+                    (f"{entry.id} {kind} refuse_when {key}", reason)
+                    for key, reason in form.refuse_when.items()
+                ),
+            ]
+    for where, text in texts:
+        if text is not None and HARD_CODED_UNIT.search(text):
+            found.append(f"{where}: {text}")
+    return found
+
+
+def test_no_catalog_names_a_unit_tool_by_a_default_unit_name():
+    """Task 13b's fix round 3: a catalog names a unit's tool as <unit>_..., which
+    the tools show with the unit's own name; a later family's catalog that names
+    meter_read or generator_output_on would be wrong on any other unit name."""
+    from beamfind.catalog.model import load_catalog
+
+    data = json.loads(MINI.read_text())
+    data["notes"] = "read it with meter_read"
+    data["entries"][0]["description"] = "see generator_status"
+    found = _hard_coded_unit_tools(Catalog.model_validate(data))
+    assert "notes: read it with meter_read" in found
+    assert "source.voltage description: see generator_status" in found
+    catalogs = Path(__file__).resolve().parents[2] / "catalogs"
+    checked = 0
+    for path in sorted(catalogs.glob("*.json")):
+        if path.name.endswith((".index.json", ".index-review.json")) or (
+            "learn-headers" in path.name
+        ):
+            continue
+        assert _hard_coded_unit_tools(load_catalog(path)) == [], path.name
+        checked += 1
+    assert checked >= 2
