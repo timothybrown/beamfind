@@ -57,19 +57,22 @@ def write_json_atomic(path, value, *, mode: int = 0o600) -> None:
     file whole or the new one whole, never part of one.
 
     The value is encoded first (``StoreRefused`` for one that isn't JSON, such as
-    NaN, with nothing written). Then a temporary file in the same folder, hidden
-    and named for ``path``, is created with ``mode`` (exactly: the umask doesn't
-    narrow it), written, synced, and renamed onto ``path``; then the folder is
-    synced. A failure before the rename removes the temporary file and leaves the
-    old one as it was; only a process that dies there leaves the temporary file,
-    which no reader of ``path`` sees. An OSError from the folder's sync means the
-    new file is in place but its durability is uncertain."""
+    NaN, or that can't be written as UTF-8, such as a lone surrogate, with nothing
+    written). Then a temporary file in the same folder, hidden and named for
+    ``path``, is created with ``mode`` (exactly: the umask doesn't narrow it),
+    written, synced, and renamed onto ``path``; then the folder is synced. A
+    failure before the rename removes the temporary file and leaves the old one as
+    it was; only a process that dies there leaves the temporary file, which no
+    reader of ``path`` sees. A failure of the folder's sync is
+    ``PublishUncertain`` (its ``record_id`` is the file's name): the new file is
+    in place, and readers find it, but its durability is uncertain."""
     path = Path(path)
     try:
         encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        data = (encoded + "\n").encode("utf-8")
     except (TypeError, ValueError, RecursionError) as error:
+        # UnicodeEncodeError is a ValueError.
         raise StoreRefused(f"{path.name} isn't JSON: {error}") from error
-    data = (encoded + "\n").encode("utf-8")
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
@@ -85,7 +88,10 @@ def write_json_atomic(path, value, *, mode: int = 0o600) -> None:
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
-    _sync_directory(path.parent)
+    try:
+        _sync_directory(path.parent)
+    except OSError as error:
+        raise PublishUncertain(path.name) from error
 
 
 class Staging:
