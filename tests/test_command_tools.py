@@ -625,6 +625,98 @@ async def test_reasons_name_the_units_own_tools(psu_app):
         assert "supply_" not in text(refused) and "<unit>" not in text(refused)
 
 
+@pytest.fixture
+def psu_with_refusals(tmp_path, monkeypatch, session, clock):
+    """A factory for the example supply, named psu, on a copy of the 2230 catalog
+    whose ``refused`` reasons name its tools with <unit>: SYSTem:VERSion? refused at
+    the entry or at the form, DISPlay's set form, and MEASure:VOLTage?, which the
+    driver's own status sends."""
+
+    @asynccontextmanager
+    async def build(level: str):
+        data = json.loads(Keithley2230.catalog_path().read_text())
+        entries = {entry["id"]: entry for entry in data["entries"]}
+        version = entries["system.version"]
+        (version if level == "entry" else version["query"])["refused"] = (
+            "use <unit>_status"
+        )
+        entries["display.state"]["set"]["refused"] = "use <unit>_configure instead"
+        entries["measure.voltage"]["query"]["refused"] = (
+            "use <unit>_preview_output_on for setpoints"
+        )
+        path = tmp_path / "keithley2230.json"
+        path.write_text(json.dumps(data))
+        index = Keithley2230.index_path()
+        monkeypatch.setattr(Keithley2230, "catalog_path", classmethod(lambda _: path))
+        monkeypatch.setattr(Keithley2230, "index_path", classmethod(lambda _: index))
+        config = BenchConfig(
+            units={"psu": make_unit_config(name="psu")}, state_dir=tmp_path / "state"
+        )
+        built = App(
+            config,
+            simulate=True,
+            sims={"psu": srv.sim_on(clock)},
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+        )
+        async with running(built, session):
+            await settle(built)
+            yield built
+
+    return build
+
+
+@pytest.mark.parametrize("level", ["entry", "form"])
+async def test_refused_reasons_name_the_units_own_tools(psu_with_refusals, level):
+    """Task 13b's fix round 2: a ``refused`` reason that names a unit's tool as
+    <unit>_... names this unit's on every path that shows it: command_search,
+    command_query's and command_set's refusals (the parser's), and the worker's
+    refusal of a form the driver's own tool sends. No tool result holds <unit>,
+    and nothing refused is sent."""
+    results = []
+    async with psu_with_refusals(level) as built:
+        sim = built.sims["psu"]
+        async with Client(server=build_server(built), mode="legacy") as c:
+
+            async def run(name: str, arguments: dict):
+                result = await c.call_tool(name, arguments)
+                results.append(result)
+                return result
+
+            tools = {tool.name for tool in (await c.list_tools()).tools}
+            assert {"psu_status", "psu_configure", "psu_preview_output_on"} <= tools
+            found = await run("command_search", {"unit": "psu", "query": "SYST:VERS"})
+            hit = next(
+                h
+                for h in found.structured_content["hits"]
+                if h["header"] == "SYSTem:VERSion?"
+            )
+            [form] = hit["forms"]
+            assert form["reason"] == "use psu_status"
+            if level == "entry":
+                assert hit["refused"] == "use psu_status"
+            mark = len(sim.received)
+            for tool, command, reason in (
+                ("command_query", "SYST:VERS?", "use psu_status"),
+                ("command_set", "DISP 1", "use psu_configure instead"),
+            ):
+                refused = await run(tool, query("psu", command))
+                assert refused.is_error, command
+                assert reason in text(refused), text(refused)
+            assert sim.received[mark:] == []
+            status = await run("psu_status", {})
+            assert status.is_error
+            assert "use psu_preview_output_on for setpoints" in text(status), text(
+                status
+            )
+    shown = [
+        json.dumps([c.model_dump() for c in r.content])
+        + json.dumps(r.structured_content)
+        for r in results
+    ]
+    assert not [t for t in shown if "<unit>" in t]
+
+
 def test_command_search_describes_the_catalog_description():
     """The index keeps no text of the manual's; each hit's description is the
     catalog's own."""

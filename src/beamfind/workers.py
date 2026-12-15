@@ -141,7 +141,7 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum, StrEnum, auto
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from beamfind.catalog.model import Catalog, Entry, Form, is_request
+from beamfind.catalog.model import Catalog, Entry, Form, for_unit, is_request
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
 from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import MARKED_EFFECTS, Effect
@@ -946,7 +946,7 @@ class SequenceContext:
             raise Refused(f"{parsed.text!r} wasn't parsed with {self._model}'s catalog")
         for reason in (entry.refused, form.refused, form.internal):
             if reason is not None:
-                raise Refused(reason)
+                raise Refused(for_unit(reason, self.unit.name))
         if form.raw or is_request(parsed.kind, form):  # internal once loaded
             raise Refused(
                 f"{form.wire}: only the driver's own sequences send it (a raw form,"
@@ -1147,7 +1147,8 @@ class SequenceContext:
         try:
             return render(form, args or {})
         except CommandRefused as e:
-            raise Refused(e.reason) from e
+            # A catalog's reason names a unit's tool as <unit>_... (for_unit).
+            raise Refused(for_unit(e.reason, self.unit.name)) from e
 
     def _transact(
         self, text: str, query: Form | None, deadline_s: float | None = None

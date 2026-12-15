@@ -7,7 +7,9 @@ check that each wire parses back to its own entry.
 
 A reason (``refused``, ``internal``, a ``refuse_when`` text) that names one of a
 unit's own tools spells the unit ``<unit>`` (``UNIT_PLACEHOLDER``), as in
-``<unit>_set_live``: the direct-command tools show it with the unit's own name. A
+``<unit>_set_live``: ``for_unit`` gives it the unit's own name on every path that
+shows a catalog's text to Claude (command_search, the direct-command tools'
+refusals, the worker's refusals). A
 catalog's optional ``notes`` say what holds for every direct command on the model,
 at most ``CATALOG_NOTES_LIMIT`` characters; command_search shows them once with any
 hit from the catalog (Task 13b's fix round).
@@ -453,6 +455,13 @@ def _forms(entry: Entry) -> list[tuple[Literal["set", "query"], Form]]:
 # catalog's notes may be (module docstring).
 UNIT_PLACEHOLDER = "<unit>"
 CATALOG_NOTES_LIMIT = 300
+
+
+def for_unit(text: str, unit: str | None) -> str:
+    """A catalog's text as the unit's tools show it: ``<unit>`` in a tool's name
+    (``UNIT_PLACEHOLDER``) becomes the unit's own name, so a supply named psu is
+    told to use psu_set_live. Without a unit the text is as the catalog has it."""
+    return text if unit is None else text.replace(UNIT_PLACEHOLDER, unit)
 
 
 class Catalog(_Model):

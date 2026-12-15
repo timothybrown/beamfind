@@ -79,12 +79,12 @@ from pydantic import BaseModel, Field
 from beamfind.catalog.index import MIN_WORD, IndexEntry, load_index, query_words
 from beamfind.catalog.index import search as search_index
 from beamfind.catalog.model import (
-    UNIT_PLACEHOLDER,
     Argument,
     Catalog,
     EffectName,
     Entry,
     Form,
+    for_unit,
     is_request,
 )
 from beamfind.catalog.scpi import (
@@ -147,13 +147,6 @@ def _shown(text: object) -> str:
         text = str(text)
     cut = text[:SHOWN_CHARS]
     return repr(cut) + ("…" if len(text) > SHOWN_CHARS else "")
-
-
-def _for_unit(text: str, unit: str | None) -> str:
-    """A catalog's text as the unit's tools show it: ``<unit>`` in a tool's name
-    (``UNIT_PLACEHOLDER``) becomes the unit's own name, so a supply named psu is
-    told to use psu_set_live. Without a unit the text is as the catalog has it."""
-    return text if unit is None else text.replace(UNIT_PLACEHOLDER, unit)
 
 
 def _no_tool(kind: Kind, effect: Effect) -> str:
@@ -221,7 +214,7 @@ def check_form(
 
     def refuse(reason: str) -> None:
         raise ToolError(
-            f"{_shown(parsed.text)} wasn't sent: {_for_unit(reason, unit)}",
+            f"{_shown(parsed.text)} wasn't sent: {for_unit(reason, unit)}",
             unit=unit,
             next_step=f"{NOTHING_SENT}; {SEARCH_FIRST}",
         )
@@ -265,7 +258,7 @@ def _prepared(
             else ""
         )
         raise ToolError(
-            f"{_shown(text)} wasn't sent: {e.reason}",
+            f"{_shown(text)} wasn't sent: {for_unit(e.reason, unit)}",
             unit=unit,
             next_step=f"{NOTHING_SENT}; {closest}{SEARCH_FIRST}",
         ) from None
@@ -275,7 +268,7 @@ def _prepared(
         sent = render(parsed.form, parsed.args)
     except CommandRefused as e:
         raise ToolError(
-            f"{_shown(text)} wasn't sent: {e.reason}",
+            f"{_shown(text)} wasn't sent: {for_unit(e.reason, unit)}",
             unit=unit,
             next_step=NOTHING_SENT,
         ) from None
@@ -542,10 +535,10 @@ def _hit(
                 wire=form.wire,
                 effect=form.effect,
                 status=status,
-                reason=None if reason is None else _for_unit(reason, unit),
+                reason=None if reason is None else for_unit(reason, unit),
                 tool=tool,
                 args=list(form.args),
-                refused_while=[_for_unit(r, unit) for r in form.refuse_when.values()],
+                refused_while=[for_unit(r, unit) for r in form.refuse_when.values()],
                 verified_on_bench=form.verified_on_bench,
             )
         )
@@ -559,7 +552,7 @@ def _hit(
             name: InfixRange(min=low, max=high)
             for name, (low, high) in entry.infixes.items()
         },
-        refused=None if entry.refused is None else _for_unit(entry.refused, unit),
+        refused=None if entry.refused is None else for_unit(entry.refused, unit),
         forms=forms,
     )
 
@@ -596,7 +589,7 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
     return SearchResult(
         unit=unit,
         words=words,
-        catalog_notes=None if shown is None else _for_unit(shown, unit),
+        catalog_notes=None if shown is None else for_unit(shown, unit),
         hits=hits,
         notes=notes,
     )
@@ -656,7 +649,7 @@ def _set_sequence(
             # The live state and the limits, read now, just before the send.
             reason = refusal(parsed, driver.live_predicates(ctx, parsed))
             if reason is not None:
-                reason = _for_unit(reason, unit)
+                reason = for_unit(reason, unit)
                 still_off = (
                     "; bench_safe still turns the outputs off"
                     if driver.output_bearing
