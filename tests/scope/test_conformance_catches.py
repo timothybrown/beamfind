@@ -3,11 +3,14 @@ check past a staged skip, and each of its checks fails a family that breaks the
 contract it checks. The broken families are the Tek family with one hook broken
 on purpose, each driving the simulated MSO2024B."""
 
+import dataclasses
+
+import numpy as np
 import pytest
-from scope.conformance import CHECKS, run_conformance
+from scope.conformance import CHECKS, _a_record, run_conformance, scope_rig
 
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
-from beamfind.sim.tek_mso2000 import SimMSO2000
+from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
 
 pytestmark = pytest.mark.anyio
 
@@ -79,10 +82,6 @@ class SwappedBytes(TekMSO2000Family):
     """Decodes 2-byte codes least significant byte first."""
 
     def to_waveform(self, raw):
-        import dataclasses
-
-        import numpy as np
-
         wf = super().to_waveform(raw)
         if raw.width != 2:
             return wf
@@ -158,3 +157,55 @@ async def test_the_sound_family_passes_every_check(tmp_path, check):
         only=check,
         channel_off=channel_off,
     )
+
+
+# --- Valid families and fixtures the checks must pass, and narrower breakages ------
+
+
+async def check(tmp_path, name, *, family=TekMSO2000Family, sim=make_sim):
+    await run_conformance(
+        family, sim, tmp_path=tmp_path, only=name, channel_off=channel_off
+    )
+
+
+def wide_sine_sim(**options):
+    """CH1 carries a sine that spans more than half the 8-bit codes, unclipped."""
+    return make_sim(**options, signals={"CH1": Signal("sine", 2.0, 1e3)})
+
+
+async def test_the_byte_order_check_passes_a_wide_unclipped_record(tmp_path):
+    async with scope_rig(TekMSO2000Family, wide_sine_sim, tmp_path) as r:
+        await _a_record(r, "CH1")
+        one = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=1))
+        assert one.valid.all()
+        assert np.ptp(one.codes.astype(np.int64)) >= 128
+    await check(tmp_path, "waveform_read_and_to_waveform", sim=wide_sine_sim)
+
+
+class OneLevelSim(SimMSO2000):
+    """A record whose codes alternate between 0 and 1: one level apart."""
+
+    def _make_codes(self, record, ch):
+        return (b"\x00\x01" * (record.length // 2 + 1))[: record.length]
+
+
+def one_level_sim(*, clock, serial, **options):
+    sim = OneLevelSim(
+        model="MSO2024B",
+        firmware="v1.56",
+        serial=serial,
+        channels=4,
+        clock=clock,
+        **options,
+    )
+    sim.header = False
+    return sim
+
+
+async def test_the_byte_order_check_doesnt_depend_on_the_record(tmp_path):
+    # A swap moves a one-level record by at most one level, so only a check that
+    # doesn't rely on the signal can catch it there.
+    name = "waveform_read_and_to_waveform"
+    await check(tmp_path, name, sim=one_level_sim)
+    with pytest.raises(AssertionError):
+        await check(tmp_path, name, family=SwappedBytes, sim=one_level_sim)

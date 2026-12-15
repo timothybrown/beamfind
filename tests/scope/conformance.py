@@ -20,6 +20,9 @@ leaves it (until a family's ``on_connect`` does it itself, ``make_sim`` stands i
 without ``only``, a check that skips ends only itself.
 
 A write is a message without ``?`` (SCPI); the checks count writes and queries so.
+Codes the checks write into a transfer are two's complement, most significant byte
+first, as the Tek's RIBinary sends them; a family with another code format adapts
+``_encode``.
 
 What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 
@@ -52,7 +55,8 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 - ``waveform_read_and_to_waveform``: a record of a channel that is on transfers at
   either width and calibrates: as many codes as the preamble's points, a positive
   step, finite volts, and the same volts at either width to within one 1-byte
-  level.
+  level; and a known block, whose codes a wrong byte order or sign would change,
+  decodes exactly at either width, whatever the record held.
 - ``to_waveform_marks_rails_and_sentinels_invalid``: in Sample and in Average, at
   either width, a code at the rails the family states for the record
   (``provenance["rails"]``) or at the type's own is never valid, and a code just
@@ -771,11 +775,11 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -
             assert wf.codes.dtype.itemsize == width
             assert np.isfinite(wf.volts()).all()
             read[width] = wf
+            _check_byte_order(rig.driver, raw)
         assert rig.health is Health.OK
         # The same record at either width: the same volts, to within one level of
         # the 1-byte codes (a 2-byte decode in the wrong byte order is far off).
         one, two = read[1], read[2]
-        assert np.ptp(one.codes) > 0, "the record is flat, so this proves nothing"
         assert one.codes.shape == two.codes.shape
         valid = one.valid & two.valid
         gap = np.abs(one.volts() - two.volts())[valid]
@@ -802,6 +806,28 @@ async def check_to_waveform_marks_rails_and_sentinels_invalid(
                 _check_sentinels(family, rig.driver, raw)
 
 
+# Codes a decode in the wrong byte order (or the wrong sign) can't give back:
+# each one's bytes differ from its swap's.
+ORDER_PROBES = {
+    1: [-128, -1, 0, 1, 127],
+    2: [0x0102, 0x0180, -2, 0x1234, -0x1234, 0x7F00, -0x8000],
+}
+
+
+def _check_byte_order(driver: ScopeDriver, raw: RawWaveform) -> None:
+    """``to_waveform`` decodes a known block exactly, whatever the record held."""
+    probe = ORDER_PROBES[raw.width]
+    assert len(raw.codes) >= len(probe) * raw.width
+    codes = _encode(probe, raw.width)
+    wf = driver.to_waveform(
+        dataclasses.replace(raw, codes=codes + raw.codes[len(codes) :])
+    )
+    decoded = wf.codes[: len(probe)].astype(np.int64).tolist()
+    assert decoded == probe, (
+        f"width {raw.width}: codes sent as {probe} decoded as {decoded}"
+    )
+
+
 def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
     """The rails the family states for this record (``provenance["rails"]``, which
     the summary counts clipped codes by) are never valid, nor are the type's own,
@@ -816,7 +842,7 @@ def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
     assert type_low <= low < high <= type_high, (where, low, high)
     probe = [type_low, type_high, low, high, low + 1, high - 1]
     assert len(raw.codes) >= len(probe) * width
-    codes = b"".join(code.to_bytes(width, "big", signed=True) for code in probe)
+    codes = _encode(probe, width)
     railed = driver.to_waveform(
         dataclasses.replace(raw, codes=codes + raw.codes[len(codes) :])
     )
@@ -825,6 +851,12 @@ def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
         f"{where}: a code at a rail is never valid, and one just inside is",
         railed.valid[: len(probe)].tolist(),
     )
+
+
+def _encode(codes: list[int], width: int) -> bytes:
+    """``codes`` as a transfer carries them: two's complement, most significant
+    byte first."""
+    return b"".join(code.to_bytes(width, "big", signed=True) for code in codes)
 
 
 def _check_sentinels(family, driver: ScopeDriver, raw: RawWaveform) -> None:
