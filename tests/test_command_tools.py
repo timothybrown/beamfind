@@ -530,6 +530,53 @@ async def test_command_search_reads_the_index_beside_the_catalog(fake_app):
         )
 
 
+@pytest.fixture
+async def psu_app(tmp_path, session, clock):
+    """The example supply under another name, psu, simulated and started."""
+    config = BenchConfig(
+        units={"psu": make_unit_config(name="psu")}, state_dir=tmp_path / "state"
+    )
+    built = App(
+        config,
+        simulate=True,
+        sims={"psu": srv.sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        yield built
+
+
+async def test_reasons_name_the_units_own_tools(psu_app):
+    """Task 13b's fix round: a reason that names a unit's tool names this unit's,
+    in the search and in the refusal, on a supply named psu."""
+    tools = await listed(psu_app)
+    assert {"psu_set_live", "psu_output_on", "psu_setup_save"} <= set(tools)
+    hits = {}
+    for words in ("APPLy", "output state", "*SAV"):
+        found = await call(psu_app, "command_search", {"unit": "psu", "query": words})
+        assert not found.is_error, text(found)
+        hits |= {hit["header"]: hit for hit in found.structured_content["hits"]}
+    shown = json.dumps(hits)
+    assert "supply_" not in shown and "<unit>" not in shown
+    [apply] = hits["[SOURce:]APPly"]["forms"]
+    assert apply["refused_while"] == ["that channel is on: use psu_set_live"]
+    assert "use psu_output_on, psu_output_off or psu_configure" in shown
+    assert "use psu_setup_save" in shown
+    # The refusals.
+    panel_on(psu_app.sims["psu"], "CH1")
+    for command, reason in (
+        ("APPL CH1,5,0.1", "that channel is on: use psu_set_live"),
+        ("VOLT 5", "the selected channel is on: use psu_set_live"),
+        ("OUTP OFF", "use psu_output_on, psu_output_off or psu_configure"),
+    ):
+        refused = await call(psu_app, "command_set", query("psu", command))
+        assert refused.is_error, command
+        assert reason in text(refused), text(refused)
+        assert "supply_" not in text(refused) and "<unit>" not in text(refused)
+
+
 def test_command_search_describes_the_catalog_description():
     """The index keeps no text of the manual's; each hit's description is the
     catalog's own."""

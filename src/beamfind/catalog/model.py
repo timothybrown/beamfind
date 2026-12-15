@@ -4,6 +4,11 @@ Every command the server sends is a form's hand-written ``wire`` text plus its r
 arguments, and every direct command is parsed against an entry's ``pattern``
 (``catalog.scpi``). The header matching both use lives here, so loading a catalog can
 check that each wire parses back to its own entry.
+
+A reason (``refused``, ``internal``, a ``refuse_when`` text) that names one of a
+unit's own tools spells the unit ``<unit>`` (``UNIT_PLACEHOLDER``), as in
+``<unit>_set_live``: the direct-command tools show it with the unit's own name
+(Task 13b's fix round).
 """
 
 import itertools
@@ -440,6 +445,10 @@ def _forms(entry: Entry) -> list[tuple[Literal["set", "query"], Form]]:
         ("query", entry.query),
     ]
     return [(kind, form) for kind, form in pairs if form is not None]
+
+
+# How a reason spells the unit in one of its tools' names (module docstring).
+UNIT_PLACEHOLDER = "<unit>"
 
 
 class Catalog(_Model):

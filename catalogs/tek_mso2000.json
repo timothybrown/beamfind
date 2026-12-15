@@ -120,7 +120,7 @@
         "wire": "ACQuire:STATE",
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "enum", "values": ["RUN", "STOP"]}],
-        "internal": "use scope_configure (run), scope_capture or scope_arm"
+        "internal": "use <unit>_configure (run), <unit>_capture or <unit>_arm"
       },
       "query": {
         "wire": "ACQuire:STATE?",
@@ -128,7 +128,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "use scope_status"
+        "internal": "use <unit>_status"
       }
     },
     {
@@ -142,7 +142,7 @@
         "wire": "ACQuire:STOPAfter",
         "effect": "CONFIGURE",
         "args": [{"name": "mode", "type": "enum", "values": ["RUNSTop", "SEQuence"]}],
-        "internal": "use scope_configure (run), scope_capture or scope_arm"
+        "internal": "use <unit>_configure (run), <unit>_capture or <unit>_arm"
       },
       "query": {
         "wire": "ACQuire:STOPAfter?",
@@ -206,7 +206,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "use scope_status"
+        "internal": "use <unit>_status"
       }
     },
     {
@@ -222,7 +222,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "use scope_status"
+        "internal": "use <unit>_status"
       }
     },
     {
@@ -236,7 +236,7 @@
         "wire": "TRIGger",
         "effect": "CONFIGURE",
         "args": [{"name": "value", "type": "enum", "values": ["FORCe"]}],
-        "internal": "scope_capture and scope_fetch force a trigger when asked (if_no_trigger)"
+        "internal": "<unit>_capture and <unit>_fetch force a trigger when asked (if_no_trigger)"
       }
     },
     {
@@ -612,7 +612,7 @@
         "args": [
           {"name": "source", "type": "channel", "values": ["CH1", "CH2", "CH3", "CH4"]}
         ],
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       },
       "query": {
         "wire": "DATa:SOUrce?",
@@ -620,7 +620,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -640,7 +640,7 @@
             "values": ["COMPOSITE_YT", "SINGULAR_YT"]
           }
         ],
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       },
       "query": {
         "wire": "DATa:COMPosition?",
@@ -648,7 +648,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -664,7 +664,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -678,7 +678,7 @@
         "wire": "DATa:RESOlution",
         "effect": "CONFIGURE",
         "args": [{"name": "resolution", "type": "enum", "values": ["FULL"]}],
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -692,7 +692,7 @@
         "wire": "DATa:ENCdg",
         "effect": "CONFIGURE",
         "args": [{"name": "encoding", "type": "enum", "values": ["RIBinary"]}],
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -706,7 +706,7 @@
         "wire": "DATa:WIDth",
         "effect": "CONFIGURE",
         "args": [{"name": "bytes", "type": "enum", "values": ["1", "2"]}],
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -720,7 +720,7 @@
         "wire": "DATa:STARt",
         "effect": "CONFIGURE",
         "args": [{"name": "point", "type": "int", "min": 1}],
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -734,7 +734,7 @@
         "wire": "DATa:STOP",
         "effect": "CONFIGURE",
         "args": [{"name": "point", "type": "int", "min": 1}],
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -751,7 +751,7 @@
         "max_bytes": 2700000,
         "deadline_s": 30.0,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -767,7 +767,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -783,7 +783,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "only scope_capture and scope_fetch transfer waveforms, checking their preconditions first"
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
     {
@@ -800,7 +800,7 @@
         "max_bytes": 65536,
         "deadline_s": 15.0,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "use scope_setup_snapshot"
+        "internal": "use <unit>_setup_snapshot"
       }
     },
     {
@@ -815,7 +815,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "text", "type": "string", "max_len": 65536}],
         "raw": true,
-        "internal": "use scope_setup_restore: it sends only a checked learn string from its own store"
+        "internal": "use <unit>_setup_restore: it sends only a checked learn string from its own store"
       }
     },
     {
@@ -829,7 +829,7 @@
         "wire": "SAVe:IMAGe:FILEFormat",
         "effect": "CONFIGURE",
         "args": [{"name": "format", "type": "enum", "values": ["PNG", "BMP", "TIFf"]}],
-        "internal": "use scope_screenshot"
+        "internal": "use <unit>_screenshot"
       },
       "query": {
         "wire": "SAVe:IMAGe:FILEFormat?",
@@ -837,7 +837,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "use scope_screenshot"
+        "internal": "use <unit>_screenshot"
       }
     },
     {
@@ -851,7 +851,7 @@
         "wire": "HARDCopy:INKSaver",
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "enum", "values": ["ON", "OFF"]}],
-        "internal": "use scope_screenshot"
+        "internal": "use <unit>_screenshot"
       },
       "query": {
         "wire": "HARDCopy:INKSaver?",
@@ -859,7 +859,7 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "use scope_screenshot"
+        "internal": "use <unit>_screenshot"
       }
     },
     {
@@ -877,7 +877,7 @@
         "max_bytes": 1048576,
         "deadline_s": 10.0,
         "verified_on_bench": "2026-12-13 fw v1.56",
-        "internal": "use scope_screenshot"
+        "internal": "use <unit>_screenshot"
       }
     },
     {

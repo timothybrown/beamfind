@@ -595,14 +595,15 @@ async def test_supply_detail_moved_to_tools(app):
         assert words in clear, (words, clear)
     for entry_id in ("source.voltage", "source.current"):
         when = entries[entry_id].set.refuse_when["selected_channel_live"]
-        assert "set_live" in when, entry_id
-    assert "set_live" in entries["source.apply"].set.refuse_when["named_channel_live"]
+        assert "<unit>_set_live" in when, entry_id
+    apply = entries["source.apply"].set.refuse_when["named_channel_live"]
+    assert "<unit>_set_live" in apply
     for entry in catalog.entries:
         for form in (entry.set, entry.query):
             if form is not None and form.effect is Effect.ENERGIZE:
                 assert form.internal or form.refused or entry.refused, entry.id
     for entry_id in ("output.state", "output.enable", "channel.output"):
-        assert "supply_output_on" in entries[entry_id].set.internal, entry_id
+        assert "<unit>_output_on" in entries[entry_id].set.internal, entry_id
     # And a refusal shows them: the direct-command tools send the reason.
     async with Client(server=build_server(app), mode="legacy") as c:
         for command, words in (

@@ -397,7 +397,7 @@
         "wire": "*SAV",
         "effect": "DESTRUCTIVE",
         "args": [{"name": "slot", "type": "int", "min": 1, "max": 30}],
-        "internal": "use supply_setup_save"
+        "internal": "use <unit>_setup_save"
       }
     },
     {
@@ -415,7 +415,7 @@
           {"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true},
           {"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 5, "safety": true}
         ],
-        "refuse_when": {"named_channel_live": "that channel is on: use supply_set_live"}
+        "refuse_when": {"named_channel_live": "that channel is on: use <unit>_set_live"}
       }
     },
     {
@@ -429,7 +429,7 @@
         "wire": "CHANNEL:OUTPUT",
         "effect": "ENERGIZE",
         "args": [{"name": "state", "type": "bool"}],
-        "internal": "use supply_output_on, supply_output_off or supply_configure"
+        "internal": "use <unit>_output_on, <unit>_output_off or <unit>_configure"
       },
       "query": {
         "wire": "CHANNEL:OUTPUT?",
@@ -463,7 +463,7 @@
         "wire": "CURRENT",
         "effect": "CONFIGURE",
         "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 5, "safety": true}],
-        "refuse_when": {"selected_channel_live": "the selected channel is on: use supply_set_live"},
+        "refuse_when": {"selected_channel_live": "the selected channel is on: use <unit>_set_live"},
         "verified_on_bench": "2026-12-10 fw 1.15-1.03"
       },
       "query": {
@@ -539,7 +539,7 @@
         "wire": "OUTPUT:ENABLE",
         "effect": "ENERGIZE",
         "args": [{"name": "enable", "type": "int", "min": 0, "max": 1}],
-        "internal": "use supply_output_on, supply_output_off or supply_configure"
+        "internal": "use <unit>_output_on, <unit>_output_off or <unit>_configure"
       },
       "query": {
         "wire": "OUTPUT:ENABLE?",
@@ -623,7 +623,7 @@
         "wire": "OUTPUT",
         "effect": "ENERGIZE",
         "args": [{"name": "state", "type": "bool"}],
-        "internal": "use supply_output_on, supply_output_off or supply_configure"
+        "internal": "use <unit>_output_on, <unit>_output_off or <unit>_configure"
       },
       "query": {
         "wire": "OUTPUT?",
@@ -701,7 +701,7 @@
         "wire": "VOLTAGE",
         "effect": "CONFIGURE",
         "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}],
-        "refuse_when": {"selected_channel_live": "the selected channel is on: use supply_set_live"},
+        "refuse_when": {"selected_channel_live": "the selected channel is on: use <unit>_set_live"},
         "verified_on_bench": "2026-12-10 fw 1.15-1.03"
       },
       "query": {

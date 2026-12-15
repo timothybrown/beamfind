@@ -476,7 +476,7 @@ def test_reset_alone_is_refused(cat):
     refused(cat, "*RST")
     parsed = parse(cat, '*RST "x"')
     assert parsed.entry.id == "setup.restore"
-    with pytest.raises(ToolError, match="scope_setup_restore"):
+    with pytest.raises(ToolError, match="<unit>_setup_restore"):
         check_form("command_set", cat, parsed)
 
 

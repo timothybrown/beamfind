@@ -23,12 +23,14 @@ CATALOGS = REPO / "catalogs"
 CATALOG = CATALOGS / "keithley2230.json"
 INDEX = CATALOGS / "keithley2230.index.json"
 
-# The plan's policy texts (Task 8), verbatim.
-OUTPUTS = "use supply_output_on, supply_output_off or supply_configure"
-# supply_set_live changes a live channel (enabled again by the bench follow-up;
+# The plan's policy texts (Task 8), verbatim, but for the unit: a reason names a
+# unit's tool as <unit>_..., which the direct-command tools show with the unit's own
+# name (Task 13b's fix round).
+OUTPUTS = "use <unit>_output_on, <unit>_output_off or <unit>_configure"
+# <unit>_set_live changes a live channel (enabled again by the bench follow-up;
 # rulings R76 and R78 routed around it while it was disabled).
-SELECTED_LIVE = "the selected channel is on: use supply_set_live"
-NAMED_LIVE = "that channel is on: use supply_set_live"
+SELECTED_LIVE = "the selected channel is on: use <unit>_set_live"
+NAMED_LIVE = "that channel is on: use <unit>_set_live"
 UP_DOWN = "use VOLTage or CURRent with a value"
 TRIGGERS = (
     "triggered levels aren't available in this version: a trigger applies staged"
@@ -44,7 +46,7 @@ PON = (
     " which Beamfind can't read"
 )
 POSETUP = "never sent on any model: SYSTem:POSetup is read and reported, never changed"
-SAV = "use supply_setup_save"
+SAV = "use <unit>_setup_save"
 RCL = (
     "recall restores saved setpoints, limits and timers that the approval prompt"
     " can't show; not available in this version"
@@ -485,13 +487,13 @@ def test_display_text_form(cat):
 @pytest.mark.parametrize(
     "text,tool",
     [
-        ("OUTP ON", "supply_output_on"),
-        ("OUTPUT:STATE:ALL 1", "supply_output_on"),
-        ("OUTP OFF", "supply_output_off"),
-        ("CHAN:OUTP ON", "supply_output_on"),
-        ("SOUR:CHAN:OUTP:STAT 1", "supply_output_on"),
-        ("OUTP:ENAB 1", "supply_configure"),
-        ("*SAV 3", "supply_setup_save"),
+        ("OUTP ON", "<unit>_output_on"),
+        ("OUTPUT:STATE:ALL 1", "<unit>_output_on"),
+        ("OUTP OFF", "<unit>_output_off"),
+        ("CHAN:OUTP ON", "<unit>_output_on"),
+        ("SOUR:CHAN:OUTP:STAT 1", "<unit>_output_on"),
+        ("OUTP:ENAB 1", "<unit>_configure"),
+        ("*SAV 3", "<unit>_setup_save"),
         ("VOLT:LIM:STAT OFF", "voltage limits"),
         ("VOLT:LIM 12", "voltage limits"),
         ("OUTP:TIM OFF", "dead-man timer"),
