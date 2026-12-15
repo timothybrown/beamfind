@@ -431,13 +431,16 @@ class TekMSO2000Family(ScopeDriver):
         )
 
     def _bandwidth(self, ctx: SequenceContext, reply: str) -> str | float | None:
-        """``CH<x>:BANdwidth?`` reads a frequency (bench: ``20.0000E+6``)."""
+        """``CH<x>:BANdwidth?`` reads a frequency (bench: ``20.0000E+6``). It reads
+        as a preset's label only when the number is exactly the preset's (20 MHz,
+        or the model's full bandwidth), with no tolerance; any other frequency is
+        reported as the number read."""
         value = _positive(_number(reply))
         if value is None:
             return None
-        if math.isclose(value, TWENTY_MHZ, rel_tol=1e-6):
+        if value == TWENTY_MHZ:
             return "20mhz"
-        if math.isclose(value, self._row(ctx).bandwidth_hz, rel_tol=1e-6):
+        if value == self._row(ctx).bandwidth_hz:
             return "full"
         return value
 
