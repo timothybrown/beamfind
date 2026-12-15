@@ -3,6 +3,7 @@
 import json
 import logging
 import math
+import os
 import threading
 
 import pytest
@@ -1280,6 +1281,46 @@ def test_a_lease_whose_number_cant_be_read_keeps_its_setup_again(
             reloaded.setup_kept("scope") == 0
         )
         reloaded.release(["scope"], A)
+
+
+def test_a_setup_mark_saved_slowly_holds_no_lock_and_never_undoes_a_later_save(
+    manager, tmp_path, wall, monkeypatch
+):
+    """``mark_setup_kept`` writes the file outside the lock (Task 16, round 2): a
+    stalled sync there leaves every other method free, and when it ends, its
+    older text doesn't replace the newer file a later save wrote meanwhile."""
+    connect(manager, A, B)
+    manager.reserve(["scope"], A, "A", 10, "capturing")
+    entered, resume = threading.Event(), threading.Event()
+    real_fsync = os.fsync
+    marking = None
+
+    def fsync(fd):
+        if threading.current_thread() is marking and not entered.is_set():
+            entered.set()
+            assert resume.wait(5)
+        real_fsync(fd)
+
+    monkeypatch.setattr(leases_module.os, "fsync", fsync)
+    marker = threading.Thread(
+        target=manager.mark_setup_kept, args=("scope", manager.lease_epoch("scope"))
+    )
+    marking = marker
+    marker.start()
+    try:
+        assert entered.wait(5)
+        # The lock is free: a lease check and a later save go on at once.
+        assert manager.try_hold("supply", 1.0) is not None
+        manager.check_write("supply", B)
+        manager.reserve(["supply"], B, "B", 10, "logging")
+    finally:
+        resume.set()
+        marker.join(5)
+    monkeypatch.undo()
+    data = json.loads((tmp_path / LEASES_FILE).read_text())
+    assert set(data["leases"]) == {"scope", "supply"}
+    assert data["setup_kept"] == {"scope": manager.lease_epoch("scope")}
+    assert sorted(p.name for p in tmp_path.iterdir()) == [LEASES_FILE]
 
 
 def test_try_hold_never_waits(manager):

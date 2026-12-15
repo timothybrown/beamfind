@@ -233,6 +233,15 @@ class LeaseManager:
         self._dir = Path(path)
         self._file = self._dir / LEASES_FILE
         self._partial = self._dir / f"{LEASES_FILE}.partial"
+        # A setup mark's own temporary file (``mark_setup_kept``), written outside
+        # the lock, one mark at a time (``_mark_lock``).
+        self._mark_partial = self._dir / f"{LEASES_FILE}.mark"
+        self._mark_lock = threading.Lock()
+        # Each snapshot's number (under the lock), and the newest renamed into
+        # place (under ``_rename_lock``), so an older one never replaces it.
+        self._snapshots = 0
+        self._renamed = 0
+        self._rename_lock = threading.Lock()
         self._auto_s = auto_minutes * 60
         self._grace_s = grace_s
         self._clock = clock
@@ -467,13 +476,20 @@ class LeaseManager:
 
     def mark_setup_kept(self, unit: str, epoch: int) -> None:
         """Record that ``unit``'s setup was kept for lease ``epoch``, and save it
-        with the leases (a failed save is logged: after a restart the setup is
-        then kept again, a second record)."""
+        with the leases. The mark is made under the lock, but the file is written
+        outside it: a disk that stalls this write, on the scope's worker, holds
+        up no other caller of the lock, a turn-off's included. A failed save is
+        logged: after a restart the setup is then kept again, a second record."""
         if type(epoch) is not int or epoch < 0:
             raise ValueError(f"a lease number is a whole number, not {epoch!r}")
         with self._lock:
             self._setup_kept[unit] = epoch
-            self._persist(self._clock())
+            snapshot = self._file_text(self._clock())
+        with self._mark_lock:
+            try:
+                self._write(*snapshot, self._mark_partial)
+            except Exception as e:  # noqa: BLE001 - logged, as _persist does
+                log.error("couldn't save %s: %s", self._file, e)
 
     def try_hold(self, unit: str, timeout: float = 0.0) -> tuple[bool, bool] | None:
         """``(taken back, held)``, as ``taken_back`` and ``is_held`` give them, or
@@ -727,12 +743,17 @@ class LeaseManager:
             log.error("couldn't save %s: %s", self._file, e)
 
     def _save(self, now: float) -> None:
-        """Write the leases whole: to a temporary file, synced, renamed over the old
-        one, then the directory synced so the rename lasts.
+        """Write the leases whole, under the lock: ``_file_text``, then
+        ``_write``.
 
         It raises only before the rename, so a caller that undoes its change on an
         error never leaves the file holding what memory doesn't.
         """
+        self._write(*self._file_text(now), self._partial)
+
+    def _file_text(self, now: float) -> tuple[int, str]:
+        """Under the lock: the file's text for the leases now, numbered, so a
+        write of an older one never replaces a newer one (``_write``)."""
         self._prune(now)
         holders = {lease.holder for lease in self._leases.values()}
         data = {
@@ -757,13 +778,25 @@ class LeaseManager:
             "epochs": dict(sorted(self._epochs.items())),
             "setup_kept": dict(sorted(self._setup_kept.items())),
         }
-        text = json.dumps(data, allow_nan=False, indent=1) + "\n"
-        fd = os.open(self._partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        self._snapshots += 1
+        return self._snapshots, json.dumps(data, allow_nan=False, indent=1) + "\n"
+
+    def _write(self, number: int, text: str, partial: Path) -> None:
+        """Write snapshot ``number``'s ``text`` to ``partial``, synced, rename it
+        over the file unless a later snapshot is there already, then sync the
+        directory so the rename lasts. Only the rename waits on another writer
+        (``_rename_lock``), never a sync."""
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with open(fd, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(self._partial, self._file)
+        with self._rename_lock:
+            if number <= self._renamed:
+                partial.unlink(missing_ok=True)  # a newer one is in place
+                return
+            os.replace(partial, self._file)
+            self._renamed = number
         try:
             directory = os.open(self._dir, os.O_RDONLY)
             try:

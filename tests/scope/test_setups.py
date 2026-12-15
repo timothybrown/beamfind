@@ -12,6 +12,7 @@ import asyncio
 import dataclasses
 import json
 import stat
+import sys
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -1065,3 +1066,115 @@ async def test_a_family_without_setups_keeps_none(tmp_path):
         with pytest.raises(ToolError, match="can't read its setup"):
             await r.driver.setup_snapshot(None, SetupSnapshotArgs())
         assert SAVE not in r.received
+
+
+# --- Round 2: cancellation, the lease file, refusal texts ----------------------------
+
+
+@asynccontextmanager
+async def mixed_bench(tmp_path):
+    """The example bench's supply, its CH1 live from the panel, beside a scope."""
+    from test_server import example, sim_on
+
+    clock = FakeClock()
+    scope = SimMSO2000(serial=SERIAL, clock=clock.monotonic)
+    supply = sim_on(clock)
+    config = example(tmp_path)
+    config.units["scope"] = scope_unit(FAMILY)
+    app = App(
+        config,
+        simulate=True,
+        sims={"scope": scope, "supply": supply},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    session = srv.new_session()
+    reset = srv.current_session.set(session)
+    try:
+        async with srv.running(app, session):
+            await srv.settle(app)
+            supply.panel_set("CH1", volts=1.0, amps=0.05)
+            supply.panel_enable("CH1", True)
+            supply.panel_press_output()
+            assert "CH1" in supply.live()
+            async with srv.connected(app, "legacy", session) as client:
+                yield app, scope, supply, client
+    finally:
+        srv.current_session.reset(reset)
+
+
+@pytest.mark.parametrize("route", ["supply_output_off", "fresh_bench_safe"])
+async def test_a_stalled_setup_mark_never_holds_up_a_turn_off(
+    tmp_path, short_socket_path, monkeypatch, route
+):
+    """The mark that a lease's setup was kept is saved with the leases on the
+    scope's worker. A disk that stalls that save holds up only the scope: a
+    supply's output_off, and bench_safe on a new connection, still turn CH1 off
+    meanwhile (Sol's re-review)."""
+    import test_connection as conn
+    from hello_fixture import hello_line
+
+    from beamfind import leases
+
+    async with (
+        mixed_bench(tmp_path) as (app, scope, supply, client),
+        conn.serving(app, short_socket_path),
+    ):
+        entered, resume = threading.Event(), threading.Event()
+        scope_thread = app.workers["scope"]._thread
+        real_fsync = leases.os.fsync
+
+        def fsync(fd):
+            # The leases' own syncs only (os is one module: the setup store's
+            # syncs come here too), on the scope's worker.
+            in_leases = sys._getframe(1).f_code.co_filename == leases.__file__
+            if (
+                in_leases
+                and threading.current_thread() is scope_thread
+                and not entered.is_set()
+            ):
+                entered.set()
+                assert resume.wait(8), "the test didn't release the stalled save"
+            real_fsync(fd)
+
+        monkeypatch.setattr(leases.os, "fsync", fsync)
+
+        async def off():
+            if route == "supply_output_off":
+                result = await client.call_tool(
+                    "supply_output_off", {"channels": ["CH1"]}
+                )
+                assert not result.is_error, srv.text(result)
+                return
+            fresh = srv.new_session("fresh turn-off connection")
+            async with conn.raw(
+                short_socket_path, first=hello_line(fresh.token, fresh.label)
+            ) as new_client:
+                await conn.ok(new_client.call("bench_safe"))
+
+        start = len(commands(scope))
+        setting = asyncio.ensure_future(
+            client.call_tool(
+                "command_set", {"unit": "scope", "command": "CH1:SCAle 1.0"}
+            )
+        )
+        turning_off = None
+        try:
+            await srv.wait_for(entered.is_set)
+            traffic = commands(scope)[start:]
+            assert SAVE in traffic  # the save's mark is what stalled
+            assert not any(t.startswith("CH1:SCAle ") for t in traffic)
+            turning_off = asyncio.ensure_future(off())
+            with anyio.move_on_after(3):
+                await srv.wait_for(lambda: "CH1" not in supply.live())
+            live_during_stall = "CH1" in supply.live()
+        finally:
+            resume.set()
+            result = await setting
+            assert not result.is_error, srv.text(result)
+            if turning_off is not None:
+                await turning_off
+        assert not live_during_stall, f"{route} left CH1 live during the stall"
+        assert "CH1" not in supply.live()
