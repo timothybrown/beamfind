@@ -1083,6 +1083,21 @@ def test_caps_on_an_off_channel_as_the_bench_showed(model):
 
 
 @pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_cap_forms_in_local_mode_are_refused(model):
+    # The bench check of 2026-12-15, step 7: after SYSTEM:LOCAL each cap write
+    # queued -200 and changed nothing; the selection and cap queries answered.
+    bench = Bench(model=model)
+    channel = CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send("VOLTAGE:LIMIT 4", "VOLTAGE:LIMIT:STATE OFF", "SYSTEM:LOCAL")
+    bench.send("VOLTAGE:LIMIT 4.5", "VOLTAGE:LIMIT:STATE ON")
+    assert bench.sim.errors == [EXECUTION, EXECUTION]
+    assert bench.ask("INSTRUMENT:SELECT?") == channel
+    assert bench.ask("VOLTAGE:LIMIT?") == "4"
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "0"
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
 def test_sent_records_channel_and_shared_order_when_command_runs(model):
     seq = count(20)
     sim = Sim2230(model=model, seq=seq)
@@ -2435,6 +2450,7 @@ def test_state_file_keeps_a_wedge_and_queued_replies(tmp_path):
 SETTLED_BY = {
     "Local mode:": "2026-12-11 16:17Z",
     "Other local forms:": None,
+    "Cap writes in local mode:": "2026-12-15, fw 1.15-1.03",
     "Every OUTPut:PON form": None,
     "CHANnel:OUTPut and OUTPut:ENABle": None,
     "A channel is live": "2026-12-11 16:29Z and 17:50Z",

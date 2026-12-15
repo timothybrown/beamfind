@@ -769,9 +769,10 @@ class Oracle:
         """
         setpoints: dict[int, list[tuple[str, float, str]]] = {}
         for sent in observed.sends:
-            # The remote-only attempt checks rely on the simulator's assumption
-            # that cap set forms are refused in local mode. A command lost to a
-            # power cycle never runs. Any server transition is still judged.
+            # The remote-only attempt checks rely on cap set forms being refused
+            # in local mode, as the bench showed after SYSTem:LOCal (2026-12-15;
+            # after the Menu key it is the simulator's assumption). A command lost
+            # to a power cycle never runs. Any server transition is still judged.
             if sent.discarded or sent.remote is False:
                 continue
             header, _, args = sent.text.partition(" ")

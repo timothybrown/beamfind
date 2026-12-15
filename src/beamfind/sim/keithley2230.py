@@ -158,11 +158,17 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Other local forms: the sim extrapolates -200 to unrecognised queries and"
         " to settings generally, with SYSTem:REMote and SYSTem:LOCal accepted."
-        " The bench also saw selection, setpoint and output writes refused in local."
-        " The sim extrapolates that refusal to VOLTage:LIMit and VOLTage:LIMit:STATe"
-        " writes, which have not been observed in local mode on the bench."
+        " The bench also saw selection, setpoint, output and cap writes refused in"
+        " local."
         " On 2026-12-09 *OPT? got no reply and left the error queue empty, with"
         " its mode unrecorded. Not yet settled on the bench."
+    ),
+    (
+        "Cap writes in local mode: after SYSTem:LOCal, a VOLTage:LIMit or"
+        " VOLTage:LIMit:STATe write queues -200 and changes nothing, as the"
+        " selection and setpoint writes do, while INSTrument:SELect?,"
+        " VOLTage:LIMit? and VOLTage:LIMit:STATe? answer."
+        " Settled on the bench (2026-12-15, fw 1.15-1.03)."
     ),
     (
         "Every OUTPut:PON form, set or query, is unrecognised in remote: 170, no"
@@ -249,8 +255,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " channel's setpoint lowers it as it does an off channel's, and the output"
         " follows the setpoint down. *RCL of a setup whose cap is on below its"
         " setpoint, and the panel's Max Volt Set, lower it the same way, and the"
-        " panel's V-set is held to an active cap. A 2220, and other firmware, do as"
-        " the 2230-30-1 on fw 1.15-1.03 did. Not yet settled on the bench."
+        " panel's V-set is held to an active cap. Local mode entered with the Menu"
+        " key refuses the cap writes as local mode entered with SYSTem:LOCal did. A"
+        " 2220, and other firmware, do as the 2230-30-1 on fw 1.15-1.03 did. Not yet"
+        " settled on the bench."
     ),
     (
         "Ranges: 0 to 30.1 V on CH1 and CH2 and 0 to 6.1 V on CH3 (what a never-set"
