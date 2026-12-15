@@ -938,3 +938,60 @@ def test_check_writable_bench_refuses_without_a_file(tmp_path, unit_config):
     )
     with pytest.raises(ToolError, match="this service has no bench file to write"):
         app.check_writable_bench()
+
+
+@pytest.mark.parametrize("failure", ["swap", "rename notification"])
+async def test_unfinished_rename_freezes_when_running_driver_validation_raises(
+    tmp_path, session, monkeypatch, failure
+):
+    """Sol's second re-review: the freeze comes before the frozen cap targets, so a
+    check of the candidate that raises can't skip it, and the targets stay the
+    running policies (ruling F1 refined, as for a refused swap)."""
+
+    def fail_rename(op_id):
+        raise OSError("stopped before publication")
+
+    path = write_bench(tmp_path)
+    app = from_file(
+        path, **({"on_rename": fail_rename} if failure == "rename notification" else {})
+    )
+    sim = app.sims["supply"]
+
+    def fail_validation(unit):
+        raise RuntimeError("running driver's validation crashed")
+
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        candidate = edit_for(app, {"CH1": {"volts": 5.0}})
+        monkeypatch.setattr(app.drivers["supply"], "validate_unit", fail_validation)
+        with pytest.raises(RenamedButUnfinished):
+            await submit_write(
+                app,
+                session,
+                "supply",
+                lambda: app.commit_bench("supply", candidate, "failed-validation"),
+            )
+        assert path.read_bytes() == candidate.text
+        assert app.frozen_reason
+        assert app.config.units["supply"].limits["CH1"]["volts"] == 12.0
+        mark = len(sim.sent)
+        result = await client.call_tool(
+            "supply_configure", {"channels": {"CH1": {"volts": 6.0}}}
+        )
+        assert result.is_error and RESTART in text(result), text(result)
+        assert not [s.text for s in sim.sent[mark:] if s.text.startswith("VOLTAGE ")]
+
+        # A replug while frozen keeps the running caps: CH1's stays at 12 V, not
+        # the candidate's 5 V.
+        sim.gone = True
+        sim.gone = False
+        mark = len(sim.sent)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        assert status.structured_content["channels"]["CH1"]["vlimit"] == 12.0
+        assert not [
+            sent.text
+            for sent in sim.sent[mark:]
+            if sent.text.startswith("VOLTAGE:LIMIT") and "?" not in sent.text
+        ]
+

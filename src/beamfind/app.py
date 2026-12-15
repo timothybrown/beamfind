@@ -434,29 +434,46 @@ class App:
                 candidate, op_id, publish=partial(self.swap_unit, unit)
             )
         except RenamedButUnfinished as e:
-            new = candidate.config.units.get(unit)
-            if self.frozen_reason is None and new is not None:
-                try:
-                    driver._check_replacement(new)
-                except ConfigError:
-                    # Keep the running policy if the renamed one cannot replace it.
-                    pass
-                else:
-                    self._frozen_limit_units[unit] = old, new
+            # The freeze first, whatever follows: nothing below may skip it. A swap
+            # that refused the candidate has set it already.
+            refused = self.frozen_reason is not None
             self.frozen_reason = str(e)
+            if not refused:
+                self._freeze_targets(unit, old, candidate)
             raise
+
+    def _freeze_targets(self, unit: str, old: UnitConfig, candidate: Candidate) -> None:
+        """While frozen, the candidate's policies are the unit's cap targets, if the
+        running driver accepts them (ruling F1 refined); otherwise, however the check
+        fails, the running policies stay the targets."""
+        try:
+            new = candidate.config.units[unit]
+            self.drivers[unit]._check_replacement(new)
+        except Exception as e:  # noqa: BLE001 - logged; the running caps stay
+            log.warning(
+                "unit %s: the renamed bench file's limits can't be checked against"
+                " the running driver (%s: %s), so its running caps stay the targets"
+                " while frozen",
+                unit,
+                type(e).__name__,
+                e,
+            )
+            return
+        self._frozen_limit_units[unit] = old, new
 
     def swap_unit(self, unit: str, config: BenchConfig) -> None:
         """Publish just this unit under the writer's lock, in rename order."""
         driver = self.drivers[unit]
-        unit_config = config.units[unit]
-        updated = self.config.model_copy(
-            update={"units": {**self.config.units, unit: unit_config}}
-        )
         try:
+            unit_config = config.units[unit]
+            updated = self.config.model_copy(
+                update={"units": {**self.config.units, unit: unit_config}}
+            )
             driver.replace_unit(unit_config)
-        except ConfigError as e:
-            self.frozen_reason = str(e)
+        except Exception as e:
+            # Refused, or the check itself failed, before anything was assigned:
+            # frozen, with the running policies still the cap targets.
+            self.frozen_reason = str(e) or type(e).__name__
             raise
         self.config = updated
         worker = self.workers.get(unit)
