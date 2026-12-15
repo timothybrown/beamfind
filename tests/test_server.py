@@ -560,8 +560,6 @@ async def test_supply_detail_moved_to_tools(app):
     on = " ".join(app.registry.get("supply_output_on").description.split())
     for flat in (preview, on):
         for words in (
-            "will_go_live",
-            "expect",
             "timer_s",
             "every enabled channel",
             "in one call",
@@ -569,8 +567,19 @@ async def test_supply_detail_moved_to_tools(app):
             "configure (enabled: false)",
         ):
             assert words in flat, (words, flat)
+    # The mapping itself: the preview's will_go_live is output_on's channels, and
+    # expect is the setpoints the supply holds now.
     assert "Call preview_output_on first" in on
-    assert "Then call output_on" in preview
+    assert "pass its will_go_live as channels, its expect and its timer_s" in on
+    assert (
+        "channels and expect must name every channel that will go live, with the"
+        " setpoints the supply holds now"
+    ) in on
+    assert "Then call output_on with channels = will_go_live and this expect" in preview
+    assert (
+        "will_go_live is each enabled channel plus the ones named, and expect gives"
+        " the setpoints each of them holds"
+    ) in preview
     # The paragraph keeps only what Claude needs before choosing a tool.
     assert "will_go_live" not in paragraph and "enabled: false" not in paragraph
     for gone in ("*CLS", "VOLTage", "APPLy", "INSTrument:SELect", "ENERGIZE"):
