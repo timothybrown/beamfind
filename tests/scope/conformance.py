@@ -741,7 +741,16 @@ async def run_conformance(
 ) -> None:
     """Run the class's checks (``CHECKS``), or only the one named, against
     ``family`` on the devices ``make_sim`` builds. Each check's state stays under
-    ``tmp_path``."""
-    names = list(CHECKS) if only is None else [only]
-    for name in names:
-        await CHECKS[name](family, make_sim, tmp_path)
+    ``tmp_path``. A check that skips (a staged hook) ends only itself: the rest
+    still run, and the skips are reported together once they have."""
+    if only is not None:
+        await CHECKS[only](family, make_sim, tmp_path)
+        return
+    skipped = []
+    for name in list(CHECKS):
+        try:
+            await CHECKS[name](family, make_sim, tmp_path)
+        except pytest.skip.Exception as e:
+            skipped.append(f"{name}: {e.msg}")
+    if skipped:
+        pytest.skip(f"every other check passed; skipped {'; '.join(skipped)}")
