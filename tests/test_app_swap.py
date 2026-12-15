@@ -4,6 +4,7 @@ import asyncio
 import errno
 import hashlib
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -31,6 +32,8 @@ pytestmark = pytest.mark.anyio
 session = commands.session
 fake_app = commands.fake_app
 EXAMPLE = Path(__file__).parent / "fixtures" / "bench.toml"
+# Permissions don't stop root reading a folder.
+NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
 RESTART = "a bench-file change couldn't be completed in memory: run beamfind restart"
 
 
@@ -995,3 +998,61 @@ async def test_unfinished_rename_freezes_when_running_driver_validation_raises(
             if sent.text.startswith("VOLTAGE:LIMIT") and "?" not in sent.text
         ]
 
+
+@NOT_ROOT
+async def test_startup_through_search_only_ancestor(tmp_path, caplog):
+    """Sol's second re-review: an ancestor Beamfind didn't make, which it may
+    search but not read, is skipped when start-up syncs the ancestors, and the
+    skip is logged at debug level."""
+    ancestor = tmp_path / "search-only"
+    parent = ancestor / "writable"
+    parent.mkdir(parents=True)
+    state = parent / "state"
+    path = write_bench(tmp_path)
+    path.write_text(
+        path.read_text().replace(
+            json.dumps(str(tmp_path / "state")), json.dumps(str(state)), 1
+        )
+    )
+    app = from_file(path)
+    ancestor.chmod(0o111)
+    try:
+        with caplog.at_level("DEBUG", logger="beamfind.benchfile"):
+            async with running(app):
+                assert (state / "limits-written.json").is_file()
+        skipped = [
+            r
+            for r in caplog.records
+            if r.name == "beamfind.benchfile" and str(ancestor) in r.getMessage()
+        ]
+        assert [r.levelname for r in skipped] == ["DEBUG"], skipped
+    finally:
+        ancestor.chmod(0o700)
+
+
+@NOT_ROOT
+@pytest.mark.parametrize("unreadable", ["parent", "new parent"])
+async def test_startup_fails_loudly_when_a_required_entry_cant_be_synced(
+    tmp_path, unreadable
+):
+    """The state directory's own entry, and each entry start-up makes, are synced
+    or start-up fails: only older ancestors are best-effort."""
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    state = parent / "state" if unreadable == "parent" else parent / "new" / "state"
+    if unreadable == "parent":
+        state.mkdir(mode=0o700)
+    path = write_bench(tmp_path)
+    path.write_text(
+        path.read_text().replace(
+            json.dumps(str(tmp_path / "state")), json.dumps(str(state)), 1
+        )
+    )
+    app = from_file(path)
+    parent.chmod(0o300)
+    try:
+        with pytest.raises(PermissionError):
+            await app.start()
+        assert app.journal is None and not app.workers
+    finally:
+        parent.chmod(0o700)

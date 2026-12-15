@@ -59,6 +59,7 @@ file while it runs.
 
 import difflib
 import hashlib
+import logging
 import os
 import re
 import signal
@@ -77,6 +78,8 @@ from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import InlineTable, Table, Whitespace
 
 from beamfind.config import BenchConfig, ConfigError
+
+log = logging.getLogger(__name__)
 
 HISTORY_FOLDER = "bench-history"
 HISTORY_MODE = 0o600
@@ -599,7 +602,10 @@ def _make_folder(folder: Path, *, sync_ancestors: bool = False) -> None:
     so it outlives a power cut. ``folder``'s entry is synced every time, made now
     or not: a try that made it may have failed before syncing it, and the next try
     finds it there. At service startup, ``sync_ancestors`` syncs the entire path
-    from the root, including existing entries a previous start could not sync."""
+    from the root, including existing entries a previous start could not sync.
+    Those older ancestors are synced only where they can be: one that can't be
+    opened, such as a folder Beamfind didn't make that it may search but not read,
+    is skipped. ``folder``'s entry and each entry made now are synced or raise."""
     missing = []
     above = folder
     while not above.is_dir():
@@ -613,9 +619,18 @@ def _make_folder(folder: Path, *, sync_ancestors: bool = False) -> None:
                 raise
         if not sync_ancestors and new != folder:
             _sync_folder(new.parent)
-    parents = reversed(folder.parents) if sync_ancestors else (folder.parent,)
-    for parent in parents:
-        _sync_folder(parent)
+    if not sync_ancestors:
+        _sync_folder(folder.parent)
+        return
+    required = {folder.parent, *(new.parent for new in missing)}
+    for parent in reversed(folder.parents):
+        if parent in required:
+            _sync_folder(parent)
+            continue
+        try:
+            _sync_folder(parent)
+        except PermissionError as e:
+            log.debug("skipped syncing %s, which can't be opened: %s", parent, e)
 
 
 def _sync_folder(folder: Path) -> None:
