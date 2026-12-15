@@ -606,6 +606,7 @@ async def test_waveform_read_checks_select_last_before_each_waveform_query(tmp_p
         "ACQuire:MODe?",
         "DATa:COMPosition:AVAILable?",
         "DATa:COMPosition COMPOSITE_YT",
+        "DATa:COMPosition?",
         "DATa:RESOlution FULL",
         "DATa:ENCdg RIBINARY",
         "DATa:WIDth 1",
@@ -724,6 +725,24 @@ async def test_average_mode_reads_singular_yt(tmp_path):
         assert raw.preamble["COMPOSITION"] == "SINGULAR_YT"
 
 
+async def test_a_composition_write_that_didnt_take_is_refused(tmp_path):
+    # In Average the scope lists only SINGULAR_YT. If the composition write doesn't
+    # take, the old COMPOSITE_YT stays, which the scope doesn't offer now: the
+    # read-back shows it, and nothing is transferred.
+    async with rig(tmp_path) as r:
+        await r.call("acquisition_set", AcquisitionChange(mode="average"))
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.drop = lambda text: text == "DATa:COMPosition SINGULAR_YT"
+        mark = len(r.received)
+        with pytest.raises(ToolError, match="DATa:COMPosition read 'COMPOSITE_YT'"):
+            await r.call("waveform_read", "CH1", width=2)
+        sent = r.received[mark:]
+        assert sent[-1] == "DATa:COMPosition?"
+        assert waveform_queries(sent) == []
+        assert r.health is Health.OK
+
+
 @pytest.mark.parametrize(
     ("field", "value", "problem"),
     [
@@ -837,6 +856,7 @@ def test_the_transfer_is_split_and_checked(unit_config, reply, problem):
             "data.source": "CH1",
             "acquire.mode": "SAM",
             "data.available": "COMPOSITE_YT,COMPOSITE_ENV",
+            "data.composition": "COMPOSITE_YT",
             "wfm.record": "4",
             "wfm.filter": "200000000",
         }

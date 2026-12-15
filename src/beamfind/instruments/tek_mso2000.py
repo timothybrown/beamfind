@@ -744,6 +744,16 @@ class TekMSO2000Family(ScopeDriver):
                 next_step="Acquire a complete record, then read it.",
             )
         ctx.send("data.composition", {"composition": composition})
+        # Read back: a write that didn't take leaves the old composition, which the
+        # scope may not offer now (bench-verified query, 2026-12-13).
+        taken = ctx.query("data.composition").strip().upper()
+        if taken != composition:
+            raise ToolError(
+                f"DATa:COMPosition read {taken!r} after it was set to {composition};"
+                " nothing was transferred",
+                unit=unit,
+                command="DATa:COMPosition?",
+            )
         ctx.send("data.resolution", {"resolution": "FULL"})
         ctx.send("data.encoding", {"encoding": "RIBinary"})
         ctx.send("data.width", {"bytes": str(width)})
