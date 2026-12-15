@@ -71,6 +71,7 @@ from beamfind.workers import (
     InstrumentWorker,
     Priority,
     Refused,
+    SequenceContext,
     UnitState,
 )
 
@@ -845,6 +846,34 @@ async def test_output_on_cap_lowers_another_off_setpoint_and_says_so(
     )
     assert said in rig.state.notices
     assert (await rig.call("status")).channels[managed].volts_set == 3.6
+
+
+@layouts
+async def test_a_deadline_before_the_setpoint_read_back_leaves_it_unknown(
+    make_rig, unit_config, layout, monkeypatch
+):
+    # Sol's review of Task 5b: the cap took effect (and lowered the setpoint), then
+    # the deadline passed before VOLTAGE? was sent. The snapshot mustn't keep the
+    # old, higher setpoint: it is unknown until read.
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    managed = OTHER[layout.name]
+    rig.sim.panel_set(managed, volts=5)
+    query = SequenceContext.query
+
+    def late(ctx, entry, args=None):
+        reply = query(ctx, entry, args)
+        if entry == "voltage.limit.state" and rig.sim.received[-2:] == [
+            "VOLTAGE:LIMIT:STATE ON",
+            "VOLTAGE:LIMIT:STATE?",
+        ]:
+            rig.clock.sleep(31)
+        return reply
+
+    monkeypatch.setattr(SequenceContext, "query", late)
+    with pytest.raises(Refused, match="deadline passed before 'VOLTAGE\\?'"):
+        await rig.run(lambda ctx: None)
+    assert rig.sim.channels[managed].volts == 3.6
+    assert rig.state.snapshot["channels"][managed]["volts_set"] is None
 
 
 class LostCapReadback(Sim2230):

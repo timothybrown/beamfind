@@ -2230,9 +2230,11 @@ class Keithley2230(Driver):
         setpoint lowers it to the cap (bench 2026-12-15, a channel that was off), so
         the reading from before the install doesn't stand. A setpoint it lowered is
         a notice, naming ``bound``, the limit the cap was installed for (a frozen
-        connect's target, or the bench file's). A transport fault reads nothing
-        more."""
+        connect's target, or the bench file's). Until it is read back the setpoint
+        is unknown, so a fault or a deadline before the read-back leaves no stale
+        value; a transport fault reads nothing more."""
         before = channel["volts_set"]
+        channel["volts_set"] = None  # the cap may lower it: unknown until read
         try:
             self._write_cap(ctx, name, channel, limit, master)
         except ToolError:
