@@ -11,10 +11,12 @@ ones, called as the server calls it.
 import dataclasses
 import json
 import stat
+import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
+import anyio
 import pytest
 import test_server as srv
 from conftest import FakeClock
@@ -661,6 +663,66 @@ async def test_the_setup_tools_list_newest_first(tmp_path):
         second = await driver.setup_snapshot(call, SetupSnapshotArgs())
         listed = await driver.setup_list(call, SetupListArgs())
         assert [s.id for s in listed.setups] == [second.setup.id, first.setup.id]
+
+
+def _stall_setup_list(monkeypatch, stalled):
+    monkeypatch.setattr(SetupStore, "list", stalled(SetupStore.list))
+    return "scope_setup_list", {}
+
+
+def _stall_bench_log(monkeypatch, stalled):
+    from beamfind.journal import Journal
+
+    monkeypatch.setattr(Journal, "recent_audit", stalled(Journal.recent_audit))
+    return "bench_log", {"limit": 5}
+
+
+def _stall_command_search(monkeypatch, stalled):
+    from beamfind import command_tools
+
+    monkeypatch.setattr(command_tools, "load_index", stalled(command_tools.load_index))
+    return "command_search", {"unit": "scope", "query": "scale"}
+
+
+@pytest.mark.parametrize(
+    "stall", [_stall_setup_list, _stall_bench_log, _stall_command_search]
+)
+async def test_stalled_disk_reads_leave_the_default_threads_free(
+    tmp_path, monkeypatch, stall
+):
+    """A tool's read of the disk that stalls (the kept setups, the audit log,
+    the command index) holds one of the disk reads' own permits
+    (``App.disk_read_limiter``), never one of the default thread pool's, which
+    turning an output off needs (a lease check, a new connection): with more of
+    them stalled than the pool has threads, a call on the pool still runs."""
+    async with scope_app(tmp_path) as (app, _sim, session, _clock):
+        call = call_for(app, session)
+        release = threading.Event()
+        entered = []
+
+        def stalled(real):
+            def wait(*args, **kwargs):
+                entered.append(args)
+                if not release.wait(10):
+                    raise RuntimeError("the test never released the read")
+                return real(*args, **kwargs)
+
+            return wait
+
+        name, arguments = stall(monkeypatch, stalled)
+        spec = app.registry.get(name)
+        pool = anyio.to_thread.current_default_thread_limiter().total_tokens
+        try:
+            async with anyio.create_task_group() as group:
+                for _ in range(int(pool) + 5):
+                    group.start_soon(spec.handler, call, spec.input_model(**arguments))
+                await srv.wait_for(lambda: len(entered) >= 1)
+                with anyio.fail_after(5):
+                    assert await anyio.to_thread.run_sync(lambda: "ran") == "ran"
+                assert len(entered) <= app.disk_read_limiter.total_tokens
+                release.set()
+        finally:
+            release.set()
 
 
 class NoSetups(TekMSO2000Family):

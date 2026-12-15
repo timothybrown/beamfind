@@ -571,7 +571,11 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
     catalog = app.catalogs[unit]
     path = app.drivers[unit].index_path()
     try:
-        index = await anyio.to_thread.run_sync(load_index, path)
+        # The disk reads' own threads (``App.disk_read_limiter``), never a
+        # default one, which a turn-off needs.
+        index = await anyio.to_thread.run_sync(
+            load_index, path, limiter=app.disk_read_limiter
+        )
     except ConfigError:
         log.exception("%s: couldn't read the command index", unit)
         raise ToolError(

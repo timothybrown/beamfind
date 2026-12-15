@@ -821,7 +821,11 @@ async def _bench_log(call: CallContext, args: LogArgs) -> LogResult:
     journal = call.app.journal
     assert journal is not None
     try:
-        records = await anyio.to_thread.run_sync(journal.recent_audit, args.limit)
+        # The disk reads' own threads (``App.disk_read_limiter``), never a
+        # default one, which a turn-off needs.
+        records = await anyio.to_thread.run_sync(
+            journal.recent_audit, args.limit, limiter=call.app.disk_read_limiter
+        )
     except JournalError as e:
         raise ToolError(
             f"couldn't read the audit log: {e}",

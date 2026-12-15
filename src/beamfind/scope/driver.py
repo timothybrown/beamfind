@@ -944,7 +944,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         the scope."""
         unit = self.unit.name
         try:
-            records = await anyio.to_thread.run_sync(self.setups.list, unit)
+            # The disk reads' own threads (``App.disk_read_limiter``): a stalled
+            # disk never holds a default thread, which a turn-off needs.
+            records = await anyio.to_thread.run_sync(
+                self.setups.list, unit, limiter=call.app.disk_read_limiter
+            )
         except StoreRefused as e:
             raise ToolError(f"couldn't list {unit}'s setups: {e}", unit=unit) from e
         return SetupListOut(unit=unit, setups=[SetupInfo.of(r) for r in records])

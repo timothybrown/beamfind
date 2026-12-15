@@ -227,6 +227,10 @@ class App:
         # Capture reads take these permits, so bench_safe's audit writes keep the
         # default thread permits.
         self.capture_read_limiter = anyio.CapacityLimiter(4)
+        # And the tools' other reads of the disk (a scope's kept setups, the audit
+        # log, the command index): a disk that stalls them never holds a default
+        # thread, which a turn-off needs (a lease check, a new connection).
+        self.disk_read_limiter = anyio.CapacityLimiter(4)
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
