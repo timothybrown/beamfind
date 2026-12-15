@@ -282,8 +282,14 @@ _LOCAL_TESTS = _on_each_layout(
 # armable flag bench_armed_call reads.
 _RAISE_TESTS = "tests/test_commit_limits.py"
 _PROMPT_ONLY = '        if route != "prompt":\n'
-_RAISE_SECOND_CHECK = (
-    "                    self._raise_checked_again(ctx, generation, authorize)\n"
+_RAISE_SECOND_CHECK = "                    self._raise_checked_again(ctx, authorize)\n"
+# The commit point: the last checks and the transition to COMMITTED, one step that
+# begin_safe serializes with (Sol's review of Task 8).
+_COMMIT_POINT = "            self._at_commit_point(ctx, generation)\n"
+_AT_THE_POINT = f"{_RAISE_TESTS}::test_bench_safe_begun_at_the_commit_point_refuses"
+_COMMIT_POINT_TESTS = (
+    _AT_THE_POINT + "_an_output_on[{layout}]",
+    _AT_THE_POINT + "_a_raise[{layout}]",
 )
 _ARMABLE = "    if spec.unit is None or not spec.armable:\n"
 
@@ -851,10 +857,25 @@ MUTANTS = (
                 "                    pass\n",
             ),
         ),
+        # The commit point refuses a bench_safe begun during the recheck too; only
+        # the second check refuses a caller gone meanwhile.
         _on_each_layout(
-            f"{_RAISE_TESTS}::test_bench_safe_during_the_recheck_refuses[{{layout}}]"
+            f"{_RAISE_TESTS}::test_cancel_during_the_recheck_refuses[{{layout}}]"
         ),
-        "assert isinstance(outcome, Refused) and BENCH_SAFE_RAN in outcome.reason",
+        'assert op["status"] == "failed", op',
+    ),
+    Mutant(
+        "COMMIT_POINT",
+        "commit gate: the transition to COMMITTED doesn't check again with the"
+        " worker's lock, so a bench_safe begun between the second check's read of"
+        " the epoch and the commit is ignored, and output_on sends OUTPUT ON (or a"
+        " raise commits) after it",
+        # The machines never pause a commit there: the regressions call begin_safe
+        # in that window, for _commit and commit_limits, on each layout.
+        None,
+        (("src/beamfind/workers.py", _COMMIT_POINT, "            pass\n"),),
+        _on_each_layout(*_COMMIT_POINT_TESTS),
+        "assert BENCH_SAFE_RAN in said, said",
     ),
     Mutant(
         "SETUP_ARMABLE_IGNORED",

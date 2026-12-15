@@ -19,7 +19,7 @@ import anyio
 import pytest
 import test_server as srv
 from conftest import LIMITS_2220, WIRING_2220, make_unit_config
-from test_bench_tools import arm, panel_on
+from test_bench_tools import arm, armed, configure_ch1, on_args, panel_on
 from test_server import call_as, connected, running, settle, text, wait_for
 
 from beamfind.app import App
@@ -167,11 +167,12 @@ def during_the_sync(app: App, monkeypatch, change) -> None:
     monkeypatch.setattr(app.journal, "intent", intent)
 
 
-def refused_after_intent(app: App) -> dict:
-    """The one operation, journaled failed by the gate after its intent."""
+def refused_after_intent(app: App, start: str = AFTER_INTENT) -> dict:
+    """The one operation, journaled failed by the gate after its intent, its reason
+    starting ``start`` (a raise's, unless another commit's is given)."""
     [op] = app.journal.operations()
     assert op["status"] == "failed", op
-    assert op["outcome_detail"]["reason"].startswith(AFTER_INTENT), op
+    assert op["outcome_detail"]["reason"].startswith(start), op
     return op
 
 
@@ -479,6 +480,145 @@ async def test_a_recheck_that_finds_nothing_changed_lets_the_raise_commit(
     assert isinstance(op_id, str), op_id
     [op] = bench.journal.operations()
     assert (op["op_id"], op["status"]) == (op_id, "done")
+
+
+# The commit point: the last checks and the transition to COMMITTED, one step that
+# begin_safe and the App's freeze serialize with.
+
+
+def at_the_second_check(worker, name: str, then) -> None:
+    """Run ``then()`` on the worker's thread just after the commit's second
+    authorization (``name``: ``_authorize`` or ``_authorize_limits``), which comes
+    after the second check's read of the epoch and before the item commits."""
+    authorize = getattr(worker, name)
+    calls = 0
+
+    def authorize_then(*args, **kwargs):
+        nonlocal calls
+        authorize(*args, **kwargs)
+        calls += 1
+        if calls == 2:
+            then()
+
+    setattr(worker, name, authorize_then)
+
+
+async def test_bench_safe_begun_at_the_commit_point_refuses_an_output_on(
+    bench, session
+):
+    """bench_safe begins between the second check's read of the epoch and the
+    commit: the commit point reads it again, in one step with the transition, so
+    the prompted output_on is refused, its intent closed failed, and OUTPUT ON is
+    never sent."""
+    worker = bench.workers["supply"]
+    sim = bench.sims["supply"]
+    async with connected(bench, "legacy", session) as c:
+        await configure_ch1(c)
+        at_the_second_check(worker, "_authorize", worker.begin_safe)
+        mark = len(sim.received)
+        on = await c.call_tool("supply_output_on", on_args())
+    said = text(on)
+    assert BENCH_SAFE_RAN in said, said
+    assert on.is_error
+    assert "OUTPUT ON" not in sim.received[mark:]
+    assert sim.live() == set()
+    refused_after_intent(bench, AFTER_INTENT)
+
+
+async def test_bench_safe_begun_at_the_commit_point_refuses_a_raise(bench, session):
+    """The same window for a raise: refused, its intent closed failed, and nothing
+    but the framing's reads reached the supply."""
+    worker = bench.workers["supply"]
+    sim = bench.sims["supply"]
+    before = in_force(bench)
+    at_the_second_check(worker, "_authorize_limits", worker.begin_safe)
+    mark = len(sim.received)
+    outcome = await attempt(bench, session, before, changed(before, "CH1", volts=12.0))
+    said = outcome.reason if isinstance(outcome, Refused) else repr(outcome)
+    assert BENCH_SAFE_RAN in said, said
+    refused_after_intent(bench)
+    assert not any("OUTP" in sent or "LIM" in sent for sent in sim.received[mark:])
+
+
+async def test_bench_safe_during_an_armed_calls_second_check_wins(bench, session):
+    """Sol's review (Task 8, Important): an armed output_on whose grant passed the
+    second check, then a bench_safe that ends the grant and begins: the call is
+    refused, and OUTPUT ON never reaches the supply."""
+    worker = bench.workers["supply"]
+    sim = bench.sims["supply"]
+    reached, release = threading.Event(), threading.Event()
+
+    def pause() -> None:
+        reached.set()
+        release.wait(srv.WAIT_S)
+
+    results: dict = {}
+    async with connected(bench, "legacy", session) as c:
+        await configure_ch1(c)
+        await arm(c)
+        at_the_second_check(worker, "_authorize", pause)
+        mark = len(sim.received)
+        try:
+            async with anyio.create_task_group() as tg:
+                call = armed("supply_output_on", on_args())
+                tg.start_soon(
+                    call_as, session, c, "bench_armed_call", call, results, "on"
+                )
+                await wait_for(reached.is_set)
+                epoch = worker.state.safe_epoch
+                tg.start_soon(call_as, session, c, "bench_safe", None, results, "safe")
+                await wait_for(lambda: worker.state.safe_epoch > epoch)
+                assert bench.arming.active(session.token) is None
+                release.set()
+        finally:
+            release.set()
+    said = text(results["on"])
+    assert results["on"].is_error and BENCH_SAFE_RAN in said, said
+    assert "OUTPUT ON" not in sim.received[mark:]
+    assert not results["safe"].is_error, text(results["safe"])
+    assert sim.live() == set()
+    refused_after_intent(bench, AFTER_INTENT)
+
+
+async def test_bench_safe_begun_before_a_raise_commits_wins(bench, session):
+    """Sol's review: a real bench_safe begins while the raise is in its second
+    check: the raise is refused, and bench_safe turns the supply off after it."""
+    worker = bench.workers["supply"]
+    sim = bench.sims["supply"]
+    before = in_force(bench)
+    reached, release = threading.Event(), threading.Event()
+
+    def pause() -> None:
+        reached.set()
+        release.wait(srv.WAIT_S)
+
+    at_the_second_check(worker, "_authorize_limits", pause)
+    panel_on(sim, "CH2")
+    results: dict = {}
+
+    async def run() -> None:
+        results["raise"] = await attempt(
+            bench, session, before, changed(before, "CH1", volts=12.0)
+        )
+
+    try:
+        async with (
+            connected(bench, "legacy", session) as c,
+            anyio.create_task_group() as tg,
+        ):
+            tg.start_soon(run)
+            await wait_for(reached.is_set)
+            epoch = worker.state.safe_epoch
+            tg.start_soon(call_as, session, c, "bench_safe", None, results, "safe")
+            await wait_for(lambda: worker.state.safe_epoch > epoch)
+            release.set()
+    finally:
+        release.set()
+    outcome = results["raise"]
+    assert isinstance(outcome, Refused) and BENCH_SAFE_RAN in outcome.reason, outcome
+    refused_after_intent(bench)
+    assert not results["safe"].is_error, text(results["safe"])
+    assert sim.live() == set()
 
 
 # armable

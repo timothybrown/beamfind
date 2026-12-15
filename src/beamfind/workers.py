@@ -2501,8 +2501,10 @@ class InstrumentWorker:
            away, stop() and bench_safe don't wait for the sync.
         3. Under the lock again, every check again, ``authorize`` included, which
            checks the grant's expiry too: what happened during the sync refuses the
-           call now. A refusal journals the intent's outcome as failed, since
-           nothing was sent, and raises. Otherwise the item is committed.
+           call now. Then the commit point (``_commit_point``), which a bench_safe
+           begun during that check still refuses. A refusal journals the intent's
+           outcome as failed, since nothing was sent, and raises. Otherwise the
+           item is committed.
         """
         item = ctx._item
         for channel, value in values.items():
@@ -2528,12 +2530,11 @@ class InstrumentWorker:
         with item.lock:
             try:
                 self._commit_check(ctx, effect, values, timer_s, written=True)
+                self._commit_point(ctx, op_id, generation)
             except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
                 refusal = e
                 if item.state is _ItemState.COMMITTING:
                     item.state = _ItemState.RUNNING
-            else:
-                self._committed(ctx, op_id)
         if refusal is not None:
             self._refused_after_intent(ctx, op_id, refusal)
         return op_id
@@ -2606,26 +2607,47 @@ class InstrumentWorker:
         else:
             with item.lock:
                 try:
-                    self._raise_checked_again(ctx, generation, authorize)
+                    self._raise_checked_again(ctx, authorize)
+                    self._commit_point(ctx, op_id, generation)
                 except BaseException as e:  # noqa: BLE001 - journaled, then raised
                     refusal = e
                     if item.state is _ItemState.COMMITTING:
                         item.state = _ItemState.RUNNING
-                else:
-                    self._committed(ctx, op_id)
         if refusal is not None:
             self._refused_after_intent(ctx, op_id, refusal)
         return op_id
 
     def _raise_checked_again(
-        self, ctx: SequenceContext, generation: int, authorize: Callable[[int], None]
+        self, ctx: SequenceContext, authorize: Callable[[int], None]
     ) -> None:
         """A raise's second check, with the item's lock held: every check again,
-        ``authorize_limits`` included, on the connection the first one checked."""
-        again = self._commit_check(
+        ``authorize_limits`` included."""
+        self._commit_check(
             ctx, Effect.ENERGIZE, {}, None, written=True, authorize=authorize
         )
-        if again != generation:
+
+    def _commit_point(self, ctx: SequenceContext, op_id: str, generation: int) -> None:
+        """With the item's lock held, its second check passed: the last checks and
+        the transition to COMMITTED, as one step under the worker's lock, with no
+        I/O. ``begin_safe`` moves the epoch under that lock, so a bench_safe begun
+        before this step (during the second check, after its read of the epoch)
+        refuses the item, and one begun after it finds the item committed; so do a
+        drain and a new connection (Sol's review of Task 8)."""
+        item = ctx._item
+        with self._lock:
+            self._at_commit_point(ctx, generation)
+            item.state = _ItemState.COMMITTED
+            item.op_id = op_id
+            ctx.op_id = op_id
+            self.state.off_verified = False
+
+    def _at_commit_point(self, ctx: SequenceContext, generation: int) -> None:
+        """``_commit_point``'s checks, with the worker's lock held."""
+        if ctx._item.safe_epoch < self.state.safe_epoch:
+            raise Refused("bench_safe ran after this call was made")
+        if self.draining:
+            raise Refused(RESTARTING)
+        if self.state.generation != generation:
             raise Refused(
                 f"{self.unit.name}'s connection was replaced during this call;"
                 " nothing was sent"
@@ -2675,15 +2697,6 @@ class InstrumentWorker:
             self._uncommit(item)
             raise
         return op_id
-
-    def _committed(self, ctx: SequenceContext, op_id: str) -> None:
-        """With the item's lock held, its checks passed after its intent: the item
-        is committed."""
-        item = ctx._item
-        item.state = _ItemState.COMMITTED
-        item.op_id = op_id
-        ctx.op_id = op_id
-        self.state.off_verified = False
 
     def _refused_after_intent(
         self, ctx: SequenceContext, op_id: str, refusal: BaseException
