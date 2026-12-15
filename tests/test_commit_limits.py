@@ -902,6 +902,68 @@ async def test_a_deadline_or_freeze_at_the_commit_point_refuses(
     refused_after_intent(bench)
 
 
+# Backlog
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Open Questions 25: a turn-off waits on another unit's intent sync",
+)
+@pytest.mark.parametrize("off_tool", ["bench_safe", "aux_output_off"])
+async def test_a_turn_off_survives_another_units_stalled_intent_sync(
+    two_supplies, session, clock, monkeypatch, off_tool
+):
+    """Sol's re-review 2 (Task 8), backlog: one supply's intent sync stalls with
+    the journal's lock held, and the other's turn-off, waiting on that lock to
+    audit its commands, outlives its deadline and leaves its output on. Fix before
+    a second output-bearing unit is deployed."""
+    app = two_supplies
+    aux = app.workers["aux"]
+    sim = app.sims["aux"]
+    journal = app.journal
+    stalled, release = threading.Event(), threading.Event()
+    waiting: list[str] = []
+    results: dict = {}
+    append, audit = journal._append, journal.audit
+
+    def stall_the_sync(path, kind, build, *, sync):
+        if kind == "intent" and sync and build()["unit"] == "supply":
+            stalled.set()
+            release.wait(srv.WAIT_S)
+        return append(path, kind, build, sync=sync)
+
+    def auditing(session, unit, command, *args, **kwargs):
+        if unit == "aux" and stalled.is_set() and not release.is_set():
+            waiting.append(command)
+        return audit(session, unit, command, *args, **kwargs)
+
+    async with connected(app, "legacy", session) as c:
+        configured = await c.call_tool(
+            "aux_configure", {"channels": {"CH1": {"volts": 5.0, "amps": 0.2}}}
+        )
+        assert not configured.is_error, text(configured)
+        on = await c.call_tool("aux_output_on", on_args())
+        assert not on.is_error, text(on)
+        assert sim.live() == {"CH1"}
+        await configure_ch1(c)
+        monkeypatch.setattr(journal, "_append", stall_the_sync)
+        monkeypatch.setattr(journal, "audit", auditing)
+        try:
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(
+                    call_as, session, c, "supply_output_on", on_args(), results, "on"
+                )
+                await wait_for(stalled.is_set)
+                tg.start_soon(call_as, session, c, off_tool, None, results, "off")
+                await wait_for(lambda: bool(waiting))
+                clock.sleep(aux._current.deadline_s + 1)
+                release.set()
+        finally:
+            release.set()
+    assert sim.live() == set(), f"{off_tool} left aux's CH1 on"
+
+
 # armable
 
 
