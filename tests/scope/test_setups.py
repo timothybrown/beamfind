@@ -169,6 +169,34 @@ def test_store_refuses_what_isnt_a_setup(tmp_path):
     assert store.list("scope") == [kept]
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"bytes": 0},  # the text's size disagrees with the text
+        {"bytes": -1},
+        {"text": ""},
+        {"text": "   "},
+        {"text": "\ud800", "bytes": 3},  # a lone surrogate isn't UTF-8
+        {"text": "*RST", "bytes": 4},  # whole, but not this record's text: kept
+        {"taken_wall": 1e400},  # json writes inf as Infinity
+        {"taken_wall": float("nan")},
+    ],
+)
+def test_store_refuses_a_damaged_record(tmp_path, damage):
+    store, _, root = store_at(tmp_path)
+    kept = save(store)
+    path = root / f"{kept.id}.json"
+    value = json.loads(path.read_text()) | damage
+    path.write_text(json.dumps(value))
+    if damage.get("text") == "*RST":
+        # A record whose size matches its text is read as it is.
+        assert store.get(kept.id)[1] == "*RST"
+        return
+    with pytest.raises(SetupRefused, match="can't read"):
+        store.get(kept.id)
+    assert store.list("scope") == []
+
+
 def test_store_syncs_each_directory_it_makes(tmp_path, monkeypatch):
     store, _, root = store_at(tmp_path)
     synced: list = []

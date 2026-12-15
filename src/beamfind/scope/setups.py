@@ -4,7 +4,9 @@ kept on the laptop.
 - **One JSON file a setup,** ``<id>.json`` under the store's root
   (``<state_dir>/scope/<unit>/setups/``), holding the record's fields and the
   text, written atomically (``write_json_atomic``: a temporary file, synced,
-  then renamed), owner-only. A reader never finds half a setup.
+  then renamed), owner-only. A reader never finds half a setup, and refuses a
+  record whose text is empty or isn't the size it gives, or whose time isn't a
+  finite number.
 - **Durable:** each directory the store makes has its entry synced in its
   parent (``make_directories``). A record whose folder couldn't be synced after
   the rename is in place, but its durability is uncertain: the save raises
@@ -18,6 +20,7 @@ kept on the laptop.
 """
 
 import logging
+import math
 import re
 import secrets
 import stat
@@ -216,4 +219,22 @@ class SetupStore:
             raise SetupRefused(f"can't read setup {setup_id}: {error}") from error
         if stored.id != setup_id:
             raise SetupRefused(f"setup {setup_id}'s file names another ID")
+        problem = _damage(stored)
+        if problem is not None:
+            raise SetupRefused(f"can't read setup {setup_id}: {problem}")
         return stored
+
+
+def _damage(stored: _Stored) -> str | None:
+    """What makes a parsed record no setup this store wrote, or None."""
+    if not stored.text.strip():
+        return "its text is empty"
+    try:
+        size = len(stored.text.encode("utf-8"))
+    except UnicodeEncodeError:
+        return "its text can't be written as UTF-8"
+    if stored.bytes != size:
+        return f"its text isn't the {stored.bytes} bytes the record gives"
+    if not math.isfinite(stored.taken_wall):
+        return "its time isn't a finite number"
+    return None
