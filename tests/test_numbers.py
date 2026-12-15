@@ -82,6 +82,14 @@ def test_parse_nr3_refuses_what_isnt_text():
         parse_nr3(1.5)  # type: ignore[arg-type]
 
 
+def test_a_sentinel_key_is_compared_as_given():
+    """A whole-number key is compared exactly, never rounded to a float first: 2**53
+    and 2**53 + 1 are one float, but only a reading of 2**53 + 1 would be the
+    sentinel, and no float is."""
+    assert parse_nr3("9007199254740992", {2**53 + 1: "overload"}) == float(2**53)
+    assert parse_nr3("1000000000", {10**9: "overload"}) == Sentinel(1e9, "overload")
+
+
 def test_sentinel_is_frozen_and_its_table_is_checked():
     sentinel = Sentinel(9.91e37, "not a number")
     with pytest.raises(AttributeError):

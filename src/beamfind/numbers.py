@@ -59,8 +59,11 @@ def parse_nr3(
     internal space, a unit or a quoted number raises ValueError, as does a number
     too large to hold. ``sentinels`` maps each sentinel value to what it means; a
     table that isn't one (a key that isn't a finite number, or a meaning that isn't
-    text) raises before any reply is read."""
-    table = [Sentinel(value, meaning) for value, meaning in sentinels.items()]
+    text) raises before any reply is read. The reading is compared with each key as
+    given, never with the key rounded to a float: a whole-number key no float can
+    hold matches nothing."""
+    for value, meaning in sentinels.items():
+        Sentinel(value, meaning)  # checks the entry
     if not isinstance(text, str):
         raise TypeError(f"a reply is text, not {type(text).__name__}")
     number = text.strip(_SPACE)
@@ -69,7 +72,7 @@ def parse_nr3(
     value = float(number)
     if not math.isfinite(value):
         raise ValueError(f"{text!r} is too large to be a reading")
-    for sentinel in table:
-        if value == sentinel.value:
-            return sentinel
+    for key, meaning in sentinels.items():
+        if value == key:
+            return Sentinel(key, meaning)
     return value

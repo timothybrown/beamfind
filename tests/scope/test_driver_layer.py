@@ -923,6 +923,10 @@ def test_capabilities_keep_their_sentinels_read_only():
     capabilities = dataclasses.replace(CAPABILITIES, sentinels=table)
     table[1.0] = "changed afterwards"
     assert dict(capabilities.sentinels) == {9.9e37: "infinite"}
+    # The keys are kept as given, so parse_nr3 compares against them exactly.
+    exact = dataclasses.replace(CAPABILITIES, sentinels={2**53 + 1: "overload"})
+    assert [type(key) for key in exact.sentinels] == [int]
+    assert list(exact.sentinels) == [2**53 + 1]
     with pytest.raises(TypeError):
         capabilities.sentinels[2.0] = "no"  # type: ignore[index]
 

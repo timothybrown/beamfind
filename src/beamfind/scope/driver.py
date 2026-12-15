@@ -247,13 +247,12 @@ class ScopeCapabilities:
         if not isinstance(self.sentinels, Mapping):
             raise TypeError(f"sentinels must be a mapping, not {self.sentinels!r}")
         try:
-            table = {
-                Sentinel(value, meaning).value: meaning
-                for value, meaning in self.sentinels.items()
-            }
+            for value, meaning in self.sentinels.items():
+                Sentinel(value, meaning)  # checks the entry
         except (TypeError, ValueError) as e:
             raise ValueError(f"sentinels: {e}") from None
-        object.__setattr__(self, "sentinels", MappingProxyType(table))
+        # The keys as given, so parse_nr3 compares against them exactly.
+        object.__setattr__(self, "sentinels", MappingProxyType(dict(self.sentinels)))
         self._check_offset_ranges()
         counts = self.average_counts
         if not (
