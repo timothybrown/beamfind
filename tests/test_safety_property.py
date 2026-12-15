@@ -2956,22 +2956,17 @@ class Bench(RuleBasedStateMachine):
             if not self.sim.master:
                 self.sim.panel_press_output()
 
-    @precondition(
-        lambda self: (
-            self._can_write()
-            and self.sim.combine == "NONE"
-            and any(not channel.enabled for channel in self.sim.channels.values())
-        )
-    )
+    @precondition(lambda self: self._can_write() and self.sim.combine == "NONE")
     @rule(data=st.data())
     def enable_with_the_master_on(self, data) -> None:
-        """Enabling a disabled channel with the master on reaches that guard.
-        Draw setpoints within the channel's current cap and software limits."""
-        disabled = [
-            name for name, channel in self.sim.channels.items() if not channel.enabled
-        ]
-        name = data.draw(st.sampled_from(disabled), label="channel")
-        setpoints = data.draw(_within(self, name), label="setpoints")
+        """Enabling a channel with the master on reaches that guard. A disabled
+        channel draws setpoints within its current cap and software limits; an
+        enabled one, live once the master is on, is asked only to enable (a
+        redundant enable), so the live guard has no setpoint to refuse."""
+        name = data.draw(st.sampled_from(list(self.sim.channels)), label="channel")
+        setpoints = {}
+        if not self.sim.channels[name].enabled:
+            setpoints = data.draw(_within(self, name), label="setpoints")
         self._begin(f"supply_configure enables {name} with the master on")
         event("aimed: an enable with the master on")
         if not self.sim.master:
@@ -4937,6 +4932,40 @@ def test_an_enable_with_the_master_on_meets_its_guard(monkeypatch, machine):
         assert result.is_error and reason in said, said
         assert not bench.sim.channels["CH2"].enabled
         bench._end_step()
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_the_aimed_enable_reaches_a_channel_already_enabled(monkeypatch, machine):
+    """Sol's second re-review: with every channel enabled and the master on, an
+    enable-only request still meets the master-on guard, so the aimed rule must
+    still run and draw an enabled channel, with no setpoints for the live guard
+    to refuse first."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        for name in machine.LAYOUT.channels:
+            bench.panel_enable(name, True)
+            bench._end_step()
+        bench.panel_output()
+        bench._end_step()
+        assert bench.sim.master
+        assert all(channel.enabled for channel in bench.sim.channels.values())
+        assert _would_run(bench, "enable_with_the_master_on")
+        calls = []
+        call = bench._call
+
+        def record(name, args, session=None):
+            calls.append((name, args))
+            return call(name, args, session)
+
+        monkeypatch.setattr(bench, "_call", record)
+        chosen = {"channel": "CH2"}
+        data = SimpleNamespace(draw=lambda strategy, label: chosen[label])
+        bench.enable_with_the_master_on(data)
+        bench._end_step()
+        assert calls == [("supply_configure", {"channels": {"CH2": {"enabled": True}}})]
     finally:
         bench.teardown()
 
