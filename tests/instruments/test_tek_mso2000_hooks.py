@@ -68,6 +68,17 @@ def rig(tmp_path, **options):
     return scope_rig(FAMILY, make_sim, tmp_path, **options)
 
 
+# The worker's error read at the end of every call (collect_errors).
+ERROR_READ = ["*ESR?", "ALLEv?"]
+
+
+def only_the_hook(r) -> None:
+    """The whole last call (``r.traffic``) was the hook's own messages
+    (``r.sent``) and then exactly the worker's error read: nothing the count of
+    the hook's messages leaves out."""
+    assert r.traffic == [*r.sent, *ERROR_READ], r.traffic
+
+
 def waveform_queries(messages: list[str]) -> list[str]:
     """The messages that can go unanswered: the WFMOutpre queries and WAVFrm?."""
     return [
@@ -521,6 +532,7 @@ async def test_setters_write_only_the_fields_given(tmp_path):
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH2", ChannelChange(offset_v=0.25))
         writes = [m for m in r.sent if "?" not in m]
+        only_the_hook(r)
         assert writes == ["CH2:OFFSet 2.500000E-01"]
 
 
@@ -547,6 +559,7 @@ async def test_probe_ratio_refused_unless_no_probe(tmp_path):
                 ChannelChange(volts_per_div=1.0, probe_ratio=10.0),
             )
         assert all("?" in m for m in r.sent), "nothing written"
+        only_the_hook(r)
         assert r.sim.channels["CH1"].gain == 1.0
 
 
@@ -564,6 +577,7 @@ async def test_an_unreadable_probe_type_refuses_the_ratio_saying_so(tmp_path):
                 ChannelChange(volts_per_div=1.0, probe_ratio=10.0),
             )
         sent = r.sent
+        only_the_hook(r)
         assert "CH1:PRObe:ID:TYPE?" in sent
         assert all("?" in m for m in sent), "nothing written"
 
@@ -579,6 +593,7 @@ async def test_a_two_channel_model_refuses_ch3(tmp_path):
             with pytest.raises(ToolError, match="CH1 and CH2"):
                 await r.call(hook, *args)
             assert r.sent == [], hook
+            only_the_hook(r)
 
 
 # --- Acquisition ------------------------------------------------------------------------
@@ -588,13 +603,16 @@ async def test_run_stop_and_single_send_the_stopafter_pair(tmp_path):
     async with rig(tmp_path) as r:
         await r.call("arm_single")
         assert r.sent == ["ACQuire:STOPAfter SEQUENCE", "ACQuire:STATE RUN"]
+        only_the_hook(r)
         assert await r.call("stop_after") == "sequence"
         assert await r.call("running") is True
         await r.call("stop")
         assert r.sent == ["ACQuire:STATE STOP"]
+        only_the_hook(r)
         assert await r.call("running") is False
         await r.call("run")
         assert r.sent == ["ACQuire:STOPAfter RUNSTOP", "ACQuire:STATE RUN"]
+        only_the_hook(r)
         assert await r.call("stop_after") == "runstop"
 
 
@@ -617,6 +635,7 @@ async def test_panel_lock_is_read_and_released(tmp_path):
         assert await r.call("panel_lock_state") == "locked"
         await r.call("panel_release")
         assert r.sent == ["UNLock ALL"]
+        only_the_hook(r)
         assert r.sim.lock == "NON"
 
 
@@ -665,6 +684,7 @@ async def test_waveform_read_refuses_an_off_channel_without_transfer(tmp_path):
         with pytest.raises(ToolError, match="CH1 is off"):
             await r.call("waveform_read", "CH1", width=1)
         assert r.sent == ["SELect:CH1?"]
+        only_the_hook(r)
         assert r.health is Health.OK
         assert not [e for e in r.sim.log if e.kind == "hang"]
 
@@ -692,6 +712,7 @@ async def test_waveform_read_checks_select_last_before_each_waveform_query(tmp_p
         r.sim.acquire()
         raw = await r.call("waveform_read", "CH1", width=1)
         sent = r.sent
+        only_the_hook(r)
     assert sent == [
         "SELect:CH1?",
         "DATa:SOUrce CH1",
@@ -783,6 +804,7 @@ async def test_waveform_read_rechecks_select_before_each_hazardous_query(
         with pytest.raises(ToolError, match="CH1 was turned off"):
             await r.call("waveform_read", "CH1", width=1)
         sent = r.sent
+        only_the_hook(r)
         assert sent[-1] == "SELect:CH1?"
         assert len(waveform_queries(sent)) == waveform_queries_sent
         assert "WAVFrm?" not in sent
@@ -814,6 +836,7 @@ async def test_an_unreadable_select_is_refused_not_reported_off(
         with pytest.raises(ToolError, match="couldn't read whether CH1 is on"):
             await r.call("waveform_read", "CH1", width=1)
         sent = r.sent
+        only_the_hook(r)
         assert sent[-1] == "SELect:CH1?"
         assert len(waveform_queries(sent)) == max(0, garbled_check - 2)
         assert "WAVFrm?" not in sent
@@ -845,6 +868,7 @@ async def test_rejected_source_set_refuses(tmp_path):
         with pytest.raises(ToolError, match="DATa:SOUrce read 'CH4'"):
             await r.call("waveform_read", "CH1", width=1)
         sent = r.sent
+        only_the_hook(r)
         assert sent[-1] == "DATa:SOUrce?"
         assert waveform_queries(sent) == []
 
@@ -865,6 +889,7 @@ async def test_an_unavailable_composition_is_refused(tmp_path):
         with pytest.raises(ToolError, match="COMPOSITE_YT"):
             await r.call("waveform_read", "CH1", width=1)
         sent = r.sent
+        only_the_hook(r)
         assert sent[-1] == "DATa:COMPosition:AVAILable?"
         assert waveform_queries(sent) == []
 
@@ -876,6 +901,7 @@ async def test_average_mode_reads_singular_yt(tmp_path):
         r.sim.acquire()
         raw = await r.call("waveform_read", "CH1", width=2)
         assert "DATa:COMPosition SINGULAR_YT" in r.sent
+        only_the_hook(r)
         assert raw.preamble["COMPOSITION"] == "SINGULAR_YT"
 
 
@@ -891,6 +917,7 @@ async def test_a_composition_write_that_didnt_take_is_refused(tmp_path):
         with pytest.raises(ToolError, match="DATa:COMPosition read 'COMPOSITE_YT'"):
             await r.call("waveform_read", "CH1", width=2)
         sent = r.sent
+        only_the_hook(r)
         assert sent[-1] == "DATa:COMPosition?"
         assert waveform_queries(sent) == []
         assert r.health is Health.OK
@@ -1094,12 +1121,14 @@ async def test_a_record_length_past_the_largest_is_refused(tmp_path, length, ref
             with pytest.raises(ToolError, match="record length"):
                 await r.call("waveform_read", "CH1", width=1)
             sent = r.sent
+            only_the_hook(r)
             assert sent[-1] == "WFMOutpre:RECOrdlength?"
         else:
             # Believed, then the preamble's 125,000 points don't match it.
             with pytest.raises(ToolError, match="of the record's 1250000 points"):
                 await r.call("waveform_read", "CH1", width=1)
             assert "WAVFrm?" in r.sent
+            only_the_hook(r)
         assert r.health is Health.OK
 
 
@@ -1295,18 +1324,21 @@ async def test_direct_snapshot_reads_one_setting(tmp_path):
         parsed = parse(CATALOG, "CH2:SCAle 1.0")
         snapshot = await r.call("direct_snapshot", parsed)
         assert r.sent == ["CH2:SCAle?"]
+        only_the_hook(r)
         assert list(snapshot) == ["CH2:SCAle?"]
         assert float(snapshot["CH2:SCAle?"]) == r.sim.channels["CH2"].scale
 
         level = parse(CATALOG, "TRIGger:A:LEVel:CH3 0.5")
         assert list(await r.call("direct_snapshot", level)) == ["TRIGger:A:LEVel:CH3?"]
         assert r.sent == ["TRIGger:A:LEVel:CH3?"]
+        only_the_hook(r)
 
         # A form with no query of its own, or one the bench hasn't verified, reads
         # nothing.
         force = parse(CATALOG, "DATa:WIDth 2")
         assert await r.call("direct_snapshot", force) == {}
         assert r.sent == []
+        only_the_hook(r)
         entry = CATALOG.entry("channel.scale")
         unverified = dataclasses.replace(
             parsed,
@@ -1319,6 +1351,7 @@ async def test_direct_snapshot_reads_one_setting(tmp_path):
         assert isinstance(unverified, ParsedCommand)
         assert await r.call("direct_snapshot", unverified) == {}
         assert r.sent == []
+        only_the_hook(r)
 
 
 @pytest.mark.parametrize(
@@ -1341,6 +1374,7 @@ async def test_a_direct_command_naming_a_channel_the_model_lacks_is_refused(
         with pytest.raises(ToolError, match="CH1 and CH2"):
             await r.call(hook, parsed)
         assert r.sent == []
+        only_the_hook(r)
         # CH2 is the model's own.
         await r.call(
             hook, parse(CATALOG, text.replace("CH3", "CH2").replace("CH4", "CH2"))

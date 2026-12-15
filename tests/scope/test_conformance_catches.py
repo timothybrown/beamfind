@@ -494,6 +494,7 @@ async def test_the_select_sweep_turns_the_channel_off_only_between_exchanges(
         await _a_record(r, "CH1")
         await r.call("waveform_read", "CH1", width=1)
         assert r.sent[-2:] == ["SELect:CH1?", "WAVFrm?"]
+        assert r.traffic == [*r.sent, "*ESR?", "ALLEv?"]
     await check(tmp_path, "waveform_read_preconditions", sim=needs_on_sim)
 
 

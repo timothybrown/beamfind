@@ -312,8 +312,10 @@ class ScopeRig:
             **(sim_options or {}),
         )
         self.tap = DeviceTap(self.sim)
-        # What the last ``call``'s hook sent (``call``).
+        # What the last ``call``'s hook sent, and everything the device took
+        # during that call, the worker's own messages included (``call``).
         self.sent: list[str] = []
+        self.traffic: list[str] = []
         # Whether a hook of ``call`` or ``counted`` is running (``garbled``).
         self.in_hook = False
         # Every wait the driver makes through its own sleep, in seconds.
@@ -395,7 +397,8 @@ class ScopeRig:
         """``hook`` on the driver, in a sequence of its own. ``sent`` is then the
         messages the hook sent, whether it returned or raised: the worker's own
         before and after it (opening, identity, on_connect and the error read at
-        the item's end) don't count."""
+        the item's end) don't count. ``traffic`` is every message of the call,
+        those included."""
 
         def sequence(ctx) -> Any:
             mark = len(self.received)
@@ -407,7 +410,19 @@ class ScopeRig:
                 self.sent = self.received[mark:]
 
         self.sent = []
-        return await self.run(sequence)
+        start = len(self.received)
+        try:
+            return await self.run(sequence)
+        finally:
+            self.traffic = self.received[start:]
+
+    async def worker_tail(self) -> list[str]:
+        """What the worker sends after a sequence that sends nothing: the
+        family's error read, which follows each ``call``'s hook. (Reading it
+        empties what it reads.)"""
+        start = len(self.received)
+        await self.run(lambda ctx: None, writes=False)
+        return self.received[start:]
 
     async def counted(self, hook: str, *args: Any) -> tuple[Any, list[str]]:
         """``hook``'s result and the messages it sent, counted inside its sequence
@@ -778,6 +793,8 @@ async def check_waveform_read_preconditions(
         with pytest.raises(ToolError):
             await rig.call("waveform_read", beyond, width=1)
         assert rig.sent == [], "nothing is sent for a channel it lacks"
+        # The whole call: nothing but the worker's error read after it.
+        assert rig.traffic == await rig.worker_tail()
         # Width 3 with the channel on and a record to read, so nothing else
         # refuses it.
         await _a_record(rig, ch)
@@ -809,6 +826,8 @@ async def _check_the_channel_going_off(
     await _a_record(rig, ch)
     await rig.call("waveform_read", ch, width=1)
     sent = rig.sent
+    traffic = rig.traffic
+    assert traffic == sent + await rig.worker_tail()  # the hook's, then the read
     for k, message in enumerate(sent[:-1]):
         if message in on_check:
             continue
