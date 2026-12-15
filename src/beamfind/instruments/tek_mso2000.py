@@ -838,6 +838,16 @@ class TekMSO2000Family(ScopeDriver):
                 unit=unit,
                 command="WFMOutpre:RECOrdlength?",
             )
+        # The longest record taken is 1.25 times the largest setting (bench:
+        # 1,250,000 for 1M); a length past it isn't believed.
+        longest = max(self._row(ctx).record_lengths) * 5 // 4
+        if record > longest:
+            raise ToolError(
+                f"the record length read {record} points, more than this model's"
+                f" longest record ({longest}); nothing was transferred",
+                unit=unit,
+                command="WFMOutpre:RECOrdlength?",
+            )
         self._still_on(ctx, ch, n, "its filter frequency was read")
         filter_hz = _positive(_number(ctx.query("wfm.filter")))
         # 5. The whole record, inside the busy marker, SELect the last thing first.

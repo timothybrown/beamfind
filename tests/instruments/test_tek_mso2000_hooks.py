@@ -1050,6 +1050,33 @@ def test_the_transfer_is_split_and_checked(unit_config, reply, problem):
             d.waveform_read(ctx, "CH1", width=1)
 
 
+@pytest.mark.parametrize(("length", "refused"), [(1_250_000, False), (1_250_001, True)])
+async def test_a_record_length_past_the_largest_is_refused(tmp_path, length, refused):
+    # The longest record the scope takes is 1,250,000 points for the 1M setting
+    # (bench): a length read past 1.25 times the row's largest isn't believed, and
+    # nothing more is sent for the record.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.rewrite = lambda text: (
+            (lambda reply: f"{length}\n".encode())
+            if text == "WFMOutpre:RECOrdlength?"
+            else None
+        )
+        mark = len(r.received)
+        if refused:
+            with pytest.raises(ToolError, match="record length"):
+                await r.call("waveform_read", "CH1", width=1)
+            sent = r.received[mark:]
+            assert sent[-1] == "WFMOutpre:RECOrdlength?"
+        else:
+            # Believed, then the preamble's 125,000 points don't match it.
+            with pytest.raises(ToolError, match="of the record's 1250000 points"):
+                await r.call("waveform_read", "CH1", width=1)
+            assert "WAVFrm?" in r.received[mark:]
+        assert r.health is Health.OK
+
+
 async def test_waveform_volts_match_the_sim_signal(tmp_path):
     async with rig(tmp_path) as r:
         r.sim.signals["CH3"] = Signal("dc", amplitude_v=0.6)
