@@ -4338,31 +4338,56 @@ def grant_with_found_cap(request, monkeypatch):
         bench.teardown()
 
 
-def test_aimed_current_grant_rule_reaches_grant_with_found_cap(grant_with_found_cap):
+# Where CH1 starts, live, against its found cap: at it, as the simulator now leaves
+# it (bench 2026-12-15), or above it, a reading injected because the bench hasn't
+# ruled it out for a live channel (Sol's review of Task 5b). Above it, the aimed
+# draws' voltage correction (``_voltage_within_grant``, and armed_cancelled_call's
+# for an amps-only request) is what lets them reach their checks.
+FOUND_CAP_STARTS = pytest.mark.parametrize("start", ["at", "above"])
+
+
+def _inject_ch1_volts(bench, volts: float) -> None:
+    """CH1's setpoint set as if read so, past the simulator's own rule that an
+    active cap holds it down: a panel change, which the oracle allows (rule 3)."""
+    bench._begin(f"a reading of CH1 at {volts} V, injected")
+    with bench.sim._operation("panel"):
+        bench.sim._set("CH1", "volts", volts)
+    bench._end_step()
+
+
+@FOUND_CAP_STARTS
+def test_aimed_current_grant_rule_reaches_grant_with_found_cap(
+    grant_with_found_cap, start
+):
     bench = grant_with_found_cap
-    _panel_turns_on_under_found_cap(bench)
+    _panel_turns_on_under_found_cap(bench, above=start == "above")
     assert _would_run(bench, "armed_set_live_above_the_grant")
     bench.armed_set_live_above_the_grant(0.0, 60)
     bench._end_step()
 
 
-def _panel_turns_on_under_found_cap(bench):
+def _panel_turns_on_under_found_cap(bench, *, above: bool = False):
     """The panel lowers CH1's found cap below its 1 V setpoint while it is off,
-    which lowers the setpoint to the cap (bench 2026-12-15), then turns it on."""
+    which lowers the setpoint to the cap (bench 2026-12-15), then turns it on.
+    ``above``: then CH1 reads 1 V, above the 0.5 V cap (``_inject_ch1_volts``)."""
     bench._begin("the panel lowers CH1's found cap while off, then turns it on")
     bench.sim.panel_set_vlimit("CH1", 0.5, True)
     bench.sim.panel_enable("CH1", True)
     bench.sim.panel_press_output()
     bench._end_step()
     assert bench._held("CH1")["volts"] == 0.5
+    if above:
+        _inject_ch1_volts(bench, 1.0)
+        assert bench._held("CH1")["volts"] == 1.0
     assert bench.sim.live() == {"CH1"}
 
 
+@FOUND_CAP_STARTS
 def test_aimed_armed_cancellation_reaches_its_timer_with_found_cap(
-    grant_with_found_cap,
+    grant_with_found_cap, start
 ):
     bench = grant_with_found_cap
-    _panel_turns_on_under_found_cap(bench)
+    _panel_turns_on_under_found_cap(bench, above=start == "above")
     hold = "OUTPUT:TIMER:DELAY "
     arguments = {"channel": "CH1", "expect_before": ACTUAL, "amps": 0.2, "timer_s": 60}
     call = ("bench_armed_call", {"tool": "supply_set_live", "arguments": arguments})
@@ -4371,6 +4396,21 @@ def test_aimed_armed_cancellation_reaches_its_timer_with_found_cap(
     bench._end_step()
     sent = bench.sim.received[mark:]
     assert any(message.startswith(hold) for message in sent), sent
+
+
+def test_an_armed_turn_on_waits_for_ch1_within_its_found_cap(grant_with_found_cap):
+    """``_can_turn_on`` keeps the armed turn-on from CH1 read above its active cap,
+    which the output-on refusal would stop before the rule's own checks: injected,
+    since the simulator no longer leaves a setpoint there (Sol's review of Task
+    5b)."""
+    bench = grant_with_found_cap
+    assert bench.sim.channels["CH1"].vlimit_on
+    assert bench.sim.channels["CH1"].vlimit == 2.0
+    assert bench._can_turn_on()
+    _inject_ch1_volts(bench, 2.5)
+    assert not bench._can_turn_on()
+    _inject_ch1_volts(bench, 2.0)
+    assert bench._can_turn_on()
 
 
 def test_armed_set_live_refuses_a_setpoint_above_a_found_cap(grant_with_found_cap):
