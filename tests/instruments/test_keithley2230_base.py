@@ -876,6 +876,34 @@ async def test_a_deadline_before_the_setpoint_read_back_leaves_it_unknown(
     assert rig.state.snapshot["channels"][managed]["volts_set"] is None
 
 
+@layouts
+async def test_a_setpoint_change_beside_an_unverified_cap_isnt_credited_to_it(
+    make_rig, unit_config, layout
+):
+    # Sol's review of Task 5b: the user presses Menu and lowers the setpoint while
+    # the cap's state write is on its way; the write is refused in local mode, so
+    # the cap isn't installed, and the change seen is reported as seen.
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    managed = OTHER[layout.name]
+    rig.sim.panel_set(managed, volts=5)
+    release = rig.hold_next("VOLTAGE:LIMIT:STATE ON")
+    task = asyncio.create_task(rig.call("status"))
+    await wait_until(lambda: rig.sim.received[-1:] == ["VOLTAGE:LIMIT:STATE ON"])
+    rig.sim.press_menu()
+    rig.sim.panel_set(managed, volts=4.5)
+    release.set()
+    await task
+    assert not rig.sim.channels[managed].vlimit_on
+    assert rig.sim.channels[managed].volts == 4.5
+    notices = rig.state.notices
+    assert not [n for n in notices if "installing the cap lowered" in n], notices
+    said = (
+        f"{managed}'s setpoint read 5 V before its cap was written and 4.5 V after;"
+        " the cap couldn't be verified as installed"
+    )
+    assert any(n.startswith(said) for n in notices), notices
+
+
 class LostCapReadback(Sim2230):
     """Loses the reply to the first VOLTAGE? read after a cap was turned on (Sol's
     review of Task 5b), until ``lose`` is set False."""

@@ -2232,13 +2232,16 @@ class Keithley2230(Driver):
         a notice, naming ``bound``, the limit the cap was installed for (a frozen
         connect's target, or the bench file's). Until it is read back the setpoint
         is unknown, so a fault or a deadline before the read-back leaves no stale
-        value; a transport fault reads nothing more."""
+        value; a transport fault reads nothing more. A change seen after a cap that
+        couldn't be verified isn't credited to the cap."""
         before = channel["volts_set"]
         channel["volts_set"] = None  # the cap may lower it: unknown until read
         try:
             self._write_cap(ctx, name, channel, limit, master)
         except ToolError:
-            self._setpoint_after_cap(ctx, name, channel, before, limit, bound)
+            self._setpoint_after_cap(
+                ctx, name, channel, before, limit, bound, installed=False
+            )
             raise
         self._setpoint_after_cap(ctx, name, channel, before, limit, bound)
 
@@ -2250,13 +2253,28 @@ class Keithley2230(Driver):
         before: float | None,
         cap: float,
         bound: float,
+        *,
+        installed: bool = True,
     ) -> None:
         """Read the selected channel's voltage setpoint after its ``cap`` was
         written, and say so if the cap lowered it: above its limit, ``bound``, or,
-        where a frozen connect kept a tighter stored cap, above that cap."""
+        where a frozen connect kept a tighter stored cap, above that cap. If the cap
+        wasn't verified as ``installed``, any change seen is reported as seen, not
+        as the cap's doing (the panel may have made it)."""
         after = _number(ctx.query("source.voltage"))
         channel["volts_set"] = after
-        if before is None or after is None or after >= before - QUANTUM / 2:
+        if before is None or after is None:
+            return
+        if not installed:
+            if abs(after - before) > QUANTUM / 2:
+                self._notice(
+                    ctx,
+                    f"{name}'s setpoint read {before:g} V before its cap was written"
+                    f" and {after:g} V after; the cap couldn't be verified as"
+                    " installed, so what changed it isn't known",
+                )
+            return
+        if after >= before - QUANTUM / 2:
             return
         above = (
             f"its {bound:g} V limit"
