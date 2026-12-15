@@ -903,7 +903,9 @@ class TekMSO2000Family(ScopeDriver):
         codes = np.frombuffer(raw.codes, dtype=">i1" if width == 1 else ">i2")
         rails = signed_rails(width)
         valid = validity(codes, rails=rails)
-        if 8 * width > _NATIVE_BITS[composition]:
+        # The bits each code carries: at most the data's own, the high ones.
+        bits = min(8 * width, _NATIVE_BITS[composition])
+        if 8 * width > bits:
             # 8-bit data asked for at 2 bytes comes in the high byte with a zero
             # low byte (Prog 2-59), so the top 8-bit code, 0x7F00, is its rail.
             top = (rails[1] + 1) - 256
@@ -921,6 +923,7 @@ class TekMSO2000Family(ScopeDriver):
             provenance={
                 "rails": list(rails),
                 "width": width,
+                "bits": bits,
                 "filter_hz": raw.filter_hz,
                 "wfid": _unquoted(p.get("WFID", "")),
                 "composition": composition,

@@ -1092,6 +1092,28 @@ def test_averaged_16_bit_points_are_valid_up_to_the_16_bit_rail(unit_config):
     assert driver(unit_config).to_waveform(one).valid.tolist() == [False, False, True]
 
 
+@pytest.mark.parametrize(
+    ("composition", "width", "bits"),
+    [
+        ("COMPOSITE_YT", 1, 8),
+        ("COMPOSITE_YT", 2, 8),
+        ("SINGULAR_YT", 1, 8),
+        ("SINGULAR_YT", 2, 16),
+    ],
+)
+def test_the_provenance_says_how_many_bits_a_code_carries(
+    unit_config, composition, width, bits
+):
+    # Sample's 8-bit data at 2 bytes sits in the high byte (Prog 2-59); BIT_NR
+    # still says 16, so the provenance says what the codes carry: the high
+    # ``bits`` of each code, the rest zero.
+    fields = preamble(
+        BYT_NR=str(width), BIT_NR=str(8 * width), NR_PT="1", COMPOSITION=composition
+    )
+    raw = RawWaveform("CH1", fields, bytes(width), width, None)
+    assert driver(unit_config).to_waveform(raw).provenance["bits"] == bits
+
+
 def test_a_composition_it_doesnt_read_is_refused(unit_config):
     # COMPOSITE_ENV is min/max pairs (Prog 2-126), which waveform_read never asks
     # for: its codes aren't one point each.
