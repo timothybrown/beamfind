@@ -71,8 +71,8 @@ import math
 import os
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -503,6 +503,25 @@ class App:
                 self._freeze_targets(unit, old, candidate)
             raise
 
+    def begin_safe(self) -> None:
+        """Begin a bench_safe on every unit at once: each unit's epoch moves in one
+        step, under every unit's commit barrier, so from the moment any unit's
+        commit point can see it, every unit's refuses each call made before it
+        (Sol's re-review of Task 8). In memory, with no I/O; bench_safe calls it
+        before it ends the arming grants, never holding the arming lock."""
+        with self._commit_barriers():
+            for name in sorted(self.workers):
+                self.workers[name].safe_epoch_moved()
+
+    @contextmanager
+    def _commit_barriers(self) -> Iterator[None]:
+        """Every unit's commit barrier, taken in one fixed order (sorted by name),
+        so ``begin_safe`` and ``_freeze`` never wait on each other in a cycle."""
+        with ExitStack() as barriers:
+            for name in sorted(self.workers):
+                barriers.enter_context(self.workers[name].commit_barrier())
+            yield
+
     def _freeze(self, e: BaseException) -> None:
         """Freeze the service for ``e``: first, to a fixed reason, then to ``e``
         described (which can't fail either), logged as an error. The freeze is
@@ -510,9 +529,7 @@ class App:
         either refuses at its commit point or committed before it (Sol's review of
         Task 8). The barriers are held briefly, never across I/O."""
         try:
-            with ExitStack() as barriers:
-                for name in sorted(self.workers):
-                    barriers.enter_context(self.workers[name].commit_barrier())
+            with self._commit_barriers():
                 self.frozen_reason = _UNFINISHED
         finally:
             self.frozen_reason = _UNFINISHED  # frozen, whatever happened above

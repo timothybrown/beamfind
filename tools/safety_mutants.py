@@ -292,6 +292,22 @@ _COMMIT_POINT_TESTS = (
     _AT_THE_POINT + "_a_raise[{layout}]",
 )
 _ARMABLE = "    if spec.unit is None or not spec.armable:\n"
+# bench_safe begins on every unit at once, under every unit's commit barrier, and
+# before it ends the grants (Sol's re-review of Task 8).
+_AT_ONCE = (
+    "        with self._commit_barriers():\n"
+    "            for name in sorted(self.workers):\n"
+    "                self.workers[name].safe_epoch_moved()\n"
+)
+_ONE_AT_A_TIME = (
+    "        for name in sorted(self.workers):\n"
+    "            self.workers[name].begin_safe()\n"
+)
+_BEGIN_SAFE = "    app.begin_safe()\n"
+_REVOKE_ALL = '        app.arming.revoke_all("bench_safe")\n'
+_OUTPUT_ON_NEVER_SENT = (
+    'assert "OUTPUT ON" not in sim.received[mark:], sim.received[mark:]'
+)
 
 MUTANTS = (
     Mutant(
@@ -876,6 +892,43 @@ MUTANTS = (
         (("src/beamfind/workers.py", _COMMIT_POINT, "            pass\n"),),
         _on_each_layout(*_COMMIT_POINT_TESTS),
         "assert BENCH_SAFE_RAN in said, said",
+    ),
+    Mutant(
+        "BENCH_SAFE_PIECEMEAL",
+        "bench_safe moves each unit's epoch in turn, without the commit barriers,"
+        " so a call on a later unit commits, and sends OUTPUT ON, after bench_safe"
+        " began on an earlier one",
+        # The machines run one unit; the regression lets the second supply's call go
+        # the moment the first supply's epoch moves, on each layout.
+        None,
+        (("src/beamfind/app.py", _AT_ONCE, _ONE_AT_A_TIME),),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_bench_safe_moves_every_units_epoch_at_once"
+            "[{layout}]"
+        ),
+        _OUTPUT_ON_NEVER_SENT,
+    ),
+    Mutant(
+        "BENCH_SAFE_REVOKES_FIRST",
+        "bench_safe ends the arming grants before it moves the epochs, so an armed"
+        " call past its last grant check commits, and sends OUTPUT ON, after"
+        " bench_safe began",
+        # The machines never pause a commit there: the regression lets the armed
+        # call go the moment the grants end, on each layout.
+        None,
+        (
+            ("src/beamfind/bench_tools.py", _BEGIN_SAFE, "    pass\n"),
+            (
+                "src/beamfind/bench_tools.py",
+                _REVOKE_ALL,
+                _REVOKE_ALL + "        app.begin_safe()\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_bench_safe_ends_the_grants_only_after_every_epoch"
+            "_moved[{layout}]"
+        ),
+        _OUTPUT_ON_NEVER_SENT,
     ),
     Mutant(
         "SETUP_ARMABLE_IGNORED",

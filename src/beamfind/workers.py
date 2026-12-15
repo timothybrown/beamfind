@@ -103,7 +103,7 @@ import math
 import queue
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum, auto
@@ -1237,8 +1237,13 @@ class InstrumentWorker:
     def begin_safe(self) -> int:
         """Start a bench_safe: every item submitted before now is refused at its commit."""
         with self._lock:
-            self.state.safe_epoch += 1
-            return self.state.safe_epoch
+            return self.safe_epoch_moved()
+
+    def safe_epoch_moved(self) -> int:
+        """``begin_safe`` for a caller already holding this unit's commit barrier
+        (``App.begin_safe``, which moves every unit's epoch in one step)."""
+        self.state.safe_epoch += 1
+        return self.state.safe_epoch
 
     def request_hand_back(self, *, block: bool = True) -> bool:
         """Queue one hand-back item if the unit may be in remote (its ``remote`` is
@@ -2521,7 +2526,7 @@ class InstrumentWorker:
             generation = self._commit_check(ctx, effect, values, timer_s)
             item.state = _ItemState.COMMITTING
         op_id = self._write_intent(
-            item, generation, effect, sorted(values), values, detail
+            item, generation, effect, values.keys(), values, detail
         )
         refusal: BaseException | None = None
         with item.lock:
@@ -2588,7 +2593,7 @@ class InstrumentWorker:
             )
             item.state = _ItemState.COMMITTING
         op_id = self._write_intent(
-            item, generation, Effect.ENERGIZE, sorted(proposed[1]), {}, record
+            item, generation, Effect.ENERGIZE, proposed[1].keys(), {}, record
         )
         refusal: BaseException | None = None
         try:
@@ -2606,10 +2611,8 @@ class InstrumentWorker:
             with item.lock:
                 try:
                     self._raise_checked_again(ctx, authorize)
-                    if (_policies_json(before), _policies_json(after)) != (
-                        record["before"],
-                        record["after"],
-                    ):
+                    now = _policies_json(before), _policies_json(after)
+                    if _typed(now) != _typed((record["before"], record["after"])):
                         raise Refused(
                             "the raise's proposal changed after its intent was"
                             f" written; {NOT_APPLIED}"
@@ -2644,8 +2647,8 @@ class InstrumentWorker:
     ) -> None:
         """With the item's lock held, its second check passed: the last checks and
         the transition to COMMITTED, as one step under the worker's lock, with no
-        I/O. ``begin_safe`` moves the epoch under that lock, and the App's
-        ``_freeze`` publishes under it (``commit_barrier``), so a bench_safe begun,
+        I/O. The App's ``begin_safe`` moves every unit's epoch, and its
+        ``_freeze`` publishes, under that lock (``commit_barrier``), so a bench_safe begun,
         a drain, or a freeze published before this step refuses the item, and one
         after it finds the item committed; so do a new connection and the deadline
         passing during the second check (Sol's review of Task 8)."""
@@ -2678,8 +2681,8 @@ class InstrumentWorker:
     @contextmanager
     def commit_barrier(self) -> Iterator[None]:
         """Hold off this unit's commit points (``_commit_point``) while the App
-        publishes a freeze, so a commit either saw the freeze or finished before
-        it. Brief and in memory, as ``begin_safe`` is."""
+        publishes a freeze or begins a bench_safe, so a commit either saw it or
+        finished before it. Brief and in memory, as ``begin_safe`` is."""
         with self._lock:
             yield
 
@@ -2688,13 +2691,13 @@ class InstrumentWorker:
         item: _Item,
         generation: int,
         effect: Effect,
-        channels: list[str],
+        channels: Iterable[str],
         values: Mapping[str, ChannelLimit],
         detail: dict,
     ) -> str:
         """Journal and sync a committing item's intent; return its op ID. A failure,
-        formatting the values included, puts the item back to running
-        (``_uncommit``), and one the journal reports is a refusal."""
+        sorting the channels and formatting the values included, puts the item back
+        to running (``_uncommit``), and one the journal reports is a refusal."""
         authority = item.authority
         op_id: str | None = None
         try:
@@ -2710,7 +2713,7 @@ class InstrumentWorker:
                 effect=effect,
                 route=authority.route,
                 grant_id=authority.grant_id,
-                channels=channels,
+                channels=sorted(channels),
                 values={
                     channel: {"volts": value.volts, "amps": value.amps}
                     for channel, value in values.items()
@@ -3194,6 +3197,16 @@ def _no_limits_raise(*args: object) -> None:
 def _policies_json(policies: Mapping[str, ChannelPolicy]) -> dict[str, dict]:
     """Each channel's policy as a JSON table, for the intent's detail."""
     return {channel: dict(policy) for channel, policy in sorted(policies.items())}
+
+
+def _typed(value: object) -> object:
+    """``value`` with each scalar paired with its type, so that comparing two tells
+    True from 1 (Sol's re-review of Task 8)."""
+    if isinstance(value, Mapping):
+        return {key: _typed(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return type(value), [_typed(item) for item in value]
+    return type(value), value
 
 
 def _policies_copy(

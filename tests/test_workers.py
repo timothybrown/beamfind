@@ -1028,6 +1028,24 @@ async def test_an_intent_that_fails_to_format_leaves_the_item_running(make_bench
     assert isinstance(op_id, str)
 
 
+async def test_channel_names_that_fail_to_sort_leave_the_item_running(make_bench):
+    """Sol's re-review (Minor 3): the intent's channel names are sorted inside the
+    guarded step, so names that can't be sorted put the item back to running."""
+    bench = make_bench()
+    states = []
+
+    def sequence(ctx):
+        mixed = {**CH1, 1: ChannelLimit(volts=1.0, amps=0.1)}
+        with pytest.raises(TypeError, match="not supported"):
+            ctx.commit(Effect.ENERGIZE, {}, mixed)
+        states.append(ctx._item.state.name)
+        return ctx.commit(Effect.ENERGIZE, {}, CH1)
+
+    op_id = await bench.run(sequence)
+    assert states == ["RUNNING"]
+    assert isinstance(op_id, str)
+
+
 # Admission and finishing
 
 

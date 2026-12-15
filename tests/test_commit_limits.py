@@ -372,6 +372,28 @@ async def test_the_raise_commits_the_proposal_its_intent_synced(bench, session):
     assert "changed after its intent was written" in outcome.reason
 
 
+async def test_the_raise_refuses_a_flag_changed_to_an_equal_value_of_another_type(
+    bench, session
+):
+    """Sol's re-review (Minor 2): a cap flag changed from True to 1 compares equal,
+    but it isn't the proposal the intent synced, so the raise is refused."""
+    before = in_force(bench)
+    after = changed(before, "CH1", volts=12.0)
+    assert after["CH1"]["supply_volts_cap"] is True
+
+    def changing(ctx):
+        def recheck():
+            after["CH1"]["supply_volts_cap"] = 1
+
+        return recheck
+
+    outcome = await attempt(bench, session, before, after, recheck=changing)
+    op = refused_after_intent(bench)
+    assert op["detail"]["after"]["CH1"]["supply_volts_cap"] is True
+    assert isinstance(outcome, Refused), outcome
+    assert "changed after its intent was written" in outcome.reason
+
+
 async def test_bench_safe_during_the_recheck_refuses(bench, session):
     """bench_safe begins while the raise rereads: the gate's second check refuses
     it, journaled failed after its intent, and bench_safe runs after it."""
@@ -676,6 +698,177 @@ async def test_bench_safe_begun_before_a_raise_commits_wins(bench, session):
     refused_after_intent(bench)
     assert not results["safe"].is_error, text(results["safe"])
     assert sim.live() == set()
+
+
+class HeldCommit:
+    """A prompted or armed output_on on ``worker``, held just after its second
+    check's authorize, before its commit point. ``let_go()``, called from inside
+    bench_safe's own step, lets it go on and waits until it has sent OUTPUT ON or
+    been refused, unless the unit's commit barrier is held then (by bench_safe,
+    on this thread): then it waits only until the commit reaches its commit point,
+    which waits for the barrier."""
+
+    def __init__(self, worker, monkeypatch):
+        self.worker = worker
+        self.reached, self.release = threading.Event(), threading.Event()
+        self.at_point, self.done = threading.Event(), threading.Event()
+        point, refused = worker._commit_point, worker._refused_after_intent
+        send = worker._transport.send
+
+        def hold() -> None:
+            self.reached.set()
+            self.release.wait(srv.WAIT_S)
+
+        def to_the_point(*args):
+            self.at_point.set()
+            return point(*args)
+
+        def refusing(*args):
+            try:
+                return refused(*args)
+            finally:
+                self.done.set()
+
+        def sending(command, deadline):
+            result = send(command, deadline)
+            if command == "OUTPUT ON":
+                self.done.set()
+            return result
+
+        at_the_second_check(worker, "_authorize", hold)
+        monkeypatch.setattr(worker, "_commit_point", to_the_point)
+        monkeypatch.setattr(worker, "_refused_after_intent", refusing)
+        monkeypatch.setattr(worker._transport, "send", sending)
+
+    def let_go(self) -> None:
+        self.release.set()
+        self.at_point.wait(srv.WAIT_S)
+        barrier = self.worker._lock
+        if barrier.acquire(blocking=False):
+            barrier.release()
+            self.done.wait(srv.WAIT_S)
+
+
+def when_the_epoch_moves(worker, then) -> None:
+    """Call ``then()`` on bench_safe's thread just after ``worker``'s bench_safe
+    epoch moves, however bench_safe moves it."""
+
+    class Watched(type(worker.state)):
+        @property
+        def safe_epoch(self) -> int:
+            return self.__dict__["safe_epoch"]
+
+        @safe_epoch.setter
+        def safe_epoch(self, value: int) -> None:
+            self.__dict__["safe_epoch"] = value
+            then()
+
+    worker.state.__class__ = Watched
+
+
+async def test_bench_safe_ends_the_grants_only_after_every_epoch_moved(
+    bench, session, monkeypatch
+):
+    """Sol's re-review (Task 8, Important): an armed output_on held after its
+    grant passed the second check is let go the moment bench_safe ends the grants.
+    Every unit's epoch has moved by then, so the call is refused at its commit
+    point and OUTPUT ON never reaches the supply."""
+    worker = bench.workers["supply"]
+    sim = bench.sims["supply"]
+    held = HeldCommit(worker, monkeypatch)
+    revoke_all = bench.arming.revoke_all
+    epochs: list[int] = []
+
+    def ending(reason: str) -> None:
+        revoke_all(reason)
+        epochs.append(worker.state.safe_epoch)
+        held.let_go()
+
+    results: dict = {}
+    async with connected(bench, "legacy", session) as c:
+        await configure_ch1(c)
+        await arm(c)
+        epoch = worker.state.safe_epoch
+        monkeypatch.setattr(bench.arming, "revoke_all", ending)
+        mark = len(sim.received)
+        try:
+            async with anyio.create_task_group() as tg:
+                call = armed("supply_output_on", on_args())
+                tg.start_soon(
+                    call_as, session, c, "bench_armed_call", call, results, "on"
+                )
+                await wait_for(held.reached.is_set)
+                tg.start_soon(call_as, session, c, "bench_safe", None, results, "safe")
+        finally:
+            held.release.set()
+    assert "OUTPUT ON" not in sim.received[mark:], sim.received[mark:]
+    assert epochs == [epoch + 1], epochs
+    said = text(results["on"])
+    assert results["on"].is_error and BENCH_SAFE_RAN in said, said
+    assert not results["safe"].is_error, text(results["safe"])
+    assert sim.live() == set()
+    refused_after_intent(bench, AFTER_INTENT)
+
+
+@pytest.fixture(params=LAYOUTS)
+async def two_supplies(request, tmp_path, session, clock):
+    """A started bench with two supplies of the parameter's layout, "aux" and
+    "supply" (in the order bench_safe takes them)."""
+    names = ("aux", "supply")
+    unit = unit_for(request.param)
+    config = BenchConfig(
+        units={name: unit.model_copy(update={"name": name}) for name in names},
+        state_dir=tmp_path / "state",
+    )
+    sims = {
+        name: Sim2230(
+            loads={"CH1": 10.0}, clock=clock.monotonic, model=MODELS[request.param]
+        )
+        for name in names
+    }
+    built = App(
+        config,
+        simulate=True,
+        sims=sims,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        yield built
+
+
+async def test_bench_safe_moves_every_units_epoch_at_once(
+    two_supplies, session, monkeypatch
+):
+    """Sol's re-review (Task 8, Important): a prompted output_on on the second
+    supply, held after its second check, is let go the moment bench_safe moves the
+    first supply's epoch. Its own unit's commit points are held off until its
+    epoch has moved too, so it is refused and OUTPUT ON never reaches it."""
+    app = two_supplies
+    worker = app.workers["supply"]
+    sim = app.sims["supply"]
+    held = HeldCommit(worker, monkeypatch)
+    when_the_epoch_moves(app.workers["aux"], held.let_go)
+    results: dict = {}
+    async with connected(app, "legacy", session) as c:
+        await configure_ch1(c)
+        mark = len(sim.received)
+        try:
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(
+                    call_as, session, c, "supply_output_on", on_args(), results, "on"
+                )
+                await wait_for(held.reached.is_set)
+                tg.start_soon(call_as, session, c, "bench_safe", None, results, "safe")
+        finally:
+            held.release.set()
+    assert "OUTPUT ON" not in sim.received[mark:], sim.received[mark:]
+    said = text(results["on"])
+    assert results["on"].is_error and BENCH_SAFE_RAN in said, said
+    assert not results["safe"].is_error, text(results["safe"])
+    assert sim.live() == set() and app.sims["aux"].live() == set()
+    refused_after_intent(app, AFTER_INTENT)
 
 
 @pytest.mark.parametrize("change", ["deadline", "freeze"])

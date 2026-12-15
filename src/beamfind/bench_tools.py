@@ -1147,6 +1147,11 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
     app = call.app
     assert app.journal is not None
     notes: list[str] = []
+    # Every unit's epoch moves at once, first: before a grant ends, so an armed call
+    # that passed its last grant check is refused at its commit point all the same,
+    # and before any item is submitted, so a call submitted to any unit before
+    # bench_safe began is refused at its commit (Sol's re-review of Task 8).
+    app.begin_safe()
     try:
         app.arming.revoke_all("bench_safe")
     except Exception:
@@ -1157,10 +1162,6 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
         )
     authority = Authority(call.session.token, call.session.label, "safe")
     names = [name for name in sorted(app.workers) if app.drivers[name].output_bearing]
-    # Every unit's epoch moves before any item is submitted, so a call submitted to
-    # any unit before bench_safe began is refused at its commit.
-    for name in names:
-        app.workers[name].begin_safe()
     reports: dict[str, SafeReport] = {}
 
     async def turn_off(name: str) -> None:
