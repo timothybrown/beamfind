@@ -182,6 +182,12 @@ class BenchFile:
             except OSError:
                 self._target = None
 
+    @property
+    def sha256(self) -> str | None:
+        """The hash of the bytes the service loaded or last finished publishing."""
+        with self._lock:
+            return self._sha256
+
     def unchanged(self) -> bool:
         """Whether the file on disk is still the one the service loaded or last
         wrote. False if it can't be read."""

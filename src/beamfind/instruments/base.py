@@ -56,7 +56,7 @@ from beamfind.config import (
     UnitConfig,
 )
 from beamfind.effects import MARKED_EFFECTS, Effect
-from beamfind.limits import ChannelPolicy, LimitsModel
+from beamfind.limits import ChannelPolicy, LimitsError, LimitsModel
 from beamfind.sim.kernel import SimDevice
 from beamfind.transports.base import AmbiguousIO, Transport
 from beamfind.transports.discovery import open_usbtmc
@@ -570,6 +570,25 @@ class Driver:
     def validate_unit(self, unit: UnitConfig) -> None:
         """Refuse a unit this driver can't serve, such as limits for a channel it
         lacks, with a ConfigError. The base accepts any."""
+
+    def replace_unit(self, unit: UnitConfig) -> None:
+        """Publish a new policy and wiring for the same running instrument."""
+        old = self.unit
+        for field in ("name", "driver", "usb_serial", "instrument_serial"):
+            if getattr(unit, field) != getattr(old, field):
+                raise ConfigError(
+                    f"unit {old.name}: a running unit can't change {field}"
+                )
+        if unit.limits.keys() != old.limits.keys():
+            raise ConfigError(f"unit {old.name}: a running unit can't change channels")
+        self.validate_unit(unit)
+        if self.limits_model is not None:
+            for channel in unit.limits:
+                try:
+                    self._read_policy(unit, channel)
+                except LimitsError as e:
+                    raise ConfigError(f"units.{unit.name}.limits.{e}") from None
+        self.unit = unit
 
     # A channel's limits (§7.3): the bench file's table is the policy, which
     # ``limits_model`` reads; the driver resolves it to the numbers every check
@@ -1132,6 +1151,7 @@ def _check_checked_text(cls: type[Driver], name: str) -> None:
 # positional, then keyword.
 _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "validate_unit": (("unit",), ()),
+    "replace_unit": (("unit",), ()),
     "policy": (("channel",), ()),
     "resolve": (("channel", "policy"), ()),
     "ceilings": (("channel",), ()),

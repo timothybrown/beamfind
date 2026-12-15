@@ -175,6 +175,7 @@ from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
+    BENCH_FILE_FROZEN,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     UNTESTED,
@@ -1993,6 +1994,9 @@ class Keithley2230(Driver):
         on, and the Output Recall note comes once per connection instead
         (``connection_notes``).
 
+        After an unfinished bench-file rename, only the renamed policy's managed
+        caps are installed, bounded by any caps the previous policy also managed.
+
         It fails only on a transport fault (ruling R36(a)): the worker refuses every
         call that writes while on_connect fails, supply_output_off included. So a
         combined mode, a channel whose state is unknown, a cap it can't read or
@@ -2009,13 +2013,17 @@ class Keithley2230(Driver):
         write, past the reclaim, and a reconnect in between makes it again.
         """
         self._clear(ctx, "connect")
+        frozen = ctx.bench_frozen
+        if frozen:
+            self._condition(ctx, "bench-file-frozen", BENCH_FILE_FROZEN)
         if ctx.taken_back or not self._set_up(ctx):
-            self._take_stock_in_local(ctx)
+            self._take_stock_in_local(ctx, frozen=frozen)
 
     def _set_up(self, ctx: SequenceContext) -> bool:
         """on_connect's set-up (its docstring). Returns False when its takeover check
         found the panel the user's, or its remote proof failed on a unit taken back
         in its framing: it stopped there, before its readings and any cap."""
+        frozen = ctx.bench_frozen
         snap = None
         self._connecting = ctx
         try:
@@ -2039,7 +2047,10 @@ class Keithley2230(Driver):
                         self._read_settings(ctx, master, snap["channels"][name], name)
                     except ToolError:
                         snap["channels"][name] = _blank_channel()  # unknown
-                for name in self.layout.channels:
+                if frozen:
+                    for name, bench in self._connect_cap_targets(ctx).items():
+                        self._install_cap(ctx, name, snap, frozen_bound=bench)
+                for name in () if frozen else self.layout.channels:
                     if self._managed(name):
                         self._install_cap(ctx, name, snap)
                 errors = self._drain_errors(ctx)
@@ -2064,7 +2075,29 @@ class Keithley2230(Driver):
             self._store(ctx, snap)
         return True
 
-    def _take_stock_in_local(self, ctx: SequenceContext) -> None:
+    def _connect_cap_targets(self, ctx: SequenceContext) -> dict[str, float]:
+        """The renamed policy's managed caps, no looser than the previous ones."""
+        units = ctx.frozen_limit_units
+        if units is None:
+            return {
+                name: self.ceilings(name).volts
+                for name in self.layout.channels
+                if self._managed(name)
+            }
+        old, new = units
+        targets = {}
+        for name in self.layout.channels:
+            policy = self._read_policy(new, name)
+            if policy["supply_volts_cap"] is not True:
+                continue
+            bound = self.resolve(name, policy).volts
+            previous = self._read_policy(old, name)
+            if previous["supply_volts_cap"] is True:
+                bound = min(bound, self.resolve(name, previous).volts)
+            targets[name] = bound
+        return targets
+
+    def _take_stock_in_local(self, ctx: SequenceContext, *, frozen: bool) -> None:
         """on_connect on a unit the user took back (final review F13, backlog 3): it
         reads only what the 2230 answers in local mode (Task 30's local-queries run,
         bench 2026-12-11 16:17Z) and sets nothing, so the panel stays the user's.
@@ -2081,6 +2114,8 @@ class Keithley2230(Driver):
                 self._read_settings(ctx, master, snap["channels"][selected], selected)
         finally:
             self._store(ctx, snap)
+        if frozen:
+            return
         # This notice stands until the next on_connect, including one in
         # bench_reclaim. The takeover's own notice says whether reclaim is needed.
         self._condition(
@@ -2094,15 +2129,23 @@ class Keithley2230(Driver):
         )
 
     def _install_cap(
-        self, ctx: SequenceContext, name: str, snap: dict[str, Any]
+        self,
+        ctx: SequenceContext,
+        name: str,
+        snap: dict[str, Any],
+        *,
+        frozen_bound: float | None = None,
     ) -> None:
         """Install ``name``'s cap if that only tightens it and the channel reads off;
         otherwise leave it, with a notice saying why (ruling R36(a)). The cap is the
-        bench limit floored to the 2230's resolution (``cap_volts``, F20)."""
+        bench limit floored to the 2230's resolution (``cap_volts``, F20). After an
+        unfinished rename, even the stored value of a disabled cap can only tighten."""
         channel = snap["channels"][name]
-        bench, _ = self._limit(name)
+        bench = self.ceilings(name).volts if frozen_bound is None else frozen_bound
         limit = cap_volts(bench)
         cap, cap_on = channel["vlimit"], channel["vlimit_on"]
+        if frozen_bound is not None and cap_on is False and cap is not None:
+            limit = min(limit, cap_volts(cap))
         skipped = f"cap-skipped:{name}"
         live_text = f"{name} is on: its cap isn't installed until it's off"
         later = "it is installed at the next connection or output_on"

@@ -100,7 +100,8 @@ import stat
 import sys
 import time
 import traceback
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
+from functools import partial
 from pathlib import Path
 from types import FrameType
 
@@ -110,7 +111,8 @@ import anyio.to_thread
 
 from beamfind import __version__
 from beamfind.app import App
-from beamfind.config import BenchConfig, ConfigError, load_bench
+from beamfind.benchfile import KILL_AFTER_RENAME_ENV, KILL_BEFORE_RENAME_ENV, BenchFile
+from beamfind.config import BenchConfig, ConfigError, load_bench_bytes
 from beamfind.connection import serve
 from beamfind.instruments.base import CATALOG_DIR
 from beamfind.limits import NONE
@@ -345,35 +347,24 @@ def _build(args: argparse.Namespace) -> tuple[Path, BenchConfig, App]:
     options. Raises _BuildFailed with the message to print."""
     try:
         config_path = _absolute(args.config)
-        config = load_bench(config_path)
     except ConfigError as e:
         raise _BuildFailed(str(e)) from e
-    kill_after = stall_after = None
-    if args.simulate:
-        kill_after = os.environ.get(KILL_AFTER_ENV) or None
-        stall_after = os.environ.get(STALL_AFTER_ENV) or None
-    else:
-        for name in (KILL_AFTER_ENV, STALL_AFTER_ENV):
-            if os.environ.get(name):
-                print(f"{PROG}: {name} is ignored without --simulate", file=sys.stderr)
     try:
-        app = _app(
-            config,
+        app = build_app(
+            config_path,
             drivers_dir=config_path.parent / DRIVERS_FOLDER,
             simulate=args.simulate,
             sim_state_dir=None if args.sim_state is None else _absolute(args.sim_state),
-            sim_kill_after=kill_after,
-            sim_stall_after=stall_after,
         )
     except ConfigError as e:
-        raise _BuildFailed(f"can't start with {config_path}: {e}") from e
+        raise _BuildFailed(str(e)) from e
     except Exception as e:
         # A bug in a driver, say: loud, with its traceback.
         raise _BuildFailed(
             f"can't start with {config_path}: {type(e).__name__}: {e}",
             show_traceback=True,
         ) from e
-    return config_path, config, app
+    return config_path, app.config, app
 
 
 def check_bench(path: Path, *, drivers_dir: Path) -> BenchConfig:
@@ -383,35 +374,78 @@ def check_bench(path: Path, *, drivers_dir: Path) -> BenchConfig:
     drivers come from ``drivers_dir``, the service's own folder, never one derived
     from ``path``, which may be a temporary file beside a symbolic link's target.
     Raises ConfigError naming the file; a driver's own bug raises as it is."""
-    config = load_bench(path)
-    try:
-        _app(config, drivers_dir=drivers_dir)
-    except ConfigError as e:
-        raise ConfigError(f"{path}: {e}") from e
-    return config
+    return _checked(path, drivers_dir=drivers_dir).config
 
 
-def _app(
-    config: BenchConfig,
+def build_app(
+    path: Path,
     *,
     drivers_dir: Path,
     simulate: bool = False,
-    sim_state_dir: Path | None = None,
-    sim_kill_after: str | None = None,
-    sim_stall_after: str | None = None,
+    wall: Callable[[], float] = time.time,
+    on_rename: Callable[[str], None] = lambda op_id: None,
+    **app_options,
 ) -> App:
-    """The App over ``config``, which creates no file and opens no device: the part
-    of ``--check`` after the bench file's schema. ``check_bench`` and ``_build`` both
-    build it here, so a new check of the bench file goes here (or in
-    ``load_bench``), and ``--check``, start-up and the writer all run it."""
-    return App(
-        config,
-        simulate=simulate,
-        sim_state_dir=sim_state_dir,
-        sim_kill_after=sim_kill_after,
-        sim_stall_after=sim_stall_after,
+    """Build the service over one read of its bench file, without starting it."""
+    return _checked(
+        path,
         drivers_dir=drivers_dir,
+        writable=True,
+        simulate=simulate,
+        wall=wall,
+        on_rename=on_rename,
+        **app_options,
     )
+
+
+def _checked(
+    path: Path,
+    *,
+    drivers_dir: Path,
+    writable: bool = False,
+    simulate: bool = False,
+    wall: Callable[[], float] = time.time,
+    on_rename: Callable[[str], None] = lambda op_id: None,
+    **app_options,
+) -> App:
+    """The schema, driver and registry checks shared by startup and the writer."""
+    config, raw = load_bench_bytes(path)
+    writer = None
+    if writable:
+        if simulate:
+            app_options.update(
+                sim_kill_after=os.environ.get(KILL_AFTER_ENV) or None,
+                sim_stall_after=os.environ.get(STALL_AFTER_ENV) or None,
+            )
+        else:
+            for name in (KILL_AFTER_ENV, STALL_AFTER_ENV):
+                if os.environ.get(name):
+                    print(
+                        f"{PROG}: {name} is ignored without --simulate", file=sys.stderr
+                    )
+        writer = BenchFile(
+            path,
+            config.state_dir,
+            check=partial(check_bench, drivers_dir=drivers_dir),
+            wall=wall,
+            on_rename=on_rename,
+            kill_before_rename=simulate
+            and bool(os.environ.get(KILL_BEFORE_RENAME_ENV)),
+            kill_after_rename=simulate and bool(os.environ.get(KILL_AFTER_RENAME_ENV)),
+        )
+        writer.loaded(raw)
+    try:
+        return App(
+            config,
+            simulate=simulate,
+            wall=wall,
+            bench_file=writer,
+            drivers_dir=drivers_dir,
+            **app_options,
+        )
+    except ConfigError as e:
+        where = f"can't start with {path}" if writable else str(path)
+        raise ConfigError(f"{where}: {e}") from e
 
 
 def _absolute(path: Path) -> Path:

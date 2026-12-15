@@ -135,6 +135,9 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 # identity record from its replies (``UnitState.identity``).
 IDN_ENTRY = "common.idn"
 RESTARTING = "the service is restarting"
+BENCH_FILE_FROZEN = (
+    "a bench-file change couldn't be completed in memory: run beamfind restart"
+)
 STOPPED_DURING_CALL = "the service stopped during the call"
 CALLER_GONE = "the caller went away"
 # The outcome of a commit refused by its second check, once its intent was written
@@ -524,6 +527,16 @@ class SequenceContext:
         if self._remote_at_start == "held" or session_write:
             return "held"
         return "free"
+
+    @property
+    def bench_frozen(self) -> bool:
+        """Whether the service has a half-finished bench-file change."""
+        return self._worker._bench_frozen()
+
+    @property
+    def frozen_limit_units(self) -> tuple[UnitConfig, UnitConfig] | None:
+        """The previous and renamed unit configurations after a failed publish."""
+        return self._worker._frozen_limit_units()
 
     @property
     def taken_back(self) -> bool:
@@ -935,6 +948,10 @@ class InstrumentWorker:
         on_taken_back: Callable[[str, str], list[dict]] = lambda unit, detail: [],
         hand_back_poll_s: float | None = None,
         try_hold: Callable[[str, float], Hold | None] | None = None,
+        bench_frozen: Callable[[], bool] = lambda: False,
+        frozen_limit_units: Callable[
+            [], tuple[UnitConfig, UnitConfig] | None
+        ] = lambda: None,
     ) -> None:
         self.unit = unit
         self.state = UnitState(name=unit.name)
@@ -947,6 +964,8 @@ class InstrumentWorker:
         self._authorize = authorize
         self._finished = finished
         self._on_generation = on_generation
+        self._bench_frozen = bench_frozen
+        self._frozen_limit_units = frozen_limit_units
         self._clock = clock
         self._sleep = sleep
         self._kernel_log = kernel_log
@@ -1492,7 +1511,7 @@ class InstrumentWorker:
         result: Any = None
         error: BaseException | None = None
         try:
-            error = self._check_health(item, ctx)
+            error = self._frozen_refusal(item) or self._check_health(item, ctx)
             if error is None and item.writes:
                 try:
                     self._admit(item.authority, self.unit.name)
@@ -1580,6 +1599,8 @@ class InstrumentWorker:
         ran = False
         try:
             ctx.check_cancelled()
+            if refusal := self._frozen_refusal(item):
+                raise refusal
             if item.authority is HAND_BACK:
                 # The worker's own: never opens, identifies or runs on_connect. It
                 # checks again that it is still needed (the clean stop's ignores the
@@ -1595,6 +1616,8 @@ class InstrumentWorker:
                 self._prepare(item, ctx)
             ctx._stage = "sequence"
             ctx.check_cancelled()
+            if refusal := self._frozen_refusal(item):
+                raise refusal
             ran = True
             return item.fn(ctx), None, ran
         except BaseException as e:  # noqa: BLE001 - handed to the caller
@@ -1736,6 +1759,17 @@ class InstrumentWorker:
             " emergency route",
         )
 
+    def _frozen_refusal(self, item: _Item) -> Refused | None:
+        if (
+            self._bench_frozen()
+            and item.writes
+            and item.priority is not Priority.SAFE
+            and item.authority.route != "safe"
+            and item.authority is not HAND_BACK
+        ):
+            return Refused(BENCH_FILE_FROZEN)
+        return None
+
     def _check_health(
         self, item: _Item, ctx: SequenceContext
     ) -> UnitUnavailable | None:
@@ -1765,6 +1799,11 @@ class InstrumentWorker:
         then starts afresh, so connecting doesn't eat into the sequence's time.
         """
         safe = item.authority.route == "safe"
+        # A turn-off on a frozen bench needs identity, but must not wait for
+        # protective setup. The next ordinary read can check the caps.
+        connect = not safe and not (
+            self._bench_frozen() and item.writes and item.priority is Priority.SAFE
+        )
         with self._lock:
             health = self.state.health
             recheck = self._recheck_due
@@ -1801,7 +1840,7 @@ class InstrumentWorker:
         needed = (
             self._transport is None
             or (not delegated and not self._identified)
-            or (not safe and not self._on_connect_done)
+            or (connect and not self._on_connect_done)
         )
         if not needed:
             return
@@ -1834,7 +1873,7 @@ class InstrumentWorker:
                             else ""
                         ),
                     )
-            if not safe and not self._on_connect_done:
+            if connect and not self._on_connect_done:
                 self._connect(item, ctx)
         ctx.deadline = self._clock() + item.deadline_s
         ctx._window = None
@@ -2500,6 +2539,8 @@ class InstrumentWorker:
             )
         if not item.writes:
             raise Refused("this call was submitted as read-only, so it can't energize")
+        if self._bench_frozen():
+            raise Refused(BENCH_FILE_FROZEN)
         with self._lock:
             unit_epoch = self.state.safe_epoch
             draining = self.draining

@@ -50,32 +50,39 @@ App is built once, before the first is accepted (Design 5.1).
   writes need bench_reclaim.
 """
 
+import json
 import logging
 import math
+import os
 import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import anyio
 import anyio.to_thread
 
+from beamfind import benchfile
 from beamfind.arming import Arming
 from beamfind.bench_tools import bench_tool_specs
+from beamfind.benchfile import BenchFile, Candidate, RenamedButUnfinished, Written
 from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import Driver
+from beamfind.instruments.base import Driver, ToolError
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
+from beamfind.limits import LimitsError, PolicyValue
 from beamfind.registry import Registry
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.transports.base import Transport
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import (
+    BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
     TAKEN_BACK,
     Authority,
@@ -89,6 +96,9 @@ log = logging.getLogger(__name__)
 # The routes whose commits authorize checks; "none" and "safe" never commit.
 _APPROVED_ROUTES = ("prompt", "arming")
 _FIELDS = (("volts", "V"), ("amps", "A"))
+_LIMITS_WRITTEN = "limits-written.json"
+_NO_BENCH_FILE = "this service has no bench file to write"
+type _LimitsRecord = dict[str, dict[str, dict[str, PolicyValue]]]
 
 
 @dataclass(frozen=True)
@@ -125,6 +135,7 @@ class App:
         monotonic: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         hand_back_poll_s: float | None = HAND_BACK_POLL_S,
+        bench_file: BenchFile | None = None,
     ) -> None:
         if not simulate and (
             sims is not None
@@ -148,6 +159,12 @@ class App:
             )
 
         self.config = config
+        self.bench_file = bench_file
+        self.limits_revision = dict.fromkeys(config.units, 0)
+        self.frozen_reason: str | None = None
+        self.hand_raised: dict[str, list[str]] = {}
+        self._frozen_limit_units: dict[str, tuple[UnitConfig, UnitConfig]] = {}
+        self._limits_written: _LimitsRecord = {}
         self.simulate = simulate
         self.sleep = sleep
         self.monotonic = monotonic
@@ -238,6 +255,8 @@ class App:
         self.workers = {
             name: self._worker(name, unit) for name, unit in self.config.units.items()
         }
+        for name, notices in self.hand_raised.items():
+            self.workers[name].state.notices.extend(notices)
         try:
             assert self.leases is not None
             # A takeover from before this start keeps its notice (Task 31), saying
@@ -262,6 +281,7 @@ class App:
         file I/O, so start() runs it on a thread."""
         state_dir = self.config.state_dir
         state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        benchfile._sync_folder(state_dir.parent)
         if self._sim_state_dir is not None:
             self._sim_state_dir.mkdir(parents=True, exist_ok=True)
         self.journal = Journal(state_dir)
@@ -284,6 +304,164 @@ class App:
             message = f"couldn't read the journal's incomplete intents at start: {e}"
             log.error("%s", message)
             self.notices.append(message)
+        if self.bench_file is not None:
+            self._open_limits_record(self.bench_file)
+
+    def _unit_policies(self, driver: Driver) -> dict[str, dict[str, PolicyValue]]:
+        if driver.limits_model is None:
+            return {}
+        return {name: dict(driver.policy(name)) for name in driver.unit.limits}
+
+    def _open_limits_record(self, writer: BenchFile) -> None:
+        """Compare the loaded policies with the last ones written by Beamfind."""
+        current = {
+            name: self._unit_policies(driver) for name, driver in self.drivers.items()
+        }
+        path = self.config.state_dir / _LIMITS_WRITTEN
+        try:
+            raw = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            raw = None
+        except (OSError, ValueError, RecursionError) as e:
+            self._limits_record_problem(f"couldn't compare {_LIMITS_WRITTEN}: {e}")
+            raw = None
+        else:
+            if not isinstance(raw, dict):
+                self._limits_record_problem(
+                    f"couldn't compare {_LIMITS_WRITTEN}: expected a table of units"
+                )
+                raw = None
+
+        if raw is None or self._adopt_limits(writer.sha256):
+            self._limits_written = current
+        else:
+            self._limits_written = self._compare_limits(raw, current)
+            if self._limits_written == raw:
+                return
+        try:
+            self._write_limits_record(self._limits_written)
+        except OSError as e:
+            self._limits_record_problem(f"couldn't save {_LIMITS_WRITTEN}: {e}")
+
+    def _adopt_limits(self, loaded_hash: str | None) -> bool:
+        assert self.journal is not None
+        if loaded_hash is None:
+            return False
+        try:
+            operations = self.journal.operations()
+        except JournalError as e:
+            self._limits_record_problem(f"couldn't check the last limits change: {e}")
+            return False
+        for op in reversed(operations):
+            detail = op["detail"]
+            if detail.get("kind") in ("limits_lower", "limits_raise"):
+                return (
+                    op["status"] in ("pending", "done", "unknown")
+                    and detail.get("sha256_after") == loaded_hash
+                )
+        return False
+
+    def _compare_limits(self, raw: dict, current: _LimitsRecord) -> _LimitsRecord:
+        """Keep comparable baselines and replace unusable entries from the file."""
+        baseline: _LimitsRecord = {}
+        for unit, policies in current.items():
+            baseline[unit] = {}
+            previous = raw.get(unit)
+            model = self.drivers[unit].limits_model
+            for channel, policy in policies.items():
+                assert model is not None
+                table = previous.get(channel) if isinstance(previous, dict) else None
+                try:
+                    if not isinstance(table, dict):
+                        raise LimitsError("expected a table of fields")
+                    old = model.parse_complete(channel, table)
+                except (LimitsError, RecursionError) as e:
+                    baseline[unit][channel] = policy
+                    self.hand_raised.setdefault(unit, []).append(
+                        f"{channel}: couldn't compare {_LIMITS_WRITTEN}: {e}"
+                    )
+                    continue
+                baseline[unit][channel] = dict(old)
+                for key, new in policy.items():
+                    direction = model.direction(key, old[key], new)
+                    if direction in ("looser", "changed"):
+                        action = "raised" if direction == "looser" else "changed"
+                        self.hand_raised.setdefault(unit, []).append(
+                            f"{channel} {key} {action} by hand:"
+                            f" {json.dumps(old[key])} → {json.dumps(new)}"
+                        )
+        return baseline
+
+    def _limits_record_problem(self, message: str) -> None:
+        if not self.drivers:
+            self.notices.append(message)
+        for name in self.drivers:
+            self.hand_raised.setdefault(name, []).append(message)
+
+    def _write_limits_record(self, limits: _LimitsRecord) -> None:
+        path = self.config.state_dir / _LIMITS_WRITTEN
+        data = (json.dumps(limits, indent=2, allow_nan=False) + "\n").encode()
+        temporary = benchfile._write_beside(path, data, sync=True)
+        try:
+            os.replace(temporary, path)
+            benchfile._sync_folder(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def check_writable_bench(self) -> None:
+        """Refuse limits changes unless the service can write its bench file."""
+        if self.bench_file is None:
+            raise ToolError(_NO_BENCH_FILE)
+        if self.frozen_reason is not None:
+            raise ToolError(BENCH_FILE_FROZEN)
+        if not self.bench_file.unchanged():
+            raise ToolError(f"the bench file has changed on disk: {benchfile.RESTART}")
+
+    def commit_bench(self, unit: str, candidate: Candidate, op_id: str) -> Written:
+        """Rename and publish one unit's change, freezing on an unfinished rename."""
+        if self.bench_file is None:
+            raise ToolError(_NO_BENCH_FILE)
+        if self.frozen_reason is not None:
+            raise ToolError(BENCH_FILE_FROZEN)
+        old = self.drivers[unit].unit
+        try:
+            return self.bench_file.commit(
+                candidate, op_id, publish=partial(self.swap_unit, unit)
+            )
+        except RenamedButUnfinished as e:
+            if self.frozen_reason is None:
+                self._frozen_limit_units[unit] = old, candidate.config.units[unit]
+            self.frozen_reason = str(e)
+            raise
+
+    def swap_unit(self, unit: str, config: BenchConfig) -> None:
+        """Publish just this unit under the writer's lock, in rename order."""
+        driver = self.drivers[unit]
+        unit_config = config.units[unit]
+        updated = self.config.model_copy(
+            update={"units": {**self.config.units, unit: unit_config}}
+        )
+        try:
+            driver.replace_unit(unit_config)
+        except ConfigError as e:
+            self.frozen_reason = str(e)
+            raise
+        self.config = updated
+        worker = self.workers.get(unit)
+        if worker is not None:
+            worker.unit = unit_config
+        self.limits_revision[unit] += 1
+        limits = self._limits_written or {
+            name: self._unit_policies(other) for name, other in self.drivers.items()
+        }
+        limits = {**limits, unit: self._unit_policies(driver)}
+        self._write_limits_record(limits)
+        self._limits_written = limits
+        notices = self.hand_raised.pop(unit, [])
+        if worker is not None and notices:
+            worker._edit_notices(
+                lambda standing: [n for n in standing if n not in notices]
+            )
 
     async def stop(self, drain_s: float) -> bool:
         """Set ``draining``, drain every worker, then wait up to ``drain_s`` for them
@@ -342,7 +520,7 @@ class App:
                 self.sims[name], type(driver).stb_mode, self.monotonic, self.sleep
             )
         else:
-            opener = _device_opener(driver, unit)
+            opener = _device_opener(driver)
         assert self.journal is not None
         return InstrumentWorker(
             unit,
@@ -360,6 +538,8 @@ class App:
             on_taken_back=self.on_taken_back,
             hand_back_poll_s=self._hand_back_poll_s,
             try_hold=self.try_hold,
+            bench_frozen=lambda: self.frozen_reason is not None,
+            frozen_limit_units=lambda: self._frozen_limit_units.get(name),
         )
 
     def hold(self, unit: str) -> Hold:
@@ -575,10 +755,10 @@ def _sim_opener(
     return open_transport
 
 
-def _device_opener(driver: Driver, unit: UnitConfig) -> Callable[[], Transport]:
+def _device_opener(driver: Driver) -> Callable[[], Transport]:
     """Find the instrument now, on every open (a replugged device has a new node)."""
 
     def open_transport() -> Transport:
-        return driver.open_transport(unit)
+        return driver.open_transport(driver.unit)
 
     return open_transport
