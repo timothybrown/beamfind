@@ -2143,6 +2143,34 @@ def test_a_bench_whose_instructions_would_be_cut_fails_the_app(tmp_path):
     App(config, drivers_dir=folder)
 
 
+def test_a_drop_in_paragraph_over_its_budget_fails_the_app(tmp_path):
+    """Task 13b's fix round: a configured driver whose paragraph, stripped, is over
+    INSTRUCTIONS_PARAGRAPH_LIMIT fails the App, even when the joined text would
+    fit under Claude Code's cut, naming the class and the length. At the limit
+    after stripping it builds."""
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    over = " " + "x" * (INSTRUCTIONS_PARAGRAPH_LIMIT + 1) + " "
+    (folder / "bench2230.py").write_text(
+        DROP_IN_2230 + f"    instructions_paragraph = {over!r}\n"
+    )
+    config = BenchConfig(
+        units={"supply": make_unit_config(driver="dropin2230")},
+        state_dir=tmp_path / "state",
+    )
+    assert len(instructions_for([Keithley2230])) + len(over) < INSTRUCTIONS_LIMIT
+    with pytest.raises(ConfigError) as caught:
+        App(config, drivers_dir=folder)
+    message = str(caught.value)
+    assert "Bench2230 (dropin2230)" in message, message
+    assert "601 characters" in message and "at most 600" in message, message
+    at_limit = " " + "x" * INSTRUCTIONS_PARAGRAPH_LIMIT + " "
+    (folder / "bench2230.py").write_text(
+        DROP_IN_2230 + f"    instructions_paragraph = {at_limit!r}\n"
+    )
+    App(config, drivers_dir=folder)
+
+
 class Loady(Driver):
     """A driver whose status tool asks to be loaded upfront."""
 

@@ -147,13 +147,31 @@ def instructions_for(drivers: Iterable[type[Driver]]) -> str:
     return "\n".join([INSTRUCTIONS, *(f"{p}\n" for p in paragraphs if p)])
 
 
+def _check_paragraphs(drivers: Iterable[type[Driver]]) -> None:
+    """Raise ConfigError naming the first of ``drivers`` whose paragraph, stripped,
+    is over ``INSTRUCTIONS_PARAGRAPH_LIMIT``, with its length."""
+    for driver in dict.fromkeys(drivers):
+        length = len(driver.instructions_paragraph.strip())
+        if length > INSTRUCTIONS_PARAGRAPH_LIMIT:
+            raise ConfigError(
+                f"{driver.__qualname__} ({driver.model})'s instructions_paragraph is"
+                f" {length:,} characters, and each family's is at most"
+                f" {INSTRUCTIONS_PARAGRAPH_LIMIT:,}: keep in it only what Claude must"
+                " know before choosing the family's tools, and move the rest into the"
+                " tools' descriptions"
+            )
+
+
 def check_instructions(units: Mapping[str, type[Driver]]) -> None:
     """Raise ConfigError if the instructions for a bench whose units use these
     drivers (unit name -> driver class, in the bench file's order) would be
     ``INSTRUCTIONS_LIMIT`` characters or more, giving the total, the neutral text's
-    length and each driver's paragraph's."""
+    length and each driver's paragraph's; or, if they fit, if a driver's paragraph,
+    stripped, is over ``INSTRUCTIONS_PARAGRAPH_LIMIT``, naming the class and its
+    length (Task 13b's fix round: a drop-in is held to the budget too)."""
     text = instructions_for(units.values())
     if len(text) < INSTRUCTIONS_LIMIT:
+        _check_paragraphs(units.values())
         return
     names: dict[type[Driver], list[str]] = {}
     for unit, driver in units.items():
