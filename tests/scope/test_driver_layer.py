@@ -7,11 +7,12 @@ family with ``check_driver``, so a family that would clear the scope, or trust a
 stop it can't tell from a finished Single, never loads."""
 
 import dataclasses
+import inspect
 import math
 import re
 import threading
 from collections.abc import Callable, Mapping
-from typing import Any, Literal, get_args
+from typing import Any, Literal, get_args, get_type_hints
 
 import pytest
 import test_server as srv
@@ -386,6 +387,50 @@ def test_a_check_class_that_changes_the_class_is_refused(layer, setting):
     with pytest.raises(TypeError, match=re.escape(changed)) as refused:
         check_driver(checked)
     assert f"{checked.__qualname__}.{attribute}" in str(refused.value)
+
+
+@pytest.mark.parametrize("own", ["with_annotations", "without"])
+@pytest.mark.parametrize("reads", [get_type_hints, inspect.get_annotations])
+def test_a_check_class_that_only_reads_annotations_is_accepted(reads, own):
+    """Reading a class's annotations makes Python fill in what it reads lazily
+    (``__annotations_cache__``, and ``__annotate_func__`` as None on a class with
+    none of its own), which isn't a change: a check that only reads them passes.
+    The classes are made here, so nothing has read their annotations before."""
+
+    def check_class(cls) -> None:
+        for klass in cls.__mro__:
+            reads(klass)
+
+    class Base(MiniScope):
+        pass
+
+    if own == "with_annotations":
+
+        class Reads(Base):
+            note: int = 1
+
+    else:
+
+        class Reads(Base):
+            pass
+
+    Reads.check_class = classmethod(check_class)
+    check_driver(Reads)
+
+
+def test_a_check_class_that_drops_a_classs_annotate_function_is_refused():
+    """Only Python's own filling-in is let through: a check that replaces a class's
+    annotate function still changes the class."""
+
+    class Drops(MiniScope):
+        note: int = 1
+
+        @classmethod
+        def check_class(cls) -> None:
+            cls.__annotate__ = None
+
+    with pytest.raises(TypeError, match=re.escape("Drops.__annotate_func__")):
+        check_driver(Drops)
 
 
 @pytest.mark.parametrize("ends", ["returns", "raises", "is_interrupted"])

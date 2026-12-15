@@ -1067,8 +1067,18 @@ def _check_layers(cls: type[Driver]) -> None:
 
 
 # Filled in by Python itself the first time a class's annotations are read, so a
-# check that reads them hasn't changed the class.
+# check that reads them hasn't changed the class. Reading them also sets
+# ``__annotate_func__`` to None on a class that declares none in its own body
+# (``_lazily_filled``); any other change to it still counts.
 _LAZY_ATTRIBUTES = frozenset({"__annotations_cache__"})
+
+
+def _lazily_filled(name: str, was: object, now: object) -> bool:
+    """Whether ``name`` went from ``was`` to ``now`` only because Python filled it
+    in as a class's annotations were read."""
+    return name in _LAZY_ATTRIBUTES or (
+        name == "__annotate_func__" and was is _MISSING and now is None
+    )
 
 
 def _attributes(cls: type) -> dict[type, dict[str, object]]:
@@ -1102,8 +1112,10 @@ def _undo_changes(before: dict[type, dict[str, object]]) -> list[tuple[type, str
         (klass, name)
         for klass, was in before.items()
         for name in sorted(was.keys() | vars(klass).keys())
-        if name not in _LAZY_ATTRIBUTES
-        and was.get(name, _MISSING) is not vars(klass).get(name, _MISSING)
+        if was.get(name, _MISSING) is not vars(klass).get(name, _MISSING)
+        and not _lazily_filled(
+            name, was.get(name, _MISSING), vars(klass).get(name, _MISSING)
+        )
     ]
     for klass, name in changed:
         if name in before[klass]:
