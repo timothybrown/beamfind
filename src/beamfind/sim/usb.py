@@ -23,6 +23,8 @@ What it models, and how:
   and then calls the simulated device's own ``reauthorize`` with the identity it
   checked: a new connection, on the same USB path and devnum, as the kernel keeps
   them. A device that changed meanwhile is refused, and nothing is re-authorized.
+  The device's usbtmc node is gone during the pause and for ``NODE_SETTLE_S``
+  after it, on the seam's ``clock``.
 - **Authorizing** again at start-up (``authorize``) checks the same identity and
   does nothing more: the simulated device is never left deauthorized. The worker
   doesn't call it: it says it is simulated (``simulated``), so a re-authorization
@@ -35,7 +37,9 @@ Its assumptions are in ``SIM_ASSUMPTIONS``, each saying whether the bench has
 settled it.
 """
 
+import math
 import threading
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from typing import Protocol
@@ -50,6 +54,8 @@ from beamfind.transports.discovery import (
 SIM_USB_PATH = "1-1"  # where the simulated device sits
 FIRST_DEVNUM = 2  # its devnum when the seam is made (1 is the root hub's)
 NO_KERNEL_LOG = "a simulated device has no kernel log"
+# How long after the 1 is written the usbtmc node comes back (SIM_ASSUMPTIONS).
+NODE_SETTLE_S = 0.5
 
 SIM_ASSUMPTIONS: list[str] = [
     (
@@ -58,12 +64,13 @@ SIM_ASSUMPTIONS: list[str] = [
         " serial. Not yet settled on the bench."
     ),
     (
-        "Re-authorizing: after the pause the device is back at once, as a new"
-        " connection on the same USB path and devnum, with its usbtmc node. That a"
-        " re-authorization keeps the path and devnum is from the kernel's sysfs"
-        " code; that the scope comes back as a new connection was seen each time it"
-        " was tried; the node's return at once is the sim's, where the kernel's"
-        " comes a moment after the 1 is written. Not yet settled on the bench."
+        "Re-authorizing: after the pause the device is back as a new connection on"
+        " the same USB path and devnum. That a re-authorization keeps the path and"
+        " devnum is from the kernel's sysfs code; that the scope comes back as a new"
+        " connection was seen each time it was tried. Its usbtmc node is gone from"
+        " the 0 written until 0.5 s after the 1: the stricter guess, since how long"
+        " the kernel takes to bring it back hasn't been measured. Not yet settled on"
+        " the bench."
     ),
     (
         "Replugs and power cycles: each gives the device the next devnum, on the"
@@ -103,8 +110,10 @@ class SimUsb:
         pid: str,
         usb_serial: str,
         usb_path: str = SIM_USB_PATH,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.device = device
+        self._clock = clock
         self.vid = vid
         self.pid = pid
         self.serial = usb_serial.strip()  # as sysfs would give it
@@ -112,6 +121,9 @@ class SimUsb:
         self._lock = threading.Lock()
         self._devnum = FIRST_DEVNUM
         self._seen = device.connection  # the connection last accounted for
+        # While re-authorizing: when the usbtmc node is back, on ``clock``
+        # (math.inf during the pause); None when it is there.
+        self._node_back_at: float | None = None
 
     @property
     def current(self) -> UsbDevice | None:
@@ -141,8 +153,16 @@ class SimUsb:
 
     def has_node(self, device: UsbDevice) -> bool:
         """Whether ``device`` is still there (the same path and devnum) with its
-        usbtmc node: always, while it is plugged in."""
-        return self.current == device
+        usbtmc node: while it is plugged in, except from the 0 written until
+        ``NODE_SETTLE_S`` after the 1, when re-authorizing."""
+        with self._lock:
+            if self._current() != device:
+                return False
+            back = self._node_back_at
+            if back is not None and self._clock() < back:
+                return False
+            self._node_back_at = None
+            return True
 
     def reauthorize(self, device: UsbDevice, *, sleep: Callable[[float], None]) -> None:
         """Re-authorize ``device``: check it, pause, check it again, then reset its
@@ -161,16 +181,24 @@ class SimUsb:
                 f"refused to re-authorize {device.usb_path}: {problem}; nothing was"
                 " written"
             )
-        sleep(REAUTHORIZE_PAUSE_S)
         with self._lock:
-            now = self._current()
-            if now != device:
-                raise DiscoveryError(
-                    f"{device.usb_path} changed during the pause: {_why(device, now)};"
-                    " it wasn't re-authorized"
-                )
-            reset(asdict(device))
-            self._seen = self.device.connection  # the seam's own: the devnum stays
+            self._node_back_at = math.inf  # deauthorized: no node until after the 1
+        try:
+            sleep(REAUTHORIZE_PAUSE_S)
+            with self._lock:
+                now = self._current()
+                if now != device:
+                    raise DiscoveryError(
+                        f"{device.usb_path} changed during the pause:"
+                        f" {_why(device, now)}; it wasn't re-authorized"
+                    )
+                reset(asdict(device))
+                self._seen = self.device.connection  # the seam's own: devnum stays
+                self._node_back_at = self._clock() + NODE_SETTLE_S
+        except BaseException:
+            with self._lock:
+                self._node_back_at = None
+            raise
 
     def authorize(self, device: UsbDevice) -> None:
         """Finish a re-authorization an earlier run left half done: the identity

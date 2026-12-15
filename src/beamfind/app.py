@@ -432,7 +432,7 @@ class App:
         if self.simulate:
             # The simulated USB link (never the real /sys) of a unit that leaves a
             # quarantine by re-enumeration, so its recovery runs simulated too.
-            usb = _sim_usb(type(driver), unit, self.sims[name])
+            usb = _sim_usb(type(driver), unit, self.sims[name], self.monotonic)
             opener = _sim_opener(
                 self.sims[name],
                 type(driver).stb_mode,
@@ -851,7 +851,9 @@ def _sim_opener(
     return open_transport
 
 
-def _sim_usb(cls: type[Driver], unit: UnitConfig, sim: SimDevice) -> SimUsb | None:
+def _sim_usb(
+    cls: type[Driver], unit: UnitConfig, sim: SimDevice, clock: Callable[[], float]
+) -> SimUsb | None:
     """The simulated USB link of a simulated unit that leaves a quarantine by
     re-enumeration: its driver's vendor ID, the product ID of the row for the
     simulated device's model (any row's, for a model the table lacks, which its
@@ -865,7 +867,13 @@ def _sim_usb(cls: type[Driver], unit: UnitConfig, sim: SimDevice) -> SimUsb | No
     own = [
         row.pid for row in cls.models if row.pid is not None and row.idn_model == model
     ]
-    return SimUsb(sim, vid=cls.vid, pid=(own or pids)[0], usb_serial=unit.usb_serial)
+    return SimUsb(
+        sim,
+        vid=cls.vid,
+        pid=(own or pids)[0],
+        usb_serial=unit.usb_serial,
+        clock=clock,
+    )
 
 
 def _without_class_requests(

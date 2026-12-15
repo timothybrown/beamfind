@@ -28,24 +28,35 @@ from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.sim.usb import (
     FIRST_DEVNUM,
     NO_KERNEL_LOG,
+    NODE_SETTLE_S,
     SIM_ASSUMPTIONS,
     SIM_USB_PATH,
     SimUsb,
     kernel_lines,
 )
-from beamfind.transports.discovery import REAUTHORIZE_PAUSE_S, DiscoveryError, SysfsUsb
+from beamfind.transports.discovery import (
+    REAUTHORIZE_PAUSE_S,
+    DiscoveryError,
+    SysfsUsb,
+    UsbDevice,
+)
 
 VID, PID = "0699", "03A4"  # the MSO2024B's row (Prog Table 1-2, p. 1-4)
 
 
 @pytest.fixture
-def scope() -> SimMSO2000:
-    return SimMSO2000(serial=SERIAL, clock=FakeClock().monotonic)
+def clock() -> FakeClock:
+    return FakeClock()
 
 
 @pytest.fixture
-def seam(scope) -> SimUsb:
-    return SimUsb(scope, vid=VID, pid=PID, usb_serial=SERIAL)
+def scope(clock) -> SimMSO2000:
+    return SimMSO2000(serial=SERIAL, clock=clock.monotonic)
+
+
+@pytest.fixture
+def seam(scope, clock) -> SimUsb:
+    return SimUsb(scope, vid=VID, pid=PID, usb_serial=SERIAL, clock=clock.monotonic)
 
 
 def reauthorizations(scope: SimMSO2000) -> list:
@@ -115,6 +126,26 @@ def test_reauthorizing_resets_the_link_and_keeps_the_devnum(seam, scope):
         "devnum": device.devnum,
     }
     assert seam.current == device  # the same path and devnum
+
+
+def test_the_node_is_gone_while_the_device_is_deauthorized(seam, scope, clock):
+    # The stricter guess: no usbtmc node from the 0 written until a moment after
+    # the 1, while the device stays on its path and devnum throughout.
+    device = seam.current
+    assert seam.has_node(device)
+    seen: list[tuple[UsbDevice | None, bool]] = []
+
+    def pause(seconds: float) -> None:
+        seen.append((seam.current, seam.has_node(device)))
+        clock.sleep(seconds)
+
+    seam.reauthorize(device, sleep=pause)
+    assert seen == [(device, False)]
+    assert seam.current == device
+    assert not seam.has_node(device)  # settling
+    clock.sleep(NODE_SETTLE_S / 2)
+    assert not seam.has_node(device)
+    clock.sleep(NODE_SETTLE_S / 2)
     assert seam.has_node(device)
 
 
@@ -240,6 +271,7 @@ async def test_a_simulated_scope_gets_the_simulated_usb_link(tmp_path):
         assert worker._usb.device is scope
         assert (worker._usb.vid, worker._usb.pid) == ("0699", "03A4")
         assert worker._usb.serial == SERIAL
+        assert worker._usb._clock == clock.monotonic  # the App's clock
         assert worker._usb_path == SIM_USB_PATH
         assert worker._link == worker._usb.current  # read as it opened
         assert worker._kernel_log is sim_usb.kernel_lines
