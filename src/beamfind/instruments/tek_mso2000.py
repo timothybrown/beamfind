@@ -65,7 +65,7 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
 import math
 import re
 from collections.abc import Mapping
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, NoReturn
 
 import numpy as np
 
@@ -419,10 +419,24 @@ def malformed_fields(preamble: Mapping[str, str]) -> list[str]:
     return bad
 
 
-def split_transfer(reply: bytes) -> tuple[dict[str, str], bytes]:
+# The ASCII encodings' names in ENCDG (Prog 2-127; the manual's WAVFrm? example
+# spells it ASCII), and an ASCII curve: whole numbers between commas, perhaps
+# after its header (Prog 2-50, 2-127).
+_ASCII = frozenset({"ASC", "ASCII"})
+_ASCII_CURVE = re.compile(
+    r"(?::?CURV(?:E)?\s+)?(-?\d+(?:\s*,\s*-?\d+)*)", re.IGNORECASE
+)
+
+
+def ascii_points(rest: bytes) -> int | None:
+    """How many points an ASCII curve carries, or None if ``rest`` isn't one."""
+    curve = _ASCII_CURVE.fullmatch(rest.decode("latin-1").strip())
+    return None if curve is None else curve[1].count(",") + 1
+
+
+def split_preamble(reply: bytes) -> tuple[dict[str, str], bytes]:
     """``WAVFrm?``'s reply split into its 19 preamble fields (at ``;`` outside
-    double quotes) and the definite-length block's data. ValueError, saying why,
-    for a reply in any other form."""
+    double quotes) and what follows them. ValueError if it ends first."""
     fields: list[str] = []
     start = 0
     quoted = False
@@ -437,7 +451,11 @@ def split_transfer(reply: bytes) -> tuple[dict[str, str], bytes]:
             fields.append(reply[start:i].decode("latin-1"))
             start = i + 1
         i += 1
-    block = reply[start:]
+    return dict(zip(PREAMBLE_FIELDS, fields, strict=True)), reply[start:]
+
+
+def read_block(block: bytes) -> bytes:
+    """A definite-length block's data. ValueError, saying why, for anything else."""
     if (
         len(block) < 2
         or block[:1] != b"#"
@@ -453,7 +471,7 @@ def split_transfer(reply: bytes) -> tuple[dict[str, str], bytes]:
     data = block[2 + digits :]
     if len(data) != declared:
         raise ValueError(f"the block declares {declared} bytes but carries {len(data)}")
-    return dict(zip(PREAMBLE_FIELDS, fields, strict=True)), data
+    return data
 
 
 class TekMSO2000Family(ScopeDriver):
@@ -1111,7 +1129,14 @@ class TekMSO2000Family(ScopeDriver):
         # I/O (Global Constraints), so nothing more is sent, the error read
         # included. A well-formed one that isn't what was asked for is refused.
         try:
-            preamble, codes = split_transfer(reply)
+            preamble, rest = split_preamble(reply)
+        except ValueError as e:
+            ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}")
+        encoding = preamble["ENCDG"].strip().upper()
+        if encoding in _ASCII:
+            self._refuse_ascii(ctx, ch, preamble, rest)
+        try:
+            codes = read_block(rest)
         except ValueError as e:
             ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}")
         bad = malformed_fields(preamble)
@@ -1145,6 +1170,30 @@ class TekMSO2000Family(ScopeDriver):
                 command="WAVFrm?",
             )
         return RawWaveform(ch, preamble, codes, width, filter_hz)
+
+    def _refuse_ascii(
+        self, ctx: SequenceContext, ch: str, preamble: Mapping[str, str], rest: bytes
+    ) -> NoReturn:
+        """A transfer in ASCII: the DATa:ENCdg RIBinary write didn't take (the
+        catalog has no bench-verified DATa:ENCdg? to read it back before). A
+        complete one, NR_PT whole numbers, is well formed, so it is refused with
+        the scope in service; one that isn't is a reply the driver can't parse."""
+        encoding = preamble["ENCDG"].strip()
+        points = _count(preamble["NR_PT"])
+        if points is None or ascii_points(rest) != points:
+            ctx.poison(
+                f"{ch}'s transfer says ENCDG {encoding} and NR_PT"
+                f" {preamble['NR_PT'].strip()}, but what follows isn't that many"
+                " ASCII numbers"
+            )
+        raise ToolError(
+            f"{ch}'s transfer came in ASCII (ENCDG {encoding}): the DATa:ENCdg"
+            " RIBinary write didn't take, so no binary data was given; nothing was"
+            " kept",
+            unit=self.unit.name,
+            command="WAVFrm?",
+            next_step="Read it again: the encoding is set before every transfer.",
+        )
 
     def to_waveform(self, raw: RawWaveform) -> Waveform:
         p = raw.preamble

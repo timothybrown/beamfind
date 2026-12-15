@@ -634,6 +634,65 @@ async def test_a_malformed_transfer_ends_all_io(tmp_path, malform):
         assert r.health is Health.QUARANTINED
 
 
+def as_ascii(count_change: int = 0, encdg: bytes = b"ASC"):
+    """A rewrite of a WAVFrm? reply into the ASCII form a scope left on ASCIi
+    sends (Prog 2-50, 2-127): the preamble with ENCDG ASC, then the curve as
+    comma-separated whole numbers, ``count_change`` more than NR_PT says."""
+
+    def change(reply: bytes) -> bytes:
+        head, _ = reply.split(b";#", 1)
+        parts = head.split(b";")
+        parts[PREAMBLE_FIELDS.index("ENCDG")] = encdg
+        points = int(parts[PREAMBLE_FIELDS.index("NR_PT")]) + count_change
+        curve = b",".join(str(-(i % 7)).encode() for i in range(points))
+        return b";".join(parts) + b";" + curve + b"\n"
+
+    return change
+
+
+@pytest.mark.parametrize("encdg", [b"ASC", b"ASCII"])
+async def test_an_ascii_transfer_after_an_ignored_encoding_write_is_refused(
+    tmp_path, encdg
+):
+    # A scope left on ASCII (by another program) that doesn't take DATa:ENCdg
+    # RIBinary sends a complete, well-formed ASCII transfer. The catalog has no
+    # bench-verified DATa:ENCdg? to read the encoding back first, so the transfer
+    # itself shows it: refused, saying the write didn't take and no data was
+    # kept, with the scope left in service.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.drop = lambda text: text.upper().startswith("DATA:ENCDG ")
+        r.tap.rewrite = lambda text: (
+            as_ascii(encdg=encdg) if text == "WAVFrm?" else None
+        )
+        with pytest.raises(ToolError, match="ASCII") as refused:
+            await r.call("waveform_read", "CH1", width=1)
+        assert "DATa:ENCdg" in str(refused.value) and "didn't take" in str(
+            refused.value
+        )
+        assert r.traffic[-3:] == ["WAVFrm?", "*ESR?", "ALLEv?"]
+        assert r.health is Health.OK
+
+
+@pytest.mark.parametrize("count_change", [-1, 1])
+async def test_an_ascii_transfer_of_the_wrong_length_ends_all_io(
+    tmp_path, count_change
+):
+    # An ASCII curve that doesn't carry the NR_PT points its preamble says is a
+    # reply in the wrong form.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.rewrite = lambda text: (
+            as_ascii(count_change) if text == "WAVFrm?" else None
+        )
+        with pytest.raises(AmbiguousIO, match="ASC"):
+            await r.call("waveform_read", "CH1", width=1)
+        assert r.received[-1] == "WAVFrm?"
+        assert r.health is Health.QUARANTINED
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [
