@@ -62,7 +62,7 @@ def validity(
 @dataclass(frozen=True, eq=False)
 class Waveform:
     """One channel's record: its ``codes`` (a one-dimensional numpy int8 or int16
-    array), the time of the first sample ``t0`` and the step ``dt`` in seconds, the
+    array, in either byte order, kept in the machine's own), the time of the first sample ``t0`` and the step ``dt`` in seconds, the
     vertical map ``y_mult``, ``y_off`` and ``y_zero``, ``valid`` (a bool array, one
     per code) and ``provenance`` (how it was taken, JSON-able).
 
@@ -85,13 +85,14 @@ class Waveform:
         if not isinstance(self.channel, str) or not self.channel.strip():
             raise ValueError(f"Waveform.channel must be its name, not {self.channel!r}")
         codes = self.codes
-        if not isinstance(codes, np.ndarray) or codes.dtype not in (
-            np.dtype(np.int8),
-            np.dtype(np.int16),
+        if not (
+            isinstance(codes, np.ndarray)
+            and codes.dtype.kind == "i"
+            and codes.dtype.itemsize in (1, 2)
         ):
             raise TypeError(
-                "Waveform.codes must be a numpy int8 or int16 array, not"
-                f" {getattr(codes, 'dtype', type(codes).__name__)}"
+                "Waveform.codes must be a numpy int8 or int16 array (either byte"
+                f" order), not {getattr(codes, 'dtype', type(codes).__name__)}"
             )
         if codes.ndim != 1:
             raise ValueError(
@@ -116,7 +117,9 @@ class Waveform:
             raise TypeError(
                 f"Waveform.provenance must be a dict, not {self.provenance!r}"
             )
-        kept_codes = codes.copy()
+        # A copy in the machine's own byte order: the Tek sends two-byte codes most
+        # significant byte first (RIBinary, Prog 2-127).
+        kept_codes = codes.astype(np.dtype(f"i{codes.dtype.itemsize}"), copy=True)
         kept_codes.setflags(write=False)
         kept_valid = valid.copy()
         kept_valid.setflags(write=False)

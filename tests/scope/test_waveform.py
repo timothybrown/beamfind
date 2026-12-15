@@ -74,6 +74,25 @@ def test_two_byte_codes_use_their_own_rails():
         validity(unsigned, rails=(255, 0))
 
 
+@pytest.mark.parametrize("order", [">", "<"])
+def test_a_waveform_takes_int16_codes_in_either_byte_order(order):
+    """The Tek sends two-byte codes most significant byte first (RIBinary, its
+    catalog's data.encoding, Prog 2-127), so the codes may come in the wire's byte
+    order. The waveform keeps them in the machine's own."""
+    codes = np.array([-32768, -256, 32512, 32767], dtype=f"{order}i2")
+    wave = make(
+        codes,
+        valid=validity(codes, rails=signed_rails(2)),
+        y_mult=1e-4,
+        y_off=0.0,
+        y_zero=0.0,
+    )
+    assert wave.volts().tolist() == pytest.approx([-3.2768, -0.0256, 3.2512, 3.2767])
+    assert wave.valid.tolist() == [False, True, True, False]
+    assert wave.codes.tolist() == [-32768, -256, 32512, 32767]
+    assert wave.codes.dtype == np.dtype(np.int16)  # native order
+
+
 def test_a_waveform_owns_read_only_copies_of_its_arrays():
     codes = np.array([1, 2, 3], dtype=np.int8)
     valid = np.array([True, True, True])
@@ -98,6 +117,8 @@ def test_a_waveform_owns_read_only_copies_of_its_arrays():
     [
         ({"codes": np.array([1.0, 2.0])}, "codes"),
         ({"codes": np.array([1, 2], dtype=np.int32)}, "codes"),
+        ({"codes": np.array([1, 2], dtype=np.uint8)}, "codes"),
+        ({"codes": np.array([1, 2], dtype=">u2")}, "codes"),
         ({"codes": np.array([[1, 2]], dtype=np.int8)}, "codes"),
         ({"codes": [1, 2]}, "codes"),
         ({"valid": np.array([1, 1], dtype=np.int8)}, "valid"),
