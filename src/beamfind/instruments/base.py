@@ -899,6 +899,17 @@ class Driver:
         ``end_write`` doesn't rely on it if the sequence fails before reading it
         again. It sends nothing. The base tracks nothing."""
 
+    def before_write(self, ctx: SequenceContext, form: Form) -> None:
+        """Just before a write of the caller's goes out: the worker calls it for
+        each set form a sequence sends (``ctx.send``, and ``ctx.direct`` for a
+        set), once it is checked and rendered and before any of its bytes are
+        written. Never for a query, a request, what a framing sends or the
+        worker's own I/O (open, identify, on_connect). Its refusal (ToolError)
+        stops the command, so a hook that must come before the first change, such
+        as a scope's save of its setup, comes there and only once something will
+        be written. It may read (``ctx.query``); a write here would come back to
+        it. The base does nothing."""
+
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The instrument's state as read now, JSON-able. It is also called inside an
         open ``write_sequence`` (Task 20's direct commands take one before and after
@@ -1402,6 +1413,7 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "check_wire": (("form", "args"), ()),
     "before_query": (("ctx", "parsed"), ()),
     "before_direct": (("ctx", "parsed"), ()),
+    "before_write": (("ctx", "form"), ()),
     "snapshot": (("ctx",), ()),
     "direct_snapshot": (("ctx", "parsed"), ()),
     "collect_errors": (("ctx",), ()),

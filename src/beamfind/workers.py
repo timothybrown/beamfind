@@ -833,7 +833,8 @@ class SequenceContext:
         """Send the entry's set form. A set form that answers (a request) is refused,
         since its reply would be left unread: ``request`` sends it. A background
         item, which can't commit, is refused an ENERGIZE or DESTRUCTIVE form, and so
-        is a framing (``_check_not_framed``)."""
+        is a framing (``_check_not_framed``). Once rendered, a write of the
+        caller's (not a framing's) passes the driver's ``before_write``."""
         form = self._form(entry_id, "set")
         if is_request("set", form):
             raise Refused(
@@ -847,7 +848,9 @@ class SequenceContext:
         self._check_not_framed(form)
         self._check_cleanup(form)
         self._check_identity(form, "set")
-        self._transact(self._render(form, args), None)
+        text = self._render(form, args)
+        self._before_write(form)
+        self._transact(text, None)
 
     def query(
         self,
@@ -964,8 +967,17 @@ class SequenceContext:
         text = self._render(form, parsed.args)
         if parsed.kind == "query":
             return self._read(entry.id, text, form)
+        self._before_write(form)
         self._transact(text, None)
         return None
+
+    def _before_write(self, form: Form) -> None:
+        """The driver's ``before_write`` for a set form about to go, rendered: one
+        the caller's sequence sends, not a framing's or the worker's own, the writes
+        ``_count_write`` counts."""
+        if self._worker_io or self._framing:
+            return
+        self._worker._driver.before_write(self, form)
 
     def _read(
         self, entry_id: str, text: str, form: Form, deadline_s: float | None = None

@@ -1524,6 +1524,53 @@ async def test_a_marked_form_is_refused_inside_framing(make_bench, effect):
     assert bench.calls_to("finished")[-1][-1] is True  # it counted
 
 
+async def test_the_driver_sees_each_write_of_the_callers_just_before_it_goes(
+    make_bench,
+):
+    """``before_write``: the driver sees each set form the caller's sequence sends
+    (``send``, and ``direct`` for a set), once it is rendered and just before its
+    bytes go, so a command refused in rendering never reaches it; and its refusal
+    stops the command with nothing written. Queries, a framing's writes and the
+    worker's own (open, identify, on_connect) never reach it."""
+    bench = make_bench()
+    seen: list[tuple[str, list[str]]] = []
+
+    def before_write(ctx, form):
+        seen.append((form.wire, list(bench.transport.sent)))
+        if form.wire == "OUTPUT":
+            raise ToolError("the fake refuses OUTPUT", unit="supply")
+
+    def on_connect(ctx):
+        ctx.send("source.voltage", {"volts": 1})
+
+    bench.driver.hooks["before_write"] = before_write
+    bench.driver.hooks["on_connect"] = on_connect
+
+    def fn(ctx):
+        ctx.query("instrument.combine")
+        with ctx.framing():
+            ctx.send("source.voltage", {"volts": 2})
+        ctx.send("source.voltage", {"volts": 5})
+        ctx.direct(parse(bench.catalog, "VOLT 3"))
+
+    await bench.run(fn)
+    assert seen == [
+        ("VOLTAGE", ["VOLTAGE 1", "INSTRUMENT:COMBINE?", "VOLTAGE 2"]),
+        ("VOLTAGE", ["VOLTAGE 1", "INSTRUMENT:COMBINE?", "VOLTAGE 2", "VOLTAGE 5"]),
+    ]
+    del seen[:]
+    sent = len(bench.transport.sent)
+    # Refused in rendering (no volts): the driver never saw it.
+    with pytest.raises(ValueError, match="VOLTAGE takes volts"):
+        await bench.run(lambda ctx: ctx.send("source.voltage", {}))
+    assert seen == []
+    # Its refusal: nothing written.
+    with pytest.raises(ToolError, match="the fake refuses OUTPUT"):
+        await bench.run(lambda ctx: ctx.send("output.state", {"state": True}))
+    assert [wire for wire, _ in seen] == ["OUTPUT"]
+    assert bench.transport.sent[sent:] == []
+
+
 async def test_forbidden_forms_are_never_sent(make_bench):
     bench = make_bench()
     with pytest.raises(Refused, match="forbidden"):
