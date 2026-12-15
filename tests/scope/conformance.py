@@ -104,7 +104,9 @@ to widen when a family can't:
 - The rails are ``provenance["rails"]`` (absent: the signed type's own, as the
   summary takes them) and sentinel codes ``provenance["sentinel_codes"]`` or the
   same key in ``provenance["settings"]``. The code one step of the format inside
-  each rail is a reading unless it is a sentinel.
+  each rail is a reading unless it is a sentinel. A stated sentinel the record's
+  format can't carry (its low bits set where the format keeps them zero) is
+  skipped there, as a record of that format can't hold it.
 - A preamble field whose text parses as a number is one a sentinel value
   (``capabilities.sentinels``) can arrive in.
 - The class's words, which every family maps its own spellings to: coupling
@@ -957,7 +959,12 @@ def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
     wf = driver.to_waveform(raw)
     low, high = wf.provenance.get("rails", signed_rails(width))
     settings = wf.provenance.get("settings", {})
-    sentinels = wf.provenance.get("sentinel_codes", settings.get("sentinel_codes", ()))
+    declared = wf.provenance.get("sentinel_codes", settings.get("sentinel_codes", ()))
+    # A family may state one list for formats that can't all carry each code
+    # (a word code with its low byte set, in padded Sample): only those this
+    # record's format can carry are written into it.
+    fmt = _format(raw, wf)
+    sentinels = [c for c in declared if c % fmt.step == 0]
     probe = [low, high, *sentinels]
     marked = _with_codes(driver, raw, probe)
     assert not marked.valid[: len(probe)].any(), (
@@ -966,7 +973,7 @@ def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
     )
     # The code just inside each rail, in the format's own steps, is a reading
     # unless the family states it as a sentinel: the mask stops at the rails.
-    step = _format(raw, wf).step
+    step = fmt.step
     inside = [c for c in (low + step, high - step) if c not in sentinels]
     kept = _with_codes(driver, raw, inside)
     assert kept.valid[: len(inside)].all(), (

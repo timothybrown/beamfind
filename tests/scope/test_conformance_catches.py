@@ -520,3 +520,33 @@ async def test_the_setter_check_lets_an_unrequested_field_become_readable(tmp_pa
     await check(
         tmp_path, "setters_return_the_readback", sim=video_edge_only_holdoff_sim
     )
+
+
+WORD_SENTINEL = -32767  # a 2-byte code, with its low byte set
+
+
+class SharesAWordSentinel(TekMSO2000Family):
+    """States one sentinel list for every 2-byte record, padded Sample and native
+    Average alike, though only Average can carry its code."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        if raw.width == 1:
+            return wf
+        rails = tuple(wf.provenance["rails"])
+        marked = validity(wf.codes, rails=rails, sentinel_codes=(WORD_SENTINEL,))
+        return dataclasses.replace(
+            wf,
+            valid=wf.valid & marked,
+            provenance=dict(
+                wf.provenance, settings={"sentinel_codes": [WORD_SENTINEL]}
+            ),
+        )
+
+
+async def test_the_rails_check_skips_a_sentinel_the_format_cant_carry(tmp_path):
+    await check(
+        tmp_path,
+        "to_waveform_marks_rails_and_sentinels_invalid",
+        family=SharesAWordSentinel,
+    )
