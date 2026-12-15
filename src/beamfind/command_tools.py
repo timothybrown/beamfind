@@ -44,16 +44,19 @@ rendered (``catalog.scpi.render``), never the text as typed.
   2 unless the framing's INSTRUMENT:COMBINE? read NONE in remote, with no sign of
   local mode since, as in series or parallel the bench's 2230 gave CH2 no reply.
 - **command_set and command_live,** in order: the framing (``begin_write``: what it
-  finds from before the call becomes notes); a snapshot (``before``); the form's
-  live-state conditions, read now (``driver.live_predicates``) and judged by
-  ``refusal``, which refuses one it can't establish; the bench file's limits and the
-  instrument's own cap, read now (``driver.check_limits``: caps installed at connect
-  are never assumed); for command_live the commit, which journals the intent before
-  anything energizing is sent; ``driver.before_direct`` (the supply forgets the
-  selection it confirmed, which APPLy moves); the command; the instrument's errors;
-  a snapshot again (``after``); ``end_write``. Every check reads the instrument in
-  the same sequence, just before the send. command_live is never armed
-  (``bench_armed_call`` refuses it), so its commit has no envelope to check.
+  finds from before the call becomes notes); a snapshot (``before``: the driver's
+  ``direct_snapshot``, its whole state unless the family reads only what the
+  command sets); the form's live-state conditions, read now
+  (``driver.live_predicates``) and judged by ``refusal``, which refuses one it can't
+  establish; the bench file's limits and the instrument's own cap, read now
+  (``driver.check_limits``: caps installed at connect are never assumed); for
+  command_live the commit, which journals the intent before anything energizing is
+  sent; ``driver.before_direct`` (the supply forgets the selection it confirmed,
+  which APPLy moves); the command; the instrument's errors; a snapshot again
+  (``after``); ``end_write``. Every check reads the instrument in the same
+  sequence, just before the send. command_live is never armed (``bench_armed_call``
+  refuses it), so its commit has no envelope to check. Each direct command's
+  sequence has its driver's deadline, ``direct_sequence_s``.
 - **Refusals are tool errors** that name the problem; nothing is sent. Only a driver
   bug, such as a live-state value that isn't a bool (``refusal`` raises TypeError),
   is an internal error, which says what it may have changed (ruling R44).
@@ -106,11 +109,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Builder's numbers: a direct command's sequence deadline (two 2230 snapshots of
-# about thirty queries each, the checks and the command, well within it; named apart
-# from the 2230 driver's own SEQUENCE_S); the longest command and search text taken;
-# how many hits a search gives at most; how much of a caller's text a message shows.
-DIRECT_SEQUENCE_S = 30.0
+# Builder's numbers: the longest command and search text taken; how many hits a
+# search gives at most; how much of a caller's text a message shows. (A direct
+# command's sequence deadline is its driver's, ``Driver.direct_sequence_s``.)
 COMMAND_MAX = 256
 QUERY_MAX = 200
 SEARCH_MAX = 10
@@ -605,11 +606,13 @@ def _query_sequence(
     return sequence
 
 
-def _after(ctx: SequenceContext, driver: Driver, sent: str) -> dict | None:
-    """The snapshot after the command; a refusal to read it (ToolError) is a note,
-    since the command has gone."""
+def _after(
+    ctx: SequenceContext, driver: Driver, parsed: ParsedCommand, sent: str
+) -> dict | None:
+    """The driver's snapshot after the command (``direct_snapshot``); a refusal to
+    read it (ToolError) is a note, since the command has gone."""
     try:
-        return driver.snapshot(ctx)
+        return driver.direct_snapshot(ctx, parsed)
     except ToolError as e:
         ctx.note(f"{sent} was sent, but the state after it couldn't be read: {e.what}")
         return None
@@ -621,7 +624,7 @@ def _set_sequence(
     def sequence(ctx: SequenceContext) -> SetResult:
         op_id: str | None = None
         with driver.write_sequence(ctx) as found:
-            before = driver.snapshot(ctx)
+            before = driver.direct_snapshot(ctx, parsed)
             # The live state and the limits, read now, just before the send.
             reason = refusal(parsed, driver.live_predicates(ctx, parsed))
             if reason is not None:
@@ -642,7 +645,7 @@ def _set_sequence(
             driver.before_direct(ctx, parsed)
             reply = ctx.direct(parsed)
             errors = driver.collect_errors(ctx)
-            after = _after(ctx, driver, sent)
+            after = _after(ctx, driver, parsed, sent)
             if live:
                 problems: dict[str, Any] = {}
                 if errors:
@@ -683,7 +686,7 @@ async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
         label="command_query",
         authority=call.authority,
         writes=False,
-        deadline_s=DIRECT_SEQUENCE_S,
+        deadline_s=app.drivers[unit].direct_sequence_s,
     )
 
 
@@ -698,7 +701,7 @@ async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
         label="command_set",
         authority=call.authority,
         writes=True,
-        deadline_s=DIRECT_SEQUENCE_S,
+        deadline_s=app.drivers[unit].direct_sequence_s,
     )
 
 
@@ -713,7 +716,7 @@ async def _command_live(call: CallContext, args: CommandArgs) -> LiveResult:
         label="command_live",
         authority=call.authority,
         writes=True,
-        deadline_s=DIRECT_SEQUENCE_S,
+        deadline_s=app.drivers[unit].direct_sequence_s,
     )
     assert isinstance(result, LiveResult)
     return result

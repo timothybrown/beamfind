@@ -479,8 +479,9 @@ class Driver:
     ``startup_wait_s``, ``predicates`` (the live predicates ``live_predicates`` can
     establish), ``instructions_paragraph`` (the family's own rules, which the
     server's instructions join after their instrument-neutral text for a bench with
-    a unit on the driver; empty for none), ``simulator``, and how a quarantine
-    ends:
+    a unit on the driver; empty for none), ``direct_sequence_s`` (the deadline of a
+    direct command's sequence, its snapshots included), ``simulator``, and how a
+    quarantine ends:
 
     - ``quarantine_exit``: ``"safe"``, when bench_safe verifies every output off
       (a unit with outputs), or ``"reenumeration"``, when the unit, which has none,
@@ -509,6 +510,9 @@ class Driver:
     startup_wait_s: ClassVar[float] = 0.0
     predicates: ClassVar[frozenset[str]] = frozenset()
     instructions_paragraph: ClassVar[str] = ""
+    # Builder's number: two snapshots of about thirty queries each (the 2230's), the
+    # checks and the command fit well within it.
+    direct_sequence_s: ClassVar[float] = 30.0
     quarantine_exit: ClassVar[Literal["safe", "reenumeration"]] = "safe"
     reauthorize_on_quarantine: ClassVar[bool] = False
     quarantine_next_step: ClassVar[str | None] = None
@@ -805,6 +809,13 @@ class Driver:
         if it can't. The base reads nothing."""
         return {}
 
+    def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
+        """The state a direct set form's result shows before and after it
+        (command_set and command_live), read inside its write sequence as
+        ``snapshot`` is, raising ToolError if it can't. A family whose whole state is
+        slow to read may read only what ``parsed`` sets. The base: ``snapshot``."""
+        return self.snapshot(ctx)
+
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         """Read the instrument's error queue; the worker runs it inside
         ``ctx.cleanup()`` at the end of every sequence. The base reads nothing."""
@@ -1026,6 +1037,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         "text: the family's paragraph in the server's instructions, or empty",
         lambda v: isinstance(v, str),
     ),
+    "direct_sequence_s": (
+        "a positive, finite number of seconds",
+        lambda v: _number(v) and v > 0,
+    ),
     "quarantine_exit": (
         '"safe" or "reenumeration"',
         lambda v: v in ("safe", "reenumeration"),
@@ -1157,6 +1172,7 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "before_query": (("ctx", "parsed"), ()),
     "before_direct": (("ctx", "parsed"), ()),
     "snapshot": (("ctx",), ()),
+    "direct_snapshot": (("ctx", "parsed"), ()),
     "collect_errors": (("ctx",), ()),
     "busy_reasons": (("state",), ()),
 }

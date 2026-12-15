@@ -1518,9 +1518,67 @@ def test_parse_refusals_have_reasons():
 
 def test_the_sequence_deadline_has_its_own_name():
     """Task 20's review: the direct commands' builder's number isn't the 2230
-    driver's SEQUENCE_S, so it doesn't share its name."""
-    assert command_tools.DIRECT_SEQUENCE_S == 30.0
+    driver's SEQUENCE_S, so it doesn't share its name. Task 8: it is each driver's
+    own, direct_sequence_s, 30 s unless the driver says otherwise."""
+    assert Driver.direct_sequence_s == Keithley2230.direct_sequence_s == 30.0
     assert not hasattr(command_tools, "SEQUENCE_S")
+    assert not hasattr(command_tools, "DIRECT_SEQUENCE_S")
+
+
+async def test_direct_commands_take_their_drivers_deadline(fake_app, monkeypatch):
+    """Task 8: each direct command's sequence gets its unit's driver's
+    direct_sequence_s, so a family whose snapshots take longer can give its direct
+    sets more time."""
+    worker = fake_app.workers["fake"]
+    submit = worker.submit
+    deadlines = []
+
+    async def recording(fn, **options):
+        deadlines.append((options["label"], options["deadline_s"]))
+        return await submit(fn, **options)
+
+    monkeypatch.setattr(worker, "submit", recording)
+    monkeypatch.setattr(fake_app.drivers["fake"], "direct_sequence_s", 45.0)
+    for name, command in (
+        ("command_query", "VOLT?"),
+        ("command_set", "VOLT 5"),
+        ("command_live", "BOOS 5"),
+    ):
+        result = await call(fake_app, name, query("fake", command))
+        assert not result.is_error, text(result)
+    assert deadlines == [
+        ("command_query", 45.0),
+        ("command_set", 45.0),
+        ("command_live", 45.0),
+    ]
+
+
+async def test_direct_set_uses_direct_snapshot(fake_app, monkeypatch):
+    """Task 8: command_set's state before and after is its driver's
+    direct_snapshot of the command, read in the same sequence, not its whole
+    snapshot, so a family whose whole state is slow to read can read only what the
+    command sets. (The base's direct_snapshot is the whole snapshot, as the other
+    fake tests show.)"""
+    driver = fake_app.drivers["fake"]
+    seen = []
+
+    def direct_snapshot(ctx, parsed: ParsedCommand) -> dict:
+        seen.append(parsed.text)
+        return {parsed.form.wire: float(ctx.query("source.voltage"))}
+
+    monkeypatch.setattr(driver, "direct_snapshot", direct_snapshot)
+    driver.calls.clear()
+    result = await call(fake_app, "command_set", query("fake", "VOLT 5"))
+    assert not result.is_error, text(result)
+    content = result.structured_content
+    assert content["before"] == content["after"] == {"VOLTAGE": 1.5}
+    assert seen == ["VOLT 5", "VOLT 5"]
+    assert "snapshot" not in driver.calls
+    assert driver.calls[:3] == [
+        "begin_write(turning_off=False)",
+        "live_predicates",
+        "check_limits",
+    ]
 
 
 # Channels a model lacks, and CH2 in a combined mode (Task 6; the 2220/2230 design,

@@ -955,6 +955,17 @@ def test_base_hooks_fail_closed(unit_config):
     ]
 
 
+def test_base_direct_snapshot_is_the_whole_snapshot(unit_config):
+    """Task 8: unless a family reads less, a direct command's state before and
+    after is its whole snapshot, read through the same context."""
+    catalog = load_catalog(Psu.catalog_path())
+    driver = make_psu(unit_config)
+    ctx = Recording()
+    driver.snapshot = lambda given: {"volts": 1.0, "same context": given is ctx}
+    whole = {"volts": 1.0, "same context": True}
+    assert driver.direct_snapshot(ctx, parse(catalog, "VOLT 5")) == whole
+
+
 # The write framing helper
 
 
@@ -1443,6 +1454,9 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("checked_text", 2230),
         ("instructions_paragraph", None),
         ("instructions_paragraph", ["- a rule"]),
+        ("direct_sequence_s", 0),
+        ("direct_sequence_s", math.inf),
+        ("direct_sequence_s", "30"),
     ],
 )
 def test_class_attributes_are_checked(attribute, value):
@@ -1512,6 +1526,7 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         ("check_parsed", "def check_parsed(self, ctx, parsed): pass"),
         ("check_wire", "def check_wire(self, form): pass"),
         ("before_query", "async def before_query(self, ctx, parsed): pass"),
+        ("direct_snapshot", "def direct_snapshot(self, ctx): return {}"),
     ],
     ids=[
         "async",
@@ -1527,6 +1542,7 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         "check_parsed with a context",
         "check_wire without its arguments",
         "async before_query",
+        "direct_snapshot without the command",
     ],
 )
 def test_hooks_are_plain_methods_with_the_base_signature(hook, body):
