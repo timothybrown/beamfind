@@ -270,3 +270,35 @@ async def test_the_rails_check_fails_a_family_that_ignores_them(tmp_path, family
         await check(
             tmp_path, "to_waveform_marks_rails_and_sentinels_invalid", family=family
         )
+
+
+class PutsTheSourceBack(TekMSO2000Family):
+    """Restores the transfer source after the transfer: cleanup with no query
+    about the record."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        self._channel(ctx, ch)
+        if width not in (1, 2) or not self.channel_on(ctx, ch):
+            return super().waveform_read(ctx, ch, width=width)
+        previous = ctx.query("data.source").strip().upper()
+        raw = super().waveform_read(ctx, ch, width=width)
+        ctx.send("data.source", {"source": previous})
+        return raw
+
+
+async def test_the_select_sweep_allows_cleanup_after_the_transfer(tmp_path):
+    await check(tmp_path, "waveform_read_preconditions", family=PutsTheSourceBack)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["its record length was read", "its filter frequency was read", "the transfer"],
+)
+async def test_the_select_sweep_catches_each_missing_recheck(tmp_path, missing):
+    class MissesOneRecheck(TekMSO2000Family):
+        def _still_on(self, ctx, ch, n, before):
+            if before != missing:
+                super()._still_on(ctx, ch, n, before)
+
+    with pytest.raises(AssertionError, match="CH1 went off"):
+        await check(tmp_path, "waveform_read_preconditions", family=MissesOneRecheck)

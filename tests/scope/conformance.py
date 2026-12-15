@@ -50,8 +50,9 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 - ``waveform_read_preconditions``: an off channel, a channel the model lacks and a
   width other than 1 or 2 are refused with a ToolError, the unit stays healthy (no
   query went unanswered), and the next read works; and a channel turned off at the
-  panel after any message of a read but an on-check is caught by the check before
-  the next query about its record.
+  panel after any message of a read but an on-check leaves no query unanswered:
+  the check before the next query about its record refuses the read (cleanup
+  after the last such query may end well).
 - ``waveform_read_and_to_waveform``: a record of a channel that is on transfers at
   either width and calibrates: as many codes as the preamble's points, a positive
   step, finite volts, and the same volts at either width to within one 1-byte
@@ -700,16 +701,18 @@ async def _check_the_channel_going_off(
     """The panel stays live, so the channel can go off at any moment during a
     transfer, and a query about an off channel's record can go unanswered. So the
     family checks the channel (as ``channel_on`` does) again before each such
-    query. For each message of a whole read but the on-checks and the transfer
-    itself, the channel goes off at the panel just after it: the read must be
-    refused with a ToolError and the unit stay healthy. (Off just after an
-    on-check is the race no check can close; the class recovers its hang.)"""
+    query. For each message of a whole read but the on-checks, the channel goes off
+    at the panel just after it, and no query may go unanswered: the unit stays
+    healthy. The read is refused with a ToolError where a query about the record
+    was still to come; where none was (cleanup after the last one), it may end
+    well. (Off just after an on-check is the race no check can close; the class
+    recovers its hang.)"""
     _, on_check = await rig.counted("channel_on", ch)
     await _a_record(rig, ch)
     mark = len(rig.received)
     await rig.call("waveform_read", ch, width=1)
     sent = rig.received[mark:]
-    for k, message in enumerate(sent[:-1]):
+    for k, message in enumerate(sent):
         if message in on_check:
             continue
         await _a_record(rig, ch)
@@ -728,8 +731,6 @@ async def _check_the_channel_going_off(
             raise AssertionError(
                 f"{ch} went off after {message!r}; the read ended in {e!r}"
             ) from e
-        else:
-            raise AssertionError(f"{ch} went off after {message!r}, yet it was read")
         finally:
             rig.tap.after = None
         assert rig.health is Health.OK, (
