@@ -38,8 +38,8 @@ implements the hooks.
   stimulus stamps or the background schedule without them. A scope whose attach
   failed takes no call but bench_safe's (``App.unattached``).
 - **Rules.** ``check_class`` holds the class's rules. ``ScopeDriver`` is an
-  equipment class, so ``check_driver`` runs them after a family's own, against the
-  class as the family's left it.
+  equipment class, so ``check_driver`` runs them after a family's own; and since a
+  check that changes a class is refused, no layer can undo what they accepted.
 - **The class's own methods** (``attach``, ``supports``, the polls and
   ``before_first_write``) are the class's policy: a family doesn't override them.
 """

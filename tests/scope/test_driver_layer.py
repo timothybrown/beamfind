@@ -8,6 +8,7 @@ stop it can't tell from a finished Single, never loads."""
 
 import dataclasses
 import math
+import re
 import threading
 from collections.abc import Callable
 from typing import Any, Literal, get_args
@@ -26,6 +27,7 @@ from beamfind.instruments.base import (
     DriverServices,
     ModelRow,
     check_driver,
+    equipment_class,
     tool,
 )
 from beamfind.instruments.keithley2230 import Keithley2230
@@ -343,24 +345,74 @@ def test_a_familys_own_check_class_cannot_skip_the_classs_rules():
         check_driver(Strict)
 
 
+@pytest.mark.parametrize("layer", ["family", "equipment_class"])
 @pytest.mark.parametrize("setting", ["stb_mode", "clear_safe_when_busy", "acq_counter"])
-def test_a_familys_check_cannot_change_what_the_class_checked(setting):
-    """A family's own check_class runs before the framework's and the class's rules
-    are applied for the last time, so whatever it changes is checked as it left
-    it."""
+def test_a_check_class_that_changes_the_class_is_refused(layer, setting):
+    """A check_class only checks. One that changes the class it checks is refused,
+    naming itself and what it changed, whichever layer it is: a family's, or an
+    equipment class's that runs after ScopeDriver's has accepted the class."""
 
-    class Changes(MiniScope):
-        @classmethod
-        def check_class(cls) -> None:
-            if setting == "stb_mode":
-                cls.stb_mode = StbMode.POLL
-            else:
-                cls.capabilities = dataclasses.replace(
-                    cls.capabilities, **{setting: setting == "clear_safe_when_busy"}
-                )
+    def check_class(cls) -> None:
+        if setting == "stb_mode":
+            cls.stb_mode = StbMode.POLL
+        else:
+            cls.capabilities = dataclasses.replace(
+                cls.capabilities,
+                **{setting: setting == "clear_safe_when_busy"},
+                counter_resets_on_single=False,
+            )
 
-    with pytest.raises(TypeError, match="stb_mode|clear_safe_when_busy|done_check"):
+    if layer == "family":
+
+        class Changes(MiniScope):
+            pass
+
+        Changes.check_class = classmethod(check_class)
+        checked = changer = Changes
+    else:
+
+        class Changing(ScopeDriver):
+            pass
+
+        Changing.check_class = classmethod(check_class)
+        changer = equipment_class(Changing)
+
+        class Family(MiniScope, Changing):
+            pass
+
+        checked = Family
+    attribute = "stb_mode" if setting == "stb_mode" else "capabilities"
+    changed = f"{changer.__qualname__}.check_class changed"
+    with pytest.raises(TypeError, match=re.escape(changed)) as refused:
+        check_driver(checked)
+    assert f"{checked.__qualname__}.{attribute}" in str(refused.value)
+
+
+@pytest.mark.parametrize("change", ["rebinds", "adds", "deletes"])
+def test_a_refused_check_class_leaves_nothing_changed(change):
+    """A check_class that changes a class its driver inherits from is refused, and
+    the change is undone, so no driver loaded later inherits it."""
+
+    class Base(MiniScope):
+        note = "kept"
+
+    def check_class(cls) -> None:
+        if change == "rebinds":
+            Base.note = "changed"
+        elif change == "adds":
+            Base.added = "added"
+        else:
+            del Base.note
+
+    class Changes(Base):
+        pass
+
+    Changes.check_class = classmethod(check_class)
+    before = dict(vars(Base))
+    attribute = "added" if change == "adds" else "note"
+    with pytest.raises(TypeError, match=re.escape(f"{Base.__qualname__}.{attribute}")):
         check_driver(Changes)
+    assert dict(vars(Base)) == before
 
 
 @pytest.mark.parametrize(
