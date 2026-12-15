@@ -1585,18 +1585,28 @@ async def test_direct_set_uses_direct_snapshot(fake_app, monkeypatch):
     command sets. (The base's direct_snapshot is the whole snapshot, as the other
     fake tests show.)"""
     driver = fake_app.drivers["fake"]
+    device = fake_app.sims["fake"]
     seen = []
 
     def direct_snapshot(ctx, parsed: ParsedCommand) -> dict:
         seen.append(parsed.text)
         return {parsed.form.wire: float(ctx.query("source.voltage"))}
 
+    def handle(message: bytes, handle=device.handle) -> None:
+        # The fake's VOLTAGE set changes what VOLTAGE? reads, as an instrument's
+        # would, so the two readings tell before from after (Sol's review).
+        if message == b"VOLTAGE 5\n":
+            device.script[b"VOLTAGE?\n"] = [(b"5\n", True)]
+        handle(message)
+
     monkeypatch.setattr(driver, "direct_snapshot", direct_snapshot)
+    monkeypatch.setattr(device, "handle", handle)
     driver.calls.clear()
     result = await call(fake_app, "command_set", query("fake", "VOLT 5"))
     assert not result.is_error, text(result)
     content = result.structured_content
-    assert content["before"] == content["after"] == {"VOLTAGE": 1.5}
+    assert content["before"] == {"VOLTAGE": 1.5}
+    assert content["after"] == {"VOLTAGE": 5.0}
     assert seen == ["VOLT 5", "VOLT 5"]
     assert "snapshot" not in driver.calls
     assert driver.calls[:3] == [

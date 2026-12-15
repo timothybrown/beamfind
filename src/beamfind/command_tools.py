@@ -443,11 +443,11 @@ class SetResult(ToolResult):
             "sent": self.sent,
             "errors": self.errors,
             "changed": _changes(self.before, self.after),
-            "more": "the structured result has the whole state before and after",
+            "more": "the structured result has the before and after snapshots",
         }
 
     def summary(self) -> str:
-        """What the command changed, rather than the two whole states, which the
+        """What the command changed, rather than the two snapshots, which the
         structured result has."""
         text = json.dumps(self._compact(), ensure_ascii=False, separators=(",", ":"))
         if len(text) <= SUMMARY_MAX:
