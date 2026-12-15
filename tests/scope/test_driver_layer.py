@@ -1036,6 +1036,56 @@ async def test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("tool_name", ["supply_output_off", "bench_safe"])
+async def test_a_failed_attach_never_blocks_a_supplys_turn_off(
+    tmp_path, monkeypatch, tool_name
+):
+    """Beside a scope whose attach failed, a supply whose attach failed too still
+    turns a live output off."""
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers",
+        lambda drivers_dir: {"mini_scope": SimScope, "keithley2230": CannotAttach},
+    )
+    clock = FakeClock()
+    supply = srv.sim_on(clock)
+    supply.panel_enable("CH1", True)
+    supply.panel_press_output()
+    app = App(
+        BenchConfig(
+            units={**srv.example(tmp_path).units, "scope": scope_unit()},
+            state_dir=tmp_path,
+        ),
+        simulate=True,
+        sims={
+            "supply": supply,
+            "scope": SimMSO2000(serial="C000000", clock=clock.monotonic),
+        },
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+
+    def cannot_attach(self, services) -> None:
+        raise RuntimeError("the attach broke")
+
+    monkeypatch.setattr(ScopeDriver, "attach", cannot_attach)
+    session = srv.new_session()
+    async with srv.running(app, session):
+        await srv.settle(app)
+        unattached = app.unattached("scope"), app.unattached("supply")
+        live_before = supply.live()
+        async with srv.connected(app, "2026-07-28", session) as client:
+            result = await client.call_tool(tool_name, {})
+    assert unattached[0] is not None and unattached[1] is None
+    assert not ({"scope", "supply"} & app.attached)
+    assert live_before == {"CH1"}
+    assert not result.is_error, srv.text(result)
+    assert supply.master is False
+    assert supply.live() == set()
+
+
+@pytest.mark.anyio
 async def test_a_scope_that_could_not_attach_takes_no_calls(tmp_path, monkeypatch):
     """A scope whose driver couldn't attach its services refuses every call to it
     before the call reaches its tool's handler or its worker, saying why; bench_safe
