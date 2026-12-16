@@ -1582,3 +1582,12 @@ async def test_impossible_setting_is_not_a_readback(tmp_path, wire, bad, hook, f
     async with rig(tmp_path) as r:
         r.tap.rewrite = lambda text: (lambda _: bad + b"\n") if text == wire else None
         assert getattr(await r.call(hook), field) is None
+
+
+async def test_timebase_hook_rejects_impossible_scale_before_writes(tmp_path):
+    async with rig(tmp_path) as r:
+        with pytest.raises(ToolError, match="seconds_per_div"):
+            await r.call(
+                "timebase_set", TimebaseChange(seconds_per_div=1e-9, delay_s=1)
+            )
+        assert r.sent == []

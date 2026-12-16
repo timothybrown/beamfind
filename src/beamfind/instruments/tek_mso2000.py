@@ -75,6 +75,7 @@ from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
 from beamfind.numbers import Sentinel, parse_nr3
+from beamfind.scope.configure import check_averages, check_models
 from beamfind.scope.driver import (
     PanelLock,
     ScopeCapabilities,
@@ -886,13 +887,12 @@ class TekMSO2000Family(ScopeDriver):
 
     def timebase_set(self, ctx: SequenceContext, change: TimebaseChange) -> Timebase:
         nominal = change.record_length_nominal
-        lengths = self._row(ctx).record_lengths
-        if nominal is not None and nominal not in lengths:
-            raise ToolError(
-                f"the record length is {' or '.join(map(str, lengths))} points, not"
-                f" {nominal!r}",
-                unit=self.unit.name,
-            )
+        check_models(
+            self,
+            self._row(ctx),
+            seconds_per_div=change.seconds_per_div,
+            record_length=nominal,
+        )
         if change.seconds_per_div is not None:
             ctx.send("horizontal.scale", {"seconds_per_div": change.seconds_per_div})
         if nominal is not None:
@@ -1064,13 +1064,7 @@ class TekMSO2000Family(ScopeDriver):
                 f"the acquisition mode is sample or average, not {change.mode!r}",
                 unit=unit,
             )
-        counts = self.capabilities.average_counts
-        if change.averages is not None and change.averages not in counts:
-            raise ToolError(
-                f"the average count is one of {', '.join(map(str, counts))}, not"
-                f" {change.averages!r}",
-                unit=unit,
-            )
+        check_averages(self, change.averages)
         if change.mode is not None:
             ctx.send("acquire.mode", {"mode": _SET_ACQ_MODE[change.mode]})
         if change.averages is not None:
@@ -1386,6 +1380,26 @@ class TekMSO2000Family(ScopeDriver):
 
     # Direct commands
 
+    def check_parsed(self, parsed: ParsedCommand) -> None:
+        """Reject impossible direct settings before a reconnect or a snapshot."""
+        if parsed.kind != "set":
+            return
+        match parsed.entry.id:
+            case "horizontal.scale" | "horizontal.record":
+                self._check_timebase(parsed, None)
+            case "acquire.numavg":
+                check_averages(self, parsed.args["count"])
+            case "channel.gain" | "channel.scale":
+                name = "gain" if parsed.entry.id == "channel.gain" else "volts_per_div"
+                if parsed.args[name] <= 0:
+                    raise ToolError(f"{name} must be positive", unit=self.unit.name)
+
+    def _check_timebase(self, parsed: ParsedCommand, row: ScopeModelRow | None) -> None:
+        if parsed.entry.id == "horizontal.scale":
+            check_models(self, row, seconds_per_div=parsed.args["seconds_per_div"])
+        else:
+            check_models(self, row, record_length=int(parsed.args["points"]))
+
     def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """A direct gain write also changes the ratio at the probe tip."""
         super().check_limits(ctx, parsed)
@@ -1414,6 +1428,11 @@ class TekMSO2000Family(ScopeDriver):
         with no line query, or one not verified. A set naming a channel this model
         lacks is refused first, nothing sent, so the set isn't sent either."""
         self._direct_channels(ctx, parsed)
+        if parsed.kind == "set" and parsed.entry.id in (
+            "horizontal.scale",
+            "horizontal.record",
+        ):
+            self._check_timebase(parsed, self._row(ctx))
         query = parsed.entry.query
         if (
             query is None

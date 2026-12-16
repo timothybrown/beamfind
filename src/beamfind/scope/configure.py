@@ -190,6 +190,60 @@ def _offset(
     )
 
 
+def check_models(
+    driver: ScopeDriver,
+    row: ScopeModelRow | None,
+    *,
+    channels: tuple[str, ...] = (),
+    seconds_per_div: float | None = None,
+    record_length: int | Literal["auto"] | None = None,
+) -> None:
+    """Before identification, at least one row must fit the entire request.
+    The worker checks again against the row it identified before framing."""
+    unit = driver.unit.name
+    rows = driver.models if row is None else (row,)
+    for ch in channels:
+        rows = tuple(r for r in rows if int(ch[2:]) <= r.analog_channels)
+        if not rows:
+            why = (
+                f"this model has {row.analog_channels} channels"
+                if row
+                else f"no model in {driver.family_label} has that channel"
+            )
+            raise ToolError(f"can't use {ch} because {why}", unit=unit)
+    if seconds_per_div is not None:
+        wire = quantize_nr3(seconds_per_div)
+        ranges = sorted({r.seconds_per_div for r in rows})
+        rows = tuple(
+            r
+            for r in rows
+            if r.seconds_per_div[0] <= seconds_per_div <= r.seconds_per_div[1]
+            and r.seconds_per_div[0] <= wire <= r.seconds_per_div[1]
+        )
+        if not rows:
+            spans = " or ".join(f"{low} to {high}" for low, high in ranges)
+            raise ToolError(
+                f"seconds_per_div and its rendered value must be in {spans}"
+                f" on {row.idn_model if row else driver.family_label}",
+                unit=unit,
+            )
+    if record_length is not None and not any(
+        record_length in r.record_lengths for r in rows
+    ):
+        lengths = sorted({length for r in rows for length in r.record_lengths})
+        raise ToolError(
+            f"with these settings the record length must be {' or '.join(map(str, lengths))} points",
+            unit=unit,
+        )
+
+
+def check_averages(driver: ScopeDriver, count: int | None) -> None:
+    counts = driver.capabilities.average_counts
+    if count is not None and count not in counts:
+        choices = ", ".join(map(str, counts))
+        raise ToolError(f"averages must be one of {choices}", unit=driver.unit.name)
+
+
 def check_request(
     driver: ScopeDriver, args: ConfigureIn, row: ScopeModelRow | None
 ) -> None:
@@ -197,35 +251,21 @@ def check_request(
     caps = driver.capabilities
     unit = driver.unit.name
     trigger = args.trigger
-    if row is not None:
-        names = list(args.channels)
-        if trigger.source and trigger.source != "line":
-            names.append(trigger.source)
-        for ch in names:
-            if int(ch[2:]) > row.analog_channels:
-                raise ToolError(
-                    f"can't use {ch} on {row.idn_model} because this model has"
-                    f" {row.analog_channels} channels",
-                    unit=unit,
-                )
-        low, high = row.seconds_per_div
-        scale = args.timebase.seconds_per_div
-        if scale is not None and not low <= scale <= high:
-            raise ToolError(
-                f"seconds_per_div must be between {low} and {high} on {row.idn_model}",
-                unit=unit,
-            )
-        length = args.timebase.record_length
-        if length and LENGTHS[length] not in row.record_lengths:
-            raise ToolError(f"{row.idn_model} has no {length} record length", unit=unit)
+    channels = tuple(args.channels)
+    if trigger.source and trigger.source != "line":
+        channels += (trigger.source,)
+    check_models(
+        driver,
+        row,
+        channels=channels,
+        seconds_per_div=args.timebase.seconds_per_div,
+        record_length=LENGTHS.get(args.timebase.record_length),
+    )
     if trigger.source == "line" and trigger.level_v is not None:
         raise ToolError(
             "a trigger level needs a channel source. The source is line", unit=unit
         )
-    count = args.acquisition.averages
-    if count is not None and count not in caps.average_counts:
-        choices = ", ".join(map(str, caps.average_counts))
-        raise ToolError(f"averages must be one of {choices}", unit=unit)
+    check_averages(driver, args.acquisition.averages)
     for ch, change in args.channels.items():
         bw = change.bandwidth_limit
         if bw is not None and bw not in caps.bw_limits:

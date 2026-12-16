@@ -1,5 +1,6 @@
 """Configure through MCP, with faults injected at the simulated scope."""
 
+import dataclasses
 import errno
 
 import pytest
@@ -454,3 +455,83 @@ async def test_live_offset_checks_before_earlier_channels(bench, change, gain, s
         text = await refused(client, channels={"CH1": {"enabled": True}, "CH2": change})
         assert "offset" in text
         assert not settings(tap.received) and "SET?" not in tap.received
+
+
+async def replug(client, sim, tap, app):
+    sim.gone = True
+    assert (await client.call_tool("scope_status", {})).is_error
+    assert app.workers["scope"].state.identity is None
+    sim.gone = False
+    tap.received.clear()
+
+
+@pytest.mark.parametrize("scale", [1e-9, 101])
+async def test_impossible_timebase_after_replug(bench, scale):
+    async with bench() as (client, sim, tap, app, _):
+        await replug(client, sim, tap, app)
+        text = await refused(client, timebase={"seconds_per_div": scale})
+        assert "seconds_per_div" in text
+        assert tap.received == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"channels": {"CH4": {"enabled": True}}},
+        {"trigger": {"source": "CH4"}},
+        {"timebase": {"record_length": "1m"}},
+        {"timebase": {"seconds_per_div": 0.05}},
+        # In the row as written but outside it after NR3 rendering.
+        {"timebase": {"seconds_per_div": 0.0099999999}},
+        {"timebase": {"seconds_per_div": 0.1, "record_length": "100k"}},
+    ],
+)
+async def test_one_model_must_support_the_whole_request(bench, monkeypatch, args):
+    async with bench() as (client, sim, tap, app, _):
+        await replug(client, sim, tap, app)
+        driver = app.drivers["scope"]
+        # Two rows with disjoint time ranges. The only one that could take
+        # 0.1 s/div has a different length. Neither has CH4 or 1m.
+        first, second = driver.models[:2]
+        monkeypatch.setattr(
+            driver,
+            "models",
+            (
+                dataclasses.replace(
+                    first,
+                    seconds_per_div=(2e-9, 0.0099999999),
+                    record_lengths=(100_000,),
+                ),
+                dataclasses.replace(
+                    second, seconds_per_div=(0.1, 100), record_lengths=(200_000,)
+                ),
+            ),
+        )
+        await refused(client, **args)
+        assert tap.received == []
+
+
+async def test_new_identity_decides_a_model_dependent_request(bench):
+    async with bench(model="DPO2002B", channels=2) as (client, sim, tap, app, _):
+        await replug(client, sim, tap, app)
+        await refused(client, timebase={"seconds_per_div": 1e-9})
+        assert app.workers["scope"].state.identity is None and not tap.received
+        text = await refused(client, trigger={"source": "CH3"})
+        assert "this model has 2 channels" in text
+        assert tap.received == ["*IDN?", "HEADer OFF", "LOCk?"]
+        assert not app.leases.is_held("scope")
+        result = await configure(client, trigger={"source": "CH2"})
+        assert result["trigger"]["source"]["accepted"] == "CH2"
+
+
+@pytest.mark.parametrize(
+    "command", ["HOR:SCA 1e-9", "ACQ:NUMAV 3", "CH1:PRO:GAIN 0", "CH1:SCA 0"]
+)
+async def test_direct_impossible_setting_after_replug(bench, command):
+    async with bench() as (client, sim, tap, app, _):
+        await replug(client, sim, tap, app)
+        result = await client.call_tool(
+            "command_set", {"unit": "scope", "command": command}
+        )
+        assert result.is_error, srv.text(result)
+        assert tap.received == []
