@@ -1209,6 +1209,80 @@ async def test_a_waiting_turn_off_goes_before_a_lowers_cap_work(
         assert (state.vlimit, state.vlimit_on) == (3, True)
 
 
+@asynccontextmanager
+async def restart_with_waiting_cap(bench, session):
+    """Keep the instrument, the bench file and the takeover across a restart."""
+    async with bench(managed=False) as (app, sim, path, client):
+        managed = await lower(client, {"CH1": {"supply_volts_cap": True}})
+        assert not managed.is_error, text(managed)
+        lowered, stopped = await with_a_turn_off_waiting(
+            app,
+            session,
+            "supply_output_off",
+            lambda: lower(client, {"CH1": {"volts": 3}}),
+        )
+        assert not stopped.is_error, text(stopped)
+        assert not lowered.is_error, text(lowered)
+        assert "CH1's cap wasn't installed: a turn-off was waiting" in text(lowered)
+        assert sim.remote
+        sim.press_menu()
+        refused = await client.call_tool(
+            "supply_configure", {"channels": {"CH1": {"volts": 1}}}
+        )
+        assert refused.is_error and "bench_reclaim" in text(refused)
+        assert app.leases.taken_back("supply") is not None
+
+    sim.panel_select("CH1")
+    again = daemon.build_app(
+        path,
+        drivers_dir=path.parent / daemon.DRIVERS_FOLDER,
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=app.monotonic,
+        sleep=app.sleep,
+        wall=app.wall,
+        hand_back_poll_s=None,
+    )
+    async with running(again, session), connected(again, "legacy", session) as client:
+        await settle(again)
+        assert again.drivers["supply"].ceilings("CH1").volts == 3
+        assert any("was only read" in n for n in again.workers["supply"].state.notices)
+        state = sim.channels["CH1"]
+        assert (state.vlimit, state.vlimit_on) == (5, True)
+        assert not sim.master
+        yield again, sim, client
+
+
+async def test_output_on_after_restart_with_waiting_cap(bench, session):
+    async with restart_with_waiting_cap(bench, session) as (_, sim, client):
+        args = {
+            "channels": ["CH1"],
+            "expect": {"CH1": {"volts": 1, "amps": 0.1}},
+            "timer_s": 10,
+        }
+        mark = len(sim.transitions)
+        refused = await client.call_tool("supply_output_on", args)
+        assert refused.is_error and "bench_reclaim" in text(refused)
+        assert not any(t.field == "master" for t in sim.transitions[mark:])
+        reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
+        assert not reclaimed.is_error, text(reclaimed)
+        assert reclaimed.structured_content["reclaimed"] == ["supply"]
+        on = await client.call_tool("supply_output_on", args)
+        # Check every master edge, even if the call failed or turned back off.
+        volts, active = 5, True
+        for change in sim.transitions[mark:]:
+            if change.channel == "CH1" and change.field == "vlimit":
+                volts = change.new
+            if change.channel == "CH1" and change.field == "vlimit_on":
+                active = change.new
+            if change.field == "master" and change.new:
+                assert (volts, active) == (3, True)
+        assert not on.is_error, text(on)
+        assert sim.live() == {"CH1"}
+        state = sim.channels["CH1"]
+        assert (state.vlimit, state.vlimit_on) == (3, True)
+
+
 @pytest.mark.parametrize("stop_tool", ["bench_safe", "supply_output_off"])
 @pytest.mark.parametrize("stop", ["reading", *CAP_STOPS])
 async def test_a_waiting_turn_off_stops_a_lower_at_its_next_command(
