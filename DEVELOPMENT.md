@@ -17,6 +17,25 @@ uv run ruff format --check
 
 Those five are the checks for any change. Use uv for everything: dependencies are locked in `uv.lock`. The whole suite takes several minutes. No test touches real hardware.
 
+Pytest uses pytest-xdist with `-n auto`. To choose the worker count, pass
+`-n 4`, for example. Use `-n 0` for a serial run or to avoid starting workers
+for a small selection.
+
+```sh
+uv run pytest -n 0
+uv run pytest -n 0 tests/catalog/test_index.py
+uv run pytest -n 0 tests/test_cli.py::test_socket_resolution
+```
+
+Workers get separate directories under `.pytest-tmp`. Run one pytest session at
+a time per checkout because each session clears the base directory. Keep the
+Hypothesis database across runs. Each safety machine has its own example files
+and can replay them on any worker.
+
+The mutation check passes a plugin to `pytest.main` to inspect exceptions in
+the same process. The automatic worker count is zero for those calls. Leave
+explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
+
 Other tools:
 - `uv run python tools/coverage.py catalogs/keithley2230.json` prints the catalog's coverage matrix: what each command form can do.
 - `uv run python tools/build_index.py <manual.pdf> <out.index.json>` regenerates a command index (header, group and page) from your own copy of the programmer manual. It needs `pdftotext` from poppler (`poppler-utils` on Debian, Ubuntu and Fedora; `poppler` on Arch and Homebrew).

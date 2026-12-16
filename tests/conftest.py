@@ -15,6 +15,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import xdist
 
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import Identity, ModelRow, ToolError, untested_notice
@@ -28,6 +29,26 @@ from beamfind.transports.base import (
 from beamfind.transports.discovery import DeviceNode, find_usbtmc
 from beamfind.transports.usbtmc import MAV
 from beamfind.workers import IDN_ENTRY, Health
+
+
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
+    # Plugins passed to pytest.main stay in the calling process. The mutation
+    # check needs its plugin to see the actual exceptions in that process.
+    if config.invocation_params.plugins:
+        return 0
+    return None
+
+
+def pytest_collection_modifyitems(
+    session: pytest.Session, items: list[pytest.Item]
+) -> None:
+    def safety_machine(item: pytest.Item) -> bool:
+        return item.name == "runTest" and item.path.name == "test_safety_property.py"
+
+    # Give the long safety machines the first slots. With loadgroup, each
+    # worker gets one test before any worker gets a second.
+    if xdist.is_xdist_worker(session):
+        items.sort(key=safety_machine, reverse=True)
 
 
 @pytest.fixture(scope="session")

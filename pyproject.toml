@@ -67,4 +67,6 @@ testpaths = ["tests"]
 # The repository root, so tests import the scripts in tools/ as the package `tools`.
 pythonpath = ["."]
 # Keep tmp_path inside the repository rather than the system temp directory.
-addopts = ["--basetemp=.pytest-tmp"]
+# loadgroup hands out ungrouped tests individually, so the five adjacent
+# Hypothesis machines don't end up in a single batch.
+addopts = ["--basetemp=.pytest-tmp", "-n", "auto", "--dist=loadgroup"]
