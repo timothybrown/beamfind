@@ -2078,3 +2078,56 @@ def test_kept(b, cap, edit):
         assert not errors, errors
     else:
         t.fails(errors, "left CH1's interrupted cap unaccounted for")
+
+
+@pytest.mark.parametrize(
+    "damage", ["valid", "unverified", "live", "other", "no escalation"]
+)
+def test_escalated(b, monkeypatch, damage):
+    """A queued bench_safe that meets a lost reply escalates within its own
+    submission: clear, identify, turn off, verify. Its identification and
+    failed first attempt are part of that submission's evidence."""
+    from dataclasses import replace
+
+    b.bench_safe()
+    prior = next(s for s in b.sim.sent if s.text == "OUTPUT OFF")
+    b._end_step()
+    b.panel_enable("CH2", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    d = b.app.drivers[p.UNIT]
+    safe = d.make_safe
+
+    def lost(ctx):
+        b.step.fault = True
+        b.sim.ignore_next("INSTRUMENT:COMBINE?")
+        return safe(ctx)
+
+    if damage != "no escalation":
+        monkeypatch.setattr(d, "make_safe", lost)
+    x = queued(b)
+    (stop,) = x.step.stops
+    (run,) = x.step.stop_runs.values()
+    assert not b._live_now() and x.step.summaries[0][0]
+    assert set(stop.read_off) == set(b.LAYOUT.channels)
+    if damage == "unverified":
+        x.step.stops[0] = replace(stop, read_off=stop.read_off - {"CH2"})
+    if damage == "live":
+        x.step.stops[0] = replace(stop, live_after=frozenset({"CH2"}))
+    if damage == "other":
+        sent = next(s for s in stop.sends if s.text == "OUTPUT OFF")
+        stop.sends[stop.sends.index(sent)] = prior
+    if damage == "no escalation":
+        # A send before the turn-off's own, without an escalation in the run.
+        extra = t.Sent(run.start + 0.5, "*IDN?", None, True)
+        x.sends.insert(x.sends.index(run.wire[0]), extra)
+        (fn,) = x.step.stop_runs
+        x.step.stop_runs[fn] = replace(run, wire=(extra, *run.wire))
+    errors = b.oracle.check(x)
+    if damage == "valid":
+        assert not errors, errors
+    elif damage == "live":
+        t.fails(errors, "did not turn off CH2")
+    else:
+        t.fails(errors, "unverified pre-empting stop by bench_safe")

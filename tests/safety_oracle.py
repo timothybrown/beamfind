@@ -534,7 +534,9 @@ class Grant:
 
 @dataclass(frozen=True)
 class StopRun:
-    """Wire interval and return value of the callable seen in the SAFE queue."""
+    """Wire interval and return value of the callable seen in the SAFE queue,
+    and where in ``wire`` an emergency escalation with its clear began within
+    it (bench_safe's route), if one did."""
 
     tool: str
     start: int
@@ -543,6 +545,25 @@ class StopRun:
     read_off: frozenset[str]
     outputs: Mapping[str, str]
     report_index: int
+    escalation: int | None = None
+
+    def own(self, stop: Stop) -> bool:
+        """The stop's turn-off ends this run. Anything sent before it in the
+        run is bench_safe's failed first attempt and its escalation."""
+        tail = tuple(stop.sends)
+        prefix = len(self.wire) - len(tail)
+        return (
+            prefix >= 0
+            and self.wire[prefix:] == tail
+            and (
+                prefix == 0
+                or (
+                    stop.tool == "bench_safe"
+                    and self.escalation is not None
+                    and self.escalation <= prefix
+                )
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -2538,7 +2559,7 @@ class Oracle:
                     or run.tool != stop.tool
                     or index != run.report_index
                     or run.read_off != stop.read_off
-                    or run.wire != tuple(stop.sends)
+                    or not run.own(stop)
                     or run.wire
                     != tuple(s for s in observed.sends if run.start < s.seq < run.end)
                     or any(

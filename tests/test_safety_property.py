@@ -1827,7 +1827,9 @@ class Bench(RuleBasedStateMachine):
                     if fn not in self.step.preemptions.values():
                         return stop(ctx)
                     start, first = next(self.order), len(self.sim.sent)
+                    self.escalated_at = None
                     report = stop(ctx)
+                    at = self.escalated_at
                     self.step.stop_runs[fn] = StopRun(
                         kwargs["label"],
                         start,
@@ -1836,6 +1838,7 @@ class Bench(RuleBasedStateMachine):
                         self._read_off(),
                         dict(report.outputs),
                         len(self.step.turned_off),
+                        None if at is None or at < first else at - first,
                     )
                     return report
 
@@ -2253,6 +2256,7 @@ class Bench(RuleBasedStateMachine):
         witness = self.witness
 
         self.quarantine_fault = None
+        self.escalated_at: int | None = None
 
         def observe_call(name, original):
             def run(ctx, *args):
@@ -2262,6 +2266,7 @@ class Bench(RuleBasedStateMachine):
                 if emergency:
                     witness.emergency_began()
                     wedges, clears = len(self.wedges), len(self.sim.clear_log)
+                    began = len(self.sim.sent)
                 try:
                     result = original(ctx, *args)
                     if name == "recover":
@@ -2281,6 +2286,8 @@ class Bench(RuleBasedStateMachine):
                             and len(self.wedges) > wedges
                         ):
                             self.emergency_fault = self.wedges[-1]
+                        if len(self.sim.clear_log) > clears:
+                            self.escalated_at = began
                     elif name == "recover" and len(self.wedges) > self.wedges_at_start:
                         self.recovered_fault = self.wedges[-1]
                     self.clear_call = previous
