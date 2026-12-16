@@ -2850,3 +2850,48 @@ def test_7_a_fresh_live_connect_must_own_its_channel_notice(checked):
         assert "CH1" in step.oracle.lower_found
     else:
         fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize(
+    "old_notice,read_only,ok",
+    [
+        (LIVE_NOTICE, True, True),
+        ("CH1's cap was installed", True, False),
+        (LIVE_NOTICE, False, False),
+        ("CH2 is on: its cap isn't installed until it's off", True, False),
+    ],
+)
+def test_7_each_service_must_account_for_a_connect_exception(old_notice, read_only, ok):
+    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+    step.connects.append(
+        Connect(0, next(step.order), frozenset({"CH1"}), "NONE", done=True)
+    )
+    assert step.check(notices=[LIVE_NOTICE]) == []
+    step.connects.clear()
+    step.step = replace(
+        step.step,
+        restarted=True,
+        startup=safety_oracle.Boundary(next(step.order), 0),
+        shutdown_notices=[old_notice],
+    )
+    if read_only:
+        step.connects.append(
+            Connect(
+                0,
+                next(step.order),
+                frozenset({"CH1"}),
+                "NONE",
+                done=True,
+                read_only=True,
+            )
+        )
+    errors = step.check(notices=[READ_ONLY_NOTICE], taken_back=True)
+    if ok:
+        assert errors == []
+        step.step = replace(
+            step.step, restarted=False, startup=None, shutdown_notices=None
+        )
+        step.connects.clear()
+        fails(step.check(taken_back=True), "no notice says so")
+    else:
+        fails(errors, "notice")

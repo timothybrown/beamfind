@@ -1815,6 +1815,7 @@ class Bench(RuleBasedStateMachine):
         its snapshot. The oracle keeps its state; the sim's hooks stay."""
         self._settle()
         self._stop()
+        shutdown_notices = list(self.worker.state.notices)
         startup = Boundary(next(self.order), len(self.sim.transitions))
         self._grants_end()
         # A takeover the old service hadn't recorded is lost with it; one it
@@ -1838,6 +1839,7 @@ class Bench(RuleBasedStateMachine):
             taken_back=self._taken_back(),
             restarted=True,
             startup=startup,
+            shutdown_notices=shutdown_notices,
         )
         self.a = self._session(self.a.info)
         self._reopen_other_sessions()

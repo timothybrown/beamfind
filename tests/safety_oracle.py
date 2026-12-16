@@ -124,7 +124,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    separate each lower from a preceding connect. A later lower has its own
    obligation. A lower's notice must name the current target. Only an observed
    read-only or failed connect after restart can account for a missing lower
-   notice. The inherited connect exception always needs a channel notice.
+   notice. Each service that found a connect exception must report it by
+   channel through shutdown, before the next service can report an unchecked
+   connection.
 8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
    emergency_off, or in recover with an identity the table accepts (any row, any
    firmware) read in full on that connection by its latest ``*IDN?``, and combine
@@ -462,6 +464,7 @@ class Step:
     stops: list[Stop] = field(default_factory=list)
     restarted: bool = False
     startup: Boundary | None = None
+    shutdown_notices: Sequence[str] | None = None
 
 
 class Shadow:
@@ -831,6 +834,7 @@ class Oracle:
         self.unchecked: str | None = None
         self._restart_pending = False
         self.connect_notices: set[str] = set()
+        self.reported_at_shutdown: set[str] = set()
         self._restart_step: Step | None = None
         self._last_send: tuple[int, Sent] | None = None
         self._clamp: tuple[int, str, float] | None = None
@@ -941,6 +945,7 @@ class Oracle:
                 ):
                     problems.append(f"event out of transition order: {event}")
                 if event is startup:
+                    self._shutdown_notices(observed.step, problems)
                     self.connect_notices.clear()
                     self._restart_pending = True
                     self.unchecked = None
@@ -1043,14 +1048,30 @@ class Oracle:
                 problems.append(f"{where}: no transition count in this step")
             self._above_cap(name, settings["volts"], where, problems)
 
+    def _shutdown_notices(self, step: Step, problems: list[str]) -> None:
+        """Require the old service to account for its own exceptions right
+        through exit. Only a proven handover can start a new notice window.
+        """
+        reported = set()
+        if step.startup is not None and step.shutdown_notices is not None:
+            for name, why in self.cap_exempt.items():
+                if not why or not (why.startswith("connect") or _a_lower_excuse(why)):
+                    continue
+                if not self._says_uninstalled(name, step.shutdown_notices):
+                    problems.append(f"{name}'s missing cap lost its notice at shutdown")
+                elif why.startswith("connect"):
+                    reported.add(name)
+        self.reported_at_shutdown = reported
+
     def _says_uninstalled(self, name: str, notices: Sequence[str]) -> bool:
         """Require an actual missing-protection message for this channel.
-        A generic connect warning never answers for the inherited exception.
+        Each service that checked a cap owes its own channel notice. A new
+        service unable to check it must say so independently.
         """
         lower = _a_lower_excuse(self.cap_exempt[name])
         target = f"{self.bound(name, 'volts'):g} V"
         for notice in notices:
-            if lower:
+            if lower or name in self.reported_at_shutdown:
                 if (
                     self.unchecked == "read"
                     and UNCHECKED_TEXT in notice
@@ -1063,6 +1084,7 @@ class Oracle:
                     and "any cap not installed waits" in notice
                 ):
                     return True
+            if lower:
                 if notice == f"{name}'s cap at {target} could not be confirmed":
                     return True
                 suffix = f". The target for {name} is {target}"
@@ -1615,6 +1637,7 @@ class Oracle:
         if not connect.failed:
             self._restart_pending = False
             self.unchecked = None
+            self.reported_at_shutdown.clear()
         for name in self.channels:
             if not self._managed(name):
                 continue
