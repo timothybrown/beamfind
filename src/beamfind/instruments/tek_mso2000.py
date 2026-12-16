@@ -96,7 +96,7 @@ from beamfind.scope.types import (
 )
 from beamfind.scope.waveform import Waveform, signed_rails, validity
 from beamfind.sim.tek_mso2000 import simulator as _simulator
-from beamfind.transports.base import AmbiguousIO, ReplyKind
+from beamfind.transports.base import AmbiguousIO, ContractViolation, ReplyKind
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import Health, SequenceContext
 
@@ -405,7 +405,11 @@ def parse_events(reply: str) -> list[tuple[int, str]] | None:
                 continue
             i = end + 1
             break
-        events.append((int(code[1]), "".join(parts)))
+        try:
+            number = int(code[1])
+        except ValueError:  # beyond Python's integer conversion limit
+            return None
+        events.append((number, "".join(parts)))
         rest = text[i:].lstrip(_REPLY_SPACE)
         if not rest:
             return events
@@ -708,11 +712,20 @@ class TekMSO2000Family(ScopeDriver):
         the next call's read reports them. A reply in neither form is never taken for no errors: it is a reply
         the driver can't parse, so ``ctx.poison`` (Global Constraints): nothing
         more is sent on the connection, ALLEv? after a bad ``*ESR?`` included."""
-        esr = ctx.query("common.esr").strip(_REPLY_SPACE)
+
+        def error_reply(entry: str) -> str:
+            try:
+                return ctx.query(entry)
+            except ContractViolation as error:
+                # A fully consumed reply leaves USBTMC in sync, but Tek
+                # recovery also requires a parseable error reply.
+                ctx.poison(str(error))
+
+        esr = error_reply("common.esr").strip(_REPLY_SPACE)
         register = _count(esr)
         if register is None or register > 255:
             ctx.poison(f"*ESR? read {esr!r}, not the event register's number")
-        reply = ctx.query("events.all")
+        reply = error_reply("events.all")
         events = parse_events(reply)
         if events is None:
             ctx.poison(

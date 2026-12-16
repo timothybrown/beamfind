@@ -529,6 +529,13 @@ def test_the_event_queue_is_read_in_every_form_it_comes_in(reply, events):
         ),
         ("0", "401,'Power on\"", ["common.esr", "events.all"], "ALLEv"),
         ("0", '401 "Power on"', ["common.esr", "events.all"], "ALLEv"),
+        pytest.param(
+            "0",
+            "9" * 5000 + ',"Error"',
+            ["common.esr", "events.all"],
+            "ALLEv",
+            id="event-code-beyond-integer-conversion-limit",
+        ),
     ],
 )
 def test_an_error_reply_that_cant_be_parsed_poisons(esr, queue, sent, problem):

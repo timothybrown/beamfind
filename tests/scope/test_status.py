@@ -440,3 +440,28 @@ async def test_bad_error_reply_poisons_before_any_more_io(bench, wire, reply):
         assert [text for conn, text in sent if conn == old][-1] == wire
         assert result.is_error and "error queue" in srv.text(result)
         assert sim.connection > old
+
+
+@pytest.mark.parametrize("wire,limit", [("*ESR?", 256), ("ALLEv?", 4096)])
+@pytest.mark.parametrize("extra", [b"\x85", b" "])
+async def test_complete_error_reply_over_cap_poisons_the_connection(
+    bench, wire, limit, extra
+):
+    async with bench() as (client, sim, tap, _app, _clock):
+        old = sim.connection
+        sent = []
+        tap.before = lambda text: sent.append((sim.connection, text))
+        # EOM on the transport's one extra byte. Even a reply that would
+        # otherwise parse must be refused when it exceeds the query's cap.
+        prefix = b"0" if wire == "*ESR?" else b'0,"Empty"'
+        reply = prefix.ljust(limit - 1) + extra + b"\n"
+        tap.rewrite = lambda text: (lambda _: reply) if text == wire else None
+        result = await client.call_tool("scope_status", {})
+        assert "error queue" in srv.text(result) and "byte cap" in srv.text(result)
+        assert [text for conn, text in sent if conn == old][-1] == wire
+        tap.rewrite = None
+        start = len(sent)
+        await read(client)
+        assert all(conn != old for conn, _ in sent[start:])
+        assert sim.connection > old
+        assert result.is_error and "retry" in srv.text(result)
