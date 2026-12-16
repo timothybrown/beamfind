@@ -1794,3 +1794,74 @@ def test_unchanged_one(case, volts):
         assert not errors, errors
     else:
         t.fails(errors, "a setting sent while")
+
+
+@pytest.mark.parametrize("mode", ["TRACK", "SERIES", "PARALLEL"])
+def test_actual_combined_connect_notice(b, mode):
+    b.panel_cap("CH1", 0.4, False)
+    b._end_step()
+    b.panel_combine(mode)
+    b._end_step()
+    b.restart()
+    assert not p._verdict(b)
+
+
+@pytest.mark.parametrize(
+    "claim", ["CH1's cap is installed", "CH2 is now in effect", "no reply"]
+)
+def test_failed_connect_detail_must_be_a_failure(claim):
+    notice = t.UNFINISHED_NOTICE.replace("no reply", claim)
+    errors = t._read_only_after_a_live_lower(
+        restarted=True, done=False, notices=[notice]
+    )
+    if claim == "no reply":
+        assert not errors, errors
+    else:
+        t.fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize("earlier_in_same_framing", [False, True])
+def test_status_cannot_borrow_a_measured_stop_verdict(
+    b, monkeypatch, earlier_in_same_framing
+):
+    from copy import deepcopy
+
+    b.status()
+    b._end_step()
+    prior = b.worker.state.snapshot["channels"]["CH2"].copy()
+    assert prior["live"] == "off"
+    d = b.app.drivers[p.UNIT]
+    read, store = d._read_state, d._store
+
+    def partial(ctx, snap, **kw):
+        if earlier_in_same_framing:
+            old = deepcopy(snap)
+            read(ctx, old, **kw)
+            store(ctx, old)
+        # The new snapshot omits CH2's state bits. A status still measures
+        # all channels. It never uses the stop verdict for a missing bit.
+        snap["master"] = ctx.query("output.state").strip() == "1"
+        assert not snap["master"]
+
+    def copied(ctx, snap):
+        new = deepcopy(snap)
+        assert new["channels"]["CH2"]["live"] == "unknown"
+        new["channels"]["CH2"] = prior
+        store(ctx, new)
+        snap["observed_at"] = new["observed_at"]
+
+    monkeypatch.setattr(d, "_read_state", partial)
+    monkeypatch.setattr(d, "_store", copied)
+    b.status()
+    assert ("status CH2", "unknown") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "off"
+    t.fails(p._verdict(b), "without snapshot evidence")
+
+
+@pytest.mark.parametrize("field", ["value", "state"])
+def test_yield_cannot_borrow_a_missing_confirmation(b, field):
+    x = queued(b, entry="voltage.limit.state?", occurrence=2)
+    text = "VOLTAGE:LIMIT?" if field == "value" else "VOLTAGE:LIMIT:STATE?"
+    last = [s for s in x.sends if s.channel == "CH1" and s.text == text][-1]
+    del x.cap_replies[last.seq]
+    assert b.oracle.check(x)

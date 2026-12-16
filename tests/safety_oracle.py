@@ -311,7 +311,7 @@ def _unchecked_notice(kind: str | None, notice: str) -> bool:
         )
     return kind == "failed" and bool(
         re.fullmatch(
-            rf"on connecting, {_MODEL}'s protections weren't all checked: [^;\n]+;"
+            rf"on connecting, {_MODEL}'s protections weren't all checked: no reply;"
             r" any cap not installed waits for the next connection; bench_safe still turns the outputs off",
             notice,
         )
@@ -340,7 +340,7 @@ def _missing_cap(name: str, body: str) -> bool:
         re.fullmatch(
             r"wasn't installed(?: at connect)? \("
             r"(?:its state was unknown: its readings were missing or contradicted each other"
-            rf"|INSTRUMENT:COMBINE\? on {_MODEL} read '(?:Series|Parallel|SERIES|PARALLEL|\?#!)', not NONE \(independent\))"
+            rf"|INSTRUMENT:COMBINE\? on {_MODEL} read '(?:Series|Parallel|SERIES|PARALLEL|TRACK|\?#!)', not NONE \(independent\))"
             rf"\); {_LATER}"
             rf"|isn't installed: {_MODEL} didn't take the channel selection: INSTRUMENT:SELECT\?"
             rf" read '(?:CH[123]|\?#!)' after INSTRUMENT:SELECT {name}"

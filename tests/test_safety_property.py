@@ -2460,8 +2460,17 @@ class Bench(RuleBasedStateMachine):
         or step begun, earlier than its reads, which only judges it less often."""
         driver = self.app.drivers[UNIT]
         original = driver._store
+        measured = driver._read_measured
+        last_store = 0
+        measured_snapshot = None
+
+        def read_measured(ctx, snap, master):
+            nonlocal measured_snapshot
+            measured_snapshot = snap
+            return measured(ctx, snap, master)
 
         def store(ctx, snap) -> None:
+            nonlocal last_store
             original(ctx, snap)
             if snap is not None:
                 self.stored = self.call_began
@@ -2469,8 +2478,20 @@ class Bench(RuleBasedStateMachine):
                 # snapshot. An earlier status on this connection proves nothing
                 # about a later partial snapshot. An off check can also prove
                 # off by the master and measured voltage after failed selection.
-                self.snapshot_off = self._read_off(snapshot=snap)
+                # Another snapshot read inside this framing starts with
+                # OUTPUT?. A marked copy stored ahead of a write, with no
+                # fresh master query, still describes the earlier readings.
+                if self.snapshot_start < last_store and any(
+                    s.text == "OUTPUT?" for s in self.sim.sent[last_store:]
+                ):
+                    self.snapshot_start = last_store
+                self.snapshot_off = self._read_off(
+                    snapshot=snap,
+                    measured=snap is measured_snapshot or self.verifying_stop,
+                )
+                last_store = len(self.sim.sent)
 
+        driver._read_measured = read_measured
         driver._store = store
 
     def _call_begins(self, *, stop_caller: Session | None = None) -> None:
@@ -2640,7 +2661,9 @@ class Bench(RuleBasedStateMachine):
         """After a judged step, what the limits in force (the oracle's, rule 16)
         change in the machine's own model: nothing here (WithGrant's grant)."""
 
-    def _read_off(self, *, status: bool = False, snapshot=None) -> frozenset[str]:
+    def _read_off(
+        self, *, status: bool = False, snapshot=None, measured=False
+    ) -> frozenset[str]:
         """Only this call's last whole replies count. Status needs all three
         state bits. Stops use the clear witness's state and voltage verdict."""
         channels = self.LAYOUT.channels
@@ -2705,7 +2728,8 @@ class Bench(RuleBasedStateMachine):
                         and c["channel_output"] is False
                     )
                     or (
-                        c["volts"] == volts.get(name)
+                        measured
+                        and c["volts"] == volts.get(name)
                         and _reads_off(
                             master, enabled.get(name), output.get(name), volts.get(name)
                         )
