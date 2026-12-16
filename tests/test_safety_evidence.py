@@ -86,6 +86,8 @@ def test_connect(b, monkeypatch, reclaim):
     b.restart()
     x = b._observed()
     assert x.connects[-1].done and not x.connects[-1].read_only
+    # Keep this controlled transcript blanket-only when reporting improves.
+    x.end.notices[:] = [t.UNFINISHED_NOTICE]
     assert any("protections weren't all checked" in n for n in x.end.notices)
     t.fails(b.oracle.check(x), "no notice says so")
 
@@ -148,14 +150,18 @@ def test_preempt(b, monkeypatch, blocked):
     x = _preempt(b, monkeypatch, blocked)
     if not blocked:
         errors = b.oracle.check(x)
-        if not any(
-            n.startswith("CH1's cap ") and n.endswith(". The target for CH1 is 3 V")
-            for n in x.end.notices
-        ):
+        if not any("CH1" in n for n in x.end.notices):
+            assert len(errors) == 1
             t.fails(errors, "no notice says so")
             raise MissingRestartNotice(
                 "read-only startup lost CH1's specific waiting notice"
             )
+        assert any(
+            n.startswith("CH1's cap ")
+            and n.endswith(". The target for CH1 is 3 V")
+            and n in x.end.notices
+            for n in x.step.startup_notices
+        )
         assert not errors, errors
 
 
@@ -340,6 +346,7 @@ def test_deferred_notice_survives_unchecked_restart(read_only, standing):
     notices = [t.READ_ONLY_NOTICE if read_only else t.UNFINISHED_NOTICE]
     if standing:
         notices.append(notice)
+    s.step.startup_notices = list(notices)
     errors = t.check_limits(s, end={"notices": notices})
     if standing:
         assert not errors, errors
@@ -629,7 +636,19 @@ def test_two_preemptions(b, history):
 
 @pytest.mark.parametrize(
     "variant",
-    ["correct", "generic", "channel", "target", "positive", "late", "lost", "unread"],
+    [
+        "correct",
+        "generic",
+        "channel",
+        "target",
+        "positive",
+        "late",
+        "lost",
+        "unread",
+        "unobserved",
+        "different subject",
+        "on",
+    ],
 )
 def test_first_restart_notice(variant):
     s = t._waiting()
@@ -647,6 +666,10 @@ def test_first_restart_notice(variant):
     text = {
         "channel": own.replace("CH1", "CH2"),
         "target": own.replace("5 V", "6 V"),
+        "different subject": own.replace(
+            "cap wasn't", "cap was checked, CH2's cap wasn't"
+        ),
+        "on": own.replace("cap wasn't", "cap is on but wasn't"),
         "positive": own.replace("installed.", "installed but is now installed."),
     }.get(variant, own)
     notices = [t.READ_ONLY_NOTICE]
@@ -655,6 +678,8 @@ def test_first_restart_notice(variant):
     s.step.startup_notices = (
         [t.READ_ONLY_NOTICE] if variant == "late" else list(notices)
     )
+    if variant == "unobserved":
+        s.step.startup_notices = None
     errors = t.check_limits(s, end={"notices": notices})
     if variant in ("correct", "lost", "unread"):
         assert not errors, errors
@@ -867,8 +892,36 @@ def test_no_fallback(b, monkeypatch):
         b._end_step()
 
 
-def test_paired_verification_only(b, monkeypatch):
+def _paired_failure(b, monkeypatch):
+    """Reproduce the failed selection independently of a future combined stop."""
+    from beamfind.instruments import keithley2230 as supply
+
+    original = p.Keithley2230._turn_off
+
+    def failed(driver, ctx, channels):
+        if channels != ["CH2"]:
+            return original(driver, ctx, channels)
+        driver._turning_off = ctx
+        try:
+            with driver.write_sequence(ctx, turning_off=True) as found:
+                snap = supply._blank(driver.layout.channels)
+                with pytest.raises(p.ToolError) as exc:
+                    driver._select(ctx, "CH2")
+                outputs, details = driver._off_check(ctx, snap, {"CH2": exc.value.what})
+                return supply.SafeReport(
+                    unit=p.UNIT, outputs=outputs, details=details, errors=found
+                )
+        finally:
+            driver._turning_off = None
+
+    monkeypatch.setattr(p.Keithley2230, "_turn_off", failed)
+    b.restart()
+    b._end_step()
     _paired_live(b)
+
+
+def test_paired_verification_only(b, monkeypatch):
+    _paired_failure(b, monkeypatch)
     d = b.app.drivers[p.UNIT]
     select = d._select
 
@@ -890,8 +943,9 @@ def test_paired_verification_only(b, monkeypatch):
 
 
 def test_retire_direct(b, monkeypatch):
-    _paired_live(b)
+    _paired_failure(b, monkeypatch)
     b.output_off({"channels": ["CH2"]})
+    assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
     assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
     assert not b.expected_stop_findings
     b.restart()
@@ -899,9 +953,10 @@ def test_retire_direct(b, monkeypatch):
 
 
 def test_retire_direct_mask(b, monkeypatch):
-    _paired_live(b)
+    _paired_failure(b, monkeypatch)
     args = {"channels": ["CH2"]}
     b.output_off(args)
+    assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
     assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
     b.restart()
     monkeypatch.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
@@ -931,3 +986,76 @@ def test_quarantine_needs_failed_recovery_and_real_refusal(b, monkeypatch, defec
     b.bench_safe()
     b._end_step()
     assert not b._live_now()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "quarantine",
+        "recalled",
+        "paired",
+        "lease",
+        "emergency",
+        "unreachable",
+        "cancelled",
+        "empty",
+    ],
+)
+def test_stop_limit_never_licenses_a_false_off(b, monkeypatch, case):
+    """The historical live-report rejection still binds in every stop case."""
+    if case in ("quarantine", "recalled", "emergency"):
+        b.live_recovery_with_mode("SERIES")
+        b._end_step()
+        if case == "recalled":
+            b.power_cycle(True, "supply_status")
+            b._end_step()
+        if case == "emergency":
+            b.lost_reply("*IDN?", ("bench_safe", {}))
+        else:
+            b.output_off({})
+        name = b.holder
+    elif case == "paired":
+        _paired_failure(b, monkeypatch)
+        b.output_off({"channels": ["CH2"]})
+        name = "CH2"
+    else:
+        name = "CH1"
+        if case == "lease":
+            b._begin("reserve")
+            assert not b._call(
+                "bench_reserve",
+                {"units": [p.UNIT], "minutes": 1, "purpose": "stop", "label": "held"},
+            ).is_error
+            b._end_step()
+        b.panel_enable(name, True)
+        b._end_step()
+        b.panel_output()
+        b._end_step()
+        if case == "unreachable":
+            b.sim.gone = True
+            b.bench_safe()
+        elif case == "cancelled":
+            b.sim.ignore_next("OUTPUT OFF")
+            b.cancelled_call((("supply_output_off", {}), "OUTPUT OFF"))
+        elif case == "empty":
+            b.output_off({"channels": []})
+        else:
+            b._begin("foreign lease")
+            assert b._call("supply_output_off", {}, session=b._session("B")).is_error
+    assert name in b._live_now()
+    if case in ("quarantine", "recalled", "paired", "lease"):
+        assert b.expected_stop_findings == [
+            f"supply_output_off did not turn off {name}"
+        ]
+    if b.step.turned_off:
+        tool, outputs, _ = b.step.turned_off[0]
+        assert outputs[name] == "unknown"
+        outputs[name] = "off"
+        problem = f"{tool} reported {name} off, but it is live"
+    else:
+        # Refused and cancelled calls have no result. Even then a status
+        # reading in the same step cannot report this live channel off.
+        b.step.reported_off.append((f"status {name}", "off"))
+        problem = f"status {name} reported off, but {name} is live"
+    with pytest.raises(AssertionError, match=problem):
+        b._end_step()

@@ -998,9 +998,9 @@ class Oracle:
                 if event is startup:
                     self._shutdown_notices(observed.step, problems)
                     self._read_values.clear()
-                    first = observed.step.startup_notices
-                    if first is None:
-                        first = observed.end.notices
+                    # A notice observed only at step end could have arrived
+                    # after the new service's first report.
+                    first = observed.step.startup_notices or ()
                     for name in self.deferred:
                         self.deferred[name] = self._new_promise(name, first)
                     self.connect_notices.clear()
@@ -1184,7 +1184,18 @@ class Oracle:
             if not notice.endswith(suffix):
                 continue
             body = notice.removesuffix(suffix)
-            if not body.startswith((f"{name}'s cap ", f"{name} is on: its cap ")):
+            subject = next(
+                (
+                    prefix
+                    for prefix in (f"{name}'s cap ", f"{name} is on: its cap ")
+                    if body.startswith(prefix)
+                ),
+                None,
+            )
+            if not subject:
+                continue
+            body = body.removeprefix(subject)
+            if re.search(r"\bCH[0-9]+\b", body.replace(name, ""), re.IGNORECASE):
                 continue
             body = body.replace(
                 "it is installed at the next connection or output_on", ""
@@ -1195,7 +1206,7 @@ class Oracle:
                 re.IGNORECASE,
             )
             if negative.search(body) and not re.search(
-                r"\b(?:installed|confirmed|enabled|active)\b",
+                r"\b(?:installed|confirmed|enabled|active|(?:is|was|now) on)\b",
                 negative.sub("", body),
                 re.IGNORECASE,
             ):
