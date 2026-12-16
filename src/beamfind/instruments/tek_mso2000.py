@@ -526,6 +526,8 @@ class TekMSO2000Family(ScopeDriver):
 
     model = "tek_mso2000"
     models = TEK_ROWS
+    # Latin-1 bytes such as 0x85 beside a model or serial are not Tek padding.
+    idn_padding = _REPLY_SPACE
     vid = "0699"
     catalog_file = "tek_mso2000.json"
     stb_mode = StbMode.NONE

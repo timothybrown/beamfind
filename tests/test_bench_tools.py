@@ -373,6 +373,39 @@ async def test_bench_safe_reopens_a_stale_connection(app, session, health):
     assert sim.live() == set()
 
 
+@pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+@pytest.mark.parametrize("padding", ["\xa0", "\x85"])
+async def test_turn_off_accepts_supply_identity_padding_after_replug(
+    example_config, unit_config, clock, session, monkeypatch, tool, layout, padding
+):
+    built = recall_bench(example_config, unit_config, clock, layout)
+    sim = built.sims["supply"]
+    async with running(built, session):
+        await settle(built)
+        panel_on(sim, "CH1")
+        sim.gone = True
+        sim.gone = False
+        assert sim.live() == {"CH1"}
+        identify = sim._idn
+
+        def padded(call):
+            reply = identify(call)
+            assert ", 1234567," in reply
+            return reply.replace(", 1234567,", f",{padding}1234567,")
+
+        monkeypatch.setattr(sim, "_idn", padded)
+        start = len(sim.received)
+        async with connected(built, "legacy", session) as client:
+            result = await client.call_tool(tool, {})
+            sent = sim.received[start:]
+            assert not sim.live(), (sent, text(result))
+            assert sent[0] == "*IDN?" and "OUTPUT OFF" in sent
+            assert not result.is_error, text(result)
+            if tool == "bench_safe":
+                assert result.structured_content["all_off"] is True
+
+
 async def test_bench_safe_is_not_blocked_by_a_lease_or_a_failed_on_connect(
     app, session, monkeypatch
 ):

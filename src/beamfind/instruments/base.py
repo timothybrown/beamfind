@@ -588,6 +588,8 @@ class Driver:
 
     model: ClassVar[str]
     models: ClassVar[tuple[ModelRow, ...]]
+    # None keeps str.strip()'s original whitespace rules for existing families.
+    idn_padding: ClassVar[str | None] = None
     vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
     family_label: ClassVar[str]
@@ -759,9 +761,7 @@ class Driver:
         that failed. The worker checks every ``*IDN?`` reply on a connection with
         it, so it does no I/O."""
         unit = self.unit.name
-        # Latin-1 decoding preserves every byte. A stray byte like 0x85
-        # beside a model or serial must not disappear as Python whitespace.
-        fields = [field.strip(" \t\r\n") for field in reply.split(",")]
+        fields = [field.strip(self.idn_padding) for field in reply.split(",")]
         if len(fields) != 4:
             raise ToolError(
                 f"{unit}'s *IDN? read {reply!r}, not the four fields maker, model,"
