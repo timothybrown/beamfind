@@ -149,6 +149,7 @@ TABLE = [
     _c("ALLEv", None, "_allev"),
     _c("CH<x>:BANdwidth", "_set_bandwidth", "_bandwidth"),
     _c("CH<x>:COUPling", "_set_coupling", "_coupling"),
+    _c("CH<x>:LABel", "_set_label", "_label"),
     _c("CH<x>:OFFSet", "_set_offset", "_offset"),
     _c("CH<x>:POSition", "_set_position", "_position"),
     _c("CH<x>:PRObe:GAIN", "_set_gain", "_gain"),

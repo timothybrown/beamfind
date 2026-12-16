@@ -553,6 +553,26 @@ def test_a_restore_cancels_a_zeroing_still_to_come(scope):
     assert scope.ask("ACQuire:NUMACq?") == "1"
 
 
+def test_a_restored_label_holding_a_question_mark_reads_back(scope):
+    # CH<x>:LABel takes a quoted string (Prog 2-101), and the scope's SET? writes
+    # it in double quotes (bench 2026-12-13: :CH1:LAB ""). A ? inside the quotes is
+    # the label's, not a query: the restore sets it, asks nothing and queues no
+    # event, and the label reads back as it was sent.
+    scope.events()
+    learn = scope.ask("SET?")
+    scope.send(f'{learn};:CH1:LAB "Vout?";:CH2:LAB "say ""hi?"" now"')
+    scope.port.set_timeout(30000)
+    assert scope.ask("*IDN?").startswith("TEKTRONIX,")
+    assert scope.ask("CH1:LABel?") == '"Vout?"'
+    assert scope.ask("CH2:LAB?") == '"say ""hi?"" now"'
+    assert scope.sim.channels["CH1"].label == "Vout?"
+    assert scope.sim.channels["CH2"].label == 'say "hi?" now'
+    assert scope.events() == ("0", NO_EVENTS)
+    # *RST clears it, as it resets the modelled settings.
+    scope.send("*RST")
+    assert scope.ask("CH1:LAB?") == '""'
+
+
 def test_restore_without_the_rst_is_silent_for_8_74_s(scope):
     # Bench 2026-12-13 13:30Z: 8.74 s with the *RST dropped.
     learn = scope.ask("SET?").removeprefix("*RST;")
@@ -1859,6 +1879,7 @@ SETTLED_BY = {
     "SET?:": "2026-12-13 13:06Z",
     "Restore:": "2026-12-13 13:06Z and 13:30Z",
     "Restore details:": None,
+    "Labels:": None,
     "Screenshots:": "2026-12-09 and 2026-12-13 13:33Z",
     "Screenshot details:": None,
     "WFMOutpre on an off channel:": "2026-12-13 13:10Z",

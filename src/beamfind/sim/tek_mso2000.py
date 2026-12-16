@@ -161,6 +161,7 @@ TWENTY_MHZ = 20e6
 BANDWIDTH_BY_DIGIT = {"0": 70e6, "1": 100e6, "2": 200e6}
 AVERAGE_COUNTS = tuple(2**n for n in range(1, 10))  # 2 to 512 (p. 2-61)
 NO_PROBE = "No Probe Detected"  # bench 2026-12-13 12:52Z
+_DOUBLE_QUOTED = re.compile(r'"(?:[^"]|"")*"')  # a doubled quote is one quote
 
 SIM_ASSUMPTIONS: list[str] = [
     (
@@ -199,8 +200,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " the reverse) does nothing and queues 113, 'Undefined header', or 100,"
         " 'Command not allowed', with the header as received; a query so refused"
         " gets no reply. Not modelled at all: *CLS, *OPC, BUSY?, DESE, *ESE,"
-        " VERBose, CURVe? and every header outside the typed tools' set. Not yet"
-        " settled on the bench."
+        " VERBose, CURVe? and every header outside the typed tools' set but the"
+        " channels' labels. Not yet settled on the bench."
     ),
     (
         "Arguments: keywords in short or long form; ON, OFF or a number for a"
@@ -309,6 +310,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " stops the scope where it stands in the string; and it cancels a"
         " zeroing still to come: the bench changed V/div 0.08 s before one, and the"
         " count read 1 after it (13:30Z). Not yet settled on the bench."
+    ),
+    (
+        "Labels: CH<x>:LABel takes one double-quoted string (Prog 2-101), a"
+        " doubled quote inside it one quote, and a ? inside it the label's, not a"
+        " query; CH<x>:LABel? reads it back in double quotes. Anything else is 104."
+        " A new sim's labels and a *RST's are empty. The sim's SET? leaves labels"
+        ' out, though the bench\'s carries one per channel (:CH1:LAB ""). Not yet'
+        " settled on the bench: the bench never set a label."
     ),
     (
         "Screenshots: SAVe:IMAGe:FILEFormat and HARDCopy:INKSaver read PNG and 1, as"
@@ -635,6 +644,7 @@ class ChannelState:
     probe_type: str = NO_PROBE
     trigger_level: float = 0.0
     position: float = 0.0  # divisions above the centre graticule
+    label: str = ""  # CH<x>:LABel's text, unquoted
 
     def _tip_limit(self, volts: float, *, lower: bool = False) -> float:
         # Stay inside the decimal input limit even for a repeating quotient.
@@ -2134,6 +2144,16 @@ class SimMSO2000(SimDevice):
     def _coupling(self, call: Call) -> str:
         call.none()
         return self.channels[call.channel].coupling
+
+    def _set_label(self, call: Call) -> None:
+        given = call.one()
+        if not _DOUBLE_QUOTED.fullmatch(given):
+            raise call.refuse(104, "Data type error")
+        self.channels[call.channel].label = given[1:-1].replace('""', '"')
+
+    def _label(self, call: Call) -> str:
+        call.none()
+        return '"' + self.channels[call.channel].label.replace('"', '""') + '"'
 
     def _set_gain(self, call: Call) -> None:
         gain = call.number()
