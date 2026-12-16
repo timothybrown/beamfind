@@ -778,7 +778,6 @@ class TekMSO2000Family(ScopeDriver):
     def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
         n = self._channel(ctx, ch)
         gain = _positive(_comparison_number(self._q(ctx, "channel.gain", n)))
-        ratio = None if gain is None else 1.0 / gain
         return ChannelSettings(
             enabled=_switch(self._q(ctx, "select", n)),
             volts_per_div=_positive(
@@ -786,7 +785,7 @@ class TekMSO2000Family(ScopeDriver):
             ),
             offset_v=_number(self._q(ctx, "channel.offset", n)),
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
-            probe_ratio=ratio if ratio is not None and math.isfinite(ratio) else None,
+            probe_gain=gain,
             probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
             bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),
         )

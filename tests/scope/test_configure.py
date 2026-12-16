@@ -595,3 +595,32 @@ async def test_offset_requires_a_reliable_live_basis(bench, wire):
         text = await refused(client, channels={"CH1": {"offset_v": 0.5}})
         assert "couldn't read" in text and "offset" in text
         assert not settings(tap.received) and "SET?" not in tap.received
+
+
+@pytest.mark.parametrize("write_scale", [False, True])
+async def test_offset_uses_the_exact_reciprocal_of_the_live_gain(bench, write_scale):
+    async with bench() as (client, _, tap, *_rest):
+        # 1 / 0.00032 is exactly 3125. A binary division puts 625 V/div
+        # above the first band's upper limit.
+        replies = {"CH1:PRObe:GAIN?": b"3.2E-4\n", "CH1:SCAle?": b"625\n"}
+        tap.rewrite = lambda w: (lambda _: replies[w]) if w in replies else None
+        channel = {"offset_v": 3126}
+        if write_scale:
+            channel["volts_per_div"] = 626
+        text = await refused(client, channels={"CH1": channel})
+        assert "offset" in text and "3125" in text
+        if write_scale:
+            assert "CH1:SCAle" in text
+            assert settings(tap.received) == ["CH1:SCAle 6.260000E+02"]
+        else:
+            assert not settings(tap.received) and "SET?" not in tap.received
+
+
+async def test_live_gain_with_a_repeating_reciprocal(bench):
+    async with bench() as (client, _, tap, *_rest):
+        # The read scale times 1.1 is strictly above 0.2, even though it
+        # equals 0.2 times the rounded, human-readable ratio.
+        replies = {"CH1:PRObe:GAIN?": b"1.1\n", "CH1:SCAle?": b"0.18181818181818182\n"}
+        tap.rewrite = lambda w: (lambda _: replies[w]) if w in replies else None
+        result = await configure(client, channels={"CH1": {"offset_v": 1}})
+        assert result["channels"]["CH1"]["offset_v"]["accepted"] == 1

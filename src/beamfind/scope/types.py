@@ -15,7 +15,8 @@ of points, or ``"auto"`` for a family whose memory depth has an automatic settin
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import InitVar, dataclass, fields
+from fractions import Fraction
 from typing import Literal, get_args
 
 # What the class makes of a trigger state reply: on the Tek, ARMED (filling
@@ -116,8 +117,26 @@ class ChannelSettings:
     probe_type: str | None = None
     bandwidth_limit: str | float | None = None
 
-    def __post_init__(self) -> None:
+    # A gain-reading family can supply its reading directly. Keep the exact
+    # inverse for range checks without adding a field to the status response.
+    probe_gain: InitVar[float | None] = None
+
+    def __post_init__(self, probe_gain: float | None) -> None:
         _check(self, _CHANNEL)
+        ratio = None if self.probe_ratio is None else Fraction(str(self.probe_ratio))
+        if probe_gain is not None:
+            if self.probe_ratio is not None or not _real(probe_gain) or probe_gain <= 0:
+                raise ValueError("supply a positive probe_gain alone or a probe_ratio")
+            ratio = 1 / Fraction(str(probe_gain))
+            try:
+                object.__setattr__(self, "probe_ratio", float(ratio))
+            except OverflowError:
+                ratio = None
+        object.__setattr__(self, "_exact_ratio", ratio)
+
+    @property
+    def exact_probe_ratio(self) -> Fraction | None:
+        return self._exact_ratio
 
 
 @dataclass(frozen=True)

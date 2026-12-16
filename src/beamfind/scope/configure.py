@@ -160,25 +160,25 @@ def _offset(
     if volts is None:
         return
     ratio = change.probe_ratio
+    exact_ratio = None if ratio is None else Fraction(str(ratio))
     scale = change.volts_per_div
     if current is not None:
-        ratio = ratio or current.probe_ratio
+        exact_ratio = exact_ratio or current.exact_probe_ratio
         scale = scale or current.volts_per_div
-        if ratio is None or scale is None:
-            missing = "probe ratio" if ratio is None else "scale"
+        if exact_ratio is None or scale is None:
+            missing = "probe ratio" if exact_ratio is None else "scale"
             raise ToolError(
                 f"couldn't read {ch}'s {missing} to check its offset",
                 unit=driver.unit.name,
             )
-    if ratio is None:
+    if exact_ratio is None:
         return  # Needs a live probe reading.
-    exact_ratio = Fraction(str(ratio))
     exact_scale = None if scale is None else Fraction(str(scale))
     _offset_limit(
         driver, ch, Fraction(str(volts)), exact_scale, exact_ratio, rendered=False
     )
 
-    if change.probe_ratio is not None:
+    if ratio is not None:
         if driver.capabilities.probe_convention == "gain":
             exact_ratio = 1 / Fraction(render_nr3(1 / ratio))
         else:
