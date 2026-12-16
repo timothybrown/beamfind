@@ -10,6 +10,8 @@ the server sends and reads, not what the scope does with it.
 """
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 import scope.bench as bench_module
@@ -270,6 +272,86 @@ def test_sims_own_learn_string_passes():
     result = check(text)
     assert result.ok, result.problem
     assert ":LOC NONE" in result.body and ";STATE 0;" in result.body
+
+
+# The bench's own SET? replies, kept in research/, which is git-ignored and lives
+# only on the builder's machine (as in tests/catalog/test_tek_mso2000_catalog.py).
+BENCH_RESULTS = Path(__file__).resolve().parents[2] / "research" / "bench-results"
+NO_RESEARCH = (
+    "research/ is git-ignored and absent here: run this on the builder's machine"
+)
+# The settings a restore pins (design 8), by path in short form, and the value
+# each is sent with: stopped, the panel unlocked, aliases off.
+PINNED = {":ACQ:STATE": "0", ":LOC": "NONE", ":ALI": "0", ":ALI:STATE": "0"}
+SHORT = {"ACQUIRE": "ACQ", "LOCK": "LOC", "ALIAS": "ALI"}
+
+
+def paths(units: list[str]) -> list[str | None]:
+    """Each unit's header path in short form, by the path rule: a header without
+    a leading colon continues the path of the one before it; a common command
+    (``*RST``) has none."""
+    resolved: list[str | None] = []
+    base = ""
+    for unit in units:
+        header = unit.strip().split(" ", 1)[0]
+        if header.startswith("*"):
+            resolved.append(None)
+            continue
+        nodes = [SHORT.get(n.upper(), n.upper()) for n in header.strip(":").split(":")]
+        path = (":" if header.startswith(":") else base + ":") + ":".join(nodes)
+        resolved.append(path)
+        base = path.rsplit(":", 1)[0]
+    return resolved
+
+
+def unforced_difference(text: str, sent: str) -> str | None:
+    """Where ``sent`` differs from the SET? reply ``text`` other than by a pinned
+    setting sent with its forced value, by unit place only (never the text), or
+    None. A leading SET and empty units are the reply's, not settings."""
+    given = re.sub(r"^:?SET\s+", "", text, flags=re.IGNORECASE).split(";")
+    given = [u for u in given if u.strip()]
+    units_sent = sent.split(";")
+    if len(units_sent) != len(given):
+        return f"{len(given)} units given, {len(units_sent)} sent"
+    for i, (was, now, where) in enumerate(zip(given, units_sent, paths(given))):
+        pinned = None if where is None else PINNED.get(where)
+        if pinned is not None:
+            header, _, value = now.strip().partition(" ")
+            if (header, value) != (was.strip().split(" ", 1)[0], pinned):
+                return f"unit {i}, a pinned setting, isn't sent forced"
+        elif now != was:
+            return f"unit {i} isn't sent as given"
+    return None
+
+
+def test_only_the_pins_differ_in_what_a_learn_string_sends():
+    # The comparison the bench's own replies are held to, on strings at hand:
+    # the simulator's, and the bench's spellings for a scope saved running.
+    sim = sim_module.SimMSO2000(serial="C000000")
+    for text in (sim._learn_string(), RUNNING, f":SET {RUNNING};;:CH1:SCA 1.0"):
+        assert unforced_difference(text, body(text)) is None, text
+    # ...and it sees a setting changed, or a pin not forced.
+    assert unforced_difference(RUNNING, body(RUNNING).replace("RUNST", "SEQ"))
+    assert unforced_difference(RUNNING, body(RUNNING).replace("NONE", "ALL"))
+
+
+def test_the_benchs_own_learn_strings_pass_with_only_the_pins_forced():
+    """Each SET? reply the bench scope gave passes learn_check whole, and the
+    body differs from it only where a pinned setting was forced. Nothing of the
+    files is printed: a failure names the file and a unit's place only."""
+    if not BENCH_RESULTS.is_dir():
+        pytest.skip(NO_RESEARCH)
+    files = sorted(BENCH_RESULTS.glob("scope-bench-*-setup-start.txt"))
+    if not files:
+        pytest.fail("no scope-bench-*-setup-start.txt in research/bench-results")
+    for path in files:
+        # The reply as the transport hands it over: without its terminator.
+        text = path.read_text(encoding="utf-8").removesuffix("\n").removesuffix("\r")
+        result = check(text)
+        if not result.ok:
+            pytest.fail(f"{path.name}: learn_check refused it")
+        if problem := unforced_difference(text, result.body):
+            pytest.fail(f"{path.name}: {problem}")
 
 
 # --- The tool, on the simulated scope ------------------------------------------
