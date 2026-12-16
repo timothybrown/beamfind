@@ -840,7 +840,7 @@ class SupplyLimitsTools:
             try:
                 with ctx.optional_io(sent):
                     followed, notice, why = self._follow_raised_cap(
-                        ctx, name, before[name], after[name], sent=sent
+                        ctx, name, before[name], after[name]
                     )
             except TurnOffFirst:
                 # It stopped before its next command: say what that left.

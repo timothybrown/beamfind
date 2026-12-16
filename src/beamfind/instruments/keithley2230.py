@@ -2276,20 +2276,22 @@ class Keithley2230(SupplyLimitsTools, Driver):
             f"{name}'s cap isn't confirmed. {when}. The target for {name} is {limit:g} V",
         )
 
+    @staticmethod
+    def _cap_io_started(ctx: SequenceContext, before: int) -> bool:
+        """The worker counts completed sends and retains an interrupted
+        transfer in flight. Its optional command list is populated earlier,
+        before validation and the deadline check, so cannot prove a send."""
+        return ctx._sends_returned != before or ctx._in_flight is not None
+
     def _read_cap(self, ctx: SequenceContext, name: str, channel: dict) -> None:
         """Read the selected channel's pair, including partial results on failure."""
         channel["vlimit"] = channel["vlimit_on"] = None
-        value_read = unsent = False
+        before = ctx._sends_returned
         try:
             channel["vlimit"] = _number(ctx.query("voltage.limit"))
-            value_read = True
             channel["vlimit_on"] = _bit(ctx.query("voltage.limit.state"))
-        except TurnOffFirst:
-            # If even the first query yielded, there is no new evidence.
-            unsent = not value_read
-            raise
         finally:
-            if not unsent:
+            if self._cap_io_started(ctx, before):
                 self._cap_target(ctx, name, channel["vlimit"], channel["vlimit_on"])
 
     def _take_stock_in_local(self, ctx: SequenceContext) -> None:
@@ -2437,8 +2439,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
         notice, if any, once the cap is verified."""
         before = channel["volts_set"]
         channel["volts_set"] = None  # the cap may lower it: unknown until read
+        cap, active = channel["vlimit"], channel["vlimit_on"]
+        sent = ctx._sends_returned
         try:
-            self._write_cap(ctx, name, channel, limit, master)
+            try:
+                self._write_cap(ctx, name, channel, limit, master)
+            finally:
+                # A raise can start with a confirmed tighter cap. Its fresh
+                # pair still holds if the value write never reached I/O.
+                if not self._cap_io_started(ctx, sent):
+                    self._cap_target(ctx, name, cap, active)
         except ToolError:
             try:
                 self._setpoint_after_cap(
@@ -2725,8 +2735,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         name: str,
         old: ChannelPolicy,
         new: ChannelPolicy,
-        *,
-        sent: list[tuple[str, dict | None]] | None = None,
     ) -> tuple[str, str | None, str | None]:
         """After the raise's rename, move ``name``'s managed cap to the new limit, or
         switch it off if the new policy drops it, only if it reads off now and is
@@ -2812,16 +2820,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ctx.send("voltage.limit.state", {"state": False})
                 if _bit(ctx.query("voltage.limit.state")) is not False:
                     raise ToolError(f"{name}'s cap didn't read back off")
-        except TurnOffFirst:
-            # The follow just read this pair under the new policy. It still
-            # applies if the value write itself yielded before being sent.
-            if (
-                keeps
-                and sent is not None
-                and not any(entry == "voltage.limit" for entry, _ in sent)
-            ):
-                self._cap_target(ctx, name, cap, cap_on)
-            raise
         except ToolError as e:
             notice = f"{unconfirmed}: {e.what}"
             if keeps:

@@ -3,7 +3,7 @@
 import pytest
 
 from beamfind.config import load_bench
-from beamfind.workers import SequenceContext
+from beamfind.workers import Refused, SequenceContext
 from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_targets import VALUES, pending, reclaim, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
@@ -104,6 +104,71 @@ async def test_live_result(bench, session, check):
         lines = verified if check == "verified" else standing
         assert not [n for n in lines if n.startswith("CH1 is on:")]
         assert targets(lines) == ["3 V"]
+
+
+@pytest.mark.parametrize("op", ["raise", "lower", "on"])
+@pytest.mark.parametrize("fault", ["deadline", "refusal"])
+async def test_unsent_cap_command(bench, monkeypatch, op, fault):
+    async with bench(volts=3) as (app, sim, path, client):
+        original = SequenceContext._io_deadline
+        expired = []
+
+        def expire(ctx, command):
+            if (
+                (op == "raise" and command == "VOLTAGE:LIMIT 4")
+                or (
+                    op == "lower"
+                    and command == "VOLTAGE:LIMIT?"
+                    and "VOLTAGE:LIMIT 2" in sim.received[:-1]
+                )
+                or (
+                    op == "on"
+                    and command == "VOLTAGE:LIMIT?"
+                    and sim.received[-1] == "VOLTAGE:LIMIT 3"
+                )
+            ):
+                expired.append(command)
+                if fault == "refusal":
+                    raise Refused("command refused before transport I/O")
+                ctx.deadline = ctx.clock()
+            return original(ctx, command)
+
+        monkeypatch.setattr(SequenceContext, "_io_deadline", expire)
+        mark = len(sim.sent)
+        if op == "raise":
+            result = await raise_to(app, client, {"CH1": {"volts": 4}})
+        elif op == "lower":
+            result = await lower(client, {"CH1": {"volts": 2}})
+        else:
+            sim.panel_set_vlimit("CH1", 5, True)
+            result = await client.call_tool("supply_output_on", ON)
+        assert len(expired) == 1 and result.is_error and not sim.master
+        stored = load_bench(path).units["supply"].limits["CH1"]["volts"]
+        ch = sim.channels["CH1"]
+        assert ch.vlimit_on and ch.vlimit <= stored
+        wire = [
+            m.text
+            for m in sim.sent[mark:]
+            if m.channel == "CH1" and m.text.startswith("VOLTAGE:LIMIT")
+        ]
+        observed = targets(await supply_notices(client))
+        snap = app.workers["supply"].state.snapshot["channels"]["CH1"]
+    if op == "on":
+        assert wire[-1] == "VOLTAGE:LIMIT 3"
+        assert snap["vlimit"] is None and snap["vlimit_on"] is None
+        assert observed == ["3 V"]
+    else:
+        pair = ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"]
+        if op == "raise":
+            assert wire == pair * 3
+        else:
+            assert wire[-4:] == [
+                "VOLTAGE:LIMIT 2",
+                pair[0],
+                "VOLTAGE:LIMIT:STATE ON",
+                pair[1],
+            ]
+        assert observed == []
 
 
 @pytest.mark.parametrize("mode", ["NONE", "PARALLEL"])
