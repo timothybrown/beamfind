@@ -316,14 +316,24 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Labels: CH<x>:LABel takes one double-quoted string (Prog 2-101), a"
         " doubled quote inside it one quote, and a ? or ; inside it the label's;"
-        " CH<x>:LABel? reads it back in double quotes. Anything else is 104. A new"
-        " sim's labels are empty, and *RST empties them as it resets the other"
-        " modelled settings. SET? carries each channel's label after the channels'"
-        " scales and before :TRIG:A:MOD, where the bench's header order has them"
-        ' (2026-12-12; it read only empty ones, :CH1:LAB ""). A learn string may'
-        " hold its labels anywhere or not at all: the check of an offset against"
-        " its saved scale and the shorter silence without *RST look past them."
-        " Not yet settled on the bench: the bench never set a label."
+        " CH<x>:LABel? reads it back in double quotes. Its errors: no string 109,"
+        " a second string 108, the query with an argument 108, a value not in"
+        " double quotes (single quotes included) 104, and a string holding a byte"
+        " outside printable ASCII (space to ~) 151 'Invalid string data', the"
+        " stricter guess, as the bench never set a label; a refused label stays"
+        " as it was. A new sim's labels are empty, and *RST empties them as it"
+        " resets the other modelled settings. SET? carries each channel's label"
+        " after the channels' scales and before :TRIG:A:MOD, where the bench's"
+        ' header order has them (2026-12-12; it read only empty ones, :CH1:LAB "").'
+        " A learn string may hold its labels anywhere or not at all: the check of"
+        " an offset against its saved scale and the shorter silence without *RST"
+        " look past them. To settle: set CH1's label to plain text, then to text"
+        " holding a doubled quote, a ? and a ;, and read CH1:LAB? and SET? each"
+        " time; send labels holding a tab, 0x7F and 0x80, each followed by"
+        " :CH2:SCA 1, and read *ESR?, ALLEv?, CH1:LAB? and CH2:SCA?; set a label,"
+        " send *RST and read CH1:LAB?; restore a learn string from CH2 at 1 V/div"
+        " with a 25 V offset, its labels moved before :ACQ:STOPA and then after"
+        " its last unit, and read the offset back. Not yet settled on the bench."
     ),
     (
         "Screenshots: SAVe:IMAGe:FILEFormat and HARDCopy:INKSaver read PNG and 1, as"
@@ -2171,6 +2181,8 @@ class SimMSO2000(SimDevice):
         given = call.one()
         if not _DOUBLE_QUOTED.fullmatch(given):
             raise call.refuse(104, "Data type error")
+        if not all(" " <= c <= "~" for c in given):  # the stricter guess
+            raise call.refuse(151, "Invalid string data")
         self.channels[call.channel].label = given[1:-1].replace('""', '"')
 
     def _label(self, call: Call) -> str:

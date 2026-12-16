@@ -539,6 +539,52 @@ def test_a_saved_offset_too_wide_for_its_saved_scale_is_refused_wherever_labels_
     assert scope.sim.channels["CH1"].offset != 2
 
 
+@pytest.mark.parametrize("byte", ["\x00", "\t", "\n", "\x1b", "\x7f", "\x80", "é"])
+def test_a_label_holding_a_byte_outside_printable_ascii_is_refused(scope, byte):
+    # The bench never set a label: the stricter guess refuses any byte outside
+    # printable ASCII, with 151, leaving the label and dropping the units after it.
+    scope.send('CH1:LAB "keep"')
+    scope.events()
+    scope.send(f'CH1:LAB "x{byte}y";:CH2:SCA 1')
+    code, events = scope.events()
+    assert code != "0" and events.startswith('151,"Invalid string data; ')
+    assert scope.sim.channels["CH1"].label == "keep"
+    assert scope.sim.channels["CH2"].scale != 1
+
+
+@pytest.mark.parametrize("label", [" ", "~", "Vout 1?", 'a""b', "a;b", ""])
+def test_a_printable_label_is_taken(scope, label):
+    scope.events()
+    scope.send(f'CH1:LAB "{label}"')
+    assert scope.events() == ("0", NO_EVENTS)
+    assert scope.ask("CH1:LAB?") == f'"{label}"'
+
+
+LABEL_ERRORS = [
+    ("CH1:LAB", 109),
+    ('CH1:LAB "a","b"', 108),
+    ('CH1:LAB? "x"', 108),
+    ("CH1:LAB Vout", 104),
+    ("CH1:LAB 'Vout'", 104),
+    ('CH1:LAB "a\x01"', 151),
+]
+
+
+@pytest.mark.parametrize(("command", "code"), LABEL_ERRORS)
+def test_a_malformed_label_queues_the_code_the_assumptions_give(scope, command, code):
+    scope.events()
+    scope.send(command)
+    assert scope.events()[1].startswith(f"{code},")
+    entry = next(a for a in SIM_ASSUMPTIONS if a.startswith("Labels:"))
+    assert re.search(rf"\b{code}\b", entry), code
+
+
+def test_the_labels_entry_names_what_would_settle_it():
+    entry = next(a for a in SIM_ASSUMPTIONS if a.startswith("Labels:"))
+    for point in ("*RST", "outside printable ASCII", "offset", "To settle"):
+        assert point in entry, point
+
+
 def test_learn_string_with_a_leading_set_is_refused_whole(scope):
     # Bench 2026-12-13 13:06Z: event 100, ESR 32, nothing applied, and the scope
     # answers at once.
