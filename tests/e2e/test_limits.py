@@ -25,8 +25,9 @@ from pydantic import ValidationError
 from beamfind.bench_tools import BenchStatus
 from beamfind.benchfile import HISTORY_FOLDER
 from beamfind.instruments.base import SUMMARY_MAX
+from beamfind.sim.keithley2230 import Sim2230
 
-from .conftest import Bridges, assert_no_token, audit, sim_state
+from .conftest import SIM_FILE, SIM_LOADS, Bridges, assert_no_token, audit, sim_state
 from .test_restart import (
     ENERGY,
     MODES,
@@ -293,6 +294,14 @@ def server_setting_writes(sim_dir: Path, since: tuple[int, int]) -> tuple[list, 
     return changes, sent
 
 
+def nothing_written_since(sim_dir: Path, since: tuple[int, int]) -> None:
+    """The server wrote nothing that delivers energy or caps it since ``since``:
+    no setpoint, APPLy, enable, output, timer, master or cap, by the simulator's
+    record or by the commands it received."""
+    written = server_setting_writes(sim_dir, since)
+    assert written == ([], []), f"written since {since}: {written}"
+
+
 async def refused_above_lowered(client, sim_dir: Path) -> None:
     """A CH1 setting between the old 5.5 V and the lowered 5.0 V is refused for
     the 5.0 V limit, and CH1's setpoint is left as it was: nothing was written,
@@ -488,6 +497,9 @@ async def test_lower_survives_a_kill(
                 3.0,
                 "managed",
             )
+            # Nothing written at the restart, up to the deliberate writes below.
+            await quiet(client)
+            nothing_written_since(sim_dir, since)
             await refused_above_lowered(client, sim_dir)  # enforced, not just shown
 
     assert file_limits(second.bench) == LOWERED
@@ -554,6 +566,7 @@ async def test_kill_before_the_rename_replays_nothing(
             # (Observed up to here: the retry below writes the cap on purpose.)
             await quiet(client)
             assert server_cap_writes(sim_dir, since) == ([], [])
+            nothing_written_since(sim_dir, since)
 
             # The change needs a new call, which works.
             again = await ok(client, "supply_limits_lower", LOWER)
@@ -645,6 +658,7 @@ async def test_raise_killed_after_the_rename(
     assert file_limits(second.bench) == RAISED
     assert cap(sim_dir, "CH3") == (3.6, True)
     assert server_cap_writes(sim_dir, since) == ([], [])  # a connect never loosens
+    nothing_written_since(sim_dir, since)  # nor energizes
     [history] = (state / HISTORY_FOLDER).iterdir()
     assert intent["op_id"] in history.name
     assert history.read_bytes() == original  # the change can be undone by hand
@@ -732,6 +746,7 @@ async def test_hand_edits_noticed_at_start(
     assert file_limits(new.bench) == expected
     assert cap(sim_dir, "CH3") == (3.6, True)
     assert server_cap_writes(sim_dir, since) == ([], [])  # an unmanaged cap is left
+    nothing_written_since(sim_dir, since)
     outputs_agree(replies)
     assert_no_token(tmp_path, {me}, replies)
 
@@ -787,6 +802,7 @@ async def test_stale_editor_save_noticed(
 
     assert cap(sim_dir, "CH3") == (3.0, True)
     assert server_cap_writes(sim_dir, since) == ([], [])
+    nothing_written_since(sim_dir, since)
     outputs_agree(replies)
     assert_no_token(tmp_path, {me}, replies)
 
@@ -1030,6 +1046,77 @@ async def test_cap_confirmed_follows_the_selection(records, confirmed):
     else:
         with pytest.raises(AssertionError):
             cap_confirmed(mine, 10.0)
+
+
+def written_after_a_mark(
+    sim_dir: Path, commands: tuple[str, ...], before: tuple[str, ...] = ()
+) -> tuple:
+    """A simulated 2230 sent ``before``, then, after a scenario's mark,
+    ``commands`` by the server, as a start-up regression would send them. The
+    mark."""
+    sim = Sim2230(loads=SIM_LOADS, state_file=sim_dir / SIM_FILE)
+    for command in ("SYSTEM:REMOTE", *before):
+        sim.handle(command.encode() + b"\n")
+    since = mark(sim_dir)
+    for command in commands:
+        sim.handle(command.encode() + b"\n")
+    return since
+
+
+ENERGIZE = ("INSTRUMENT:SELECT CH1", "VOLTAGE 5", "CHANNEL:OUTPUT ON", "OUTPUT ON")
+
+
+async def test_nothing_written_since_sees_an_output_turned_on(tmp_path):
+    """The control for the restart check: a server that set CH1 to 5 V and
+    turned it and the master on after the mark fails it."""
+    since = written_after_a_mark(tmp_path, ENERGIZE)
+    held = sim_state(tmp_path)
+    assert held["master"] is True and held["channels"]["CH1"]["volts"] == 5.0
+    with pytest.raises(AssertionError):
+        nothing_written_since(tmp_path, since)
+
+
+@pytest.mark.parametrize(
+    ("commands", "written"),
+    [
+        (("OUTPUT ON",), True),  # the master, held off with no channel on: sent
+        (("INSTRUMENT:SELECT CH1", "VOLTAGE 5"), True),  # a setpoint alone
+        (("INSTRUMENT:SELECT CH1", "CURRENT 0.2"), True),
+        (("INSTRUMENT:SELECT CH1", "OUTPUT:TIMER:DELAY 5"), True),
+        (("INSTRUMENT:SELECT CH3", "VOLTAGE:LIMIT 3"), True),  # a cap
+        (("INSTRUMENT:SELECT CH1", "VOLTAGE?", "OUTPUT?", "VOLTAGE:LIMIT?"), False),
+    ],
+)
+async def test_nothing_written_since_sees_each_setting(tmp_path, commands, written):
+    """The restart check fails a setpoint, a timer, the master or a cap written
+    after the mark, and passes reads."""
+    since = written_after_a_mark(tmp_path, commands)
+    if written:
+        with pytest.raises(AssertionError):
+            nothing_written_since(tmp_path, since)
+    else:
+        nothing_written_since(tmp_path, since)
+
+
+async def test_nothing_written_since_sees_a_write_that_changes_nothing(tmp_path):
+    """A setpoint written at the value it holds changes no state, so only the
+    commands received show it, and the restart check still fails it."""
+    setpoint = ("INSTRUMENT:SELECT CH1", "VOLTAGE 5")
+    since = written_after_a_mark(tmp_path, ("VOLTAGE 5",), before=setpoint)
+    assert sim_state(tmp_path)["transitions"][since[0] :] == []  # no state changed
+    with pytest.raises(AssertionError):
+        nothing_written_since(tmp_path, since)
+
+
+async def test_nothing_written_since_sees_a_recalled_setpoint(tmp_path):
+    """A setpoint changed by a command the header list doesn't name, a recall,
+    shows only in the simulator's record, and the restart check still fails it."""
+    saved = ("INSTRUMENT:SELECT CH1", "VOLTAGE 2", "*SAV 1", "VOLTAGE 5")
+    since = written_after_a_mark(tmp_path, ("*RCL 1",), before=saved)
+    assert not writes_setting("*RCL 1")  # not among the commands it checks
+    assert sim_state(tmp_path)["channels"]["CH1"]["volts"] == 2.0
+    with pytest.raises(AssertionError):
+        nothing_written_since(tmp_path, since)
 
 
 @pytest.mark.parametrize(
