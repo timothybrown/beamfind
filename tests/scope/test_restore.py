@@ -13,12 +13,17 @@ import json
 
 import pytest
 import test_server as srv
+from conftest import FakeClock
 from scope.bench import read, scope_bench  # noqa: F401 - bench fixture
-from scope.conformance import scope_unit
+from scope.conformance import SERIAL, DeviceTap, scope_unit
 
+from beamfind.app import App
+from beamfind.config import BenchConfig
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.journal import JournalError
 from beamfind.scope import driver as driver_module
 from beamfind.sim import tek_mso2000 as sim_module
+from beamfind.sim.tek_mso2000 import SimMSO2000
 
 pytestmark = pytest.mark.anyio
 
@@ -686,3 +691,133 @@ async def test_the_record_isnt_said_kept_when_unread_after(bench):
         (note,) = out["notes"]
         assert KEPT not in note and UNKNOWN in note, note
         assert note.startswith("scope's run state wasn't read after"), note
+
+
+def writes(sent: list[str]) -> list[str]:
+    """What of ``sent`` isn't a read: a message with any unit that isn't a query
+    (none before the learn string holds a quoted ;). Every scope sequence starts
+    with its framed HEADer OFF, a connection setting, so that one is the only
+    write expected."""
+    return [
+        text
+        for text in sent
+        if not all(unit.strip().endswith("?") for unit in text.split(";"))
+    ]
+
+
+async def test_a_restore_sends_only_reads_before_its_learn_string(bench):
+    """Nothing is written before the learn string, not even a stop: a refused
+    restore would leave it, and the automatic save would keep the stopped scope."""
+    async with bench() as (client, sim, tap, app, clock):
+        sim.press_run()
+        clock.sleep(1.0)
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        tap.received.clear()
+        await restored(client, setup_id)
+        before = tap.received[: tap.received.index(body)]
+        assert SAVE in before
+        assert writes(before) == [HEADER_OFF], before
+
+
+async def test_a_restore_refused_after_its_save_sends_no_write(bench, monkeypatch):
+    async with bench() as (client, sim, tap, _app, clock):
+        sim.press_run()
+        clock.sleep(1.0)
+        setup_id = await snapshot(client)
+        monkeypatch.setattr(driver_module, "RESTORE_SEQUENCE_S", 20.0)
+        tap.received.clear()
+        result = await restore(client, setup_id)
+        assert result.is_error and "needs 30 s" in srv.text(result), srv.text(result)
+        assert SAVE in tap.received  # refused after its save
+        assert writes(tap.received) == [HEADER_OFF], tap.received
+        assert sim.running
+
+
+async def test_the_identity_read_is_given_30_s_at_the_transport(bench, monkeypatch):
+    """The timeout the port is given for the identity read after the learn
+    string, in an ordinary restore: at least 30 s (design 8)."""
+    async with bench() as (client, _sim, tap, app, _clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        given = []
+        requested = tap.on_read_request
+
+        def observe(size: int) -> None:
+            if body in tap.received and tap.received[-1] == IDN:
+                given.append(app.workers["scope"]._transport._port.timeout_ms)
+            requested(size)
+
+        monkeypatch.setattr(tap, "on_read_request", observe)
+        tap.received.clear()
+        await restored(client, setup_id)
+        assert len(given) == 1 and given[0] >= 30_000, given
+
+
+async def test_the_restore_marks_40_s_covering_its_identity_read(bench):
+    """The marker stands 40 s from the learn string's write (design 8): through
+    the write and the identity read's whole 30 s deadline after it."""
+    async with bench() as (client, _sim, tap, app, clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        arrived = []
+        tap.before = lambda text: arrived.append((text, clock.wall()))
+        await restored(client, setup_id)
+        (marker,) = [
+            r
+            for r in app.journal.recent_audit(200)
+            if r["type"] == "busy" and r["reason"] == "the setup restore"
+        ]
+        sent = [text for text, _ in arrived]
+        at = sent.index(body)
+        assert sent[at + 1] == IDN
+        written, asked = arrived[at][1], arrived[at + 1][1]
+        assert marker["until_wall"] - written == pytest.approx(40.0, abs=0.01)
+        assert marker["until_wall"] >= asked + 30.0
+
+
+async def test_a_restart_waits_out_a_restore_marker_left_standing(
+    tmp_path, monkeypatch
+):
+    """A restore whose marker couldn't be cleared leaves it standing; the next
+    start-up sends nothing to the scope, its identity query included, until the
+    marker's time is up."""
+    clock = FakeClock()
+    sim = SimMSO2000(serial=SERIAL, clock=clock.monotonic)
+    tap = DeviceTap(sim)
+
+    def app() -> App:
+        return App(
+            BenchConfig(units={"scope": scope_unit(FAMILY)}, state_dir=tmp_path),
+            simulate=True,
+            sims={"scope": tap},
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+            wall=clock.wall,
+            hand_back_poll_s=None,
+        )
+
+    def unclearable(unit: str) -> None:
+        raise JournalError("the disk is full")
+
+    session = srv.new_session()
+    reset = srv.current_session.set(session)
+    try:
+        first = app()
+        async with srv.running(first, session):
+            await srv.settle(first)
+            async with srv.connected(first, "2026-07-28", session) as client:
+                setup_id = await snapshot(client)
+                monkeypatch.setattr(first.journal, "busy_cleared", unclearable)
+                await restored(client, setup_id)
+            until = first.journal.busy_until("scope")
+            assert until is not None and until > clock.wall()
+        arrived = []
+        tap.before = lambda text: arrived.append((clock.wall(), text))
+        restarted = app()
+        async with srv.running(restarted, session):
+            await srv.settle(restarted)
+            assert arrived, "nothing was sent"
+            assert arrived[0][0] >= until, (arrived[0], until)
+    finally:
+        srv.current_session.reset(reset)
