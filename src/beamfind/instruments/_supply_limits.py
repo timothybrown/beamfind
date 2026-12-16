@@ -19,6 +19,7 @@ from beamfind.config import BenchConfig, ChannelLimit
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
+    OutputState,
     ToolError,
     ToolInput,
     ToolResult,
@@ -824,7 +825,7 @@ class SupplyLimitsTools:
         outcome["notices"] = notices
         unconfirmed = []
         # A cap the follow left unread: its notice, and why it was left.
-        unread_why: dict[str, tuple[str, str]] = {}
+        unread_why: dict[str, tuple[str, str, OutputState | None]] = {}
         waiting = False
         for name in affected:
             waiting = waiting or ctx.turn_off_waiting
@@ -853,7 +854,11 @@ class SupplyLimitsTools:
             if notice is not None:
                 notices.append(notice)
             if why is not None:
-                unread_why[name] = (notice, why)
+                unread_why[name] = (
+                    notice,
+                    why,
+                    self._skip_output.get(f"cap-skipped:{name}"),
+                )
             if followed == "unconfirmed":
                 unconfirmed.append(notice)
         caps: dict[str, CapRead] = {}
@@ -877,9 +882,8 @@ class SupplyLimitsTools:
                 continue
             if name in unread_why and cap.vlimit is not None and cap.on is not None:
                 # The follow couldn't read it; this reading gives its step.
-                old_notice, why = unread_why[name]
+                old_notice, why, output = unread_why[name]
                 notice = self._left_cap_notice(
-                    ctx,
                     name,
                     f"{why}; it was read afterwards",
                     cap.vlimit,
@@ -888,6 +892,13 @@ class SupplyLimitsTools:
                     after[name],
                 )
                 notices[notices.index(old_notice)] = notice
+                # Refresh the step without reviving a contradicted output
+                # verdict or forgetting which verdict the reason depends on.
+                key = f"cap-skipped:{name}"
+                if after[name]["supply_volts_cap"] is True and (
+                    output is None or key in self._conditions
+                ):
+                    self._condition(ctx, key, notice, output=output)
             cap.managed = after[name]["supply_volts_cap"] is True
             caps[name] = cap
             outcome["caps"][name] = cap.model_dump()

@@ -1204,6 +1204,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if self._combine_read is not None and self._combine_read != read:
             self._combine_read = None
         self._combine_pending = read
+        # A refused write may have no snapshot. Leave all notice work on a
+        # turn-off to the existing post-verification snapshot.
+        if self._turning_off is None and self._skip_mode:
+            self._clear_mode_skips(ctx, read[1])
 
     def _forget_combine(self) -> None:
         """Drop the combine evidence: a framing starts, or the 2230 goes to local."""
@@ -1862,7 +1866,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """The selected channel's state, from its two state readings."""
         enabled = _bit(ctx.query("output.enable"))
         channel_output = _bit(ctx.query("channel.output"))
-        return live_verdict(master, enabled, channel_output)
+        live = live_verdict(master, enabled, channel_output)
+        if self._selected is not None:
+            self._clear_output_skip(ctx, self._selected, live)
+        return live
 
     def _read_settings(
         self,
@@ -1884,6 +1891,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         channel["live"] = live_verdict(
             master, channel["enabled"], channel["channel_output"]
         )
+        self._clear_output_skip(ctx, name, channel["live"])
         if not output_only:
             self._read_cap(ctx, name, channel)
         channel["timer_on"] = _bit(ctx.query("output.timer"))
@@ -2003,12 +2011,28 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._skip_mode.pop(key, None)
             ctx.edit_notices(lambda notices: [n for n in notices if n != old])
 
+    def _clear_output_skip(
+        self, ctx: SequenceContext, name: str, live: OutputState
+    ) -> None:
+        """A known output verdict can contradict a skip even without a cap read."""
+        key = f"cap-skipped:{name}"
+        if live in ("on", "off") and self._skip_output.get(key, live) != live:
+            self._clear(ctx, key)
+
+    def _clear_mode_skips(self, ctx: SequenceContext, mode: str | None) -> None:
+        if mode in ("NONE", "TRACK") or mode in PAIRED_MODES:
+            for key, previous in list(self._skip_mode.items()):
+                if previous != mode:
+                    self._clear(ctx, key)
+
     def _clear_cap_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
         """Withdraw a skipped or kept explanation when the policy drops the cap or a
         reading clears the condition it reports. While the service is frozen, the
         caps asked for and their bounds are the frozen connect's own targets
         (``_connect_cap_targets``), so its notices are judged by what it tried to
         install, not by the running policy."""
+        if self._skip_mode:
+            self._clear_mode_skips(ctx, snap["combine"])
         targets = self._connect_cap_targets(ctx) if ctx.bench_frozen else None
         for name, channel in snap["channels"].items():
             managed = self._managed(name) if targets is None else name in targets
@@ -2016,19 +2040,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 self._clear(ctx, f"cap-skipped:{name}")
                 self._clear(ctx, f"cap-kept:{name}")
                 continue
-            # Output and mode evidence can retire a skip reason even when
-            # no cap was read. Neither can discharge the target itself.
-            skipped = f"cap-skipped:{name}"
-            output = self._skip_output.get(skipped)
-            mode = self._skip_mode.get(skipped)
-            if output is not None and channel["live"] not in ("unknown", output):
-                self._clear(ctx, skipped)
-            if (
-                mode is not None
-                and snap["combine"] != mode
-                and (snap["combine"] == "NONE" or snap["combine"] in PAIRED_MODES)
-            ):
-                self._clear(ctx, skipped)
+            # Setup's snapshot predates its last live check. Those readings
+            # were handled as they came in. Other snapshots include verified
+            # stops, which do not read caps.
+            if self._connecting is not ctx:
+                self._clear_output_skip(ctx, name, channel["live"])
             cap, cap_on = channel["vlimit"], channel["vlimit_on"]
             if cap is None or cap_on is None:
                 continue
@@ -2758,9 +2774,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
             cap_on: bool | None,
             output: OutputState | None = None,
         ) -> tuple[str, str, str | None]:
-            notice = self._left_cap_notice(
-                ctx, name, why, cap, cap_on, old, new, output=output
-            )
+            notice = self._left_cap_notice(name, why, cap, cap_on, old, new)
+            if keeps:
+                self._condition(ctx, skipped, notice, output=output)
             unread = cap is None or cap_on is None
             return "left", notice, (why if unread else None)
 
@@ -2851,23 +2867,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     def _left_cap_notice(
         self,
-        ctx: SequenceContext,
         name: str,
         why: str,
         cap: float | None,
         cap_on: bool | None,
         old: ChannelPolicy,
         new: ChannelPolicy,
-        *,
-        output: OutputState | None = None,
     ) -> str:
         """The notice of a cap a raise's follow left, with the step from the
-        reading given, and the standing condition if the bench file manages it."""
+        reading given. The caller keeps it standing for a managed cap while
+        its reason still holds."""
         step = self._raised_cap_step(name, cap, cap_on, old, new)
-        notice = f"{name}'s cap wasn't moved: {why}; {step}"
-        if new["supply_volts_cap"] is True:
-            self._condition(ctx, f"cap-skipped:{name}", notice, output=output)
-        return notice
+        return f"{name}'s cap wasn't moved: {why}; {step}"
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The master, combine, POSetup, the selection, and each channel's settings,

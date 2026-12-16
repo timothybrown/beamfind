@@ -3,11 +3,13 @@
 import pytest
 
 from beamfind.config import load_bench
+from beamfind.transports.base import DeviceGone
 from beamfind.workers import Refused, SequenceContext
 from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_targets import VALUES, pending, reclaim, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
 from tests.instruments.test_supply_limits_raise import (
+    optional_before_off,
     raise_to,
     stop_after_command,
     with_a_turn_off_waiting,
@@ -378,3 +380,126 @@ async def test_late_live_check_retires_after_a_verified_stop(
         after = await supply_notices(client)
         assert targets(after) == [expected]
         assert live not in after
+
+
+async def test_setup_snapshot_cannot_retire_a_later_live_warning(bench, monkeypatch):
+    async with bench() as (_, sim, _, client):
+        sim.panel_set_vlimit("CH1", 6, False)
+        sim.gone = True
+        sim.gone = False
+        send = SequenceContext.send
+
+        def after_value(ctx, entry, args=None):
+            send(ctx, entry, args)
+            if entry == "voltage.limit":
+                sim.panel_enable("CH1", True)
+                sim.panel_press_output()
+
+        monkeypatch.setattr(SequenceContext, "send", after_value)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error and sim.live() == {"CH1"}
+        assert not sim.channels["CH1"].vlimit_on
+        lines = await supply_notices(client)
+        assert targets(lines) == ["5 V"]
+        assert any("wasn't enabled because the channel reads on" in n for n in lines)
+
+
+@pytest.mark.parametrize("off_before_readback", [False, True])
+async def test_unread_cap_follow_does_not_make_a_live_reason_permanent(
+    bench, monkeypatch, off_before_readback
+):
+    async with bench(volts=3) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 6, True)
+        commit = app.commit_bench
+
+        def after_commit(*args):
+            written = commit(*args)
+            sim.panel_enable("CH1", True)
+            sim.panel_press_output()
+            sim.garble_next("VOLTAGE:LIMIT?")
+            return written
+
+        monkeypatch.setattr(app, "commit_bench", after_commit)
+        if off_before_readback:
+            driver = app.drivers["supply"]
+            read = driver._read_caps
+
+            def after_stop(ctx, channels):
+                if channels == ["CH1"]:
+                    sim.panel_press_output()
+                return read(ctx, channels)
+
+            monkeypatch.setattr(driver, "_read_caps", after_stop)
+        result = await raise_to(app, client, {"CH1": {"volts": 4}})
+        assert not result.is_error
+        if off_before_readback:
+            assert not sim.live()
+            lines = await supply_notices(client)
+            assert targets(lines) == ["4 V"]
+            assert not any("CH1 reads on" in n for n in lines)
+            return
+        assert sim.live() == {"CH1"}
+        [live] = [n for n in await supply_notices(client) if "CH1 reads on" in n]
+        assert "read afterwards" in live
+        assert not (await client.call_tool("supply_output_off", {})).is_error
+        lines = await supply_notices(client)
+        assert targets(lines) == ["4 V"]
+        assert live not in lines
+
+
+async def test_a_send_with_no_return_is_not_a_pre_send_refusal(bench, monkeypatch):
+    async with bench(volts=3) as (app, sim, _, client):
+        transport = app.workers["supply"]._transport
+        send = transport.send
+
+        def disconnect(command, deadline):
+            send(command, deadline)
+            if command == "VOLTAGE:LIMIT 4":
+                raise DeviceGone("lost during cap write")
+
+        monkeypatch.setattr(transport, "send", disconnect)
+        result = await raise_to(app, client, {"CH1": {"volts": 4}})
+        assert result.is_error and not sim.master
+        assert sim.channels["CH1"].vlimit == 4
+        assert targets(await supply_notices(client)) == ["4 V"]
+
+
+async def test_a_queued_stop_keeps_each_channels_reason_and_one_target(bench, session):
+    async with bench() as (app, sim, _, client):
+        for name in ("CH1", "CH2"):
+            sim.panel_enable(name, True)
+        sim.panel_press_output()
+        result, off, held = await stop_after_command(
+            app,
+            sim,
+            session,
+            "supply_output_off",
+            "output.state?",
+            4,
+            lambda: lower(client, {"CH1": {"volts": 3}, "CH2": {"volts": 5}}),
+        )
+        assert not result.is_error and not off.is_error and not sim.live()
+        assert optional_before_off(sim, held) == []
+        lines = result.structured_content["notices"]
+        [op] = app.journal.operations()
+        assert op["outcome_detail"]["notices"] == lines
+        assert targets(lines) == ["3 V"] and targets(lines, "CH2") == ["5 V"]
+        for name in ("CH1", "CH2"):
+            assert any(n.startswith(f"{name} is on:") for n in lines)
+        standing = await supply_notices(client)
+        assert targets(standing) == ["3 V"] and targets(standing, "CH2") == ["5 V"]
+        assert not any("is on:" in n for n in standing)
+
+
+@pytest.mark.parametrize("call", ["supply_status", "supply_output_on"])
+async def test_track_read_retires_series_even_on_a_refusal(bench, session, call):
+    async with pending(bench, session, "write-skip") as (_, sim, _, client):
+        sim.panel_combine("TRACK")
+        mark = len(sim.received)
+        reading = call == "supply_status"
+        result = await client.call_tool(call, {} if reading else ON)
+        assert result.is_error != reading and not sim.master
+        assert "INSTRUMENT:COMBINE?" in sim.received[mark:]
+        lines = await supply_notices(client)
+        assert targets(lines) == ["3 V"]
+        assert not any("Series" in n for n in lines)
