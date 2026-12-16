@@ -1163,6 +1163,15 @@ class Oracle:
                     return True
         return False
 
+    @staticmethod
+    def _owner(observed: Observed, seq: int) -> CapCall | None:
+        """Helper completion order cannot hide the enclosing submission."""
+        return min(
+            (call for call in observed.cap_calls if call.contains(seq)),
+            key=lambda call: (call.kind != "lower", call.start),
+            default=None,
+        )
+
     def _waiting_send(
         self, name: str, sent: Sent, observed: Observed, problems: list[str]
     ) -> None:
@@ -1170,7 +1179,7 @@ class Oracle:
         where = f"send #{sent.seq} {sent.text!r}"
         if self.shadow.live(name):
             problems.append(f"{where}: wrote a waiting cap on live {name}")
-        call = next((c for c in observed.cap_calls if c.contains(sent.seq)), None)
+        call = self._owner(observed, sent.seq)
         install = next(
             (
                 i
@@ -1707,11 +1716,13 @@ class Oracle:
     ) -> None:
         """Judge the entire lower sequence, even its pre-intent portion."""
         renames = {r.op_id: r.seq for r in observed.renames}
-        intents = [
+        marks = [
             (observed.marks[o["op_id"]].seq, o["op_id"])
             for o in ops
-            if _a_lower(o) and o["op_id"] in observed.marks
+            if o["op_id"] in observed.marks
         ]
+        lower_ids = {o["op_id"] for o in ops if _a_lower(o)}
+        intents = [pair for pair in marks if pair[1] in lower_ids]
         for sent in observed.sends:
             if sent.text.partition(" ")[0] not in (
                 "VOLTAGE:LIMIT",
@@ -1719,7 +1730,20 @@ class Oracle:
             ):
                 continue
             where = f"send #{sent.seq} {sent.text!r}"
-            call = next((c for c in observed.cap_calls if c.contains(sent.seq)), None)
+            call = self._owner(observed, sent.seq)
+            # Retain the intent-to-next-intent check even when a call
+            # boundary is missing or misleading after a failed rename.
+            preceding = max(
+                (pair for pair in marks if pair[0] < sent.seq), default=None
+            )
+            if (
+                preceding
+                and preceding[1] in lower_ids
+                and sent.seq <= renames.get(preceding[1], sent.seq)
+            ):
+                problems.append(
+                    f"{where}: a cap written for {preceding[1]} before its bench file was renamed"
+                )
             if call is not None and call.kind in ("connect", "output_on"):
                 continue
             if call is not None and call.kind == "lower":
@@ -1738,7 +1762,7 @@ class Oracle:
             seq, op_id = max((i for i in owned if i[0] <= sent.seq), default=min(owned))
             if sent.seq <= seq:
                 problems.append(f"{where}: a cap written for {op_id} before its intent")
-            if sent.seq <= renames.get(op_id, sent.seq):
+            if (seq, op_id) != preceding and sent.seq <= renames.get(op_id, sent.seq):
                 problems.append(
                     f"{where}: a cap written for {op_id} before its bench file was renamed"
                 )
