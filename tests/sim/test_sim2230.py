@@ -1776,6 +1776,10 @@ def test_stall_after_blocks_the_next_message(monkeypatch):
     assert sim.received == ["SYSTEM:REMOTE", "OUTPUT ON", "OUTPUT?", "OUTPUT?"]
 
 
+class ProcessDied(Exception):
+    """Stop the simulated driver where the process would die."""
+
+
 def test_kill_after_writes_the_state_then_kills(tmp_path, monkeypatch):
     # Brief: after a message starting with kill_after, the sim writes its state and
     # sends its own process SIGKILL (Task 25).
@@ -1784,12 +1788,14 @@ def test_kill_after_writes_the_state_then_kills(tmp_path, monkeypatch):
 
     def kill(pid, sig):
         kills.append((pid, sig, json.loads(state.read_text())["received"]))
+        raise ProcessDied
 
     monkeypatch.setattr(keithley2230.os, "kill", kill)
     sim = Sim2230(state_file=state, kill_after="OUTPUT ON")
     sim.handle(b"SYSTEM:REMOTE\n")
     assert kills == []
-    sim.handle(b"OUTPUT ON\n")
+    with pytest.raises(ProcessDied):
+        sim.handle(b"OUTPUT ON\n")
     assert kills == [(os.getpid(), signal.SIGKILL, ["SYSTEM:REMOTE", "OUTPUT ON"])]
 
 
@@ -1813,11 +1819,42 @@ def test_kill_after_excludes_a_concurrent_readback(tmp_path, monkeypatch):
         with ThreadPoolExecutor(max_workers=1) as reader:
             reader.submit(try_readback).result()
         at_crash.append(json.loads(state.read_text())["received"])
+        raise ProcessDied
 
     monkeypatch.setattr(keithley2230.os, "kill", kill)
     sim.handle(b"SYSTEM:REMOTE\n")
-    sim.handle(b"OUTPUT ON\n")
+    with pytest.raises(ProcessDied):
+        sim.handle(b"OUTPUT ON\n")
     assert at_crash == [["SYSTEM:REMOTE", "OUTPUT ON"]]
+
+
+def test_kill_after_blocks_readback_if_kill_returns(tmp_path, monkeypatch):
+    state = tmp_path / "sim.json"
+    sim = Sim2230(state_file=state, kill_after="OUTPUT ON")
+    calls = []
+
+    def kill(pid, sig):
+        calls.append("kill")
+
+    def pause():
+        # A different thread must still be excluded while SIGKILL is pending.
+        with ThreadPoolExecutor(max_workers=1) as reader:
+            assert not reader.submit(sim._lock.acquire, False).result()
+        calls.append("pause")
+        if calls.count("pause") == 2:
+            raise ProcessDied  # The first wake-up must not resume the driver.
+
+    monkeypatch.setattr(keithley2230.os, "kill", kill)
+    monkeypatch.setattr(keithley2230.signal, "pause", pause)
+    sim.handle(b"SYSTEM:REMOTE\n")
+    try:
+        sim.handle(b"OUTPUT ON\n")
+        sim.handle(b"OUTPUT?\n")
+    except ProcessDied:
+        pass
+    assert json.loads(state.read_text())["received"] == ["SYSTEM:REMOTE", "OUTPUT ON"]
+    assert sim.received == ["SYSTEM:REMOTE", "OUTPUT ON"]
+    assert calls == ["kill", "pause", "pause"]
 
 
 # --- Power and persistence ---------------------------------------------------------

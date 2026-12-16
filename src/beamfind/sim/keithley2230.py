@@ -1229,6 +1229,9 @@ class Sim2230(SimDevice):
             if self.kill_after is not None and parsed.matches(self.kill_after):
                 # Crash holding the lock so no readback can change the saved state.
                 os.kill(os.getpid(), signal.SIGKILL)
+                # On macOS kill can return before the process dies.
+                while True:
+                    signal.pause()
             if self.stall_after is not None and parsed.matches(self.stall_after):
                 self._stall_next = True
 
