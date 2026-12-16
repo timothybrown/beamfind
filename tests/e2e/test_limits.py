@@ -24,6 +24,7 @@ from beamfind.benchfile import HISTORY_FOLDER
 
 from .conftest import Bridges, assert_no_token, sim_state
 from .test_restart import (
+    ENERGY,
     MODES,
     TEST_S,
     idle,
@@ -74,6 +75,12 @@ INTERRUPTED = (
 # CH1 lowered from 5.5 V to 5.0 V: a setting between the two, and its refusal.
 BETWEEN = {"channels": {"CH1": {"volts": 5.25}}}
 ABOVE_LOWERED = "above its limit, 5.0 V"
+UNDER = {"channels": {"CH1": {"volts": 4.5}}}  # under it: accepted
+# The command headers, after an optional SOURce:, that set a setpoint, an output,
+# a timer or a cap.
+SETTING_HEADERS = ("VOLT", "CURR", "APPL", "OUTP", "CHAN")
+# CH3's cap as a successful lower must report it.
+LOWERED_CAP = {"vlimit": 3.0, "on": True, "managed": True}
 
 
 def interrupted(result) -> None:
@@ -90,21 +97,29 @@ async def quiet(client) -> None:
 def outputs_agree(replies: list[str]) -> None:
     """In every bench_status the test received, each output is as its snapshot
     read it, and with no snapshot no output is shown off: unknown is never
-    reported as off, in any report a person might read."""
+    reported as off, in any report a person might read. That holds for the
+    structured result and for the text sent beside it, each checked against
+    the same snapshot."""
     checked = 0
     for raw in replies:
         result = json.loads(raw)
         content = result.get("structured_content") or {}
-        for unit in content.get("units") or []:
-            if "outputs" not in unit:
-                continue
+        units = [u for u in content.get("units") or [] if "outputs" in u]
+        if not units:
+            continue
+        [block] = result["content"]
+        shown = {u["name"]: u["outputs"] for u in json.loads(block["text"])["units"]}
+        for unit in units:
             checked += 1
+            in_text = shown[unit["name"]]
             snapshot = unit.get("snapshot")
             if snapshot:
                 read_as = {ch: c["live"] for ch, c in snapshot["channels"].items()}
                 assert unit["outputs"] == read_as, unit
+                assert in_text == read_as, (in_text, unit)
             else:
                 assert "off" not in unit["outputs"].values(), unit
+                assert "off" not in in_text.values(), (in_text, unit)
     assert checked, "no bench_status report was checked"
 
 
@@ -148,15 +163,68 @@ def outputs_as_read(unit: dict) -> None:
     assert unit["outputs"] == read_as
 
 
+def writes_setting(command: str) -> bool:
+    """Whether a command the simulator received sets anything that delivers
+    energy or caps it: a setpoint, an APPLy, an output, a timer or a cap."""
+    for part in command.split(";"):
+        words = part.split(maxsplit=1)
+        if not words or "?" in words[0]:
+            continue
+        header = words[0].upper().lstrip(":")
+        for prefix in ("SOURCE:", "SOUR:"):
+            header = header.removeprefix(prefix)
+        if header.startswith(SETTING_HEADERS):
+            return True
+    return False
+
+
+def server_setting_writes(sim_dir: Path, since: tuple[int, int]) -> tuple[list, list]:
+    """The server's changes to anything that delivers energy or caps it since
+    ``since``, and every command it sent since then that sets one. A write that
+    is rolled back shows in both, though the value ends where it was."""
+    held = sim_state(sim_dir)
+    changes = [
+        (t["channel"], t["field"], t["old"], t["new"])
+        for t in held["transitions"][since[0] :]
+        if t["origin"] == "server" and t["field"] in (*ENERGY, *CAP_FIELDS)
+    ]
+    sent = [c for c in held["received"][since[1] :] if writes_setting(c)]
+    return changes, sent
+
+
 async def refused_above_lowered(client, sim_dir: Path) -> None:
     """A CH1 setting between the old 5.5 V and the lowered 5.0 V is refused for
-    the 5.0 V limit, and CH1's setpoint is left as it was."""
+    the 5.0 V limit, and CH1's setpoint is left as it was: nothing was written,
+    not even a write rolled back before the refusal. The control: a setting under
+    the limit is accepted, and the same check sees its write."""
     await quiet(client)
     before = sim_state(sim_dir)["channels"]["CH1"]["volts"]
+    since = mark(sim_dir)
     result = await client.call_tool("supply_configure", BETWEEN)
     assert result.is_error and ABOVE_LOWERED in text(result), text(result)
     await quiet(client)
     assert sim_state(sim_dir)["channels"]["CH1"]["volts"] == before
+    assert server_setting_writes(sim_dir, since) == ([], [])
+
+    since = mark(sim_dir)
+    await ok(client, "supply_configure", UNDER)
+    await quiet(client)
+    assert sim_state(sim_dir)["channels"]["CH1"]["volts"] == 4.5
+    changes, sent = server_setting_writes(sim_dir, since)
+    assert changes == [("CH1", "volts", before, 4.5)], changes
+    assert sent and all("VOLT" in c.upper() for c in sent), sent
+
+
+def lower_confirmed(state: Path, lowered: dict, ch1_cap: tuple[float, bool]) -> None:
+    """The successful lower's own result, and its done outcome in the journal,
+    report CH3's cap at 3.0 V, on and managed: installed before the reply, not
+    later. The control: CH1, with no managed cap, reports the cap it had, not
+    managed."""
+    ch1 = {"vlimit": ch1_cap[0], "on": ch1_cap[1], "managed": False}
+    assert lowered["caps"] == {"CH1": ch1, "CH3": LOWERED_CAP}, lowered["caps"]
+    outcome = ops(state)[1][lowered["op_id"]]
+    assert outcome["status"] == "done"
+    assert outcome["detail"]["caps"] == {"CH1": ch1, "CH3": LOWERED_CAP}, outcome
 
 
 def by_hand(notices: list[str]) -> list[str]:
@@ -191,10 +259,12 @@ async def test_lower_survives_a_kill(
         async with bridges.client(mode) as client:
             await started(client)
             assert cap(sim_dir, "CH3") == (3.6, True)  # installed at connect
+            ch1_cap = cap(sim_dir, "CH1")
 
             lowered = await ok(client, "supply_limits_lower", LOWER)
             assert lowered["after"] == {"CH1": LOWERED["CH1"], "CH3": LOWERED["CH3"]}
             await quiet(client)
+            lower_confirmed(state, lowered, ch1_cap)
             assert cap(sim_dir, "CH3") == (3.0, True)  # CH3 is off: tightened now
             assert file_limits(first.bench) == LOWERED
             me = session_of(state, lowered["op_id"])
@@ -250,6 +320,7 @@ async def test_kill_before_the_rename_replays_nothing(
         async with bridges.client(mode) as client:
             await started(client)
             assert cap(sim_dir, "CH3") == (3.6, True)
+            ch1_cap = cap(sim_dir, "CH1")
 
             died = await client.call_tool("supply_limits_lower", LOWER)
             interrupted(died)
@@ -288,6 +359,7 @@ async def test_kill_before_the_rename_replays_nothing(
             assert again["op_id"] != intent["op_id"]
             assert file_limits(second.bench) == LOWERED
             await quiet(client)
+            lower_confirmed(state, again, ch1_cap)
             assert cap(sim_dir, "CH3") == (3.0, True)
             final = await status(client)
 
@@ -471,9 +543,11 @@ async def test_stale_editor_save_noticed(
         original = old.bench.read_bytes()
         async with bridges.client(mode) as client:
             await started(client)
+            ch1_cap = cap(sim_dir, "CH1")
             lowered = await ok(client, "supply_limits_lower", LOWER)
             assert file_limits(old.bench) == LOWERED
             await quiet(client)
+            lower_confirmed(state, lowered, ch1_cap)
             assert cap(sim_dir, "CH3") == (3.0, True)
             me = session_of(state, lowered["op_id"])
 
@@ -509,3 +583,40 @@ async def test_stale_editor_save_noticed(
     assert server_cap_writes(sim_dir, since) == ([], [])
     outputs_agree(replies)
     assert_no_token(tmp_path, {me}, replies)
+
+
+def status_reply(live: dict | None, structured: dict, shown: dict) -> str:
+    """A bench_status reply as ``replies`` records it: the snapshot's verdicts
+    (or no snapshot), the structured outputs and the outputs in the text."""
+    snapshot = live and {"channels": {ch: {"live": v} for ch, v in live.items()}}
+    unit = {"name": "supply", "outputs": structured, "snapshot": snapshot}
+    text_unit = {"name": "supply", "outputs": shown}
+    return json.dumps(
+        {
+            "content": [{"type": "text", "text": json.dumps({"units": [text_unit]})}],
+            "structured_content": {"units": [unit]},
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("live", "structured", "shown", "agrees"),
+    [
+        ({"CH2": "unknown"}, {"CH2": "unknown"}, {"CH2": "unknown"}, True),
+        ({"CH2": "off"}, {"CH2": "off"}, {"CH2": "off"}, True),  # a real off
+        ({"CH2": "unknown"}, {"CH2": "unknown"}, {"CH2": "off"}, False),  # in text
+        ({"CH2": "unknown"}, {"CH2": "off"}, {"CH2": "unknown"}, False),
+        (None, {"CH2": "unknown"}, {"CH2": "unknown"}, True),
+        (None, {"CH2": "unknown"}, {"CH2": "off"}, False),  # no snapshot, text
+        (None, {"CH2": "off"}, {"CH2": "unknown"}, False),
+    ],
+)
+async def test_outputs_agree_reads_the_text_too(live, structured, shown, agrees):
+    """The control for the report check: a text or a structured result that
+    shows an unknown output as off is still rejected, and a real off passes."""
+    replies = [status_reply(live, structured, shown)]
+    if agrees:
+        outputs_agree(replies)
+    else:
+        with pytest.raises(AssertionError):
+            outputs_agree(replies)

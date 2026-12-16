@@ -1446,6 +1446,9 @@ async def opened_through_discovery(driver: Keithley2230, journal_dir: Path):
         (None, True, True, "unknown"),  # missing
         (True, None, True, "unknown"),
         (True, True, None, "unknown"),
+        # The output unread with the master off: the master alone never says off.
+        (False, True, None, "unknown"),
+        (False, False, None, "unknown"),
         (False, True, True, "unknown"),  # live with the master off: contradictory
         (True, True, False, "off"),  # bench 2026-12-11 17:50Z: timed out
         (True, False, True, "unknown"),
