@@ -392,3 +392,65 @@ async def test_a_single_is_not_confirmed_as_continuous_run(bench):
         result = await configure(client, run=True)
         assert result["stop_after"] == {"requested": "runstop", "accepted": "sequence"}
         assert any("continuous" in note for note in result["notes"])
+
+
+@pytest.mark.parametrize(
+    "channel",
+    [
+        # The wire scale is exactly 0.2 even though the float is slightly larger.
+        {"probe_ratio": 1, "volts_per_div": 0.8 - 0.6, "offset_v": 2},
+        # The requested boundary is 0.56 even though 0.2 * 2.8 rounds down.
+        {"probe_ratio": 2.8, "volts_per_div": 0.56, "offset_v": -3},
+        # The gain rounds up, so the rendered offset exceeds the limit.
+        {"probe_ratio": 1.7, "volts_per_div": 0.1, "offset_v": 1.7},
+        {"probe_ratio": 1.7, "offset_v": -42.5},
+        # The rendered offset rounds up past the reciprocal of the wire gain.
+        {"probe_ratio": 1.2345679, "volts_per_div": 0.1, "offset_v": 1.2345679},
+        # Rounding the gain down brings the scale into the lower band.
+        {"probe_ratio": 0.99999999, "volts_per_div": 0.2, "offset_v": 2},
+    ],
+)
+async def test_offset_boundaries_precede_io(bench, channel):
+    async with bench() as (client, _, tap, *_rest):
+        tap.received.clear()
+        text = await refused(client, channels={"CH1": channel})
+        assert "CH1" in text and "offset" in text
+        assert tap.received == []
+
+
+async def test_offset_at_exact_upper_limit_is_allowed(bench):
+    async with bench() as (client, _, tap, *_rest):
+        # 25 * 1.013 rounds down as a binary float. The scope's gain
+        # read-back here matches the wire and permits exactly 25.325 V.
+        tap.rewrite = lambda w: (
+            (lambda _: b"9.871668E-1\n") if w == "CH1:PRObe:GAIN?" else None
+        )
+        result = await configure(
+            client,
+            channels={
+                "CH1": {
+                    "probe_ratio": 1.013,
+                    "volts_per_div": 0.5,
+                    "offset_v": 25.325,
+                }
+            },
+        )
+        assert result["channels"]["CH1"]["offset_v"]["accepted"] == 25.325
+
+
+@pytest.mark.parametrize(
+    "change,gain,scale",
+    [
+        ({"volts_per_div": 0.8 - 0.6, "offset_v": 2}, 1, 1),
+        ({"probe_ratio": 2.8, "offset_v": 3}, 1, 0.56),
+        ({"offset_v": 1.69999998}, 0.5882353, 0.1),
+    ],
+)
+async def test_live_offset_checks_before_earlier_channels(bench, change, gain, scale):
+    async with bench() as (client, sim, tap, *_rest):
+        sim.channels["CH2"].gain = gain
+        sim.channels["CH2"].scale = scale
+        tap.received.clear()
+        text = await refused(client, channels={"CH1": {"enabled": True}, "CH2": change})
+        assert "offset" in text
+        assert not settings(tap.received) and "SET?" not in tap.received

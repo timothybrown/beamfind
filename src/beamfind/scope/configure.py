@@ -2,6 +2,7 @@
 
 import dataclasses
 import math
+from fractions import Fraction
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import (
@@ -13,11 +14,12 @@ from pydantic import (
     field_validator,
 )
 
-from beamfind.catalog.scpi import quantize_nr3
+from beamfind.catalog.scpi import quantize_nr3, render_nr3
 from beamfind.instruments.base import ToolError, ToolInput, ToolResult
 from beamfind.scope.types import (
     AcquisitionChange,
     ChannelChange,
+    ChannelSettings,
     TimebaseChange,
     TriggerChange,
 )
@@ -112,30 +114,79 @@ def _settings(asked: dict, read) -> dict[str, Setting]:
     return {name: _setting(value, getattr(read, name)) for name, value in asked.items()}
 
 
-def _offset(
-    driver: ScopeDriver, ch: str, volts: float, scale: float | None, ratio: float | None
+def _offset_limit(
+    driver: ScopeDriver,
+    ch: str,
+    volts: Fraction,
+    scale: Fraction | None,
+    ratio: Fraction,
+    *,
+    rendered: bool,
 ) -> None:
-    """Both the divisions and the offset are at the tip. With only a ratio
-    we can still reject offsets beyond every band (Tek Prog 2-102)."""
-    unit = driver.unit.name
+    """Compare at the scope input, where the family's ranges are specified
+    (Tek Prog 2-102). Before reading a missing scale only the largest limit
+    can rule out an offset."""
     ranges = driver.capabilities.offset_ranges
-    if ratio is None:
-        raise ToolError(
-            f"couldn't read {ch}'s probe ratio to check its offset", unit=unit
-        )
     if scale is None:
-        raise ToolError(f"couldn't read {ch}'s scale to check its offset", unit=unit)
-    for top, limit in ranges:
-        if scale <= top * ratio:
-            if abs(volts) > limit * ratio:
-                raise ToolError(
-                    f"{ch}'s offset {volts} V exceeds ±{limit * ratio} V at"
-                    f" {scale} V/div with a {ratio}× probe",
-                    unit=unit,
-                )
-            return
-    raise ToolError(
-        f"no offset range for {ch} at {scale} V/div and {ratio}×", unit=unit
+        limit = max(limit for _, limit in ranges)
+    else:
+        for top, limit in ranges:
+            if math.isinf(top) or scale <= Fraction(str(top)) * ratio:
+                break
+        else:
+            raise ToolError(
+                f"no offset range for {ch} at {scale} V/div and {ratio}×",
+                unit=driver.unit.name,
+            )
+    if abs(volts) > Fraction(str(limit)) * ratio:
+        which = "rendered" if rendered else "requested"
+        raise ToolError(
+            f"{ch}'s {which} offset exceeds the {limit} V limit at the scope input"
+            f" with a probe ratio of {ratio:.10g}",
+            unit=driver.unit.name,
+        )
+
+
+def _offset(
+    driver: ScopeDriver,
+    ch: str,
+    change: ChannelIn | ChannelChange,
+    current: ChannelSettings | None = None,
+) -> None:
+    """Check both the decimal request and the exact numbers on the wire.
+    The gain is rounded *after* inversion (Tek Prog 2-105). Don't render
+    readings again, including when rechecking the basis after a write."""
+    volts = change.offset_v
+    if volts is None:
+        return
+    ratio = change.probe_ratio
+    scale = change.volts_per_div
+    if current is not None:
+        ratio = ratio or current.probe_ratio
+        scale = scale or current.volts_per_div
+        if ratio is None or scale is None:
+            missing = "probe ratio" if ratio is None else "scale"
+            raise ToolError(
+                f"couldn't read {ch}'s {missing} to check its offset",
+                unit=driver.unit.name,
+            )
+    if ratio is None:
+        return  # Needs a live probe reading.
+    exact_ratio = Fraction(str(ratio))
+    exact_scale = None if scale is None else Fraction(str(scale))
+    _offset_limit(
+        driver, ch, Fraction(str(volts)), exact_scale, exact_ratio, rendered=False
+    )
+
+    if change.probe_ratio is not None:
+        if driver.capabilities.probe_convention == "gain":
+            exact_ratio = 1 / Fraction(render_nr3(1 / ratio))
+        else:
+            exact_ratio = Fraction(render_nr3(ratio))
+    if change.volts_per_div is not None:
+        exact_scale = Fraction(render_nr3(change.volts_per_div))
+    _offset_limit(
+        driver, ch, Fraction(render_nr3(volts)), exact_scale, exact_ratio, rendered=True
     )
 
 
@@ -191,14 +242,7 @@ def check_request(
             raise ToolError(
                 f"{ch}'s probe ratio is too small to send as a gain", unit=unit
             )
-        offset = change.offset_v
-        if offset is not None:
-            if change.volts_per_div is not None:
-                _offset(driver, ch, offset, change.volts_per_div, ratio)
-            elif abs(offset) > max(limit for _, limit in caps.offset_ranges) * ratio:
-                raise ToolError(
-                    f"{ch}'s offset exceeds every range for a {ratio}× probe", unit=unit
-                )
+        _offset(driver, ch, change)
 
 
 def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) -> None:
@@ -208,14 +252,7 @@ def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) ->
         if ratio is not None:
             driver.require_probe_ratio(ctx, ch)
         if change.offset_v is not None and (ratio is None or scale is None):
-            current = driver.channel_get(ctx, ch)
-            _offset(
-                driver,
-                ch,
-                change.offset_v,
-                scale or current.volts_per_div,
-                ratio or current.probe_ratio,
-            )
+            _offset(driver, ch, change, driver.channel_get(ctx, ch))
     if args.trigger.level_v is not None and args.trigger.source is None:
         driver.level_channel(ctx)
 
@@ -240,8 +277,8 @@ def apply_changes(
                 volts_per_div=change.volts_per_div, probe_ratio=change.probe_ratio
             )
             read = driver.channel_set(ctx, ch, basis)
-            _offset(driver, ch, change.offset_v, read.volts_per_div, read.probe_ratio)
             change = dataclasses.replace(change, volts_per_div=None, probe_ratio=None)
+            _offset(driver, ch, change, read)
         result.channels[ch] = _settings(asked, driver.channel_set(ctx, ch, change))
 
     if timebase := args.timebase.model_dump(exclude_none=True):
