@@ -9,7 +9,12 @@ from beamfind import daemon
 from beamfind.config import load_bench
 from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
-from tests.instruments.test_supply_limits_raise import raise_to, with_a_turn_off_waiting
+from tests.instruments.test_supply_limits_raise import (
+    optional_before_off,
+    raise_to,
+    stop_after_command,
+    with_a_turn_off_waiting,
+)
 from tests.test_server import connected, running, settle, text, wait_for
 
 pytestmark = pytest.mark.anyio
@@ -384,4 +389,101 @@ async def test_renamed_policy_manages_a_new_cap_while_frozen(
         sim.panel_select("CH1")
         sim.panel_set_vlimit("CH1", 6, True)
         assert not (await client.call_tool("supply_status", {})).is_error
+        assert targets(await supply_notices(client)) == ["5 V"]
+
+
+@pytest.mark.parametrize("change", ["raise", "lower"])
+async def test_an_unsent_command_cannot_invalidate_a_fresh_pair(bench, session, change):
+    async with bench(volts=3) as (app, sim, _, client):
+        if change == "raise":
+            # The follow reads the old, tighter cap under the new policy, then
+            # checks CH1 off just before it would replace the cap.
+            count = len(sim.channels) + 1
+            expected = 3
+
+            async def write():
+                return await raise_to(app, client, {"CH1": {"volts": 4}})
+        else:
+            # The lower verifies the install. Stop before its extra cap read.
+            count = 4
+            expected = 2
+
+            async def write():
+                return await lower(client, {"CH1": {"volts": 2}})
+
+        mark = len(sim.sent)
+        result, stopped, held = await stop_after_command(
+            app, sim, session, "supply_output_off", "channel.output?", count, write
+        )
+        assert not result.is_error and not stopped.is_error, (
+            text(result),
+            text(stopped),
+        )
+        assert optional_before_off(sim, held) == [] and not sim.master
+        wire = [s.text for s in sim.sent[mark:held] if s.channel == "CH1"]
+        assert "VOLTAGE:LIMIT:STATE?" in wire
+        if change == "raise":
+            assert not any(s.startswith("VOLTAGE:LIMIT ") for s in wire)
+        else:
+            assert wire[wire.index("VOLTAGE:LIMIT 2") :][:4] == [
+                "VOLTAGE:LIMIT 2",
+                "VOLTAGE:LIMIT?",
+                "OUTPUT?",
+                "OUTPUT:ENABLE?",
+            ]
+            assert (
+                "VOLTAGE:LIMIT:STATE?" in wire[wire.index("VOLTAGE:LIMIT:STATE ON") :]
+            )
+        ch = sim.channels["CH1"]
+        assert (ch.vlimit, ch.vlimit_on) == (expected, True)
+        assert targets(await supply_notices(client)) == []
+
+
+async def test_frozen_drop_withdraws_a_target_without_any_follow(bench):
+    def fail(*args):
+        raise OSError("after rename")
+
+    async with bench(on_rename=fail) as (app, sim, path, client):
+        sim.panel_set_vlimit("CH1", 6, True)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert targets(await supply_notices(client)) == ["5 V"]
+        result = await raise_to(app, client, {"CH1": {"supply_volts_cap": False}})
+        assert result.is_error and app.frozen_reason
+        assert not load_bench(path).units["supply"].limits["CH1"]["supply_volts_cap"]
+        assert app.drivers["supply"]._managed("CH1")
+        assert not targets(await supply_notices(client))
+
+
+async def test_zero_target_survives_an_unrelated_missing_reading(bench):
+    async with bench() as (_, sim, _, client):
+        sim.panel_set("CH1", volts=0)
+        assert not (await lower(client, {"CH1": {"volts": 0}})).is_error
+        sim.panel_set_vlimit("CH1", 0, False)
+        sim.panel_set_vlimit("CH2", 1, False)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        lines = await supply_notices(client)
+        assert targets(lines) == ["0 V"] and targets(lines, "CH2") == ["30 V"]
+        sim.panel_set_vlimit("CH1", 0, True)
+        sim.garble_next("OUTPUT:TIMER?")
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        assert status.structured_content["channels"]["CH1"]["timer_on"] is None
+        lines = await supply_notices(client)
+        assert not targets(lines) and targets(lines, "CH2") == ["30 V"]
+
+
+async def test_another_units_freeze_cannot_publish_an_unwritten_target(
+    bench, monkeypatch
+):
+    async with bench() as (app, sim, path, client):
+        sim.panel_set_vlimit("CH1", 7, True)
+
+        def freeze_before_rename(*args):
+            app._freeze(OSError("another unit froze the service"))
+            raise OSError("this edit did not reach rename")
+
+        monkeypatch.setattr(app, "commit_bench", freeze_before_rename)
+        result = await raise_to(app, client, {"CH1": {"volts": 6}})
+        assert result.is_error and app.frozen_reason
+        assert load_bench(path).units["supply"].limits["CH1"]["volts"] == 5
         assert targets(await supply_notices(client)) == ["5 V"]

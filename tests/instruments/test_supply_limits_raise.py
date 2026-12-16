@@ -1052,6 +1052,12 @@ async def test_a_waiting_turn_off_stops_a_raise_at_its_next_command(
         followed = op["outcome_detail"]["followed"][capped]
         notices = " ".join(data["notices"])
         assert "a turn-off was waiting" in notices, notices
+        # Only a write started but not read back can invalidate the tighter
+        # active cap the follow just read under the new policy.
+        pending = stop in ("value-sent", "value-read", "state-sent")
+        target = f". The target for {capped} is 5 V"
+        standing = app.workers["supply"].state.notices
+        assert sum(n.endswith(target) for n in standing) == int(pending), standing
         if stop == "reading":
             assert (followed, cap(sim, capped)) == ("deferred", (3.6, True))
             assert f"{capped}'s cap wasn't moved" in notices, notices

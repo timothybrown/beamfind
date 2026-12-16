@@ -664,14 +664,15 @@ class SupplyLimitsTools:
                     unit, replace(candidate, check_cancelled=ctx.check_cancelled), op_id
                 )
             except RenamedButUnfinished as e:
-                return self._raise_unfinished(
-                    ctx, app, outcome, e, notes, candidate, affected
-                )
+                self._unfinished_unit = candidate.config.units[unit]
+                self._changed_cap_targets(ctx, affected)
+                return self._raise_unfinished(ctx, app, outcome, e, notes)
             except (BenchFileChanged, BenchFileRefused, OSError, ToolError) as e:
                 if app.frozen_reason != frozen:
-                    return self._raise_unfinished(
-                        ctx, app, outcome, e, notes, candidate, affected
-                    )
+                    # A freeze alone need not be this unit's rename.
+                    if ctx.frozen_limit_units is not None:
+                        self._changed_cap_targets(ctx, affected)
+                    return self._raise_unfinished(ctx, app, outcome, e, notes)
                 outcome["reason"] = str(e)
                 ctx.set_outcome("failed", outcome)
                 return _Raised(None, ToolError(f"{e}; {RAISE_UNCHANGED}"), notes)
@@ -735,13 +736,9 @@ class SupplyLimitsTools:
         outcome: dict,
         e: BaseException,
         notes: list[str],
-        candidate: Candidate,
-        affected: list[str],
     ) -> _Raised:
         """The file was renamed but the service is frozen, perhaps still holding the
         old limits: no cap is moved, so each stays within the old limits."""
-        self._unfinished_unit = candidate.config.units[self.unit.name]
-        self._changed_cap_targets(ctx, affected)
         outcome["file"] = "renamed"
         outcome["reason"] = str(e)
         ctx.set_outcome("unknown", outcome)
@@ -837,7 +834,7 @@ class SupplyLimitsTools:
             try:
                 with ctx.optional_io(sent):
                     followed, notice, why = self._follow_raised_cap(
-                        ctx, name, before[name], after[name]
+                        ctx, name, before[name], after[name], sent=sent
                     )
             except TurnOffFirst:
                 # It stopped before its next command: say what that left.
