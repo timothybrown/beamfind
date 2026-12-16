@@ -666,6 +666,9 @@ class Observed:
     memory_limits: Mapping[str, Policy] | None = None
     cap_calls: Sequence[CapCall] = ()
     installs: Sequence[Install] = ()
+    cap_read_off: Mapping[int, str] = field(
+        default_factory=dict
+    )  # cap send seq → channel
     publication_failed: Boundary | None = None
     active_grants: Sequence[dict] = ()  # the arming service's snapshot, all sessions
 
@@ -953,6 +956,7 @@ class Oracle:
         events.extend(e for e in (startup, failure) if e is not None)
         events.sort(key=lambda e: (e.seq, e is failure), reverse=True)
         self._last_send = self._clamp = None
+        self._cap_read_off = observed.cap_read_off
         # Rule 14: each new USB connection, by the transition count when it began.
         connections = list(observed.connections[self.connections_seen :])
         self.connections_seen += len(connections)
@@ -1267,19 +1271,23 @@ class Oracle:
         if (
             self.lagging
             and t.origin == "server"
-            and t.field == "vlimit_on"
-            and not t.old
-            and t.new
+            and t.field in ("vlimit_on", "vlimit")
+            and _tightens(t)
             and self._last_send is not None
+            and self._matches_cap_send(index, channel, t)
         ):
-            at, sent = self._last_send
-            limit = shadow.channels[channel]["vlimit"]
+            _, sent = self._last_send
+            state = shadow.channels[channel]
+            enabling = t.field == "vlimit_on"
+            limit = state["vlimit"] if enabling else t.new
             if (
-                at == index
-                and sent.channel == channel
-                and sent.remote
-                and not sent.discarded
-                and sent.text in ("VOLTAGE:LIMIT:STATE ON", "VOLTAGE:LIMIT:STATE 1")
+                (
+                    enabling
+                    or (
+                        state["vlimit_on"]
+                        and self._cap_read_off.get(sent.seq) == channel
+                    )
+                )
                 and self._managed(channel)
                 and not shadow.live(channel)
                 and limit <= self.bound(channel, "volts")

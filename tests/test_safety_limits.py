@@ -105,6 +105,27 @@ def test_unread_off(bench, monkeypatch):
     t.fails(p._verdict(b), "without reading")
 
 
+def test_active_clamp(bench, monkeypatch):
+    b = bench
+
+    def refuse(unit):
+        raise RuntimeError("swap")
+
+    monkeypatch.setattr(b.app.drivers[p.UNIT], "replace_unit", refuse)
+    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
+    b._end_step()
+    b.panel_cap("CH2", 0.3, True)
+    b._end_step()
+    b.panel_set("CH2", 0.25, None)
+    b._end_step()
+    assert b.sim.channels["CH2"].volts > 6
+    b.replug("supply_status")
+    assert b.sim.channels["CH2"].volts == 6
+    assert not any(s.text.startswith("VOLTAGE ") for s in b.sim.sent[b.sends_seen :])
+    errors = p._verdict(b)
+    assert not errors, errors
+
+
 def test_rearm_small(bench, monkeypatch):
     b = bench
     args = b._arm_args()
@@ -298,3 +319,50 @@ def test_off_needs_this_calls_channel_reading(bench, monkeypatch):
     errors = p._verdict(b)
     t.fails(errors, "CH1 off without reading")
     assert not any("CH2 off without reading" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "clamp",
+        "wrong channel",
+        "wrong voltage",
+        "separate command",
+        "live",
+        "raises",
+        "unread",
+        "local",
+        "looser cap",
+    ],
+)
+def test_value_clamp(case):
+    s = t.Transcript(master=case == "live", CH2={"enabled": True})
+    t._stale(s)
+    s.set("panel", "CH2", "volts", 2 if case == "raises" else 4)
+    if case == "looser cap":
+        s.set("panel", "CH2", "vlimit", 2)
+    assert not t.check_limits(s)
+    at = len(s.transitions)
+    send = t.Sent(
+        next(s.order),
+        "VOLTAGE:LIMIT 3",
+        "CH1" if case == "wrong channel" else "CH2",
+        remote=case != "local",
+    )
+    sends = [send]
+    indices = {send.seq: at}
+    s.set("server", "CH2", "vlimit", 3)
+    if case == "separate command":
+        voltage = t.Sent(next(s.order), "VOLTAGE 3", "CH2", remote=True)
+        sends.append(voltage)
+        indices[voltage.seq] = at + 1
+    s.set("server", "CH2", "volts", 2 if case == "wrong voltage" else 3)
+    observed = s.observed()
+    observed.sends, observed.send_indices = sends, indices
+    observed.renames = s.renames
+    observed.cap_read_off = {} if case == "unread" else {send.seq: "CH2"}
+    errors = s.oracle.check(observed)
+    if case == "clamp":
+        assert errors == []
+    else:
+        t.fails(errors, "a write while")

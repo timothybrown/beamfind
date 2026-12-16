@@ -2775,12 +2775,35 @@ class Bench(RuleBasedStateMachine):
             sends = sim.sent[self.sends_seen :]
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
+        # The driver's final off check immediately before a cap value
+        # write. Use replies for this channel with no intervening transition.
+        cap_read_off = {}
+        for i, send in enumerate(sends):
+            if not send.text.startswith("VOLTAGE:LIMIT ") or i < 3:
+                continue
+            reads = sends[i - 3 : i]
+            if (
+                [r.text for r in reads]
+                == ["OUTPUT?", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"]
+                and all(
+                    r.channel == send.channel
+                    and send_indices[r.seq] == send_indices[send.seq]
+                    for r in reads
+                )
+                and all(
+                    (q := self.witness.queries.get(r.seq)) and _bit(q.reply) is not None
+                    for r in reads
+                )
+                and _bit(self.witness.queries[reads[-1].seq].reply) is False
+            ):
+                cap_read_off[send.seq] = send.channel
         self.witness.queries.clear()
         failure, self.publication_failed = self.publication_failed, None
         calls, self.cap_calls = self.cap_calls, []
         installs, self.installs = self.installs, []
         return Observed(
             cap_calls=calls,
+            cap_read_off=cap_read_off,
             installs=installs,
             publication_failed=failure,
             active_grants=self.app.arming.snapshot(),
