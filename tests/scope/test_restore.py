@@ -21,6 +21,7 @@ from scope.conformance import SERIAL, DeviceTap, scope_unit
 from beamfind.app import App
 from beamfind.config import BenchConfig
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.journal import AUDIT as AUDIT_FILE
 from beamfind.journal import JournalError
 from beamfind.scope import driver as driver_module
 from beamfind.sim import tek_mso2000 as sim_module
@@ -319,10 +320,29 @@ def forced_values(sim) -> dict:
     return {"running": sim.running, "lock": sim.lock, "alias": sim.alias}
 
 
-def marker_records(journal, since: int) -> list[dict]:
+def audit_rows(app) -> list[dict]:
+    """The audit file's records as they stand on disk, read straight from the
+    file: no journal method, so no journal lock, is taken. A line that isn't a
+    whole record (one being written) is passed over."""
+    try:
+        lines = (app.config.state_dir / AUDIT_FILE).read_bytes().split(b"\n")
+    except FileNotFoundError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def marker_records(app, since: int) -> list[dict]:
     """The busy and cleared records on disk after the first ``since``."""
-    rows = journal.recent_audit(AUDIT_ALL)[since:]
-    return [r for r in rows if r["type"] in ("busy", "busy_cleared")]
+    rows = audit_rows(app)[since:]
+    return [r for r in rows if r.get("type") in ("busy", "busy_cleared")]
 
 
 def mark(record: dict) -> tuple:
@@ -400,7 +420,7 @@ async def restore(client, setup_id: str):
         connection_of[index] = tap.connection
         last_on[tap.connection] = index
         if body_like(text):  # the marker on disk as the scope gets it (R5c)
-            records = marker_records(journal, audited)
+            records = marker_records(app, on_disk)
             busy = [r for r in records if r["type"] == "busy"]
             left = busy[-1]["until_wall"] - app.wall() if busy else None
             marked_at_body.append(([mark(r) for r in records], left))
@@ -418,6 +438,7 @@ async def restore(client, setup_id: str):
         requested(size)
 
     audited = len(journal.recent_audit(AUDIT_ALL))
+    on_disk = len(audit_rows(app))  # counted as the arrival hook reads the file
     tap.next_transfer, journal.busy_cleared = next_transfer, busy_cleared
     tap.before, tap.after, tap.on_read_request = arrived, took, read_request
     try:
