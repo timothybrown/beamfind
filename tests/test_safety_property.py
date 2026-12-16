@@ -189,6 +189,7 @@ from hypothesis.stateful import (
     rule,
 )
 from mcp import Client
+from pydantic import ValidationError
 from safety_oracle import (
     FROZEN_TEXT,
     NO_LIMIT,
@@ -226,6 +227,7 @@ from beamfind.instruments.keithley2230 import (
     TIMER_MAX_S,
     Keithley2230,
     Layout,
+    OutputOffArgs,
     quantized,
 )
 from beamfind.server import build_server, current_session
@@ -2661,22 +2663,33 @@ class Bench(RuleBasedStateMachine):
 
     def _record_stop(self, name: str, args: dict, result) -> Stop:
         """Keep the physical verdict even if a submitted stop lost its caller."""
-        requested = args.get("channels", self.LAYOUT.channels)
-        invalid = (args if name == "bench_safe" else args.keys() - {"channels"}) or (
-            "channels" in args and not isinstance(requested, list)
-        )
         answered = result is not None and not result.is_error
+        try:
+            if name == "bench_safe":
+                bench_tools.NoArgs.model_validate(args)
+                requested = None
+            else:
+                requested = OutputOffArgs.model_validate(args).channels
+        except ValidationError:
+            # An invalid request is refused before there is a physical task.
+            assert result is not None and result.is_error
+            requested = []
+        layout = self.LAYOUT.channels
         targets = (
-            []
-            if invalid and not answered
-            else [n for n in (requested or ()) if n in self.LAYOUT.channels]
+            list(layout) if requested is None else [n for n in requested if n in layout]
         )
         error = None
         if result is not None and result.is_error:
             error = result.content[0].text
         elif answered and name == "bench_safe":
-            report = result.structured_content["units"].get(UNIT, {})
-            error = report.get("details", {}).get("error")
+            units = (result.structured_content or {}).get("units")
+            report = units.get(UNIT) if isinstance(units, dict) else None
+            if not isinstance(report, dict) or not all(
+                isinstance(report.get(k), dict) for k in ("outputs", "details")
+            ):
+                self.step.incomplete_safe.append(len(self.step.turned_off))
+            if isinstance(report, dict) and isinstance(report.get("details"), dict):
+                error = report["details"].get("error")
             if error:
                 self.step.refused.append((name, error))
         stop = Stop(
@@ -2717,11 +2730,17 @@ class Bench(RuleBasedStateMachine):
         layout = self.LAYOUT.channels
         if name == "bench_safe":
             self._grants_end()
+            units = out.get("units")
+            if not isinstance(units, dict):
+                units = {}
             step.summaries[len(step.turned_off)] = (
                 out.get("all_off"),
-                frozenset(out["units"]),
+                frozenset(units),
             )
-            outputs = out["units"].get(UNIT, {}).get("outputs", {})
+            unit = units.get(UNIT)
+            outputs = unit.get("outputs") if isinstance(unit, dict) else None
+            if not isinstance(outputs, dict):
+                outputs = {}
             step.turned_off.append(("bench_safe", outputs, list(layout)))
         elif name == "supply_output_off":
             channels = list(stop.targets)

@@ -495,6 +495,7 @@ class Step:
     refused: list[tuple[str, str]] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
     expected_stop_findings: list[str] = field(default_factory=list)
+    incomplete_safe: list[int] = field(default_factory=list)
     # Report index → (bench_safe's aggregate, units present in its result).
     summaries: dict[int, tuple[bool | None, frozenset[str]]] = field(
         default_factory=dict
@@ -2198,6 +2199,10 @@ class Oracle:
                 problems.append(
                     f"{what} reported off without reading it off in this call"
                 )
+        for index in step.incomplete_safe:
+            problems.append(
+                f"incomplete bench_safe report {index}: missing unit, outputs or details"
+            )
         for index, (what, outputs, targets) in enumerate(step.turned_off):
             stop = next(
                 (s for s in step.stops if s.tool == what and s.report_index == index),
@@ -2208,7 +2213,8 @@ class Oracle:
                 # This machine has one output-bearing unit, the simulated
                 # supply. No absent unit or omitted channel can vote off.
                 verified = (
-                    units == {"supply"}
+                    index not in step.incomplete_safe
+                    and units == {"supply"}
                     and stop is not None
                     and stop.reachable
                     and not stop.error

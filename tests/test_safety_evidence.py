@@ -1087,3 +1087,51 @@ def test_cancelled_paired_selection(b, monkeypatch, skipped):
     expected = ["supply_output_off did not turn off CH2"]
     assert b.expected_stop_findings == ([] if skipped else expected)
     assert p._verdict(b) == expected
+
+
+def live(b):
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {},
+        {"channels": None},
+        {"channels": []},
+        {"channels": ["CH1", "CH4"]},
+        {"channels": ["CH1", None]},
+        {"channels": ["CH1", "CH1"]},
+    ],
+)
+def test_targets(b, args):
+    live(b)
+    b.sim.ignore_next("OUTPUT OFF")
+    b._begin("target")
+    r = b._call("supply_output_off", args)
+    assert "CH1" in b._live_now()
+    assert r.is_error == isinstance(args.get("channels"), list)
+    errors = p._verdict(b)
+    if r.is_error:
+        assert not errors, errors
+    else:
+        t.fails(errors, "supply_output_off did not turn off CH1")
+
+
+@pytest.mark.parametrize("field", ["units", "unit", "outputs", "details"])
+def test_omitted_unit(b, field):
+    b._begin("safe", safe=True)
+    r = b.portal.call(p._call_as, b.a.info, b.a.client, "bench_safe", {})
+    out = r.structured_content
+    if field == "units":
+        del out["units"]
+    elif field == "unit":
+        out["units"].clear()
+    else:
+        del out["units"][p.UNIT][field]
+    out["all_off"] = field == "details"
+    b._record("bench_safe", {}, r)
+    t.fails(p._verdict(b), "incomplete bench_safe")
