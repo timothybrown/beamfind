@@ -28,6 +28,10 @@ uv run pytest -n 0 tests/catalog/test_index.py
 uv run pytest -n 0 tests/test_cli.py::test_socket_resolution
 ```
 
+Use `-n 0` for live output with `-s` or to populate the node ID cache for
+`--nf` (new tests first). Workers do neither. To disable the plugin itself,
+remove its options too with `uv run pytest -p no:xdist -o addopts=--basetemp=.pytest-tmp`.
+
 Workers get separate directories under `.pytest-tmp`. Run one pytest session at
 a time per checkout because each session clears the base directory. Keep the
 Hypothesis database across runs. Each safety machine has its own example files

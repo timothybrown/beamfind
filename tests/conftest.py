@@ -33,6 +33,7 @@ from beamfind.transports.usbtmc import MAV
 from beamfind.workers import IDN_ENTRY, Health
 
 
+@pytest.hookimpl(optionalhook=True, tryfirst=True)
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
     # Plugins passed to pytest.main stay in the calling process. The mutation
     # check needs its plugin to see the actual exceptions in that process.
