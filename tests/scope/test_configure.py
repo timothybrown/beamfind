@@ -556,3 +556,42 @@ async def test_unknown_record_length_cannot_confirm_a_setting(bench, count):
         assert timebase["record_length_nominal"] is None
         assert timebase["record_length_actual"] is None
         assert timebase["seconds_per_div"] is not None
+
+
+@pytest.mark.parametrize("reply", [b"19999999.9999999999", b"200000000.000000001"])
+async def test_bandwidth_cannot_round_into_a_preset(bench, reply):
+    async with bench() as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (
+            (lambda _: reply + b"\n") if w == "CH1:BANdwidth?" else None
+        )
+        result = await configure(client, channels={"CH1": {"bandwidth_limit": "full"}})
+        assert result["channels"]["CH1"]["bandwidth_limit"]["accepted"] == "not read"
+        assert (await read(client))["channels"]["CH1"]["bandwidth_limit"] is None
+
+
+@pytest.mark.parametrize(
+    "wire,reply,section,field",
+    [
+        ("TRIGger:A:HOLDoff:TIMe?", b"8.0000000000000001", "trigger", "holdoff_s"),
+        ("TRIGger:A:HOLDoff:TIMe?", b"1.99999999999999999e-8", "trigger", "holdoff_s"),
+        ("HORizontal:SCAle?", b"100.0000000000000001", "timebase", "seconds_per_div"),
+        ("HORizontal:SCAle?", b"1.99999999999999999e-9", "timebase", "seconds_per_div"),
+    ],
+)
+async def test_reading_cannot_round_into_range(bench, wire, reply, section, field):
+    async with bench() as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (lambda _: reply + b"\n") if w == wire else None
+        result = await configure(client, **{section: {field: 0.001}})
+        assert result[section][field]["accepted"] == "not read"
+        assert (await read(client))[section][field] is None
+
+
+@pytest.mark.parametrize("wire", ["CH1:PRObe:GAIN?", "CH1:SCAle?"])
+async def test_offset_requires_a_reliable_live_basis(bench, wire):
+    async with bench() as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (
+            (lambda _: b"1.00000000000000001\n") if w == wire else None
+        )
+        text = await refused(client, channels={"CH1": {"offset_v": 0.5}})
+        assert "couldn't read" in text and "offset" in text
+        assert not settings(tap.received) and "SET?" not in tap.received

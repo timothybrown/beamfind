@@ -66,6 +66,7 @@ import dataclasses
 import math
 import re
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import ClassVar, Literal, NoReturn
 
 import numpy as np
@@ -351,6 +352,16 @@ def _number(reply: str) -> float | None:
         return None
     # A nonzero significand that underflowed isn't a reading of zero.
     if value == 0 and re.search("[1-9]", reply.upper().partition("E")[0]):
+        return None
+    return value
+
+
+def _comparison_number(reply: str) -> float | None:
+    """Keep the reply's decimal value for preset and range checks. A float
+    conversion that loses significant digits could turn a near miss into a
+    preset, or put a setting on the wrong side of a limit."""
+    value = _number(reply)
+    if value and Decimal(reply) != Decimal(str(value)):
         return None
     return value
 
@@ -766,11 +777,13 @@ class TekMSO2000Family(ScopeDriver):
 
     def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
         n = self._channel(ctx, ch)
-        gain = _positive(_number(self._q(ctx, "channel.gain", n)))
+        gain = _positive(_comparison_number(self._q(ctx, "channel.gain", n)))
         ratio = None if gain is None else 1.0 / gain
         return ChannelSettings(
             enabled=_switch(self._q(ctx, "select", n)),
-            volts_per_div=_positive(_number(self._q(ctx, "channel.scale", n))),
+            volts_per_div=_positive(
+                _comparison_number(self._q(ctx, "channel.scale", n))
+            ),
             offset_v=_number(self._q(ctx, "channel.offset", n)),
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
             probe_ratio=ratio if ratio is not None and math.isfinite(ratio) else None,
@@ -782,8 +795,8 @@ class TekMSO2000Family(ScopeDriver):
         """``CH<x>:BANdwidth?`` reads a frequency (bench: ``20.0000E+6``). It reads
         as a preset's label only when the number is exactly the preset's (20 MHz,
         or the model's full bandwidth), with no tolerance; any other frequency is
-        reported as the number read."""
-        value = _positive(_number(reply))
+        reported as the number read if it retains its precision."""
+        value = _positive(_comparison_number(reply))
         if value is None:
             return None
         if value == TWENTY_MHZ:
@@ -870,7 +883,7 @@ class TekMSO2000Family(ScopeDriver):
         nominal = _NOMINAL_BY_ACTUAL.get(actual)
         if nominal not in row.record_lengths:
             nominal = actual = None
-        scale = _number(ctx.query("horizontal.scale"))
+        scale = _comparison_number(ctx.query("horizontal.scale"))
         low, high = row.seconds_per_div
         return Timebase(
             seconds_per_div=scale
@@ -948,7 +961,7 @@ class TekMSO2000Family(ScopeDriver):
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
             if source is not None and source.startswith("CH"):
                 level = _number(ctx.query("trigger.level", {"x": int(source[2:])}))
-        holdoff = _number(ctx.query("trigger.holdoff"))
+        holdoff = _comparison_number(ctx.query("trigger.holdoff"))
         return TriggerSettings(
             type=kind,
             mode=_word(ctx.query("trigger.mode"), _TRIGGER_MODES),
