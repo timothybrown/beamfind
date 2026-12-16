@@ -462,7 +462,8 @@ class Stop:
     report_index: int | None = None
     submission: object | None = None
     live_after: frozenset[str] | None = None
-    stalled: bool = False
+    stalled: bool = False  # initial condition only, never proof of failure
+    recovery_fault: Wedge | None = None
 
 
 @dataclass
@@ -493,6 +494,7 @@ class Step:
     # (tool, the refusal's text) for each call refused (rule 17).
     refused: list[tuple[str, str]] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
+    expected_stop_findings: list[str] = field(default_factory=list)
     # Report index → (bench_safe's aggregate, units present in its result).
     summaries: dict[int, tuple[bool | None, frozenset[str]]] = field(
         default_factory=dict
@@ -2294,10 +2296,14 @@ class Oracle:
                     if stop.live_after is None
                     else name in stop.live_after
                 )
-                # Outside a freeze or pre-emption, the machine deliberately
-                # exercises lost replies and already wedged USB endpoints.
+                # Only a deliberately lost reply observed in this attempt
+                # and tied to recovery can explain a failed ordinary stop.
                 if not self.lagging and not preempting:
-                    if live and not stop.stalled:
+                    failed = step.fault and any(
+                        w is stop.recovery_fault
+                        for w in observed.wedges[self.wedges_seen :]
+                    )
+                    if live and not failed:
                         problems.append(f"{stop.tool} did not turn off {name}")
                     continue
                 sent_off = any(

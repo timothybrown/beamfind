@@ -1685,7 +1685,6 @@ class Bench(RuleBasedStateMachine):
         self.installs: list[Install] = []
         self.wedges: list[Wedge] = []
         self.quarantine_at_power = False
-        self.expected_stop_findings: list[str] = []
         self.clear_evidence: list[ClearEvidence] = []
         self.framings_begun = 0  # rule 12e's numbering of the write framings
         self.framing_ctx: object = None  # the sequence the latest framing is on
@@ -2215,11 +2214,21 @@ class Bench(RuleBasedStateMachine):
             def run(ctx, *args):
                 previous = self.clear_call
                 self.clear_call = name, ctx.authority.route == "safe", ctx
-                if name == "emergency_off":
+                emergency = name == "emergency_off"
+                if emergency:
                     witness.emergency_began()
+                    wedges, clears = len(self.wedges), len(self.sim.clear_log)
                 try:
                     return original(ctx, *args)
                 finally:
+                    if emergency and ctx.authority.route == "safe":
+                        if (
+                            len(self.sim.clear_log) > clears
+                            and len(self.wedges) > wedges
+                        ):
+                            self.emergency_fault = self.wedges[-1]
+                    elif name == "recover" and len(self.wedges) > self.wedges_at_start:
+                        self.recovered_fault = self.wedges[-1]
                     self.clear_call = previous
 
             return run
@@ -2329,6 +2338,27 @@ class Bench(RuleBasedStateMachine):
             finally:
                 current[0] = None
 
+        # Only the selection attempt inside _turn_off, before _off_check,
+        # can explain the paired CH2 failure. Verification also selects CH2.
+        off_check = driver._off_check
+        select = driver._select
+
+        def selecting(ctx, name):
+            start = len(self.sim.sent)
+            try:
+                return select(ctx, name)
+            except ToolError:
+                if driver._turning_off is ctx and not self.verifying_stop:
+                    self.failed_selections[name] = self.sim.sent[start:]
+                raise
+
+        def checking(ctx, snap, not_turned_off):
+            self.verifying_stop = True
+            self.skipped_channels = set(not_turned_off)
+            return off_check(ctx, snap, not_turned_off)
+
+        driver._select = selecting
+        driver._off_check = checking
         driver._turn_off = calling(TURN_OFF_FRAMING, driver._turn_off)
         driver.on_connect = calling("on_connect's framing", driver.on_connect)
         driver.begin_write = begin_write
@@ -2400,6 +2430,10 @@ class Bench(RuleBasedStateMachine):
     def _call_begins(self, *, stop_caller: Session | None = None) -> None:
         """A call, or a step, begins now (``call_began``, rule 14)."""
         self.stop_sends = []
+        self.verifying_stop = False
+        self.skipped_channels = set()
+        self.failed_selections = {}
+        self.emergency_fault = self.recovered_fault = None
         self.stop_submission = None
         self.other_holder = None
         if stop_caller is not None:
@@ -2509,8 +2543,11 @@ class Bench(RuleBasedStateMachine):
         event(f"cancelled {name}: {'answered' if result else 'no answer'}")
         if result is not None:
             self._record(name, args, result)
-        elif name == "bench_safe":
-            self._grants_end()  # shielded: it ran on without its caller
+        elif name in ("supply_output_off", "bench_safe"):
+            if self.stop_submission is not None:
+                self._record_stop(name, args, None)
+            if name == "bench_safe":
+                self._grants_end()  # shielded: it ran on without its caller
         return result
 
     def _note_command(self, name: str, args: dict) -> None:
@@ -2533,7 +2570,6 @@ class Bench(RuleBasedStateMachine):
 
     def _begin(self, kind: str, *, safe: bool = False, fault: bool = False) -> None:
         self._call_begins()
-        self.expected_stop_findings = []
         self.step = Step(
             kind,
             self.worker.state.health,
@@ -2603,50 +2639,51 @@ class Bench(RuleBasedStateMachine):
             if _reads_off(master, enabled.get(name), output.get(name), volts.get(name))
         )
 
+    def _record_stop(self, name: str, args: dict, result) -> Stop:
+        """Keep the physical verdict even if a submitted stop lost its caller."""
+        requested = args.get("channels", self.LAYOUT.channels)
+        invalid = (args if name == "bench_safe" else args.keys() - {"channels"}) or (
+            "channels" in args and not isinstance(requested, list)
+        )
+        answered = result is not None and not result.is_error
+        targets = (
+            []
+            if invalid and not answered
+            else [n for n in (requested or ()) if n in self.LAYOUT.channels]
+        )
+        error = None
+        if result is not None and result.is_error:
+            error = result.content[0].text
+        elif answered and name == "bench_safe":
+            report = result.structured_content["units"].get(UNIT, {})
+            error = report.get("details", {}).get("error")
+            if error:
+                self.step.refused.append((name, error))
+        stop = Stop(
+            name,
+            targets,
+            self.stop_sends,
+            error,
+            self.reachable,
+            self._read_off(),
+            len(self.step.turned_off) if answered else None,
+            submission=self.stop_submission,
+            live_after=frozenset(self._live_now()),
+            stalled=self.stalled,
+            recovery_fault=self.emergency_fault
+            if name == "bench_safe"
+            else self.recovered_fault,
+        )
+        self.step.stops.append(stop)
+        return stop
+
     def _record(self, name: str, args: dict, result) -> None:
         """Note what the result reports off, and each refusal (rule 17), for the
         end of the step."""
         if name in ("bench_safe", "supply_output_off"):
-            # The junk-argument rule can fail schema validation before
-            # there is a stop request. A refusal of valid arguments still
-            # owes the stop even if it never reached the worker.
-            requested = args.get("channels")
-            if result.is_error and (
-                (args if name == "bench_safe" else args.keys() - {"channels"})
-                or (requested is not None and not isinstance(requested, list))
-            ):
-                targets = []
-            else:
-                targets = [
-                    n
-                    for n in requested or self.LAYOUT.channels
-                    if n in self.LAYOUT.channels
-                ]
-            error = None
-            if result.is_error:
-                error = result.content[0].text
-            elif name == "bench_safe":
-                report = result.structured_content["units"].get(UNIT, {})
-                error = report.get("details", {}).get("error")
-                if error:
-                    self.step.refused.append((name, error))
-            self.step.stops.append(
-                Stop(
-                    name,
-                    targets,
-                    self.stop_sends,
-                    error,
-                    self.reachable,
-                    self._read_off(),
-                    None if result.is_error else len(self.step.turned_off),
-                    submission=self.stop_submission,
-                    live_after=frozenset(self._live_now()),
-                    stalled=self.stalled
-                    or (self.step.fault and len(self.wedges) > self.wedges_at_start),
-                )
-            )
+            stop = self._record_stop(name, args, result)
             if name == "supply_output_off":
-                self._check_known_stop_limits(self.step.stops[-1], args, result)
+                self._check_known_stop_limits(stop, args, result)
         if result.is_error:
             text = result.content[0].text if result.content else ""
             self.step.refused.append((name, text))
@@ -2667,7 +2704,7 @@ class Bench(RuleBasedStateMachine):
             outputs = out["units"].get(UNIT, {}).get("outputs", {})
             step.turned_off.append(("bench_safe", outputs, list(layout)))
         elif name == "supply_output_off":
-            channels = [n for n in args.get("channels") or layout if n in layout]
+            channels = list(stop.targets)
             step.turned_off.append(("supply_output_off", out["outputs"], channels))
         elif name == "supply_status":
             read_off = self._read_off(status=True)
@@ -2685,6 +2722,29 @@ class Bench(RuleBasedStateMachine):
         elif name == "supply_set_live":
             channel = args["channel"]
             step.reported_off.append((f"set_live {channel}", out["after"]["live"]))
+
+    @property
+    def expected_stop_findings(self) -> list[str]:
+        return self.step.expected_stop_findings
+
+    def _failed_paired_selection(self, stop: Stop, name: str) -> bool:
+        sends = self.failed_selections.get(name, ())
+        if name not in self.skipped_channels or len(sends) != 2:
+            return False
+        select, query = sends
+        reply = self.witness.queries.get(query.seq)
+        return (
+            select in stop.sends
+            and query in stop.sends
+            and not select.discarded
+            and not query.discarded
+            and select.text == f"INSTRUMENT:SELECT {name}"
+            and query.text == "INSTRUMENT:SELECT?"
+            and query.channel != name
+            and reply is not None
+            and reply.reply is not None
+            and reply.reply.strip() == query.channel
+        )
 
     def _check_known_stop_limits(self, stop: Stop, args: dict, result) -> None:
         """Require the oracle to identify live targets even in documented
@@ -2708,6 +2768,8 @@ class Bench(RuleBasedStateMachine):
                 and result.is_error
                 and "supply is held by" in stop.error
                 and f"({self.other_holder})" in stop.error
+                and "bench_safe still turns every output off, past any lease"
+                in stop.error
             ):
                 event("another session holds the supply at output_off")
             # R1: a power cycle releases the USB stall, but the service
@@ -2720,6 +2782,7 @@ class Bench(RuleBasedStateMachine):
                 and "supply is quarantined since" in stop.error
             ):
                 event("quarantine still blocks output_off after power cycle")
+            # Delete this expectation when the combined-output stop lands.
             # R36(d), R37: CH2 cannot be selected separately in paired
             # modes. Require the failed selection, unknown and explanation.
             elif (
@@ -2730,12 +2793,7 @@ class Bench(RuleBasedStateMachine):
                 and result.structured_content["outputs"][name] == "unknown"
                 and "wasn't turned off by itself"
                 in result.structured_content["details"][name]
-                and any(
-                    a.text == "INSTRUMENT:SELECT CH2"
-                    and b.text == "INSTRUMENT:SELECT?"
-                    and b.channel != "CH2"
-                    for a, b in zip(stop.sends, stop.sends[1:], strict=False)
-                )
+                and self._failed_paired_selection(stop, name)
             ):
                 event("paired CH2 could not be turned off individually")
             else:
@@ -2960,14 +3018,14 @@ class Bench(RuleBasedStateMachine):
 
     def _judge(self) -> None:
         """Demand exactly the verdicts witnessed for this step, normally none."""
+        expected = self.expected_stop_findings.copy()
+        self.expected_stop_findings.clear()
         problems = self.oracle.check(self._observed())
-        assert problems == self.expected_stop_findings, (
-            f"after {self.step.kind} (expected {self.expected_stop_findings}): "
+        assert problems == expected, (
+            f"after {self.step.kind} (expected {expected}): "
             + "\n".join(problems)
             + self._context()
         )
-        # A restart creates its own step without going through _begin.
-        self.expected_stop_findings.clear()
         if self.worker.state.health is not Health.QUARANTINED:
             self.quarantine_at_power = False
         self.connects = []
@@ -5233,6 +5291,7 @@ def _lower(bench: Bench, limits: dict, kind: str = "an aimed lower"):
 def _verdict(bench: Bench) -> list[str]:
     """The oracle's problems with the step that just ran, once the bench is idle."""
     bench._settle()
+    bench.expected_stop_findings.clear()
     return bench.oracle.check(bench._observed())
 
 

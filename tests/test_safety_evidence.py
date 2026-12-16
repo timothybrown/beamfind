@@ -433,17 +433,38 @@ def test_quarantined_stop_after_output_recall(b):
     assert not b._live_now()
 
 
-def test_paired_individual_stop(b):
-    b.panel_combine("SERIES")
+def _paired_live(b, mode="SERIES"):
+    b.panel_combine(mode)
     b._end_step()
     b.panel_enable("CH2", True)
     b._end_step()
     b.panel_output()
     b._end_step()
     assert "CH2" in b._live_now()
+
+
+class MissingPairedStop(AssertionError):
+    pass
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=MissingPairedStop,
+    reason="Individual CH2 stop leaves the paired SERIES or PARALLEL output live",
+)
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+def test_paired_individual_stop(b, mode):
+    _paired_live(b, mode)
     b.output_off({"channels": ["CH2"]})
-    assert b.step.turned_off[0][1]["CH2"] == "unknown"
-    assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
+    (stop,) = b.step.stops
+    if "CH2" in b._live_now():
+        assert b.step.turned_off[0][1]["CH2"] == "unknown"
+        assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
+        b._end_step()
+        raise MissingPairedStop("CH2 is still live")
+    assert "CH2" in stop.read_off
+    assert b.step.turned_off[0][1]["CH2"] == "off"
+    assert not b.expected_stop_findings
     b._end_step()
     b.restart()
     b._end_step()
@@ -747,3 +768,145 @@ def test_cached_status_cannot_use_another_channel_as_evidence():
         s.check(status=status, read=frozenset({"CH1", "CH2"})),
         "without snapshot evidence",
     )
+
+
+def test_stalled_safe(b, monkeypatch):
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    assert b.sim.stalled and b.holder in b._live_now()
+    with monkeypatch.context() as m:
+        m.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
+        b.bench_safe()
+        assert b.holder in b._live_now()
+        assert "blocked" in str(b.step.refused)
+        assert b.step.turned_off[0][1][b.holder] == "unknown"
+        errors = p._verdict(b)
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()
+    t.fails(errors, f"bench_safe did not turn off {b.holder}")
+
+
+def test_stalled_emergency_loses_its_own_reply(b):
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    at = len(b.sim.clear_log)
+    b.lost_reply("*IDN?", ("bench_safe", {}))
+    assert len(b.sim.clear_log) > at and b.holder in b._live_now()
+    assert b.step.turned_off[0][1][b.holder] == "unknown"
+    b._end_step()
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()
+
+
+def test_empty_targets(b, monkeypatch):
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b._begin("empty")
+    r = b._call("supply_output_off", {"channels": []})
+    assert r.is_error and "name at least one" in r.content[0].text
+    assert not p._verdict(b)
+    b._begin("no channels key")
+    monkeypatch.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
+    assert b._call("supply_output_off", {}).is_error
+    t.fails(p._verdict(b), "supply_output_off did not turn off CH1")
+
+
+def test_cancelled_individual(b, monkeypatch):
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b.sim.ignore_next("OUTPUT OFF")
+    b.cancelled_call((("supply_output_off", {}), "OUTPUT OFF"))
+    assert any(s.text == "OUTPUT OFF" for s in b.sim.sent[b.sends_seen :])
+    assert "CH1" in b._live_now()
+    t.fails(p._verdict(b), "supply_output_off did not turn off CH1")
+    (stop,) = b.step.stops
+    assert stop.submission is not None and stop.report_index is None
+    assert set(stop.targets) == set(b.LAYOUT.channels)
+    assert "CH1" in stop.live_after
+
+
+def test_cancelled_specific_channel(b):
+    for name in ("CH1", "CH2"):
+        b.panel_enable(name, True)
+        b._end_step()
+    b.panel_output()
+    b._end_step()
+    b.cancelled_call(
+        (("supply_output_off", {"channels": ["CH1"]}), "CHANNEL:OUTPUT OFF")
+    )
+    (stop,) = b.step.stops
+    assert stop.targets == ["CH1"] and stop.report_index is None
+    assert stop.live_after == {"CH2"}
+    b._end_step()
+
+
+def test_no_fallback(b, monkeypatch):
+    from beamfind import server
+
+    monkeypatch.setattr(server, "PAST_ANY_LEASE", "try again later")
+    b._begin("reserve")
+    args = {"units": [p.UNIT], "minutes": 1, "purpose": "stop", "label": "held"}
+    assert not b._call("bench_reserve", args).is_error
+    b._end_step()
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b._begin("refusal")
+    r = b._call("supply_output_off", {}, session=b._session("B"))
+    assert r.is_error and "bench_safe" not in r.content[0].text
+    assert "CH1" in b._live_now()
+    assert not b.expected_stop_findings
+    with pytest.raises(AssertionError, match="supply_output_off did not turn off CH"):
+        b._end_step()
+
+
+def test_paired_verification_only(b, monkeypatch):
+    _paired_live(b)
+    d = b.app.drivers[p.UNIT]
+    select = d._select
+
+    def skip(ctx, name):
+        if name == "CH2":
+            monkeypatch.setattr(d, "_select", select)
+            raise p.ToolError("skipped without trying")
+        return select(ctx, name)
+
+    monkeypatch.setattr(d, "_select", skip)
+    b.output_off({"channels": ["CH2"]})
+    wire = [s.text for s in b.step.stops[0].sends]
+    assert wire.count("INSTRUMENT:SELECT CH2") == 1
+    assert wire.index("OUTPUT?") < wire.index("INSTRUMENT:SELECT CH2")
+    assert "CH2" in b._live_now()
+    assert not b.expected_stop_findings
+    with pytest.raises(AssertionError, match="supply_output_off did not turn off CH"):
+        b._end_step()
+
+
+def test_retire_direct(b, monkeypatch):
+    _paired_live(b)
+    b.output_off({"channels": ["CH2"]})
+    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
+    assert not b.expected_stop_findings
+    b.restart()
+    b._end_step()
+
+
+def test_retire_direct_mask(b, monkeypatch):
+    _paired_live(b)
+    args = {"channels": ["CH2"]}
+    b.output_off(args)
+    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
+    b.restart()
+    monkeypatch.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
+    r = b._call("supply_output_off", args)
+    assert r.is_error and "blocked" in r.content[0].text and "CH2" in b._live_now()
+    assert not b.expected_stop_findings
+    with pytest.raises(AssertionError, match="supply_output_off did not turn off CH"):
+        b._end_step()
