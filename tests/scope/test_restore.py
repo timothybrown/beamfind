@@ -650,6 +650,26 @@ async def test_a_refused_save_sends_nothing(bench, monkeypatch):
         assert [r.id for r in store(app).list("scope")] == [setup_id]
 
 
+async def test_a_refused_automatic_save_sends_only_the_framing(bench, monkeypatch):
+    # The lease's own save, the last before the send, refused while the scope
+    # runs: the helper checks the framing is the call's one write (R4b).
+    async with bench() as (client, sim, _tap, app, clock):
+        setup_id = await snapshot(client)
+        save = store(app).save
+
+        def refuse(text, **fields):
+            if fields["reason"] == "before the first change":
+                raise OSError("the disk is full")
+            return save(text, **fields)
+
+        monkeypatch.setattr(store(app), "save", refuse)
+        sim.press_run()
+        clock.sleep(1.0)
+        result = await restore(client, setup_id)
+        assert result.is_error and "the disk is full" in srv.text(result)
+        assert sim.running
+
+
 async def test_restore_without_time_for_the_wait_sends_nothing(bench, monkeypatch):
     """With less than the identity read's 30 s left, nothing is sent: a read
     cut short in the silence would be a second read's risk."""
