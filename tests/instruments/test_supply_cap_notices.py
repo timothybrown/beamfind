@@ -547,3 +547,109 @@ async def test_equal_higher_or_disabled_cap_is_no_longer_kept(bench, value, acti
         lines = await supply_notices(client)
         assert not any("CH1 cap" in n and "tighter" in n for n in lines)
         assert targets(lines) == ([] if active and value == 5 else ["5 V"])
+
+
+@pytest.mark.parametrize("entry", ["connect", "raise"])
+@pytest.mark.parametrize("new", [2, 4])
+async def test_kept(bench, entry, new):
+    async with bench(audit=True, volts=5 if entry == "connect" else 3.6) as (
+        app,
+        sim,
+        _,
+        client,
+    ):
+        sim.panel_set_vlimit("CH1", 3, True)
+        if entry == "connect":
+            sim.gone = True
+            sim.gone = False
+            assert not (await client.call_tool("supply_status", {})).is_error
+        else:
+            assert not (await raise_to(app, client, {"CH1": {"volts": 5}})).is_error
+        [old] = [
+            n for n in await supply_notices(client) if n.startswith("CH1 cap 3.0 V on")
+        ]
+        sim.panel_set_vlimit("CH1", new, True)
+        status = (await client.call_tool("supply_status", {})).structured_content
+        assert status["channels"]["CH1"]["vlimit"] == new
+        lines = await supply_notices(client)
+        assert old not in lines
+        [updated] = [n for n in lines if "CH1 cap" in n and "tighter" in n]
+        assert f"CH1 cap {new}.0 V on" in updated and "5.0 V" in updated
+        assert not targets(lines)
+
+
+@pytest.mark.parametrize("quantity,value", [("amps", 1.2), ("volts", 5.5)])
+@pytest.mark.parametrize("start_live", [True, False])
+async def test_advice(bench, quantity, value, start_live):
+    async with bench(audit=True) as (app, sim, _, client):
+        if quantity == "volts":
+            sim.panel_set_vlimit("CH1", 6, True)
+        sim.panel_set("CH1", **{quantity: value})
+        sim.panel_enable("CH1", True)
+        if start_live:
+            sim.panel_on("CH1")
+        assert not (await client.call_tool("supply_status", {})).is_error
+        [initial] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
+        assert ("while it is on" in initial) == start_live
+        for _ in range(2):
+            assert (
+                not (await client.call_tool("bench_safe", {})).is_error
+                and not sim.master
+            )
+            [off] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
+            assert "supply_configure" in off and "while it is on" not in off
+            sim.panel_on("CH1")
+            assert sim.live() == {"CH1"}
+            assert not (
+                await client.call_tool("supply_output_off", {"channels": ["CH2"]})
+            ).is_error
+            channel = app.workers["supply"].state.snapshot["channels"]["CH1"]
+            assert channel["live"] == "on" and channel[f"{quantity}_set"] is None
+            [live] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
+            assert "while it is on" in live and "supply_set_live" in live
+            if start_live:
+                assert live == initial
+        change = {"channels": {"CH1": {"amps": 0.5}}}
+        assert (await client.call_tool("supply_configure", change)).is_error
+        sim.panel_set("CH1", **{quantity: 0.5})
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert not any("CH1's setpoint" in n for n in await supply_notices(client))
+
+
+@pytest.mark.parametrize(
+    "garble,value,active",
+    [
+        ("VOLTAGE:LIMIT:STATE?", 4, True),
+        ("VOLTAGE:LIMIT?", 3, False),
+    ],
+)
+async def test_partial_read_cannot_keep_a_contradicted_value(
+    bench, garble, value, active
+):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set_vlimit("CH1", 3, True)
+        sim.gone = True
+        sim.gone = False
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert any("CH1 cap 3.0 V on" in n for n in await supply_notices(client))
+        sim.panel_set_vlimit("CH1", value, active)
+        sim.garble_next(garble)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        lines = await supply_notices(client)
+        assert targets(lines) == ["5 V"]
+        assert not any("CH1 cap" in n and "tighter" in n for n in lines)
+
+
+async def test_dropping_management_leaves_only_the_history_of_the_kept_cap(bench):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 3, True)
+        result = await raise_to(app, client, {"CH1": {"supply_volts_cap": False}})
+        assert not result.is_error and sim.channels["CH1"].vlimit == 3
+        assert any(
+            "no longer manages" in n for n in result.structured_content["notices"]
+        )
+        sim.panel_set_vlimit("CH1", 6, True)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        lines = await supply_notices(client)
+        assert not targets(lines)
+        assert not any("CH1 cap" in n and "is tighter" in n for n in lines)

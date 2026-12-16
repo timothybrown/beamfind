@@ -1141,7 +1141,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # Conditions that depend on an output verdict or a combine mode.
         self._skip_output: dict[str, OutputState] = {}
         self._skip_mode: dict[str, str] = {}
-        self._off_advice: dict[str, str] = {}
+        self._kept_values: dict[str, float] = {}
+        self._above_limit: dict[str, float] = {}
         # A validated edit may reach disk even if the running driver refuses
         # the swap. Only the target notice uses this copy, never installation.
         self._unfinished_unit: UnitConfig | None = None
@@ -2009,6 +2010,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if old is not None:
             self._skip_output.pop(key, None)
             self._skip_mode.pop(key, None)
+            self._kept_values.pop(key, None)
+            self._above_limit.pop(key, None)
             ctx.edit_notices(lambda notices: [n for n in notices if n != old])
 
     def _clear_output_skip(
@@ -2024,6 +2027,45 @@ class Keithley2230(SupplyLimitsTools, Driver):
             for key, previous in list(self._skip_mode.items()):
                 if previous != mode:
                     self._clear(ctx, key)
+
+    def _keep_cap(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        cap: float,
+        bench: float,
+        notice: str | None = None,
+    ) -> None:
+        key = f"cap-kept:{name}"
+        self._kept_values[key] = cap
+        self._condition(
+            ctx,
+            key,
+            notice
+            or (
+                f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
+                f" {bench} V; kept"
+            ),
+        )
+
+    def _refresh_kept_cap(
+        self, ctx: SequenceContext, name: str, cap: float | None, active: bool | None
+    ) -> None:
+        """A partial pair can contradict the old value or state. Only a fresh
+        active pair can support a replacement. Preserve a raise's specific
+        instructions while its reading still holds."""
+        key = f"cap-kept:{name}"
+        if key not in self._kept_values:
+            return
+        changed = cap is not None and cap != self._kept_values[key]
+        if active is False or (changed and active is None):
+            self._clear(ctx, key)
+        elif changed:
+            bound = self._connect_cap_targets(ctx).get(name)
+            if bound is not None and cap < cap_volts(bound):
+                self._keep_cap(ctx, name, cap, bound)
+            else:
+                self._clear(ctx, key)
 
     def _clear_cap_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
         """Withdraw a skipped or kept explanation when the policy drops the cap or a
@@ -2079,9 +2121,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _limit_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
         """Each channel's standing line for a setpoint above its limit (§7.3), such
         as one set at the panel, from ``snap``'s readings, which goes once a reading
-        finds it within. A setpoint that wasn't read leaves its line as it stands:
-        unknown isn't within. A live channel's names set_live, which changes it
-        (configure refuses one)."""
+        finds it within. An output-only reading can change the advice in either
+        direction, but cannot clear the warning by itself. A live channel's line
+        names set_live, which changes it (configure refuses one)."""
         unit = self.unit.name
         for name, channel in snap["channels"].items():
             policy = self.policy(name)
@@ -2091,31 +2133,30 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 value = channel[f"{quantity}_set"]
                 key = f"above-limit:{name}:{quantity}"
                 if value is None:
-                    if channel["live"] == "off" and key in self._off_advice:
-                        self._condition(ctx, key, self._off_advice.pop(key))
-                    continue
-                self._off_advice.pop(key, None)
+                    if channel["live"] == "unknown" or key not in self._above_limit:
+                        continue
+                    value = self._above_limit[key]
                 if value <= most:
                     self._clear(ctx, key)
                     continue
+                self._above_limit[key] = value
                 bound = "rating" if policy[quantity] == NONE else "limit"
                 said = (
                     f"{name}'s setpoint, {value:g} {symbol}, is above its {bound},"
                     f" {most:g} {symbol}"
                 )
-                off_advice = (
-                    f"{said}: {unit}_output_on refuses {name} until it is lowered"
-                    f" ({unit}_configure)"
-                )
                 if channel["live"] == "on":
-                    self._off_advice[key] = off_advice
                     said += (
                         f", while it is on: lower it ({unit}_set_live) or turn it"
                         f" off ({unit}_output_off)"
                     )
                 else:
-                    said = off_advice
-                self._condition(ctx, key, said)
+                    said += (
+                        f": {unit}_output_on refuses {name} until it is lowered"
+                        f" ({unit}_configure)"
+                    )
+                if self._conditions.get(key) != said:
+                    self._condition(ctx, key, said)
 
     # Hooks the worker calls
 
@@ -2309,6 +2350,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         finally:
             if self._cap_io_started(ctx, before):
                 self._cap_target(ctx, name, channel["vlimit"], channel["vlimit_on"])
+                self._refresh_kept_cap(
+                    ctx, name, channel["vlimit"], channel["vlimit_on"]
+                )
 
     def _take_stock_in_local(self, ctx: SequenceContext) -> None:
         """on_connect on a unit the user took back (final review F13, backlog 3): it
@@ -2371,12 +2415,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         )
         if cap_on is True and cap is not None and cap <= limit:
             if cap < limit:
-                self._condition(
-                    ctx,
-                    f"cap-kept:{name}",
-                    f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
-                    f" {bench} V; kept",
-                )
+                self._keep_cap(ctx, name, cap, bench)
             return
         if self._combine != "NONE":
             self._condition(
@@ -2798,12 +2837,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return "left", None, None
         if move == "kept":
             step = self._raised_cap_step(name, cap, cap_on, old, new)
+            tense = "is" if keeps else "was"
             notice = (
-                f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench"
+                f"{name} cap {cap} V on {self._name(ctx)} {tense} tighter than the bench"
                 f" file's {self._volts_text(name, old)}, so it was kept; {step}"
             )
             if keeps:
-                self._condition(ctx, kept, notice)
+                self._keep_cap(ctx, name, cap, bound, notice)
             else:
                 self._notice(ctx, notice)
             return "kept", notice, None
@@ -3923,12 +3963,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         cap, cap_on = channel["vlimit"], channel["vlimit_on"]
         if _cap_installed(cap, cap_on, bench):
             if cap is not None and cap < limit:
-                self._condition(
-                    ctx,
-                    f"cap-kept:{name}",
-                    f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
-                    f" {bench} V; kept",
-                )
+                self._keep_cap(ctx, name, cap, bench)
             return
         self._select(ctx, name)
         master = _bit(ctx.query("output.state"))
