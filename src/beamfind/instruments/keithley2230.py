@@ -2093,6 +2093,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     def _check_protections(self, ctx: SequenceContext) -> None:
         self._clear(ctx, "connect")
+        for name in self.layout.channels:
+            self._clear(ctx, f"connect-cap:{name}")
         if ctx.taken_back or not self._set_up(ctx):
             self._take_stock_in_local(ctx)
 
@@ -2181,7 +2183,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         reads only what the 2230 answers in local mode (Task 30's local-queries run,
         bench 2026-12-11 16:17Z) and sets nothing, so the panel stays the user's.
         Local mode refuses a selection, so the panel's own channel is read in full
-        and the others stay unknown. The notice stands until the next on_connect."""
+        and the others stay unknown. The notices stand until the next on_connect."""
         snap = _blank(self.layout.channels)
         try:
             snap["master"] = master = _bit(ctx.query("output.state"))
@@ -2205,6 +2207,22 @@ class Keithley2230(SupplyLimitsTools, Driver):
             " the caps and installs them only where the bench file asks and doing so"
             " tightens the cap",
         )
+        # A later status snapshot can read more channels than local mode could.
+        # Keep these notices with the connection's until the same re-check.
+        for name, channel in snap["channels"].items():
+            if not self._managed(name):
+                continue
+            limit = self.ceilings(name).volts
+            cap = channel["vlimit"]
+            if channel["vlimit_on"] is True and cap is not None and cap <= limit:
+                continue
+            self._condition(
+                ctx,
+                f"connect-cap:{name}",
+                f"{name}'s cap isn't confirmed. Before the first write once the unit"
+                " is no longer taken back, Beamfind will re-check the cap and install"
+                f" it if needed and safe. The target for {name} is {limit:g} V",
+            )
 
     def _install_cap(
         self,

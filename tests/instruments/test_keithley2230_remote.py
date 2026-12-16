@@ -1218,6 +1218,51 @@ async def test_start_up_on_a_unit_taken_back_connects_reading_only(
     assert turned_on == []
 
 
+@base.layouts
+async def test_read_only_reconnect_reports_only_unconfirmed_caps(
+    make_rig, unit_config, layout
+):
+    rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
+    managed = base.OTHER[layout.name]
+    await rig.initialize()
+    old = 6.1 if managed == "CH3" else 30.1
+    expected = [f"{managed} cap {old} V (off) → 3.6 V (on)"]
+    if layout is k2230.LAYOUT_2220:
+        expected.insert(0, rig.driver.untested(rig.state.identity))
+    assert rig.state.notices == expected
+
+    rig.hold = "held"
+    await rig.call("configure", CONFIGURE)
+    rig.sim.press_menu()
+    with pytest.raises(ToolError, match=TAKEN_BACK):
+        await rig.call("configure", CONFIGURE)
+    rig.sim.panel_select(managed)
+
+    async def reconnect(volts, active, *, garble=None):
+        await unplugged(rig)
+        rig.sim.panel_set_vlimit(managed, volts, active)
+        if garble:
+            rig.sim.garble_next(garble)
+        mark = len(rig.sim.received)
+        await rig.run(lambda ctx: None, writes=False)
+        assert not any(is_write(m) for m in rig.sent_since(mark))
+        model = rig.sim.model.removesuffix("-30-1")
+        generic = f"on connecting, the {model} was only read"
+        assert any(n.startswith(generic) for n in rig.state.notices)
+        return [n for n in rig.state.notices if "The target for" in n]
+
+    pending = await reconnect(3.6, False)
+    assert len(pending) == 1
+    [notice] = pending
+    assert notice.endswith(f". The target for {managed} is 3.6 V")
+    assert await reconnect(3.6, True) == []
+    assert await reconnect(3.6, True, garble="VOLTAGE:LIMIT?") == [notice]
+    rig.hold = "free"
+    assert rig.worker.reclaimed(rig.worker.takeovers())
+    assert await reconnect(3, True) == []
+    assert await reconnect(3, True, garble="VOLTAGE:LIMIT:STATE?") == [notice]
+
+
 async def test_the_read_only_notice_stays_true_once_reclaimed(make_rig):
     """Backlog 3's review, Minor 3: bench_reclaim withdraws the takeover's notice but
     not the read-only one, as the caps stay unchecked until the first write. So that
