@@ -120,6 +120,10 @@ _NOMINAL_BY_ACTUAL = {
 NOMINAL_LENGTHS = tuple(sorted(set(_NOMINAL_BY_ACTUAL.values())))
 # Bandwidth by the model number's third digit: 70, 100 or 200 MHz (Prog p. 1-4).
 _BANDWIDTH = {"0": 70e6, "1": 100e6, "2": 200e6}
+# At the input, across the family (Prog 2-102, bench 2026-12-09 and
+# 2026-12-13, 12:52Z). Multiply the probe-tip scale by gain (Prog 2-105).
+_MIN_INPUT_SCALE = Fraction(2, 1000)
+_MAX_INPUT_SCALE = Fraction(5)
 
 
 def _row(model: str, pid: str) -> ScopeModelRow:
@@ -368,6 +372,29 @@ def _setting_number(reply: str) -> float | None:
 
 def _positive(value: float | None) -> float | None:
     return value if value is not None and value > 0 else None
+
+
+def _scale_bounds(reply: str) -> tuple[Fraction, Fraction]:
+    """Possible values behind a positive gain or scale reading. The bench
+    reports four places after the decimal in engineering notation (2026-12-13,
+    12:52Z). Allow half a last place, less if the reply gives more digits.
+    At a power of 1000 the step from below is 1000 times smaller."""
+    value = Decimal(reply)
+    exponent = value.adjusted() // 3 * 3
+    unit = Fraction(10) ** exponent
+    center = Fraction(value)
+    half = min(unit / 10_000, Fraction(10) ** value.as_tuple().exponent) / 2
+    below = min(half, unit / 20_000_000) if center == unit else half
+    return center - below, center + half
+
+
+def _possible_scale(scale_reply: str, gain_reply: str) -> bool:
+    scale_low, scale_high = _scale_bounds(scale_reply)
+    gain_low, gain_high = _scale_bounds(gain_reply)
+    return (
+        scale_high * gain_high >= _MIN_INPUT_SCALE
+        and scale_low * gain_low <= _MAX_INPUT_SCALE
+    )
 
 
 def _unquoted(reply: str) -> str | None:
@@ -777,10 +804,20 @@ class TekMSO2000Family(ScopeDriver):
 
     def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
         n = self._channel(ctx, ch)
-        gain = _positive(_setting_number(self._q(ctx, "channel.gain", n)))
+        gain_reply = self._q(ctx, "channel.gain", n)
+        gain = _positive(_setting_number(gain_reply))
         enabled = _switch(self._q(ctx, "select", n))
-        scale = _positive(_setting_number(self._q(ctx, "channel.scale", n)))
+        scale_reply = self._q(ctx, "channel.scale", n)
+        scale = _positive(_setting_number(scale_reply))
         offset = _setting_number(self._q(ctx, "channel.offset", n))
+        if gain is not None and not math.isfinite(1 / gain):
+            gain = None
+        if (
+            scale is not None
+            and gain is not None
+            and not _possible_scale(scale_reply, gain_reply)
+        ):
+            scale = None
         if gain is not None and offset is not None:
             # Convert both tip readings to the scope input using the gain
             # as read. Rounding either value again can change the band.

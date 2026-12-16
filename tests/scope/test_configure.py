@@ -699,3 +699,109 @@ async def test_lossy_reply_cannot_confirm_a_setting(bench, wire, section, field)
         result = await configure(client, **{section: {field: 0.25}})
         assert result[section][field]["accepted"] == "not read"
         assert (await read(client))[section][field] is None
+
+
+@pytest.mark.parametrize("tool", ["scope_configure", "scope_status"])
+async def test_scale_incompatible_with_gain(bench, tool):
+    async with bench() as (client, sim, tap, *_rest):
+        ch = sim.channels["CH1"]
+        assert ch.gain == 1 and ch.scale == 0.5
+        tap.rewrite = lambda w: (
+            (lambda reply: reply.replace(b"500.0000E-3", b"500.0000"))
+            if w == "CH1:SCAle?"
+            else None
+        )
+        if tool == "scope_configure":
+            result = await configure(
+                client, channels={"CH1": {"volts_per_div": 0.5, "enabled": True}}
+            )
+            channel = result["channels"]["CH1"]
+            assert channel["enabled"]["accepted"] is True
+            assert channel["volts_per_div"]["accepted"] == "not read"
+        else:
+            channel = (await read(client))["channels"]["CH1"]
+            assert channel["probe_ratio"] == 1
+            assert channel["volts_per_div"] is None
+
+
+@pytest.mark.parametrize("set_scale", [False, True])
+async def test_bad_scale_cannot_authorize_offset(bench, set_scale):
+    async with bench() as (client, sim, tap, *_rest):
+        sim.channels["CH1"].scale = 0.1
+        change = {"offset_v": 2}
+        if set_scale:
+            change["volts_per_div"] = 0.2001  # scope truncates to 0.2
+        tap.received.clear()
+
+        def rewrite(wire):
+            wrote_scale = any(w.startswith("CH1:SCAle ") for w in tap.received)
+            if wire == "CH1:SCAle?" and wrote_scale == set_scale:
+                tap.rewrite = None
+                return lambda reply: reply.replace(b"E-3", b"")
+
+        tap.rewrite = rewrite
+        result = await client.call_tool(
+            "scope_configure", {"channels": {"CH1": change}}
+        )
+        assert sim.channels["CH1"].scale <= 0.2
+        assert not any(w.startswith("CH1:OFFSet ") for w in tap.received)
+        assert result.is_error and "couldn't read CH1's scale" in srv.text(result)
+        if set_scale:
+            assert "CH1:SCAle 2.001000E-01" in srv.text(result)
+        else:
+            assert not settings(tap.received) and "SET?" not in tap.received
+
+
+@pytest.mark.parametrize(
+    "gain,scale",
+    [
+        (1, 0.0019998),
+        (1, 5.0001),
+        (0.1, 0.0199999),
+        (0.1, 50.0001),
+        (2, 0.0009999),
+        (2, 2.5002),
+    ],
+)
+async def test_scale_limits_are_at_the_scope_input(bench, gain, scale):
+    async with bench() as (client, sim, tap, *_rest):
+        ch = sim.channels["CH2"]
+        ch.gain, ch.scale = gain, scale
+        channel = (await read(client))["channels"]["CH2"]
+        assert channel["volts_per_div"] is None
+        assert channel["probe_ratio"] == 1 / gain
+        assert channel["offset_v"] == 0
+        tap.received.clear()
+        text = await refused(
+            client, channels={"CH1": {"enabled": True}, "CH2": {"offset_v": 0.1}}
+        )
+        assert "CH2" in text and "scale" in text
+        assert not settings(tap.received) and "SET?" not in tap.received
+
+
+@pytest.mark.parametrize(
+    "gain,endpoint,reported",
+    [
+        (1, 0.002, 0.002),
+        (1, 5, 5),
+        (0.1, 0.002, 0.02),
+        (0.1, 5, 50),
+        # Gain and scale are both rounded in the scope's replies.
+        (1 / 3, 0.002, 0.006),
+        (1 / 23, 5, 115),
+        (1 / 0.7, 5, 3.5),
+        (3, 0.002, 0.0006666667),
+        (3, 5, 1.6667),
+    ],
+)
+async def test_reported_scale_endpoints_survive_rounding(
+    bench, gain, endpoint, reported
+):
+    async with bench() as (client, sim, _tap, *_rest):
+        ch = sim.channels["CH1"]
+        ch.gain, ch.scale = gain, endpoint / gain
+        assert (await read(client))["channels"]["CH1"]["volts_per_div"] == reported
+        # The scope can clamp a scale request to an endpoint.
+        request = ch.scale * (2 if endpoint == 5 else 0.5)
+        result = await configure(client, channels={"CH1": {"volts_per_div": request}})
+        assert result["channels"]["CH1"]["volts_per_div"]["accepted"] == reported
