@@ -114,6 +114,16 @@ def _settings(asked: dict, read) -> dict[str, Setting]:
     return {name: _setting(value, getattr(read, name)) for name, value in asked.items()}
 
 
+def _channel_settings(asked: dict, read: ChannelSettings) -> dict[str, Setting]:
+    # Status can show individual readings. Confirm a change only if the
+    # final read also established the range at that gain and scale.
+    if read.probe_ratio is None:
+        read = dataclasses.replace(read, volts_per_div=None, offset_v=None)
+    elif read.volts_per_div is None:
+        read = dataclasses.replace(read, offset_v=None)
+    return _settings(asked, read)
+
+
 def _check_offset_limit(
     driver: ScopeDriver,
     ch: str,
@@ -154,14 +164,16 @@ def _offset(
     exact_ratio = None if ratio is None else Fraction(str(ratio))
     scale = change.volts_per_div
     if current is not None:
-        exact_ratio = exact_ratio or current.exact_probe_ratio
+        # A new ratio cannot establish whether a scale read before that
+        # change was possible at the old gain.
         scale = scale or current.volts_per_div
-        if exact_ratio is None or scale is None:
-            missing = "probe ratio" if exact_ratio is None else "scale"
+        if current.exact_probe_ratio is None or scale is None:
+            missing = "probe ratio" if current.exact_probe_ratio is None else "scale"
             raise ToolError(
                 f"couldn't read {ch}'s {missing} to check its offset",
                 unit=driver.unit.name,
             )
+        exact_ratio = exact_ratio or current.exact_probe_ratio
     if exact_ratio is None:
         return  # Needs a live probe reading.
     exact_scale = None if scale is None else Fraction(str(scale))
@@ -310,7 +322,9 @@ def apply_changes(
             read = driver.channel_set(ctx, ch, basis)
             change = dataclasses.replace(change, volts_per_div=None, probe_ratio=None)
             _offset(driver, ch, change, read)
-        result.channels[ch] = _settings(asked, driver.channel_set(ctx, ch, change))
+        result.channels[ch] = _channel_settings(
+            asked, driver.channel_set(ctx, ch, change)
+        )
 
     if timebase := args.timebase.model_dump(exclude_none=True):
         length = timebase.pop("record_length", None)

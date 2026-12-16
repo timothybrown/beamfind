@@ -805,3 +805,39 @@ async def test_reported_scale_endpoints_survive_rounding(
         request = ch.scale * (2 if endpoint == 5 else 0.5)
         result = await configure(client, channels={"CH1": {"volts_per_div": request}})
         assert result["channels"]["CH1"]["volts_per_div"]["accepted"] == reported
+
+
+@pytest.mark.parametrize(
+    "wire,field",
+    [
+        ("CH1:PRObe:GAIN?", "volts_per_div"),
+        ("CH1:PRObe:GAIN?", "offset_v"),
+        ("CH1:SCAle?", "offset_v"),
+    ],
+)
+async def test_acceptance_requires_the_final_basis(bench, wire, field):
+    async with bench() as (client, _, tap, *_rest):
+
+        def rewrite(text):
+            if text == wire and "SELect:CH1 ON" in tap.received:
+                return lambda _: b"garbled\n"
+
+        tap.rewrite = rewrite
+        result = await configure(
+            client, channels={"CH1": {field: 0.25, "enabled": True}}
+        )
+        channel = result["channels"]["CH1"]
+        assert channel["enabled"]["accepted"] is True
+        assert channel[field]["accepted"] == "not read"
+
+
+async def test_requested_ratio_cannot_validate_the_old_scale(bench):
+    async with bench() as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (
+            (lambda _: b"garbled\n") if w == "CH1:PRObe:GAIN?" else None
+        )
+        text = await refused(
+            client, channels={"CH1": {"probe_ratio": 10, "offset_v": 1}}
+        )
+        assert "probe ratio" in text
+        assert not settings(tap.received) and "SET?" not in tap.received
