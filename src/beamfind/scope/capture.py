@@ -249,8 +249,15 @@ class _Plan:
         # Per-channel rates measured on the bench, 2026-12-13.
         return self.points * self.width / (454000 if self.width == 1 else 505000)
 
+    @property
+    def force_gap_s(self) -> float:
+        # The bench's 0.4 s cadence works at 1 ms/div. For slower averages
+        # allow both halves of a record between triggers, plus the model's
+        # force and rearm delays (0.27 + 0.06 s rounded up to 0.35 s).
+        return max(FORCE_S, 2 * self.half_span + 0.35)
+
     def budget(self, ctx: SequenceContext, channels: int) -> None:
-        extra = FORCE_S * (self.expected - 1) if self.force else 0
+        extra = self.force_gap_s * (self.expected - 1) if self.force else 0
         transfer = channels * self.transfer_s
         seconds = (
             5
@@ -335,29 +342,35 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
         # It still gets its post-trigger fill, without a force from us.
         wait_done(seq, deadline=seq.triggered_at + plan.half_span + 1, ready=ready)
         return
-    missing = plan.expected - seq.count
-    for remaining in range(missing, 0, -1):
-        if ctx.remaining_s() < 5 + FORCE_S * (remaining - 1):
+    # NUMACq can lag by more than one fast force interval. Pace this many
+    # attempts by the fill time, then ask how many are still missing. Only
+    # the scope's stopped state and settled count establish completion.
+    while seq.running and not seq.restarted and seq.count < plan.expected:
+        missing = plan.expected - seq.count
+        for remaining in range(missing, 0, -1):
+            if ctx.remaining_s() < 5 + plan.force_gap_s * (remaining - 1):
+                raise ToolError(
+                    "can't finish the forces with 5 s left", unit=seq.driver.unit.name
+                )
+            seq.driver.force_trigger(ctx)
+            seq.forced = True
+            if remaining > 1:
+                until = ctx.clock() + plan.force_gap_s
+                while seq.pause(until):
+                    seq.poll()
+                    if not seq.running or seq.restarted:
+                        return
+        if ctx.remaining_s() < 5:
             raise ToolError(
                 "can't finish the forces with 5 s left", unit=seq.driver.unit.name
             )
-        seq.driver.force_trigger(ctx)
-        seq.forced = True
-        if remaining > 1:
-            until = ctx.clock() + FORCE_S
-            while seq.pause(until):
-                seq.poll()
-                if not seq.running or seq.restarted:
-                    return
-    if ctx.remaining_s() < 5:
-        raise ToolError(
-            "can't finish the forces with 5 s left", unit=seq.driver.unit.name
+        wait_done(
+            seq,
+            deadline=min(ctx.deadline - 2, ctx.clock() + plan.half_span + 1),
+            ready=ready,
         )
-    wait_done(
-        seq,
-        deadline=min(ctx.deadline - 2, ctx.clock() + plan.half_span + 1),
-        ready=ready,
-    )
+        if plan.width == 1:
+            return
 
 
 def _wait(seq: CaptureSequence, plan: _Plan) -> float:
