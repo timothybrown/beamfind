@@ -1034,7 +1034,7 @@ MUTANTS = (
         (
             (
                 DRIVER,
-                '        if cap < cap_volts(old["volts"]) - QUANTUM / 2:\n',
+                "        if cap < cap_volts(old_volts) - QUANTUM / 2:\n",
                 "        if False:\n",
             ),
         ),

@@ -2503,11 +2503,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             # Only a cap the follow would write at the new limit can lower the
             # setpoint: the follow's own rule decides (_raised_cap_move).
             move = self._raised_cap_move(
-                reading["vlimit"], reading["on"], before[name], after[name]
+                name, reading["vlimit"], reading["on"], before[name], after[name]
             )
             if move != "moved":
                 continue
-            target = cap_volts(after[name]["volts"])
+            # Numbers only from the resolver: a limit may be "none" (the rating).
+            target = cap_volts(self.resolve(name, after[name]).volts)
             setpoint = reading["volts_set"]
             if setpoint is None:
                 problems.append(
@@ -2519,7 +2520,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 problems.append(
                     f"{name}'s setpoint of {setpoint:g} V is above the {target:g} V"
                     " cap this raise would install, which would lower it: set it to"
-                    f" {before[name]['volts']:g} V or less with"
+                    f" {self.resolve(name, before[name]).volts:g} V or less with"
                     f" {self.unit.name}_configure, or raise it to at least"
                     f" {setpoint:g} V"
                 )
@@ -2537,14 +2538,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
         as it was: raising again would change nothing, so it is refused. The step
         names the calls and no partial list of what they check (each refusal says
         what it needs), and no limit it can't stand behind: a cap not read is sent
-        to status for its reading, never given one."""
+        to status for its reading, never given one. A dropped cap has no target,
+        and a "none" limit is the rating: numbers come only from the resolver."""
         unit = self.unit.name
-        target = cap_volts(new["volts"])
         if new["supply_volts_cap"] is not True:
             return (
                 f"the bench file no longer manages {name}'s cap, so Beamfind leaves"
                 " it as it is; change it at the panel if it should be off"
             )
+        target = cap_volts(self.resolve(name, new).volts)
         if cap_on is False:
             return (
                 f"it is installed at {target:g} V at the next connection or output_on"
@@ -2560,11 +2562,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" then raise it again ({calls}); if it reads off, it is installed"
                 f" at {target:g} V at the next connection or output_on"
             )
-        to = min(cap, old["volts"])
+        to = min(cap, self.resolve(name, old).volts)
         return f"to move it, lower its limit to {to:g} V, then raise it again ({calls})"
 
-    @staticmethod
     def _raised_cap_move(
+        self,
+        name: str,
         cap: float | None,
         cap_on: bool | None,
         old: ChannelPolicy,
@@ -2579,7 +2582,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return None
         if cap_on is False:
             return "left"
-        if cap < cap_volts(old["volts"]) - QUANTUM / 2:
+        old_volts = self.resolve(name, old).volts  # "none" is the rating
+        if cap < cap_volts(old_volts) - QUANTUM / 2:
             return "kept"
         return "moved" if new["supply_volts_cap"] is True else "switched off"
 
@@ -2599,7 +2603,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         kept; nothing else is written. A cap whose write can't be read back is
         unconfirmed: it is at the old value or the new, each within the new limit."""
         keeps = new["supply_volts_cap"] is True
-        target = cap_volts(new["volts"]) if keeps else None
+        # Numbers only from the resolver: a limit may be "none" (the rating).
+        bound = self.resolve(name, new).volts
+        target = cap_volts(bound) if keeps else None
         what = f"at {target:g} V" if keeps else "off"
         unconfirmed = f"{name}'s cap {what} could not be confirmed"
         skipped, kept = f"cap-skipped:{name}", f"cap-kept:{name}"
@@ -2619,7 +2625,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         cap, cap_on = reading["vlimit"], reading["on"]
         if problems := self._raise_problems(ctx, {name: reading}):
             return left("; ".join(problems), cap, cap_on)
-        move = self._raised_cap_move(cap, cap_on, old, new)
+        move = self._raised_cap_move(name, cap, cap_on, old, new)
         if move == "left":
             # Nothing binds; the next connection or output_on installs a kept cap.
             return "left", None, None
@@ -2627,7 +2633,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             step = self._raised_cap_step(name, cap, cap_on, old, new)
             notice = (
                 f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench"
-                f" file's {old['volts']} V, so it was kept; {step}"
+                f" file's {self._volts_text(name, old)}, so it was kept; {step}"
             )
             if keeps:
                 self._condition(ctx, kept, notice)
@@ -2655,7 +2661,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         try:
             if keeps:
                 lowered = self._write_cap_read_setpoint(
-                    ctx, name, channel, target, master, new["volts"]
+                    ctx, name, channel, target, master, bound
                 )
             else:
                 self._forget_cap_reading(name)
@@ -2678,6 +2684,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
             # The panel changed the setpoint since the recheck: the result says so.
             notice = f"{notice}; {lowered}"
         return ("moved" if keeps else "switched off"), notice, None
+
+    def _volts_text(self, name: str, policy: ChannelPolicy) -> str:
+        """``policy``'s voltage limit as text: its number as written, or a
+        "none" with the rating it stands for."""
+        if policy["volts"] == "none":
+            return f"none (the {self.resolve(name, policy).volts:g} V rating)"
+        return f"{policy['volts']} V"
 
     def _left_cap_notice(
         self,

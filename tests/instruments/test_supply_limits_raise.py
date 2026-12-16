@@ -1223,3 +1223,80 @@ async def test_a_kept_caps_step_lists_none_of_the_calls_checks(bench, capped):
         assert not configured.is_error, text(configured)
         await follow_the_step(app, client, capped, 2.0)
         assert cap(sim, capped) == (5.0, True)
+
+
+# A raise to "none", or one that drops the cap, finishes after the rename (fix
+# round 3)
+
+
+@pytest.mark.parametrize("case", ["kept", "deferred", "stopped", "unread"])
+@pytest.mark.parametrize("volts", ["none", 5.0])
+async def test_a_raise_that_drops_the_cap_finishes_after_the_rename(
+    bench, capped, session, case, volts
+):
+    """A raise that stops managing the cap, to a number or to "none", gets past
+    the rename on every path that leaves the cap: one kept tighter, one a
+    waiting turn-off deferred or stopped, one the follow couldn't read. Its
+    result and journal say done, and no notice shows "none" as a voltage
+    (Astra's reproduction, with that last check added)."""
+    async with bench() as (app, sim, path, client):
+        panel_on(sim, "CH1")
+
+        async def write():
+            return await raise_to(
+                app, client, {capped: {"volts": volts, "supply_volts_cap": False}}
+            )
+
+        if case == "kept":
+            sim.panel_set_vlimit(capped, 2.0, True)
+            result = await write()
+        elif case == "unread":
+            undo = garble_caps_after_the_rename(app, sim, capped, read_back=False)
+            try:
+                result = await write()
+            finally:
+                undo()
+        else:
+            if case == "deferred":
+                result, stop = await with_a_turn_off_waiting(
+                    app, session, "bench_safe", write
+                )
+            else:
+                result, stop, mark = await stop_after_command(
+                    app, sim, session, "bench_safe", "voltage.limit.state", 1, write
+                )
+                assert optional_before_off(sim, mark) == []
+            assert not stop.is_error and not sim.live()
+        if volts == "none":
+            assert 'volts = "none"' in path.read_text()
+        assert app.drivers["supply"].policy(capped)["volts"] == volts
+        assert cap(sim, capped) == (2 if case == "kept" else 3.6, case != "stopped")
+        op = raise_op(app)
+        assert not result.is_error, text(result)
+        assert op["status"] == "done", op
+        followed = op["outcome_detail"]["followed"][capped]
+        assert followed == ("left" if case == "unread" else case), op
+        assert "none V" not in text(result), text(result)
+
+
+def raise_ops(app) -> list[dict]:
+    return [
+        o for o in app.journal.operations() if o["detail"]["kind"] == "limits_raise"
+    ]
+
+
+async def test_a_raise_cant_keep_a_cap_managed_at_none(bench, capped):
+    """The other half of the class: a managed cap at "none" can't be asked for,
+    so after the rename a "none" limit always comes with a dropped cap. It is
+    refused before anything is read or written."""
+    async with bench() as (app, sim, path, client):
+        panel_on(sim, "CH1")
+        driver = app.drivers["supply"]
+        file, policy = path.read_text(), driver.policy(capped)
+        result = await raise_to(app, client, {capped: {"volts": "none"}})
+        assert result.is_error
+        assert "a cap needs a number for volts" in text(result), text(result)
+        assert path.read_text() == file
+        assert driver.policy(capped) == policy
+        assert not [o for o in raise_ops(app) if o["status"] == "done"]
+        assert cap(sim, capped) == (3.6, True)
