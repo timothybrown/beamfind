@@ -1148,7 +1148,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # Conditions that depend on an output verdict or a combine mode.
         self._skip_output: dict[str, OutputState] = {}
         self._skip_mode: dict[str, str] = {}
-        self._installed_values: dict[str, float] = {}
+        self._install_reports: dict[str, tuple[float, str]] = {}
         self._kept_values: dict[str, float] = {}
         self._kept_with_step: set[str] = set()
         self._limit_advice: dict[str, dict[str, str]] = {}
@@ -2031,7 +2031,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if old is not None:
             self._skip_output.pop(key, None)
             self._skip_mode.pop(key, None)
-            self._installed_values.pop(key, None)
             self._kept_values.pop(key, None)
             self._kept_with_step.discard(key)
             self._limit_advice.pop(key, None)
@@ -2056,17 +2055,32 @@ class Keithley2230(SupplyLimitsTools, Driver):
     ) -> None:
         """A stopped change's record stays in the journal. Its present-tense
         installation claim stands only while this exact value is active."""
-        key = f"cap-installed:{name}"
-        self._installed_values[key] = cap
-        self._condition(ctx, key, text)
+        self._install_reports[name] = cap, text
+        self._condition(ctx, f"cap-installed:{name}", text)
 
-    def _check_installed_value(
-        self, ctx: SequenceContext, name: str, cap: float | None
+    def _check_install_report(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        channel: dict,
+        *,
+        awaiting_state: bool = False,
     ) -> None:
-        # A different value contradicts the line even before the state reply.
+        """A different value contradicts the line even before the state reply.
+        An incomplete reading hides it until the same installation is verified
+        again, as when a raise's value write was ignored."""
+        if name not in self._install_reports:
+            return
+        previous, text = self._install_reports[name]
+        cap, active = channel["vlimit"], channel["vlimit_on"]
         key = f"cap-installed:{name}"
-        if key in self._installed_values and self._installed_values[key] != cap:
+        if active is False or (cap is not None and cap != previous):
+            del self._install_reports[name]
             self._clear(ctx, key)
+        elif cap is None or (active is None and not awaiting_state):
+            self._clear(ctx, key)
+        elif active is True and key not in self._conditions:
+            self._condition(ctx, key, text, report_setup=False)
 
     def _keep_cap(
         self,
@@ -2370,10 +2384,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # Report the file's limit, even when _connect_cap_targets installs
         # the tighter of two limits after an unfinished rename.
         limit = self.resolve(name, policy).volts
-        installed = f"cap-installed:{name}"
-        previous = self._installed_values.get(installed)
-        if previous is not None and not _cap_installed(previous, True, limit):
-            self._clear(ctx, installed)
+        if policy_changed and name in self._install_reports:
+            previous, _ = self._install_reports[name]
+            if not _cap_installed(previous, True, limit):
+                del self._install_reports[name]
+                self._clear(ctx, f"cap-installed:{name}")
         if _cap_installed(cap, active, limit):
             self._clear(ctx, key)
             return
@@ -2385,9 +2400,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 "Before the first write once the unit is no longer taken back, Beamfind"
                 f" will re-check the cap and install it if needed and safe. {when}"
             )
+        self._target_sources[key] = ctx
         # Match the lower and the safety oracle. Digits beyond six
         # significant figures are below the supply's voltage resolution.
-        self._target_sources[key] = ctx
         self._condition(
             ctx,
             key,
@@ -2407,12 +2422,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         before = ctx._sends_returned
         try:
             channel["vlimit"] = _number(ctx.query("voltage.limit"))
-            self._check_installed_value(ctx, name, channel["vlimit"])
+            self._check_install_report(ctx, name, channel, awaiting_state=True)
             channel["vlimit_on"] = _bit(ctx.query("voltage.limit.state"))
         finally:
             if self._cap_io_started(ctx, before):
-                if channel["vlimit_on"] is not True:
-                    self._clear(ctx, f"cap-installed:{name}")
+                self._check_install_report(ctx, name, channel)
                 self._cap_target(ctx, name, channel["vlimit"], channel["vlimit_on"])
                 self._refresh_kept_cap(
                     ctx, name, channel["vlimit"], channel["vlimit_on"]
@@ -2568,8 +2582,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 # pair still holds if the value write never reached I/O.
                 if not self._cap_io_started(ctx, sent):
                     self._cap_target(ctx, name, cap, active)
-                elif channel["vlimit_on"] is not True:
-                    self._clear(ctx, f"cap-installed:{name}")
+                else:
+                    self._check_install_report(ctx, name, channel)
         except ToolError:
             try:
                 self._setpoint_after_cap(
@@ -2668,7 +2682,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx.send("voltage.limit", {"volts": limit})
         got = _number(ctx.query("voltage.limit"))
         channel["vlimit"] = got
-        self._check_installed_value(ctx, name, got)
+        self._check_install_report(ctx, name, channel, awaiting_state=True)
         if got is None or abs(got - limit) > QUANTUM / 2:
             raise ToolError(
                 f"{name}'s cap read back {_cap_text(got, channel['vlimit_on'])} after"
@@ -2944,10 +2958,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
             else:
                 self._forget_cap_reading(name)
                 ctx.send("voltage.limit.state", {"state": False})
+                self._clear(ctx, f"cap-installed:{name}")
                 if _bit(ctx.query("voltage.limit.state")) is not False:
                     raise ToolError(f"{name}'s cap didn't read back off")
                 channel["vlimit_on"] = False
-                self._clear(ctx, f"cap-installed:{name}")
+                self._install_reports.pop(name, None)
         except ToolError as e:
             notice = f"{unconfirmed}: {e.what}"
             if keeps:

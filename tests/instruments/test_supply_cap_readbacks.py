@@ -353,3 +353,58 @@ async def test_stopped_install_after_another_change(bench, session, change):
         lines = await supply_notices(client)
         assert targets(lines) == (["2 V"] if change == "lower" else [])
         assert (line in lines) == (change == "leave")
+
+
+@pytest.mark.parametrize("command", ["VOLTAGE:LIMIT 5.5", "VOLTAGE:LIMIT:STATE OFF"])
+async def test_ignored_raise_still_reads_the_original_install(bench, session, command):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+        sim.ignore_next(command)
+        fields = {"supply_volts_cap": False} if "OFF" in command else {"volts": 5.5}
+        result = await raise_to(app, client, {"CH1": fields})
+        assert result.is_error and not sim.master
+        assert (sim.channels["CH1"].vlimit, sim.channels["CH1"].vlimit_on) == (3, True)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error
+        ch = status.structured_content["channels"]["CH1"]
+        assert (ch["vlimit"], ch["vlimit_on"]) == (3, True)
+        assert line in status.structured_content["notices"]
+        assert line in await supply_notices(client)
+
+
+@pytest.mark.parametrize("reading", ["different", "off", "unknown", "disable-sent"])
+async def test_only_uncertainty_can_recover_the_same_install(bench, session, reading):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+        if reading == "disable-sent":
+            result, off, mark = await stop_after_command(
+                app,
+                sim,
+                session,
+                OFF,
+                "voltage.limit.state",
+                1,
+                lambda: raise_to(app, client, {"CH1": {"supply_volts_cap": False}}),
+            )
+            assert not result.is_error and not off.is_error
+            assert optional_before_off(sim, mark) == []
+            assert not sim.channels["CH1"].vlimit_on
+        else:
+            sim.panel_set_vlimit(
+                "CH1", 6 if reading == "different" else 3, reading != "off"
+            )
+            if reading == "unknown":
+                sim.garble_next("VOLTAGE:LIMIT:STATE?")
+            assert not (await client.call_tool("supply_status", {})).is_error
+        assert line not in await supply_notices(client)
+        sim.panel_set_vlimit("CH1", 3, True)
+        assert line not in await supply_notices(client)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error
+        ch = status.structured_content["channels"]["CH1"]
+        assert (ch["vlimit"], ch["vlimit_on"]) == (3, True)
+        for lines in (
+            status.structured_content["notices"],
+            await supply_notices(client),
+        ):
+            assert (line in lines) == (reading in ("unknown", "disable-sent"))
