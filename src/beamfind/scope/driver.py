@@ -166,6 +166,9 @@ STATUS_SEQUENCE_S = 30.0
 RESTORE_SEQUENCE_S = 60.0
 # A setting the read-back couldn't read, in a restore's report.
 NOT_READ = "not read"
+# A setting that has no value as read, such as an edge trigger's level on a
+# source that isn't a channel (LINE, AUX, a digital one), in a restore's report.
+DOESNT_APPLY = "doesn't apply"
 
 
 class Unsupported(Exception):
@@ -1407,7 +1410,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         panel unlocked and aliases off; on the bench, a scope already stopped
         kept the record on screen when the restore sent its run state stopped.
         The scope is silent about 11 s afterwards. Reports each setting that
-        differs, or that wasn't read, as read before and after ("not read")."""
+        differs, or that wasn't read, as read before and after ("not read";
+        "doesn't apply" for one with no value on that side, such as an edge
+        trigger's level on LINE)."""
         self._needs_setups()
         unit = self.unit.name
         setup_id = args.setup_id
@@ -1585,7 +1590,9 @@ def _record_note(unit: str, before: ScopeStatus, after: ScopeStatus) -> str:
 def _settings(status: ScopeStatus, edge: bool) -> dict[str, object]:
     """``status``'s settings by flat name (``CH1.volts_per_div``), as read; the
     acquisition counter, which moves by itself, is left out, and so are the
-    edge-only trigger fields unless ``edge``."""
+    edge-only trigger fields unless ``edge``. An edge level is a channel's: where
+    the source reads as something else it doesn't apply; where the source wasn't
+    read, the level stays unknown."""
     flat: dict[str, object] = {}
     for ch, settings in status.channels.items():
         for f in dataclasses.fields(settings):
@@ -1601,13 +1608,23 @@ def _settings(status: ScopeStatus, edge: bool) -> dict[str, object]:
     if not edge:
         for f in ("source", "slope", "level_v"):
             del flat[f"trigger.{f}"]
+    else:
+        source = status.trigger.source
+        if (
+            source is not None
+            and source not in status.channels
+            and status.trigger.level_v is None
+        ):
+            flat["trigger.level_v"] = DOESNT_APPLY
     return flat
 
 
 def _changes(before: ScopeStatus, after: ScopeStatus) -> list[SettingChange]:
     """Each setting that reads differently after than before, or wasn't read
     after: unknown is "not read", never a value. The edge fields count when
-    either side was on edge."""
+    either side was on edge; a setting that doesn't apply on both sides isn't
+    listed, and one that applies on one side only says "doesn't apply" on the
+    other."""
     edge = "edge" in (before.trigger.type, after.trigger.type)
     old, new = _settings(before, edge), _settings(after, edge)
     changes = []

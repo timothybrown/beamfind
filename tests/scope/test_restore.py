@@ -791,6 +791,100 @@ async def test_unread_settings_say_not_read(bench):
         assert snap["enabled_channels"]["CH2"] is None
 
 
+@pytest.mark.parametrize("side", ["before", "both"])
+async def test_a_setting_unread_before_or_on_both_sides_says_so(bench, side):
+    """A reply in an unknown form before the restore, or before and after it, is
+    "not read" on that side, and the setting is listed though the scope holds
+    the same scale throughout."""
+    async with bench() as (client, sim, tap, _app, _clock):
+        setup_id = await snapshot(client)
+        scale = sim.channels["CH1"].scale
+        restoring = []  # the learn string has reached the scope
+
+        def garble(text: str):
+            if text.startswith("*RST"):
+                restoring.append(text)
+            if text == "CH1:SCAle?" and (side == "both" or not restoring):
+                return lambda reply: b"WHAT\n"
+            return None
+
+        tap.rewrite = garble
+        out = await restored(client, setup_id)
+        assert restoring, "the learn string never reached the scope"
+        assert sim.channels["CH1"].scale == scale
+        after = "not read" if side == "both" else scale
+        assert out["changed"] == [
+            {"setting": "CH1.volts_per_div", "before": "not read", "after": after}
+        ], out["changed"]
+
+
+# An edge trigger's level is a channel's (TRIGger:A:LEVel:CH<x>): on LINE, AUX or
+# a digital source no level applies. It is listed only where it applies on one
+# side ("doesn't apply" on the other), and is never "not read" for not applying.
+DOESNT_APPLY = "doesn't apply"
+
+
+@pytest.mark.parametrize("source", ["LINE", "CH1"])
+async def test_restoring_the_same_edge_setup_reports_no_change(bench, source):
+    async with bench() as (client, sim, _tap, _app, _clock):
+        sim.trigger_source = source
+        assert sim.trigger_type == "EDG"
+        setup_id = await snapshot(client)
+        out = await restored(client, setup_id)
+        assert out["changed"] == [], out["changed"]
+
+
+@pytest.mark.parametrize(
+    ("source", "garbled", "expected"),
+    [
+        # A source that wasn't read can't say the level doesn't apply.
+        ("LINE", "TRIGger:A:EDGE:SOUrce?", ["trigger.level_v", "trigger.source"]),
+        # A level that applies, on CH1, but wasn't read.
+        ("CH1", "TRIGger:A:LEVel:CH1?", ["trigger.level_v"]),
+    ],
+    ids=["source", "level"],
+)
+async def test_an_edge_reading_that_failed_stays_not_read(
+    bench, source, garbled, expected
+):
+    async with bench() as (client, sim, tap, _app, _clock):
+        sim.trigger_source = source
+        setup_id = await snapshot(client)
+        tap.rewrite = lambda text: (
+            (lambda reply: b"WHAT\n") if text == garbled else None
+        )
+        out = await restored(client, setup_id)
+        assert out["changed"] == [
+            {"setting": name, "before": "not read", "after": "not read"}
+            for name in expected
+        ], out["changed"]
+
+
+@pytest.mark.parametrize(("kept", "current"), [("LINE", "CH1"), ("CH1", "LINE")])
+async def test_a_level_that_applies_on_one_side_only_says_where(bench, kept, current):
+    async with bench() as (client, sim, _tap, _app, _clock):
+        sim.channels["CH1"].trigger_level = 0.5
+        sim.trigger_source = kept
+        setup_id = await snapshot(client)
+        sim.trigger_source = current
+        out = await restored(client, setup_id)
+        assert sim.trigger_source == kept
+        level = {"CH1": sim.channels["CH1"].trigger_level, "LINE": DOESNT_APPLY}
+        named = {"CH1": "CH1", "LINE": "line"}  # the tool's word for each source
+        assert out["changed"] == [
+            {
+                "setting": "trigger.level_v",
+                "before": level[current],
+                "after": level[kept],
+            },
+            {
+                "setting": "trigger.source",
+                "before": named[current],
+                "after": named[kept],
+            },
+        ], out["changed"]
+
+
 async def test_setup_text_names_the_unprintable_header(bench):
     async with bench() as (client, _sim, tap, _app, _clock):
 
