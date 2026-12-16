@@ -19,6 +19,8 @@ from dataclasses import InitVar, dataclass, fields
 from fractions import Fraction
 from typing import Literal, get_args
 
+from pydantic.json_schema import SkipJsonSchema
+
 # What the class makes of a trigger state reply: on the Tek, ARMED (filling
 # pre-trigger data), READY, TRIGGER, AUTO and SAVE (not acquiring) (Prog 2-347);
 # "unknown" for a reply in none of the family's known forms.
@@ -118,8 +120,9 @@ class ChannelSettings:
     bandwidth_limit: str | float | None = None
 
     # A gain-reading family can supply its reading directly. Keep the exact
-    # inverse for range checks without adding a field to the status response.
-    probe_gain: InitVar[float | None] = None
+    # inverse for range checks. InitVar omits the gain from results and
+    # SkipJsonSchema omits it from the schema published by tool discovery.
+    probe_gain: InitVar[SkipJsonSchema[float | None]] = None
 
     def __post_init__(self, probe_gain: float | None) -> None:
         _check(self, _CHANNEL)

@@ -473,3 +473,27 @@ async def test_direct_gain_write_observes_the_same_probe_limit(bench, bad):
         assert ("couldn't read" if bad else "TPP0101") in srv.text(result)
         assert "SET?" not in tap.received
         assert not any(w.startswith("CH1:PRObe:GAIN ") for w in tap.received)
+
+
+async def test_gain_is_internal_and_published_fields_match_results(bench):
+    async with bench() as (client, *_):
+        schemas = {t.name: t.output_schema for t in (await client.list_tools()).tools}
+        status = await read(client)
+        schema = schemas["scope_status"]
+        assert schema["properties"].keys() == status.keys()
+        channel = status["channels"]["CH1"]
+        assert "probe_ratio" in channel and "probe_gain" not in channel
+        for name, reading in [
+            ("ChannelSettings", channel),
+            ("Timebase", status["timebase"]),
+            ("TriggerSettings", status["trigger"]),
+            ("AcquisitionSettings", status["acquisition"]),
+        ]:
+            assert schema["$defs"][name]["properties"].keys() == reading.keys()
+
+        result = await client.call_tool("scope_configure", {"run": True})
+        assert not result.is_error, srv.text(result)
+        change = result.structured_content
+        schema = schemas["scope_configure"]
+        assert schema["properties"].keys() == change.keys()
+        assert schema["$defs"]["Setting"]["properties"].keys() == change["run"].keys()
