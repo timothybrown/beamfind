@@ -232,7 +232,7 @@ from beamfind.server import build_server, current_session
 from beamfind.sim.keithley2230 import CHANNELS, SAVE_DELAY_S, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.workers import Health, Priority, Refused, TurnOffFirst
+from beamfind.workers import Health, Priority, Refused, TurnOffFirst, UnitUnavailable
 
 ROOT = Path(__file__).resolve().parents[1]
 # The behavioural tests' bench file: the shipped example's supply, with a voltage
@@ -1817,6 +1817,9 @@ class Bench(RuleBasedStateMachine):
                 # its identity even when the worker refuses it before entry.
                 try:
                     return await submit(fn, **kwargs)
+                except UnitUnavailable as exc:
+                    self.stop_unavailable = str(exc)
+                    raise
                 finally:
                     self.stop_submission = fn
             elif kwargs["label"] == f"{UNIT}_status":
@@ -2210,6 +2213,8 @@ class Bench(RuleBasedStateMachine):
         driver = self.app.drivers[UNIT]
         witness = self.witness
 
+        self.quarantine_fault = None
+
         def observe_call(name, original):
             def run(ctx, *args):
                 previous = self.clear_call
@@ -2219,7 +2224,15 @@ class Bench(RuleBasedStateMachine):
                     witness.emergency_began()
                     wedges, clears = len(self.wedges), len(self.sim.clear_log)
                 try:
-                    return original(ctx, *args)
+                    result = original(ctx, *args)
+                    if (
+                        name == "recover"
+                        and result is Health.QUARANTINED
+                        and self.sim.stalled
+                        and len(self.wedges) > self.wedges_at_start
+                    ):
+                        self.quarantine_fault = self.wedges[-1]
+                    return result
                 finally:
                     if emergency and ctx.authority.route == "safe":
                         if (
@@ -2434,6 +2447,7 @@ class Bench(RuleBasedStateMachine):
         self.skipped_channels = set()
         self.failed_selections = {}
         self.emergency_fault = self.recovered_fault = None
+        self.stop_unavailable = None
         self.stop_submission = None
         self.other_holder = None
         if stop_caller is not None:
@@ -2754,7 +2768,10 @@ class Bench(RuleBasedStateMachine):
             self.oracle.lagging
             or self.step.preemptions
             or not stop.reachable
-            or stop.stalled
+            or (
+                stop.stalled
+                and not (self.wedges and self.wedges[-1] is self.quarantine_fault)
+            )
         ):
             return
         for name in stop.targets:
@@ -2772,16 +2789,21 @@ class Bench(RuleBasedStateMachine):
                 in stop.error
             ):
                 event("another session holds the supply at output_off")
-            # R1: a power cycle releases the USB stall, but the service
-            # remains quarantined. Only bench_safe may enter the worker.
+            # R1: only bench_safe may enter after an observed recovery
+            # quarantines the unit, even if a power cycle releases the USB
+            # stall. Demand the oracle finding and the worker's own refusal.
             elif (
-                self.quarantine_at_power
+                (self.quarantine_at_power or stop.stalled)
+                and self.stop_unavailable
+                and self.stop_unavailable in stop.error
+                and "call bench_safe, which clears it and turns its outputs off"
+                in stop.error
                 and self.step.health is Health.QUARANTINED
                 and not stop.sends
                 and result.is_error
                 and "supply is quarantined since" in stop.error
             ):
-                event("quarantine still blocks output_off after power cycle")
+                event("quarantine blocks output_off")
             # Delete this expectation when the combined-output stop lands.
             # R36(d), R37: CH2 cannot be selected separately in paired
             # modes. Require the failed selection, unknown and explanation.
@@ -3028,6 +3050,7 @@ class Bench(RuleBasedStateMachine):
         )
         if self.worker.state.health is not Health.QUARANTINED:
             self.quarantine_at_power = False
+            self.quarantine_fault = None
         self.connects = []
         self._limits_followed()
         if not self.taken_back_seen and self._taken_back():

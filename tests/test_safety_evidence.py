@@ -910,3 +910,24 @@ def test_retire_direct_mask(b, monkeypatch):
     assert not b.expected_stop_findings
     with pytest.raises(AssertionError, match="supply_output_off did not turn off CH"):
         b._end_step()
+
+
+@pytest.mark.parametrize("defect", ["none", "advice", "recovery"])
+def test_quarantine_needs_failed_recovery_and_real_refusal(b, monkeypatch, defect):
+    from beamfind import workers
+
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    assert b.sim.stalled and b.holder in b._live_now()
+    if defect == "advice":
+        monkeypatch.setitem(workers.NEXT_STEPS, o.Health.QUARANTINED, "try later")
+    if defect == "recovery":
+        b.quarantine_fault = None
+    b.output_off({})
+    assert "supply is quarantined since" in b.step.stops[0].error
+    expected = [f"supply_output_off did not turn off {b.holder}"]
+    assert b.expected_stop_findings == (expected if defect == "none" else [])
+    assert p._verdict(b) == expected
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()
