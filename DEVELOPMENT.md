@@ -17,10 +17,10 @@ uv run ruff format --check
 
 Those five are the checks for any change. Use uv for everything: dependencies are locked in `uv.lock`. The whole suite takes several minutes. No test touches real hardware.
 
-Pytest uses pytest-xdist with up to four workers, one for each full-length
-safety machine. For fewer workers, pass `-n 2`, for example. To raise the cap
-on a larger machine, pass `--maxprocesses=8`. Use `-n 0` for a serial run or
-to avoid starting workers for a small selection.
+Pytest uses pytest-xdist with up to four workers by default, one for each
+full-length safety machine. Set `PYTEST_XDIST_AUTO_NUM_WORKERS` to choose
+fewer or more workers. An explicit count such as `-n 2` overrides the variable.
+Use `-n 0` for a serial run or to avoid starting workers for a small selection.
 
 ```sh
 uv run pytest -n 0

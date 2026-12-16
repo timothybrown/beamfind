@@ -67,6 +67,5 @@ testpaths = ["tests"]
 # The repository root, so tests import the scripts in tools/ as the package `tools`.
 pythonpath = ["."]
 # Keep tmp_path inside the repository rather than the system temp directory.
-# loadgroup hands out individual tests. Give each full-length safety machine
-# a worker without oversubscribing the four CPUs available in the container.
-addopts = ["--basetemp=.pytest-tmp", "-n", "auto", "--maxprocesses=4", "--dist=loadgroup"]
+# tests/conftest.py chooses the default worker count and schedules repetitions.
+addopts = ["--basetemp=.pytest-tmp", "-n", "auto", "--dist=loadgroup"]

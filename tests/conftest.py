@@ -39,7 +39,10 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
     # check needs its plugin to see the actual exceptions in that process.
     if config.invocation_params.plugins:
         return 0
-    return None
+    if "PYTEST_XDIST_AUTO_NUM_WORKERS" in os.environ:
+        return None  # Let xdist handle an explicit override.
+    # Four full-length safety machines, with room for other suites in Docker.
+    return min(4, os.process_cpu_count() or 1)
 
 
 class _RepeatedItemsScheduling(LoadGroupScheduling):
