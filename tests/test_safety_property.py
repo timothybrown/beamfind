@@ -1801,6 +1801,16 @@ class Bench(RuleBasedStateMachine):
         self.worker = self.app.workers[UNIT]
         self._observe_intents()
         self._observe_commits()
+        # Observe the whole submitted sequence, after worker preparation
+        # (including on_connect) and through the last finally block.
+        submit = self.worker.submit
+
+        async def submitted(fn, **kwargs):
+            if kwargs["label"] == f"{UNIT}_limits_lower":
+                fn = self._cap_call("lower", fn)
+            return await submit(fn, **kwargs)
+
+        self.worker.submit = submitted
 
     def _on_rename(self, op_id: str) -> None:
         """The writer renamed the bench file for ``op_id`` (rule 16), on the worker's
@@ -2001,26 +2011,25 @@ class Bench(RuleBasedStateMachine):
 
         driver.write_sequence = observe_setup
 
+    def _cap_call(self, kind, run):
+        def observe(*args, **kwargs):
+            start = next(self.order)
+            try:
+                return run(*args, **kwargs)
+            finally:
+                end = Boundary(next(self.order), len(self.sim.transitions))
+                self.cap_calls.append(CapCall(kind, start, end))
+
+        return observe
+
     def _observe_cap_calls(self) -> None:
         """Bracket each worker sequence, excluding any preceding on_connect.
         Observe failures even when the driver handles them inside _install_cap.
         """
         driver = self.app.drivers[UNIT]
 
-        def call(kind, run):
-            def observe(*args, **kwargs):
-                start = next(self.order)
-                try:
-                    return run(*args, **kwargs)
-                finally:
-                    end = Boundary(next(self.order), len(self.sim.transitions))
-                    self.cap_calls.append(CapCall(kind, start, end))
-
-            return observe
-
-        driver._lower = call("lower", driver._lower)
-        driver.on_connect = call("connect", driver.on_connect)
-        driver._output_on = call("output_on", driver._output_on)
+        driver.on_connect = self._cap_call("connect", driver.on_connect)
+        driver._output_on = self._cap_call("output_on", driver._output_on)
 
         active = None
 

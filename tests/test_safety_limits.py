@@ -81,6 +81,48 @@ def test_rearm_small(bench, monkeypatch):
     t.fails(p._verdict(b), "active grant exceeds CH1 amps")
 
 
+@pytest.mark.parametrize("early", [True, False])
+def test_order(bench, monkeypatch, early):
+    b = bench
+    d = b.app.drivers[p.UNIT]
+    submit = d._submit
+
+    def no_rename(*args):
+        raise OSError("no rename")
+
+    if not early:
+        monkeypatch.setattr(b.app, "commit_bench", no_rename)
+
+    async def wrap(call, name, fn, **kw):
+        def sequence(ctx):
+            def install():
+                with d.write_sequence(ctx):
+                    d._tighten_caps(ctx, ["CH1"], {"CH1": t.policy(3)})
+
+            if early:
+                install()
+            try:
+                return fn(ctx)
+            finally:
+                if not early:
+                    install()
+
+        return await submit(call, name, sequence, **kw)
+
+    monkeypatch.setattr(d, "_submit", wrap)
+    result = p._lower(b, {"CH1": {"volts": 3}})
+    assert result.is_error != early
+    obs = b._observed()
+    [op] = obs.operations
+    [seq] = [s.seq for s in obs.sends if s.text == "VOLTAGE:LIMIT 3"]
+    assert (seq < obs.marks[op["op_id"]].seq) == early
+    assert bool(obs.renames) == early
+    t.fails(
+        b.oracle.check(obs),
+        "before its intent" if early else "before its bench file was renamed",
+    )
+
+
 @pytest.mark.parametrize("wire", ["CURRENT 0.5", "APPLY CH1,1,0.5"])
 def test_same_exact(wire):
     s = t.Transcript()
@@ -143,6 +185,24 @@ def test_failed_install_needs_its_own_work(wire):
         assert errors == []
     else:
         t.fails(errors, "could install CH1")
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_unowned_cap_in_lower_step(before):
+    s = t.Transcript()
+    if before:
+        send = t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+    start = next(s.order)
+    t.lower(s, renamed=False)
+    call = o.CapCall("lower", start, o.Boundary(next(s.order), 0))
+    if not before:
+        send = t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+    errors = t.check_limits(
+        s, sends=[send], send_indices={send.seq: 0}, cap_calls=[call]
+    )
+    t.fails(
+        errors, "before its intent" if before else "before its bench file was renamed"
+    )
 
 
 @pytest.mark.parametrize("field", ["volts", "amps", "vlimit"])

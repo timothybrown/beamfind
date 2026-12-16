@@ -2800,17 +2800,23 @@ def test_18_a_cap_before_the_lower_intent():
 
 def test_18_a_separate_connect_can_tighten_before_a_lower():
     step = Transcript()
+    connect_start = next(step.order)
     begin = next(step.order)
     step.connects.append(Connect(0, begin, frozenset(), "NONE", done=True))
     sent = Sent(next(step.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
     step.set("server", "CH1", "vlimit", 5)
+    connect = safety_oracle.CapCall(
+        "connect", connect_start, safety_oracle.Boundary(next(step.order), 1)
+    )
     start = next(step.order)
     lower(step)
     call = safety_oracle.CapCall(
         "lower", start, safety_oracle.Boundary(next(step.order), 1)
     )
     assert (
-        check_limits(step, sends=[sent], send_indices={sent.seq: 0}, cap_calls=[call])
+        check_limits(
+            step, sends=[sent], send_indices={sent.seq: 0}, cap_calls=[connect, call]
+        )
         == []
     )
 

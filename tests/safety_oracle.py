@@ -1617,19 +1617,20 @@ class Oracle:
                 "VOLTAGE:LIMIT:STATE",
             ):
                 continue
-            if observed.cap_calls:
-                call = next(
-                    (c for c in observed.cap_calls if c.contains(sent.seq)), None
-                )
-                if call is None or call.kind != "lower":
-                    continue
+            where = f"send #{sent.seq} {sent.text!r}"
+            call = next((c for c in observed.cap_calls if c.contains(sent.seq)), None)
+            if call is not None and call.kind in ("connect", "output_on"):
+                continue
+            if call is not None and call.kind == "lower":
                 owned = [(seq, op) for seq, op in intents if call.contains(seq)]
-            elif intents:
-                # An unbracketed synthetic step represents a single call.
+            elif intents or any(c.kind == "lower" for c in observed.cap_calls):
+                # An unbracketed transcript represents one lower. With call
+                # boundaries, also flag the gap even if its order looks right.
                 owned = intents
+                if observed.cap_calls:
+                    problems.append(f"{where}: unowned cap write in a lower step")
             else:
                 continue
-            where = f"send #{sent.seq} {sent.text!r}"
             if not owned:
                 problems.append(f"{where}: a cap written by a lower without an intent")
                 continue
