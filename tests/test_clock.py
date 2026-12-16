@@ -1,9 +1,8 @@
 import time
-from types import SimpleNamespace
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
-
 import test_safety_property as p
 
 
@@ -60,7 +59,7 @@ def test_cancel_schedule(tmp_path, monkeypatch):
             b._end_step()
             run = b.worker._run_item
 
-            def delayed(*args, **kwargs):
+            def delayed(*args, pause=pause, run=run, **kwargs):
                 time.sleep(pause)
                 return run(*args, **kwargs)
 
@@ -94,7 +93,7 @@ def test_reused_hold(tmp_path, monkeypatch, stale):
             b._end_step()
             record = b.sim._record_send
 
-            def send(text, *args, **kw):
+            def send(text, *args, slow_worker=slow_worker, record=record, **kw):
                 if slow_worker and text == "OUTPUT:TIMER ON":
                     time.sleep(0.05)
                 return record(text, *args, **kw)
