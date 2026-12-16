@@ -14,7 +14,7 @@ of points, or ``"auto"`` for a family whose memory depth has an automatic settin
 """
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import InitVar, dataclass, fields
 from fractions import Fraction
 from typing import Literal, get_args
@@ -103,6 +103,53 @@ _CHANNEL = {
 }
 
 
+type Bounds = tuple[Fraction, Fraction]
+type OffsetRanges = tuple[tuple[float, float], ...]
+
+
+@dataclass(frozen=True)
+class OffsetBasis:
+    """Possible gain and tip scale behind two rounded readings."""
+
+    gain: Bounds
+    scale: Bounds
+
+    def _bands(
+        self, ranges: OffsetRanges, *, reading: Fraction | None = None
+    ) -> Iterator[tuple[Fraction, Fraction]]:
+        """Yield each possible input limit and the largest compatible gain.
+
+        A band covers (previous, top]. The same gain converts both scale
+        and offset. For a read-back, intersect with the gains that could
+        also explain the smallest reported offset magnitude.
+        """
+        low, high = self.gain
+        small, large = self.scale
+        previous = Fraction(0)
+        for top, volts in ranges:
+            limit = Fraction(str(volts))
+            upper = high if math.isinf(top) else min(high, Fraction(str(top)) / small)
+            if reading:
+                upper = min(upper, limit / reading)
+            if low <= upper and previous < large * upper:
+                yield limit, upper
+            if math.isinf(top):
+                break
+            previous = Fraction(str(top))
+
+    def possible(self, ranges: OffsetRanges, magnitude: Fraction) -> bool:
+        return any(self._bands(ranges, reading=magnitude))
+
+    def unproven_limit(
+        self, ranges: OffsetRanges, magnitude: Fraction
+    ) -> Fraction | None:
+        """A write must fit even at the highest gain in every possible band."""
+        for limit, gain in self._bands(ranges):
+            if magnitude * gain > limit:
+                return limit
+        return None
+
+
 @dataclass(frozen=True)
 class ChannelSettings:
     """A channel as read: on or off, volts per division and offset in volts (at the
@@ -123,8 +170,11 @@ class ChannelSettings:
     # inverse for range checks. InitVar omits the gain from results and
     # SkipJsonSchema omits it from the schema published by tool discovery.
     probe_gain: InitVar[SkipJsonSchema[float | None]] = None
+    basis: InitVar[SkipJsonSchema[OffsetBasis | None]] = None
 
-    def __post_init__(self, probe_gain: float | None) -> None:
+    def __post_init__(
+        self, probe_gain: float | None, basis: OffsetBasis | None
+    ) -> None:
         _check(self, _CHANNEL)
         ratio = None if self.probe_ratio is None else Fraction(str(self.probe_ratio))
         if probe_gain is not None:
@@ -136,6 +186,11 @@ class ChannelSettings:
             except OverflowError:
                 ratio = None
         object.__setattr__(self, "_exact_ratio", ratio)
+        object.__setattr__(self, "_basis", basis)
+
+    @property
+    def offset_basis(self) -> OffsetBasis | None:
+        return self._basis
 
     @property
     def exact_probe_ratio(self) -> Fraction | None:

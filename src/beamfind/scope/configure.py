@@ -20,6 +20,7 @@ from beamfind.scope.types import (
     AcquisitionChange,
     ChannelChange,
     ChannelSettings,
+    OffsetBasis,
     TimebaseChange,
     TriggerChange,
 )
@@ -131,8 +132,26 @@ def _check_offset_limit(
     scale: Fraction | None,
     ratio: Fraction,
     *,
+    basis: OffsetBasis | None,
     rendered: bool,
 ) -> None:
+    which = "rendered" if rendered else "requested"
+    if basis is not None:
+        if driver.capabilities.offset_limit(basis.scale[1] * basis.gain[1]) is None:
+            raise ToolError(
+                f"no offset range covers all possible input scales for {ch}"
+                " at the reported precision",
+                unit=driver.unit.name,
+            )
+        uncertain = basis.unproven_limit(driver.capabilities.offset_ranges, abs(volts))
+        if uncertain is not None:
+            raise ToolError(
+                f"{ch}'s gain and scale at their reported precision don't establish"
+                f" that the {which} offset fits the {float(uncertain)} V input limit"
+                f" with a probe ratio of {ratio:.10g}",
+                unit=driver.unit.name,
+            )
+        return
     limit = driver.capabilities.offset_limit(None if scale is None else scale / ratio)
     if limit is None:
         raise ToolError(
@@ -140,7 +159,6 @@ def _check_offset_limit(
             unit=driver.unit.name,
         )
     if abs(volts) / ratio > limit:
-        which = "rendered" if rendered else "requested"
         raise ToolError(
             f"{ch}'s {which} offset exceeds the {float(limit)} V limit at the scope input"
             f" with a probe ratio of {ratio:.10g}",
@@ -148,7 +166,7 @@ def _check_offset_limit(
         )
 
 
-def _offset(
+def check_offset(
     driver: ScopeDriver,
     ch: str,
     change: ChannelIn | ChannelChange,
@@ -177,8 +195,26 @@ def _offset(
     if exact_ratio is None:
         return  # Needs a live probe reading.
     exact_scale = None if scale is None else Fraction(str(scale))
+
+    def basis(scale: Fraction | None, ratio_value: Fraction) -> OffsetBasis | None:
+        # A requested or rendered setting replaces only its own reading.
+        if current is None or current.offset_basis is None or scale is None:
+            return None
+        live = current.offset_basis
+        gain = 1 / ratio_value
+        return OffsetBasis(
+            live.gain if ratio is None else (gain, gain),
+            live.scale if change.volts_per_div is None else (scale, scale),
+        )
+
     _check_offset_limit(
-        driver, ch, Fraction(str(volts)), exact_scale, exact_ratio, rendered=False
+        driver,
+        ch,
+        Fraction(str(volts)),
+        exact_scale,
+        exact_ratio,
+        basis=basis(exact_scale, exact_ratio),
+        rendered=False,
     )
 
     if ratio is not None:
@@ -189,7 +225,13 @@ def _offset(
     if change.volts_per_div is not None:
         exact_scale = Fraction(render_nr3(change.volts_per_div))
     _check_offset_limit(
-        driver, ch, Fraction(render_nr3(volts)), exact_scale, exact_ratio, rendered=True
+        driver,
+        ch,
+        Fraction(render_nr3(volts)),
+        exact_scale,
+        exact_ratio,
+        basis=basis(exact_scale, exact_ratio),
+        rendered=True,
     )
 
 
@@ -285,7 +327,7 @@ def check_request(
             raise ToolError(
                 f"{ch}'s probe ratio is too small to send as a gain", unit=unit
             )
-        _offset(driver, ch, change)
+        check_offset(driver, ch, change)
 
 
 def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) -> None:
@@ -295,7 +337,7 @@ def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) ->
         if ratio is not None:
             driver.require_probe_ratio(ctx, ch)
         if change.offset_v is not None and (ratio is None or scale is None):
-            _offset(driver, ch, change, driver.channel_get(ctx, ch))
+            check_offset(driver, ch, change, driver.channel_get(ctx, ch))
     if args.trigger.level_v is not None and args.trigger.source is None:
         driver.level_channel(ctx)
 
@@ -321,7 +363,7 @@ def apply_changes(
             )
             read = driver.channel_set(ctx, ch, basis)
             change = dataclasses.replace(change, volts_per_div=None, probe_ratio=None)
-            _offset(driver, ch, change, read)
+            check_offset(driver, ch, change, read)
         result.channels[ch] = _channel_settings(
             asked, driver.channel_set(ctx, ch, change)
         )

@@ -77,7 +77,7 @@ from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
 from beamfind.numbers import Sentinel, parse_nr3
-from beamfind.scope.configure import check_averages, check_models
+from beamfind.scope.configure import check_averages, check_models, check_offset
 from beamfind.scope.driver import (
     PanelLock,
     ScopeCapabilities,
@@ -91,6 +91,7 @@ from beamfind.scope.types import (
     AcquisitionSettings,
     ChannelChange,
     ChannelSettings,
+    OffsetBasis,
     RawWaveform,
     Timebase,
     TimebaseChange,
@@ -384,12 +385,12 @@ def _positive(value: float | None) -> float | None:
     return value if value is not None and value > 0 else None
 
 
-def _scale_bounds(reply: str) -> tuple[Fraction, Fraction]:
-    """Possible values behind a positive gain or scale reading. The bench
+def _reading_bounds(reply: str) -> tuple[Fraction, Fraction]:
+    """Possible magnitudes behind a gain, scale or offset reading. The bench
     reports four places after the decimal in engineering notation (2026-12-13,
     12:52Z). Allow half a last place, less if the reply gives more digits.
     At a power of 1000 the step from below is 1000 times smaller."""
-    value = Decimal(reply)
+    value = Decimal(reply).copy_abs()
     exponent = value.adjusted() // 3 * 3
     unit = Fraction(10) ** exponent
     center = Fraction(value)
@@ -398,12 +399,15 @@ def _scale_bounds(reply: str) -> tuple[Fraction, Fraction]:
     return center - below, center + half
 
 
-def _possible_scale(scale_reply: str, gain_reply: str) -> bool:
-    scale_low, scale_high = _scale_bounds(scale_reply)
-    gain_low, gain_high = _scale_bounds(gain_reply)
-    return (
-        scale_high * gain_high >= _MIN_INPUT_SCALE
-        and scale_low * gain_low <= _MAX_INPUT_SCALE
+def _offset_basis(scale_reply: str, gain_reply: str) -> OffsetBasis | None:
+    """Project the possible input scales onto each reading's interval."""
+    sl, sh = _reading_bounds(scale_reply)
+    gl, gh = _reading_bounds(gain_reply)
+    if sh * gh < _MIN_INPUT_SCALE or sl * gl > _MAX_INPUT_SCALE:
+        return None
+    return OffsetBasis(
+        (max(gl, _MIN_INPUT_SCALE / sh), min(gh, _MAX_INPUT_SCALE / sl)),
+        (max(sl, _MIN_INPUT_SCALE / gh), min(sh, _MAX_INPUT_SCALE / gl)),
     )
 
 
@@ -812,36 +816,55 @@ class TekMSO2000Family(ScopeDriver):
 
     # Channels
 
+    @staticmethod
+    def _channel_inputs(
+        gain_reply: str, scale_reply: str
+    ) -> tuple[float | None, float | None, OffsetBasis | None]:
+        gain = _positive(_setting_number(gain_reply))
+        scale = _positive(_setting_number(scale_reply))
+        if gain is not None and not math.isfinite(1 / gain):
+            gain = None
+        basis = None
+        if scale is not None and gain is not None:
+            basis = _offset_basis(scale_reply, gain_reply)
+            if basis is None:
+                scale = None
+        return gain, scale, basis
+
+    def _check_live_offset(self, ctx: SequenceContext, ch: str, volts: float) -> None:
+        n = self._channel(ctx, ch)
+        gain, scale, basis = self._channel_inputs(
+            self._q(ctx, "channel.gain", n), self._q(ctx, "channel.scale", n)
+        )
+        current = ChannelSettings(probe_gain=gain, volts_per_div=scale, basis=basis)
+        check_offset(self, ch, ChannelChange(offset_v=volts), current)
+
     def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
         n = self._channel(ctx, ch)
         gain_reply = self._q(ctx, "channel.gain", n)
-        gain = _positive(_setting_number(gain_reply))
         enabled = _switch(self._q(ctx, "select", n))
-        scale_reply = self._q(ctx, "channel.scale", n)
-        scale = _positive(_setting_number(scale_reply))
-        offset = _setting_number(self._q(ctx, "channel.offset", n))
-        if gain is not None and not math.isfinite(1 / gain):
-            gain = None
-        if (
-            scale is not None
-            and gain is not None
-            and not _possible_scale(scale_reply, gain_reply)
-        ):
-            scale = None
+        gain, scale, basis = self._channel_inputs(
+            gain_reply, self._q(ctx, "channel.scale", n)
+        )
+        offset_reply = self._q(ctx, "channel.offset", n)
+        offset = _setting_number(offset_reply)
         if gain is not None and offset is not None:
-            # Convert both tip readings to the scope input using the gain
-            # as read. Rounding either value again can change the band.
-            factor = Fraction(str(gain))
-            input_scale = None if scale is None else Fraction(str(scale)) * factor
-            limit = self.capabilities.offset_limit(input_scale)
-            if limit is None or abs(Fraction(str(offset))) * factor > limit:
-                offset = None
+            smallest = _reading_bounds(offset_reply)[0] if offset else Fraction(0)
+            if basis is not None:
+                if not basis.possible(self.capabilities.offset_ranges, smallest):
+                    offset = None
+            else:
+                # No scale. Only the largest limit can rule out a reading.
+                limit = self.capabilities.offset_limit(None)
+                if limit is None or smallest * _reading_bounds(gain_reply)[0] > limit:
+                    offset = None
         return ChannelSettings(
             enabled=enabled,
             volts_per_div=scale,
             offset_v=offset,
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
             probe_gain=gain,
+            basis=basis,
             probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
             bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),
         )
@@ -896,6 +919,7 @@ class TekMSO2000Family(ScopeDriver):
         if change.volts_per_div is not None:
             ctx.send("channel.scale", {"x": n, "volts_per_div": change.volts_per_div})
         if change.offset_v is not None:
+            self._check_live_offset(ctx, ch, change.offset_v)
             ctx.send("channel.offset", {"x": n, "volts": change.offset_v})
         if change.coupling is not None:
             ctx.send(
@@ -1481,10 +1505,12 @@ class TekMSO2000Family(ScopeDriver):
             check_models(self, row, record_length=int(parsed.args["points"]))
 
     def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        """A direct gain write also changes the ratio at the probe tip."""
+        """Direct gain and offset writes need the same live checks as the setters."""
         super().check_limits(ctx, parsed)
         if parsed.entry.id == "channel.gain":
             self.require_probe_ratio(ctx, f"CH{parsed.args['x']}")
+        elif parsed.entry.id == "channel.offset":
+            self._check_live_offset(ctx, f"CH{parsed.args['x']}", parsed.args["volts"])
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """Refuse a direct query naming a channel this model lacks, before it is

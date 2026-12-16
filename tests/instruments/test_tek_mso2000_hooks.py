@@ -1627,3 +1627,19 @@ def test_digital_trigger_source_is_limited_by_the_identified_row(unit_config):
     assert d.trigger_get(ctx).source is None
     ctx.replies["trigger.source"] = "D7"
     assert d.trigger_get(ctx).source == "D7"
+
+
+@pytest.mark.parametrize("set_basis", [False, True])
+async def test_channel_set_requires_a_proven_offset_band(tmp_path, set_basis):
+    async with rig(tmp_path) as r:
+        ch = r.sim.channels["CH1"]
+        if set_basis:
+            change = ChannelChange(probe_ratio=11, volts_per_div=2.2001, offset_v=22)
+        else:
+            ch.gain, ch.scale = 0.09090909, 2.2
+            change = ChannelChange(offset_v=22)
+        with pytest.raises(ToolError, match="precision"):
+            await r.call("channel_set", "CH1", change)
+        assert not any(w.startswith("CH1:OFFSet ") for w in r.sent)
+        result = await r.call("channel_set", "CH1", ChannelChange(offset_v=10))
+        assert result.offset_v == 10

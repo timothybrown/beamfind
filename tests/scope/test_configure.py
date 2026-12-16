@@ -2,6 +2,7 @@
 
 import dataclasses
 import errno
+from decimal import Decimal
 
 import pytest
 import test_server as srv
@@ -134,6 +135,18 @@ async def test_offset_range_by_scale_and_ratio(bench):
         assert "offset" in text and "10" in text
         assert not settings(tap.received) and not app.leases.is_held("scope")
         for scale, offset in [(2, -10), (2.5, 250)]:
+            # Gain 0.1000000 alone cannot prove either endpoint. The next
+            # gain below it can, including with the scale still to write.
+            sim.channels["CH1"].gain = 0.1
+            change = {"volts_per_div": scale, "offset_v": offset}
+            tap.received.clear()
+            assert "precision" in await refused(client, channels={"CH1": change})
+            # At exactly 2 V/div every gain above 0.1 would use the
+            # wider band. The rounded scale reply loses that guarantee.
+            assert settings(tap.received) == (
+                ["CH1:SCAle 2.000000E+00"] if scale == 2 else []
+            )
+            sim.channels["CH1"].gain = 0.0999999
             result = await configure(
                 client, channels={"CH1": {"volts_per_div": scale, "offset_v": offset}}
             )
@@ -422,20 +435,14 @@ async def test_offset_boundaries_precede_io(bench, channel):
 async def test_offset_at_exact_upper_limit_is_allowed(bench):
     async with bench() as (client, _, tap, *_rest):
         # 25 * 1.013 rounds down as a binary float. The scope's gain
-        # read-back here matches the wire and permits exactly 25.325 V.
-        tap.rewrite = lambda w: (
-            (lambda _: b"9.871668E-1\n") if w == "CH1:PRObe:GAIN?" else None
-        )
-        result = await configure(
-            client,
-            channels={
-                "CH1": {
-                    "probe_ratio": 1.013,
-                    "volts_per_div": 0.5,
-                    "offset_v": 25.325,
-                }
-            },
-        )
+        # read-back must distinguish the wire gain from a higher one.
+        reply = b"9.871668E-1\n"
+        tap.rewrite = lambda w: (lambda _: reply) if w == "CH1:PRObe:GAIN?" else None
+        change = {"probe_ratio": 1.013, "volts_per_div": 0.5, "offset_v": 25.325}
+        assert "precision" in await refused(client, channels={"CH1": change})
+        assert not any(w.startswith("CH1:OFFSet ") for w in tap.received)
+        reply = b"9.87166800E-1\n"
+        result = await configure(client, channels={"CH1": change})
         assert result["channels"]["CH1"]["offset_v"]["accepted"] == 25.325
 
 
@@ -622,6 +629,12 @@ async def test_live_gain_with_a_repeating_reciprocal(bench):
         # equals 0.2 times the rounded, human-readable ratio.
         replies = {"CH1:PRObe:GAIN?": b"1.1\n", "CH1:SCAle?": b"0.18181818181818182\n"}
         tap.rewrite = lambda w: (lambda _: replies[w]) if w in replies else None
+        assert "precision" in await refused(client, channels={"CH1": {"offset_v": 1}})
+        assert not settings(tap.received)
+        replies = {
+            "CH1:PRObe:GAIN?": b"1.100000000000000000\n",
+            "CH1:SCAle?": b"0.1818181818181818200\n",
+        }
         result = await configure(client, channels={"CH1": {"offset_v": 1}})
         assert result["channels"]["CH1"]["offset_v"]["accepted"] == 1
 
@@ -631,13 +644,13 @@ async def test_live_gain_with_a_repeating_reciprocal(bench):
     "gain,scale,volts,reply",
     [
         (1, 0.5, 0.25, b"250.0000"),
-        (1, 0.5, 25, b"25.000000000000001"),
-        (0.1, 2, -10, b"-10.00001"),
-        (0.1, 2.5, -250, b"-251"),
+        (1, 0.5, 24.99, b"25.000000000000001"),
+        (0.1, 1.99, -9.99, b"-10.00001"),
+        (0.1, 2.5, -249.99, b"-251"),
         # A valid decimal slightly over the limit mustn't be rendered again.
-        (1, 0.2, 1, b"1.00000001"),
-        # The exact gain places this scale on the lower band's boundary.
-        (0.00032, 625, 1, b"3126"),
+        (1, 0.199, 0.99, b"1.00000001"),
+        # Just inside the lower band even at the largest possible gain.
+        (0.00032, 624, 1, b"3126"),
     ],
 )
 async def test_offset_outside_read_band(bench, tool, gain, scale, volts, reply):
@@ -646,6 +659,8 @@ async def test_offset_outside_read_band(bench, tool, gain, scale, volts, reply):
         ch.gain, ch.scale, ch.offset = gain, scale, volts
 
         def rewrite(wire):
+            if wire == "CH1:PRObe:GAIN?":
+                return lambda _: f"{gain:.14f}\n".encode()
             if wire == "CH1:OFFSet?" and (
                 tool == "scope_status"
                 or any(w.startswith("CH1:OFFSet ") for w in tap.received)
@@ -889,3 +904,155 @@ async def test_change_ratio_and_offset_on_bench_ch2(bench):
         tap.received.clear()
         text = await refused(client, channels={"CH2": {"offset_v": 10.0001}})
         assert "offset" in text and not settings(tap.received)
+
+
+@pytest.mark.parametrize("same_call", [False, True])
+async def test_rounded_gain_cannot_promote_the_offset_band(bench, same_call):
+    async with bench() as (client, sim, tap, *_):
+        change = {"offset_v": 22}
+        if same_call:
+            change.update(probe_ratio=11, volts_per_div=2.2001)
+        else:
+            first = {"probe_ratio": 11, "volts_per_div": 2.2}
+            await configure(client, channels={"CH1": first})
+        tap.received.clear()
+        result = await client.call_tool(
+            "scope_configure", {"channels": {"CH1": change}}
+        )
+        ch = sim.channels["CH1"]
+        gain = Decimal(str(ch.gain))
+        assert Decimal(str(ch.scale)) * gain <= Decimal("0.2")
+        assert 22 * gain > 1
+        assert not any(w.startswith("CH1:OFFSet ") for w in tap.received)
+        assert result.is_error and "precision" in srv.text(result)
+        if same_call:
+            assert "CH1:PRObe:GAIN " in srv.text(result)
+            assert "CH1:SCAle " in srv.text(result)
+        else:
+            assert not settings(tap.received) and "SET?" not in tap.received
+
+        # The next three-digit scale establishes the wider band.
+        ok = {"volts_per_div": 2.21, "offset_v": -22}
+        result = await configure(client, channels={"CH1": ok})
+        assert result["channels"]["CH1"]["offset_v"]["accepted"] == -22
+
+
+@pytest.mark.parametrize(
+    "scale,endpoint,inside", [(1, -10, -9.99999), (2.5, 250, 249.9998)]
+)
+async def test_live_gain_must_prove_the_offset_magnitude(
+    bench, scale, endpoint, inside
+):
+    async with bench() as (client, sim, tap, *_):
+        ch = sim.channels["CH1"]
+        ch.gain, ch.scale = 0.1, scale
+        text = await refused(client, channels={"CH1": {"offset_v": endpoint}})
+        assert "precision" in text and "offset" in text
+        assert not settings(tap.received) and "SET?" not in tap.received
+        await configure(client, channels={"CH1": {"offset_v": inside}})
+        assert ch.offset == inside
+
+
+@pytest.mark.parametrize(
+    "scale,volts,rounded,bad",
+    [
+        (0.1, 1.499999, 1.5, b"1.5001"),
+        (0.1, -1.499999, -1.5, b"-1.5000001"),
+        (0.5, 37.49999, 37.5, b"37.5001"),
+    ],
+)
+async def test_offset_rounded_at_the_limit(bench, scale, volts, rounded, bad):
+    async with bench() as (client, sim, tap, *_):
+        change = {"probe_ratio": 1.5, "volts_per_div": scale, "offset_v": volts}
+        result = await configure(client, channels={"CH1": change})
+        ch = sim.channels["CH1"]
+        assert Decimal(str(ch.gain)) * Decimal(str(abs(ch.offset))) < (
+            1 if scale == 0.1 else 25
+        )
+        assert f"CH1:OFFSet {volts:.6E}" in tap.received
+        got = result["channels"]["CH1"]["offset_v"]["accepted"]
+        status = (await read(client))["channels"]["CH1"]["offset_v"]
+        assert (got, status) == (rounded, rounded)
+        tap.rewrite = lambda w: (lambda _: bad + b"\n") if w == "CH1:OFFSet?" else None
+        assert (await read(client))["channels"]["CH1"]["offset_v"] is None
+        result = await configure(client, channels={"CH1": {"offset_v": volts}})
+        assert result["channels"]["CH1"]["offset_v"]["accepted"] == "not read"
+
+
+async def test_possible_wider_band_can_explain_a_reading_but_not_authorize_it(bench):
+    async with bench() as (client, sim, tap, *_):
+        ch = sim.channels["CH1"]
+        ch.gain, ch.scale, ch.offset = 1.000001, 0.2, 2
+        channel = (await read(client))["channels"]["CH1"]
+        assert channel["volts_per_div"] == 0.2 and channel["probe_ratio"] == 1
+        assert channel["offset_v"] == 2
+        assert "precision" in await refused(client, channels={"CH1": {"offset_v": 2}})
+        assert not settings(tap.received)
+
+
+@pytest.mark.parametrize("wire", [None, "CH1:PRObe:GAIN?", "CH1:SCAle?"])
+async def test_direct_offset_requires_a_proven_band(bench, wire):
+    async with bench() as (client, sim, tap, *_):
+        ch = sim.channels["CH1"]
+        ch.gain, ch.scale = 0.09090909, 2.2
+        tap.rewrite = lambda w: (lambda _: b"garbled\n") if w == wire else None
+        result = await client.call_tool(
+            "command_set", {"unit": "scope", "command": "CH1:OFFS 22"}
+        )
+        assert result.is_error and "offset" in srv.text(result)
+        assert ("couldn't read" if wire else "precision") in srv.text(result)
+        assert not settings(tap.received) and "SET?" not in tap.received
+        tap.rewrite = None
+        result = await client.call_tool(
+            "command_set", {"unit": "scope", "command": "CH1:OFFS 10"}
+        )
+        assert not result.is_error and ch.offset == 10
+
+
+@pytest.mark.parametrize(
+    "gain,scale,reply",
+    [
+        (0.1, 2, b"-10.00001"),
+        (1, 0.2, b"1.00000001"),
+        (0.00032, 625, b"3126"),
+    ],
+)
+async def test_boundary_reply_can_be_from_the_wider_band(bench, gain, scale, reply):
+    async with bench() as (client, sim, tap, *_):
+        ch = sim.channels["CH1"]
+        ch.gain, ch.scale = gain, scale
+        tap.rewrite = lambda w: (
+            (lambda _: reply + b"\n") if w == "CH1:OFFSet?" else None
+        )
+        result = await configure(client, channels={"CH1": {"offset_v": 0}})
+        assert result["channels"]["CH1"]["offset_v"]["accepted"] == float(reply)
+        assert (await read(client))["channels"]["CH1"]["offset_v"] == float(reply)
+        tap.received.clear()
+        await refused(client, channels={"CH1": {"offset_v": float(reply)}})
+        assert not settings(tap.received)
+
+
+@pytest.mark.parametrize("scale", [0.5, 0.51])
+async def test_live_basis_must_be_covered_by_the_offset_table(
+    bench, monkeypatch, scale
+):
+    async with bench() as (client, sim, tap, app, _):
+        driver = app.drivers["scope"]
+        monkeypatch.setattr(
+            driver,
+            "capabilities",
+            dataclasses.replace(driver.capabilities, offset_ranges=((0.5, 25),)),
+        )
+        sim.channels["CH1"].scale = scale
+        text = await refused(client, channels={"CH1": {"offset_v": 0.1}})
+        assert "no offset range" in text and not settings(tap.received)
+        sim.channels["CH1"].scale = 0.49
+        await configure(client, channels={"CH1": {"offset_v": 0.1}})
+
+
+async def test_zero_offset_needs_no_exponent_arithmetic(bench):
+    async with bench() as (client, _, tap, *_):
+        tap.rewrite = lambda w: (
+            (lambda _: b"0E+99999999999999999999999\n") if w == "CH1:OFFSet?" else None
+        )
+        assert (await read(client))["channels"]["CH1"]["offset_v"] == 0
