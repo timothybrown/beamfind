@@ -2227,6 +2227,8 @@ class Bench(RuleBasedStateMachine):
                     wedges, clears = len(self.wedges), len(self.sim.clear_log)
                 try:
                     result = original(ctx, *args)
+                    if name == "recover":
+                        self.quarantine_fault = None
                     if (
                         name == "recover"
                         and result is Health.QUARANTINED
@@ -2703,6 +2705,10 @@ class Bench(RuleBasedStateMachine):
             submission=self.stop_submission,
             live_after=frozenset(self._live_now()),
             stalled=self.stalled,
+            other_holder=self.other_holder,
+            unavailable=self.stop_unavailable,
+            quarantine_fault=self.quarantine_fault,
+            quarantine_at_power=self.quarantine_at_power,
             recovery_fault=self.emergency_fault
             if name == "bench_safe"
             else self.recovered_fault,
@@ -2810,33 +2816,10 @@ class Bench(RuleBasedStateMachine):
         for name in stop.targets:
             if name not in self._live_now():
                 continue
-            # The other session's lease blocks individual writes, including
-            # output_off. Require the actual holder in the refusal.
-            if (
-                self.other_holder
-                and not stop.sends
-                and refused
-                and "supply is held by" in stop.error
-                and f"({self.other_holder})" in stop.error
-                and "bench_safe still turns every output off, past any lease"
-                in stop.error
+            if refused and (
+                reason := stop.independent_refusal(self.step.health, self.wedges)
             ):
-                event("another session holds the supply at output_off")
-            # R1: only bench_safe may enter after an observed recovery
-            # quarantines the unit, even if a power cycle releases the USB
-            # stall. Demand the oracle finding and the worker's own refusal.
-            elif (
-                (self.quarantine_at_power or stop.stalled)
-                and self.stop_unavailable
-                and self.stop_unavailable in stop.error
-                and "call bench_safe, which clears it and turns its outputs off"
-                in stop.error
-                and self.step.health is Health.QUARANTINED
-                and not stop.sends
-                and refused
-                and "supply is quarantined since" in stop.error
-            ):
-                event("quarantine blocks output_off")
+                event(reason)
             # Delete this expectation when the combined-output stop lands.
             # R36(d), R37: CH2 cannot be selected separately in paired
             # modes. Require the failed selection, unknown and explanation.

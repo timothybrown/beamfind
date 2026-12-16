@@ -1252,3 +1252,102 @@ def test_spec(tmp_path, monkeypatch):
         b._end_step()
     finally:
         b.teardown()
+
+
+@pytest.mark.parametrize("why", ["lease", "quarantine"])
+@pytest.mark.parametrize("damage", ["none", "guidance", "evidence"])
+def test_independent_refusal(b, monkeypatch, why, damage):
+    from dataclasses import replace
+
+    from beamfind import server, workers
+
+    def fail(unit):
+        raise RuntimeError("swap")
+
+    if why == "lease":
+        b._begin("reserve")
+        args = {"units": [p.UNIT], "minutes": 5, "purpose": "stop", "label": "held"}
+        assert not b._call("bench_reserve", args).is_error
+        b._end_step()
+    monkeypatch.setattr(b.app.drivers[p.UNIT], "replace_unit", fail)
+    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
+    b._end_step()
+    if why == "lease":
+        live(b)
+    else:
+        b.live_recovery_with_mode("SERIES")
+        b._end_step()
+    if damage == "guidance":
+        monkeypatch.setattr(server, "PAST_ANY_LEASE", "try later")
+        monkeypatch.setitem(workers.NEXT_STEPS, o.Health.QUARANTINED, "try later")
+    if damage == "evidence" and why == "quarantine":
+        b.quarantine_fault = None
+    b._begin("legitimate refusal")
+    r = b._call(
+        "supply_output_off", {}, session=b._session("B") if why == "lease" else b.a
+    )
+    assert r.is_error
+    if damage != "guidance":
+        assert "bench_safe" in r.content[0].text
+    if damage == "evidence" and why == "lease":
+        # An unrelated caller's refusal cannot come from a witnessed reservation.
+        b.step.stops[0] = replace(b.step.stops[0], error="blocked")
+    assert b._live_now()
+    errors = p._verdict(b)
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()
+    if damage == "none":
+        assert not errors, errors
+    else:
+        t.fails(errors, "did not turn off")
+
+
+def test_quarantine(b):
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    b.lost_reply("*IDN?", ("bench_safe", {}))
+    b._end_step()
+    b.output_off({})
+    assert b.holder in b._live_now()
+    b._end_step()
+    b.bench_safe()
+    b._end_step()
+
+
+@pytest.mark.parametrize("power", [False, True])
+def test_missing_recovery(b, power):
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    if power:
+        b.power_cycle(True, "supply_status")
+        b._end_step()
+    b.quarantine_fault = None
+    b.output_off({})
+    assert b.holder in b._live_now()
+    assert not b.expected_stop_findings
+
+
+@pytest.mark.parametrize("power", [False, True])
+def test_bad_quarantine(b, monkeypatch, power):
+    live(b)
+    driver = b.app.drivers[p.UNIT]
+    recover = driver.recover
+    seen = []
+
+    def wrong(ctx, exc):
+        seen.append(recover(ctx, exc))
+        return o.Health.QUARANTINED
+
+    monkeypatch.setattr(driver, "recover", wrong)
+    b.lost_reply("OUTPUT?", ("supply_status", {}))
+    assert seen == [o.Health.OK] and not b.sim.stalled
+    b._end_step()
+    if power:
+        b.power_cycle(True, "supply_status")
+        b._end_step()
+    b.output_off({})
+    assert "CH1" in b._live_now() and b.quarantine_fault is None
+    expected = b.expected_stop_findings.copy()
+    assert p._verdict(b) == ["supply_output_off did not turn off CH1"]
+    assert not expected, expected

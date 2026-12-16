@@ -546,6 +546,46 @@ class Stop:
     live_after: frozenset[str] | None = None
     stalled: bool = False  # initial condition only, never proof of failure
     recovery_fault: Wedge | None = None
+    other_holder: str | None = None
+    unavailable: str | None = None
+    quarantine_fault: Wedge | None = None
+    quarantine_at_power: bool = False
+
+    def independent_refusal(
+        self, health: Health, wedges: Sequence[Wedge]
+    ) -> str | None:
+        """An individual stop can meet a gate unrelated to publication.
+        Neither a freeze, the final health nor a power cycle proves that gate."""
+        if (
+            self.tool != "supply_output_off"
+            or self.sends
+            or not self.error
+            or FROZEN_TEXT in self.error
+            or self.report_index is not None
+        ):
+            return None
+        if (
+            self.other_holder
+            and self.submission is None
+            and "supply is held by" in self.error
+            and f"({self.other_holder})" in self.error
+            and "bench_safe still turns every output off, past any lease" in self.error
+        ):
+            return "another session holds the supply at output_off"
+        if (
+            health is Health.QUARANTINED
+            and (self.stalled or self.quarantine_at_power)
+            and wedges
+            and wedges[-1] is self.quarantine_fault
+            and self.submission is not None
+            and self.unavailable
+            and self.unavailable in self.error
+            and "supply is quarantined since" in self.error
+            and "call bench_safe, which clears it and turns its outputs off"
+            in self.error
+        ):
+            return "quarantine blocks output_off"
+        return None
 
 
 @dataclass
@@ -2339,6 +2379,14 @@ class Oracle:
                 ):
                     problems.append(f"unverified pre-empting stop by {stop.tool}")
             if not stop.reachable:
+                continue
+            if (
+                self.lagging
+                and not preempting
+                and not step.preemptions
+                and (stop.tool, stop.error) in step.refused
+                and stop.independent_refusal(step.health, observed.wedges)
+            ):
                 continue
             for name in stop.targets:
                 live = (
