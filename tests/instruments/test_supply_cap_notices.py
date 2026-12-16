@@ -776,3 +776,27 @@ async def test_kept_instruction_origin(bench, origin):
         else:
             assert "then raise" not in line
         assert line in status.structured_content["notices"]
+
+
+async def test_updated_kept_step_moves_the_cap_and_ends_with_it(bench):
+    async with bench(audit=True, volts=3.6) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 3, True)
+        higher = {"CH1": {"volts": 5.5}}
+        assert not (await raise_to(app, client, higher)).is_error
+        sim.panel_set_vlimit("CH1", 4, True)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert any(
+            "lower its limit to 4 V, then raise" in n
+            for n in await supply_notices(client)
+        )
+        assert not (await lower(client, {"CH1": {"volts": 4}})).is_error
+        assert not (await raise_to(app, client, higher)).is_error
+        ch = sim.channels["CH1"]
+        assert (ch.vlimit, ch.vlimit_on) == (5.5, True)
+        assert not any("tighter" in n for n in await supply_notices(client))
+        sim.panel_set_vlimit("CH1", 2, True)
+        sim.gone = True
+        sim.gone = False
+        assert not (await client.call_tool("supply_status", {})).is_error
+        [line] = [n for n in await supply_notices(client) if "tighter" in n]
+        assert "2.0 V" in line and "then raise" not in line

@@ -1760,3 +1760,24 @@ async def test_first_defer(bench, session, when):
         sim.panel_set_vlimit("CH1", 5, True)
         assert not (await client.call_tool("supply_status", {})).is_error
         assert not any("The target" in n for n in await supply_notices(client))
+
+
+async def test_first_and_earlier_deferrals_in_one_lower(bench, session):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 5, False)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        [old] = [n for n in await supply_notices(client) if "The target" in n]
+        sim.panel_set("CH2", amps=0.01)
+        sim.panel_set_vlimit("CH2", 30, False)
+        changes = {"CH1": {"amps": 0.5}, "CH2": {"amps": 0.05}}
+        result, off = await with_a_turn_off_waiting(
+            app, session, "supply_output_off", lambda: lower(client, changes)
+        )
+        assert not result.is_error and not off.is_error
+        [first, second] = [
+            n for n in result.structured_content["notices"] if "The target" in n
+        ]
+        assert first != old and first.endswith(". The target for CH1 is 5 V")
+        assert second.endswith(". The target for CH2 is 30 V")
+        lines = await supply_notices(client)
+        assert sorted(n for n in lines if "The target" in n) == sorted([old, second])
