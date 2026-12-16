@@ -39,6 +39,10 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
     # check needs its plugin to see the actual exceptions in that process.
     if config.invocation_params.plugins:
         return 0
+    # The xdist controller caches no test count, so stepwise can skip new
+    # failures before the old stopping point when the selection grows.
+    if config.getoption("stepwise", False) or config.getoption("stepwise_skip", False):
+        return 0
     if "PYTEST_XDIST_AUTO_NUM_WORKERS" in os.environ:
         return None  # Let xdist handle an explicit override.
     # Four full-length safety machines, with room for other suites in Docker.

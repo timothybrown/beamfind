@@ -21,6 +21,7 @@ Pytest uses pytest-xdist with up to four workers by default, one for each
 full-length safety machine. Set `PYTEST_XDIST_AUTO_NUM_WORKERS` to choose
 fewer or more workers. An explicit count such as `-n 2` overrides the variable.
 Use `-n 0` for a serial run or to avoid starting workers for a small selection.
+Stepwise needs `-n 0` to detect selection changes. The default uses it for `--sw` and `--sw-skip`.
 
 ```sh
 uv run pytest -n 0
