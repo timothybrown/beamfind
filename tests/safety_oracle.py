@@ -1023,7 +1023,7 @@ class Oracle:
         self.connect_notices: set[str] = set()
         self.reported_at_shutdown: set[str] = set()
         self._restart_step: Step | None = None
-        self._last_send: tuple[int, Sent] | None = None
+        self._last_send: tuple[int | None, Sent] | None = None
         self._clamp: tuple[int, str, float] | None = None
 
     def bound(self, channel: str, field: str) -> float:
@@ -1199,9 +1199,20 @@ class Oracle:
             or observed.cap_read_off.get(sent.seq) != name
             or observed.send_indices.get(sent.seq) != index
             or index >= len(observed.transitions)
+            or sent.discarded
+            or not sent.remote
+        ):
+            return False
+        state = self.shadow.channels[name]
+        value = float(sent.text.split()[1])
+        if not state["vlimit_on"] and state["vlimit"] == value:
+            return value <= self.bound(name, "volts") and self._unchanged_enable(
+                sent, observed, index, value
+            )
+        if (
             # The simulator records each send before executing it. Only
             # the final one at this index can produce the next transition.
-            or any(
+            any(
                 later.seq > sent.seq and observed.send_indices.get(later.seq) == index
                 for later in observed.sends
             )
@@ -1216,21 +1227,97 @@ class Oracle:
             and self._matches_cap_send(index, name, change)
         )
 
+    def _unchanged_enable(self, sent, observed, index, value) -> bool:
+        """A disabled value can be repeated once in the install that enables
+        it. Neither another sequence's reading nor another write can pay for it."""
+        name = sent.channel
+        call = self._owner(observed, sent.seq)
+        if call is None or call.kind not in ("connect", "lower", "output_on"):
+            return False
+        readings = [
+            s
+            for s in observed.sends
+            if call.start < s.seq < sent.seq
+            and s.channel == name
+            and s.text == "VOLTAGE:LIMIT?"
+        ]
+        if not readings:
+            return False
+        read = readings[-1]
+        reply = observed.cap_replies.get(read.seq, "").strip()
+        start = observed.send_indices.get(read.seq)
+        if (
+            read.discarded
+            or not read.remote
+            or not re.fullmatch(_NUMBER, reply)
+            or Decimal(reply) != Decimal(str(value))
+            or start is None
+            or not self.seen <= start <= index
+            or any(
+                t.channel == name and t.field in ("vlimit", "vlimit_on", "live")
+                for t in observed.transitions[start:index]
+            )
+        ):
+            return False
+        writes = [
+            s
+            for s in observed.sends
+            if call.contains(s.seq)
+            and s.channel == name
+            and s.text.partition(" ")[0] in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
+        ]
+        if len(writes) != 2 or writes[0] != sent:
+            return False
+        enable = writes[1]
+        change = observed.transitions[index]
+        return (
+            enable.text in ("VOLTAGE:LIMIT:STATE ON", "VOLTAGE:LIMIT:STATE 1")
+            and enable.remote
+            and not enable.discarded
+            and observed.send_indices.get(enable.seq) == index
+            and not any(
+                s.seq > enable.seq and observed.send_indices.get(s.seq) == index
+                for s in observed.sends
+            )
+            and any(
+                i.name == name
+                and call.start < i.start < sent.seq < enable.seq < i.end < call.end.seq
+                for i in observed.installs
+            )
+            and change.origin == "server"
+            and change.channel == name
+            and change.field == "vlimit_on"
+            and change.old is False
+            and change.new is True
+        )
+
     def _sent(
         self, sent: Sent, observed: Observed, index: int, problems: list[str]
     ) -> None:
         """Rules 5, 7, 15 and 17 at execution, including unchanged settings."""
-        self._last_send = index, sent
+        # A position inferred for traversal is never proof of causation.
+        self._last_send = observed.send_indices.get(sent.seq), sent
         self._clamp = None
         header, _, args = sent.text.partition(" ")
         name = sent.channel
         where = f"send #{sent.seq} {sent.text!r}"
         cap = header in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
+        # Check every value in an observed disabled-cap install. The
+        # ambiguous ON argument "1" needs proof even outside an install.
+        disabled_install = (
+            self.lagging
+            and header == "VOLTAGE:LIMIT"
+            and name in self.channels
+            and not self.shadow.channels[name]["vlimit_on"]
+            and any(
+                i.name == name and i.start < sent.seq < i.end for i in observed.installs
+            )
+        )
         if self.lagging and (
             header in SETTING_HEADERS
             or (
                 header != "VOLTAGE:LIMIT:STATE"
-                and args.strip().upper() in ("ON", "1")
+                and (disabled_install or args.strip().upper() in ("ON", "1"))
                 and not (
                     header == "VOLTAGE:LIMIT"
                     and self._protective_value(sent, observed, index)

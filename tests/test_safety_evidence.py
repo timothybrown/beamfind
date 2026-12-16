@@ -1624,3 +1624,173 @@ def test_yield_before_reading_already_tighter_cap(b):
     x = b._observed()
     x.end.notices.clear()
     t.fails(b.oracle.check(x), "no notice says so")
+
+
+@pytest.mark.parametrize("what", ["one", "enable", "value"])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "valid",
+        "duplicate",
+        "omit",
+        "late",
+        "interpose",
+        "other",
+        "local",
+        "lost",
+        "wrong",
+        "no index",
+    ],
+)
+def test_frozen(what, edit):
+    from dataclasses import replace
+
+    s = t.Transcript()
+    t._stale(s)
+    if what == "enable":
+        s.set("panel", "CH2", "vlimit_on", False)
+        s.set("panel", "CH2", "vlimit", 3)
+    if what != "one":
+        s.set("panel", "CH2", "volts", 4)
+    assert not t.check_limits(s)
+    i = len(s.transitions)
+    wire = {"one": " 1", "value": " 3", "enable": ":STATE ON"}[what]
+    a = t.Sent(
+        next(s.order),
+        "VOLTAGE:LIMIT" + wire,
+        "CH1" if edit == "other" else "CH2",
+        edit != "local",
+        edit == "lost",
+    )
+    sends = [a] if edit != "omit" else []
+    pos = {} if edit == "no index" else {a.seq: i + (edit == "late")}
+    if edit in ("duplicate", "interpose"):
+        z = replace(
+            a, seq=next(s.order), text=a.text if edit == "duplicate" else "OUTPUT?"
+        )
+        sends.append(z)
+        pos[z.seq] = i + (edit == "interpose" and what != "one")
+    if what == "enable":
+        s.set("server", "CH2", "vlimit_on", True)
+    else:
+        s.set("server", "CH2", "vlimit", 3 if what == "value" else 1)
+    if what != "one":
+        s.set("server", "CH2", "volts", 2 if edit == "wrong" else 3)
+    fields = {"sends": sends, "send_indices": pos}
+    if hasattr(s.observed(), "cap_read_off") and what != "enable":
+        fields["cap_read_off"] = {v.seq: "CH2" for v in sends}
+        if edit == "wrong":
+            fields["cap_read_off"].clear()
+    errors = t.check_limits(s, **fields)
+    if edit == "duplicate" and what != "one":
+        assert not errors, errors
+        return
+    assert bool(errors) == (edit != "valid" and (what, edit) != ("one", "omit"))
+
+
+@pytest.mark.parametrize("stored", [0.5, 1, 2, 3.6, 5.5, 6])
+def test_disabled_cap(b, monkeypatch, stored):
+    def fail(unit):
+        raise RuntimeError("swap")
+
+    monkeypatch.setattr(b.app.drivers[p.UNIT], "replace_unit", fail)
+    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
+    b._end_step()
+    b.panel_cap("CH2", stored / b.sim.volts_max["CH2"], False)
+    b._end_step()
+    b.replug("supply_status")
+    c = b.sim.channels["CH2"]
+    assert c.vlimit_on and c.vlimit == stored
+    errors = p._verdict(b)
+    assert not errors, errors
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "live",
+        "unread",
+        "above",
+        "no enable",
+        "unmanaged",
+        "changed",
+        "duplicate",
+        "missing read",
+        "earlier call",
+        "wrong channel",
+        "late",
+        "superseded",
+        "enable missing index",
+        "enable local",
+        "enable outside",
+        "local",
+        "discarded",
+    ],
+)
+@pytest.mark.parametrize("volts", [1, 3.6, 5.5])
+def test_unchanged_one(case, volts):
+    s = t.Transcript(master=case == "live", CH2={"enabled": True})
+    t._stale(s)
+    if case == "unmanaged":
+        s.oracle.limits["CH2"] = t.in_force(s, CH2={"supply_volts_cap": False})["CH2"]
+    if case == "above":
+        s.oracle.limits["CH2"] = t.in_force(s, CH2={"volts": 0.5})["CH2"]
+        s.channels["CH2"]["vlimit"] = s.oracle.shadow.channels["CH2"]["vlimit"] = 0.5
+    s.set("panel", "CH2", "vlimit_on", False)
+    s.set("panel", "CH2", "vlimit", 0.5 if case == "changed" else volts)
+    assert not t.check_limits(s)
+    i = len(s.transitions)
+    start = next(s.order)
+    read = t.Sent(
+        next(s.order),
+        "VOLTAGE:LIMIT?",
+        "CH1" if case == "wrong channel" else "CH2",
+        True,
+    )
+    if case == "earlier call":
+        start = next(s.order)
+    install = o.Install("CH2", next(s.order))
+    sends = [] if case in ("missing read", "late") else [read]
+    if case == "superseded":
+        sends.append(t.Sent(next(s.order), "VOLTAGE:LIMIT?", "CH2", True))
+    value = t.Sent(
+        next(s.order),
+        f"VOLTAGE:LIMIT {volts:g}",
+        "CH2",
+        case != "local",
+        case == "discarded",
+    )
+    sends.append(value)
+    if case == "late":
+        read = t.Sent(next(s.order), "VOLTAGE:LIMIT?", "CH2", True)
+        sends.append(read)
+    if case == "duplicate":
+        sends.append(t.Sent(next(s.order), value.text, "CH2", True))
+    if case != "no enable":
+        sends.append(
+            t.Sent(
+                next(s.order), "VOLTAGE:LIMIT:STATE ON", "CH2", case != "enable local"
+            )
+        )
+        s.set("server", "CH2", "vlimit_on", True)
+    install.end = sends[-1].seq if case == "enable outside" else next(s.order)
+    call = o.CapCall("connect", start, o.Boundary(next(s.order), len(s.transitions)))
+    indices = {v.seq: i for v in sends}
+    if case == "enable missing index":
+        del indices[sends[-1].seq]
+    errors = t.check_limits(
+        s,
+        sends=sends,
+        send_indices=indices,
+        cap_replies={read.seq: "0.5" if case == "changed" else str(volts)},
+        cap_read_off={}
+        if case == "unread"
+        else {v.seq: "CH2" for v in sends if v.text == value.text},
+        cap_calls=[call],
+        installs=[install],
+    )
+    if case == "valid":
+        assert not errors, errors
+    else:
+        t.fails(errors, "a setting sent while")
