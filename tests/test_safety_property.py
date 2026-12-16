@@ -1289,8 +1289,9 @@ class _ClearWitness:
                 _, sent = self.taking.pop(id(message), (None, None))
                 queued, remote = len(sim._replies), sim.remote
                 original_execute(message, taken)
-                if sent is not None and len(sim._replies) > queued:
+                if sent is not None and sent.query:
                     self.queries[sim.sent[-1].seq] = sent
+                if sent is not None and len(sim._replies) > queued:
                     sent.remote = remote
                     self.awaiting.append(sent)
 
@@ -1810,6 +1811,16 @@ class Bench(RuleBasedStateMachine):
         async def submitted(fn, **kwargs):
             if kwargs["label"] == f"{UNIT}_limits_lower":
                 fn = self._cap_call("lower", fn)
+            elif kwargs["label"] == f"{UNIT}_status":
+                status = fn
+
+                def fn(ctx):
+                    start = len(self.sim.sent)
+                    try:
+                        return status(ctx)
+                    finally:
+                        self.status_sends = self.sim.sent[start:]
+
             return await submit(fn, **kwargs)
 
         self.worker.submit = submitted
@@ -2355,6 +2366,7 @@ class Bench(RuleBasedStateMachine):
     def _call_begins(self) -> None:
         """A call, or a step, begins now (``call_began``, rule 14)."""
         self.stop_sends = []
+        self.status_sends = []
         self.reachable = not self.sim.gone
         self.call_began = (len(self.sim.transitions), self.sim.connection)
 
@@ -2494,13 +2506,13 @@ class Bench(RuleBasedStateMachine):
         """After a judged step, what the limits in force (the oracle's, rule 16)
         change in the machine's own model: nothing here (WithGrant's grant)."""
 
-    def _read_off(self) -> frozenset[str]:
-        """Reconstruct the stop's final readings from whole wire replies.
-        Reuse the clear witness's independent voltage and state verdict."""
+    def _read_off(self, *, status: bool = False) -> frozenset[str]:
+        """Only this call's last whole replies count. Status needs all three
+        state bits. Stops use the clear witness's state and voltage verdict."""
         channels = self.LAYOUT.channels
         master = None
         enabled, output, volts = {}, {}, {}
-        for send in self.stop_sends:
+        for send in self.status_sends if status else self.stop_sends:
             if send.text in (
                 "OUTPUT OFF",
                 "OUTPUT 0",
@@ -2511,7 +2523,7 @@ class Bench(RuleBasedStateMachine):
                 master = None
                 enabled, output, volts = {}, {}, {}
             query = self.witness.queries.get(send.seq)
-            if query is None or query.reply is None:
+            if query is None:
                 continue
             if query.asks(_MASTER):
                 master = _bit(query.reply)
@@ -2521,9 +2533,19 @@ class Bench(RuleBasedStateMachine):
                 output[send.channel] = _bit(query.reply)
             elif query.asks(_VOLTS) and len(query.args) == 1:
                 names = channels if query.args[0] == "ALL" else query.args
-                values = [_volts(part) for part in query.reply.split(",")]
+                for name in names:
+                    volts.pop(name, None)
+                values = [_volts(part) for part in (query.reply or "").split(",")]
                 if len(values) == len(names) and None not in values:
                     volts.update(zip(names, values, strict=True))
+        if status:
+            return frozenset(
+                name
+                for name in channels
+                if master is not None
+                and enabled.get(name) is not None
+                and output.get(name) is False
+            )
         return frozenset(
             name
             for name in channels
@@ -2576,7 +2598,10 @@ class Bench(RuleBasedStateMachine):
             channels = [n for n in args.get("channels") or layout if n in layout]
             step.turned_off.append(("supply_output_off", out["outputs"], channels))
         elif name == "supply_status":
+            read_off = self._read_off(status=True)
             for channel, status in out["channels"].items():
+                if channel in read_off:
+                    step.status_read_off[len(step.reported_off)] = channel
                 step.reported_off.append((f"status {channel}", status["live"]))
         elif name == "supply_configure":
             for channel, settings_ in out["after"].items():

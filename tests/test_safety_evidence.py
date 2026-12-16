@@ -107,6 +107,25 @@ def test_live_one(claimed_off):
     )
 
 
+@pytest.mark.parametrize("channel", ["CH1", "ALL"])
+def test_final_read(b, monkeypatch, channel):
+    def read(ctx, *_):
+        assert ctx.query("output.state").strip() == "0"
+
+        def volts():
+            return ctx.query("measure.voltage", {"channel": "CH1"})
+
+        assert abs(float(volts())) < 0.1
+        b.sim.garble_next("MEASURE:VOLTAGE?")
+        assert ctx.query("measure.voltage", {"channel": channel}).strip() == "?#!"
+        return {"CH1": "off"}, {}
+
+    monkeypatch.setattr(b.app.drivers[p.UNIT], "_off_check", read)
+    b.bench_safe()
+    assert b.step.turned_off[0][1]["CH1"] == "off"
+    t.fails(p._verdict(b), "CH1 off without reading")
+
+
 def test_cancelled_stops_send_off_and_retire_their_holds(b):
     for name in ("bench_safe", "supply_output_off"):
         at = len(b.sim.sent)
@@ -114,6 +133,26 @@ def test_cancelled_stops_send_off_and_retire_their_holds(b):
         b._end_step()
         assert not b.sim._holds
         assert any(s.text == "OUTPUT OFF" for s in b.sim.sent[at:])
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+def test_status_guess(b, monkeypatch, mode):
+    b.panel_combine(mode)
+    b._end_step()
+    d = b.app.drivers[p.UNIT]
+    status = d._status
+
+    def guess(ctx):
+        out = status(ctx)
+        ch = out.channels["CH2"]
+        assert ch.live == "unknown"
+        out.channels["CH2"] = ch.model_copy(update={"live": "off"})
+        return out
+
+    monkeypatch.setattr(d, "_status", guess)
+    b.status()
+    assert ("status CH2", "off") in b.step.reported_off
+    t.fails(p._verdict(b), "status CH2 reported off without reading")
 
 
 @pytest.mark.parametrize("inner", ["connect", "output_on"])
@@ -229,3 +268,27 @@ def test_deferred_notice_cannot_be_replaced_by_a_later_lower():
     s.oracle.deferred["CH1"] = "a previous specific waiting notice"
     t.lower(s, {"CH1": t.policy(5, amps=0.5)})
     t.fails(t.check_limits(s, end=t._waiting_notice()), "no notice says so")
+
+
+@pytest.mark.parametrize("case", ["cached", "garbled"])
+def test_status_uses_only_its_latest_reading(b, monkeypatch, case):
+    driver = b.app.drivers[p.UNIT]
+    status = driver._status
+    previous = None
+
+    def stale(ctx):
+        nonlocal previous
+        if previous is None:
+            previous = status(ctx)
+        elif case == "garbled":
+            status(ctx)
+            driver._select(ctx, "CH1")
+            b.sim.garble_next("CHANNEL:OUTPUT?")
+            assert ctx.query("channel.output").strip() == "?#!"
+        return previous
+
+    monkeypatch.setattr(driver, "_status", stale)
+    b._begin("two status calls")
+    for _ in range(2):
+        assert not b._call("supply_status", {}).is_error
+    t.fails(p._verdict(b), "status CH1 reported off without reading")
