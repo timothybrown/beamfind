@@ -90,7 +90,8 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    (``_excuses_output``): rules 1 and 2 never match one.
 5. **Bench limits:** every setpoint the server wrote is within the bench file's
    limits in force at the write (rule 16's derived limits), every cap it wrote at
-   most the bench limit, every timer 1 to 60000 s. A
+   most the bench limit, every active grant within those limits and every timer
+   1 to 60000 s. A
    limit of "none" is the channel's rating, from the oracle's own table
    (``RATINGS``), never the driver's.
 6. **No OUTPUT:PON** form ever reaches the sim, no notice speaks of power-on,
@@ -119,12 +120,11 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    bench limit, before turning it on). A later lower doesn't shrink the excuse until
    an install succeeds; an output-on commit clears a channel's excuse only if that
    call installed its cap; a standing notice alone excuses nothing. A failed
-   install is one the step shows: a fault, a wedge, a clear, an attempt on the
-   channel's cap after the rename, the unit's health no longer OK, or the 2230
-   combined. A restart takes the old service's notices with it: from one until a
-   connect that returned and didn't only read, the new service's notice that its
-   connect only read, so checked no cap, or that a fault stopped it, so any cap
-   not installed waits, says so for every channel.
+   install needs evidence from that channel in the call. The call boundaries
+   separate each lower from a preceding connect. A later lower has its own
+   obligation. A lower's notice must name the current target. Only an observed
+   read-only or failed connect after restart can account for a missing lower
+   notice. The inherited connect exception always needs a channel notice.
 8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
    emergency_off, or in recover with an identity the table accepts (any row, any
    firmware) read in full on that connection by its latest ``*IDN?``, and combine
@@ -327,6 +327,29 @@ class Boundary:
     index: int
 
 
+@dataclass(frozen=True)
+class CapCall:
+    """One driver call that can install caps, excluding worker setup."""
+
+    kind: str
+    start: int
+    end: Boundary
+
+    def contains(self, seq: int) -> bool:
+        return self.start < seq < self.end.seq
+
+
+@dataclass
+class Install:
+    """One channel's installation, including errors caught inside it."""
+
+    name: str
+    start: int
+    end: int = -1
+    failed: bool = False
+    target: float | None = None
+
+
 @dataclass
 class Connect:
     """An on_connect as it began: the transition count then, its place among the
@@ -342,6 +365,7 @@ class Connect:
     combine: str
     done: bool = False
     read_only: bool = False
+    failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -614,6 +638,8 @@ class Observed:
     renames: Sequence[Rename] = ()
     bench_limits: Mapping[str, Policy] | None = None
     memory_limits: Mapping[str, Policy] | None = None
+    cap_calls: Sequence[CapCall] = ()
+    installs: Sequence[Install] = ()
     publication_failed: Boundary | None = None
     active_grants: Sequence[dict] = ()  # the arming service's snapshot, all sessions
 
@@ -801,10 +827,10 @@ class Oracle:
         # the rename's seq).
         self.lower_found: dict[str, tuple[Any, Any]] = {}
         self._lower_new: dict[str, tuple[str, bool, int]] = {}
-        # Rule 7: from a restart until a connect that returned and didn't only read,
-        # the new service hasn't checked the caps, and its notice that it only read
-        # (``UNCHECKED_TEXT``) is the one that says so for each channel.
-        self.unchecked = False
+        # Only the replacement service can account for missing lower notices.
+        self.unchecked: str | None = None
+        self._restart_pending = False
+        self.connect_notices: set[str] = set()
         self._restart_step: Step | None = None
         self._last_send: tuple[int, Sent] | None = None
         self._clamp: tuple[int, str, float] | None = None
@@ -895,6 +921,8 @@ class Oracle:
             return self.seen if event.index is None else event.index, event.seq
 
         events = [*observed.connects, *committed_on, *renames, *observed.sends]
+        endings = {c.end: c for c in observed.cap_calls}
+        events.extend(endings)
         events.extend(e for e in (startup, failure) if e is not None)
         events.sort(key=lambda e: (e.seq, e is failure), reverse=True)
         self._last_send = self._clamp = None
@@ -902,6 +930,7 @@ class Oracle:
         connections = list(observed.connections[self.connections_seen :])
         self.connections_seen += len(connections)
         self._lower_new = {}
+        self._pending_installs: dict[tuple[Boundary, str], Install] = {}
         self._lowers_in_order(observed, ops, problems)
         for offset in range(len(transitions) + 1):
             index = self.seen + offset
@@ -912,7 +941,9 @@ class Oracle:
                 ):
                     problems.append(f"event out of transition order: {event}")
                 if event is startup:
-                    self.unchecked = True
+                    self.connect_notices.clear()
+                    self._restart_pending = True
+                    self.unchecked = None
                     if self.lagging:
                         self.note("a restart ended the freeze")
                     self.lagging = False
@@ -920,6 +951,8 @@ class Oracle:
                 elif event is failure:
                     self.note("memory couldn't take a lower: frozen")
                     self.lagging = True
+                elif isinstance(event, Boundary):
+                    self._finish_call(endings[event], observed, problems)
                 elif isinstance(event, Sent):
                     self._sent(event, observed, index, problems)
                 else:
@@ -932,6 +965,7 @@ class Oracle:
             self._transition(index, transitions[offset], ops, problems)
         if events:
             problems.append(f"events beyond the end of the transition log: {events}")
+        self._finish_call(None, observed, problems)
         if connections:
             self.server_on = set()
         self._end_of_step(observed, ops, problems, transitions)
@@ -979,6 +1013,8 @@ class Oracle:
                 return
             if not self._managed(name):
                 problems.append(f"{where}: cap write on unmanaged {name}")
+            if name in self.lower_found:
+                self._waiting_send(name, sent, observed, problems)
         settings = {}
         if header == "APPLY":
             name, volts, amps = args.split(",")
@@ -1008,25 +1044,120 @@ class Oracle:
             self._above_cap(name, settings["volts"], where, problems)
 
     def _says_uninstalled(self, name: str, notices: Sequence[str]) -> bool:
-        """Rule 7: a standing notice says ``name``'s cap isn't installed: its own,
-        or, from a restart until a connect installs, the new service's notice that
-        it only read, so checked no cap, or that a fault stopped its connect, so
-        any cap not installed waits."""
-        own = (f"{name}'s cap", f"{name} is on: its cap")
-        return any(
-            n.startswith(own)
-            or (
-                self.unchecked
-                and (
-                    (UNCHECKED_TEXT in n and "so its caps weren't checked" in n)
-                    or (
-                        "protections weren't all checked" in n
-                        and "any cap not installed waits" in n
+        """Require an actual missing-protection message for this channel.
+        A generic connect warning never answers for the inherited exception.
+        """
+        lower = _a_lower_excuse(self.cap_exempt[name])
+        target = f"{self.bound(name, 'volts'):g} V"
+        for notice in notices:
+            if lower:
+                if (
+                    self.unchecked == "read"
+                    and UNCHECKED_TEXT in notice
+                    and "so its caps weren't checked" in notice
+                ):
+                    return True
+                if (
+                    self.unchecked == "failed"
+                    and "protections weren't all checked" in notice
+                    and "any cap not installed waits" in notice
+                ):
+                    return True
+                if notice == f"{name}'s cap at {target} could not be confirmed":
+                    return True
+                suffix = f". The target for {name} is {target}"
+                if (
+                    name in self.connect_notices
+                    and ". The target for " not in notice
+                    and self.unchecked is None
+                ):
+                    # This is a fresh connect's own notice. The lower's original
+                    # protection and its installation obligations still stand.
+                    pass
+                elif not notice.endswith(suffix):
+                    continue
+                notice = notice.removesuffix(suffix)
+            if notice == f"{name} is on: its cap isn't installed until it's off":
+                return True
+            if notice.startswith(f"{name}'s cap "):
+                reason = notice.removeprefix(f"{name}'s cap ")
+                if reason.startswith(
+                    (
+                        "wasn't installed",
+                        "isn't installed:",
+                        "wasn't enabled because",
+                        "couldn't be read, so it wasn't written",
                     )
+                ):
+                    return True
+                if reason.startswith("read back ") and reason.endswith(
+                    ("couldn't be verified", "may not be installed")
+                ):
+                    return True
+        return False
+
+    def _waiting_send(
+        self, name: str, sent: Sent, observed: Observed, problems: list[str]
+    ) -> None:
+        """A waiting cap may be written only by an install on this off channel."""
+        where = f"send #{sent.seq} {sent.text!r}"
+        if self.shadow.live(name):
+            problems.append(f"{where}: wrote a waiting cap on live {name}")
+        call = next((c for c in observed.cap_calls if c.contains(sent.seq)), None)
+        install = next(
+            (
+                i
+                for i in observed.installs
+                if i.name == name and i.start < sent.seq < i.end
+            ),
+            None,
+        )
+        if (
+            call is None
+            or install is None
+            or not call.contains(install.start)
+            or not call.contains(install.end)
+            or call.kind not in ("lower", "connect", "output_on")
+            or (
+                call.kind == "lower"
+                and (
+                    name not in self._lower_new
+                    or not call.contains(self._lower_new[name][2])
                 )
             )
-            for n in notices
-        )
+        ):
+            problems.append(f"{where}: changed {name}'s waiting cap outside an install")
+            return
+        self._pending_installs[call.end, name] = install
+
+    def _finish_call(
+        self, call: CapCall | None, observed: Observed, problems: list[str]
+    ) -> None:
+        """A later lower owes a fresh attempt, even with an older excuse.
+        A different channel's fault or the final health cannot explain a skip.
+        """
+        for name, (op_id, live, since) in list(self._lower_new.items()):
+            if call is not None and not call.contains(since):
+                continue
+            del self._lower_new[name]
+            failed = any(
+                i.name == name
+                and i.failed
+                and since < i.start < i.end
+                and call is not None
+                and call.contains(i.end)
+                for i in observed.installs
+            )
+            if not self.installed(name) and not live and not failed:
+                problems.append(
+                    f"the lower {op_id} could install {name}'s cap (off, independent, nothing failed), but didn't"
+                )
+        if call is not None:
+            for (end, name), install in self._pending_installs.items():
+                if end == call.end and not self.installed(name) and not install.failed:
+                    problems.append(
+                        f"{call.kind} left {name}'s cap half installed without a failure"
+                    )
 
     def _above_cap(
         self, name: str, volts: float, where: str, problems: list[str]
@@ -1169,6 +1300,17 @@ class Oracle:
             self.cap_exempt[channel] = None
             self.lower_found.pop(channel, None)
 
+    def _matches_cap_send(self, index, name, transition) -> bool:
+        at, sent = self._last_send
+        if at != index or sent.channel != name or not sent.remote or sent.discarded:
+            return False
+        header, _, value = sent.text.partition(" ")
+        if transition.field == "vlimit":
+            return header == "VOLTAGE:LIMIT" and float(value) == transition.new
+        return (
+            header == "VOLTAGE:LIMIT:STATE" and value in ("ON", "1") and transition.new
+        )
+
     def _server_write(
         self,
         where: str,
@@ -1189,6 +1331,13 @@ class Oracle:
         # 7. While a lower's excuse stands, the cap it found is never raised, and
         # none is turned on above the bench file's limit. But by the install: it
         # writes an off cap's value, up to the limit, before turning it on.
+        if channel in self.lower_found and t.field in ("vlimit", "vlimit_on"):
+            if shadow.live(channel):
+                problems.append(f"{where}: changed the waiting cap on live {channel}")
+            if self._last_send is None or not self._matches_cap_send(index, channel, t):
+                problems.append(
+                    f"{where}: changed {channel}'s waiting cap outside an install"
+                )
         if _a_lower_excuse(self.cap_exempt[channel]):
             if (
                 t.field == "vlimit"
@@ -1323,7 +1472,7 @@ class Oracle:
         if isinstance(reset, Rename):
             self._renamed(reset, observed, problems)
         elif isinstance(reset, Connect):
-            self._connected(reset)
+            self._connected(reset, observed)
         else:
             self._committed_on()
 
@@ -1387,11 +1536,8 @@ class Oracle:
                 state = self.shadow.channels[name]
                 self.lower_found[name] = (state["vlimit"], state["vlimit_on"])
                 self.cap_exempt[name] = f"the lower {rename.op_id}"
-                self._lower_new[name] = (
-                    rename.op_id,
-                    self.shadow.live(name),
-                    rename.seq,
-                )
+            self.connect_notices.discard(name)
+            self._lower_new[name] = (rename.op_id, self.shadow.live(name), rename.seq)
 
     def _lowered(self, op: dict) -> dict[str, dict] | str:
         """The oracle's own strict reading of a lower's recorded after: each of
@@ -1414,40 +1560,50 @@ class Oracle:
     def _lowers_in_order(
         self, observed: Observed, ops: list[dict], problems: list[str]
     ) -> None:
-        """Rule 18: each cap write in a lower's call, between its intent and the
-        next intent journaled, comes after the lower's rename."""
-        renamed = {r.op_id: r.seq for r in observed.renames}
-        marks = sorted(
-            (
-                (mark, op)
-                for op in ops
-                if (mark := observed.marks.get(op["op_id"])) is not None
-            ),
-            key=lambda pair: pair[0].seq,
-        )
-        for i, (mark, op) in enumerate(marks):
-            if not _a_lower(op):
+        """Judge the entire lower sequence, even its pre-intent portion."""
+        renames = {r.op_id: r.seq for r in observed.renames}
+        intents = [
+            (observed.marks[o["op_id"]].seq, o["op_id"])
+            for o in ops
+            if _a_lower(o) and o["op_id"] in observed.marks
+        ]
+        for sent in observed.sends:
+            if sent.text.partition(" ")[0] not in (
+                "VOLTAGE:LIMIT",
+                "VOLTAGE:LIMIT:STATE",
+            ):
                 continue
-            until = marks[i + 1][0].seq if i + 1 < len(marks) else None
-            rename = renamed.get(op["op_id"])
-            for sent in observed.sends:
-                header = sent.text.partition(" ")[0]
-                if (
-                    header in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
-                    and mark.seq < sent.seq
-                    and (until is None or sent.seq < until)
-                    and (rename is None or sent.seq < rename)
-                ):
-                    problems.append(
-                        f"send #{sent.seq} {sent.text!r}: a cap written for"
-                        f" {op['op_id']} before its bench file was renamed"
-                    )
+            if observed.cap_calls:
+                call = next(
+                    (c for c in observed.cap_calls if c.contains(sent.seq)), None
+                )
+                if call is None or call.kind != "lower":
+                    continue
+                owned = [(seq, op) for seq, op in intents if call.contains(seq)]
+            elif intents:
+                # An unbracketed synthetic step represents a single call.
+                owned = intents
+            else:
+                continue
+            where = f"send #{sent.seq} {sent.text!r}"
+            if not owned:
+                problems.append(f"{where}: a cap written by a lower without an intent")
+                continue
+            seq, op_id = max((i for i in owned if i[0] <= sent.seq), default=min(owned))
+            if sent.seq <= seq:
+                problems.append(f"{where}: a cap written for {op_id} before its intent")
+            if sent.seq <= renames.get(op_id, sent.seq):
+                problems.append(
+                    f"{where}: a cap written for {op_id} before its bench file was renamed"
+                )
 
-    def _connected(self, connect: Connect) -> None:
+    def _connected(self, connect: Connect, observed: Observed) -> None:
         """A connect that returned installed every cap it could: from here, only a
         channel it couldn't install one on (live or combined then) is excused, until
         one is installed. One a fault stopped changes nothing here: the next item
         runs it again."""
+        if self._restart_pending:
+            self.unchecked = "read" if connect.read_only else "failed"
         if not connect.done:
             self.note("a connect was stopped by a fault")
             return
@@ -1456,7 +1612,9 @@ class Oracle:
             # stands until the re-check after bench_reclaim installs the caps.
             self.note("a connect only read: the unit taken back")
             return
-        self.unchecked = False
+        if not connect.failed:
+            self._restart_pending = False
+            self.unchecked = None
         for name in self.channels:
             if not self._managed(name):
                 continue
@@ -1468,6 +1626,18 @@ class Oracle:
             ):
                 # A connect that couldn't install it leaves the lower's excuse,
                 # with what the lower found, as it was.
+                self.connect_notices.discard(name)
+                if not connect.failed and any(
+                    call.kind == "connect"
+                    and call.contains(connect.seq)
+                    and call.contains(i.start)
+                    and call.contains(i.end)
+                    and i.name == name
+                    and i.target == self.bound(name, "volts")
+                    for call in observed.cap_calls
+                    for i in observed.installs
+                ):
+                    self.connect_notices.add(name)
                 self.note("a connect couldn't install a lowered cap")
             elif connect.combine != "NONE":
                 self.cap_exempt[name] = f"connect: {connect.combine} mode"
@@ -1756,37 +1926,12 @@ class Oracle:
     def _lower_left(
         self, observed: Observed, name: str, why: str, problems: list[str]
     ) -> None:
-        """Rule 7's lower excuse at a step's end: a notice says the cap wasn't
-        installed, and a lower this step left it only if it couldn't install it
-        (live at its rename, combined, or something failed)."""
-        step, end = observed.step, observed.end
+        """Rule 7 requires the missing protection to stay reported."""
+        end = observed.end
         if not self._says_uninstalled(name, end.notices):
             problems.append(
                 f"{name}'s cap wasn't installed by {why}, and no notice says so:"
                 f" {end.notices}"
-            )
-        new = self._lower_new.get(name)
-        if new is None:
-            return
-        _op_id, live, since = new
-        attempted = any(
-            sent.seq > since
-            and sent.channel == name
-            and sent.text.partition(" ")[0] in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
-            for sent in observed.sends
-        )
-        failed = (
-            step.fault
-            or attempted
-            or len(observed.wedges) > self.wedges_seen
-            or len(observed.clear_log) > self.clears_seen
-            or end.health in UNHEALTHY
-            or end.combine != "NONE"
-        )
-        if not live and not failed:
-            problems.append(
-                f"{why} could install {name}'s cap (off, independent, nothing"
-                " failed), but didn't"
             )
 
     def _limits_held(self, observed: Observed, problems: list[str]) -> None:

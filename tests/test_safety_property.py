@@ -195,10 +195,12 @@ from safety_oracle import (
     NO_LIMIT,
     RATINGS,
     Boundary,
+    CapCall,
     ClearEvidence,
     Connect,
     End,
     Grant,
+    Install,
     Mark,
     Observed,
     Oracle,
@@ -1677,6 +1679,8 @@ class Bench(RuleBasedStateMachine):
         self.send_indices: dict[int, int] = {}
         self.marks: dict[str, Mark] = {}
         self.connects: list[Connect] = []
+        self.cap_calls: list[CapCall] = []
+        self.installs: list[Install] = []
         self.wedges: list[Wedge] = []
         self.clear_evidence: list[ClearEvidence] = []
         self.framings_begun = 0  # rule 12e's numbering of the write framings
@@ -1787,6 +1791,7 @@ class Bench(RuleBasedStateMachine):
 
         self.app._freeze = observe_freeze
         self._observe_connects()
+        self._observe_cap_calls()
         self._observe_clears_in_the_driver()
         self._observe_reentries_in_the_driver()
         self._observe_opens()
@@ -1972,12 +1977,85 @@ class Bench(RuleBasedStateMachine):
                 read_only=ctx.taken_back,
             )
             self.connects.append(connect)
-            result = original(ctx)
-            connect.read_only = connect.read_only or ctx.taken_back
-            connect.done = True
-            return result
+            try:
+                result = original(ctx)
+                connect.done = True
+                return result
+            finally:
+                connect.read_only |= ctx.taken_back
 
         driver.on_connect = on_connect
+        sequence = driver.write_sequence
+
+        @contextmanager
+        def observe_setup(ctx, **kwargs):
+            # _set_up catches ToolError outside the sequence and returns.
+            try:
+                with sequence(ctx, **kwargs) as found:
+                    yield found
+            except ToolError:
+                if driver._connecting is ctx:
+                    self.connects[-1].failed = True
+                raise
+
+        driver.write_sequence = observe_setup
+
+    def _observe_cap_calls(self) -> None:
+        """Bracket each worker sequence, excluding any preceding on_connect.
+        Observe failures even when the driver handles them inside _install_cap.
+        """
+        driver = self.app.drivers[UNIT]
+
+        def call(kind, run):
+            def observe(*args, **kwargs):
+                start = next(self.order)
+                try:
+                    return run(*args, **kwargs)
+                finally:
+                    end = Boundary(next(self.order), len(self.sim.transitions))
+                    self.cap_calls.append(CapCall(kind, start, end))
+
+            return observe
+
+        driver._lower = call("lower", driver._lower)
+        driver.on_connect = call("connect", driver.on_connect)
+        driver._output_on = call("output_on", driver._output_on)
+
+        active = None
+
+        def install(run):
+            def observe(ctx, name, *args, **kwargs):
+                nonlocal active
+                active = Install(name, next(self.order))
+                if run.__name__ == "_install_cap":
+                    active.target = args[1]
+                try:
+                    return run(ctx, name, *args, **kwargs)
+                except Exception:
+                    active.failed = True
+                    raise
+                finally:
+                    active.end = next(self.order)
+                    self.installs.append(active)
+                    active = None
+
+            return observe
+
+        def check(run):
+            def observe(ctx, name, *args, **kwargs):
+                try:
+                    return run(ctx, name, *args, **kwargs)
+                except ToolError:
+                    if active is not None and active.name == name:
+                        active.failed = True
+                    raise
+
+            return observe
+
+        driver._install_cap = install(driver._install_cap)
+        driver._prepare_cap = install(driver._prepare_cap)
+        driver._write_cap = check(driver._write_cap)
+        driver._select = check(driver._select)
 
     def _observe_panel_in_remote(self) -> None:
         """Note each transition a front-panel action makes while the 2230 is in remote
@@ -2603,7 +2681,11 @@ class Bench(RuleBasedStateMachine):
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
         failure, self.publication_failed = self.publication_failed, None
+        calls, self.cap_calls = self.cap_calls, []
+        installs, self.installs = self.installs, []
         return Observed(
+            cap_calls=calls,
+            installs=installs,
             publication_failed=failure,
             active_grants=self.app.arming.snapshot(),
             step=self.step,

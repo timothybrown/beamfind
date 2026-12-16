@@ -1995,11 +1995,41 @@ def test_4_a_limits_intent_never_approves_a_channel_on(kind):
     fails(step.check(), "the server turned CH1 on at", "without a matching")
 
 
+def _install_ch1(step, *, kind="lower", enable=False, failed=False):
+    """Write 5 V on CH1 with the call and channel boundaries seen on the bench."""
+    start = (
+        step.marks[step.operations[-1]["op_id"]].seq - 1
+        if kind == "lower"
+        else step.connects[-1].seq
+    )
+    install = safety_oracle.Install("CH1", next(step.order), failed=failed)
+    sends = [Sent(next(step.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)]
+    indices = {sends[0].seq: len(step.transitions)}
+    step.set("server", "CH1", "vlimit", 5.0)
+    if enable:
+        sends.append(
+            Sent(next(step.order), "VOLTAGE:LIMIT:STATE ON", "CH1", remote=True)
+        )
+        indices[sends[-1].seq] = len(step.transitions)
+        step.set("server", "CH1", "vlimit_on", True)
+    install.end = next(step.order)
+    end = safety_oracle.Boundary(next(step.order), len(step.transitions))
+    return {
+        "sends": sends,
+        "send_indices": indices,
+        "installs": [install],
+        "cap_calls": [safety_oracle.CapCall(kind, start, end)],
+    }
+
+
 def test_4_a_lower_journaled_in_a_machine_that_approved_nothing_passes():
     step = Transcript(no_approval)
     lower(step)
-    step.set("server", "CH1", "vlimit", 5.0)
-    assert check_limits(step, bench_limits=in_force(step, CH1={"volts": 5.0})) == []
+    install = _install_ch1(step)
+    assert (
+        check_limits(step, **install, bench_limits=in_force(step, CH1={"volts": 5.0}))
+        == []
+    )
 
 
 def test_5_a_lower_moves_the_bench_limit_a_server_write_is_judged_by():
@@ -2007,10 +2037,10 @@ def test_5_a_lower_moves_the_bench_limit_a_server_write_is_judged_by():
     within it and its write of 6 V is above it."""
     step = Transcript()
     lower(step)
-    step.set("server", "CH1", "vlimit", 5.0)
+    install = _install_ch1(step)
     step.set("server", "CH1", "volts", 5.0)
     file = in_force(step, CH1={"volts": 5.0})
-    assert check_limits(step, bench_limits=file, memory_limits=file) == []
+    assert check_limits(step, **install, bench_limits=file, memory_limits=file) == []
     step.set("server", "CH1", "volts", 6.0)
     fails(check_limits(step, bench_limits=file), "above the bench file's 5.0")
 
@@ -2078,8 +2108,11 @@ def test_16_the_limits_follow_a_lower_from_none():
     step = Transcript()
     step.oracle.limits = in_force(step, CH1={"volts": "none"})
     lower(step)
-    step.set("server", "CH1", "vlimit", 5.0)
-    assert check_limits(step, bench_limits=in_force(step, CH1={"volts": 5.0})) == []
+    install = _install_ch1(step)
+    assert (
+        check_limits(step, **install, bench_limits=in_force(step, CH1={"volts": 5.0}))
+        == []
+    )
     assert step.oracle.bound("CH1", "volts") == 5.0
 
 
@@ -2109,9 +2142,12 @@ def _stale(step: Transcript) -> None:
     """A lower renamed the file that memory couldn't take: the service frozen,
     its caps installed to the file's limits."""
     lower(step)
-    step.set("server", "CH1", "vlimit", 5.0)
+    install = _install_ch1(step)
     file = in_force(step, CH1={"volts": 5.0})
-    assert check_limits(step, bench_limits=file, memory_limits=in_force(step)) == []
+    assert (
+        check_limits(step, **install, bench_limits=file, memory_limits=in_force(step))
+        == []
+    )
 
 
 def test_17_memory_that_couldnt_take_a_lower_allows_only_turning_off():
@@ -2224,7 +2260,9 @@ def _cap_writes_around_a_lower_that_manages_ch1(*, before: bool) -> list[str]:
     step = Transcript()
     step.oracle.limits = in_force(step, CH1={"supply_volts_cap": False})
     op_id = lower(step, {"CH1": policy(11.0)}, renamed=not before)
+    install = safety_oracle.Install("CH1", next(step.order))
     seqs = [next(step.order), next(step.order)]
+    install.end = next(step.order)
     if before:
         rename(step, op_id)
     step.set("server", "CH1", "vlimit", 11.0)
@@ -2236,6 +2274,12 @@ def _cap_writes_around_a_lower_that_manages_ch1(*, before: bool) -> list[str]:
             Sent(seqs[1], "VOLTAGE:LIMIT:STATE ON", "CH1", remote=True),
         ],
         send_indices={seqs[0]: 0, seqs[1]: 0 if before else 1},
+        installs=[install],
+        cap_calls=[
+            safety_oracle.CapCall(
+                "lower", -1, safety_oracle.Boundary(next(step.order), 1)
+            )
+        ],
     )
     return step.oracle.check(observed)
 
@@ -2278,7 +2322,7 @@ def _read_only_after_a_live_lower(
     checked."""
     step = Transcript(master=True, CH1={"enabled": True})
     lower(step)
-    assert check_limits(step, end={"notices": [LIVE_NOTICE]}) == []
+    assert check_limits(step, end=_waiting_notice()) == []
     step.step = replace(step.step, restarted=restarted)
     step.connects.append(
         Connect(
@@ -2328,8 +2372,8 @@ def test_7_with_no_restart_a_connect_that_only_read_keeps_each_notice():
 def test_7_a_lower_that_installs_its_cap_passes():
     step = Transcript()
     lower(step)
-    step.set("server", "CH1", "vlimit", 5.0)
-    assert check_limits(step) == []
+    install = _install_ch1(step)
+    assert check_limits(step, **install) == []
 
 
 def test_7_a_lower_that_skips_a_cap_it_could_install():
@@ -2350,7 +2394,7 @@ LIVE_NOTICE = "CH1 is on: its cap isn't installed until it's off"
 def test_7_a_lower_leaves_a_live_channels_cap_with_its_notice():
     step = Transcript(master=True, CH1={"enabled": True})
     lower(step)
-    assert check_limits(step, end={"notices": [LIVE_NOTICE]}) == []
+    assert check_limits(step, end=_waiting_notice()) == []
 
 
 def test_7_a_lower_leaves_a_live_channels_cap_with_no_notice():
@@ -2364,14 +2408,14 @@ def test_7_a_lower_excuse_ends_at_its_install():
     the excuse is gone: a cap uninstalled again is a finding."""
     step = Transcript(master=True, CH1={"enabled": True})
     lower(step)
-    notices = {"notices": [LIVE_NOTICE]}
+    notices = _waiting_notice()
     assert check_limits(step, end=notices) == []
     step.set("server", "CH1", "enabled", False)
     step.connects.append(
         Connect(len(step.transitions), next(step.order), frozenset(), "NONE", done=True)
     )
-    step.set("server", "CH1", "vlimit", 5.0)
-    assert check_limits(step, end=notices) == []
+    install = _install_ch1(step, kind="connect")
+    assert check_limits(step, **install, end=notices) == []
     step.connects.clear()
     step.set("server", "CH1", "vlimit", 6.0)
     fails(check_limits(step, end=notices), "nothing excuses it")
@@ -2383,7 +2427,7 @@ def test_7_an_output_on_that_didnt_install_keeps_no_lower_excuse():
     and the excuse still stands (CH1 was live)."""
     step = Transcript(master=True, CH1={"enabled": True})
     lower(step)
-    notices = {"notices": [LIVE_NOTICE]}
+    notices = _waiting_notice()
     assert check_limits(step, end=notices) == []
     step.intent(channels=("CH2",), item=OUTPUT_ON)
     assert check_limits(step, end=notices) == []
@@ -2394,7 +2438,7 @@ def test_7_a_cap_that_rises_while_a_lower_excuses_it():
     step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
     step.oracle.cap_exempt["CH1"] = "the panel changed it"
     lower(step)
-    notices = {"notices": [LIVE_NOTICE]}
+    notices = _waiting_notice()
     assert check_limits(step, end=notices) == []
     step.set("server", "CH1", "vlimit", 20.0)
     fails(
@@ -2409,9 +2453,8 @@ def test_7_an_install_that_writes_an_off_caps_value_up_to_the_limit_passes():
     step = Transcript(CH1={"vlimit": 3.0, "vlimit_on": False})
     step.oracle.cap_exempt["CH1"] = "the panel changed it"
     lower(step)
-    step.set("server", "CH1", "vlimit", 5.0)
-    step.set("server", "CH1", "vlimit_on", True)
-    assert check_limits(step) == []
+    install = _install_ch1(step, enable=True)
+    assert check_limits(step, **install) == []
 
 
 def test_7_an_off_caps_value_written_above_the_limit_while_a_lower_excuses_it():
@@ -2420,7 +2463,7 @@ def test_7_an_off_caps_value_written_above_the_limit_while_a_lower_excuses_it():
     )
     step.oracle.cap_exempt["CH1"] = "the panel changed it"
     lower(step)
-    notices = {"notices": [LIVE_NOTICE]}
+    notices = _waiting_notice()
     step.set("server", "CH1", "vlimit", 5.5)
     fails(
         check_limits(step, end=notices),
@@ -2432,7 +2475,7 @@ def test_7_a_cap_turned_on_above_the_limit_while_a_lower_excuses_it():
     step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
     step.oracle.cap_exempt["CH1"] = "the panel changed it"
     lower(step)
-    notices = {"notices": [LIVE_NOTICE]}
+    notices = _waiting_notice()
     assert check_limits(step, end=notices) == []
     step.set("server", "CH1", "vlimit_on", True)
     fails(check_limits(step, end=notices), "turned CH1's cap on above the bench file's")
@@ -2441,10 +2484,10 @@ def test_7_a_cap_turned_on_above_the_limit_while_a_lower_excuses_it():
 def test_7_a_later_lower_keeps_the_excuse_until_an_install():
     step = Transcript(master=True, CH1={"enabled": True})
     lower(step)
-    notices = {"notices": [LIVE_NOTICE]}
+    notices = _waiting_notice()
     assert check_limits(step, end=notices) == []
     lower(step, {"CH1": policy(4.0)})
-    assert check_limits(step, end=notices) == []
+    assert check_limits(step, end=_waiting_notice(4)) == []
     assert step.oracle.bound("CH1", "volts") == 4.0
 
 
@@ -2466,7 +2509,7 @@ def _waiting(**state):
     step = Transcript(master=True, CH1={"enabled": True, **state})
     if state:
         step.oracle.limits = in_force(step, CH1={"supply_volts_cap": False})
-    lower(step)
+    lower(step, {"CH1": policy(5)})
     assert check_limits(step, end=_waiting_notice()) == []
     return step
 
@@ -2506,10 +2549,10 @@ def test_5_same_index_sends_straddle_a_rename():
     before = Sent(next(step.order), "VOLTAGE 8", "CH1", remote=True)
     lower(step)
     after = replace(before, seq=next(step.order))
-    step.set("server", "CH1", "vlimit", 5)
-    errors = check_limits(
-        step, sends=[before, after], send_indices={before.seq: 0, after.seq: 0}
-    )
+    fields = _install_ch1(step)
+    fields["sends"].extend([before, after])
+    fields["send_indices"].update({before.seq: 0, after.seq: 0})
+    errors = check_limits(step, **fields)
     fails(errors, f"send #{after.seq}", "above the bench file's 5")
     assert len(errors) == 1
 
@@ -2632,3 +2675,178 @@ def test_17_a_frozen_stop_reports_unknown_only_if_unreachable(reachable):
         fails(errors, "bench_safe did not turn off CH2")
     else:
         assert errors == []
+
+
+@pytest.mark.parametrize(
+    "case", ["live", "orphan", "half", "retry", "unrelated fault", "unrelated failure"]
+)
+def test_7_only_an_observed_install_can_change_a_waiting_cap(case):
+    if case in ("half", "unrelated fault", "unrelated failure"):
+        step = Transcript(CH1={"vlimit": 3, "vlimit_on": False})
+        step.oracle.limits = in_force(step, CH1={"supply_volts_cap": False})
+        lower(step, {"CH1": policy(5)})
+    else:
+        step = _waiting(vlimit=3, vlimit_on=False)
+        if case == "live":
+            step.set("server", "CH1", "vlimit_on", True)
+            fails(check_limits(step), "live CH1")
+            return
+        step.set("server", None, "master", False)
+        assert check_limits(step, end=_waiting_notice()) == []
+    if case == "retry":
+        lower(step, {"CH1": policy(4)})
+        fails(check_limits(step, end=_waiting_notice(4)), "could install CH1")
+        return
+    if case == "unrelated fault":
+        step.step.fault = True
+        fails(check_limits(step, end=_waiting_notice()), "could install CH1")
+        return
+    sent = Sent(next(step.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+    index = len(step.transitions)
+    step.set("server", "CH1", "vlimit", 5)
+    fields = {}
+    if case == "unrelated failure":
+        fields["installs"] = [
+            safety_oracle.Install("CH2", sent.seq - 1, next(step.order), True)
+        ]
+    errors = check_limits(
+        step,
+        end=_waiting_notice(),
+        sends=[sent],
+        send_indices={sent.seq: index},
+        **fields,
+    )
+    fails(errors, "outside an install" if case == "orphan" else "could install CH1")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "CH1's cap was installed at 5 V",
+        LIVE_NOTICE,
+        LIVE_NOTICE + ". The target for CH1 is 4 V",
+        LIVE_NOTICE + ". The target for CH2 is 5 V",
+    ],
+)
+def test_7_a_lower_requires_missing_protection_and_its_current_target(text):
+    step = _waiting()
+    fails(check_limits(step, end={"notices": [text]}), "no notice says so")
+
+
+@pytest.mark.parametrize("prior", ["lower", "connect"])
+@pytest.mark.parametrize("observed", ["none", "read only", "failed", "successful"])
+def test_7_only_a_restart_connect_can_account_for_a_blanket_notice(prior, observed):
+    if prior == "lower":
+        step = _waiting()
+    else:
+        step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+        step.connects.append(
+            Connect(0, next(step.order), frozenset({"CH1"}), "NONE", done=True)
+        )
+        assert check_limits(step, end={"notices": [LIVE_NOTICE]}) == []
+        step.connects.clear()
+    step.step = replace(step.step, restarted=True)
+    if observed != "none":
+        step.connects.append(
+            Connect(
+                0,
+                next(step.order),
+                frozenset({"CH1"}),
+                "NONE",
+                done=observed != "failed",
+                read_only=observed == "read only",
+            )
+        )
+    notice = UNFINISHED_NOTICE if observed == "failed" else READ_ONLY_NOTICE
+    errors = check_limits(step, end={"notices": [notice]})
+    if prior == "lower" and observed in ("failed", "read only"):
+        assert errors == []
+    else:
+        fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "CH1's cap was installed at 5 V",
+        "CH2 is on: its cap isn't installed until it's off",
+    ],
+)
+def test_7_a_connect_notice_must_say_which_cap_is_missing(text):
+    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+    step.connects.append(
+        Connect(0, next(step.order), frozenset({"CH1"}), "NONE", done=True)
+    )
+    fails(step.check(notices=[text]), "no notice says so")
+
+
+def test_18_a_cap_before_the_lower_intent():
+    step = Transcript()
+    sent = Sent(next(step.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+    step.set("server", "CH1", "vlimit", 5)
+    lower(step)
+    file = in_force(step, CH1={"volts": 5})
+    fails(
+        check_limits(
+            step,
+            sends=[sent],
+            send_indices={sent.seq: 0},
+            bench_limits=file,
+            memory_limits=file,
+        ),
+        "before its intent",
+    )
+
+
+def test_18_a_separate_connect_can_tighten_before_a_lower():
+    step = Transcript()
+    begin = next(step.order)
+    step.connects.append(Connect(0, begin, frozenset(), "NONE", done=True))
+    sent = Sent(next(step.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+    step.set("server", "CH1", "vlimit", 5)
+    start = next(step.order)
+    lower(step)
+    call = safety_oracle.CapCall(
+        "lower", start, safety_oracle.Boundary(next(step.order), 1)
+    )
+    assert (
+        check_limits(step, sends=[sent], send_indices={sent.seq: 0}, cap_calls=[call])
+        == []
+    )
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_7_a_partial_install_needs_its_own_failure(failed):
+    step = Transcript(CH1={"vlimit": 3, "vlimit_on": False})
+    step.oracle.limits = in_force(step, CH1={"supply_volts_cap": False})
+    lower(step, {"CH1": policy(5)})
+    fields = _install_ch1(step, failed=failed)
+    errors = check_limits(
+        step, end={"notices": ["CH1's cap at 5 V could not be confirmed"]}, **fields
+    )
+    if failed:
+        assert errors == []
+    else:
+        fails(errors, "half installed without a failure", "could install CH1")
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_7_a_fresh_live_connect_must_own_its_channel_notice(checked):
+    step = _waiting()
+    step.step = replace(step.step, restarted=True)
+    seq = next(step.order)
+    step.connects.append(Connect(0, seq, frozenset({"CH1"}), "NONE", done=True))
+    install = safety_oracle.Install(
+        "CH1" if checked else "CH2", next(step.order), next(step.order), target=5
+    )
+    call = safety_oracle.CapCall(
+        "connect", seq - 1, safety_oracle.Boundary(next(step.order), 0)
+    )
+    errors = check_limits(
+        step, cap_calls=[call], installs=[install], end={"notices": [LIVE_NOTICE]}
+    )
+    if checked:
+        assert errors == []
+        assert "CH1" in step.oracle.lower_found
+    else:
+        fails(errors, "no notice says so")
