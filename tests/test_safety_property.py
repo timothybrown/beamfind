@@ -2180,7 +2180,15 @@ class Bench(RuleBasedStateMachine):
 
         def on_unanswered_read() -> None:
             message = sim.received[-1] if sim.received else None
-            self.wedges.append(Wedge(message, sim.remote))
+            # A lost reply during verification cannot explain a live output.
+            # For an individual stop, judge each target separately.
+            pending = set() if self.verifying_stop else set(self.LAYOUT.channels)
+            for sent in sim.sent[self.call_wire_start :]:
+                if sent.text in ("OUTPUT OFF", "OUTPUT 0"):
+                    pending.clear()
+                if sent.text in ("CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"):
+                    pending.discard(sent.channel)
+            self.wedges.append(Wedge(message, sim.remote, frozenset(pending)))
             original()
 
         sim.on_unanswered_read = on_unanswered_read
@@ -2405,6 +2413,16 @@ class Bench(RuleBasedStateMachine):
                 if sim.connection != self.read_connection:
                     self.read_connection, self.read = sim.connection, set()
                     self.connections.append(len(sim.transitions))
+                # An ignored send never reaches _execute. Record only an
+                # actual, unmodified selection under the paired-mode rule.
+                sent = sim.sent[-1]
+                if (
+                    sent.text == "INSTRUMENT:SELECT CH2"
+                    and sent.remote
+                    and sim.combine in _PAIRED
+                    and taken.error is None
+                ):
+                    self.paired_attempts[sent.seq] = sim.combine
                 self.read |= _channels_asked(message, sim.selected, channels)
                 original(message, taken)
 
@@ -2452,6 +2470,8 @@ class Bench(RuleBasedStateMachine):
         self.stop_sends = []
         self.worker_stop = None
         self.verifying_stop = False
+        self.call_wire_start = len(self.sim.sent)
+        self.paired_attempts = {}
         self.skipped_channels = set()
         self.failed_selections = {}
         self.emergency_fault = self.recovered_fault = None
@@ -2778,8 +2798,28 @@ class Bench(RuleBasedStateMachine):
             return False
         select, query = sends
         reply = self.witness.queries.get(query.seq)
+        before = [s for s in stop.sends if s.seq < select.seq]
+        modes = [i for i, s in enumerate(before) if s.text == "INSTRUMENT:COMBINE?"]
+        if not modes:
+            return False
+        proof = before[modes[-1] :][:3]
+        mode = self.witness.queries.get(proof[0].seq)
         return (
-            select in stop.sends
+            [s.text for s in proof[1:]] == ["*CLS", "SYSTEM:ERROR?"]
+            and all(s.remote and not s.discarded for s in proof)
+            and mode is not None
+            and mode.remote
+            and mode.reply is not None
+            and mode.reply.strip().upper()
+            == self.paired_attempts.get(select.seq)
+            == self.sim.combine
+            and (error := self.witness.queries.get(proof[-1].seq)) is not None
+            and error.remote
+            and error.code() == 0
+            and select.remote
+            and query.remote
+            and select.seq < query.seq
+            and select in stop.sends
             and query in stop.sends
             and not select.discarded
             and not query.discarded

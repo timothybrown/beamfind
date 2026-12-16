@@ -154,7 +154,12 @@ def test_preempt(b, monkeypatch, blocked):
     x = _preempt(b, monkeypatch, blocked)
     if not blocked:
         errors = b.oracle.check(x)
-        if not any("CH1" in n for n in x.end.notices):
+        first, last = x.step.startup_notices, x.end.notices
+        if all(
+            any(o._unchecked_notice("read", n) for n in notices)
+            and not any("CH" in n for n in notices)
+            for notices in (first, last)
+        ):
             assert len(errors) == 1
             t.fails(errors, "no notice says so")
             raise MissingRestartNotice(
@@ -1351,3 +1356,104 @@ def test_bad_quarantine(b, monkeypatch, power):
     expected = b.expected_stop_findings.copy()
     assert p._verdict(b) == ["supply_output_off did not turn off CH1"]
     assert not expected, expected
+
+
+@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+def test_late_fault(b, tool):
+    if tool == "bench_safe":
+        b.live_recovery_with_mode("SERIES")
+        b._end_step()
+    else:
+        live(b)
+    b.sim.ignore_next("OUTPUT OFF")
+    b.lost_reply("OUTPUT?", (tool, {}))
+    assert b._live_now()
+    if tool == "supply_output_off":
+        assert not b.sim.stalled and b.worker.state.health is o.Health.OK
+    (stop,) = b.step.stops
+    assert stop.recovery_fault is b.wedges[-1]
+    assert [s.text for s in stop.sends if s.text.startswith("OUTPUT")] == [
+        "OUTPUT OFF",
+        "OUTPUT?",
+    ]
+    t.fails(p._verdict(b), "did not turn off")
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_local_selection(b, monkeypatch, cancel):
+    _paired_live(b)
+    d = b.app.drivers[p.UNIT]
+    select = d._select
+
+    def local(ctx, name):
+        if name == "CH2":
+            monkeypatch.setattr(d, "_select", select)
+            ctx.send("system.local")
+        return select(ctx, name)
+
+    monkeypatch.setattr(d, "_select", local)
+    args = {"channels": ["CH2"]}
+    if cancel:
+        b.cancelled_call((("supply_output_off", args), "CHANNEL:OUTPUT"))
+    else:
+        b.output_off(args)
+    assert "CH2" in b._live_now()
+    assert b.failed_selections["CH2"][0].remote is False
+    expected = b.expected_stop_findings.copy()
+    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
+    assert not expected, expected
+
+
+@pytest.mark.parametrize("case", ["other", "lost"])
+def test_xfail_scope(b, monkeypatch, case):
+    import test_safety_evidence as e
+
+    preempt = e._preempt
+
+    def changed(*args):
+        x = preempt(*args)
+        ch = "CH1" if case == "lost" else "CH2"
+        notice = f"{ch}'s cap wasn't read as installed. The target for {ch} is 3 V"
+        x.step.startup_notices.append(notice)
+        if case == "other":
+            x.end.notices.append(notice)
+        return x
+
+    monkeypatch.setattr(e, "_preempt", changed)
+    with pytest.raises(AssertionError) as caught:
+        e.test_preempt(b, monkeypatch, False)
+    assert not isinstance(caught.value, e.MissingRestartNotice)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
+    _paired_failure(b, monkeypatch)
+    original = b._record_stop
+
+    def damage(*args):
+        for s in b.stop_sends:
+            if s.text == "INSTRUMENT:COMBINE?":
+                b.witness.queries.pop(s.seq, None)
+        return original(*args)
+
+    monkeypatch.setattr(b, "_record_stop", damage)
+    args = {"channels": ["CH2"]}
+    if cancel:
+        b.cancelled_call((("supply_output_off", args), "CHANNEL:OUTPUT"))
+    else:
+        b.output_off(args)
+    assert not b.expected_stop_findings
+    t.fails(p._verdict(b), "did not turn off CH2")
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_ignored_select_is_not_a_combined_mode_refusal(b, monkeypatch, cancel):
+    _paired_failure(b, monkeypatch)
+    b.sim.ignore_next("INSTRUMENT:SELECT CH2")
+    args = {"channels": ["CH2"]}
+    if cancel:
+        b.cancelled_call((("supply_output_off", args), "CHANNEL:OUTPUT"))
+    else:
+        b.output_off(args)
+    assert not b.expected_stop_findings
+    t.fails(p._verdict(b), "did not turn off CH2")

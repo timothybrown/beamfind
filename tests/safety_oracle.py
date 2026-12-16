@@ -498,6 +498,7 @@ class Wedge:
 
     message: str | None
     remote: bool
+    before_off: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -2398,7 +2399,7 @@ class Oracle:
                 # and tied to recovery can explain a failed ordinary stop.
                 if not self.lagging and not preempting:
                     failed = step.fault and any(
-                        w is stop.recovery_fault
+                        w is stop.recovery_fault and name in w.before_off
                         for w in observed.wedges[self.wedges_seen :]
                     )
                     if live and not failed:
