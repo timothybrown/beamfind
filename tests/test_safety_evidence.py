@@ -355,6 +355,7 @@ def test_ordinary_blocked_stop(b, monkeypatch, tool, retry):
     if retry:
         assert not b._call(tool, {}).is_error
         assert not b._live_now()
+    assert not b.expected_stop_findings
     t.fails(p._verdict(b), f"{tool} did not turn off CH1")
 
 
@@ -373,3 +374,39 @@ def test_only_a_valid_request_owes_a_physical_stop(b, tool):
     assert "CH1" not in b._live_now()
     assert "CH1" in b.step.stops[0].read_off
     b._end_step()
+
+
+def test_quarantined_stop_after_output_recall(b):
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    b.power_cycle(True, "supply_status")
+    b._end_step()
+    assert b.worker.state.health is o.Health.QUARANTINED
+    assert b.holder in b._live_now() and not b.sim.stalled
+    b.output_off({})
+    assert not b.step.stops[0].sends
+    assert "supply is quarantined since" in b.step.stops[0].error
+    assert b.expected_stop_findings == [
+        f"supply_output_off did not turn off {b.holder}"
+    ]
+    b._end_step()
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()
+
+
+def test_paired_individual_stop(b):
+    b.panel_combine("SERIES")
+    b._end_step()
+    b.panel_enable("CH2", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    assert "CH2" in b._live_now()
+    b.output_off({"channels": ["CH2"]})
+    assert b.step.turned_off[0][1]["CH2"] == "unknown"
+    assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
+    b._end_step()
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()

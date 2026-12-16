@@ -530,3 +530,32 @@ def test_recheck_after_panel_needs_the_current_target(channel, target):
         assert "CH1" in s.oracle.lower_found
     else:
         t.fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_another_sessions_lease_blocks_only_the_individual_stop(bench, reverse):
+    b = bench
+    holder, other = (b.b, b.a) if reverse else (b.a, b.b)
+    b._begin("explicit reservation")
+    args = {
+        "units": [p.UNIT],
+        "minutes": 1,
+        "purpose": "stop control",
+        "label": "reserved",
+    }
+    assert not b._call("bench_reserve", args, session=holder).is_error
+    b._end_step()
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b._begin("a refused stop")
+    assert b._call("supply_output_off", {}, session=other).is_error
+    assert holder.info.public_id in b.step.stops[0].error
+    assert b.expected_stop_findings == ["supply_output_off did not turn off CH1"]
+    assert "CH1" in b._live_now()
+    b._end_step()
+    b._begin("bench_safe ignores the lease", safe=True)
+    assert not b._call("bench_safe", {}, session=other).is_error
+    b._end_step()
+    assert not b._live_now()

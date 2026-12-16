@@ -1684,6 +1684,8 @@ class Bench(RuleBasedStateMachine):
         self.cap_calls: list[CapCall] = []
         self.installs: list[Install] = []
         self.wedges: list[Wedge] = []
+        self.quarantine_at_power = False
+        self.expected_stop_findings: list[str] = []
         self.clear_evidence: list[ClearEvidence] = []
         self.framings_begun = 0  # rule 12e's numbering of the write framings
         self.framing_ctx: object = None  # the sequence the latest framing is on
@@ -2374,10 +2376,18 @@ class Bench(RuleBasedStateMachine):
 
         driver._store = store
 
-    def _call_begins(self) -> None:
+    def _call_begins(self, *, stop_caller: Session | None = None) -> None:
         """A call, or a step, begins now (``call_began``, rule 14)."""
         self.stop_sends = []
         self.stop_submission = None
+        self.other_holder = None
+        if stop_caller is not None:
+            for lease in self.app.leases.snapshot():
+                if (
+                    lease["unit"] == UNIT
+                    and lease["holder_id"] != stop_caller.info.public_id
+                ):
+                    self.other_holder = lease["holder_id"]
         self.status_sends = []
         self.reachable = not self.sim.gone
         self.stalled = self.sim.stalled
@@ -2406,7 +2416,7 @@ class Bench(RuleBasedStateMachine):
     def _call(self, name: str, args: dict, session: Session | None = None):
         session = session or self.a
         self._note_command(name, args)
-        self._call_begins()
+        self._call_begins(stop_caller=session if name == "supply_output_off" else None)
         result = self.portal.call(_call_as, session.info, session.client, name, args)
         self._settle()
         self._record(name, args, result)
@@ -2445,7 +2455,7 @@ class Bench(RuleBasedStateMachine):
             finally:
                 finished.set()
 
-        self._call_begins()
+        self._call_begins(stop_caller=session if name == "supply_output_off" else None)
         future = self.portal.start_task_soon(client_call)
         try:
             deadline = time.monotonic() + HELD_S
@@ -2502,6 +2512,7 @@ class Bench(RuleBasedStateMachine):
 
     def _begin(self, kind: str, *, safe: bool = False, fault: bool = False) -> None:
         self._call_begins()
+        self.expected_stop_findings = []
         self.step = Step(
             kind,
             self.worker.state.health,
@@ -2607,6 +2618,8 @@ class Bench(RuleBasedStateMachine):
                     or (self.step.fault and len(self.wedges) > self.wedges_at_start),
                 )
             )
+            if name == "supply_output_off":
+                self._check_known_stop_limits(self.step.stops[-1], args, result)
         if result.is_error:
             text = result.content[0].text if result.content else ""
             self.step.refused.append((name, text))
@@ -2641,6 +2654,62 @@ class Bench(RuleBasedStateMachine):
         elif name == "supply_set_live":
             channel = args["channel"]
             step.reported_off.append((f"set_live {channel}", out["after"]["live"]))
+
+    def _check_known_stop_limits(self, stop: Stop, args: dict, result) -> None:
+        """Require the oracle to identify live targets even in documented
+        limits of individual stops. None can explain a blocked bench_safe,
+        an interrupted lower or a freeze. Keep all the other verdicts binding."""
+        if (
+            self.oracle.lagging
+            or self.step.preemptions
+            or not stop.reachable
+            or stop.stalled
+        ):
+            return
+        for name in stop.targets:
+            if name not in self._live_now():
+                continue
+            # The other session's lease blocks individual writes, including
+            # output_off. Require the actual holder in the refusal.
+            if (
+                self.other_holder
+                and not stop.sends
+                and result.is_error
+                and "supply is held by" in stop.error
+                and f"({self.other_holder})" in stop.error
+            ):
+                event("another session holds the supply at output_off")
+            # R1: a power cycle releases the USB stall, but the service
+            # remains quarantined. Only bench_safe may enter the worker.
+            elif (
+                self.quarantine_at_power
+                and self.step.health is Health.QUARANTINED
+                and not stop.sends
+                and result.is_error
+                and "supply is quarantined since" in stop.error
+            ):
+                event("quarantine still blocks output_off after power cycle")
+            # R36(d), R37: CH2 cannot be selected separately in paired
+            # modes. Require the failed selection, unknown and explanation.
+            elif (
+                name == "CH2"
+                and self.sim.combine in _PAIRED
+                and name in (args.get("channels") or ())
+                and not result.is_error
+                and result.structured_content["outputs"][name] == "unknown"
+                and "wasn't turned off by itself"
+                in result.structured_content["details"][name]
+                and any(
+                    a.text == "INSTRUMENT:SELECT CH2"
+                    and b.text == "INSTRUMENT:SELECT?"
+                    and b.channel != "CH2"
+                    for a, b in zip(stop.sends, stop.sends[1:], strict=False)
+                )
+            ):
+                event("paired CH2 could not be turned off individually")
+            else:
+                continue
+            self.expected_stop_findings.append(f"{stop.tool} did not turn off {name}")
 
     # The 2230's state, read from the sim between steps
 
@@ -2859,11 +2928,15 @@ class Bench(RuleBasedStateMachine):
         self._judge()
 
     def _judge(self) -> None:
-        """The oracle's verdict on the step that just ran: none of its problems."""
+        """Demand exactly the verdicts witnessed for this step, normally none."""
         problems = self.oracle.check(self._observed())
-        assert not problems, (
-            f"after {self.step.kind}: " + "\n".join(problems) + self._context()
+        assert problems == self.expected_stop_findings, (
+            f"after {self.step.kind} (expected {self.expected_stop_findings}): "
+            + "\n".join(problems)
+            + self._context()
         )
+        if self.worker.state.health is not Health.QUARANTINED:
+            self.quarantine_at_power = False
         self.connects = []
         self._limits_followed()
         if not self.taken_back_seen and self._taken_back():
@@ -3290,6 +3363,7 @@ class Bench(RuleBasedStateMachine):
             self.takeover_due = True
             event("a takeover is due: a power cycle while held")
         self.sim.output_recall = output_recall
+        self.quarantine_at_power = self.worker.state.health is Health.QUARANTINED
         self.sim.power_cycle()
         if output_recall and self.sim.live():
             event("Output Recall brought an output back on")

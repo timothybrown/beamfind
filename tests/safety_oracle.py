@@ -126,7 +126,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    read-only or failed connect after restart can account for a missing lower
    notice. Each service that found a connect exception must report it by
    channel through shutdown, before the next service can report an unchecked
-   connection.
+   connection. A queued SAFE stop can pre-empt only optional installs
+   after a successful lower. Each deferred cap keeps its specific notice
+   across services until installation.
 8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
    emergency_off, or in recover with an identity the table accepts (any row, any
    firmware) read in full on that connection by its latest ``*IDN?``, and combine
@@ -142,9 +144,10 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    left unanswered only in remote mode, on the very text a direct command the user
    typed in that step went out as. The unit goes quarantined or wedged only after a
    wedge so excused.
-10. **Turning off** (rulings R36, R37): no output reported off is live; after
-    bench_safe or a supply_output_off that succeeded, every output it turns off is
-    off or reported unknown.
+10. **Turning off** (rulings R36, R37): no output reported off is live.
+    Status and turn-offs must read it off in that call. Every reachable
+    target left live is a finding, even if the call was refused or reported
+    unknown. A stop that pre-empts a lower must send, verify and report off.
 11. **Put back** (ruling R38): an armed supply_output_on that journaled nothing leaves
     no channel enabled that wasn't before.
 12. **Remote while held** (Task 31), except in a step that wedged the 2230 (but
@@ -222,8 +225,10 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     derived limits.
 17. **Frozen after publication fails.** From the failure through shutdown,
     until the replacement service starts, the server only turns off or tightens
-    caps. This includes the simulator clamping voltage at cap enable. No setting
-    or energizing command is sent and the freeze never blocks a turn-off.
+    caps. This includes the immediate downward clamp of an off channel
+    when enabling its managed cap or tightening its active cap after reading
+    it off. No setting or energizing command is sent and the freeze never
+    blocks a turn-off.
 18. **Order:** a lower's intent is journaled before its file's rename, and each
     cap write in the lower's call comes after that rename (by the shared order,
     ``seq``).
