@@ -254,9 +254,11 @@ def test_active_clamp(bench, monkeypatch):
     assert not errors, errors
 
 
-def test_rearm_small(bench, monkeypatch):
+@pytest.mark.parametrize("case", ["product", "refused", "excessive"])
+def test_rearm_small(bench, monkeypatch, case):
     b = bench
     args = b._arm_args()
+    old = b.app.arming.snapshot()
 
     def refuse(unit):
         raise RuntimeError("swap")
@@ -265,8 +267,28 @@ def test_rearm_small(bench, monkeypatch):
     assert p._lower(b, {"CH1": {"amps": 0.4999999995}}).is_error
     b._end_step()
     b._begin("bench_arm")
-    assert not b._call("bench_arm", args).is_error
-    assert b.app.arming.active(b.a.info.token).envelope[p.UNIT]["CH1"].amps == 0.5
+    if case == "refused":
+
+        def refuse_grant(*args, **kwargs):
+            raise p.Refused("cannot rearm while frozen")
+
+        monkeypatch.setattr(b.app.arming, "grant", refuse_grant)
+    if case == "excessive":
+        monkeypatch.setattr(b.app.arming, "snapshot", lambda: old)
+    result = b._call("bench_arm", args)
+    if case == "refused":
+        assert result.is_error
+    if result.is_error and case != "excessive":
+        assert b.app.arming.active(b.a.info.token) is None
+        b._end_step()
+        return
+    if case != "excessive":
+        grant = b.app.arming.active(b.a.info.token)
+        assert grant is not None
+        if grant.envelope[p.UNIT]["CH1"].amps <= b.oracle.bound("CH1", "amps"):
+            b._end_step()
+            return
+        assert grant.envelope[p.UNIT]["CH1"].amps == 0.5
     t.fails(p._verdict(b), "active grant exceeds CH1 amps")
 
 

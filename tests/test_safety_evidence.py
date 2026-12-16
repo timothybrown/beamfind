@@ -126,8 +126,47 @@ def test_final_read(b, monkeypatch, channel):
     t.fails(p._verdict(b), "CH1 off without reading")
 
 
-@pytest.mark.parametrize("blocked", [False, True])
+class MissingRestartNotice(AssertionError):
+    pass
+
+
+@pytest.mark.parametrize(
+    "blocked",
+    [
+        pytest.param(
+            False,
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=MissingRestartNotice,
+                reason="Read-only restart drops the deferred channel and target until setup-limits-notice lands",
+            ),
+        ),
+        True,
+    ],
+)
 def test_preempt(b, monkeypatch, blocked):
+    x = _preempt(b, monkeypatch, blocked)
+    if not blocked:
+        errors = b.oracle.check(x)
+        if not any(
+            n.startswith("CH1's cap ") and n.endswith(". The target for CH1 is 3 V")
+            for n in x.end.notices
+        ):
+            t.fails(errors, "no notice says so")
+            raise MissingRestartNotice(
+                "read-only startup lost CH1's specific waiting notice"
+            )
+        assert not errors, errors
+
+
+def test_generic_only_after_preemption(b, monkeypatch):
+    x = _preempt(b, monkeypatch, False)
+    x.end.notices[:] = [t.READ_ONLY_NOTICE]
+    x.step.startup_notices = list(x.end.notices)
+    t.fails(b.oracle.check(x), "no notice says so")
+
+
+def _preempt(b, monkeypatch, blocked):
     from instruments.test_supply_limits_raise import with_a_turn_off_waiting
 
     b.panel_enable("CH2", True)
@@ -167,9 +206,8 @@ def test_preempt(b, monkeypatch, blocked):
     b.restart()
     x = b._observed()
     assert x.connects[-1].read_only
-    assert not any("CH1" in n for n in x.end.notices)
     assert not b.oracle.installed("CH1")
-    t.fails(b.oracle.check(x), "no notice says so")
+    return x
 
 
 def test_cancelled_stops_send_off_and_retire_their_holds(b):
@@ -441,7 +479,7 @@ def test_one_twice(times):
         for _ in range(times)
     ]
     s.set("server", "CH2", "vlimit", 1)
-    fields = dict(sends=sends, send_indices={x.seq: 1 for x in sends})
+    fields = {"sends": sends, "send_indices": {x.seq: 1 for x in sends}}
     fields["cap_read_off"] = {x.seq: "CH2" for x in sends}
     errors = t.check_limits(s, **fields)
     for send in sends[:-1]:
@@ -529,3 +567,117 @@ def test_two_renames():
         ]
     }
     t.fails(t.check_limits(s, end=end), f"the lower {first} could install CH1")
+
+
+@pytest.mark.parametrize("history", ["both", "new", "old"])
+def test_two_preemptions(b, history):
+    from instruments.test_supply_limits_raise import with_a_turn_off_waiting
+
+    first = None
+    for limit in (3, 2):
+        b._begin("lower and bench_safe", safe=True)
+
+        def lower(limit=limit):
+            args = {"limits": {"CH1": {"volts": limit}}}
+            return p._call_as(b.a.info, b.a.client, "supply_limits_lower", args)
+
+        result, stop = b.portal.call(
+            with_a_turn_off_waiting, b.app, b.a.info, "bench_safe", lower
+        )
+        assert not result.is_error and not stop.is_error
+        b._record("bench_safe", {}, stop)
+        obs = b._observed()
+        (notice,) = [
+            n
+            for n in result.structured_content["notices"]
+            if n.endswith(f"The target for CH1 is {limit} V")
+        ]
+        assert notice in obs.end.notices
+        if limit == 2:
+            if history != "new" and first not in obs.end.notices:
+                obs.end.notices.append(first)
+            if history == "old":
+                obs.end.notices.remove(notice)
+                t.fails(b.oracle.check(obs), "could install CH1")
+                return
+        first = notice
+        errors = b.oracle.check(obs)
+        assert not errors, errors
+        assert b.oracle.deferred["CH1"] == notice
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["correct", "generic", "channel", "target", "positive", "late", "lost", "unread"],
+)
+def test_first_restart_notice(variant):
+    s = t._waiting()
+    old = t._waiting_notice()["notices"][0]
+    s.oracle.deferred["CH1"] = old
+    s.step.restarted = True
+    s.step.startup = o.Boundary(next(s.order), 0)
+    s.step.shutdown_notices = [old]
+    s.connects.append(
+        o.Connect(
+            0, next(s.order), frozenset({"CH1"}), "NONE", done=True, read_only=True
+        )
+    )
+    own = "CH1's cap wasn't read as installed. The target for CH1 is 5 V"
+    text = {
+        "channel": own.replace("CH1", "CH2"),
+        "target": own.replace("5 V", "6 V"),
+        "positive": own.replace("installed.", "installed but is now installed."),
+    }.get(variant, own)
+    notices = [t.READ_ONLY_NOTICE]
+    if variant != "generic":
+        notices.append(text)
+    s.step.startup_notices = (
+        [t.READ_ONLY_NOTICE] if variant == "late" else list(notices)
+    )
+    errors = t.check_limits(s, end={"notices": notices})
+    if variant in ("correct", "lost", "unread"):
+        assert not errors, errors
+        s.step.restarted = False
+        s.connects.clear()
+        if variant == "unread":
+            s.set("panel", "CH1", "vlimit", 4)
+        if variant == "correct":
+            assert not t.check_limits(s, end={"notices": [own]})
+            return
+        errors = t.check_limits(s, end={"notices": [t.READ_ONLY_NOTICE]})
+    t.fails(errors, "no notice says so")
+
+
+def test_deferred_needs_a_cap_read_even_after_a_panel_tightening():
+    s = t._waiting()
+    s.oracle.deferred["CH1"] = t._waiting_notice()["notices"][0]
+    s.set("panel", "CH1", "vlimit", 4)
+    t.fails(t.check_limits(s), "no notice says so")
+
+
+@pytest.mark.parametrize(
+    "proof", ["valid", "incomplete", "disabled", "wrong value", "wrong channel"]
+)
+def test_readback_discharges_only_its_own_deferred_cap(proof):
+    s = t._waiting()
+    s.oracle.deferred["CH1"] = t._waiting_notice()["notices"][0]
+    s.set("panel", "CH1", "vlimit", 4)
+    channel = "CH2" if proof == "wrong channel" else "CH1"
+    value, state = [
+        t.Sent(next(s.order), wire, channel, remote=True)
+        for wire in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
+    ]
+    replies = {value.seq: "3" if proof == "wrong value" else "4"}
+    if proof != "incomplete":
+        replies[state.seq] = "0" if proof == "disabled" else "1"
+    errors = t.check_limits(
+        s,
+        sends=[value, state],
+        send_indices={value.seq: 1, state.seq: 1},
+        cap_replies=replies,
+    )
+    if proof == "valid":
+        assert not errors, errors
+        assert "CH1" not in s.oracle.deferred
+    else:
+        t.fails(errors, "no notice says so")

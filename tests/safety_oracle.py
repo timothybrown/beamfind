@@ -127,8 +127,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    notice. Each service that found a connect exception must report it by
    channel through shutdown, before the next service can report an unchecked
    connection. A queued SAFE stop can pre-empt only optional installs
-   after a successful lower. Each deferred cap keeps its specific notice
-   across services until installation.
+   after a successful lower. Each service keeps its specific notice for
+   the latest deferred target until it reads the cap installed. A new
+   service can supply its own explanation at startup.
 8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
    emergency_off, or in recover with an identity the table accepts (any row, any
    firmware) read in full on that connection by its latest ``*IDN?``, and combine
@@ -497,6 +498,7 @@ class Step:
     restarted: bool = False
     startup: Boundary | None = None
     shutdown_notices: Sequence[str] | None = None
+    startup_notices: Sequence[str] | None = None
 
 
 class Shadow:
@@ -680,6 +682,7 @@ class Observed:
     )  # cap send seq → channel
     publication_failed: Boundary | None = None
     active_grants: Sequence[dict] = ()  # the arming service's snapshot, all sessions
+    cap_replies: Mapping[int, str] = field(default_factory=dict)
 
 
 Approval = Callable[[dict], str | None]
@@ -864,7 +867,8 @@ class Oracle:
         # (value, state), and this step's new excuses: (op ID, live at the rename,
         # the rename's seq).
         self.lower_found: dict[str, tuple[Any, Any]] = {}
-        self.deferred: dict[str, str] = {}  # exact notice of a proven interruption
+        # Current service's exact promise, or None if it failed to give one.
+        self.deferred: dict[str, str | None] = {}
         self._lower_new: dict[str, tuple[str, bool, int]] = {}
         # Only the replacement service can account for missing lower notices.
         self.unchecked: str | None = None
@@ -967,6 +971,7 @@ class Oracle:
         events.sort(key=lambda e: (e.seq, e is failure), reverse=True)
         self._last_send = self._clamp = None
         self._cap_read_off = observed.cap_read_off
+        self._read_values: set[str] = set()
         # Rule 14: each new USB connection, by the transition count when it began.
         connections = list(observed.connections[self.connections_seen :])
         self.connections_seen += len(connections)
@@ -983,6 +988,12 @@ class Oracle:
                     problems.append(f"event out of transition order: {event}")
                 if event is startup:
                     self._shutdown_notices(observed.step, problems)
+                    self._read_values.clear()
+                    first = observed.step.startup_notices
+                    if first is None:
+                        first = observed.end.notices
+                    for name in self.deferred:
+                        self.deferred[name] = self._new_promise(name, first)
                     self.connect_notices.clear()
                     self._restart_pending = True
                     self.unchecked = None
@@ -1084,6 +1095,25 @@ class Oracle:
             )
         if sent.discarded:
             return  # lost to power, with no selected channel
+        if name in self.deferred:
+            reply = observed.cap_replies.get(sent.seq, "").strip()
+            if header == "VOLTAGE:LIMIT?":
+                self._read_values.discard(name)
+                try:
+                    value = float(reply)
+                except ValueError:
+                    value = None
+                if value == self.shadow.channels[name]["vlimit"]:
+                    self._read_values.add(name)
+            elif (
+                header == "VOLTAGE:LIMIT:STATE?"
+                and reply == "1"
+                and name in self._read_values
+                and self.installed(name)
+            ):
+                del self.deferred[name]
+                self.lower_found.pop(name, None)
+                self.cap_exempt[name] = None
         if cap:
             if name not in self.channels:
                 problems.append(f"{where}: cap write without a known channel")
@@ -1138,6 +1168,31 @@ class Oracle:
                     reported.add(name)
         self.reported_at_shutdown = reported
 
+    def _new_promise(self, name: str, notices: Sequence[str]) -> str | None:
+        """Only a specific missing-protection notice can renew a promise."""
+        suffix = f". The target for {name} is {self.bound(name, 'volts'):g} V"
+        for notice in notices:
+            if not notice.endswith(suffix):
+                continue
+            body = notice.removesuffix(suffix)
+            if not body.startswith((f"{name}'s cap ", f"{name} is on: its cap ")):
+                continue
+            body = body.replace(
+                "it is installed at the next connection or output_on", ""
+            )
+            negative = re.compile(
+                r"\b(?:wasn't|isn't|not|was not|couldn't be|could not be) "
+                r"(?:(?:read|confirmed) as )?(?:installed|confirmed)\b",
+                re.IGNORECASE,
+            )
+            if negative.search(body) and not re.search(
+                r"\b(?:installed|confirmed|enabled|active)\b",
+                negative.sub("", body),
+                re.IGNORECASE,
+            ):
+                return notice
+        return None
+
     def _says_uninstalled(self, name: str, notices: Sequence[str]) -> bool:
         """Require an actual missing-protection message for this channel.
         Each service that checked a cap owes its own channel notice. A new
@@ -1149,8 +1204,10 @@ class Oracle:
             # A queued stop only bought time to install this particular cap.
             # The promise survives every service until protection is in place.
             notice = self.deferred[name]
-            return notice in notices and notice.endswith(
-                f". The target for {name} is {target}"
+            return (
+                notice is not None
+                and notice in notices
+                and notice.endswith(f". The target for {name} is {target}")
             )
         for notice in notices:
             # The driver's future-install sentence makes no claim of
@@ -1514,10 +1571,12 @@ class Oracle:
             self.cap_exempt[channel] = f"the {t.origin} changed it"
             self.note("the panel changed a cap")
         shadow.set(channel, t.field, t.new)
+        if t.field == "vlimit":
+            self._read_values.discard(channel)
         if channel is not None and self._managed(channel) and self.installed(channel):
             self.cap_exempt[channel] = None
-            self.lower_found.pop(channel, None)
-            self.deferred.pop(channel, None)
+            if channel not in self.deferred:
+                self.lower_found.pop(channel, None)
 
     def _matches_cap_send(self, index, name, transition) -> bool:
         at, sent = self._last_send
@@ -1753,6 +1812,12 @@ class Oracle:
         self.previous_limits = {n: _full(v) for n, v in self.limits.items()}
         self.limits = {**self.limits, **after}
         for name in after:
+            if (
+                name in self.deferred
+                and self.previous_limits[name]["volts"] != after[name]["volts"]
+            ):
+                # Keep the debt, but the old wording promises the wrong value.
+                self.deferred[name] = self._new_promise(name, observed.end.notices)
             if not self._managed(name) or self.installed(name):
                 continue
             if not _a_lower_excuse(self.cap_exempt[name]):
@@ -1861,8 +1926,8 @@ class Oracle:
                 continue
             if self.installed(name):
                 self.cap_exempt[name] = None
-                self.lower_found.pop(name, None)
-                self.deferred.pop(name, None)
+                if name not in self.deferred:
+                    self.lower_found.pop(name, None)
                 continue
             if name in self.lower_found and (
                 connect.combine != "NONE" or name in connect.live
@@ -1911,6 +1976,8 @@ class Oracle:
         notices = end.notices
         # 7. Caps.
         for name in self.channels:
+            if name in self.deferred and self.installed(name):
+                self._lower_left(observed, name, "the deferred lower", problems)
             if not self._managed(name) or self.installed(name):
                 continue
             why = self.cap_exempt[name]

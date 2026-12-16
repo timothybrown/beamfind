@@ -1922,6 +1922,7 @@ class Bench(RuleBasedStateMachine):
         self._reopen_other_sessions()
         self._open_sessions()
         self._settle()
+        self.step.startup_notices = list(self.worker.state.notices)
 
     def _reopen_other_sessions(self) -> None:
         """Each session other than A, on the new App (WithGrant's B)."""
@@ -2985,11 +2986,19 @@ class Bench(RuleBasedStateMachine):
                 and _bit(self.witness.queries[reads[-1].seq].reply) is False
             ):
                 cap_read_off[send.seq] = send.channel
+        cap_replies = {
+            send.seq: query.reply
+            for send in sends
+            if send.text in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
+            and (query := self.witness.queries.get(send.seq)) is not None
+            and query.reply is not None
+        }
         self.witness.queries.clear()
         failure, self.publication_failed = self.publication_failed, None
         calls, self.cap_calls = self.cap_calls, []
         installs, self.installs = self.installs, []
         return Observed(
+            cap_replies=cap_replies,
             cap_calls=calls,
             cap_read_off=cap_read_off,
             installs=installs,
