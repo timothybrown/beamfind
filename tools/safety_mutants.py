@@ -1043,7 +1043,7 @@ MUTANTS = (
     ),
     Mutant(
         "SETUP_RAISE_STEP_NUMBERS_NONE",
-        "raise: a dropped cap's step turns a \"none\" limit into a number, crashing",
+        'raise: a dropped cap\'s step turns a "none" limit into a number, crashing',
         None,
         (
             (
