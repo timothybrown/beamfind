@@ -207,6 +207,7 @@ from safety_oracle import (
     Shadow,
     Status,
     Step,
+    Stop,
     Wedge,
     grant_problem,
     no_approval,
@@ -2228,8 +2229,25 @@ class Bench(RuleBasedStateMachine):
         session = session or self.a
         self._note_command(name, args)
         self._call_begins()
+        start = len(self.sim.sent)
         result = self.portal.call(_call_as, session.info, session.client, name, args)
         self._settle()
+        if name in ("bench_safe", "supply_output_off"):
+            targets = [
+                n
+                for n in args.get("channels") or self.LAYOUT.channels
+                if n in self.LAYOUT.channels
+            ]
+            error = None
+            if result.is_error:
+                error = result.content[0].text
+            elif name == "bench_safe":
+                error = result.structured_content["units"][UNIT]["details"].get("error")
+                if error:
+                    self.step.refused.append((name, error))
+            self.step.stops.append(
+                Stop(name, targets, self.sim.sent[start:], error, not self.sim.gone)
+            )
         self._record(name, args, result)
         return result
 
@@ -2587,6 +2605,7 @@ class Bench(RuleBasedStateMachine):
         failure, self.publication_failed = self.publication_failed, None
         return Observed(
             publication_failed=failure,
+            active_grants=self.app.arming.snapshot(),
             step=self.step,
             transitions=sim.transitions,
             operations=self.app.journal.operations(),
@@ -7593,3 +7612,78 @@ def test_a_sign_of_local_mode_stands_for_its_framing(before, after, sign):
     _play(witness, [*before, *_proof("NONE"), *after])
     evidence = witness.evidence("recover", False)
     assert evidence.combine == "NONE" and evidence.local_sign is sign
+
+
+@LOWER_MACHINES
+@pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off"])
+def test_a_frozen_worker_cannot_block_a_stop(machine, tool, monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        bench.panel_enable("CH1", True)
+        bench._end_step()
+        bench.panel_output()
+        bench._end_step()
+
+        def refuse(unit):
+            raise RuntimeError("failed swap")
+
+        monkeypatch.setattr(bench.app.drivers[UNIT], "replace_unit", refuse)
+        assert _lower(bench, {"CH1": {"volts": 3}}).is_error
+        bench._end_step()
+        assert bench.oracle.lagging
+        original = bench.worker._frozen_refusal
+
+        def block(item):
+            return Refused("stop blocked") if item.writes else original(item)
+
+        monkeypatch.setattr(bench.worker, "_frozen_refusal", block)
+        bench._begin(tool, safe=tool == "bench_safe")
+        bench._call(tool, {} if tool == "bench_safe" else {"channels": ["CH1"]})
+        assert bench._live_now() == {"CH1"}
+        errors = _verdict(bench)
+        assert any(f"{tool} did not turn off CH1" in e for e in errors), errors
+        monkeypatch.setattr(bench.worker, "_frozen_refusal", original)
+        bench._begin(tool, safe=tool == "bench_safe")
+        bench._call(tool, {} if tool == "bench_safe" else {"channels": ["CH1"]})
+        bench._end_step()
+        assert not bench._live_now()
+    finally:
+        bench.teardown()
+
+
+@GRANT_MACHINES
+@pytest.mark.parametrize("case", ["retained", "frozen rearm"])
+def test_an_excessive_service_grant_is_seen_at_once(machine, case, monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        if case == "retained":
+            monkeypatch.setattr(
+                bench.app.arming, "revoke_exceeding", lambda *args, **kwargs: []
+            )
+            assert not _lower(bench, {"CH1": {"amps": 0.2}}).is_error
+        else:
+            args = bench._arm_args()
+
+            def refuse(unit):
+                raise RuntimeError("failed swap")
+
+            monkeypatch.setattr(bench.app.drivers[UNIT], "replace_unit", refuse)
+            assert _lower(bench, {"CH1": {"volts": 3}}).is_error
+            bench._end_step()
+            assert (
+                bench.oracle.lagging
+                and bench.app.arming.active(bench.a.info.token) is None
+            )
+            bench._begin("bench_arm")
+            result = bench._call("bench_arm", args)
+            if result.is_error:
+                bench._end_step()
+                return
+        grant = bench.app.arming.active(bench.a.info.token)
+        assert grant and grant.envelope[UNIT]["CH1"].amps == 0.5
+        errors = _verdict(bench)
+        assert any("active grant exceeds CH1" in e for e in errors), errors
+    finally:
+        bench.teardown()

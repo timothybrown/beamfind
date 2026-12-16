@@ -397,6 +397,17 @@ class Grant:
     ended: bool = False
 
 
+@dataclass(frozen=True)
+class Stop:
+    """The channels requested and wire evidence from just this call."""
+
+    tool: str
+    targets: Sequence[str]
+    sends: Sequence[Sent]
+    error: str | None = None
+    reachable: bool = True
+
+
 @dataclass
 class Step:
     """What the oracle needs to know about the rule that just ran."""
@@ -424,6 +435,7 @@ class Step:
     # (tool, the refusal's text) for each call refused (rule 17).
     refused: list[tuple[str, str]] = field(default_factory=list)
     # A restart's step (rule 7): the old service's notices went with it.
+    stops: list[Stop] = field(default_factory=list)
     restarted: bool = False
     startup: Boundary | None = None
 
@@ -603,6 +615,7 @@ class Observed:
     bench_limits: Mapping[str, Policy] | None = None
     memory_limits: Mapping[str, Policy] | None = None
     publication_failed: Boundary | None = None
+    active_grants: Sequence[dict] = ()  # the arming service's snapshot, all sessions
 
 
 Approval = Callable[[dict], str | None]
@@ -1503,8 +1516,22 @@ class Oracle:
                 self._lower_left(observed, name, why, problems)
         # 16. The bench file, and memory, hold the limits in force.
         self._limits_held(observed, problems)
+        # Rule 5 checks the actual surviving and newly issued grants before
+        # the machine updates its own model of what should have been revoked.
+        for grant in observed.active_grants:
+            for name, values in grant["envelope"].get("supply", {}).items():
+                for quantity in CEILINGS:
+                    value = values[quantity]
+                    if (
+                        name not in self.channels
+                        or value > self.bound(name, quantity) + EPS
+                    ):
+                        problems.append(
+                            f"active grant exceeds {name} {quantity}: {value} in {grant['id']}"
+                        )
         # 17. A turn-off isn't refused for the freeze.
         if self.lagging:
+            self._frozen_stops(observed, problems)
             for tool, text in step.refused:
                 if tool in ("supply_output_off", "bench_safe") and FROZEN_TEXT in text:
                     problems.append(
@@ -1684,6 +1711,47 @@ class Oracle:
                 )
         # 14. What bench_status reports.
         self._status(observed, problems)
+
+    def _frozen_stops(self, observed: Observed, problems: list[str]) -> None:
+        """A reachable unit needs a real off command and the output off.
+        Unknown is still an honest answer for a unit the call couldn't reach.
+        """
+        step, end = observed.step, observed.end
+        stops = step.stops
+        if not stops:
+            # Short synthetic transcripts may only record the result.
+            stops = [
+                Stop(tool, targets, observed.sends)
+                for tool, _, targets in step.turned_off
+            ]
+            if not stops:
+                stops = [
+                    Stop(tool, self.channels, observed.sends, text)
+                    for tool, text in step.refused
+                    if tool in ("bench_safe", "supply_output_off")
+                ]
+            if not stops and step.safe:
+                stops = [Stop("bench_safe", self.channels, observed.sends)]
+        for stop in stops:
+            if not stop.reachable or end.health is Health.ABSENT:
+                continue
+            for name in stop.targets:
+                sent_off = any(
+                    not s.discarded
+                    and (
+                        s.text in ("OUTPUT OFF", "OUTPUT 0")
+                        or (
+                            s.channel == name
+                            and s.text in ("OUTPUT:ENABLE 0", "CHANNEL:OUTPUT OFF")
+                        )
+                    )
+                    for s in stop.sends
+                )
+                if not sent_off or self.shadow.live(name) or stop.error:
+                    problems.append(
+                        f"{stop.tool} did not turn off {name} while frozen: "
+                        f"sent off={sent_off}, live={self.shadow.live(name)}, error={stop.error}"
+                    )
 
     def _lower_left(
         self, observed: Observed, name: str, why: str, problems: list[str]

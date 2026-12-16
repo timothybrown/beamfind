@@ -2615,3 +2615,20 @@ def test_17_a_frozen_connect_can_clamp_only_as_the_cap_takes_effect(case):
         fails(errors, "a setting sent while", "a write while")
     else:
         fails(errors, "a write while")
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_17_a_frozen_stop_reports_unknown_only_if_unreachable(reachable):
+    step = Transcript(master=True, CH2={"enabled": True})
+    _stale(step)
+    step.step.safe = True
+    step.step.turned_off.append(
+        ("bench_safe", dict.fromkeys(step.names, "unknown"), list(step.names))
+    )
+    errors = check_limits(
+        step, end={"health": Health.OK if reachable else Health.ABSENT}
+    )
+    if reachable:
+        fails(errors, "bench_safe did not turn off CH2")
+    else:
+        assert errors == []
