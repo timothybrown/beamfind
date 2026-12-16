@@ -1423,3 +1423,27 @@ def test_outputs_inventory_names_probe_comp(unit_config):
     [output] = driver(unit_config).outputs_inventory()
     assert "PROBE COMP" in output
     assert "1 kHz" in output and "5 V" in output
+
+
+@pytest.mark.parametrize(
+    ("wire", "reply", "hook", "field", "unread"),
+    [
+        ("SELect:CH1?", b"0\x85", "channel_get", "enabled", None),
+        ("CH1:COUPling?", b"DC\xa0", "channel_get", "coupling", None),
+        ("CH1:PRObe:ID:TYPE?", b'"bad\x00probe"', "channel_get", "probe_type", None),
+        ("HORizontal:DELay:MODe?", b"\x1c0", "timebase_get", "delay_on", None),
+        ("TRIGger:STATE?", b":TRIG:STATE \x85SAV", "trigger_state", None, "unknown"),
+        ("ACQuire:STATE?", b"0\xa0", "running", None, None),
+        ("ACQuire:NUMACq?", b"0\x85", "acquisition_counter", None, None),
+    ],
+)
+async def test_stray_bytes_cannot_turn_a_bad_read_into_a_setting(
+    tmp_path, wire, reply, hook, field, unread
+):
+    async with rig(tmp_path) as r:
+        r.tap.rewrite = lambda text: (lambda _: reply + b"\n") if text == wire else None
+        value = await r.call(hook, *(["CH1"] if hook == "channel_get" else []))
+        assert (getattr(value, field) if field else value) == unread
+        if wire == "SELect:CH1?":
+            with pytest.raises(ToolError, match="whether CH1 is on"):
+                await r.call("channel_on", "CH1")

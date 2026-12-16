@@ -289,8 +289,13 @@ back, ask the user to power-cycle it.
 """
 
 
+# The worker decodes bytes as Latin-1. Python's bare strip also removes
+# corrupt bytes such as 0x85, which could make a bad switch reply read as off.
+_REPLY_SPACE = " \t\r\n"
+
+
 def _upper(reply: str) -> str:
-    return reply.strip().upper()
+    return reply.strip(_REPLY_SPACE).upper()
 
 
 def _word[T](reply: str, table: Mapping[str, T]) -> T | None:
@@ -298,11 +303,11 @@ def _word[T](reply: str, table: Mapping[str, T]) -> T | None:
 
 
 def _switch(reply: str) -> bool | None:
-    return {"0": False, "1": True}.get(reply.strip())
+    return {"0": False, "1": True}.get(reply.strip(_REPLY_SPACE))
 
 
 def _count(reply: str) -> int | None:
-    text = reply.strip()
+    text = reply.strip(_REPLY_SPACE)
     return int(text) if _NR1.fullmatch(text) else None
 
 
@@ -322,11 +327,11 @@ def _positive(value: float | None) -> float | None:
 def _unquoted(reply: str) -> str | None:
     """A quoted string's text (bench: ``"No Probe Detected"``); None for a reply
     that isn't one, or is empty."""
-    text = reply.strip()
+    text = reply.strip(_REPLY_SPACE)
     if not re.fullmatch(r'"(?:[^"]|"")*"', text):
         return None
     text = text[1:-1].replace('""', '"')
-    return text if text.strip() else None
+    return text if text.isprintable() and text.strip() else None
 
 
 def _nominal(actual: int) -> int:
@@ -928,7 +933,7 @@ class TekMSO2000Family(ScopeDriver):
         text = _upper(ctx.query("trigger.state"))
         for header in _STATE_HEADERS:
             if text.startswith(header):
-                text = text.removeprefix(header).strip()
+                text = text.removeprefix(header).strip(_REPLY_SPACE)
                 break
         return _TRIGGER_STATES.get(text, "unknown")
 
