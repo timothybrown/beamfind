@@ -1722,18 +1722,20 @@ async def test_other_units_stop_survives_a_lower_intent_sync(
     )
 
 
-@pytest.mark.parametrize("when", ["queued", "partway", "replug"])
+@pytest.mark.parametrize("when", ["queued", "partway", "replug", "above", "manage"])
 async def test_first_defer(bench, session, when):
-    async with bench(audit=True) as (app, sim, _, client):
+    async with bench(audit=True, managed=when != "manage") as (app, sim, _, client):
         assert not any("The target" in n for n in await supply_notices(client))
-        sim.panel_set_vlimit("CH1", 5, False)
+        above = when == "above"
+        sim.panel_set_vlimit("CH1", 6 if above else 5, above)
         if when == "replug":
             sim.gone = True
             sim.gone = False
             sim.ignore_next("VOLTAGE:LIMIT:STATE ON")
 
         async def change():
-            return await lower(client, {"CH1": {"amps": 0.5}})
+            fields = {"supply_volts_cap": True} if when == "manage" else {"amps": 0.5}
+            return await lower(client, {"CH1": fields})
 
         if when == "partway":
             result, off, mark = await stop_after_command(
@@ -1745,11 +1747,18 @@ async def test_first_defer(bench, session, when):
                 app, session, "supply_output_off", change
             )
         assert not result.is_error and not off.is_error and not sim.master
-        assert not sim.channels["CH1"].vlimit_on
+        ch = sim.channels["CH1"]
+        assert (ch.vlimit, ch.vlimit_on) == (6 if above else 5, above)
         [line] = [n for n in result.structured_content["notices"] if "The target" in n]
         reason = "wasn't confirmed" if when == "partway" else "wasn't installed"
         assert line.startswith(f"CH1's cap {reason}: a turn-off was waiting")
         assert line.endswith(". The target for CH1 is 5 V")
+        if when != "partway":
+            assert line == (
+                "CH1's cap wasn't installed: a turn-off was waiting, so the lower stopped"
+                " once the bench file was written; it is installed at the next connection"
+                " or output_on. The target for CH1 is 5 V"
+            )
         [record] = app.journal.operations()
         assert (
             record["outcome_detail"]["notices"] == result.structured_content["notices"]
