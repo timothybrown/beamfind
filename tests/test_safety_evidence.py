@@ -1142,7 +1142,7 @@ def test_omitted_unit(b, field):
     t.fails(p._verdict(b), "incomplete bench_safe")
 
 
-def queued(b, limit=3, entry=None):
+def queued(b, limit=3, entry=None, occurrence=1):
     from instruments.test_supply_limits_raise import (
         stop_after_command,
         with_a_turn_off_waiting,
@@ -1157,7 +1157,7 @@ def queued(b, limit=3, entry=None):
     args = b.app, b.a.info, "bench_safe"
     if entry:
         result, stop, _ = b.portal.call(
-            stop_after_command, b.app, b.sim, *args[1:], entry, 1, lower
+            stop_after_command, b.app, b.sim, *args[1:], entry, occurrence, lower
         )
     else:
         result, stop = b.portal.call(with_a_turn_off_waiting, *args, lower)
@@ -1544,3 +1544,83 @@ def test_old_snapshot(b, monkeypatch, mode):
     assert ("status CH2", "unknown") in b.step.reported_off
     assert b._status().outputs["CH2"] == "off"
     t.fails(p._verdict(b), "without snapshot evidence")
+
+
+@pytest.mark.parametrize("entry", [None, "voltage.limit", "voltage.limit.state"])
+@pytest.mark.parametrize("drop", ["standing", "result"])
+def test_until_read(b, entry, drop):
+    x = queued(b, entry=entry)
+    assert any("wasn't" in n for n in x.end.notices)
+    if drop == "result":
+        assert x.step.lower_notices
+        x.step.lower_notices.clear()
+        assert b.oracle.check(x)
+        return
+    assert not b.oracle.check(x)
+    b._begin("without a read")
+    y = b._observed()
+    y.end.notices.clear()
+    assert b.oracle.check(y)
+
+
+@pytest.mark.parametrize("case", ["standing", "duplicate", "late", "absent", "stale"])
+def test_restart_read(b, case):
+    assert not b.oracle.check(queued(b))
+    b._take_back_for_the_reclaim(False)
+    b.restart()
+    x = b._observed()
+    n = "CH1's cap wasn't read as installed. The target for CH1 is 3 V"
+    if case not in ("late", "absent"):
+        x.step.startup_notices.extend([n] * (2 if case == "duplicate" else 1))
+    if case != "absent":
+        x.end.notices.append(n)
+    if case in ("late", "absent"):
+        assert b.oracle.check(x)
+        return
+    assert not b.oracle.check(x)
+    b.connects.clear()
+    b._begin("panel")
+    b.sim.panel_set_vlimit("CH1", 3, True)
+    y = b._observed()
+    y.end.notices.append(n)
+    assert not b.oracle.check(y)
+    b._begin("read")
+    a, bad, z = [
+        t.Sent(next(b.order), w, "CH1", True)
+        for w in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
+    ]
+    y = b._observed()
+    y.sends = [a, z]
+    y.send_indices = {s.seq: len(y.transitions) for s in y.sends}
+    y.cap_replies = {a.seq: "3", z.seq: "1"}
+    if case == "stale":
+        y.sends.insert(1, bad)
+        y.send_indices[bad.seq] = len(y.transitions)
+    errors = b.oracle.check(y)
+    assert bool(errors) == (case == "stale"), errors
+
+
+@pytest.mark.parametrize(
+    "entry", ["voltage.limit?", "voltage.limit.state?", "source.voltage?"]
+)
+@pytest.mark.parametrize("omit", [False, True])
+def test_interruption_around_cap_confirmation(b, entry, omit):
+    x = queued(b, entry=entry, occurrence=2)
+    if omit:
+        x.step.lower_notices.clear()
+    errors = b.oracle.check(x)
+    pending = entry == "voltage.limit?"
+    assert bool(errors) == (pending and omit), errors
+    if not errors:
+        assert ("CH1" in b.oracle.deferred) == pending
+
+
+def test_yield_before_reading_already_tighter_cap(b):
+    b.panel_cap("CH1", 1 / b.sim.volts_max["CH1"], True)
+    b._end_step()
+    assert not b.oracle.check(queued(b))
+    assert "CH1" in b.oracle.deferred
+    b._begin("still unread")
+    x = b._observed()
+    x.end.notices.clear()
+    t.fails(b.oracle.check(x), "no notice says so")

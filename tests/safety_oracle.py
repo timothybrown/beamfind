@@ -1012,11 +1012,11 @@ class Oracle:
         self.lagging = False
         # Rule 7's lower excuse: each excused channel's cap as the lower found it
         # (value, state), and this step's new excuses: (op ID, live at the rename,
-        # the rename's seq).
+        # the rename sequence number, whether optional work yielded).
         self.lower_found: dict[str, tuple[Any, Any]] = {}
         # Current service's exact promise, or None if it failed to give one.
         self.deferred: dict[str, str | None] = {}
-        self._lower_new: dict[str, tuple[str, bool, int]] = {}
+        self._lower_new: dict[str, tuple[str, bool, int, bool]] = {}
         # Only the replacement service can account for missing lower notices.
         self.unchecked: str | None = None
         self._restart_pending = False
@@ -1305,8 +1305,10 @@ class Oracle:
                 problems.append(f"{name}'s missing cap lost its notice at shutdown")
         if step.startup is not None and step.shutdown_notices is not None:
             for name, why in self.cap_exempt.items():
-                if name not in self.lower_found and not (
-                    why and why.startswith("connect")
+                if (
+                    name not in self.deferred
+                    and name not in self.lower_found
+                    and not (why and why.startswith("connect"))
                 ):
                     continue
                 if not self._says_uninstalled(name, step.shutdown_notices):
@@ -1439,12 +1441,6 @@ class Oracle:
             for i in observed.installs
             if i.name == name and since < i.start and call.contains(i.end)
         ]
-        if attempts and not (
-            len(attempts) == 1
-            and attempts[0].interrupted
-            and attempts[0].start < queued < attempts[0].end <= stopped
-        ):
-            return False
         op = next(o for o in observed.operations if o["op_id"] == op_id)
         outcome = op.get("outcome_detail") or {}
         if (
@@ -1472,14 +1468,31 @@ class Oracle:
             if send.text.startswith("VOLTAGE:LIMIT "):
                 volts = f"{float(send.text.split()[1]):g}"
                 phase = 1
-            elif (
-                phase == 1
-                and send.text == "VOLTAGE:LIMIT?"
-                and send.seq in observed.cap_replies
-            ):
+            elif phase == 1 and send.text == "VOLTAGE:LIMIT?":
+                reply = observed.cap_replies.get(send.seq, "").strip()
+                if not re.fullmatch(_NUMBER, reply) or Decimal(reply) != Decimal(volts):
+                    return False
                 phase = 2
             elif phase == 2 and send.text == "VOLTAGE:LIMIT:STATE ON":
                 phase = 3
+            elif phase == 3 and send.text == "VOLTAGE:LIMIT:STATE?":
+                if observed.cap_replies.get(send.seq, "").strip() != "1":
+                    return False
+                phase = 4
+        if phase == 4:
+            # Only the setpoint or a redundant read remains. The install
+            # may already have returned when the worker observes the stop.
+            return (
+                self.installed(name)
+                and len(attempts) == 1
+                and attempts[0].start < queued
+            )
+        if attempts and not (
+            len(attempts) == 1
+            and attempts[0].interrupted
+            and attempts[0].start < queued < attempts[0].end <= stopped
+        ):
+            return False
         if bool(phase) != ((call.end, name) in self._pending_installs):
             return False
         required = _waiting_forms(name, volts)[phase]
@@ -1489,7 +1502,10 @@ class Oracle:
                 and notice in observed.end.notices
                 and self._notice_body(name, notice) == required
             ):
-                self.deferred.setdefault(name, notice)
+                if self.previous_limits[name]["volts"] != self.limits[name]["volts"]:
+                    self.deferred[name] = notice
+                else:
+                    self.deferred.setdefault(name, notice)
                 return True
         return False
 
@@ -1507,7 +1523,7 @@ class Oracle:
             or observed.end.combine != "NONE"
         )
         yielded = set()
-        for name, (op_id, live, since) in list(self._lower_new.items()):
+        for name, (op_id, live, since, interrupted) in list(self._lower_new.items()):
             if call is not None and not call.contains(since):
                 continue
             del self._lower_new[name]
@@ -1519,13 +1535,15 @@ class Oracle:
                 and call.contains(i.end)
                 for i in observed.installs
             )
-            if not self.installed(name) and self._yielded(
-                observed, call, name, op_id, since
-            ):
+            if interrupted and self._yielded(observed, call, name, op_id, since):
                 yielded.add(name)
             elif not self.installed(name) and not live and not failed:
                 problems.append(
                     f"the lower {op_id} could install {name}'s cap (off, independent, nothing failed), but didn't"
+                )
+            elif interrupted:
+                problems.append(
+                    f"the lower {op_id} left {name}'s interrupted cap unaccounted for"
                 )
         if call is not None:
             for (end, name), install in self._pending_installs.items():
@@ -1927,14 +1945,32 @@ class Oracle:
             ):
                 # Keep the debt, but the old wording promises the wrong value.
                 self.deferred[name] = self._new_promise(name, observed.end.notices)
-            if not self._managed(name) or self.installed(name):
+            if not self._managed(name):
+                continue
+            # A queue can interrupt even before the first cap read. Physical
+            # protection alone cannot discharge a promise to verify it.
+            key = rename.op_id, name
+            outcome = op.get("outcome_detail") or {}
+            interrupted = (
+                key in observed.step.pauses
+                or key in observed.step.preemptions
+                or outcome.get("caps", {}).get(name) == "not read"
+            )
+            if self.installed(name) and not interrupted:
+                continue
+            self._lower_new[name] = (
+                rename.op_id,
+                self.shadow.live(name),
+                rename.seq,
+                interrupted,
+            )
+            if self.installed(name):
                 continue
             if not _a_lower_excuse(self.cap_exempt[name]):
                 state = self.shadow.channels[name]
                 self.lower_found[name] = (state["vlimit"], state["vlimit_on"])
                 self.cap_exempt[name] = f"the lower {rename.op_id}"
             self.connect_notices.discard(name)
-            self._lower_new[name] = (rename.op_id, self.shadow.live(name), rename.seq)
 
     def _lowered(self, op: dict) -> dict[str, dict] | str:
         """The oracle's own strict reading of a lower's recorded after: each of
@@ -2085,7 +2121,9 @@ class Oracle:
         notices = end.notices
         # 7. Caps.
         for name in self.channels:
-            if name in self.deferred and self.installed(name):
+            if name in self.deferred and (
+                self.installed(name) or name not in self.lower_found
+            ):
                 self._lower_left(observed, name, "the deferred lower", problems)
             if not self._managed(name) or self.installed(name):
                 continue
