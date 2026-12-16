@@ -1149,6 +1149,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # on_connect's sequence, while its set-up runs: a takeover its check finds
         # stops its framing there, as a write's (final review F13, backlog 3).
         self._connecting: SequenceContext | None = None
+        self._setup_live: dict[str, OutputState] = {}
         # A turn-off's sequence (``_turn_off``), while it runs: the one framing that
         # enters remote once more after a takeover at its remote proof (backlog 4,
         # the re-review's N3), so the user's Menu key never defeats a stop.
@@ -1870,6 +1871,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         live = live_verdict(master, enabled, channel_output)
         if self._selected is not None:
             self._clear_output_skip(ctx, self._selected, live)
+            # The gate for an install can read the output again after setup
+            # took its snapshot. Only the advice uses that later verdict.
+            if self._connecting is ctx and live != "unknown":
+                self._setup_live[self._selected] = live
             # Direct commands may refuse here without another snapshot.
             if self._limit_advice:
                 for quantity, _ in _QUANTITIES:
@@ -2146,13 +2151,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
         unit = self.unit.name
         for name, channel in snap["channels"].items():
             policy = self.policy(name)
+            live = self._setup_live.get(name, channel["live"])
             for (quantity, symbol), most in zip(
                 _QUANTITIES, self._limit(name), strict=True
             ):
                 value = channel[f"{quantity}_set"]
                 key = f"above-limit:{name}:{quantity}"
                 if value is None:
-                    self._refresh_advice(ctx, key, channel["live"])
+                    self._refresh_advice(ctx, key, live)
                     continue
                 if value <= most:
                     self._clear(ctx, key)
@@ -2172,7 +2178,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         f" ({unit}_configure)"
                     ),
                 }
-                advice = "on" if channel["live"] == "on" else "off"
+                advice = "on" if live == "on" else "off"
                 self._condition(ctx, key, self._limit_advice[key][advice])
 
     # Hooks the worker calls
@@ -2216,6 +2222,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         try:
             self._check_protections(ctx)
         finally:
+            self._setup_live.clear()
             self._connecting = None
 
     def _check_protections(self, ctx: SequenceContext) -> None:

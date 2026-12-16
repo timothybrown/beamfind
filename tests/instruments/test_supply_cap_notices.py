@@ -700,3 +700,30 @@ async def test_late_live_refusal_updates_advice_without_a_new_snapshot(
         assert sim.channels["CH1"].amps == 1.2
         [line] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
         assert "while it is on" in line and "supply_set_live" in line
+
+
+async def test_latest_setup_verdict_also_selects_the_limit_advice(bench, monkeypatch):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set("CH1", amps=1.2)
+        sim.panel_set_vlimit("CH1", 6, False)
+        sim.gone = True
+        sim.gone = False
+        send = SequenceContext.send
+
+        def after_value(ctx, entry, args=None):
+            send(ctx, entry, args)
+            if entry == "voltage.limit":
+                sim.panel_enable("CH1", True)
+                sim.panel_on("CH1")
+
+        monkeypatch.setattr(SequenceContext, "send", after_value)
+        # A passive direct query leaves setup's snapshot in place.
+        result = await client.call_tool(
+            "command_query", {"unit": "supply", "command": "*IDN?"}
+        )
+        assert not result.is_error and sim.live() == {"CH1"}
+        lines = await supply_notices(client)
+        assert targets(lines) == ["5 V"] and not sim.channels["CH1"].vlimit_on
+        assert any("channel reads on" in n for n in lines)
+        [warning] = [n for n in lines if "CH1's setpoint" in n]
+        assert "while it is on" in warning and "supply_set_live" in warning
