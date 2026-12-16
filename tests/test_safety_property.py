@@ -1811,6 +1811,13 @@ class Bench(RuleBasedStateMachine):
         async def submitted(fn, **kwargs):
             if kwargs["label"] == f"{UNIT}_limits_lower":
                 fn = self._cap_call("lower", fn)
+            elif kwargs["label"] in ("bench_safe", f"{UNIT}_output_off"):
+                # Both tools build a new callable for each submission. Keep
+                # its identity even when the worker refuses it before entry.
+                try:
+                    return await submit(fn, **kwargs)
+                finally:
+                    self.stop_submission = fn
             elif kwargs["label"] == f"{UNIT}_status":
                 status = fn
 
@@ -1849,18 +1856,22 @@ class Bench(RuleBasedStateMachine):
             result = waiting()
             if active is not None and result:
                 with worker._lock:
-                    if any(
-                        item.priority is Priority.SAFE
-                        and not item.startup
-                        and item.label in ("bench_safe", f"{UNIT}_output_off")
-                        for item in worker._pending
-                    ):
-                        checked = next(self.order)
+                    for item in worker._pending:
+                        if (
+                            item.priority is Priority.SAFE
+                            and not item.startup
+                            and item.label in ("bench_safe", f"{UNIT}_output_off")
+                        ):
+                            checked = next(self.order), item.fn
+                            break
             return result
 
         def interrupted(ctx, name, *args, **kwargs):
             if active is ctx and checked is not None:
-                self.step.pauses[ctx._change_id, name] = (checked, next(self.order))
+                key = ctx._change_id, name
+                queued, submission = checked
+                self.step.pauses[key] = (queued, next(self.order))
+                self.step.preemptions[key] = submission
             return stopped(ctx, name, *args, **kwargs)
 
         driver._protect_lower = protecting
@@ -2366,8 +2377,11 @@ class Bench(RuleBasedStateMachine):
     def _call_begins(self) -> None:
         """A call, or a step, begins now (``call_began``, rule 14)."""
         self.stop_sends = []
+        self.stop_submission = None
         self.status_sends = []
         self.reachable = not self.sim.gone
+        self.stalled = self.sim.stalled
+        self.wedges_at_start = len(self.wedges)
         self.call_began = (len(self.sim.transitions), self.sim.connection)
 
     def _settle(self) -> None:
@@ -2556,11 +2570,21 @@ class Bench(RuleBasedStateMachine):
         """Note what the result reports off, and each refusal (rule 17), for the
         end of the step."""
         if name in ("bench_safe", "supply_output_off"):
-            targets = [
-                n
-                for n in args.get("channels") or self.LAYOUT.channels
-                if n in self.LAYOUT.channels
-            ]
+            # The junk-argument rule can fail schema validation before
+            # there is a stop request. A refusal of valid arguments still
+            # owes the stop even if it never reached the worker.
+            requested = args.get("channels")
+            if result.is_error and (
+                (args if name == "bench_safe" else args.keys() - {"channels"})
+                or (requested is not None and not isinstance(requested, list))
+            ):
+                targets = []
+            else:
+                targets = [
+                    n
+                    for n in requested or self.LAYOUT.channels
+                    if n in self.LAYOUT.channels
+                ]
             error = None
             if result.is_error:
                 error = result.content[0].text
@@ -2577,6 +2601,10 @@ class Bench(RuleBasedStateMachine):
                     self.reachable,
                     self._read_off(),
                     None if result.is_error else len(self.step.turned_off),
+                    submission=self.stop_submission,
+                    live_after=frozenset(self._live_now()),
+                    stalled=self.stalled
+                    or (self.step.fault and len(self.wedges) > self.wedges_at_start),
                 )
             )
         if result.is_error:

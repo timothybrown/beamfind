@@ -1176,6 +1176,7 @@ def test_8_a_sanctioned_clear_passes():
     step.step.safe = True
     step.clear_log.append((START, frozenset({"CH1"})))
     step.clear_evidence.append(recover_clear(**EMERGENCY, combine=None))
+    step.set("server", None, "master", False)
     assert step.check() == []
 
 

@@ -126,6 +126,52 @@ def test_final_read(b, monkeypatch, channel):
     t.fails(p._verdict(b), "CH1 off without reading")
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+def test_preempt(b, monkeypatch, blocked):
+    from instruments.test_supply_limits_raise import with_a_turn_off_waiting
+
+    b.panel_enable("CH2", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b._begin("lower and bench_safe", safe=True)
+    if blocked:
+        check = b.worker._frozen_refusal
+
+        def block(item):
+            return p.Refused("blocked") if item.label == "bench_safe" else check(item)
+
+        monkeypatch.setattr(b.worker, "_frozen_refusal", block)
+
+    def lower():
+        return p._call_as(
+            b.a.info,
+            b.a.client,
+            "supply_limits_lower",
+            {"limits": {"CH1": {"volts": 3}}},
+        )
+
+    result, stop = b.portal.call(
+        with_a_turn_off_waiting, b.app, b.a.info, "bench_safe", lower
+    )
+    assert not result.is_error and not stop.is_error
+    b._record("bench_safe", {}, stop)
+    assert ("CH2" in b._live_now()) == blocked
+    if blocked:
+        assert stop.structured_content["units"][p.UNIT]["outputs"]["CH2"] == "unknown"
+        t.fails(p._verdict(b), "bench_safe did not turn off CH2")
+        return
+    b._end_step()
+    assert "CH1" in b.oracle.deferred
+    b._take_back_for_the_reclaim(False)
+    b.restart()
+    x = b._observed()
+    assert x.connects[-1].read_only
+    assert not any("CH1" in n for n in x.end.notices)
+    assert not b.oracle.installed("CH1")
+    t.fails(b.oracle.check(x), "no notice says so")
+
+
 def test_cancelled_stops_send_off_and_retire_their_holds(b):
     for name in ("bench_safe", "supply_output_off"):
         at = len(b.sim.sent)
@@ -292,3 +338,38 @@ def test_status_uses_only_its_latest_reading(b, monkeypatch, case):
     for _ in range(2):
         assert not b._call("supply_status", {}).is_error
     t.fails(p._verdict(b), "status CH1 reported off without reading")
+
+
+@pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off"])
+@pytest.mark.parametrize("retry", [True, False])
+def test_ordinary_blocked_stop(b, monkeypatch, tool, retry):
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b._begin("ordinary stop", safe=tool == "bench_safe")
+    with monkeypatch.context() as m:
+        m.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
+        b._call(tool, {})
+    assert "CH1" in b._live_now()
+    if retry:
+        assert not b._call(tool, {}).is_error
+        assert not b._live_now()
+    t.fails(p._verdict(b), f"{tool} did not turn off CH1")
+
+
+@pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off"])
+def test_only_a_valid_request_owes_a_physical_stop(b, tool):
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b._begin("bad arguments", safe=tool == "bench_safe")
+    assert b._call(tool, {"channels": 42}).is_error
+    assert "CH1" in b._live_now()
+    b._end_step()
+    b._begin("valid stop", safe=tool == "bench_safe")
+    assert not b._call(tool, {}).is_error
+    assert "CH1" not in b._live_now()
+    assert "CH1" in b.step.stops[0].read_off
+    b._end_step()

@@ -111,6 +111,9 @@ def test_unread_off(bench, monkeypatch):
         "bench_safe",
         "supply_output_off",
         "no queue",
+        "no stop",
+        "unread stop",
+        "unknown stop",
         "late",
         "no result",
         "other channel",
@@ -163,6 +166,15 @@ def test_stop_first(bench, case):
     op = lower.structured_content["op_id"]
     if case == "no queue":
         obs.step.pauses.clear()
+    elif case == "no stop":
+        obs.step.stops.clear()
+    elif case == "unread stop":
+        from dataclasses import replace
+
+        obs.step.stops[0] = replace(obs.step.stops[0], read_off=frozenset())
+        obs.step.turned_off[0][1].update(dict.fromkeys(b.LAYOUT.channels, "unknown"))
+    elif case == "unknown stop":
+        obs.step.turned_off[0][1]["CH1"] = "unknown"
     elif case == "late partial":
         _, end = obs.step.pauses[op, "CH1"]
         install = next(i for i in obs.installs if i.name == "CH1")
@@ -179,8 +191,14 @@ def test_stop_first(bench, case):
     elif case == "no store":
         obs.bench_limits = None
     errors = b.oracle.check(obs)
+    if case in ("no stop", "unread stop", "unknown stop"):
+        t.fails(errors, "pre-empting stop")
+        return
     if case in (
         "no queue",
+        "no stop",
+        "unread stop",
+        "unknown stop",
         "late",
         "late partial",
         "no result",

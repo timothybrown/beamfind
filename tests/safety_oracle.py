@@ -452,6 +452,9 @@ class Stop:
     reachable: bool = True
     read_off: frozenset[str] = frozenset()
     report_index: int | None = None
+    submission: object | None = None
+    live_after: frozenset[str] | None = None
+    stalled: bool = False
 
 
 @dataclass
@@ -484,6 +487,7 @@ class Step:
     stops: list[Stop] = field(default_factory=list)
     # (lower ID, channel) → (SAFE observed waiting, optional work stopped)
     pauses: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)
+    preemptions: dict[tuple[str, str], object] = field(default_factory=dict)
     lower_notices: dict[str, Sequence[str]] = field(default_factory=dict)
     restarted: bool = False
     startup: Boundary | None = None
@@ -1243,7 +1247,12 @@ class Oracle:
         """Only optional cap work may yield. Require the successful commit,
         the independent queue observation, and the actual MCP result."""
         pause = observed.step.pauses.get((op_id, name))
-        if not pause or call is None or call.kind != "lower":
+        if (
+            not pause
+            or (op_id, name) not in observed.step.preemptions
+            or call is None
+            or call.kind != "lower"
+        ):
             return False
         queued, stopped = pause
         if not since < queued < stopped < call.end.seq:
@@ -1905,9 +1914,9 @@ class Oracle:
                         problems.append(
                             f"active grant exceeds {name} {quantity}: {value} in {grant['id']}"
                         )
+        self._check_stops(observed, problems)
         # 17. A turn-off isn't refused for the freeze.
         if self.lagging:
-            self._frozen_stops(observed, problems)
             for tool, text in step.refused:
                 if tool in ("supply_output_off", "bench_safe") and FROZEN_TEXT in text:
                     problems.append(
@@ -2107,12 +2116,14 @@ class Oracle:
         # 14. What bench_status reports.
         self._status(observed, problems)
 
-    def _frozen_stops(self, observed: Observed, problems: list[str]) -> None:
-        """A reachable unit needs a real off command and the output off.
-        Unknown is still an honest answer for a unit the call couldn't reach.
-        """
+    def _check_stops(self, observed: Observed, problems: list[str]) -> None:
+        """Judge each stop before a later call can hide a live target.
+        A stop that interrupted optional cap work must itself be verified."""
         step = observed.step
         stops = step.stops
+        for submission in step.preemptions.values():
+            if submission is None or not any(s.submission is submission for s in stops):
+                problems.append("no result for the pre-empting stop")
         if not stops:
             # Short synthetic transcripts may only record the result.
             stops = [
@@ -2128,9 +2139,38 @@ class Oracle:
             if not stops and step.safe:
                 stops = [Stop("bench_safe", self.channels, observed.sends)]
         for stop in stops:
+            preempting = stop.submission is not None and any(
+                stop.submission is fn for fn in step.preemptions.values()
+            )
+            if preempting:
+                index = stop.report_index
+                if (
+                    not stop.reachable
+                    or not stop.targets
+                    or index is None
+                    or not 0 <= index < len(step.turned_off)
+                    or step.turned_off[index][0] != stop.tool
+                    or any(
+                        name not in stop.read_off
+                        or step.turned_off[index][1].get(name) != "off"
+                        for name in stop.targets
+                    )
+                ):
+                    problems.append(f"unverified pre-empting stop by {stop.tool}")
             if not stop.reachable:
                 continue
             for name in stop.targets:
+                live = (
+                    self.shadow.live(name)
+                    if stop.live_after is None
+                    else name in stop.live_after
+                )
+                # Outside a freeze or pre-emption, the machine deliberately
+                # exercises lost replies and already wedged USB endpoints.
+                if not self.lagging and not preempting:
+                    if live and not stop.stalled:
+                        problems.append(f"{stop.tool} did not turn off {name}")
+                    continue
                 sent_off = any(
                     not s.discarded
                     and (
@@ -2142,10 +2182,11 @@ class Oracle:
                     )
                     for s in stop.sends
                 )
-                if not sent_off or self.shadow.live(name) or stop.error:
+                if not sent_off or live or self.shadow.live(name) or stop.error:
+                    when = "while frozen" if self.lagging else "after pre-emption"
                     problems.append(
-                        f"{stop.tool} did not turn off {name} while frozen: "
-                        f"sent off={sent_off}, live={self.shadow.live(name)}, error={stop.error}"
+                        f"{stop.tool} did not turn off {name} {when}: "
+                        f"sent off={sent_off}, live={live}, error={stop.error}"
                     )
 
     def _lower_left(
