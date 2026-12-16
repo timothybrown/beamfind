@@ -226,9 +226,18 @@ SIM_ASSUMPTIONS: list[str] = [
         " possible, clipping scale first to 2 mV to 5 V/div at the input and"
         " offset next to +/-1 V through 200 mV/div or +/-25 V above it at the"
         " input (pp. 2-102, 2-105). Refuse an explicit out-of-range offset with"
-        " 222. A learn string gives offsets before scales, so clip its offsets"
-        " to the scales in effect when it finishes or fails. Not yet settled"
-        " on the bench."
+        " 222. Not yet settled on the bench."
+    ),
+    (
+        "Saved channels: preserve extra digits in a learned gain, scale or offset"
+        " when the usual reply would lose them. A saved scale has already been"
+        " set and clipped, so restore it within the physical limits without"
+        " truncating it again. In a complete learn string, check each offset"
+        " where it appears against its channel's saved scale. If that scale is"
+        " malformed use the current scale at that point. An interrupted restore"
+        " clips earlier offsets to the scales actually reached. A later reset or"
+        " a failed message discards a pending RUN."
+        " Not yet settled on the bench."
     ),
     (
         "Record length: the scope takes 1.25 times the nominal length (125000 for"
@@ -641,10 +650,10 @@ class ChannelState:
             return math.nextafter(tip, 0)
         return tip
 
-    def offset_limit(self) -> float:
-        low_band = Fraction(str(self.scale)) * Fraction(str(self.gain)) <= Fraction(
-            1, 5
-        )
+    def offset_limit(self, scale: float | None = None) -> float:
+        if scale is None:
+            scale = self.scale
+        low_band = Fraction(str(scale)) * Fraction(str(self.gain)) <= Fraction(1, 5)
         return self._tip_limit(1 if low_band else 25)
 
     def clip_settings(self) -> None:
@@ -980,7 +989,6 @@ class SimMSO2000(SimDevice):
         self._live_from = 0  # records from this index on survived the last power cycle
         self._codes_cache: dict[tuple[int, str], bytes] = {}
         self._in_restore = False  # the message being run applies a learn string
-        self._held_offsets: dict[str, float] | None = None
         self._held_run = False  # its STATE 1, applied once the rest has
         self._actor = "remote"  # who a setting change comes from: remote or panel
         self._gone = False
@@ -993,11 +1001,12 @@ class SimMSO2000(SimDevice):
         self._took_hung_write = False  # the one write a hang still takes is used
         self._seq = 0
         self._stall_next = False
-        self._learn_paths = frozenset(
+        self._learn_order = tuple(
             unit.long
             for unit in parse(self._learn_string())
             if unit.long is not None and not unit.common
         )
+        self._learn_paths = frozenset(self._learn_order)
 
     # --- The acquisition, as of now ---------------------------------------------
 
@@ -1613,8 +1622,6 @@ class SimMSO2000(SimDevice):
     def _execute(self, units: list[Unit]) -> None:
         sets = {u.long for u in units if u.long is not None and not u.query}
         self._in_restore = "*RST" in sets or self._learn_paths <= sets
-        if self._learn_paths <= sets:
-            self._held_offsets = {}
         if self._in_restore:  # a zeroing still to come doesn't come (bench 13:30Z)
             self._counts = [c for c in self._counts if c[1] != 0]
         try:
@@ -1623,12 +1630,6 @@ class SimMSO2000(SimDevice):
         finally:  # what the message held back goes with it, whatever happened
             self._in_restore = False
             self._held_run = False
-            if self._held_offsets is not None:
-                for name, offset in self._held_offsets.items():
-                    state = self.channels[name]
-                    state.offset = offset
-                    state.clip_settings()
-                self._held_offsets = None
         if held:  # a learn string's RUN, now its setup is in
             self._begin_run(self._actor)
         now = self.clock()
@@ -1640,6 +1641,27 @@ class SimMSO2000(SimDevice):
             ready_at = max(now + delay, self._quiet_until)
             self._replies.append(_Reply(b";".join(replies) + b"\n", ready_at, rate))
 
+    def _saved_scales(self, units: list[Unit]) -> dict[int, Call]:
+        """Match only contiguous learn strings, with or without their *RST.
+        Pair each offset with its later scale by position. No queries, resets
+        or unrelated writes can intervene or borrow a saved scale.
+        """
+        order = self._learn_order
+        saved = {}
+        for start, unit in enumerate(units):
+            if unit.logged != order[0]:
+                continue
+            block = units[start : start + len(order)]
+            if tuple(u.logged for u in block) != order:
+                continue
+            for ch in self.channel_names:
+                i = order.index(f"{ch}:SCALE")
+                unit = block[i]
+                scale = Call(unit.args, unit.suffix, unit.header)
+                saved[start + i] = scale
+                saved[start + order.index(f"{ch}:OFFSET")] = scale
+        return saved
+
     def _run_units(
         self, units: list[Unit]
     ) -> tuple[list[bytes], float, float, set[str]]:
@@ -1648,13 +1670,20 @@ class SimMSO2000(SimDevice):
         replies: list[bytes] = []
         delay, rate = 0.0, math.inf
         applied: set[str] = set()
-        for unit in units:
+        saved = self._saved_scales(units) if self._in_restore else {}
+        for index, unit in enumerate(units):
             try:
-                reply = self._run(unit)
+                reply = self._run(unit, saved.get(index))
             except Refused as refusal:
+                self._held_run = False
+                if saved:
+                    # Some earlier offsets may have preceded their scales.
+                    for state in self.channels.values():
+                        state.clip_settings()
                 self._queue_event(refusal.code, refusal.text)
                 return [], delay, rate, applied
             except _Hang as hang:
+                self._held_run = False
                 self._hang(hang.cause)
                 return [], delay, rate, applied
             if unit.long is not None and not unit.query:
@@ -1666,7 +1695,7 @@ class SimMSO2000(SimDevice):
                     rate = self.transfer_bps
         return replies, delay, rate, applied
 
-    def _run(self, unit: Unit) -> bytes | None:
+    def _run(self, unit: Unit, saved_scale: Call | None = None) -> bytes | None:
         command = unit.command
         if command is None or (
             unit.suffix is not None and not 1 <= unit.suffix <= self.channel_count
@@ -1678,7 +1707,11 @@ class SimMSO2000(SimDevice):
             raise Refused(100, text)
         method, *fixed = handler
         assert method is not None
-        reply = getattr(self, method)(Call(unit.args, unit.suffix, unit.header), *fixed)
+        call = Call(unit.args, unit.suffix, unit.header)
+        if saved_scale is None:
+            reply = getattr(self, method)(call, *fixed)
+        else:
+            reply = getattr(self, method)(call, *fixed, saved_scale=saved_scale)
         if isinstance(reply, str):
             if unit.query and self.header and not unit.common:
                 reply = f":{unit.short} {reply}"
@@ -1838,6 +1871,11 @@ class SimMSO2000(SimDevice):
         spellings (bench 2026-12-13 13:06Z)."""
         names = self.channel_names
         chans = self.channels
+
+        def saved(value: float) -> str:
+            spelling = nr3(value)
+            return spelling if float(spelling) == value else str(value)
+
         units = [
             "*RST",
             f":ACQ:STOPA {self.stop_after}",
@@ -1859,12 +1897,12 @@ class SimMSO2000(SimDevice):
             for i, name in enumerate(names)
         ]
         for node, value in (
-            ("PRO:GAIN", lambda s: nr3(s.gain)),
+            ("PRO:GAIN", lambda s: saved(s.gain)),
             ("BAN", lambda s: nr3(s.bandwidth)),
             ("COUP", lambda s: s.coupling),
-            ("OFFS", lambda s: nr3(s.offset)),
+            ("OFFS", lambda s: saved(s.offset)),
             ("POS", lambda s: nr3(s.position)),
-            ("SCA", lambda s: nr3(s.scale)),
+            ("SCA", lambda s: saved(s.scale)),
         ):
             units += [f":{name}:{node} {value(chans[name])}" for name in names]
         units += [f":TRIG:A:MOD {self.trigger_mode}", f"TYP {self.trigger_type}"]
@@ -1899,6 +1937,7 @@ class SimMSO2000(SimDevice):
 
     def _rst(self, call: Call) -> None:
         call.none()
+        self._held_run = False
         self._default_settings()
 
     def _allev(self, call: Call) -> str:
@@ -2048,9 +2087,10 @@ class SimMSO2000(SimDevice):
         call.none()
         return str(int(self.channels[call.channel].on))
 
-    def _set_scale(self, call: Call) -> None:
+    def _set_scale(self, call: Call, saved_scale: Call | None = None) -> None:
         state = self.channels[call.channel]
-        state.scale = truncate(call.number())
+        value = call.number()
+        state.scale = value if saved_scale is not None else truncate(value)
         state.clip_settings()
         self._setting_changed()
 
@@ -2058,13 +2098,18 @@ class SimMSO2000(SimDevice):
         call.none()
         return nr3(self.channels[call.channel].scale)
 
-    def _set_offset(self, call: Call) -> None:
+    def _set_offset(self, call: Call, saved_scale: Call | None = None) -> None:
         state = self.channels[call.channel]
         offset = call.number()
-        if self._held_offsets is not None:
-            self._held_offsets[call.channel] = offset
-            return
-        if abs(offset) > state.offset_limit():
+        scale = state.scale
+        if saved_scale is not None:
+            try:
+                scale = saved_scale.number()
+            except Refused:
+                # A malformed scale cannot widen the current band. Its own
+                # error belongs at its place in the message.
+                pass
+        if abs(offset) > state.offset_limit(scale):
             raise call.refuse(222, "Data out of range")
         state.offset = offset
         self._setting_changed()
