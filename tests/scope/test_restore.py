@@ -860,22 +860,57 @@ async def test_a_labelled_setup_restores_an_offset_its_own_scale_allows(bench, o
 #   not read, stopped:           not known
 #   any, running or not read:    not known, and the run state sent was stopped
 # Each case's notes are compared whole, so a claim added beside the right one
-# fails too.
+# fails too. Each is written out in full: every reason the readings give, before
+# and then after, in one sentence.
 KEPT = (
     "If a record was on screen, it was kept: the scope read stopped before the"
     " restore and after it, and the setup's run state was sent stopped (bench,"
     " 2026-12-13)."
 )
-UNKNOWN = "whether the record on screen is the one from before isn't known"
-RUNNING_BEFORE = (
-    "scope read running before the restore (a Single waiting for its trigger"
-    f" reads running too), so {UNKNOWN}."
-)
-UNREAD_BEFORE = f"scope's run state wasn't read before the restore, so {UNKNOWN}."
-UNREAD_AFTER = (
-    "scope's run state wasn't read after the restore, which sends it stopped,"
-    f" so {UNKNOWN}."
-)
+# By what the scope read before and after (a waiting Single reads running).
+NOTES = {
+    ("stopped", "stopped"): KEPT,
+    ("running", "stopped"): (
+        "scope read running before the restore (a Single waiting for its trigger"
+        " reads running too), so whether the record on screen is the one from"
+        " before isn't known."
+    ),
+    ("not read", "stopped"): (
+        "scope's run state wasn't read before the restore, so whether the record"
+        " on screen is the one from before isn't known."
+    ),
+    ("stopped", "running"): (
+        "scope's run state read back as running after the restore, which sends it"
+        " stopped, so whether the record on screen is the one from before isn't"
+        " known."
+    ),
+    ("running", "running"): (
+        "scope read running before the restore (a Single waiting for its trigger"
+        " reads running too); its run state read back as running after the"
+        " restore, which sends it stopped, so whether the record on screen is the"
+        " one from before isn't known."
+    ),
+    ("not read", "running"): (
+        "scope's run state wasn't read before the restore; its run state read back"
+        " as running after the restore, which sends it stopped, so whether the"
+        " record on screen is the one from before isn't known."
+    ),
+    ("stopped", "not read"): (
+        "scope's run state wasn't read after the restore, which sends it stopped,"
+        " so whether the record on screen is the one from before isn't known."
+    ),
+    ("running", "not read"): (
+        "scope read running before the restore (a Single waiting for its trigger"
+        " reads running too); its run state wasn't read after the restore, which"
+        " sends it stopped, so whether the record on screen is the one from before"
+        " isn't known."
+    ),
+    ("not read", "not read"): (
+        "scope's run state wasn't read before the restore; its run state wasn't"
+        " read after the restore, which sends it stopped, so whether the record on"
+        " screen is the one from before isn't known."
+    ),
+}
 
 
 async def test_the_description_promises_no_record_kept(bench):
@@ -901,11 +936,15 @@ async def test_a_restore_claims_no_record_on_a_scope_that_has_none(bench):
         assert out["notes"] == [KEPT], out["notes"]
 
 
+@pytest.mark.parametrize("after", ["stopped", "running", "not read"])
 @pytest.mark.parametrize("before", ["stopped", "running", "single", "not read"])
-async def test_the_record_is_said_kept_only_when_stopped_before(bench, before):
-    async with bench() as (client, sim, tap, app, clock):
+async def test_the_record_note_says_only_what_the_run_states_read(bench, before, after):
+    """R5d: every run state before (the simulator's own: stopped, running or a
+    Single waiting for its trigger; or a garbled reading) and after (the
+    simulator's stopped, or a reading of running or a garbled one), and the
+    notes compared whole."""
+    async with bench() as (client, sim, tap, _app, clock):
         setup_id = await snapshot(client)
-        body = check(store(app).get(setup_id)[1]).body
         record = sim.acquire()
         if before == "running":
             sim.press_run()
@@ -915,46 +954,28 @@ async def test_the_record_is_said_kept_only_when_stopped_before(bench, before):
             sim.press_single()
             clock.sleep(3.0)
             assert sim.running and sim.record is record  # waiting for its trigger
-        elif before == "not read":
-            sent = []
+        restoring = []  # the learn string has reached the scope
+        readings = {"running": b"1\n", "not read": b"WHAT\n"}
 
-            def garble(text: str):
-                sent.append(text)
-                if text == "ACQuire:STATE?" and body not in sent:
-                    return lambda reply: b"WHAT\n"
+        def reading(text: str):
+            if text.startswith("*RST"):
+                restoring.append(text)
+            if text != "ACQuire:STATE?":
                 return None
+            if restoring:
+                data = readings.get(after)
+            else:
+                data = readings["not read"] if before == "not read" else None
+            return None if data is None else lambda reply: data
 
-            tap.rewrite = garble
+        tap.rewrite = reading
         out = await restored(client, setup_id)
-        assert out["running"] is False
-        expected = {
-            "stopped": KEPT,
-            "running": RUNNING_BEFORE,
-            "single": RUNNING_BEFORE,
-            "not read": UNREAD_BEFORE,
-        }[before]
-        assert out["notes"] == [expected], out["notes"]
-        if before == "stopped":
+        assert restoring, "the learn string never reached the scope"
+        assert out["running"] is {"stopped": False, "running": True}.get(after)
+        read_before = "running" if before == "single" else before
+        assert out["notes"] == [NOTES[read_before, after]], out["notes"]
+        if (before, after) == ("stopped", "stopped"):
             assert sim.record is record
-
-
-async def test_the_record_isnt_said_kept_when_unread_after(bench):
-    async with bench() as (client, sim, tap, app, _clock):
-        setup_id = await snapshot(client)
-        body = check(store(app).get(setup_id)[1]).body
-        sim.acquire()
-        sent = []
-
-        def garble(text: str):
-            sent.append(text)
-            if text == "ACQuire:STATE?" and body in sent:
-                return lambda reply: b"WHAT\n"
-            return None
-
-        tap.rewrite = garble
-        out = await restored(client, setup_id)
-        assert out["running"] is None
-        assert out["notes"] == [UNREAD_AFTER], out["notes"]
 
 
 def writes(sent: list[str]) -> list[str]:
