@@ -98,15 +98,27 @@ class CaptureSequence:
     running: bool = True
     count: int = 0
     forced: bool = False
+    _count_rose: bool = False
     _previous: str | None = None
     _ready_since: float | None = None
 
     def read_count(self) -> int:
         count = self.driver.poll_acquisition_counter(self.ctx)
         if count == 0:
-            if self.reset_seen and self.count > 0:
+            if self._count_rose:
                 self.restarted = True
             self.reset_seen = True
+        elif self.reset_seen and (
+            self.fresh
+            or self.ready_wall is not None
+            or not self.running
+            or self.ctx.clock() - self.started >= 0.5
+        ):
+            # A pending count from the last run can arrive after an initial
+            # zero, before RUN resets the counter (bench 2026-12-13 13:30Z,
+            # 0, 1 at 0.179 s, 0 at 0.458 s). Require acquisition progress
+            # or the end of the bench's half-second reset interval.
+            self._count_rose = True
         self.count = count
         return count
 
@@ -128,6 +140,22 @@ class CaptureSequence:
         self._previous = state
         if state == "armed" and self.ready_wall is not None:
             self.restarted = True
+        if self.triggered_at is not None and self.running and not self.restarted:
+            # A trigger can fall between READY polls. Changing mode can
+            # hide a rearm behind the previous TRIG and leave no count yet.
+            if state in ("armed", "auto"):
+                self.restarted = True
+            else:
+                mode = self.ctx.query("trigger.mode").strip(" \t\r\n").upper()
+                if mode == "AUTO":
+                    self.restarted = True
+                elif mode not in ("NORM", "NORMAL"):
+                    # Mode is a setting. As in _settings, an unrecognized
+                    # value refuses the capture without attributing a change.
+                    raise ToolError(
+                        "couldn't read the trigger mode during the acquisition",
+                        unit=self.ctx.unit.name,
+                    )
         if not self.running or self.restarted:
             return
         if (
@@ -355,9 +383,13 @@ def _wait(seq: CaptureSequence, plan: _Plan) -> float:
                 unit=seq.driver.unit.name,
             )
     waited = ctx.clock() - seq.started
+    if seq.restarted:
+        raise ToolError(
+            f"{NOT_NEW}. Possible panel restart during the acquisition",
+            unit=seq.driver.unit.name,
+        )
     if (
-        seq.restarted
-        or not seq.reset_seen
+        not seq.reset_seen
         or seq.running
         or settle_count(seq, expected=plan.expected) is None
     ):
