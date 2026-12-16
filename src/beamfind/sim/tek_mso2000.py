@@ -562,7 +562,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " and the previous state showing again for 1.4 s; a RUN while running and a"
         " panel Single do the same, with the count zeroing 0.46 s later. A gain"
         " change counts as one vertical change if it clips the scale or offset"
-        " or both. Otherwise it leaves the acquisition alone. Not yet"
+        " or both. Otherwise it leaves the acquisition alone. On a trigger-mode"
+        " change mid-Single, keep showing the previous state through the new fill"
+        " so no new ARMED gives the restart away. To check, switch Normal to Auto"
+        " in READY and poll the state and count above and below 40 ms/div. Not yet"
         " settled on the bench."
     ),
     (
@@ -746,6 +749,7 @@ class _Acquiring:
     force_at: float | None = None  # READY: when a force on its way triggers
     pending: str | None = None  # and whose it is
     latched: str | None = None  # ARMED: a force waiting for the fill, by its origin
+    hide_rearm: bool = False  # trigger mode changed mid-Single
     done: int = 0  # acquisitions this run has completed
     between: str | None = None  # shown while it re-arms: the last trigger's state
 
@@ -1534,7 +1538,9 @@ class SimMSO2000(SimDevice):
         (bench 12:52Z and 13:29Z)."""
         run = self._acquiring
         if run is not None:
-            if now < run.started + self.stale_s:
+            if now < run.started + self.stale_s or (
+                run.hide_rearm and run.phase == "ARMED" and not run.done
+            ):
                 return run.stale
             if run.phase in ("ARMED", "READY") and run.between is not None:
                 return run.between
@@ -2080,8 +2086,16 @@ class SimMSO2000(SimDevice):
         return self.trigger_type
 
     def _set_trigger_mode(self, call: Call) -> None:
+        previous = self.trigger_mode
         self.trigger_mode = call.keyword("AUTO", "NORMal")
         self._setting_changed()
+        if (
+            self._acquiring is not None
+            and self.stop_after == "SEQ"
+            and self.trigger_mode != previous
+            and not self._in_restore
+        ):
+            self._acquiring.hide_rearm = True
 
     def _trigger_mode(self, call: Call) -> str:
         call.none()
