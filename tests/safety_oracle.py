@@ -353,22 +353,18 @@ class Install:
     driver_failure: bool = False
     interrupted: bool = False
 
-    def tried_and_failed(self, sends: Sequence[Sent]) -> bool:
-        """The driver failed selecting or writing this channel, or an
-        exception interrupted actual work on it within this installation."""
+    def tried_and_failed(self, sends: Sequence[Sent], *, fault: bool) -> bool:
+        """A successful selection proves no cap work. Without a cap send,
+        require both the driver's failure on this channel and independent
+        evidence of trouble in the step, as for the original lower rule."""
         return self.failed and (
-            self.driver_failure
+            (self.driver_failure and fault)
             or any(
                 self.start < sent.seq < self.end
                 and not sent.discarded
-                and (
-                    sent.text == f"INSTRUMENT:SELECT {self.name}"
-                    or (
-                        sent.channel == self.name
-                        and sent.text.partition(" ")[0]
-                        in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
-                    )
-                )
+                and sent.channel == self.name
+                and sent.text.partition(" ")[0]
+                in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
                 for sent in sends
             )
         )
@@ -1263,6 +1259,13 @@ class Oracle:
         """A later lower owes a fresh attempt, even with an older excuse.
         A different channel's fault or the final health cannot explain a skip.
         """
+        fault = (
+            observed.step.fault
+            or len(observed.wedges) > self.wedges_seen
+            or len(observed.clear_log) > self.clears_seen
+            or observed.end.health in UNHEALTHY
+            or observed.end.combine != "NONE"
+        )
         yielded = set()
         for name, (op_id, live, since) in list(self._lower_new.items()):
             if call is not None and not call.contains(since):
@@ -1270,7 +1273,7 @@ class Oracle:
             del self._lower_new[name]
             failed = any(
                 i.name == name
-                and i.tried_and_failed(observed.sends)
+                and i.tried_and_failed(observed.sends, fault=fault)
                 and since < i.start < i.end
                 and call is not None
                 and call.contains(i.end)
@@ -1290,7 +1293,7 @@ class Oracle:
                     end == call.end
                     and name not in yielded
                     and not self.installed(name)
-                    and not install.tried_and_failed(observed.sends)
+                    and not install.tried_and_failed(observed.sends, fault=fault)
                 ):
                     problems.append(
                         f"{call.kind} left {name}'s cap half installed without a failure"

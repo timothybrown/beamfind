@@ -355,7 +355,7 @@ def test_failed_install_needs_its_own_work(wire):
         cap_calls=[call],
         installs=[install],
     )
-    if wire in ("INSTRUMENT:SELECT CH1", "VOLTAGE:LIMIT 5"):
+    if wire == "VOLTAGE:LIMIT 5":
         assert errors == []
     else:
         t.fails(errors, "could install CH1")
