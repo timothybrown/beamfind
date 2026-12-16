@@ -347,6 +347,16 @@ def _count(reply: str) -> int | None:
         return None
 
 
+def _record_lengths(row: ScopeModelRow, reply: str) -> tuple[int | None, int | None]:
+    """Nominal and actual points for a supported full record (Prog 2-129,
+    B-1). The on-screen record can differ from the live timebase."""
+    actual = _count(reply)
+    nominal = _NOMINAL_BY_ACTUAL.get(actual)
+    if nominal not in row.record_lengths:
+        return None, None
+    return nominal, actual
+
+
 def _number(reply: str) -> float | None:
     """The reply's number, or None for a sentinel or a reply that isn't one."""
     try:
@@ -926,16 +936,9 @@ class TekMSO2000Family(ScopeDriver):
 
     # Timebase
 
-    def _longest_record(self, ctx: SequenceContext) -> int:
-        # The bench saw up to 1,250,000 points for the 1M setting.
-        return max(self._row(ctx).record_lengths) * 5 // 4
-
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
-        actual = _count(ctx.query("horizontal.record"))
         row = self._row(ctx)
-        nominal = _NOMINAL_BY_ACTUAL.get(actual)
-        if nominal not in row.record_lengths:
-            nominal = actual = None
+        nominal, actual = _record_lengths(row, ctx.query("horizontal.record"))
         scale = _setting_number(ctx.query("horizontal.scale"))
         low, high = row.seconds_per_div
         return Timebase(
@@ -1256,21 +1259,13 @@ class TekMSO2000Family(ScopeDriver):
         ctx.send("data.start", {"point": 1})
         # 4. SELect just before each query that can go unanswered.
         self._still_on(ctx, ch, n, "its record length was read")
-        record = _count(ctx.query("wfm.record"))
-        if not record:
+        reply = ctx.query("wfm.record")
+        row = self._row(ctx)
+        _, record = _record_lengths(row, reply)
+        if record is None:
             raise ToolError(
-                "the record length didn't read as a number of points; nothing was"
-                " transferred",
-                unit=unit,
-                command="WFMOutpre:RECOrdlength?",
-            )
-        # The longest record taken is 1.25 times the largest setting (bench:
-        # 1,250,000 for 1M); a length past it isn't believed.
-        longest = self._longest_record(ctx)
-        if record > longest:
-            raise ToolError(
-                f"the record length read {record} points, more than this model's"
-                f" longest record ({longest}); nothing was transferred",
+                f"the record length {reply.strip(_REPLY_SPACE)!r} isn't a supported"
+                f" full record on {row.idn_model}. Nothing was transferred.",
                 unit=unit,
                 command="WFMOutpre:RECOrdlength?",
             )

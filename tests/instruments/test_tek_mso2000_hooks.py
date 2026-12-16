@@ -1071,7 +1071,14 @@ def preamble_bytes(**changes: str) -> bytes:
 @pytest.mark.parametrize(
     ("reply", "error", "problem"),
     [
-        (preamble_bytes() + b";#14\x01\x02;\x22", None, None),  # ; and " in the block
+        pytest.param(
+            preamble_bytes(NR_PT="100000", RECORDLENGTH="100000")
+            + b";#6100000"
+            + b"\x01\x02;\x22" * 25_000,
+            None,
+            None,
+            id="full-record-with-semicolon-and-quote-in-block",
+        ),
         (preamble_bytes() + b";#15\x01\x02\x03\x04", AmbiguousIO, "declares 5 bytes"),
         (
             preamble_bytes() + b";#14\x01\x02\x03",
@@ -1125,13 +1132,13 @@ def test_the_transfer_is_split_and_checked(unit_config, reply, error, problem):
             "acquire.mode": "SAM",
             "data.available": "COMPOSITE_YT,COMPOSITE_ENV",
             "data.composition": "COMPOSITE_YT",
-            "wfm.record": "4",
+            "wfm.record": "100000",
             "wfm.filter": "200000000",
         }
     )
     if error is None:
         raw = d.waveform_read(ctx, "CH1", width=1)
-        assert raw.codes == b"\x01\x02;\x22"
+        assert raw.codes == b"\x01\x02;\x22" * 25_000
         assert raw.preamble["WFID"].startswith('"Ch1, DC coupling, 500.0mV/div; odd')
         assert raw.preamble["FILTERFREQ"] == "200000000"
     else:
@@ -1591,3 +1598,18 @@ async def test_timebase_hook_rejects_impossible_scale_before_writes(tmp_path):
                 "timebase_set", TimebaseChange(seconds_per_div=1e-9, delay_s=1)
             )
         assert r.sent == []
+
+
+@pytest.mark.parametrize("reply", [b"12500", b"500000", b"1000001", b"garbled"])
+async def test_only_a_supported_record_length_can_set_data_stop(tmp_path, reply):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.rewrite = lambda text: (
+            (lambda _: reply + b"\n") if text == "WFMOutpre:RECOrdlength?" else None
+        )
+        with pytest.raises(ToolError, match="record length"):
+            await r.call("waveform_read", "CH1", width=1)
+        assert not any(w.startswith("DATa:STOP ") for w in r.sent)
+        assert r.sent[-1] == "WFMOutpre:RECOrdlength?"
+        assert r.health is Health.OK
