@@ -304,7 +304,7 @@ class DriverServices:
       unit (the user took it back, or the lease file was set aside at start-up),
       waiting on its lock: a scope's own refusal of a write until
       ``bench_reclaim``.
-    - ``setup_kept(unit)`` and ``mark_setup_kept(unit, epoch)``: the lease
+    - ``setup_kept(unit)`` and ``mark_setup_kept(unit, epoch, setup_id)``: the lease
       manager's mark of the lease a unit's setup was last kept for, which lasts a
       restart with the leases (a scope's save before the first change).
     - ``stimulus_snapshot(session, unit, since_wall)``,
@@ -322,7 +322,7 @@ class DriverServices:
     lease_epoch: Callable[[str], int]
     taken_back: Callable[[str], bool]
     setup_kept: Callable[[str], int]
-    mark_setup_kept: Callable[[str, int], None]
+    mark_setup_kept: Callable[[str, int, str], None]
     stimulus_snapshot: Callable[
         [str, str, float],
         tuple[list[tuple[str, str]], tuple[str, float, str] | None],

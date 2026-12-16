@@ -350,6 +350,7 @@ class ScopeRig:
         # The lease epoch whose setup was last kept, as the lease manager marks it
         # (``mark_setup_kept``): 0 for none.
         self.kept = 0
+        self.setup_id: str | None = None
         # What the class's sequence wrapper (``in_sequence``) sends before a hook:
         # HEADer OFF, rendered from the family's catalog, where replies carry
         # headers.
@@ -391,8 +392,9 @@ class ScopeRig:
             )
         )
 
-    def _mark_setup_kept(self, unit: str, epoch: int) -> None:
+    def _mark_setup_kept(self, unit: str, epoch: int, setup_id: str) -> None:
         self.kept = epoch
+        self.setup_id = setup_id
 
     def _driver_sleep(self, seconds: float) -> None:
         self.driver_sleeps.append(seconds)

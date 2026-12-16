@@ -42,7 +42,7 @@
   ``holds_lease`` tells a session's live lease from its running call's claim.
   The numbers are saved with the leases. The number of the lease each unit's
   setup was last kept for (``mark_setup_kept``, ``setup_kept``: a scope's save
-  before the first change, Task 16) is saved to its own file
+  before the first change, Task 16) is saved with the setup ID to its own file
   (``SETUP_MARKS_FILE``), and the leases' file holds the marks it last saw; the
   load takes the larger of the two, so a lease that lasts a restart keeps its
   number and its mark. A saved number that can't be read, or that is behind
@@ -262,8 +262,11 @@ class LeaseManager:
         # Why the file was set aside as it loaded (it couldn't be read or used), or
         # None: the App then takes every unit back (final review F14).
         self.set_aside: str | None = None
+        self._setup_ids: dict[str, str] = {}  # IDs for the corresponding marks only
+        # Still private to the constructor. No need to hold the lease lock
+        # while reading the marks file.
+        self._load_marks()
         with self._lock:
-            self._load_marks()
             self._load()
             # No lease number is behind a mark, whatever the leases' file held
             # (none, or one set aside): a later lease never takes a marked number.
@@ -492,7 +495,18 @@ class LeaseManager:
         with self._lock:
             return self._setup_kept.get(unit, 0)
 
-    def mark_setup_kept(self, unit: str, epoch: int) -> None:
+    def live_setup_id(self, unit: str) -> str | None:
+        """The automatic save of the live lease, never a claim or an old mark."""
+        with self._lock:
+            if self._live_lease(unit, self._clock()) is None:
+                return None
+            if self._epochs.get(unit) != self._setup_kept.get(unit):
+                return None
+            return self._setup_ids.get(unit)
+
+    def mark_setup_kept(
+        self, unit: str, epoch: int, setup_id: str | None = None
+    ) -> None:
         """Record that ``unit``'s setup was kept for lease ``epoch``, and save the
         marks to their own file (``SETUP_MARKS_FILE``). The mark is made under the
         lock, in memory; the file is written under the marks' own lock only, which
@@ -505,13 +519,18 @@ class LeaseManager:
             raise ValueError(f"a lease number is a whole number, not {epoch!r}")
         with self._lock:
             self._setup_kept[unit] = epoch
+            if setup_id is None:
+                self._setup_ids.pop(unit, None)
+            else:
+                self._setup_ids[unit] = setup_id
         with self._mark_lock:
             with self._lock:
                 marks = dict(sorted(self._setup_kept.items()))
+                ids = dict(sorted(self._setup_ids.items()))
             try:
                 stores.write_json_atomic(
                     self._marks_file,
-                    {"version": MARKS_VERSION, "setup_kept": marks},
+                    {"version": MARKS_VERSION, "setup_kept": marks, "setup_ids": ids},
                 )
             except Exception as e:  # noqa: BLE001 - logged, as _persist does
                 log.error("couldn't save %s: %s", self._marks_file, e)
@@ -853,6 +872,13 @@ class LeaseManager:
         self._setup_kept = _numbers(
             data.get("setup_kept"), self._marks_file, "setup mark"
         )
+        ids = data.get("setup_ids")
+        if isinstance(ids, dict):
+            self._setup_ids = {
+                unit: value
+                for unit, value in ids.items()
+                if self._setup_kept.get(unit) and isinstance(value, str) and value
+            }
 
     def _load(self) -> None:
         """Read the leases; each holder that was still connected counts as
@@ -883,7 +909,10 @@ class LeaseManager:
         epochs = _numbers(data.get("epochs"), self._file, "lease number")
         marks = _numbers(data.get("setup_kept"), self._file, "setup mark")
         for unit, kept in marks.items():
-            self._setup_kept[unit] = max(self._setup_kept.get(unit, 0), kept)
+            if kept > self._setup_kept.get(unit, 0):
+                # Only the marks file pairs a setup ID with its lease number.
+                self._setup_ids.pop(unit, None)
+                self._setup_kept[unit] = kept
         for unit in epochs.keys() | self._setup_kept.keys():
             self._epochs[unit] = max(epochs.get(unit, 0), self._setup_kept.get(unit, 0))
         # Version 1 had no takeovers. An entry that can't be read keeps its unit

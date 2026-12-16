@@ -792,9 +792,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return
         if self._arm_permit == "cleanup" or not self.supports("setup_text"):
             return
-        if not self._confirm_uncertain(ctx, epoch):
+        record = self._confirm_uncertain(ctx, epoch)
+        if record is None:
             try:
-                self._save_setup(ctx, "before the first change")
+                record = self._save_setup(ctx, "before the first change")
             except SetupUncertain as e:
                 self._uncertain[unit] = (epoch, e.record.id)
                 raise self._uncertain_refusal(ctx, e) from e
@@ -806,29 +807,30 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     command="SET?",
                     next_step="check the state directory's disk, then call again",
                 ) from e
-        self.services.mark_setup_kept(unit, epoch)
+        self.services.mark_setup_kept(unit, epoch, record.id)
         # SET? took seconds: a caller gone meanwhile gets no write.
         if not ctx.cleaning:
             ctx.check_cancelled()
 
-    def _confirm_uncertain(self, ctx: SequenceContext, epoch: int) -> bool:
-        """Whether this lease's save is a record stored before whose folder
-        couldn't be synced, now synced (``SetupStore.confirm``). One that still
+    def _confirm_uncertain(
+        self, ctx: SequenceContext, epoch: int
+    ) -> SetupRecord | None:
+        """Return the earlier save once its folder sync succeeds
+        (``SetupStore.confirm``). One that still
         can't be synced refuses the write again; one that can't be read (gone,
         or damaged) is forgotten, and the setup is read and kept anew."""
         unit = self.unit.name
         pending = self._uncertain.pop(unit, None)
         if pending is None or pending[0] != epoch:
-            return False
+            return None
         try:
-            self.setups.confirm(pending[1])
+            return self.setups.confirm(pending[1])
         except SetupUncertain as e:
             self._uncertain[unit] = pending
             raise self._uncertain_refusal(ctx, e) from e
         except StoreRefused as e:
             log.warning("%s: %s; its setup is read again", unit, e)
-            return False
-        return True
+            return None
 
     def _uncertain_refusal(
         self, ctx: SequenceContext, error: SetupUncertain
@@ -1123,8 +1125,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
         """Read the scope's channels, timebase, trigger and acquisition without
         changing settings or interrupting a pending arm. Null means unread or
-        inapplicable. An unread trigger state is "unknown". Includes fixed outputs
-        and the latest capture and setup IDs kept for this unit."""
+        inapplicable. An unread trigger state is "unknown". Includes fixed outputs,
+        the last capture ID and the live lease's automatic pre-change setup ID."""
         result = await self.sequence_call(
             call,
             self._status,
@@ -1137,14 +1139,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # readings intact but quarantine the scope, with a note on this result.
         result.health = call.app.workers[unit].state.health
         # Keep disk reads off the worker so a slow disk can't delay an arm watch.
-        try:
-            setups = await anyio.to_thread.run_sync(
-                self.setups.list, unit, limiter=call.app.disk_read_limiter
-            )
-            if setups:
-                result.saved_setup_id = setups[0].id
-        except (StoreRefused, OSError) as e:
-            result.notices.append(f"Couldn't list {unit}'s saved setups ({e})")
         store = call.app.capture_store
         if store is None:
             result.notices.append("The capture store is unavailable")
@@ -1158,7 +1152,27 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     result.last_capture_id = captures[0].id
             except (StoreRefused, OSError) as e:
                 result.notices.append(f"Couldn't list {unit}'s captures ({e})")
+        result.saved_setup_id = await anyio.to_thread.run_sync(
+            self._lease_setup, call, result.notices, limiter=call.app.disk_read_limiter
+        )
         return result
+
+    def _lease_setup(self, call: CallContext, notices: list[str]) -> str | None:
+        """Check the file outside the lease lock. A lease can end during the read."""
+        unit = self.unit.name
+        leases = call.app.leases
+        setup_id = leases.live_setup_id(unit)
+        if setup_id is None:
+            return None
+        try:
+            record, _ = self.setups.get(setup_id)
+        except (StoreRefused, OSError) as e:
+            notices.append(f"Couldn't read {unit}'s saved setup ({e})")
+            return None
+        if record.unit != unit or record.reason != "before the first change":
+            notices.append(f"Setup {setup_id} isn't an automatic save for {unit}")
+            return None
+        return setup_id if leases.live_setup_id(unit) == setup_id else None
 
     # Setup tools
 

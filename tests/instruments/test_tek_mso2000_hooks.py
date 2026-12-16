@@ -270,7 +270,7 @@ def driver(unit_config) -> TekMSO2000Family:
             lease_epoch=lambda unit: 0,
             taken_back=lambda unit: False,
             setup_kept=lambda unit: 0,
-            mark_setup_kept=lambda unit, epoch: None,
+            mark_setup_kept=lambda unit, epoch, setup_id: None,
             stimulus_snapshot=lambda session, unit, since_wall: ([], None),
             last_write_elsewhere=lambda session, unit, since_wall: None,
             running_elsewhere=lambda session, unit: [],

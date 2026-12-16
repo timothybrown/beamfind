@@ -592,6 +592,7 @@ async def test_an_uncertain_save_refuses_the_write_and_a_retry_finishes_it(
         assert writes_in(r.sent)[0].startswith("CH1:SCAle ")
         assert r.driver.setups.list("scope") == [record]
         assert r.kept == 1
+        assert r.setup_id == record.id
 
 
 async def test_an_uncertain_snapshot_names_the_record_it_left(tmp_path, monkeypatch):
@@ -792,19 +793,25 @@ async def test_a_lease_that_lasts_a_restart_keeps_its_setup_once(
                 assert not reserved.is_error, srv.text(reserved)
                 if changed_before_restart:
                     await write(first_app, session, scale(0.5))
-            assert len(saved(first_app)) == int(changed_before_restart)
+                expected = saved(first_app)[0].id if changed_before_restart else None
+                clock.sleep(1)
+                manual = await client.call_tool("scope_setup_snapshot", {})
+                assert not manual.is_error
+            assert len(saved(first_app)) == 1 + int(changed_before_restart)
         second_app = app_at(tmp_path, sim, clock)
         async with srv.running(second_app, session):
             await srv.settle(second_app)
             assert second_app.leases.holds_lease("scope", session.token)
             start = len(commands(sim))
-            async with srv.connected(second_app, "legacy", session):
+            async with srv.connected(second_app, "legacy", session) as client:
+                status = await client.call_tool("scope_status", {})
+                assert status.structured_content["saved_setup_id"] == expected
                 await write(second_app, session, scale(1.0))
             traffic = commands(sim)[start:]
             assert (SAVE in traffic[: first(traffic, "CH1:SCAle ")]) == (
                 not changed_before_restart
             ), traffic
-            assert len(saved(second_app)) == 1
+            assert len(saved(second_app)) == 2
     finally:
         srv.current_session.reset(reset)
 

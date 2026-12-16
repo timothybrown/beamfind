@@ -1458,3 +1458,42 @@ def test_try_hold_never_waits(manager):
         release.set()
         holder.join(5)
     assert manager.try_hold("supply") == (True, False)
+
+
+def test_live_setup_id_requires_a_lease_and_survives_restart(manager, tmp_path, wall):
+    connect(manager, A)
+    manager.claim("scope", A, "A")
+    manager.mark_setup_kept("scope", manager.lease_epoch("scope"), "first")
+    assert manager.live_setup_id("scope") is None  # only a claim
+    manager.unclaim("scope", A, "A", wrote=True)
+    reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
+    assert reloaded.live_setup_id("scope") == "first"
+    connect(reloaded, A)
+    reloaded.reserve(["scope"], A, "A", 10, "capturing")
+    assert reloaded.live_setup_id("scope") == "first"
+    reloaded.take_back("scope", "panel")
+    assert reloaded.live_setup_id("scope") is None
+
+
+@pytest.mark.parametrize("damage", ["legacy", "bad id", "newer mark"])
+def test_unusable_setup_id_is_never_carried_forward(manager, tmp_path, wall, damage):
+    connect(manager, A)
+    write(manager, "scope", A)
+    manager.mark_setup_kept("scope", 1, "first")
+    if damage == "newer mark":
+        path = tmp_path / LEASES_FILE
+        data = json.loads(path.read_text())
+        data["epochs"]["scope"] = data["setup_kept"]["scope"] = 2
+    else:
+        path = tmp_path / SETUP_MARKS_FILE
+        data = json.loads(path.read_text())
+        if damage == "legacy":
+            del data["setup_ids"]
+        else:
+            data["setup_ids"]["scope"] = 42
+    path.write_text(json.dumps(data))
+    reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
+    assert reloaded.is_held("scope")
+    assert reloaded.live_setup_id("scope") is None
+    reloaded.mark_setup_kept("other", 1, "another")
+    assert LeaseManager(tmp_path, clock=wall.monotonic).live_setup_id("scope") is None

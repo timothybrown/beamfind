@@ -255,11 +255,11 @@ async def test_lost_status_reply_ends_io_on_that_connection(bench):
         assert not any(e.kind in ("clear", "read_stb") for e in sim.log)
 
 
-async def test_status_names_the_latest_records_for_this_unit(bench):
+async def test_status_names_the_latest_capture_but_no_manual_setup(bench):
     async with bench() as (client, sim, _tap, app, clock):
         await read(client, "scope_setup_snapshot")
         clock.sleep(1)
-        setup = (await read(client, "scope_setup_snapshot"))["setup"]
+        await read(client, "scope_setup_snapshot")
         for unit in ("scope", "scope", "other"):
             clock.sleep(1)
             with app.capture_store.stage() as stage:
@@ -281,7 +281,7 @@ async def test_status_names_the_latest_records_for_this_unit(bench):
             if unit == "scope":
                 latest = record.id
         status = await read(client)
-        assert status["saved_setup_id"] == setup["id"]
+        assert status["saved_setup_id"] is None
         assert status["last_capture_id"] == latest
 
 
@@ -291,7 +291,8 @@ async def test_unavailable_stores_leave_the_readings_intact(bench, monkeypatch):
         def fail(unit):
             raise OSError("unreadable directory")
 
-        monkeypatch.setattr(app.drivers["scope"].setups, "list", fail)
+        await change_scale(client)
+        monkeypatch.setattr(app.drivers["scope"].setups, "get", fail)
         app.capture_store = None
         status = await read(client)
         assert status["saved_setup_id"] is status["last_capture_id"] is None
@@ -310,3 +311,51 @@ async def test_status_reports_quarantine_during_error_collection(bench, wire):
         assert any("error queue" in note for note in status["notes"])
         [unit] = (await read(client, "bench_status"))["units"]
         assert status["health"] == unit["health"] == "quarantined"
+
+
+async def change_scale(client):
+    result = await client.call_tool(
+        "command_set", {"unit": "scope", "command": "CH1:SCAle 0.25"}
+    )
+    assert not result.is_error, srv.text(result)
+
+
+@pytest.mark.parametrize("after", ["manual", "expired", "new lease", "released"])
+async def test_status_names_only_the_live_leases_setup(bench, after):
+    async with bench() as (client, _sim, _tap, app, clock):
+        await change_scale(client)
+        store = app.drivers["scope"].setups
+        [original] = store.list("scope")
+        assert original.reason == "before the first change"
+        assert (await read(client))["saved_setup_id"] == original.id
+        if after == "manual":
+            clock.sleep(1)
+            manual = (await read(client, "scope_setup_snapshot"))["setup"]
+            assert store.get(original.id)[1] != store.get(manual["id"])[1]
+        elif after == "released":
+            result = await client.call_tool("bench_release", {"units": ["scope"]})
+            assert not result.is_error
+        else:
+            clock.sleep(181)
+            assert not app.leases.is_held("scope")
+            if after == "new lease":
+                result = await client.call_tool(
+                    "bench_reserve",
+                    {"units": ["scope"], "minutes": 5, "label": "A", "purpose": "read"},
+                )
+                assert not result.is_error
+        status = await read(client)
+        assert status["saved_setup_id"] == (original.id if after == "manual" else None)
+
+
+async def test_expiry_during_store_read_cannot_leave_a_stale_setup(bench, monkeypatch):
+    async with bench() as (client, _sim, _tap, app, clock):
+        await change_scale(client)
+        listing = app.capture_store.list
+
+        def delayed(**kwargs):
+            clock.sleep(181)
+            return listing(**kwargs)
+
+        monkeypatch.setattr(app.capture_store, "list", delayed)
+        assert (await read(client))["saved_setup_id"] is None
