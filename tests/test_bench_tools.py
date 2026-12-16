@@ -2417,8 +2417,11 @@ async def test_bench_status_fields(app, session):
     operations = status["recent_operations"]
     assert [op["route"] for op in operations] == ["prompt", "arming"]
     assert all(op["status"] == "done" for op in operations)
-    assert status["last_approvals"]["prompt"]["op_id"] == operations[0]["op_id"]
-    assert status["last_approvals"]["arming"]["op_id"] == operations[1]["op_id"]
+    # Per tool (Design 8): each tool's newest approved operation, by its name.
+    assert [op["tool"] for op in operations] == ["supply_output_on", "supply_set_live"]
+    assert {tool: op["op_id"] for tool, op in status["last_approvals"].items()} == {
+        op["tool"]: op["op_id"] for op in operations
+    }
     assert status["jobs"] == []
     assert status["journal_diagnostics"] == []
 
@@ -2445,6 +2448,43 @@ async def test_bench_status_keeps_only_the_last_ten_operations(app, session):
         status = await c.call_tool("bench_status")
     labels = [op["label"] for op in status.structured_content["recent_operations"]]
     assert labels == [f"op {n}" for n in range(2, 12)]
+
+
+async def test_last_approvals_keys_an_unrecorded_tool_apart(app, session):
+    """An intent journaled before intents recorded the tool (no ``tool``) is shown
+    under "tool not recorded", never under another tool's name; an unapproved
+    route isn't an approval."""
+    journal = app.journal
+    ids = {}
+    for name, tool, route in (
+        ("old", None, "prompt"),
+        ("on", "supply_output_on", "prompt"),
+        ("armed", "supply_set_live", "arming"),
+        ("safe", "bench_safe", "safe"),
+    ):
+        ids[name] = journal.new_op_id()
+        journal.intent(
+            ids[name],
+            session=session.token,
+            label="session A",
+            unit="supply",
+            generation=1,
+            effect=Effect.ENERGIZE,
+            route=route,
+            grant_id=None,
+            channels=["CH1"],
+            values={},
+            detail={},
+            **({} if tool is None else {"tool": tool}),
+        )
+    async with Client(server=build_server(app), mode="legacy") as c:
+        status = await c.call_tool("bench_status")
+    approvals = status.structured_content["last_approvals"]
+    assert {tool: op["op_id"] for tool, op in approvals.items()} == {
+        "tool not recorded": ids["old"],
+        "supply_output_on": ids["on"],
+        "supply_set_live": ids["armed"],
+    }
 
 
 async def test_incomplete_intent_and_found_on_reported_at_start(

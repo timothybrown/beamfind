@@ -1098,6 +1098,58 @@ def test_cap_forms_in_local_mode_are_refused(model):
     assert bench.ask("VOLTAGE:LIMIT:STATE?") == "0"
 
 
+# What supply_limits_raise relies on, one behaviour each, from the same bench check
+# (2026-12-15, settled; SIM_ASSUMPTIONS). They replace the plan's three "not yet
+# settled" entries and its refuse_cap_below_setpoint switch, which the bench made
+# unnecessary.
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_an_installed_cap_raised_on_an_off_channel_takes_the_new_value(model):
+    bench = Bench(model=model)
+    channel = CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send("VOLTAGE 2", "VOLTAGE:LIMIT 3.6", "VOLTAGE:LIMIT:STATE ON")
+    bench.send("VOLTAGE:LIMIT 5")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE:LIMIT?") == "5"
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "1"
+    assert bench.ask("VOLTAGE?") == "2"
+    assert bench.sim.live() == set()
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_a_cap_turned_off_on_an_off_channel_keeps_its_value_and_setpoints(model):
+    bench = Bench(model=model)
+    channel = CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send(
+        "VOLTAGE 3", "CURRENT 0.3", "VOLTAGE:LIMIT 3.6", "VOLTAGE:LIMIT:STATE ON"
+    )
+    bench.send("VOLTAGE:LIMIT:STATE OFF")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "0"
+    assert bench.ask("VOLTAGE:LIMIT?") == "3.6"
+    assert setpoint(bench) == ("3", "0.3")
+    assert bench.sim.live() == set()
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_an_inactive_cap_below_an_off_setpoint_is_taken_not_refused(model):
+    # The plan guessed a refusal (-222) here; the bench took the cap and kept the
+    # setpoint, and turning the cap on lowered the setpoint to it.
+    bench = Bench(model=model)
+    channel = CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send("VOLTAGE:LIMIT:STATE OFF", "VOLTAGE 3", "VOLTAGE:LIMIT 2")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE:LIMIT?") == "2"
+    assert bench.ask("VOLTAGE?") == "3"
+    bench.send("VOLTAGE:LIMIT:STATE ON")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE?") == "2"
+
+
 @pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
 def test_sent_records_channel_and_shared_order_when_command_runs(model):
     seq = count(20)

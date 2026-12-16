@@ -12,7 +12,8 @@ from beamfind.effects import Effect
 from beamfind.journal import Journal, JournalError, public_id
 
 INTENT_FIELDS = {
-    *("type", "op_id", "wall_time", "session_id", "label", "unit", "generation"),
+    *("type", "op_id", "wall_time", "session_id", "label", "tool", "unit"),
+    "generation",
     *("effect", "route", "grant_id", "channels", "values", "detail"),
 }
 
@@ -78,9 +79,11 @@ def test_intent_record_fields(tmp_path):
         channels=["CH1"],
         values={"CH1": {"volts": 5.0, "amps": 0.2}},
         detail={"why": "test"},
+        tool="supply_output_on",
     )
     (record,) = lines(tmp_path / "intents.jsonl")
     assert set(record) == INTENT_FIELDS
+    assert record["tool"] == "supply_output_on"
     assert record["type"] == "intent"
     assert record["op_id"] == op_id
     assert before <= record["wall_time"] <= time.time()

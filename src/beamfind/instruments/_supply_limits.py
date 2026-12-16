@@ -1,8 +1,9 @@
 """File-backed limits changes on a supply's worker."""
 
 from collections.abc import Mapping
-from dataclasses import replace
-from typing import Literal
+from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -12,6 +13,7 @@ from beamfind.benchfile import (
     Candidate,
     RenamedButUnfinished,
     set_limits,
+    set_wiring,
 )
 from beamfind.config import BenchConfig, ChannelLimit
 from beamfind.effects import Effect
@@ -41,6 +43,45 @@ class LowerArgs(ToolInput):
         if reason is not None and not reason.isprintable():
             raise ValueError("give one line of printable text")
         return reason
+
+
+def _printable(text: str) -> str:
+    if not text.isprintable():
+        raise ValueError("give one line of printable text")
+    return text
+
+
+class RaiseArgs(ToolInput):
+    before: dict[ChannelName, dict[str, int | float | str | bool]] = Field(min_length=1)
+    after: dict[ChannelName, dict[str, int | float | str | bool]] = Field(min_length=1)
+    reason: str = Field(min_length=1, max_length=200)
+    wiring: dict[ChannelName, Annotated[str, Field(max_length=200)]] | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def _one_line(cls, reason: str) -> str:
+        return _printable(reason)
+
+    @field_validator("wiring")
+    @classmethod
+    def _wiring_lines(cls, wiring: dict[str, str] | None) -> dict[str, str] | None:
+        for text in (wiring or {}).values():
+            _printable(text)
+        return wiring
+
+
+@dataclass
+class _Raised:
+    """A raise's sequence returns, so that a refusal after its commit is journaled
+    as the outcome it set (failed), not as unknown: the tool raises ``error``
+    once the sequence has ended. ``notes`` takes the worker's notes either way."""
+
+    result: LimitsResult | None
+    error: ToolError | None
+    notes: list[str] = dataclass_field(default_factory=list)
+
+
+RAISE_UNCHANGED = "the limits weren't raised and the bench file wasn't changed"
 
 
 class CapRead(BaseModel):
@@ -200,26 +241,38 @@ class SupplyLimitsTools:
         return {name: before[name] for name in after}, after
 
     def _prepare_limits(
-        self, call: CallContext, kind: str, before: dict, after: dict
+        self,
+        call: CallContext,
+        kind: str,
+        before: dict,
+        after: dict,
+        wiring: Mapping[str, str] | None = None,
     ) -> Candidate:
-        """Edit just the changed fields and independently check the whole result."""
+        """Edit just the changed fields, and any ``wiring`` given, and
+        independently check the whole result."""
         app = call.app
         unit = self.unit.name
+        wiring = dict(wiring or {})
         changes = {
             name: {k: v for k, v in policy.items() if before[name][k] != v}
             for name, policy in after.items()
         }
+        changes = {name: fields for name, fields in changes.items() if fields}
 
         def edit(doc):
             for name, fields in changes.items():
                 set_limits(doc, unit, name, fields)
+            for name, text in wiring.items():
+                set_wiring(doc, unit, name, text)
 
         def allowed(current: BenchConfig, candidate: BenchConfig) -> str | None:
             old = current.units[unit]
             limits = dict(old.limits)
             for name, fields in changes.items():
                 limits[name] = limits[name] | fields
-            updated = old.model_copy(update={"limits": limits})
+            updated = old.model_copy(
+                update={"limits": limits, "wiring": old.wiring | wiring}
+            )
             expected = current.model_copy(
                 update={"units": {**current.units, unit: updated}}
             )
@@ -382,3 +435,259 @@ class SupplyLimitsTools:
         return await self._submit(
             call, "limits_lower", lambda ctx: self._lower(ctx, call, args), writes=True
         )
+
+    def _raise_policies(self, args: RaiseArgs) -> tuple[dict, dict]:
+        """Both tables read whole, each naming exactly the unit's channels."""
+        model = self.limits_model
+        channels = set(self.unit.limits)
+        if set(args.before) != channels or set(args.after) != channels:
+            raise ToolError(
+                "a raise's before and after each name every channel with limits in"
+                f" the bench file, and no other: {', '.join(sorted(channels))}"
+                f"; {RAISE_UNCHANGED}"
+            )
+        try:
+            before, after = (
+                {name: dict(model.parse_complete(name, t)) for name, t in side.items()}
+                for side in (args.before, args.after)
+            )
+        except LimitsError as e:
+            raise ToolError(f"{e}; {RAISE_UNCHANGED}") from e
+        return before, after
+
+    def _raise_affected(self, before: dict, after: dict) -> list[str]:
+        """The channels whose managed cap the raise moves or switches off: managed
+        before, and the voltage limit loosens or the new policy drops the cap.
+        Computed once; no other channel's cap is written."""
+        model = self.limits_model
+        return [
+            name
+            for name in self.layout.channels
+            if name in before
+            and before[name]["supply_volts_cap"] is True
+            and (
+                after[name]["supply_volts_cap"] is not True
+                or model.direction("volts", before[name]["volts"], after[name]["volts"])
+                == "looser"
+            )
+        ]
+
+    def _raise(
+        self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
+    ) -> _Raised:
+        """Design 7.2. Refusals before the intent send and journal nothing."""
+        app = call.app
+        unit = self.unit.name
+        app.check_writable_bench()
+        before, after = self._raise_policies(args)
+        try:
+            # In memory, so a raise the gate would refuse sends nothing.
+            app.authorize_limits(ctx.authority, unit, 0, before, after)
+        except Refused as e:
+            raise ToolError(f"{e.reason}; {RAISE_UNCHANGED}") from None
+        affected = self._raise_affected(before, after)
+        wiring = dict(args.wiring or {})
+        cleared = list(app.hand_raised.get(unit, ()))
+        with self.write_sequence(ctx) as found:
+            notes = self._found_notes(ctx, found)
+            readings = self._raise_readings(ctx, affected)
+            if problems := self._raise_problems(ctx, readings):
+                raise ToolError(f"{'; '.join(problems)}; {RAISE_UNCHANGED}", unit=unit)
+            caps_read = {
+                name: {"vlimit": r["vlimit"], "on": r["on"]}
+                for name, r in readings.items()
+            }
+            candidate = self._prepare_limits(
+                call, "limits_raise", before, after, wiring
+            )
+            detail = {
+                "reason": args.reason,
+                "wiring": wiring,
+                "caps_read": caps_read,
+                "sha256_before": candidate.sha256_before,
+                "sha256_after": candidate.sha256_after,
+            }
+
+            def recheck() -> str | None:
+                return self._raise_recheck(ctx, before, caps_read)
+
+            op_id = ctx.commit_limits(before, after, detail, recheck=recheck)
+            # Committed: from here every path sets its outcome and returns.
+            outcome: dict = {"file": "unchanged", "caps": {}, "followed": {}}
+            frozen = app.frozen_reason
+            try:
+                app.commit_bench(
+                    unit, replace(candidate, check_cancelled=ctx.check_cancelled), op_id
+                )
+            except RenamedButUnfinished as e:
+                return self._raise_unfinished(ctx, app, outcome, e, notes)
+            except (BenchFileChanged, BenchFileRefused, OSError, ToolError) as e:
+                if app.frozen_reason != frozen:
+                    return self._raise_unfinished(ctx, app, outcome, e, notes)
+                outcome["reason"] = str(e)
+                ctx.set_outcome("failed", outcome)
+                return _Raised(None, ToolError(f"{e}; {RAISE_UNCHANGED}"), notes)
+            outcome["file"] = "written"
+            try:
+                return self._raise_caps(
+                    ctx, op_id, before, after, affected, cleared, outcome, notes
+                )
+            finally:
+                try:
+                    app.journal.event(
+                        "limits",
+                        unit,
+                        {"kind": "limits_raise", "before": before, "after": after}
+                        | detail,
+                        op_id,
+                        session=ctx.authority.session,
+                    )
+                except JournalError as e:
+                    ctx.note(f"couldn't audit the limits change: {e}")
+
+    def _raise_recheck(
+        self, ctx: SequenceContext, before: dict, caps_read: dict
+    ) -> str | None:
+        """After the intent: identity, the policy in force and each affected
+        channel's off verdict and cap, read again; why the raise can't go on."""
+        not_applied = "the raise was never applied and the bench file wasn't changed"
+        self.identify(ctx)
+        in_force = {name: dict(self.policy(name)) for name in self.unit.limits}
+        if in_force != before:
+            return (
+                "the limits in force changed after the intent was written;"
+                f" {not_applied}"
+            )
+        readings = self._raise_readings(ctx, list(caps_read))
+        if problems := self._raise_problems(ctx, readings):
+            return f"{'; '.join(problems)}; {not_applied}"
+        for name, reading in readings.items():
+            now = {"vlimit": reading["vlimit"], "on": reading["on"]}
+            if now != caps_read[name]:
+                return (
+                    f"{name}'s cap read {caps_read[name]} and now reads {now}"
+                    f"; {not_applied}"
+                )
+        return None
+
+    def _raise_unfinished(
+        self,
+        ctx: SequenceContext,
+        app,
+        outcome: dict,
+        e: BaseException,
+        notes: list[str],
+    ) -> _Raised:
+        """The file was renamed but the service is frozen, perhaps still holding the
+        old limits: no cap is moved, so each stays within the old limits."""
+        outcome["file"] = "renamed"
+        outcome["reason"] = str(e)
+        ctx.set_outcome("unknown", outcome)
+        message = (
+            f"{app.frozen_notice()}. No cap was moved: each stays within the limits"
+            " in force before the raise"
+        )
+        return _Raised(None, ToolError(message), notes)
+
+    def _raise_caps(
+        self,
+        ctx: SequenceContext,
+        op_id: str,
+        before: dict,
+        after: dict,
+        affected: list[str],
+        cleared: list[str],
+        outcome: dict,
+        notes: list[str],
+    ) -> _Raised:
+        """Design 7.2 steps 5 and 6: the managed caps follow, then every channel's
+        cap is read, and the outcome records the file and each cap."""
+        unit = self.unit.name
+        notices: list[str] = []
+        outcome["notices"] = notices
+        unconfirmed = []
+        for name in affected:
+            followed, notice = self._follow_raised_cap(
+                ctx, name, before[name], after[name]
+            )
+            outcome["followed"][name] = followed
+            if notice is not None:
+                notices.append(notice)
+            if followed == "unconfirmed":
+                unconfirmed.append(notice)
+        caps: dict[str, CapRead] = {}
+        for name in self.layout.channels:
+            if name not in after:
+                continue
+            outcome["caps"][name] = "unknown"
+            try:
+                cap = self._read_caps(ctx, [name])[name]
+            except (ToolError, ContractViolation) as e:
+                unconfirmed.append(f"{name}'s cap couldn't be read: {e}")
+                continue
+            cap.managed = after[name]["supply_volts_cap"] is True
+            caps[name] = cap
+            outcome["caps"][name] = cap.model_dump()
+            limit = self.resolve(name, after[name]).volts
+            if (
+                not cap.managed
+                and before[name] != after[name]
+                and cap.on
+                and cap.vlimit is not None
+                and cap.vlimit < limit
+            ):
+                notices.append(
+                    f"{name}'s cap {cap.vlimit:g} V was found on: it is not managed"
+                    " by Beamfind, so it was left, and it still binds below the"
+                    f" {limit:g} V limit"
+                )
+        for line in cleared:
+            notices.append(
+                f"cleared the notice '{line}': the limits this raise wrote are"
+                " recorded as Beamfind's"
+            )
+        if unconfirmed:
+            ctx.set_outcome("unknown", outcome)
+            error = ToolError(
+                f"Limits raised in the bench file ({op_id}), but "
+                + "; ".join(unconfirmed)
+                + f". Check {unit}_status for caps",
+                unit=unit,
+            )
+            return _Raised(None, error, [*notes, *notices])
+        ctx.set_outcome("done", outcome)
+        result = LimitsResult(
+            op_id=op_id,
+            before=before,
+            after=after,
+            caps=caps,
+            notices=notices,
+            grants_ended=[],
+        )
+        result.notes.extend(notes)
+        return _Raised(result, None)
+
+    @tool(
+        name="limits_raise", title="Raise limits", effect=Effect.ENERGIZE, armable=False
+    )
+    async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
+        """Raise Keithley 2220/2230 limits in the bench file and in this service.
+        Give before, the limits in force, and after, each with every channel's
+        volts, amps and supply_volts_cap. Only loosens: a change that lowers
+        anything is refused. Moves or switches off a managed voltage cap only on
+        a channel that reads off, keeping a tighter one; never touches an
+        unmanaged cap, a setpoint or an output. Can set wiring text. Never under
+        an arming grant. Clears status events (*CLS)."""
+        self._refuse_lacking(
+            "limits_raise", [*args.before, *args.after, *(args.wiring or {})]
+        )
+        raised = await self._submit(
+            call, "limits_raise", lambda ctx: self._raise(ctx, call, args), writes=True
+        )
+        if raised.error is not None:
+            for note in raised.notes:
+                raised.error.add_note(note)
+            raise raised.error
+        assert raised.result is not None
+        raised.result.notes.extend(raised.notes)
+        return raised.result

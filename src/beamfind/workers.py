@@ -761,6 +761,7 @@ class SequenceContext:
                 channels=sorted(detail["after"]),
                 values={},
                 detail=detail,
+                tool=self._item.label,
             )
         except JournalError as e:
             reason = f"couldn't journal the intent: {e}"
@@ -2766,6 +2767,7 @@ class InstrumentWorker:
                     for channel, value in values.items()
                 },
                 detail=detail,
+                tool=item.label,
             )
         except JournalError as e:
             self._uncommit(item)
@@ -3152,13 +3154,14 @@ class InstrumentWorker:
                     # the intent write resumes (R38 puts output_on's enables back);
                     # only the write its intent gates certainly didn't.
                     log.warning(
-                        "%s: %s was writing its intent when the drain ended; the"
-                        " write its intent gates (such as the master's OUTPUT ON)"
-                        " was never sent, and its commit refuses; what it wrote"
-                        " before its commit (such as output_on's caps, timers and"
-                        " enables) may already have been sent, and its clean-up may"
-                        " undo some of it; if the process ends first, the next start"
-                        " lists the intent as unfinished",
+                        "%s: %s was writing its intent, or rechecking after it, when"
+                        " the drain ended; the write its intent gates (such as the"
+                        " master's OUTPUT ON) was never sent, nor was a raise's bench"
+                        " file written, and its commit refuses; what it wrote before"
+                        " its commit (such as output_on's caps, timers and enables)"
+                        " may already have been sent, and its clean-up may undo some"
+                        " of it; if the process ends first, the next start lists the"
+                        " intent as unfinished",
                         self.unit.name,
                         item.label,
                     )

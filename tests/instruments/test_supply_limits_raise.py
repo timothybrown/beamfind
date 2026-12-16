@@ -1,0 +1,621 @@
+"""Raising a running supply's limits through the server and its real file writer.
+
+Every call here goes straight to the tool, which the test server treats as approved
+in Claude Code's prompt (the route a marked tool's call has)."""
+
+import hashlib
+import json
+from contextlib import asynccontextmanager
+from itertools import count
+
+import pytest
+
+from beamfind import daemon
+from beamfind.benchfile import BenchFileChanged
+from beamfind.cli import render_status
+from beamfind.config import load_bench
+from beamfind.effects import Effect
+from beamfind.sim.keithley2230 import Sim2230
+from tests import test_server as server
+from tests.conftest import FakeClock
+from tests.test_app_swap import write_bench
+from tests.test_command_tools import panel_on
+from tests.test_server import connected, running, settle, text
+
+pytestmark = pytest.mark.anyio
+session = server.session
+RAISE = "supply_limits_raise"
+LOWER = "supply_limits_lower"
+TURN_OFF_FIRST = "turn it off, then raise"
+UNCHANGED = "the limits weren't raised and the bench file wasn't changed"
+NOT_IN_FORCE = "before isn't the limits in force"
+# The channel whose cap the bench file manages: CH3 on a 2230, CH2 on a 2220.
+CAPPED = {"2230": "CH3", "2220": "CH2"}
+LIMITS = {
+    "2230": (
+        "CH1 = { volts = 5.5, amps = 0.5 }\n"
+        "CH2 = { volts = 30.0, amps = 0.1 }\n"
+        "CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }\n"
+    ),
+    "2220": (
+        "CH1 = { volts = 5.5, amps = 0.5 }\n"
+        "CH2 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }\n"
+    ),
+}
+WIRING = {
+    "2230": 'CH1 = "nothing"\nCH2 = "scope CH2, no load"\nCH3 = "breadboard"\n',
+    "2220": 'CH1 = "nothing"\nCH2 = "breadboard"\n',
+}
+
+
+def body(layout: str) -> str:
+    return (
+        "[units.supply]\n"
+        'driver = "keithley2230"\n'
+        'usb_serial = "1234567"\n'
+        'instrument_serial = "1234567"\n'
+        "wiring_date = 2026-12-09\n\n"
+        "[units.supply.limits]\n"
+        f"{LIMITS[layout]}\n"
+        "[units.supply.wiring]  # what each channel drives\n"
+        f"{WIRING[layout]}"
+    )
+
+
+@pytest.fixture(params=["2230", "2220"])
+def layout(request):
+    return request.param
+
+
+@pytest.fixture
+def capped(layout):
+    return CAPPED[layout]
+
+
+@pytest.fixture
+def bench(tmp_path, layout, session):
+    @asynccontextmanager
+    async def start(*, seq=None, path=None):
+        clock = FakeClock()
+        sim = Sim2230(
+            model=f"{layout}-30-1",
+            clock=clock.monotonic,
+            **({} if seq is None else {"seq": seq}),
+        )
+        if path is None:
+            path = write_bench(tmp_path, body(layout))
+        app = daemon.build_app(
+            path,
+            drivers_dir=tmp_path / daemon.DRIVERS_FOLDER,
+            simulate=True,
+            sims={"supply": sim},
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+            wall=clock.wall,
+            hand_back_poll_s=None,
+        )
+        async with running(app, session), connected(app, "legacy", session) as client:
+            await settle(app)
+            yield app, sim, path, client
+
+    return start
+
+
+def in_force(app) -> dict:
+    driver = app.drivers["supply"]
+    return {name: dict(driver.policy(name)) for name in driver.unit.limits}
+
+
+def proposal(app, changes: dict) -> tuple[dict, dict]:
+    """The policy in force as ``before``, and it with ``changes`` as ``after``."""
+    before = in_force(app)
+    after = {name: {**p, **changes.get(name, {})} for name, p in before.items()}
+    return before, after
+
+
+async def call_raise(client, before, after, **extra):
+    arguments = {"before": before, "after": after, "reason": "a test raise", **extra}
+    return await client.call_tool(RAISE, arguments)
+
+
+async def raise_to(app, client, changes, **extra):
+    return await call_raise(client, *proposal(app, changes), **extra)
+
+
+def cap_writes(sim, mark=0) -> list:
+    """The cap commands sent (value or state), not their queries."""
+    return [
+        s
+        for s in sim.sent[mark:]
+        if s.text.startswith("VOLTAGE:LIMIT") and "?" not in s.text
+    ]
+
+
+def no_change(app, path, original, *, journaled=False):
+    """The file, memory and the revision as they were. ``journaled``: an intent
+    was written and journaled failed; otherwise nothing was journaled."""
+    assert path.read_bytes() == original
+    assert app.limits_revision["supply"] == 0
+    ops = app.journal.operations()
+    if journaled:
+        assert [op["status"] for op in ops] == ["failed"], ops
+    else:
+        assert ops == []
+
+
+def cap(sim, channel):
+    state = sim.channels[channel]
+    return state.vlimit, state.vlimit_on
+
+
+async def test_raise_soft_limit_on_a_live_channel(bench, session):
+    async with bench() as (app, sim, path, client):
+        sim.panel_set("CH1", volts=5.0, amps=0.1)
+        panel_on(sim, "CH1")
+        state = sim.channels["CH1"]
+        kept = (state.volts, state.amps, state.timer_on, state.timer_delay)
+        original = path.read_bytes()
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {"CH1": {"volts": 12.0}})
+        assert not result.is_error, text(result)
+        assert path.read_bytes() == original.replace(
+            b"CH1 = { volts = 5.5", b"CH1 = { volts = 12.0"
+        )
+        assert load_bench(path).units["supply"].limits["CH1"]["volts"] == 12.0
+        assert app.drivers["supply"].ceilings("CH1").volts == 12.0
+        assert app.limits_revision["supply"] == 1
+        assert cap_writes(sim, mark) == []
+        assert (state.volts, state.amps, state.timer_on, state.timer_delay) == kept
+        assert "CH1" in sim.live()
+        # A raise widens no grant: supply_set_live to 10 V still needs its own
+        # approval in the prompt.
+        assert app.arming.active(session.token) is None
+        assert app.registry.get("supply_set_live").marked
+        [op] = app.journal.operations()
+        assert op["status"] == "done", op
+
+
+async def test_raise_moves_a_managed_cap(bench, capped):
+    async with bench() as (app, sim, path, client):
+        assert cap(sim, capped) == (3.6, True)
+        original = path.read_bytes()
+        before, after = proposal(app, {capped: {"volts": 5.0}})
+        mark = len(sim.sent)
+        result = await call_raise(client, before, after)
+        assert not result.is_error, text(result)
+        data = result.structured_content
+        assert cap(sim, capped) == (5.0, True)
+        # Every cap command landed on the capped channel, none on another.
+        writes = cap_writes(sim, mark)
+        assert writes and {s.channel for s in writes} == {capped}, writes
+        assert all(cap(sim, ch) == (30.1, False) for ch in before if ch != capped)
+        assert data["caps"][capped] == {"vlimit": 5.0, "on": True, "managed": True}
+        assert set(data["caps"]) == set(before)
+        assert data["before"] == before and data["after"] == after
+        [op] = app.journal.operations()
+        assert (op["effect"], op["route"], op["status"]) == (
+            "ENERGIZE",
+            "prompt",
+            "done",
+        )
+        assert op["op_id"] == data["op_id"]
+        detail = op["detail"]
+        assert detail["kind"] == "limits_raise"
+        assert detail["before"] == before and detail["after"] == after
+        assert detail["reason"] == "a test raise"
+        assert detail["caps_read"] == {capped: {"vlimit": 3.6, "on": True}}
+        assert detail["sha256_before"] == hashlib.sha256(original).hexdigest()
+        assert detail["sha256_after"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        outcome = op["outcome_detail"]
+        assert outcome["file"] == "written"
+        assert outcome["followed"] == {capped: "moved"}
+        assert outcome["caps"] == data["caps"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["live", "unmeasured", "state unread", "live at recheck", "unknown at recheck"],
+)
+async def test_raise_refused_on_live_or_unknown(bench, capped, case):
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        at_recheck = case.endswith("at recheck")
+        if case == "live":
+            panel_on(sim, capped)
+        elif case == "unmeasured":
+            sim.garble_next("MEASURE:VOLTAGE?")
+        elif case == "state unread":
+            # With the master on (another channel live), both of the channel's own
+            # state readings lost: off can't be shown. (Master off is off.)
+            panel_on(sim, "CH1")
+            sim.garble_next("OUTPUT:ENABLE?")
+            sim.garble_next("CHANNEL:OUTPUT?")
+        else:
+            intent = app.journal.intent
+
+            def then_change(*args, **kwargs):
+                op_id = intent(*args, **kwargs)
+                if case == "live at recheck":
+                    panel_on(sim, capped)
+                else:
+                    sim.garble_next("MEASURE:VOLTAGE?")
+                return op_id
+
+            app.journal.intent = then_change
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        message = text(result)
+        assert result.is_error, message
+        assert capped in message and TURN_OFF_FIRST in message, message
+        assert cap_writes(sim, mark) == []
+        assert cap(sim, capped) == (3.6, True)
+        no_change(app, path, original, journaled=at_recheck)
+        if not at_recheck:
+            assert UNCHANGED in message, message
+        else:
+            [op] = app.journal.operations()
+            assert "the raise was never applied" in json.dumps(op["outcome_detail"])
+
+
+async def test_raise_refused_when_its_cap_cannot_be_read(bench, capped):
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        sim.garble_next("VOLTAGE:LIMIT?")
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert result.is_error
+        assert f"{capped}'s cap couldn't be read" in text(result), text(result)
+        assert UNCHANGED in text(result)
+        no_change(app, path, original)
+
+
+async def test_raise_switches_a_cap_off(bench, capped):
+    async with bench() as (app, sim, path, client):
+        sim.panel_set(capped, volts=3.0, amps=0.2)
+        original = path.read_bytes()
+        refused = await raise_to(app, client, {capped: {"volts": "none"}})
+        assert refused.is_error and "a cap needs a number" in text(refused)
+        no_change(app, path, original)
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {capped: {"supply_volts_cap": False}})
+        assert not result.is_error, text(result)
+        sent = [s.text for s in sim.sent[mark:] if s.channel == capped]
+        off = sent.index("VOLTAGE:LIMIT:STATE OFF")
+        assert sent[off + 1] == "VOLTAGE:LIMIT:STATE?"  # its own read-back
+        assert cap(sim, capped) == (3.6, False)
+        assert (sim.channels[capped].volts, sim.channels[capped].amps) == (3.0, 0.2)
+        data = result.structured_content
+        assert data["caps"][capped] == {"vlimit": 3.6, "on": False, "managed": False}
+        assert not app.drivers["supply"]._managed(capped)
+        [op] = app.journal.operations()
+        assert op["outcome_detail"]["followed"] == {capped: "switched off"}
+
+
+async def test_raise_keeps_a_tighter_cap(bench, capped, layout):
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set_vlimit(capped, 2.0, True)
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert not result.is_error, text(result)
+        assert cap(sim, capped) == (2.0, True)
+        assert cap_writes(sim, mark) == []
+        kept = [n for n in result.structured_content["notices"] if "2.0 V" in n]
+        assert kept and "kept" in kept[0] and f"the {layout}" in kept[0], kept
+        assert "lower" in kept[0] and "then raise" in kept[0]
+        status = await client.call_tool("supply_status", {})
+        assert any(
+            "2.0 V" in n and "kept" in n for n in status.structured_content["notices"]
+        )
+        # Lowering to the cap, then raising, moves it: the prompt shows the change.
+        lowered = await client.call_tool(LOWER, {"limits": {capped: {"volts": 2.0}}})
+        assert not lowered.is_error, text(lowered)
+        again = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert not again.is_error, text(again)
+        assert cap(sim, capped) == (5.0, True)
+
+
+@pytest.mark.parametrize("found", [5.0, 6.0])
+async def test_raise_never_touches_an_unmanaged_cap(bench, found):
+    """A cap the bench file doesn't manage, below the old 5.5 V limit or between
+    it and the new 12 V, is left as found."""
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set_vlimit("CH1", found, True)
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {"CH1": {"volts": 12.0}})
+        assert not result.is_error, text(result)
+        assert cap(sim, "CH1") == (found, True)
+        assert cap_writes(sim, mark) == []
+        data = result.structured_content
+        assert data["caps"]["CH1"] == {"vlimit": found, "on": True, "managed": False}
+        found = [n for n in data["notices"] if n.startswith("CH1")]
+        assert found and "not managed" in found[0] and "still binds" in found[0]
+
+
+async def test_raise_before_compares_loaded_values(bench, tmp_path, layout):
+    """The file's 5.0 loads as a float; a before that spells it as a JSON integer,
+    or as the file does, is the policy in force. One that is off by the least
+    amount, or spells the number another way ("none"), isn't."""
+    five = body(layout).replace("CH1 = { volts = 5.5", "CH1 = { volts = 5.0")
+    async with bench(path=write_bench(tmp_path, five)) as (app, _sim, path, client):
+        original = path.read_bytes()
+        before, after = proposal(app, {"CH1": {"volts": 6.0}})
+        assert before["CH1"]["volts"] == 5.0
+        for stale in ({"volts": 5.0000001}, {"volts": "none"}, {"amps": 0.5001}):
+            wrong = {**before, "CH1": {**before["CH1"], **stale}}
+            refused = await call_raise(client, wrong, after)
+            assert refused.is_error and NOT_IN_FORCE in text(refused), text(refused)
+            no_change(app, path, original)
+        as_ints = {**before, "CH1": {**before["CH1"], "volts": 5}}
+        result = await call_raise(client, as_ints, after)
+        assert not result.is_error, text(result)
+        assert app.drivers["supply"].ceilings("CH1").volts == 6.0
+
+
+async def test_raise_that_changes_nothing(bench):
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        before = in_force(app)
+        mark = len(sim.sent)
+        result = await call_raise(client, before, before)
+        assert result.is_error
+        assert "nothing changes, so there is nothing to raise" in text(result)
+        assert cap_writes(sim, mark) == []
+        no_change(app, path, original)
+
+
+async def test_raise_needs_every_field(bench, capped, layout):
+    async with bench() as (app, _sim, path, client):
+        original = path.read_bytes()
+        before, after = proposal(app, {capped: {"volts": 5.0}})
+        # A missing flag is never taken as false: it would switch the cap off.
+        flagless = {**after, capped: {"volts": 5.0, "amps": 0.3}}
+        refused = await call_raise(client, before, flagless)
+        assert refused.is_error and "supply_volts_cap: field required" in text(refused)
+        no_change(app, path, original)
+        amp_less = {**before, "CH1": {"volts": 5.5, "supply_volts_cap": False}}
+        refused = await call_raise(client, amp_less, after)
+        assert refused.is_error and "CH1.amps: field required" in text(refused)
+        no_change(app, path, original)
+        for side in ("before", "after"):
+            partial = {"before": before, "after": after}
+            partial[side] = {k: v for k, v in partial[side].items() if k != "CH1"}
+            refused = await call_raise(client, **partial)
+            assert refused.is_error and "every channel" in text(refused), text(refused)
+            no_change(app, path, original)
+        if layout == "2220":
+            extra = {**after, "CH3": after["CH1"]}
+            refused = await call_raise(client, {**before, "CH3": before["CH1"]}, extra)
+            assert refused.is_error and "CH3" in text(refused)
+            no_change(app, path, original)
+
+
+@pytest.mark.parametrize(
+    "case", ["stale", "above rating", "lower in disguise", "only lowers", "hand-edited"]
+)
+async def test_raise_refused_on_bad_before_or_rating(bench, case):
+    async with bench() as (app, _sim, path, client):
+        before, after = proposal(app, {"CH1": {"volts": 12.0}})
+        expected = {
+            "stale": NOT_IN_FORCE,
+            "above rating": "31",
+            "lower in disguise": "split it into a lower and a raise",
+            "only lowers": "only lowers limits, so it isn't a raise",
+            "hand-edited": "changed on disk",
+        }[case]
+        if case == "stale":
+            before = {**before, "CH1": {**before["CH1"], "volts": 6.0}}
+        elif case == "above rating":
+            after = {**after, "CH1": {**after["CH1"], "volts": 31.0}}
+        elif case == "lower in disguise":
+            after = {**after, "CH1": {**after["CH1"], "amps": 0.4}}
+        elif case == "only lowers":
+            after = {**after, "CH1": {**after["CH1"], "volts": 5.0}}
+        else:
+            path.write_text(path.read_text() + "# hand edit\n")
+        original = path.read_bytes()
+        result = await call_raise(client, before, after)
+        assert result.is_error and expected in text(result), text(result)
+        no_change(app, path, original)
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_raise_refused_when_held_or_taken_back(bench, taken):
+    async with bench() as (app, _sim, path, client):
+        original = path.read_bytes()
+        if taken:
+            app.on_taken_back("supply", "test")
+        else:
+            other = server.new_session("session B")
+            await server.open_connection(app, other)
+            await app.lease_call(
+                app.leases.reserve, ["supply"], other.token, other.label, 5, "test"
+            )
+        result = await raise_to(app, client, {"CH1": {"volts": 12.0}})
+        message = text(result)
+        assert result.is_error and (
+            "took the panel back" if taken else "session B"
+        ) in (message), message
+        if taken:
+            assert "bench_reclaim" in message
+        no_change(app, path, original)
+
+
+async def test_raise_writes_wiring(bench):
+    async with bench() as (app, _sim, path, client):
+        original = path.read_bytes()
+        for wiring in ({"CH1": "two\nlines"}, {"CH1": "x" * 201}):
+            bad = await raise_to(app, client, {"CH1": {"volts": 12.0}}, wiring=wiring)
+            assert bad.is_error and "invalid arguments" in text(bad), text(bad)
+            no_change(app, path, original)
+        wiring = {"CH1": "12 V motor driver board"}
+        result = await raise_to(app, client, {"CH1": {"volts": 12.0}}, wiring=wiring)
+        assert not result.is_error, text(result)
+        written = load_bench(path).units["supply"]
+        assert written.wiring["CH1"] == "12 V motor driver board"
+        assert app.config.units["supply"].wiring == written.wiring
+        assert b"# what each channel drives" in path.read_bytes()
+        [op] = app.journal.operations()
+        assert op["detail"]["wiring"] == wiring
+
+
+async def test_raise_wiring_names_only_the_units_channels(bench, layout):
+    if layout != "2220":
+        pytest.skip("only the 2220 lacks a channel the schema names")
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        mark = len(sim.sent)
+        result = await raise_to(
+            app, client, {"CH1": {"volts": 12.0}}, wiring={"CH3": "anything"}
+        )
+        assert result.is_error and "CH3" in text(result)
+        assert sim.sent[mark:] == []
+        no_change(app, path, original)
+
+
+async def test_raise_order(bench, capped):
+    seq = count()
+    async with bench(seq=seq) as (app, sim, _path, client):
+        events = []
+        intent, on_rename = app.journal.intent, app.bench_file._on_rename
+
+        def journaled(*args, **kwargs):
+            op_id = intent(*args, **kwargs)
+            events.append(("intent", next(seq)))
+            return op_id
+
+        def renamed(*args):
+            events.append(("rename", next(seq)))
+            return on_rename(*args)
+
+        app.journal.intent = journaled
+        app.bench_file._on_rename = renamed
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert not result.is_error, text(result)
+        assert [kind for kind, _ in events] == ["intent", "rename"]
+        [(_, journal_at), (_, rename_at)] = events
+        writes = cap_writes(sim, mark)
+        assert writes and all(s.channel == capped for s in writes)
+        assert journal_at < rename_at < min(s.seq for s in writes)
+
+
+async def test_raise_file_write_fails(bench, capped):
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+
+        def fail(*args, **kwargs):
+            raise BenchFileChanged("changed during commit")
+
+        app.bench_file.commit = fail
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert result.is_error and "changed during commit" in text(result)
+        assert cap_writes(sim, mark) == [] and cap(sim, capped) == (3.6, True)
+        assert app.drivers["supply"].ceilings(capped).volts == 3.6
+        no_change(app, path, original, journaled=True)
+        [op] = app.journal.operations()
+        assert op["outcome_detail"]["file"] == "unchanged"
+
+
+async def test_raise_says_it_cleared_hand_raised_notices(bench):
+    async with bench() as (app, _sim, _path, client):
+        line = "CH1 volts raised by hand: 5.0 → 5.5"
+        app.hand_raised["supply"] = [line]
+        app.workers["supply"]._edit_notices(lambda notices: [*notices, line])
+        result = await raise_to(app, client, {"CH1": {"volts": 12.0}})
+        assert not result.is_error, text(result)
+        cleared = [n for n in result.structured_content["notices"] if line in n]
+        assert cleared and "cleared" in cleared[0], result.structured_content
+        status = await client.call_tool("supply_status", {})
+        assert line not in status.structured_content["notices"]
+
+
+async def test_raise_then_restart_is_no_hand_raise(bench, tmp_path):
+    async with bench() as (app, _sim, path, client):
+        result = await raise_to(app, client, {"CH1": {"volts": 12.0}})
+        assert not result.is_error, text(result)
+    async with bench(path=path) as (again, _sim, _path, client):
+        assert not again.hand_raised.get("supply")
+        assert again.drivers["supply"].ceilings("CH1").volts == 12.0
+        status = await client.call_tool("supply_status", {})
+        assert not any("by hand" in n for n in status.structured_content["notices"])
+
+
+async def test_last_approvals_per_tool(bench):
+    async with bench() as (app, _sim, _path, client):
+        on = await client.call_tool(
+            "supply_output_on",
+            {
+                "channels": ["CH1"],
+                "expect": {"CH1": {"volts": 1, "amps": 0.1}},
+                "timer_s": 10,
+            },
+        )
+        assert not on.is_error, text(on)
+        result = await raise_to(app, client, {"CH1": {"volts": 12.0}})
+        assert not result.is_error, text(result)
+        status = (await client.call_tool("bench_status", {})).structured_content
+        approvals = status["last_approvals"]
+        assert set(approvals) == {"supply_output_on", RAISE}
+        assert approvals[RAISE]["op_id"] == result.structured_content["op_id"]
+        assert approvals["supply_output_on"]["route"] == "prompt"
+        shown = render_status(status)
+        assert "last approved supply_output_on (prompt):" in shown
+        assert f"last approved {RAISE} (prompt):" in shown
+
+
+async def test_raise_shows_in_bench_log(bench):
+    async with bench() as (app, _sim, _path, client):
+        result = await raise_to(app, client, {"CH1": {"volts": 12.0}})
+        assert not result.is_error, text(result)
+        op_id = result.structured_content["op_id"]
+        log = await client.call_tool("bench_log", {})
+        records = log.structured_content["records"]
+        assert any(r["type"] == "limits" and r["op_id"] == op_id for r in records)
+
+
+async def test_raise_is_marked_and_unarmable(bench):
+    async with bench() as (app, _sim, path, client):
+        spec = app.registry.get(RAISE)
+        assert spec and spec.effect is Effect.ENERGIZE and spec.marked
+        assert spec.armable is False
+        assert "*CLS" in spec.description
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert (tools[RAISE].meta or {}).get(server.REQUIRES) is True
+        assert RAISE not in server.UNMARKED.read_text().splitlines()
+        original = path.read_bytes()
+        before, after = proposal(app, {"CH1": {"volts": 12.0}})
+        armed = await client.call_tool(
+            "bench_armed_call",
+            {
+                "tool": RAISE,
+                "arguments": {"before": before, "after": after, "reason": "x"},
+            },
+        )
+        assert armed.is_error
+        no_change(app, path, original)
+
+
+@pytest.mark.parametrize("change", [{"volts": 5.0}, {"supply_volts_cap": False}])
+async def test_raise_cap_readback_garbled_is_unknown(bench, capped, change):
+    """The raise's own read-back of the cap it writes (value, or STATE OFF) is
+    spoiled: the file is raised, the cap is unconfirmed, the outcome unknown."""
+    async with bench() as (app, sim, path, client):
+        driver = app.drivers["supply"]
+        forget = driver._forget_cap_reading
+
+        def then_garble(name):
+            # Called just before the cap's write: its next query is the read-back.
+            forget(name)
+            sim.garble_next("VOLTAGE:LIMIT")
+
+        driver._forget_cap_reading = then_garble
+        result = await raise_to(app, client, {capped: change})
+        message = text(result)
+        assert result.is_error and capped in message, message
+        assert "could not be confirmed" in message, message
+        [policy] = [load_bench(path).units["supply"].limits[capped]]
+        assert all(policy[k] == v for k, v in change.items())
+        [op] = app.journal.operations()
+        assert op["status"] == "unknown", op
+        assert op["outcome_detail"]["file"] == "written"
+        assert op["outcome_detail"]["followed"] == {capped: "unconfirmed"}

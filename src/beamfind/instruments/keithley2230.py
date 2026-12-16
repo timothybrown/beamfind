@@ -2412,6 +2412,143 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
 
+    # A raise's caps (supply_limits_raise, Design 7.2)
+
+    def _raise_readings(
+        self, ctx: SequenceContext, channels: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Each of ``channels``' off verdict (``off_verdict``: its state readings and
+        its measured voltage) and cap, for a raise's gate and its recheck. The
+        shared snapshot read refreshes status; a requested channel's failed
+        selection stops the caller (ToolError). A reading that fails is None, so
+        its verdict or cap is unknown, never off."""
+        snap = self._read_limits_snapshot(ctx, channels)
+        readings = {}
+        for name in channels:
+            channel = snap["channels"][name]
+            volts = _number(ctx.query("measure.voltage", {"channel": name}))
+            verdict, why = off_verdict(
+                snap["master"], channel["enabled"], channel["channel_output"], volts
+            )
+            readings[name] = {
+                "verdict": verdict,
+                "why": why,
+                "vlimit": channel["vlimit"],
+                "on": channel["vlimit_on"],
+            }
+        return readings
+
+    def _raise_problems(
+        self, ctx: SequenceContext, readings: Mapping[str, Mapping[str, Any]]
+    ) -> list[str]:
+        """Why a raise can't move these channels' caps: one that doesn't read off
+        (on or unknown), a cap that couldn't be read, or outputs combined."""
+        problems = []
+        if readings and self._combine != "NONE":
+            problems.append(
+                f"{self._combine_read_text(ctx, self._combine_reply)}, not NONE"
+                " (independent), so no cap is moved"
+            )
+        for name, reading in readings.items():
+            if reading["verdict"] != "off":
+                problems.append(
+                    f"{name} reads {reading['verdict']} on {self._name(ctx)}"
+                    f" ({reading['why']}): turn it off, then raise"
+                )
+            elif reading["vlimit"] is None or reading["on"] is None:
+                problems.append(
+                    f"{name}'s cap couldn't be read on {self._name(ctx)}, so it"
+                    " can't be moved"
+                )
+        return problems
+
+    def _follow_raised_cap(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        old: ChannelPolicy,
+        new: ChannelPolicy,
+    ) -> tuple[str, str | None]:
+        """After the raise's rename, move ``name``'s managed cap to the new limit, or
+        switch it off if the new policy drops it, only if it reads off now and is
+        on at ``cap_volts`` of the old limit or above; return what happened
+        ("moved", "switched off", "kept", "left" or "unconfirmed") and its notice.
+        A tighter cap is kept; nothing else is written. A cap whose write can't be
+        read back is unconfirmed: it is at the old value or the new, each within
+        the new limit."""
+        keeps = new["supply_volts_cap"] is True
+        target = cap_volts(new["volts"]) if keeps else None
+        what = f"at {target:g} V" if keeps else "off"
+        unconfirmed = f"{name}'s cap {what} could not be confirmed"
+        skipped, kept = f"cap-skipped:{name}", f"cap-kept:{name}"
+        try:
+            # Its state again, just before the write (Design 9.1).
+            reading = self._raise_readings(ctx, [name])[name]
+        except ToolError as e:
+            return "left", f"{name}'s cap wasn't moved: {e.what}"
+        cap, cap_on = reading["vlimit"], reading["on"]
+        if problems := self._raise_problems(ctx, {name: reading}):
+            notice = f"{name}'s cap wasn't moved: {'; '.join(problems)}"
+            if keeps:
+                self._condition(ctx, skipped, notice)
+            return "left", notice
+        if cap_on is False:
+            # Nothing binds; the next connection or output_on installs a kept cap.
+            return "left", None
+        if cap < cap_volts(old["volts"]) - QUANTUM / 2:
+            notice = (
+                f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench"
+                f" file's {old['volts']} V, so it was kept; to move it, lower the"
+                " limit to the cap, then raise"
+            )
+            if keeps:
+                self._condition(ctx, kept, notice)
+            else:
+                self._notice(ctx, notice)
+            return "kept", notice
+        channel = {"volts_set": None, "vlimit": cap, "vlimit_on": cap_on}
+        try:
+            # The cap commands act on the selected channel: select it, and read it
+            # off once more on that selection (as _install_cap does).
+            self._select(ctx, name)
+            master = _bit(ctx.query("output.state"))
+            if (live := self._channel_live(ctx, master)) != "off":
+                notice = (
+                    f"{name}'s cap wasn't moved: {name} reads {live} on"
+                    f" {self._name(ctx)}: turn it off, then raise"
+                )
+                if keeps:
+                    self._condition(ctx, skipped, notice)
+                return "left", notice
+        except ToolError as e:
+            notice = f"{name}'s cap wasn't moved: {e.what}"
+            if keeps:
+                self._condition(ctx, skipped, notice)
+            return "left", notice
+        try:
+            if keeps:
+                self._write_cap_read_setpoint(
+                    ctx, name, channel, target, master, target
+                )
+            else:
+                self._forget_cap_reading(name)
+                ctx.send("voltage.limit.state", {"state": False})
+                if _bit(ctx.query("voltage.limit.state")) is not False:
+                    raise ToolError(f"{name}'s cap didn't read back off")
+        except ToolError as e:
+            notice = f"{unconfirmed}: {e.what}"
+            if keeps:
+                self._condition(ctx, skipped, notice)
+            else:
+                self._notice(ctx, notice)
+            return "unconfirmed", notice
+        self._clear(ctx, skipped)
+        self._clear(ctx, kept)
+        after = _cap_text(target, True) if keeps else _cap_text(cap, False)
+        notice = f"{name} cap {_cap_text(cap, cap_on)} → {after}"
+        self._notice(ctx, notice)
+        return ("moved" if keeps else "switched off"), notice
+
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The master, combine, POSetup, the selection, and each channel's settings,
         read in remote, with the selection restored; also stored as the unit's. On

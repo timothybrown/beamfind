@@ -196,8 +196,10 @@ class Journal:
         channels: list[str],
         values: dict[str, dict[str, float]],
         detail: dict,
+        tool: str | None = None,
     ) -> None:
-        """Record, durably, what's about to be done; any failure raises JournalError."""
+        """Record, durably, what's about to be done; any failure raises JournalError.
+        ``tool`` is the tool that asked, for bench_status's last approval of each."""
 
         def record() -> dict:
             return {
@@ -206,6 +208,7 @@ class Journal:
                 "wall_time": time.time(),
                 "session_id": _session_id(session),
                 "label": label,
+                "tool": tool,
                 "unit": unit,
                 "generation": generation,
                 "effect": effect.name,

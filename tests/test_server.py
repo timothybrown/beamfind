@@ -451,6 +451,7 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session)
         "bench_arm",
         "bench_reclaim",
         "command_live",
+        "supply_limits_raise",
         "supply_output_on",
         "supply_set_live",
         "supply_setup_save",
@@ -633,6 +634,13 @@ async def test_every_tools_result_matches_its_listed_output_schema(
             },
         )
         results["supply_output_off"] = await c.call_tool("supply_output_off")
+        driver = app.drivers["supply"]
+        before = {name: dict(driver.policy(name)) for name in driver.unit.limits}
+        after = {**before, "CH1": {**before["CH1"], "volts": 11.5}}
+        results["supply_limits_raise"] = await c.call_tool(
+            "supply_limits_raise",
+            {"before": before, "after": after, "reason": "schema check"},
+        )
         results["supply_setup_save"] = await c.call_tool(
             "supply_setup_save", {"slot": 5}
         )

@@ -137,6 +137,8 @@ SAFE_S = 30.0
 STATUS_READ_S = 2.0
 STATUS_READS = 3
 RECENT_OPERATIONS = 10
+# last_approvals' key for an operation journaled before intents recorded the tool.
+TOOL_NOT_RECORDED = "tool not recorded"
 LOG_DEFAULT = 50
 LOG_MAX = 500
 LABEL_MAX = 100
@@ -271,6 +273,9 @@ class Operation(BaseModel):
     effect: str
     route: str = Field(description="How it was approved: prompt or arming")
     label: str
+    tool: str | None = Field(
+        default=None, description="The tool that asked (not recorded before Design 8)"
+    )
     session_id: str | None
     grant_id: str | None
     channels: list[str]
@@ -358,7 +363,11 @@ class BenchStatus(ToolResult):
         description=f"The last {RECENT_OPERATIONS}, oldest first"
     )
     last_approvals: dict[str, Operation] = Field(
-        description="The newest operation of each approval route"
+        description=(
+            "Each tool's newest operation approved in Claude Code's prompt or under"
+            " an arming grant, keyed by the tool's name (or 'tool not recorded',"
+            " for one journaled before intents recorded it)"
+        )
     )
     jobs: list[dict[str, Any]]
     journal_diagnostics: list[str]
@@ -814,11 +823,14 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         for op in operations
         if op.status == "pending"
     ]
+    # Per tool (Design 8), so a raise doesn't hide the last output_on.
     approvals: dict[str, Operation] = {}
     if read is not None:
         for op in operations:
             if op.route in APPROVAL_ROUTES:
-                approvals[op.route] = op  # oldest first, so the newest stays
+                # Oldest first, so the newest stays; one journaled before the tool
+                # was recorded is shown under TOOL_NOT_RECORDED.
+                approvals[op.tool or TOOL_NOT_RECORDED] = op
     # Each unit's notes for its connection's first result, if no result has carried
     # them yet: taken last, with no I/O, so nothing between loses them. The same
     # note on several units is shown once (``_labelled``).

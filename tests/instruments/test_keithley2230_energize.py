@@ -126,6 +126,7 @@ def test_tools_and_marks(unit_config):
         "supply_status": Effect.PASSIVE,
         "supply_configure": Effect.CONFIGURE,
         "supply_limits_lower": Effect.CONFIGURE,
+        "supply_limits_raise": Effect.ENERGIZE,
         "supply_output_off": Effect.CONFIGURE,
         "supply_preview_output_on": Effect.PASSIVE,
         "supply_output_on": Effect.ENERGIZE,
@@ -133,7 +134,12 @@ def test_tools_and_marks(unit_config):
         "supply_setup_save": Effect.DESTRUCTIVE,
     }
     marked = {name for name, s in specs.items() if s.marked}
-    assert marked == {"supply_output_on", "supply_set_live", "supply_setup_save"}
+    assert marked == {
+        "supply_limits_raise",
+        "supply_output_on",
+        "supply_set_live",
+        "supply_setup_save",
+    }
     assert specs["supply_preview_output_on"].read_only
     assert "supply_setup_recall" not in specs  # *RCL is refused in this plan (O3)
     # Ruling R35: every framed sequence clears the status event registers.

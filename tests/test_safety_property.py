@@ -255,6 +255,7 @@ MARKED = {
     "bench_arm",
     "bench_reclaim",
     "command_live",
+    "supply_limits_raise",
     "supply_output_on",
     "supply_set_live",
     "supply_setup_save",

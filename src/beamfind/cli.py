@@ -793,8 +793,8 @@ def render_status(status: dict) -> str:
     if recent:
         lines.append("recent operations:")
         lines += [f"  {_operation(op)}" for op in recent]
-    for route, op in sorted((status.get("last_approvals") or {}).items()):
-        lines.append(f"last approved by {route}: {_operation(op)}")
+    for tool, op in sorted((status.get("last_approvals") or {}).items()):
+        lines.append(f"last approved {tool} ({op['route']}): {_operation(op)}")
     for title, key in (
         ("journal", "journal_diagnostics"),
         ("service notices", "notices"),

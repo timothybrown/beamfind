@@ -210,6 +210,16 @@ _NO_TIMER_TEST = (
 _BASE = "tests/instruments/test_keithley2230_base.py"
 _LIMITS_TOOLS = "src/beamfind/instruments/_supply_limits.py"
 _LOWER = "tests/instruments/test_supply_limits_lower.py"
+_RAISE_TOOL = "tests/instruments/test_supply_limits_raise.py"
+# A raise's refusal of an affected channel that doesn't read off (the driver's
+# ``_raise_problems``), and where its sequence is committed (``_raise``).
+_RAISE_NOT_OFF = '            if reading["verdict"] != "off":\n'
+_RAISE_SELECTED = (
+    "            # off once more on that selection (as _install_cap does).\n"
+)
+_RAISE_COMMITTED = (
+    "            # Committed: from here every path sets its outcome and returns.\n"
+)
 # What a new connection forgets: which outputs this service turned on, at an open,
 # once the device is found gone, and at a reopen (the oracle's rule 14(b)).
 _FORGOTTEN = (
@@ -951,6 +961,136 @@ MUTANTS = (
             f"{_RAISE_TESTS}::test_cancel_during_the_recheck_refuses[{{layout}}]"
         ),
         'assert op["status"] == "failed", op',
+    ),
+    # supply_limits_raise's own guards (Design 7.2), through the tool.
+    Mutant(
+        "SETUP_RAISE_LIVE_PASSES",
+        "raise: an affected channel that reads on passes the gate and the recheck",
+        None,
+        ((DRIVER, _RAISE_NOT_OFF, "            if False:\n"),),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown[{{layout}}-live]"
+        ),
+        "assert result.is_error, message",
+    ),
+    Mutant(
+        "SETUP_RAISE_UNKNOWN_AS_OFF",
+        "raise: an affected channel whose state is unknown is taken as off",
+        None,
+        ((DRIVER, _RAISE_NOT_OFF, _RAISE_NOT_OFF.replace('!= "off"', '== "on"')),),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown[{{layout}}-unmeasured]",
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
+            "[{layout}-state unread]",
+        ),
+        "assert result.is_error, message",
+    ),
+    Mutant(
+        "SETUP_RAISE_RECHECK_IGNORES_STATE",
+        "raise: the recheck after the intent ignores a channel now on or unknown",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                "            return f\"{'; '.join(problems)}; {not_applied}\"\n",
+                "            pass\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
+            "[{layout}-live at recheck]",
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
+            "[{layout}-unknown at recheck]",
+        ),
+        "assert result.is_error, message",
+    ),
+    Mutant(
+        "SETUP_RAISE_UNMANAGED_MOVED",
+        "raise: a channel whose cap the bench file doesn't manage has its cap moved",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                '            and before[name]["supply_volts_cap"] is True\n',
+                "            and True\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_never_touches_an_unmanaged_cap[{{layout}}-6.0]"
+        ),
+        'assert cap(sim, "CH1") == (found, True)',
+    ),
+    Mutant(
+        "SETUP_RAISE_TIGHTER_OVERWRITTEN",
+        "raise: a managed cap tighter than the old limit is moved up to the new one",
+        None,
+        (
+            (
+                DRIVER,
+                '        if cap < cap_volts(old["volts"]) - QUANTUM / 2:\n',
+                "        if False:\n",
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_keeps_a_tighter_cap[{{layout}}]"),
+        "assert cap(sim, capped) == (2.0, True)",
+    ),
+    Mutant(
+        "SETUP_RAISE_CAP_UNSELECTED",
+        "raise: a cap is written on whichever channel is selected, not its own",
+        None,
+        (
+            (
+                DRIVER,
+                _RAISE_SELECTED + "            self._select(ctx, name)\n",
+                _RAISE_SELECTED,
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_moves_a_managed_cap[{{layout}}]"),
+        "assert cap(sim, capped) == (5.0, True)",
+    ),
+    Mutant(
+        "SETUP_RAISE_CAP_BEFORE_RENAME",
+        "raise: a cap is moved before the bench file is renamed",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                _RAISE_COMMITTED,
+                "            for name in affected:\n"
+                "                self._follow_raised_cap(ctx, name, before[name],"
+                " after[name])\n" + _RAISE_COMMITTED,
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_order[{{layout}}]"),
+        "assert journal_at < rename_at < min(s.seq for s in writes)",
+    ),
+    Mutant(
+        "SETUP_RAISE_FAILED_AS_DONE",
+        "raise: a bench file write that fails before the rename is journaled done",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                '                ctx.set_outcome("failed", outcome)\n',
+                '                ctx.set_outcome("done", outcome)\n',
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_file_write_fails[{{layout}}]"),
+        'assert [op["status"] for op in ops] == ["failed"], ops',
+    ),
+    Mutant(
+        "SETUP_RAISE_OFF_UNREAD",
+        "raise: a cap switched off isn't read back",
+        None,
+        (
+            (
+                DRIVER,
+                '                if _bit(ctx.query("voltage.limit.state")) is not False:\n',
+                "                if False:\n",
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_switches_a_cap_off[{{layout}}]"),
+        'assert sent[off + 1] == "VOLTAGE:LIMIT:STATE?"  # its own read-back',
     ),
     Mutant(
         "COMMIT_POINT",
