@@ -519,9 +519,15 @@ class SupplyLimitsTools:
                     # It stopped before its next command: say what that left.
                     waiting = True
                     outcome["caps"][name] = "not read"
-                    notices.extend(
-                        self._lower_stopped(ctx, name, policy, sent, ceilings[name])
+                    deferred = self._lower_stopped(
+                        ctx, name, policy, sent, ceilings[name]
                     )
+                    # A skip just before this read-back already gave its reason.
+                    # Keep that reason and give the target on the deferred line.
+                    suffix = f". The target for {name} is {ceilings[name].volts:g} V"
+                    if notices and deferred and deferred[0].endswith(suffix):
+                        notices[-1] = notices[-1].removesuffix(suffix)
+                    notices.extend(deferred)
                     continue
                 except (ToolError, ContractViolation) as e:
                     # Read to its end: the next channel's cap still goes in, and

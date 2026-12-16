@@ -3,10 +3,16 @@
 import pytest
 
 from beamfind.config import load_bench
+from beamfind.workers import SequenceContext
 from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_targets import VALUES, pending, reclaim, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
-from tests.instruments.test_supply_limits_raise import with_a_turn_off_waiting
+from tests.instruments.test_supply_limits_raise import (
+    raise_to,
+    stop_after_command,
+    with_a_turn_off_waiting,
+)
+from tests.test_server import text
 
 pytestmark = pytest.mark.anyio
 bench = lowers.bench
@@ -60,6 +66,96 @@ async def test_verbatim(bench, session, mode):
     assert line in standing, [n for n in standing if "The target for CH1" in n]
     assert line in shown
     assert targets(standing) == ["3 V"] and not final
+
+
+@pytest.mark.parametrize("check", ["result", "standing", "recorded", "verified"])
+async def test_live_result(bench, session, check):
+    async with bench() as (app, sim, _, client):
+        sim.panel_enable("CH1", True)
+        sim.panel_press_output()
+        assert sim.live() == {"CH1"}
+        result, off, _ = await stop_after_command(
+            app,
+            sim,
+            session,
+            "supply_output_off",
+            "output.state?",
+            2,
+            lambda: lower(client, {"CH1": {"volts": 3}}),
+        )
+        assert not result.is_error and not off.is_error and not sim.master
+        verified = await supply_notices(client)
+        [op] = app.journal.operations()
+        recorded = op["outcome_detail"]["notices"]
+        read = await client.call_tool("supply_status", {})
+        assert read.structured_content["channels"]["CH1"]["live"] == "off"
+        standing = await supply_notices(client)
+        result_lines = result.structured_content["notices"]
+    assert targets(standing) == ["3 V"]
+    if check in ("result", "recorded"):
+        lines = result_lines if check == "result" else recorded
+        assert targets(lines) == ["3 V"], lines
+        assert any("CH1 is on:" in n for n in lines)
+        assert any(
+            "a turn-off was waiting" in n and n.endswith(". The target for CH1 is 3 V")
+            for n in lines
+        )
+    else:
+        lines = verified if check == "verified" else standing
+        assert not [n for n in lines if n.startswith("CH1 is on:")]
+        assert targets(lines) == ["3 V"]
+
+
+@pytest.mark.parametrize("mode", ["NONE", "PARALLEL"])
+async def test_a_changed_mode_retires_the_old_reason(bench, session, mode):
+    async with pending(bench, session, "write-skip") as (_, sim, _, client):
+        before = await supply_notices(client)
+        [series] = [n for n in before if "CH1's cap" in n and "Series" in n]
+        sim.panel_combine(mode)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        assert status.structured_content["combine"] == mode
+        lines = await supply_notices(client)
+        assert targets(lines) == ["3 V"]
+        assert series not in lines
+
+
+async def test_panel_off_withdraws_only_the_corresponding_live_reason(bench):
+    async with bench() as (_, sim, _, client):
+        for name in ("CH1", "CH2"):
+            sim.panel_enable(name, True)
+        sim.panel_press_output()
+        assert sim.live() == {"CH1", "CH2"}
+        result = await lower(client, {"CH1": {"volts": 3}, "CH2": {"volts": 5}})
+        assert not result.is_error, text(result)
+        before = await supply_notices(client)
+        assert all(
+            any(n.startswith(f"{name} is on:") for n in before)
+            for name in ("CH1", "CH2")
+        )
+        sim.panel_enable("CH1", False)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error and sim.live() == {"CH2"}
+        lines = await supply_notices(client)
+        assert targets(lines) == ["3 V"] and targets(lines, "CH2") == ["5 V"]
+        assert any(n.startswith("CH2 is on:") for n in lines)
+        assert not any(n.startswith("CH1 is on:") for n in lines)
+
+
+async def test_off_keeps_over_limit_warning_without_live_advice(bench):
+    async with bench() as (_, sim, _, client):
+        sim.panel_enable("CH1", True)
+        sim.panel_press_output()
+        sim.panel_set("CH1", amps=1.2)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert any("while it is on" in n for n in await supply_notices(client))
+        off = await client.call_tool("supply_output_off", {})
+        assert not off.is_error and not sim.master
+        [line] = [
+            n for n in await supply_notices(client) if "CH1's setpoint, 1.2 A" in n
+        ]
+        assert "while it is on" not in line and "supply_set_live" not in line
+        assert "supply_configure" in line
 
 
 @pytest.mark.parametrize("limit,want", [*VALUES, (3, None)])
@@ -172,3 +268,48 @@ async def test_first_write_retains_the_original_local_target(bench, session):
         lines = await supply_notices(client)
         assert targets(lines) == ["3 V"]
         assert original in lines
+
+
+@pytest.mark.parametrize("change", ["raise", "enable"])
+async def test_late_live_check_retires_after_a_verified_stop(
+    bench, monkeypatch, change
+):
+    async with bench(volts=3) as (app, sim, _, client):
+
+        def turn_on_at_panel():
+            sim.panel_enable("CH1", True)
+            sim.panel_press_output()
+
+        if change == "raise":
+            sim.panel_set_vlimit("CH1", 6, True)
+            commit = app.commit_bench
+
+            def after_commit(*args):
+                written = commit(*args)
+                turn_on_at_panel()
+                return written
+
+            monkeypatch.setattr(app, "commit_bench", after_commit)
+            result = await raise_to(app, client, {"CH1": {"volts": 4}})
+            expected = "4 V"
+        else:
+            sim.panel_set_vlimit("CH1", 6, False)
+            send = SequenceContext.send
+
+            def after_value(ctx, entry, args=None):
+                send(ctx, entry, args)
+                if entry == "voltage.limit":
+                    turn_on_at_panel()
+
+            monkeypatch.setattr(SequenceContext, "send", after_value)
+            result = await lower(client, {"CH1": {"volts": 2}})
+            expected = "2 V"
+        assert not result.is_error and sim.live() == {"CH1"}, text(result)
+        before = await supply_notices(client)
+        [live] = [n for n in before if "reads on" in n]
+        assert targets(before) == [expected]
+        stopped = await client.call_tool("bench_safe", {})
+        assert not stopped.is_error and not sim.master
+        after = await supply_notices(client)
+        assert targets(after) == [expected]
+        assert live not in after

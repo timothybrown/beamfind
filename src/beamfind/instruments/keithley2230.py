@@ -1046,6 +1046,14 @@ def _simulator(
     )
 
 
+class _CapEnableRefused(ToolError):
+    """The last output reading prevented enabling a cap."""
+
+    def __init__(self, live: OutputState, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.live = live
+
+
 class Keithley2230(SupplyLimitsTools, Driver):
     """The Keithley 2220 and 2230 supplies. See the module docstring."""
 
@@ -1130,6 +1138,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # The standing notices about conditions, by key, so each can be withdrawn
         # when its condition clears (``_condition``).
         self._conditions: dict[str, str] = {}
+        # Conditions that depend on an output verdict or a combine mode.
+        self._skip_output: dict[str, OutputState] = {}
+        self._skip_mode: dict[str, str] = {}
+        self._off_advice: dict[str, str] = {}
         # A validated edit may reach disk even if the running driver refuses
         # the swap. Only the target notice uses this copy, never installation.
         self._unfinished_unit: UnitConfig | None = None
@@ -1948,11 +1960,27 @@ class Keithley2230(SupplyLimitsTools, Driver):
         )
         self._note_setup_for_lower(ctx, text)
 
-    def _condition(self, ctx: SequenceContext, key: str, text: str) -> None:
+    def _condition(
+        self,
+        ctx: SequenceContext,
+        key: str,
+        text: str,
+        *,
+        output: OutputState | None = None,
+        mode: str | None = None,
+    ) -> None:
         """A notice about a condition, standing until ``_clear(key)``; a new text for
         the same key replaces the old. The list is replaced, never changed."""
         old = self._conditions.get(key)
         self._conditions[key] = text
+        if output is None:
+            self._skip_output.pop(key, None)
+        else:
+            self._skip_output[key] = output
+        if mode is None:
+            self._skip_mode.pop(key, None)
+        else:
+            self._skip_mode[key] = mode
 
         def edit(notices: list[str]) -> list[str]:
             if old is not None and old != text and old in notices:
@@ -1971,6 +1999,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """Withdraw the condition notice ``key``, if it stands: its condition cleared."""
         old = self._conditions.pop(key, None)
         if old is not None:
+            self._skip_output.pop(key, None)
+            self._skip_mode.pop(key, None)
             ctx.edit_notices(lambda notices: [n for n in notices if n != old])
 
     def _clear_cap_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
@@ -1986,6 +2016,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 self._clear(ctx, f"cap-skipped:{name}")
                 self._clear(ctx, f"cap-kept:{name}")
                 continue
+            # Output and mode evidence can retire a skip reason even when
+            # no cap was read. Neither can discharge the target itself.
+            skipped = f"cap-skipped:{name}"
+            output = self._skip_output.get(skipped)
+            mode = self._skip_mode.get(skipped)
+            if output is not None and channel["live"] not in ("unknown", output):
+                self._clear(ctx, skipped)
+            if (
+                mode is not None
+                and snap["combine"] != mode
+                and (snap["combine"] == "NONE" or snap["combine"] in PAIRED_MODES)
+            ):
+                self._clear(ctx, skipped)
             cap, cap_on = channel["vlimit"], channel["vlimit_on"]
             if cap is None or cap_on is None:
                 continue
@@ -2032,7 +2075,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 value = channel[f"{quantity}_set"]
                 key = f"above-limit:{name}:{quantity}"
                 if value is None:
+                    if channel["live"] == "off" and key in self._off_advice:
+                        self._condition(ctx, key, self._off_advice.pop(key))
                     continue
+                self._off_advice.pop(key, None)
                 if value <= most:
                     self._clear(ctx, key)
                     continue
@@ -2041,16 +2087,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     f"{name}'s setpoint, {value:g} {symbol}, is above its {bound},"
                     f" {most:g} {symbol}"
                 )
+                off_advice = (
+                    f"{said}: {unit}_output_on refuses {name} until it is lowered"
+                    f" ({unit}_configure)"
+                )
                 if channel["live"] == "on":
+                    self._off_advice[key] = off_advice
                     said += (
                         f", while it is on: lower it ({unit}_set_live) or turn it"
                         f" off ({unit}_output_off)"
                     )
                 else:
-                    said += (
-                        f": {unit}_output_on refuses {name} until it is lowered"
-                        f" ({unit}_configure)"
-                    )
+                    said = off_advice
                 self._condition(ctx, key, said)
 
     # Hooks the worker calls
@@ -2319,13 +2367,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f"{name}'s cap wasn't installed{when}"
                 f" ({self._combine_read_text(ctx, self._combine_reply)}, not NONE"
                 f" (independent)); {later}",
+                mode=self._combine or "",
             )
             return
         if channel["live"] == "on":
-            self._condition(ctx, skipped, live_text)
+            self._condition(ctx, skipped, live_text, output="on")
             return
         if channel["live"] != "off":
-            self._condition(ctx, skipped, unknown_text)
+            self._condition(ctx, skipped, unknown_text, output="unknown")
             return
         if cap is None or cap_on is None:
             self._condition(
@@ -2344,14 +2393,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
         master = _bit(ctx.query("output.state"))
         live = self._channel_live(ctx, master)
         if live != "off":
-            self._condition(ctx, skipped, live_text if live == "on" else unknown_text)
+            self._condition(
+                ctx, skipped, live_text if live == "on" else unknown_text, output=live
+            )
             return
         try:
             lowered = self._write_cap_read_setpoint(
                 ctx, name, channel, limit, master, bench
             )
         except ToolError as e:
-            self._condition(ctx, skipped, e.what)
+            self._condition(
+                ctx,
+                skipped,
+                e.what,
+                output=e.live if isinstance(e, _CapEnableRefused) else None,
+            )
             return None
         self._clear(ctx, skipped)
         self._notice(
@@ -2492,7 +2548,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         master = _bit(ctx.query("output.state"))
         live = self._channel_live(ctx, master)
         if live != "off":
-            raise ToolError(
+            raise _CapEnableRefused(
+                live,
                 f"{name}'s cap wasn't enabled because the channel reads {live}",
                 unit=self.unit.name,
                 command="VOLTAGE:LIMIT:STATE",
@@ -2688,9 +2745,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
         skipped, kept = f"cap-skipped:{name}", f"cap-kept:{name}"
 
         def left(
-            why: str, cap: float | None, cap_on: bool | None
+            why: str,
+            cap: float | None,
+            cap_on: bool | None,
+            output: OutputState | None = None,
         ) -> tuple[str, str, str | None]:
-            notice = self._left_cap_notice(ctx, name, why, cap, cap_on, old, new)
+            notice = self._left_cap_notice(
+                ctx, name, why, cap, cap_on, old, new, output=output
+            )
             unread = cap is None or cap_on is None
             return "left", notice, (why if unread else None)
 
@@ -2701,7 +2763,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return left(e.what, None, None)
         cap, cap_on = reading["vlimit"], reading["on"]
         if problems := self._raise_problems(ctx, {name: reading}):
-            return left("; ".join(problems), cap, cap_on)
+            verdict = reading["verdict"]
+            return left(
+                "; ".join(problems), cap, cap_on, verdict if verdict != "off" else None
+            )
         move = self._raised_cap_move(name, cap, cap_on, old, new)
         if move == "left":
             # Nothing binds; the next connection or output_on installs a kept cap.
@@ -2731,7 +2796,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._select(ctx, name)
             master = _bit(ctx.query("output.state"))
             if (live := self._channel_live(ctx, master)) != "off":
-                return left(f"{name} reads {live} on {self._name(ctx)}", cap, cap_on)
+                return left(
+                    f"{name} reads {live} on {self._name(ctx)}", cap, cap_on, live
+                )
         except ToolError as e:
             return left(e.what, cap, cap_on)
         lowered = None
@@ -2758,7 +2825,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         except ToolError as e:
             notice = f"{unconfirmed}: {e.what}"
             if keeps:
-                self._condition(ctx, skipped, notice)
+                self._condition(
+                    ctx,
+                    skipped,
+                    notice,
+                    output=e.live if isinstance(e, _CapEnableRefused) else None,
+                )
             else:
                 self._notice(ctx, notice)
             return "unconfirmed", notice, None
@@ -2788,13 +2860,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
         cap_on: bool | None,
         old: ChannelPolicy,
         new: ChannelPolicy,
+        *,
+        output: OutputState | None = None,
     ) -> str:
         """The notice of a cap a raise's follow left, with the step from the
         reading given, and the standing condition if the bench file manages it."""
         step = self._raised_cap_step(name, cap, cap_on, old, new)
         notice = f"{name}'s cap wasn't moved: {why}; {step}"
         if new["supply_volts_cap"] is True:
-            self._condition(ctx, f"cap-skipped:{name}", notice)
+            self._condition(ctx, f"cap-skipped:{name}", notice, output=output)
         return notice
 
     def snapshot(self, ctx: SequenceContext) -> dict:

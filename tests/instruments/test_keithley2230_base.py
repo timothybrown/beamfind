@@ -3434,7 +3434,8 @@ async def test_condition_notices_are_withdrawn_when_they_clear(make_rig):
     await rig.call("status")
     assert kept not in rig.state.notices
     await rig.call("output_off", {})
-    assert live in rig.state.notices  # off, but its cap still isn't installed
+    assert live not in rig.state.notices  # off, but its cap still isn't installed
+    assert any(n.endswith(". The target for CH1 is 12 V") for n in rig.state.notices)
     await replug(rig)
     assert live not in rig.state.notices
     assert "CH1 cap 30.1 V (off) → 12.0 V (on)" in rig.state.notices
