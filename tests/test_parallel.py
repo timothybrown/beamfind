@@ -1,5 +1,6 @@
 """Regression tests for how the suite distributes work."""
 
+import os
 import subprocess
 import sys
 from collections import Counter
@@ -29,6 +30,7 @@ def test_parallel_repeats_every_requested_item(tmp_path):
                 "tests/catalog/test_index.py",
             ],
             cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "PYTEST_ADDOPTS": ""},
             check=False,
             capture_output=True,
             text=True,
