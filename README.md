@@ -143,7 +143,8 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 
 - **`bench_safe` turns every output on the bench off at once, without asking.** It jumps every queue, goes past any lease, reaches a unit that's stuck (clearing it first), and ends every arming grant. Calls made before it are refused at their point of no return. On the lab machine, `beamfind safe` does the same.
 - **`supply_output_off` never asks** and jumps the queue. If another session holds the unit, it is refused like any write, and the refusal says that `bench_safe` still turns every output off.
-- **Off is verified,** by each channel's own state and its settled voltage (below 0.1 V). Current isn't used to decide: a channel with nothing connected draws none even while it's on.
+- **In series or parallel, naming CH1 or CH2 turns off the whole supply**, including CH3 on a 2230. The bench-tested 2230 ignored CH2 selection, and bench checks haven't established that disabling CH1 stops the pair. Beamfind uses the master switch. Naming only CH3 still stops just CH3.
+- **Off is verified** by state and settled voltage (below 0.1 V). If a channel can't be selected, Beamfind needs the master to read off and the voltage to be below that threshold. In series or parallel it reads voltages together because CH2 doesn't answer separately on the bench-tested 2230. Current isn't used to decide: a channel with nothing connected draws none even while it's on.
 - **Unknown is never reported as off.** Every output is reported as off, on or unknown, with the readings behind it. A state that wasn't confirmed is unknown.
 
 ### Sharing the bench: leases and the front panel
@@ -467,7 +468,7 @@ With the example bench file there are 21 tools.
 | `supply_limits_lower` | CONFIGURE | Tighten bench limits or request a voltage cap |
 | `supply_limits_raise` | ENERGIZE, marked | Raise or remove bench limits or drop a managed cap, with approval on every call |
 | `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off |
-| `supply_output_off` | CONFIGURE | Turn the master (every channel) or named channels off, and verify it |
+| `supply_output_off` | CONFIGURE | Turn off and verify named channels, or the whole supply if no list is given or a series or parallel pair is targeted |
 | `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints and a proposed timer |
 | `supply_output_on` | ENERGIZE, marked | Turn channels on, each with its dead-man timer armed (or, approved in the prompt, none) |
 | `supply_set_live` | ENERGIZE, marked | Change a live channel's voltage setpoint or current limit, and its timer |

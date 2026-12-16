@@ -347,7 +347,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " without error, like voltage: neither combined-reads run sent it. The sim"
         " also assumes the observed readings behave the same with outputs on (both"
         " runs had them off), that entering a paired mode moves a CH2 selection to"
-        " CH1, and that CH3 remains selectable. Not yet settled on the bench."
+        " CH1, and that CH3 remains selectable. In Series and Parallel the sim"
+        " lets CH2 stay live when CH1 alone is disabled. OUTPUT OFF stops every"
+        " channel and preserves the enables. Not yet settled on the bench."
+        " Bench check: with safe loads and a short timer in each mode, measure"
+        " both outputs after disabling CH1 alone and again after OUTPUT OFF."
     ),
     (
         "Leaving combined mode at the panel: on any transition to NONE, the sim"

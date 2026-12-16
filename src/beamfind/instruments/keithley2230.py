@@ -3435,8 +3435,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
     # Turning off
 
     def _turn_off(self, ctx: SequenceContext, channels: list[str] | None) -> SafeReport:
-        """make_safe and output_off (brief steps 1 to 6): the master off (None), or
-        each channel's two controls off; after SETTLE_S, each channel's verdict.
+        """Turn the master off for a whole-unit or paired stop. Otherwise turn
+        both controls off on each named channel. Verify after SETTLE_S.
         Framed as a turn-off (``_turning_off``): a takeover at its remote proof
         doesn't stop it (backlog 4)."""
         snap = None
@@ -3447,6 +3447,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 snap["selected"] = self._found_selection
                 snap["combine"] = self._combine
                 not_turned_off: dict[str, str] = {}
+                paired_stop = (
+                    channels is not None
+                    and self._combine in PAIRED_MODES
+                    and not COMBINED_CHANNELS.isdisjoint(channels)
+                )
+                if paired_stop:
+                    channels = None
                 self._forget_live(
                     self.layout.channels if channels is None else channels
                 )
@@ -3469,6 +3476,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         ctx.send("output.enable", {"enable": 0})
                 self.sleep(SETTLE_S)
                 outputs, details = self._off_check(ctx, snap, not_turned_off)
+                if paired_stop:
+                    result = (
+                        "turned off the whole unit"
+                        if ctx.unit.off_verified
+                        else "could not verify the whole unit off"
+                    )
+                    ctx.note(
+                        f"In {self._combine} mode CH1 and CH2 form one output."
+                        " Turning off CH1 alone may leave CH2 on, so Beamfind"
+                        f" sent OUTPUT OFF and {result}."
+                    )
                 report = SafeReport(
                     unit=self.unit.name, outputs=outputs, details=details, errors=found
                 )
@@ -5160,9 +5178,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     @tool(name="output_off", title="Turn supply outputs off", effect=Effect.CONFIGURE)
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
-        """Turn supply outputs off and verify it: with no channels, the master output
-        (every channel); with a list, just those channels. Never asks; jumps the
-        queue. Reports each channel as off, on or unknown, with its readings."""
+        """Turn off the named channels, or every channel if no list is given.
+        In series or parallel, naming CH1 or CH2 turns off the whole unit,
+        including CH3 if present. Never asks and jumps the queue. Reports each
+        channel as off, on or unknown, with its readings."""
         channels = None if args.channels is None else list(args.channels)
         skipped: list[str] = []
         if channels is not None:

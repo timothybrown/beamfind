@@ -2982,6 +2982,123 @@ pair_targets = pytest.mark.parametrize(
 
 
 @layouts
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pair_targets
+async def test_named_paired_stop_uses_the_master(
+    make_rig, unit_config, layout, mode, targets
+):
+    # The bench hasn't shown that disabling CH1 stops CH2. Start with every
+    # channel live, including the independent CH3 on a 2230.
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, *layout.channels)
+    rig.sim.panel_combine(mode)
+    assert rig.sim.live() == set(layout.channels)
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {"channels": targets})
+    sent = rig.sent_since(mark)
+    assert not rig.sim.master and not rig.sim.live()
+    assert all(ch.enabled for ch in rig.sim.channels.values())
+    assert [
+        m for m in sent if is_write(m) and not m.startswith("INSTRUMENT:SELECT ")
+    ] == ["SYSTEM:REMOTE", "*CLS", "OUTPUT OFF", "SYSTEM:LOCAL"]
+    off = sent.index("OUTPUT OFF")
+    assert sent[off + 1 : off + 3] == ["OUTPUT?", "MEASURE:VOLTAGE? ALL"]
+    assert "MEASURE:VOLTAGE? CH2" not in sent
+    assert "MEASURE:CURRENT? CH2" not in sent
+    assert report.outputs == dict.fromkeys(layout.channels, "off")
+    assert rig.state.off_verified
+    assert rig.state.snapshot["master"] is False
+    for name in layout.channels:
+        channel = rig.state.snapshot["channels"][name]
+        assert channel["live"] == "off" and channel["volts"] == 0
+    assert any(
+        mode in note
+        and "CH1 and CH2" in note
+        and "OUTPUT OFF" in note
+        and "turned off the whole unit" in note
+        for note in report.notes
+    ), report.notes
+
+
+@layouts
+@pytest.mark.parametrize("query", ["OUTPUT?", "MEASURE:VOLTAGE? ALL"])
+async def test_named_paired_stop_garbled_readback(make_rig, unit_config, layout, query):
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, *layout.channels)
+    rig.sim.panel_combine("SERIES")
+    rig.sim.garble_next(query)
+    report = await rig.call("output_off", {"channels": ["CH2"]})
+    assert not rig.sim.live()
+    assert report.outputs == dict.fromkeys(layout.channels, "unknown")
+    assert any("could not verify" in note for note in report.notes)
+    assert not any("turned off the whole unit" in note for note in report.notes)
+    assert not rig.state.off_verified
+    assert all(c["live"] == "unknown" for c in rig.state.snapshot["channels"].values())
+    assert any("bench_safe" in note for note in report.notes)
+
+
+async def test_named_paired_stop_lost_readback(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH1", "CH2", "CH3")
+    rig.sim.panel_combine("PARALLEL")
+    rig.sim.ignore_next("MEASURE:VOLTAGE? ALL")
+    with pytest.raises(AmbiguousIO):
+        await rig.call("output_off", {"channels": ["CH2"]})
+    assert not rig.sim.live()
+    assert rig.sim.received[-1] == "MEASURE:VOLTAGE? ALL"
+    assert rig.state.health is Health.QUARANTINED and not rig.sim.clear_log
+    assert not rig.state.off_verified
+    assert all(c["live"] == "unknown" for c in rig.state.snapshot["channels"].values())
+
+
+async def test_named_paired_stop_ignored_by_the_supply(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH1", "CH2", "CH3")
+    rig.sim.panel_combine("PARALLEL")
+    rig.sim.ignore_next("OUTPUT OFF")
+    report = await rig.call("output_off", {"channels": ["CH1"]})
+    assert rig.sim.live() == {"CH1", "CH2", "CH3"}
+    assert report.outputs == {"CH1": "on", "CH2": "unknown", "CH3": "on"}
+    assert any("could not verify" in note for note in report.notes)
+    assert not rig.state.off_verified
+    assert any("bench_safe" in note for note in report.notes)
+
+
+@pytest.mark.parametrize(
+    ("volts", "expected"),
+    [
+        ("0.1, 0.1, 0", {"CH1": "unknown", "CH2": "unknown", "CH3": "off"}),
+        ("0, 0, nan", {"CH1": "off", "CH2": "off", "CH3": "unknown"}),
+    ],
+)
+async def test_named_paired_stop_checks_each_voltage(
+    make_rig, monkeypatch, volts, expected
+):
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH1", "CH2", "CH3")
+    rig.sim.panel_combine("SERIES")
+    rig.sim.garble_next("INSTRUMENT:SELECT?")
+    reading = rig.sim._reading
+
+    def read(call, quantity, paired_measure=False):
+        if quantity == "volts" and call.args == ("ALL",):
+            return volts
+        return reading(call, quantity, paired_measure)
+
+    monkeypatch.setattr(rig.sim, "_reading", read)
+    report = await rig.call("output_off", {"channels": ["CH3", "CH2"]})
+    assert not rig.sim.live()
+    assert all(ch.enabled for ch in rig.sim.channels.values())
+    assert report.outputs == expected
+    assert not rig.state.off_verified
+
+
+@layouts
 @pytest.mark.parametrize("mode", ["NONE", "TRACK"])
 @pair_targets
 async def test_unpaired_stop_keeps_the_wire_and_result(
