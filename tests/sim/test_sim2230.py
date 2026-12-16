@@ -21,6 +21,7 @@ import re
 import signal
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -1790,6 +1791,33 @@ def test_kill_after_writes_the_state_then_kills(tmp_path, monkeypatch):
     assert kills == []
     sim.handle(b"OUTPUT ON\n")
     assert kills == [(os.getpid(), signal.SIGKILL, ["SYSTEM:REMOTE", "OUTPUT ON"])]
+
+
+def test_kill_after_excludes_a_concurrent_readback(tmp_path, monkeypatch):
+    state = tmp_path / "sim.json"
+    sim = Sim2230(state_file=state, kill_after="OUTPUT ON")
+    at_crash = []
+
+    def try_readback():
+        # A different thread must try the reentrant lock. If blocked it would
+        # die with the process, so never wait for the simulated crash to return.
+        if sim._lock.acquire(blocking=False):
+            try:
+                sim.handle(b"OUTPUT?\n")
+            finally:
+                sim._lock.release()
+
+    def kill(pid, sig):
+        # Pause just before delivery, giving the reader the entire gap between
+        # releasing the lock and sending SIGKILL if there is one.
+        with ThreadPoolExecutor(max_workers=1) as reader:
+            reader.submit(try_readback).result()
+        at_crash.append(json.loads(state.read_text())["received"])
+
+    monkeypatch.setattr(keithley2230.os, "kill", kill)
+    sim.handle(b"SYSTEM:REMOTE\n")
+    sim.handle(b"OUTPUT ON\n")
+    assert at_crash == [["SYSTEM:REMOTE", "OUTPUT ON"]]
 
 
 # --- Power and persistence ---------------------------------------------------------
