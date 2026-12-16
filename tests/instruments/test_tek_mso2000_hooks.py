@@ -1542,3 +1542,10 @@ async def test_stray_control_in_learn_string_refuses_first_change(tmp_path):
         with pytest.raises(ToolError, match="SET"):
             await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         assert r.sent == ["SET?"] and r.kept == 0
+
+
+async def test_probe_refusal_names_the_detected_probe(tmp_path):
+    async with rig(tmp_path) as r:
+        r.sim.channels["CH1"].probe_type = "TPP0101"
+        with pytest.raises(ToolError, match="TPP0101"):
+            await r.call("channel_set", "CH1", ChannelChange(probe_ratio=10))

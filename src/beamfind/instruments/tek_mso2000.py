@@ -810,20 +810,7 @@ class TekMSO2000Family(ScopeDriver):
                 unit=self.unit.name,
             )
         if change.probe_ratio is not None:
-            probe = self._probe_type(ctx, ch)
-            if probe is None:
-                raise ToolError(
-                    f"couldn't read {ch}'s probe type, so its probe ratio wasn't set;"
-                    f" {unchanged(ctx)}",
-                    unit=self.unit.name,
-                    command=f"CH{self._channel(ctx, ch)}:PRObe:ID:TYPE?",
-                )
-            if probe != NO_PROBE:
-                raise ToolError(
-                    f"{ch}'s probe sets its own ratio; only with no probe detected can"
-                    " it be set",
-                    unit=self.unit.name,
-                )
+            self.require_probe_ratio(ctx, ch)
         # The probe first: the scale and offset are at the probe tip.
         if change.probe_ratio is not None:
             ctx.send("channel.gain", {"x": n, "gain": 1.0 / change.probe_ratio})
@@ -840,6 +827,22 @@ class TekMSO2000Family(ScopeDriver):
         if change.enabled is not None:
             ctx.send("select", {"x": n, "state": "ON" if change.enabled else "OFF"})
         return self.channel_get(ctx, ch)
+
+    def require_probe_ratio(self, ctx: SequenceContext, ch: str) -> None:
+        probe = self._probe_type(ctx, ch)
+        if probe is None:
+            raise ToolError(
+                f"couldn't read {ch}'s probe type, so its probe ratio wasn't set. "
+                f"{unchanged(ctx)}",
+                unit=self.unit.name,
+                command=f"{ch}:PRObe:ID:TYPE?",
+            )
+        if probe != NO_PROBE:
+            raise ToolError(
+                f"{ch} reports {probe!r}. Beamfind assumes this probe sets its own"
+                f" ratio. {unchanged(ctx)}",
+                unit=self.unit.name,
+            )
 
     def probe_ratio_settable(self, ctx: SequenceContext, ch: str) -> bool:
         return self._probe_type(ctx, ch) == NO_PROBE
