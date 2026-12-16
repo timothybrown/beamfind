@@ -581,7 +581,7 @@ async def test_restore_keeps_the_record(bench):
         assert not sim.running
         assert sim.lock == "NON"
         assert out["running"] is False
-        assert any("record" in note for note in out["notes"]), out["notes"]
+        assert out["notes"] == [KEPT], out["notes"]
 
 
 async def test_restore_saves_current_first(bench):
@@ -760,9 +760,23 @@ async def test_a_labelled_setup_restores_an_offset_its_own_scale_allows(bench, o
 #   a waiting Single, stopped:   not known (a waiting Single reads running)
 #   not read, stopped:           not known
 #   any, running or not read:    not known, and the run state sent was stopped
-KEPT = "If a record was on screen, it was kept"
+# Each case's notes are compared whole, so a claim added beside the right one
+# fails too.
+KEPT = (
+    "If a record was on screen, it was kept: the scope read stopped before the"
+    " restore and after it, and the setup's run state was sent stopped (bench,"
+    " 2026-12-13)."
+)
 UNKNOWN = "whether the record on screen is the one from before isn't known"
-SENT_STOPPED = "the restore, which sends it stopped"
+RUNNING_BEFORE = (
+    "scope read running before the restore (a Single waiting for its trigger"
+    f" reads running too), so {UNKNOWN}."
+)
+UNREAD_BEFORE = f"scope's run state wasn't read before the restore, so {UNKNOWN}."
+UNREAD_AFTER = (
+    "scope's run state wasn't read after the restore, which sends it stopped,"
+    f" so {UNKNOWN}."
+)
 
 
 async def test_the_description_promises_no_record_kept(bench):
@@ -785,9 +799,7 @@ async def test_a_restore_claims_no_record_on_a_scope_that_has_none(bench):
         assert sim.record is None and sim.numacq == 0
         out = await restored(client, target)
         assert sim.record is None
-        notes = " ".join(out["notes"])
-        assert "record on screen was kept" not in notes, notes
-        assert KEPT in notes, notes
+        assert out["notes"] == [KEPT], out["notes"]
 
 
 @pytest.mark.parametrize("before", ["stopped", "running", "single", "not read"])
@@ -816,16 +828,15 @@ async def test_the_record_is_said_kept_only_when_stopped_before(bench, before):
             tap.rewrite = garble
         out = await restored(client, setup_id)
         assert out["running"] is False
-        notes = " ".join(out["notes"])
+        expected = {
+            "stopped": KEPT,
+            "running": RUNNING_BEFORE,
+            "single": RUNNING_BEFORE,
+            "not read": UNREAD_BEFORE,
+        }[before]
+        assert out["notes"] == [expected], out["notes"]
         if before == "stopped":
-            assert KEPT in notes, notes
-            assert UNKNOWN not in notes, notes
             assert sim.record is record
-        else:
-            assert KEPT not in notes, notes
-            assert UNKNOWN in notes, notes
-            said = "wasn't read before" if before == "not read" else "running before"
-            assert said in notes, notes
 
 
 async def test_the_record_isnt_said_kept_when_unread_after(bench):
@@ -844,10 +855,7 @@ async def test_the_record_isnt_said_kept_when_unread_after(bench):
         tap.rewrite = garble
         out = await restored(client, setup_id)
         assert out["running"] is None
-        (note,) = out["notes"]
-        assert KEPT not in note and UNKNOWN in note, note
-        assert note.startswith("scope's run state wasn't read after"), note
-        assert SENT_STOPPED in note, note
+        assert out["notes"] == [UNREAD_AFTER], out["notes"]
 
 
 def writes(sent: list[str]) -> list[str]:
