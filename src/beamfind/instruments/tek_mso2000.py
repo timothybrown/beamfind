@@ -1500,8 +1500,11 @@ class TekMSO2000Family(ScopeDriver):
         header's full path by Tek's rule (a header without a leading colon
         continues the previous one's path; ``*RST``, only first, has none); and
         refuses the whole restore, naming the header, for any path a v1.56 ``SET?``
-        doesn't hold, any ``?``, a value that isn't a list of numbers, words and
-        quoted strings, or text that isn't printable ASCII. A leading ``:SET`` is
+        doesn't hold, a ``?`` outside a double-quoted string (one inside is a
+        label's, as the scope writes it: ``:CH1:LAB "Vout?"``), a value that isn't
+        a list of numbers, words and quoted strings, a single-quoted string
+        holding a ``?`` or ``"`` (the scope never writes one), or text that isn't
+        printable ASCII. A leading ``:SET`` is
         removed (the scope refuses it whole, bench). The pinned values are set in
         place, whichever spelling holds them: the run state stopped
         (``:ACQ:STATE 0``, so the record on screen stays, bench), the panel
@@ -1654,6 +1657,8 @@ _UNIT = re.compile(r"( *)([^ ]+)(?:( +)(.*?))?( *)", re.DOTALL)
 # separated by commas.
 _ITEM = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|[A-Za-z0-9_.+\-]+")
 _VALUE = re.compile(rf"(?:{_ITEM.pattern})(?: *, *(?:{_ITEM.pattern}))*")
+# A quoted string of either kind, the single-quoted one captured.
+_QUOTED = re.compile(r"\"(?:[^\"]|\"\")*\"|('(?:[^']|'')*')")
 _LEADING_SET = re.compile(r":?SET +", re.IGNORECASE)
 
 
@@ -1695,6 +1700,13 @@ def _learn_units(text: str) -> list[str] | None:
     return units
 
 
+def _outside_double_quotes(value: str) -> str:
+    """``value`` without its double-quoted strings, the only kind the scope
+    writes (a label: ``:CH1:LAB "Vout?"``); a single-quoted one stays, as no
+    ``SET?`` reply holds it."""
+    return _QUOTED.sub(lambda m: m[1] or "", value)
+
+
 def _shown(header: str) -> str:
     return ascii(header)[1:-1]
 
@@ -1734,8 +1746,11 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
         name = _shown(header)
         if not all(" " <= char <= "~" for char in unit):
             return refuse(f"{name}'s setting holds a character that isn't printable")
-        if "?" in unit:
-            return refuse(f"{name} holds a ?, which would ask the scope a question")
+        if "?" in header or "?" in _outside_double_quotes(value or ""):
+            return refuse(
+                f"{name} holds a ? outside double quotes, which would ask the scope"
+                " a question"
+            )
         if _COMMON.fullmatch(header):
             if header.upper() != "*RST" or not first or value is not None:
                 return refuse(

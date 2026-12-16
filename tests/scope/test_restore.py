@@ -145,8 +145,56 @@ def test_labels_keep_their_text():
     # double quote inside single quotes, which would leave it open, are refused
     # here, so whatever passes is sent whole.
     refused("*RST;:ACQ:STATE 0;:CH1:LAB 'why?'", "?", ":CH1:LAB")
-    refused('*RST;:ACQ:STATE 0;:CH1:LAB "why?"', "?", ":CH1:LAB")
     refused("*RST;:ACQ:STATE 0;:CH1:LAB 'a\"b'", ":CH1:LAB")
+
+
+# The scope writes a label in double quotes (bench 2026-12-13: :CH1:LAB ""), so
+# an ordinary learn string can hold :CH1:LAB "Vout?". A ? there is the label's.
+QUESTION_LABELS = ['"Vout?"', '"?"', '"say ""hi?"" now"', "\"a'?'b\""]
+
+
+@pytest.mark.parametrize("label", QUESTION_LABELS)
+@pytest.mark.parametrize(
+    "header",
+    [":CH1:LAB", ":ch1:lab", ":CH1:SCA 1.0;LAB"],
+    ids=["short", "lower", "rel"],
+)
+def test_a_question_mark_inside_double_quotes_is_the_labels(header, label):
+    text = f'{RUNNING};{header} {label};:CH2:LAB "x?"'
+    assert body(text) == f'{body(RUNNING)};{header} {label};:CH2:LAB "x?"'
+
+
+@pytest.mark.parametrize(
+    ("unit", "named"),
+    [
+        (":CH1:SCA?", ":CH1:SCA?"),
+        (':CH1:LAB? "x"', ":CH1:LAB?"),
+        ("*IDN?", "*IDN?"),
+        (':CH1:LAB "x"?', ":CH1:LAB"),
+        (':CH1:LAB "x",?', ":CH1:LAB"),
+        (':CH1:LAB "x?";*IDN?', "*IDN?"),
+        (':CH1:LAB "x?";:CH2:SCA?', ":CH2:SCA?"),
+        (":CH1:LAB 'why?'", ":CH1:LAB"),
+        (":CH1:LAB '?'", ":CH1:LAB"),
+    ],
+)
+def test_a_question_mark_outside_double_quotes_is_refused(unit, named):
+    """Outside a double-quoted string a ? asks the scope a question, whatever
+    stands before it; the scope never writes single quotes, so a ? inside them
+    is refused too."""
+    problem = refused(f"{RUNNING};{unit}", named)
+    assert "?" in problem, problem
+
+
+@pytest.mark.parametrize("label", ["'a\"b'", "'1\" tip?'", "'\"?\"'"])
+def test_a_double_quote_inside_single_quotes_is_refused(label):
+    refused(f"{RUNNING};:CH1:LAB {label}", ":CH1:LAB")
+
+
+def test_a_quoted_question_mark_leaves_the_pins_as_they_were():
+    # Forced whatever it held; and the USB role must still read USBTMC.
+    assert body('*RST;:ACQ:STATE "?";:LOC "?"') == "*RST;:ACQ:STATE 0;:LOC NONE"
+    refused(f'{RUNNING};:USBD:CONF "?"', ":USBD:CONF", "USBTMC")
 
 
 @pytest.mark.parametrize(
@@ -553,3 +601,18 @@ async def test_setup_text_names_the_unprintable_header(bench):
         message = srv.text(result)
         assert ":HOR:SCA" in message, message
         assert "next" in message.lower() or "call again" in message, message
+
+
+async def test_a_label_holding_a_question_mark_is_restored(bench):
+    """The label goes out through the catalog's restore form and the transport as
+    the scope wrote it, and the simulator reads it back."""
+    async with bench() as (client, sim, tap, app, _clock):
+        text = store(app).get(await snapshot(client))[1] + ';:CH1:LAB "Vout?"'
+        setup_id = keep(app, text)
+        tap.received.clear()
+        out = await restored(client, setup_id)
+        (sent,) = [t for t in tap.received if t.startswith("*RST")]
+        assert sent.endswith(';:CH1:LAB "Vout?"'), sent
+        assert sim.channels["CH1"].label == "Vout?"
+        assert out["restored"]["id"] == setup_id
+        assert not any(e.kind == "not_modelled" for e in sim.log)
