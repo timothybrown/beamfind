@@ -624,3 +624,78 @@ async def test_live_gain_with_a_repeating_reciprocal(bench):
         tap.rewrite = lambda w: (lambda _: replies[w]) if w in replies else None
         result = await configure(client, channels={"CH1": {"offset_v": 1}})
         assert result["channels"]["CH1"]["offset_v"]["accepted"] == 1
+
+
+@pytest.mark.parametrize("tool", ["scope_configure", "scope_status"])
+@pytest.mark.parametrize(
+    "gain,scale,volts,reply",
+    [
+        (1, 0.5, 0.25, b"250.0000"),
+        (1, 0.5, 25, b"25.000000000000001"),
+        (0.1, 2, -10, b"-10.00001"),
+        (0.1, 2.5, -250, b"-251"),
+        # A valid decimal slightly over the limit mustn't be rendered again.
+        (1, 0.2, 1, b"1.00000001"),
+        # The exact gain places this scale on the lower band's boundary.
+        (0.00032, 625, 1, b"3126"),
+    ],
+)
+async def test_offset_outside_read_band(bench, tool, gain, scale, volts, reply):
+    async with bench() as (client, sim, tap, *_rest):
+        ch = sim.channels["CH1"]
+        ch.gain, ch.scale, ch.offset = gain, scale, volts
+
+        def rewrite(wire):
+            if wire == "CH1:OFFSet?" and (
+                tool == "scope_status"
+                or any(w.startswith("CH1:OFFSet ") for w in tap.received)
+            ):
+                return lambda _: reply + b"\n"
+
+        tap.rewrite = rewrite
+        if tool == "scope_configure":
+            result = await configure(
+                client, channels={"CH1": {"offset_v": volts, "enabled": True}}
+            )
+            channel = result["channels"]["CH1"]
+            assert channel["offset_v"] == {"requested": volts, "accepted": "not read"}
+            assert channel["enabled"]["accepted"] is True
+        else:
+            channel = (await read(client))["channels"]["CH1"]
+            assert channel["offset_v"] is None
+            assert channel["volts_per_div"] == scale
+            assert channel["probe_ratio"] == pytest.approx(1 / gain)
+            assert all(v is not None for k, v in channel.items() if k != "offset_v")
+
+
+async def test_offset_with_only_a_known_gain(bench):
+    async with bench() as (client, sim, tap, *_rest):
+        ch = sim.channels["CH1"]
+        ch.gain, ch.offset = 0.1, 251
+        tap.rewrite = lambda w: (lambda _: b"?\n") if w == "CH1:SCAle?" else None
+        channel = (await read(client))["channels"]["CH1"]
+        assert channel["volts_per_div"] is None and channel["probe_ratio"] == 10
+        assert channel["offset_v"] is None
+        ch.offset = 250
+        assert (await read(client))["channels"]["CH1"]["offset_v"] == 250
+        tap.rewrite = lambda w: (lambda _: b"?\n") if w == "CH1:PRObe:GAIN?" else None
+        channel = (await read(client))["channels"]["CH1"]
+        assert channel["probe_ratio"] is None and channel["offset_v"] == 250
+
+
+@pytest.mark.parametrize(
+    "wire,section,field",
+    [
+        ("HORizontal:DELay:TIMe?", "timebase", "delay_s"),
+        ("TRIGger:A:LEVel:CH1?", "trigger", "level_v"),
+    ],
+)
+async def test_lossy_reply_cannot_confirm_a_setting(bench, wire, section, field):
+    async with bench() as (client, sim, tap, *_rest):
+        sim.trigger_source = "CH1"
+        tap.rewrite = lambda w: (
+            (lambda _: b"0.25000000000000001\n") if w == wire else None
+        )
+        result = await configure(client, **{section: {field: 0.25}})
+        assert result[section][field]["accepted"] == "not read"
+        assert (await read(client))[section][field] is None

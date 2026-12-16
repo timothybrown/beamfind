@@ -67,6 +67,7 @@ import math
 import re
 from collections.abc import Mapping
 from decimal import Decimal
+from fractions import Fraction
 from typing import ClassVar, Literal, NoReturn
 
 import numpy as np
@@ -356,10 +357,9 @@ def _number(reply: str) -> float | None:
     return value
 
 
-def _comparison_number(reply: str) -> float | None:
-    """Keep the reply's decimal value for preset and range checks. A float
-    conversion that loses significant digits could turn a near miss into a
-    preset, or put a setting on the wrong side of a limit."""
+def _setting_number(reply: str) -> float | None:
+    """Only report a setting if its decimal value survives float conversion.
+    Lost digits can falsely confirm a request or move a reading into range."""
     value = _number(reply)
     if value and Decimal(reply) != Decimal(str(value)):
         return None
@@ -777,13 +777,22 @@ class TekMSO2000Family(ScopeDriver):
 
     def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
         n = self._channel(ctx, ch)
-        gain = _positive(_comparison_number(self._q(ctx, "channel.gain", n)))
+        gain = _positive(_setting_number(self._q(ctx, "channel.gain", n)))
+        enabled = _switch(self._q(ctx, "select", n))
+        scale = _positive(_setting_number(self._q(ctx, "channel.scale", n)))
+        offset = _setting_number(self._q(ctx, "channel.offset", n))
+        if gain is not None and offset is not None:
+            # Convert both tip readings to the scope input using the gain
+            # as read. Rounding either value again can change the band.
+            factor = Fraction(str(gain))
+            input_scale = None if scale is None else Fraction(str(scale)) * factor
+            limit = self.capabilities.offset_limit(input_scale)
+            if limit is None or abs(Fraction(str(offset))) * factor > limit:
+                offset = None
         return ChannelSettings(
-            enabled=_switch(self._q(ctx, "select", n)),
-            volts_per_div=_positive(
-                _comparison_number(self._q(ctx, "channel.scale", n))
-            ),
-            offset_v=_number(self._q(ctx, "channel.offset", n)),
+            enabled=enabled,
+            volts_per_div=scale,
+            offset_v=offset,
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
             probe_gain=gain,
             probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
@@ -795,7 +804,7 @@ class TekMSO2000Family(ScopeDriver):
         as a preset's label only when the number is exactly the preset's (20 MHz,
         or the model's full bandwidth), with no tolerance; any other frequency is
         reported as the number read if it retains its precision."""
-        value = _positive(_comparison_number(reply))
+        value = _positive(_setting_number(reply))
         if value is None:
             return None
         if value == TWENTY_MHZ:
@@ -882,13 +891,13 @@ class TekMSO2000Family(ScopeDriver):
         nominal = _NOMINAL_BY_ACTUAL.get(actual)
         if nominal not in row.record_lengths:
             nominal = actual = None
-        scale = _comparison_number(ctx.query("horizontal.scale"))
+        scale = _setting_number(ctx.query("horizontal.scale"))
         low, high = row.seconds_per_div
         return Timebase(
             seconds_per_div=scale
             if scale is not None and low <= scale <= high
             else None,
-            delay_s=_number(ctx.query("horizontal.delay")),
+            delay_s=_setting_number(ctx.query("horizontal.delay")),
             delay_on=_switch(ctx.query("horizontal.delay_mode")),
             record_length_nominal=nominal,
             record_length_actual=actual,
@@ -959,8 +968,10 @@ class TekMSO2000Family(ScopeDriver):
             source = self._source(ctx, ctx.query("trigger.source"))
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
             if source is not None and source.startswith("CH"):
-                level = _number(ctx.query("trigger.level", {"x": int(source[2:])}))
-        holdoff = _comparison_number(ctx.query("trigger.holdoff"))
+                level = _setting_number(
+                    ctx.query("trigger.level", {"x": int(source[2:])})
+                )
+        holdoff = _setting_number(ctx.query("trigger.holdoff"))
         return TriggerSettings(
             type=kind,
             mode=_word(ctx.query("trigger.mode"), _TRIGGER_MODES),

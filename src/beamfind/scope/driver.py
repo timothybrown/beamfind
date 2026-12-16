@@ -84,6 +84,7 @@ from abc import ABCMeta, abstractmethod
 from annotationlib import Format
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 from types import FunctionType, MappingProxyType
 from typing import ClassVar, Literal, get_args
 
@@ -357,6 +358,18 @@ class ScopeCapabilities:
             raise ValueError(
                 f"bw_limits must be a tuple of distinct words, not {limits!r}"
             )
+
+    def offset_limit(self, input_scale: Fraction | None) -> Fraction | None:
+        """Maximum absolute offset at the scope input for this V/div.
+        Without a scale only the largest limit can rule out an offset.
+        Compare the decimal boundaries exactly, including an upper endpoint
+        in its own band (Tek Prog 2-102)."""
+        if input_scale is None:
+            return Fraction(str(max(limit for _, limit in self.offset_ranges)))
+        for top, limit in self.offset_ranges:
+            if math.isinf(top) or input_scale <= Fraction(str(top)):
+                return Fraction(str(limit))
+        return None
 
     def _check_offset_ranges(self) -> None:
         ranges = self.offset_ranges

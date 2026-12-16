@@ -114,7 +114,7 @@ def _settings(asked: dict, read) -> dict[str, Setting]:
     return {name: _setting(value, getattr(read, name)) for name, value in asked.items()}
 
 
-def _offset_limit(
+def _check_offset_limit(
     driver: ScopeDriver,
     ch: str,
     volts: Fraction,
@@ -123,25 +123,16 @@ def _offset_limit(
     *,
     rendered: bool,
 ) -> None:
-    """Compare at the scope input, where the family's ranges are specified
-    (Tek Prog 2-102). Before reading a missing scale only the largest limit
-    can rule out an offset."""
-    ranges = driver.capabilities.offset_ranges
-    if scale is None:
-        limit = max(limit for _, limit in ranges)
-    else:
-        for top, limit in ranges:
-            if math.isinf(top) or scale <= Fraction(str(top)) * ratio:
-                break
-        else:
-            raise ToolError(
-                f"no offset range for {ch} at {scale} V/div and {ratio}×",
-                unit=driver.unit.name,
-            )
-    if abs(volts) > Fraction(str(limit)) * ratio:
+    limit = driver.capabilities.offset_limit(None if scale is None else scale / ratio)
+    if limit is None:
+        raise ToolError(
+            f"no offset range for {ch} at {scale} V/div and {ratio}×",
+            unit=driver.unit.name,
+        )
+    if abs(volts) / ratio > limit:
         which = "rendered" if rendered else "requested"
         raise ToolError(
-            f"{ch}'s {which} offset exceeds the {limit} V limit at the scope input"
+            f"{ch}'s {which} offset exceeds the {float(limit)} V limit at the scope input"
             f" with a probe ratio of {ratio:.10g}",
             unit=driver.unit.name,
         )
@@ -174,7 +165,7 @@ def _offset(
     if exact_ratio is None:
         return  # Needs a live probe reading.
     exact_scale = None if scale is None else Fraction(str(scale))
-    _offset_limit(
+    _check_offset_limit(
         driver, ch, Fraction(str(volts)), exact_scale, exact_ratio, rendered=False
     )
 
@@ -185,7 +176,7 @@ def _offset(
             exact_ratio = Fraction(render_nr3(ratio))
     if change.volts_per_div is not None:
         exact_scale = Fraction(render_nr3(change.volts_per_div))
-    _offset_limit(
+    _check_offset_limit(
         driver, ch, Fraction(render_nr3(volts)), exact_scale, exact_ratio, rendered=True
     )
 
