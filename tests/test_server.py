@@ -32,7 +32,7 @@ from conftest import FakeClock, make_unit_config
 from mcp import Client
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from beamfind import __version__, command_tools
+from beamfind import __version__, command_tools, daemon
 from beamfind.app import App, SessionInfo
 from beamfind.catalog.scpi import parse
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, load_bench
@@ -462,6 +462,37 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session)
 
 def test_instructions_length():
     assert len(INSTRUCTIONS) < 4096
+
+
+def test_instructions_route_limit_changes_through_the_tools():
+    line = next(
+        (s for s in INSTRUCTIONS.splitlines() if "supply_limits_lower" in s), ""
+    )
+    assert "supply_limits_raise" in line
+    assert "never" in line and "bench.toml" in line and "restart" in line
+    assert len(line) <= 120
+
+
+def test_example_checks_and_warns_about_unlimited_channel(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    example = ROOT / "deploy" / "bench.example.toml"
+    assert daemon.main(["--check", "--config", str(example)]) == 0
+    limits = load_bench(example).units["supply"].limits
+    output = capsys.readouterr().out
+    assert any(
+        fields["volts"] == fields["amps"] == "none"
+        and f"supply {channel} volts, amps" in output
+        for channel, fields in limits.items()
+    )
+    assert any(fields.get("supply_volts_cap") is True for fields in limits.values())
+    assert any(
+        fields["volts"] != "none"
+        and fields["amps"] != "none"
+        and "supply_volts_cap" not in fields
+        for fields in limits.values()
+    )
 
 
 async def test_tool_descriptions_name_the_family(app, session):

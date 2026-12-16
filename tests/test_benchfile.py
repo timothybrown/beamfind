@@ -37,6 +37,8 @@ from beamfind.config import BenchConfig, ConfigError, load_bench, load_bench_byt
 from beamfind.daemon import check_bench
 
 EXAMPLE = Path(__file__).parents[1] / "deploy" / "bench.example.toml"
+# Several hand edits below change CH2's 6 V limit in this fixture.
+FIXTURE = Path(__file__).parent / "fixtures" / "bench.toml"
 # An operation ID as the journal makes them (a UUID).
 OP_ID = "019b1c2e-4f5a-7b6c-8d7e-0f1a2b3c4d5e"
 # 2026-12-14T09:30:05Z: the history file's name says so.
@@ -69,13 +71,13 @@ def sha256(data: bytes) -> str:
 
 
 def write_bench(tmp_path: Path, body: str | None = None) -> Path:
-    """``body`` (by default the example) as ``tmp_path/config/bench.toml``, with its
+    """``body`` (by default the fixture) as ``tmp_path/config/bench.toml``, with its
     state_dir at ``tmp_path/state``."""
     folder = tmp_path / "config"
     folder.mkdir(exist_ok=True)
     path = folder / "bench.toml"
     head = f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n\n"
-    path.write_text(head + (EXAMPLE.read_text() if body is None else body))
+    path.write_text(head + (FIXTURE.read_text() if body is None else body))
     return path
 
 

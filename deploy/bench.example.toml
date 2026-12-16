@@ -5,7 +5,7 @@
 # actually in place and limits that wiring can safely take. Then check it with
 #   beamfindd --check --config ~/.config/beamfind/bench.toml
 
-# Optional; the default is shown. Holds the journal, the audit log and leases.
+# Optional. The default holds the journal, audit log, leases and bench history.
 # state_dir = "~/.local/state/beamfind"
 
 # A unit's name is its table key: 2 to 16 lower-case letters and digits,
@@ -24,20 +24,26 @@ wiring_date = 2026-12-09        # when the wiring below was declared; required
 # them, for a whole number and a TOML date, and acts on neither. Update both
 # whenever you rewire, along with the wiring and limits.
 
-# The server enforces these limits and installs the voltage caps as VOLTage:LIMit.
-# Set each channel's limits to what its wiring and load can safely take, within
-# the channel's rating. CH1 and CH2 are each rated 30 V and 1.5 A on both layouts.
-# A 2220 has CH1 and CH2. A 2230 adds CH3, rated 6 V and 5 A. This example uses
-# the 2230 layout. For a 2220, remove CH3 from both the limits and wiring below.
+# For a 2220, remove CH3 from both limits and wiring. A 2230 has all three
+# channels. CH1 and CH2 are each rated 30 V, 1.5 A. CH3 is rated 6 V, 5 A.
+# Give both volts and amps on every channel. Choose numbers the wiring and
+# load can take. With "none", only the channel rating bounds that quantity
+# in Beamfind. The example allows up to 30 V and 1.5 A on CH2.
+# Review the warnings from beamfindd --check before connecting a load.
+#
+# Beamfind enforces the numbers itself. Only supply_volts_cap = true asks
+# it to manage the supply's own cap, and that needs a number for volts.
+# supply_limits_lower tightens limits without approval. Raising a limit or
+# dropping a managed cap needs approval in Claude Code for supply_limits_raise.
+# Beamfind keeps your comments when it changes values.
 [units.supply.limits]
-CH1 = { volts = 12.0, amps = 1.0 }
-CH2 = { volts = 6.0, amps = 0.1 }
-CH3 = { volts = 0.0, amps = 0.1 }
+CH1 = { volts = 5.5, amps = 0.5 }
+CH2 = { volts = "none", amps = "none" }
+CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }
 
 # What each output is wired to, in your own words, for the channels the
-# instrument has. This example's wiring: a 10 Ω load on CH1, measured by a DMM,
-# a scope input on CH2, and nothing on CH3.
+# instrument has. Leave CH2 disconnected until you've checked its limits.
 [units.supply.wiring]
 CH1 = "10 Ω load through the DMM's A input; DMM V across the load"
-CH2 = "scope CH2, AC coupled, no load"
+CH2 = "nothing"
 CH3 = "nothing"
