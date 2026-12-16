@@ -40,6 +40,12 @@ def test_rollback():
     assert s.oracle.lagging
 
 
+def test_contradiction():
+    s = t._waiting()
+    text = "CH1's cap wasn't installed at first but is now installed. The target for CH1 is 5 V"
+    t.fails(t.check_limits(s, end={"notices": [text]}), "no notice says so")
+
+
 @pytest.mark.parametrize("machine", [p.NoApproval, p.NoApproval2220])
 def test_no_wire(tmp_path, monkeypatch, machine):
     from beamfind.instruments.keithley2230 import Keithley2230
@@ -121,6 +127,12 @@ def test_order(bench, monkeypatch, early):
         b.oracle.check(obs),
         "before its intent" if early else "before its bench file was renamed",
     )
+
+
+def test_still_waiting():
+    s = t._waiting()
+    s.set("panel", "CH1", "vlimit", 11)
+    t.fails(t.check_limits(s), "no notice says so")
 
 
 @pytest.mark.parametrize("wire", ["CURRENT 0.5", "APPLY CH1,1,0.5"])
@@ -218,3 +230,13 @@ def test_installed_cap_respects_exact_policy():
     s = t.Transcript(CH1={"vlimit": 5.0})
     s.oracle.limits = t.in_force(s, CH1={"volts": 4.9999999995})
     assert not s.oracle.installed("CH1")
+
+
+def test_a_panel_change_does_not_discharge_the_shutdown_notice():
+    s = t._waiting()
+    s.set("panel", "CH1", "vlimit", 11)
+    assert t.check_limits(s, end=t._waiting_notice()) == []
+    s.step.restarted = True
+    s.step.startup = o.Boundary(next(s.order), len(s.transitions))
+    s.step.shutdown_notices = []
+    t.fails(t.check_limits(s, end=t._waiting_notice()), "lost its notice at shutdown")

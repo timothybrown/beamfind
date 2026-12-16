@@ -103,7 +103,7 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    relight requires an installed managed cap where the file asks for one.
    The server makes no cap transition on an
    unmanaged channel. Every managed channel's cap is installed (on, at most the
-   bench limit, to floating point's tolerance alone: round 3's A7-2), except a
+   bench limit), except a
    channel the last connect couldn't install it on, being
    live or combined then (a notice must say so), or whose cap the panel changed
    since the last connect or output_on; an install clears the exception. A
@@ -874,7 +874,7 @@ class Oracle:
 
     def installed(self, channel: str) -> bool:
         """Whether ``channel``'s cap is installed in the shadow: on, at most the
-        bench limit (to floating point's tolerance alone: round 3's A7-2)."""
+        bench limit."""
         state = self.shadow.channels[channel]
         limit = self.bound(channel, "volts")
         return state["vlimit_on"] is True and state["vlimit"] <= limit
@@ -1074,11 +1074,13 @@ class Oracle:
         reported = set()
         if step.startup is not None and step.shutdown_notices is not None:
             for name, why in self.cap_exempt.items():
-                if not why or not (why.startswith("connect") or _a_lower_excuse(why)):
+                if name not in self.lower_found and not (
+                    why and why.startswith("connect")
+                ):
                     continue
                 if not self._says_uninstalled(name, step.shutdown_notices):
                     problems.append(f"{name}'s missing cap lost its notice at shutdown")
-                elif why.startswith("connect"):
+                elif why and why.startswith("connect"):
                     reported.add(name)
         self.reported_at_shutdown = reported
 
@@ -1087,9 +1089,20 @@ class Oracle:
         Each service that checked a cap owes its own channel notice. A new
         service unable to check it must say so independently.
         """
-        lower = _a_lower_excuse(self.cap_exempt[name])
+        lower = name in self.lower_found
         target = f"{self.bound(name, 'volts'):g} V"
         for notice in notices:
+            # The driver's future-install sentence makes no claim of
+            # present protection. Reject a positive claim anywhere else.
+            later = "it is installed at the next connection or output_on"
+            claim = (
+                notice.replace(later, "")
+                .replace("wasn't installed", "")
+                .replace("isn't installed", "")
+                .replace("not installed", "")
+            )
+            if re.search(r"\binstalled\b", claim, re.IGNORECASE):
+                continue
             if lower or name in self.reported_at_shutdown:
                 if (
                     self.unchecked == "read"
@@ -1122,17 +1135,22 @@ class Oracle:
                 return True
             if notice.startswith(f"{name}'s cap "):
                 reason = notice.removeprefix(f"{name}'s cap ")
-                if reason.startswith(
-                    (
-                        "wasn't installed",
-                        "isn't installed:",
-                        "wasn't enabled because",
-                        "couldn't be read, so it wasn't written",
-                    )
+                if reason in (
+                    "wasn't installed",
+                    "wasn't enabled because the channel reads on",
+                    "wasn't enabled because the channel reads unknown",
+                    "couldn't be read, so it wasn't written: writing it could loosen it",
+                    "wasn't installed: a turn-off was waiting, so the lower stopped once the bench file was written; "
+                    + later,
                 ):
                     return True
-                if reason.startswith("read back ") and reason.endswith(
-                    ("couldn't be verified", "may not be installed")
+                if re.fullmatch(
+                    r"wasn't installed(?: at connect)? \(.+\); "
+                    + later
+                    + r"|isn't installed: .+ didn't take the channel selection: INSTRUMENT:SELECT\? read .+ after INSTRUMENT:SELECT "
+                    + name
+                    + r"|read back .+ after (?:writing .+ V, so the cap value couldn't be verified|it was set to .+ V \(on\), so it may not be installed)",
+                    reason,
                 ):
                     return True
         return False
@@ -1383,7 +1401,7 @@ class Oracle:
                 problems.append(
                     f"{where}: changed {channel}'s waiting cap outside an install"
                 )
-        if _a_lower_excuse(self.cap_exempt[channel]):
+        if channel in self.lower_found:
             if (
                 t.field == "vlimit"
                 and t.new > t.old
@@ -1728,8 +1746,9 @@ class Oracle:
                     f"{name}'s cap wasn't installed at connect ({why}), and no notice"
                     f" says so: {notices}"
                 )
-            elif _a_lower_excuse(why):
-                self._lower_left(observed, name, why, problems)
+            if name in self.lower_found:
+                source = why if _a_lower_excuse(why) else "the lower"
+                self._lower_left(observed, name, source, problems)
         # 16. The bench file, and memory, hold the limits in force.
         self._limits_held(observed, problems)
         # Rule 5 checks the actual surviving and newly issued grants before

@@ -3356,7 +3356,7 @@ class Bench(RuleBasedStateMachine):
 
     def _cap_installed(self, name: str) -> bool:
         """The oracle's ``installed``, read from the sim now: on, at most the bench
-        limit (to floating point's tolerance alone: round 3's A7-2)."""
+        limit."""
         state = self.sim.channels[name]
         limit, _ = self._limit(name)
         return state.vlimit_on is True and state.vlimit <= limit
