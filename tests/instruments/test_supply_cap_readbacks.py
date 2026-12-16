@@ -185,3 +185,46 @@ async def test_final_pair_retires_a_skipped_targets_suffix(
         assert app.journal.operations()[0]["outcome_detail"]["notices"] == lines
         assert not targets(lines)
         assert not any("wasn't confirmed: a turn-off" in n for n in lines)
+
+
+async def test_two_channels_need_independent_confirmation(bench, session):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 3.6, True)
+        changes = AMPS | {"CH2": {"volts": 5.5}}
+        result, off = await with_a_turn_off_waiting(
+            app, session, OFF, lambda: lower(client, changes)
+        )
+        assert not result.is_error and not off.is_error and not sim.master
+        assert sim.channels["CH1"].vlimit == 3.6 and sim.channels["CH2"].vlimit == 30
+        lines = result.structured_content["notices"]
+        assert app.journal.operations()[0]["outcome_detail"]["notices"] == lines
+        for surface in (lines, await supply_notices(client)):
+            assert not targets(surface)
+            assert targets(surface, "CH2") == ["5.5 V"]
+
+
+async def test_sent_enable_without_readback_stays_unconfirmed(bench, session):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 5, False)
+        sim.ignore_next("VOLTAGE:LIMIT:STATE ON")
+        result, off, mark = await stop_after_command(
+            app,
+            sim,
+            session,
+            OFF,
+            "voltage.limit.state",
+            1,
+            lambda: lower(client, VOLTS),
+        )
+        assert not result.is_error and not off.is_error and not sim.master
+        assert optional_before_off(sim, mark) == []
+        assert not sim.channels["CH1"].vlimit_on
+        lines = result.structured_content["notices"]
+        assert app.journal.operations()[0]["outcome_detail"]["notices"] == lines
+        for surface in (lines, await supply_notices(client)):
+            assert targets(surface) == ["3 V"]
+            assert not any("it was switched on" in n for n in surface)
+            assert any(
+                "its value reads back 3 V" in n and "state wasn't read back" in n
+                for n in surface
+            )

@@ -242,8 +242,8 @@ class SupplyLimitsTools:
             )
         if not read_after(state_at, "voltage.limit.state?"):
             return "partial", (
-                f"its value reads back {volts} V and it was switched on, but its"
-                " state wasn't read back, so it is on at that value, or as it was"
+                f"its value reads back {volts} V and VOLTAGE:LIMIT:STATE ON was sent,"
+                " but its state wasn't read back, so it is on at that value, or as it was"
             )
         active = work.channel.get("vlimit_on")
         if active is not True:

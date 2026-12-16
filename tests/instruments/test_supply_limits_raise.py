@@ -1013,8 +1013,8 @@ STOPPED_AS = {
     "value-sent": "VOLTAGE:LIMIT {v} was sent but not read back, so it holds its old"
     " value or {v} V",
     "value-read": "its value reads back {v} V but it wasn't switched on",
-    "state-sent": "its value reads back {v} V and it was switched on, but its state"
-    " wasn't read back",
+    "state-sent": "its value reads back {v} V and VOLTAGE:LIMIT:STATE ON was sent,"
+    " but its state wasn't read back",
     "state-read": "it is installed at {v} V (read back), but its setpoint wasn't"
     " read back",
 }
