@@ -164,7 +164,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from decimal import ROUND_FLOOR, Decimal
@@ -1689,6 +1689,8 @@ class Bench(RuleBasedStateMachine):
         self.wedges: list[Wedge] = []
         self.call_wire_start = self.snapshot_start = 0
         self.verifying_stop = False
+        # The channels whose latest verdict in this call is off_verdict's.
+        self.measured_verdicts: set[str] = set()
         self.paired_attempts = {}
         self.quarantine_at_power = False
         self.clear_evidence: list[ClearEvidence] = []
@@ -2423,6 +2425,8 @@ class Bench(RuleBasedStateMachine):
 
         def checking(ctx, snap, not_turned_off):
             self.verifying_stop = True
+            # Each verdict it writes is off_verdict's, on a blank snapshot.
+            self.measured_verdicts = set(self.LAYOUT.channels)
             self.skipped_channels = set(not_turned_off)
             before = len(self.wedges)
             try:
@@ -2484,13 +2488,22 @@ class Bench(RuleBasedStateMachine):
         driver = self.app.drivers[UNIT]
         original = driver._store
         measured = driver._read_measured
+        settings = driver._read_settings
         last_store = 0
-        measured_snapshot = None
 
+        # Which verdict each channel's record holds is set by the function that
+        # wrote it last: _read_settings writes live_verdict's, from the state
+        # bits; _read_measured, once both its readings return, and the off
+        # check write off_verdict's, which needs the measured volts. A copy of
+        # the snapshot holds the same verdicts.
         def read_measured(ctx, snap, master):
-            nonlocal measured_snapshot
-            measured_snapshot = snap
-            return measured(ctx, snap, master)
+            reasons = measured(ctx, snap, master)
+            self.measured_verdicts = set(self.LAYOUT.channels)
+            return reasons
+
+        def read_settings(ctx, master, channel, name, **kwargs) -> None:
+            settings(ctx, master, channel, name, **kwargs)
+            self.measured_verdicts.discard(name)
 
         def store(ctx, snap) -> None:
             nonlocal last_store
@@ -2509,12 +2522,12 @@ class Bench(RuleBasedStateMachine):
                 ):
                     self.snapshot_start = last_store
                 self.snapshot_off = self._read_off(
-                    snapshot=snap,
-                    measured=snap is measured_snapshot or self.verifying_stop,
+                    snapshot=snap, measured=frozenset(self.measured_verdicts)
                 )
                 last_store = len(self.sim.sent)
 
         driver._read_measured = read_measured
+        driver._read_settings = read_settings
         driver._store = store
 
     def _call_begins(self, *, stop_caller: Session | None = None) -> None:
@@ -2522,6 +2535,7 @@ class Bench(RuleBasedStateMachine):
         self.stop_sends = []
         self.worker_stop = None
         self.verifying_stop = False
+        self.measured_verdicts = set()
         self.call_wire_start = self.snapshot_start = len(self.sim.sent)
         self.paired_attempts = {}
         self.skipped_channels = set()
@@ -2686,15 +2700,19 @@ class Bench(RuleBasedStateMachine):
         change in the machine's own model: nothing here (WithGrant's grant)."""
 
     def _read_off(
-        self, *, status: bool = False, snapshot=None, measured=False
+        self,
+        *,
+        status: bool = False,
+        snapshot=None,
+        measured: Collection[str] = frozenset(),
     ) -> frozenset[str]:
         """Only this call's last whole replies count. Status needs all three
-        state bits. Stops use the clear witness's state and voltage verdict."""
+        state bits. Stops use the clear witness's state and voltage verdict. A
+        snapshot's record is judged by the verdict that wrote it: measured
+        names the channels whose verdict is off_verdict's."""
         channels = self.LAYOUT.channels
         master = None
         enabled, output, volts = {}, {}, {}
-        # Channels whose latest voltage measurement here got no value.
-        unmeasured: set[str] = set()
         if snapshot is not None:
             sends = self.sim.sent[self.snapshot_start :]
         else:
@@ -2706,11 +2724,9 @@ class Bench(RuleBasedStateMachine):
                 if send.text.startswith("OUTPUT "):
                     master = None
                     enabled, output, volts = {}, {}, {}
-                    unmeasured.clear()
                 if send.text.startswith(("OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")):
                     for readings in (enabled, output, volts):
                         readings.pop(send.channel, None)
-                    unmeasured.discard(send.channel)
             elif send.text in (
                 "OUTPUT OFF",
                 "OUTPUT 0",
@@ -2741,9 +2757,6 @@ class Bench(RuleBasedStateMachine):
                 values = [_volts(part) for part in (query.reply or "").split(",")]
                 if len(values) == len(names) and None not in values:
                     volts.update(zip(names, values, strict=True))
-                    unmeasured.difference_update(names)
-                else:
-                    unmeasured.update(names)
         if snapshot is not None:
             return frozenset(
                 name
@@ -2752,10 +2765,9 @@ class Bench(RuleBasedStateMachine):
                 and snapshot["master"] == master
                 and (
                     (
-                        # State bits can't support a record after this
-                        # framing's measurement of the channel failed: the
-                        # record may be older than the failure.
-                        name not in unmeasured
+                        # live_verdict stands on the state bits alone: its
+                        # auxiliary volts are no input to it.
+                        name not in measured
                         and master is not None
                         and enabled.get(name) is not None
                         and c["enabled"] == enabled[name]
@@ -2763,7 +2775,9 @@ class Bench(RuleBasedStateMachine):
                         and c["channel_output"] is False
                     )
                     or (
-                        measured
+                        # off_verdict needs its own measured volts, and the
+                        # bits never stand in for them.
+                        name in measured
                         and c["volts"] == volts.get(name)
                         and _reads_off(
                             master, enabled.get(name), output.get(name), volts.get(name)

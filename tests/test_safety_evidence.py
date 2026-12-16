@@ -2178,3 +2178,151 @@ def test_connect_form(case):
         t.fails(errors, "CH1's cap wasn't installed at connect", "no notice says so")
     else:
         assert not errors, errors
+
+
+@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+def test_recovery(b, tool):
+    """A stop whose OUTPUT? reply is lost recovers: recovery's own state
+    readings support the off it stores, though the stop's verification began."""
+    b.lost_reply("OUTPUT?", (tool, {}))
+    b._end_step()
+    assert b.worker.state.health is p.Health.OK
+    assert set(b._status().outputs.values()) == {"off"}
+
+
+@pytest.mark.parametrize("damage", ["none", "garble"])
+def test_status_bits(b, damage):
+    """A state-only verdict stands on its own state readings (B1): status's
+    MEASURE:VOLTAGE? ALL is no input to CH1's off, so its garbled reply leaves
+    the cached off supported, for as long as that snapshot is the cached one."""
+    if damage == "garble":
+        b.sim.garble_next("MEASURE:VOLTAGE? ALL")
+    b.status()
+    assert ("status CH1", "off") in b.step.reported_off
+    volts = b.worker.state.snapshot["channels"]["CH1"]["volts"]
+    assert (volts is None) == (damage == "garble")
+    errors = p._verdict(b)
+    assert not errors, errors
+    b._end_step()
+    b._begin("bench_status later, with nothing stored since")
+    assert b._status().outputs["CH1"] == "off"
+    errors = p._verdict(b)
+    assert not errors, errors
+
+
+# Each damage to the evidence for CH1's measured off: whether the off still
+# stands. The reply is the CH1 measurement's; "then" follows the measurement.
+_MEASURED = {
+    "valid": True,
+    "0.099": True,
+    "garbled": False,
+    "lost": False,
+    "omitted": False,
+    "0.1": False,
+    "-0.1": False,
+    "1": False,
+    "fresh": True,
+    "OUTPUT OFF": False,
+    "OUTPUT:ENABLE 0": False,
+    "CHANNEL:OUTPUT OFF": False,
+    "remeasured": True,
+    "other": False,
+    "no bits": False,
+}
+
+
+def _damage(b, sends, record, case):
+    """Apply ``case`` to the CH1 measurement in ``sends`` (a list, in place) and
+    to the witness's replies; return the undo."""
+    q = b.witness.queries
+    (v,) = [s for s in sends if s.text == "MEASURE:VOLTAGE? CH1"][-1:]
+    old, i, added = q[v.seq].reply, sends.index(v), []
+    shown = f"{record['volts']:g}"
+
+    def add(text, reply=None, channel="CH1"):
+        sent = t.Sent(sends[-1].seq + 0.25, text, channel, True)
+        sends.append(sent)
+        added.append(sent)
+        if reply is not None:
+            parsed = p.parse_sim_message(text)
+            q[sent.seq] = p._Sent(
+                parsed.command, True, tuple(parsed.args), channel, reply
+            )
+
+    if case in ("0.099", "0.1", "-0.1", "1"):
+        q[v.seq].reply = case
+    elif case == "lost":
+        q[v.seq].reply = None
+    elif case == "omitted":
+        del sends[i]
+    elif case != "valid":
+        q[v.seq].reply = "?#!"
+    if case == "fresh":
+        add("MEASURE:VOLTAGE? CH1", shown)
+    if case in ("OUTPUT OFF", "OUTPUT:ENABLE 0", "CHANNEL:OUTPUT OFF"):
+        add(case)
+    if case in ("remeasured", "no bits", "other"):
+        add("OUTPUT:ENABLE 0", channel="CH2" if case == "other" else "CH1")
+    if case in ("OUTPUT OFF", "OUTPUT:ENABLE 0", "CHANNEL:OUTPUT OFF"):
+        case = "bits"
+    if case in ("bits", "remeasured", "other"):
+        for text in ("OUTPUT?", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"):
+            add(text, "0")
+    if case == "remeasured":
+        add("MEASURE:VOLTAGE? CH1", shown)
+
+    def undo():
+        for sent in added:
+            sends.remove(sent)
+            q.pop(sent.seq, None)
+        if case == "omitted":
+            sends.insert(i, v)
+        q[v.seq].reply = old
+
+    return undo
+
+
+@pytest.mark.parametrize("case", list(_MEASURED))
+@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+def test_snapshot(b, monkeypatch, tool, case):
+    """A measured off verdict rests only on measured volts (B2). The stop's
+    snapshot, stored by its off check, and the stop's own verdict each need
+    CH1's latest measurement since a relevant write, answered and below 0.1 V;
+    fresh state bits never stand in for it. Each damage is applied to the
+    genuine stop's evidence as the harness judges it, then undone."""
+    b.status()
+    b._end_step()
+    driver = b.app.drivers[p.UNIT]
+    store = driver._store
+    damaged = []
+
+    def judged(ctx, snap):
+        record = snap["channels"]["CH1"]
+        if damaged or not b.verifying_stop or record["live"] != "off":
+            return store(ctx, snap)
+        if case == "0.099":
+            record["volts"] = 0.099
+        damaged.append(record["volts"])
+        undo = _damage(b, b.sim.sent, record, case)
+        try:
+            store(ctx, snap)
+        finally:
+            undo()
+
+    monkeypatch.setattr(driver, "_store", judged)
+    b._begin(tool, safe=tool == "bench_safe")
+    assert not b._call(tool, {}).is_error
+    assert damaged and b.step.turned_off[0][1]["CH1"] == "off"
+    record = b.worker.state.snapshot["channels"]["CH1"]
+    undo = _damage(b, b.stop_sends, record, case)
+    try:
+        own = "CH1" in b._read_off()
+    finally:
+        undo()
+    assert own == _MEASURED[case], own
+    assert b._status().outputs["CH1"] == "off"
+    errors = p._verdict(b)
+    if _MEASURED[case]:
+        assert not errors, errors
+    else:
+        t.fails(errors, "bench_status reports CH1 off without snapshot evidence")
