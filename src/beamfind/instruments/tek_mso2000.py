@@ -193,6 +193,13 @@ _TRIGGER_STATES: dict[str, TriggerState] = {
 }
 # The headers TRIGger:STATE? may carry if headers are on, short and long.
 _STATE_HEADERS = ("TRIGGER:STATE ", ":TRIGGER:STATE ", "TRIG:STATE ", ":TRIG:STATE ")
+# The bench timelines in Design 5.3. A single status read has no history
+# of the acquisition counter or of a Run pressed at the panel.
+TRIGGER_STATE_NOTICE = (
+    "trigger_state reports the TRIGger:STATE? reply. It is meaningless while"
+    " stopped and can show the previous acquisition's state for about 1.4 s"
+    " after RUN. READY alone cannot confirm that the scope is ready for a trigger."
+)
 _LOCKS: dict[str, PanelLock] = {"NON": "unlocked", "NONE": "unlocked", "ALL": "locked"}
 # LOCk?'s header, which comes first while headers are on (the sim's ``:LOC``).
 _LOCK_HEADER = re.compile(r":?LOC(?:K)?\s+", re.IGNORECASE)
@@ -601,6 +608,11 @@ class TekMSO2000Family(ScopeDriver):
         set-up replaces it. If the lock still doesn't read as unlocked, set-up
         isn't complete: it raises, so the worker runs it again at the next call
         (once a call) and refuses calls that write until it completes."""
+        ctx.edit_notices(
+            lambda notices: notices
+            if TRIGGER_STATE_NOTICE in notices
+            else [TRIGGER_STATE_NOTICE, *notices]
+        )
         with ctx.framing():
             ctx.send("header", {"state": "OFF"})
         unit = self.unit.name

@@ -1127,7 +1127,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
         """Read the scope's channels, timebase, trigger and acquisition without
         changing settings or interrupting a pending arm. Null means unread or
-        inapplicable. An unread trigger state is "unknown". Includes fixed outputs,
+        inapplicable. An unread trigger state is "unknown". See notices for what
+        the trigger reply can establish. Includes fixed outputs,
         the last capture ID and the live lease's automatic pre-change setup ID."""
         result = await self.sequence_call(
             call,
@@ -1284,10 +1285,11 @@ class StatusArgs(ToolInput):
 class ScopeStatus(ToolResult):
     """The scope as read, with the latest records kept for this unit."""
 
+    _generation: int = PrivateAttr()
     model: str
     firmware: str
-    _generation: int = PrivateAttr()
     health: Health
+    notices: list[str]
     running: bool | None
     trigger_state: TriggerState
     channels: dict[str, ChannelSettings]
@@ -1297,7 +1299,6 @@ class ScopeStatus(ToolResult):
     last_capture_id: str | None
     saved_setup_id: str | None
     outputs: list[str]
-    notices: list[str]
 
     @field_serializer("trigger")
     def _trigger_fields(self, trigger: TriggerSettings) -> dict:

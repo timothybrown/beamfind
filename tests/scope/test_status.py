@@ -70,7 +70,9 @@ async def test_status_reads_every_section(bench):
         sim.acq_mode, sim.num_avg, sim.numacq = "AVE", 64, 5
         status = await read(client)
         assert status["model"] == "MSO2024B" and status["firmware"] == "v1.56"
-        assert status["health"] == "ok" and status["notices"] == []
+        assert status["health"] == "ok" and any(
+            "trigger_state" in n for n in status["notices"]
+        )
         assert status["running"] is False and status["trigger_state"] == "saved"
         assert set(status["channels"]) == set(sim.channel_names)
         assert status["channels"]["CH2"] == {
@@ -122,12 +124,12 @@ async def test_status_sends_only_verified_queries(bench):
         start = len(tap.received)
         await read(client)
         sent = tap.received[start:]
-        assert sent[0] == "HEADer OFF"
+        assert sent[0] == "HEADer OFF" and sent.count("HEADer OFF") == 1
         assert sent[-2:] == ["*ESR?", "ALLEv?"]
         assert sent.count("ACQuire:STATE?") == 1
         assert sent.count("TRIGger:STATE?") == 1
         for wire in tap.received:
-            if wire == "HEADer OFF":
+            if wire == "HEADer OFF":  # Design §9 framing, including start-up
                 continue
             parsed = parse(app.catalogs["scope"], wire)
             assert parsed.kind == "query" and parsed.form.verified_on_bench
@@ -384,3 +386,33 @@ async def test_recovery_during_status_discards_the_old_readings(bench, wire):
         )
         fresh = await read(client)
         assert fresh["running"] is fresh["acquisition"]["running"] is False
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("compact", [False, True])
+async def test_stale_ready_is_qualified_in_both_views(bench, restart, compact):
+    async with bench() as (client, sim, _tap, _app, clock):
+        sim.trigger_mode, sim.trigger_source = "NORM", "CH1"
+        sim.press_single()
+        clock.sleep(3)
+        assert sim.trigger_state == "READY"
+        if restart:
+            sim.press_single()
+            clock.sleep(0.6)
+            assert sim._acquiring.phase == "ARMED"
+        else:
+            sim.press_stop()
+            assert not sim.running
+        assert sim.trigger_state == "READY"
+        status = await read(client)
+        if compact:
+            [unit] = (await read(client, "bench_status"))["units"]
+            view, notices = unit["snapshot"], unit["notices"]
+        else:
+            view, notices = status, status["notices"]
+        assert view["running"] is restart
+        assert view["trigger_state"] == "ready"
+        [warning] = [n.lower() for n in notices if "trigger_state" in n]
+        assert "stopped" in warning and "meaningless" in warning
+        assert "previous" in warning and "1.4" in warning and "run" in warning
+        assert "ready" in warning and "alone" in warning
