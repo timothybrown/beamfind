@@ -244,7 +244,7 @@ UNIT = "supply"
 # Real seconds a call, or the worker going idle, may take before the step fails, and
 # how long the cancelled-call rule waits for its held message.
 WAIT_S = 20.0
-HELD_S = 2.0
+HELD_S = 8.0  # shorter than the simulator hold and the MCP call timeout
 # The user's grant as a rule (brief: machine 2), where CH1's limits allow it: the
 # start draws it within them (``BenchFile.envelope``).
 GRANT = {"CH1": {"volts": 5.0, "amps": 0.5}}
@@ -2340,29 +2340,60 @@ class Bench(RuleBasedStateMachine):
         self._note_command(name, args)
         held = self.sim.hold_next(hold_at)
         self.worker_holds.append(held)
-        mark = len(self.sim.received)
-        self._call_begins()
-        future = self.portal.start_task_soon(
-            _call_as, session.info, session.client, name, args
+        # Signal from this exact hold, after the simulator consumed it. A
+        # recorded prefix alone doesn't say which control the worker took.
+        reached, expired, finished = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
         )
-        deadline = time.monotonic() + HELD_S
-        while not future.done() and time.monotonic() < deadline:
-            if any(m.startswith(hold_at) for m in self.sim.received[mark:]):
-                break
-            time.sleep(0.0005)
-        future.cancel()
-        # Once the server's handler has gone, the worker has marked the item
-        # cancelled (unless it committed): only then is the message let go, so the
-        # outcome doesn't depend on a race.
-        deadline = time.monotonic() + HELD_S
-        while self.app.calls and time.monotonic() < deadline:
-            time.sleep(0.0005)
-        held.set()
+        wait = held.wait
+
+        def waiting(timeout):
+            reached.set()
+            released = wait(timeout)
+            if not released:
+                expired.set()
+            return released
+
+        held.wait = waiting
+
+        async def client_call():
+            try:
+                return await _call_as(session.info, session.client, name, args)
+            finally:
+                finished.set()
+
+        self._call_begins()
+        future = self.portal.start_task_soon(client_call)
+        try:
+            deadline = time.monotonic() + HELD_S
+            while not future.done() and not reached.is_set():
+                assert time.monotonic() < deadline, (
+                    f"missed cancellation hold {hold_at}"
+                )
+                time.sleep(0.0005)
+            future.cancel()
+            assert finished.wait(HELD_S), f"{name} client didn't finish"
+            # bench_safe shields its worker wait. Its caller must leave, but
+            # the handler itself cannot leave until the hold is released.
+            deadline = time.monotonic() + HELD_S
+            while name != "bench_safe" and self.app.calls:
+                assert time.monotonic() < deadline, f"{name} handler didn't exit"
+                time.sleep(0.0005)
+        finally:
+            held.set()
+            with self.sim._lock:
+                control = (hold_at, held)
+                if control in self.sim._holds:
+                    self.sim._holds.remove(control)
+            self.worker_holds.remove(held)
         try:
             result = future.result(WAIT_S)
         except concurrent.futures.CancelledError:
             result = None
         self._settle()
+        assert not expired.is_set(), f"cancellation hold expired: {hold_at}"
         event(f"cancelled {name}: {'answered' if result else 'no answer'}")
         if result is not None:
             self._record(name, args, result)
