@@ -697,13 +697,40 @@ async def test_a_label_holding_a_question_mark_is_restored(bench):
 
 # The note on the record on screen (bench 2026-12-13: a restore sent stopped kept
 # the record of a scope stopped before it). Run state before x after:
-#   stopped, stopped:            kept
+#   stopped, stopped:            kept, if there is one (a scope that has
+#                                acquired nothing since power-on reads stopped)
 #   running, stopped:            not known (it was acquiring)
 #   a waiting Single, stopped:   not known (a waiting Single reads running)
 #   not read, stopped:           not known
-#   any, running or not read:    not known
-KEPT = "The record on screen was kept"
+#   any, running or not read:    not known, and the run state sent was stopped
+KEPT = "If a record was on screen, it was kept"
 UNKNOWN = "whether the record on screen is the one from before isn't known"
+SENT_STOPPED = "the restore, which sends it stopped"
+
+
+async def test_the_description_promises_no_record_kept(bench):
+    # What the assistant reads before the call says only what the bench showed.
+    async with bench() as (client, _sim, _tap, _app, _clock):
+        (tool,) = [t for t in (await client.list_tools()).tools if t.name == TOOL]
+        described = " ".join(tool.description.split())
+        assert "record on screen kept" not in described, described
+        assert "the record on screen is the one from before" not in described
+        assert (
+            "a scope already stopped kept the record on screen when the restore sent"
+            " its run state stopped" in described
+        ), described
+
+
+async def test_a_restore_claims_no_record_on_a_scope_that_has_none(bench):
+    # A new sim has acquired nothing, and reads stopped before and after.
+    async with bench() as (client, sim, _tap, _app, _clock):
+        target = await snapshot(client)
+        assert sim.record is None and sim.numacq == 0
+        out = await restored(client, target)
+        assert sim.record is None
+        notes = " ".join(out["notes"])
+        assert "record on screen was kept" not in notes, notes
+        assert KEPT in notes, notes
 
 
 @pytest.mark.parametrize("before", ["stopped", "running", "single", "not read"])
@@ -763,6 +790,7 @@ async def test_the_record_isnt_said_kept_when_unread_after(bench):
         (note,) = out["notes"]
         assert KEPT not in note and UNKNOWN in note, note
         assert note.startswith("scope's run state wasn't read after"), note
+        assert SENT_STOPPED in note, note
 
 
 def writes(sent: list[str]) -> list[str]:

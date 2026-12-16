@@ -1403,10 +1403,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Send a setup kept by <unit>_setup_snapshot or kept automatically back to
         the scope, from the same model and firmware only. It keeps the current
         setup first, as "replaced", so restoring that one undoes it. Every header
-        is checked before anything is sent. The setup comes back stopped, with
-        the record on screen kept, the panel unlocked and aliases off. The scope
-        is silent about 11 s afterwards. Reports each setting that differs, or
-        that wasn't read, as read before and after ("not read")."""
+        is checked before anything is sent. The setup comes back stopped, the
+        panel unlocked and aliases off; on the bench, a scope already stopped
+        kept the record on screen when the restore sent its run state stopped.
+        The scope is silent about 11 s afterwards. Reports each setting that
+        differs, or that wasn't read, as read before and after ("not read")."""
         self._needs_setups()
         unit = self.unit.name
         setup_id = args.setup_id
@@ -1547,12 +1548,14 @@ def _record_note(unit: str, before: ScopeStatus, after: ScopeStatus) -> str:
     """Whether the record on screen is the one from before the restore. The bench
     showed it kept only for a scope stopped before a restore that sent its run
     state stopped (2026-12-13), so it is said kept only when the scope read
-    stopped before and after; a scope acquiring before it, a Single waiting for
-    its trigger included, may have had its acquisition cut short."""
+    stopped before and after, and then only if there is one: a scope that has
+    acquired nothing since power-on reads stopped too. A scope acquiring before
+    it, a Single waiting for its trigger included, may have had its acquisition
+    cut short."""
     if before.running is False and after.running is False:
         return (
-            "The record on screen was kept: the scope read stopped before the"
-            " restore and after it, and the setup's run state was sent stopped"
+            "If a record was on screen, it was kept: the scope read stopped before"
+            " the restore and after it, and the setup's run state was sent stopped"
             " (bench, 2026-12-13)."
         )
     said = []
@@ -1565,7 +1568,9 @@ def _record_note(unit: str, before: ScopeStatus, after: ScopeStatus) -> str:
         )
     its = "its" if said else f"{unit}'s"
     if after.running is None:
-        said.append(f"{its} run state wasn't read after the restore")
+        said.append(
+            f"{its} run state wasn't read after the restore, which sends it stopped"
+        )
     elif after.running:
         said.append(
             f"{its} run state read back as running after the restore, which sends"

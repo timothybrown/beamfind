@@ -1507,8 +1507,8 @@ class TekMSO2000Family(ScopeDriver):
         printable ASCII. A leading ``:SET`` is
         removed (the scope refuses it whole, bench). The pinned values are set in
         place, whichever spelling holds them: the run state stopped
-        (``:ACQ:STATE 0``, so the record on screen stays, bench), the panel
-        unlocked (``:LOC NONE``) and aliases off (``:ALI 0``); a
+        (``:ACQ:STATE 0``: a scope already stopped kept its record, bench), the
+        panel unlocked (``:LOC NONE``) and aliases off (``:ALI 0``); a
         ``:USBDEVICE:CONFIGURE`` must read ``USBTMC``. Each pinned setting may
         come once, and the run state must come, or there's nothing to force."""
         return _learn_check(text, learn_headers(self.catalog_path()))
