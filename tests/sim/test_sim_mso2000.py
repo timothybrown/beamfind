@@ -1848,6 +1848,7 @@ SETTLED_BY = {
     "Recognition:": None,
     "Arguments:": None,
     "Rounding:": None,
+    "Channel limits:": None,
     "Record length:": None,
     "Messages:": None,
     "Events:": "2026-12-13 12:52Z, 13:06Z, 13:10Z and 13:13Z",
@@ -1921,3 +1922,60 @@ def test_no_real_serial_anywhere():
         sim / "_tek_mso2000_wire.py",
     ):
         assert not re.search(r"C0(?!00000)\d{5}", path.read_text()), path
+
+
+def test_gain_and_scale_keep_tip_settings_only_where_possible(scope):
+    # SIM_ASSUMPTIONS, input limits from pp. 2-102, 2-105.
+    ch = scope.sim.channels["CH2"]
+    scope.send("CH2:PRO:GAIN 0.1")
+    assert ch.scale == 0.02
+    scope.send("CH2:SCA 50")
+    scope.send("CH2:OFFS -250")
+    assert (ch.scale, ch.offset) == (50, -250)
+    scope.sim.turn("CH2:PRO:GAIN", "1")
+    assert (ch.scale, ch.offset) == (5, -25)
+    scope.send("CH2:SCA 0.2001")  # truncated to the lower band's endpoint
+    assert (ch.scale, ch.offset) == (0.2, -1)
+    scope.sim.turn("CH2:PRO:GAIN", "0.1")
+    assert (ch.scale, ch.offset) == (0.2, -1)
+
+
+@pytest.mark.parametrize("scale,limit", [(0.2, 1), (0.202, 25)])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_sim_refuses_the_first_offset_outside_the_band(scope, scale, limit, sign):
+    scope.events()
+    scope.send(f"CH1:SCA {scale}")
+    scope.send(f"CH1:OFFS {sign * limit}")
+    assert scope.events() == ("0", NO_EVENTS)
+    scope.send(f"CH1:OFFS {sign * (limit + 0.00001)}")
+    assert '222,"Data out of range' in scope.events()[1]
+    assert scope.sim.channels["CH1"].offset == sign * limit
+
+
+def test_gain_can_narrow_the_offset_band_without_clipping_scale(scope):
+    scope.send("CH1:SCA 0.4")
+    scope.send("CH1:OFFS 20")
+    scope.send("CH1:PRO:GAIN 0.5")
+    ch = scope.sim.channels["CH1"]
+    assert (ch.scale, ch.offset) == (0.4, 2)
+    with pytest.raises(ValueError, match="Data out of range"):
+        scope.sim.turn("CH1:OFFS", "2.00001")
+
+
+def test_learn_offsets_use_restored_scale_even_when_it_comes_later(scope):
+    scope.port.set_timeout(30000)
+    scope.events()
+    scope.send("CH2:PRO:GAIN 0.1")
+    scope.send("CH2:SCA 3")
+    scope.send("CH2:OFFS 20")
+    learn = scope.ask("SET?")
+    assert learn.index(":CH2:OFFS ") < learn.index(":CH2:SCA ")
+    scope.send(learn)
+    assert scope.events() == ("0", NO_EVENTS)
+    ch = scope.sim.channels["CH2"]
+    assert (ch.gain, ch.scale, ch.offset) == (0.1, 3, 20)
+    # An interrupted restore must also leave possible settings.
+    scope.send(learn.replace(":CH2:SCA 3.0000", ":CH2:SCA bad"))
+    assert scope.events()[0] != "0"
+    ch = scope.sim.channels["CH2"]
+    assert ch.scale == 0.02 and ch.offset == 10

@@ -876,3 +876,16 @@ async def test_unavailable_trigger_source_cannot_confirm_a_setting(bench, reply)
         await refused(client, trigger={"level_v": 1})
         assert not settings(tap.received) and "SET?" not in tap.received
         assert not any(":LEVel:" in w for w in tap.received)
+
+
+async def test_change_ratio_and_offset_on_bench_ch2(bench):
+    async with bench() as (client, sim, tap, *_):
+        assert sim.channels["CH2"].scale == 0.002
+        change = {"probe_ratio": 10, "offset_v": 0.1}
+        result = await configure(client, channels={"CH2": change})
+        ch = (await read(client))["channels"]["CH2"]
+        assert ch["volts_per_div"] == 0.02 and ch["offset_v"] == 0.1
+        assert result["channels"]["CH2"]["offset_v"]["accepted"] == 0.1
+        tap.received.clear()
+        text = await refused(client, channels={"CH2": {"offset_v": 10.0001}})
+        assert "offset" in text and not settings(tap.received)

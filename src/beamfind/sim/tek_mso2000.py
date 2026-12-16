@@ -63,6 +63,7 @@ import time
 import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
 
@@ -217,8 +218,17 @@ SIM_ASSUMPTIONS: list[str] = [
         " 2026-12-09); time/div snaps to the nearest 1, 2, 4 step from 2 ns to 100 s;"
         " holdoff is held to 20 ns to 8 s (p. 2-315), and a channel's position to"
         " 4 divisions either way (p. 2-103); a bandwidth number rounds"
-        " geometrically to 20 MHz or full. Offsets, levels and the delay are kept"
-        " as sent. Not yet settled on the bench."
+        " geometrically to 20 MHz or full. In-range offsets, levels and the delay"
+        " are kept as sent. Not yet settled on the bench."
+    ),
+    (
+        "Channel limits: after a gain or scale change keep tip settings where"
+        " possible, clipping scale first to 2 mV to 5 V/div at the input and"
+        " offset next to +/-1 V through 200 mV/div or +/-25 V above it at the"
+        " input (pp. 2-102, 2-105). Refuse an explicit out-of-range offset with"
+        " 222. A learn string gives offsets before scales, so clip its offsets"
+        " to the scales in effect when it finishes or fails. Not yet settled"
+        " on the bench."
     ),
     (
         "Record length: the scope takes 1.25 times the nominal length (125000 for"
@@ -615,6 +625,34 @@ class ChannelState:
     trigger_level: float = 0.0
     position: float = 0.0  # divisions above the centre graticule
 
+    def _tip_limit(self, volts: float, *, lower: bool = False) -> float:
+        # Stay inside the decimal input limit even for a repeating quotient.
+        exact = Fraction(str(volts)) / Fraction(str(self.gain))
+        try:
+            tip = float(exact)
+        except OverflowError:
+            return math.nextafter(math.inf, 0)
+        rounded = Fraction(str(tip))
+        if lower and rounded < exact:
+            return math.nextafter(tip, math.inf)
+        if not lower and rounded > exact:
+            return math.nextafter(tip, 0)
+        return tip
+
+    def offset_limit(self) -> float:
+        low_band = Fraction(str(self.scale)) * Fraction(str(self.gain)) <= Fraction(
+            1, 5
+        )
+        return self._tip_limit(1 if low_band else 25)
+
+    def clip_settings(self) -> None:
+        low, high = VOLTS_RANGE
+        self.scale = min(
+            max(self.scale, self._tip_limit(low, lower=True)), self._tip_limit(high)
+        )
+        limit = self.offset_limit()
+        self.offset = min(max(self.offset, -limit), limit)
+
 
 @dataclass
 class Acquisition:
@@ -940,6 +978,7 @@ class SimMSO2000(SimDevice):
         self._live_from = 0  # records from this index on survived the last power cycle
         self._codes_cache: dict[tuple[int, str], bytes] = {}
         self._in_restore = False  # the message being run applies a learn string
+        self._held_offsets: dict[str, float] | None = None
         self._held_run = False  # its STATE 1, applied once the rest has
         self._actor = "remote"  # who a setting change comes from: remote or panel
         self._gone = False
@@ -1572,6 +1611,8 @@ class SimMSO2000(SimDevice):
     def _execute(self, units: list[Unit]) -> None:
         sets = {u.long for u in units if u.long is not None and not u.query}
         self._in_restore = "*RST" in sets or self._learn_paths <= sets
+        if self._learn_paths <= sets:
+            self._held_offsets = {}
         if self._in_restore:  # a zeroing still to come doesn't come (bench 13:30Z)
             self._counts = [c for c in self._counts if c[1] != 0]
         try:
@@ -1580,6 +1621,12 @@ class SimMSO2000(SimDevice):
         finally:  # what the message held back goes with it, whatever happened
             self._in_restore = False
             self._held_run = False
+            if self._held_offsets is not None:
+                for name, offset in self._held_offsets.items():
+                    state = self.channels[name]
+                    state.offset = offset
+                    state.clip_settings()
+                self._held_offsets = None
         if held:  # a learn string's RUN, now its setup is in
             self._begin_run(self._actor)
         now = self.clock()
@@ -2001,8 +2048,8 @@ class SimMSO2000(SimDevice):
 
     def _set_scale(self, call: Call) -> None:
         state = self.channels[call.channel]
-        low, high = (v / state.gain for v in VOLTS_RANGE)
-        state.scale = min(max(truncate(call.number()), low), high)
+        state.scale = truncate(call.number())
+        state.clip_settings()
         self._setting_changed()
 
     def _scale(self, call: Call) -> str:
@@ -2010,7 +2057,14 @@ class SimMSO2000(SimDevice):
         return nr3(self.channels[call.channel].scale)
 
     def _set_offset(self, call: Call) -> None:
-        self.channels[call.channel].offset = call.number()
+        state = self.channels[call.channel]
+        offset = call.number()
+        if self._held_offsets is not None:
+            self._held_offsets[call.channel] = offset
+            return
+        if abs(offset) > state.offset_limit():
+            raise call.refuse(222, "Data out of range")
+        state.offset = offset
         self._setting_changed()
 
     def _offset(self, call: Call) -> str:
@@ -2038,7 +2092,9 @@ class SimMSO2000(SimDevice):
         gain = call.number()
         if gain <= 0:
             raise call.refuse(222, "Data out of range")
-        self.channels[call.channel].gain = gain
+        state = self.channels[call.channel]
+        state.gain = gain
+        state.clip_settings()
 
     def _gain(self, call: Call) -> str:
         call.none()
