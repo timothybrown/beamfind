@@ -231,6 +231,11 @@ class FakeCtx:
         self.replies = replies
         self.sent: list[tuple[str, str, dict | None]] = []
 
+    @property
+    def wrote(self) -> bool:
+        """As the worker's: whether one of the call's writes was sent."""
+        return any(kind == "send" for kind, _, _ in self.sent)
+
     def query(self, entry_id, args=None, *, deadline_s=None) -> str:
         self.sent.append(("query", entry_id, args))
         return self.replies[entry_id]

@@ -80,6 +80,7 @@ from beamfind.scope.driver import (
     ScopeDriver,
     ScopeModelRow,
     StopAfter,
+    unchanged,
 )
 from beamfind.scope.types import (
     AcquisitionChange,
@@ -741,7 +742,7 @@ class TekMSO2000Family(ScopeDriver):
             if probe is None:
                 raise ToolError(
                     f"couldn't read {ch}'s probe type, so its probe ratio wasn't set;"
-                    " no setting was changed",
+                    f" {unchanged(ctx)}",
                     unit=self.unit.name,
                     command=f"CH{self._channel(ctx, ch)}:PRObe:ID:TYPE?",
                 )
@@ -891,7 +892,7 @@ class TekMSO2000Family(ScopeDriver):
                 raise ToolError(
                     f"the trigger type is {kind or 'not read'}; the {', '.join(edge_fields)}"
                     " set here are the edge trigger's, so they would change nothing"
-                    " active; no setting was changed",
+                    f" active; {unchanged(ctx)}",
                     unit=unit,
                     next_step="Set the type to edge with them.",
                 )

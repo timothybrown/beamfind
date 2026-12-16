@@ -1026,6 +1026,13 @@ class SequenceContext:
             self._cleaning -= 1
 
     @property
+    def wrote(self) -> bool:
+        """Whether a write of the caller's may have reached the instrument in this
+        sequence (``_count_write``): a refusal after one can't say nothing
+        changed."""
+        return self._wrote
+
+    @property
     def cleaning(self) -> bool:
         """Whether a ``cleanup()`` block is open: its writes put things back, so a
         hook that stops the caller's writes once a cancel is known lets them go."""

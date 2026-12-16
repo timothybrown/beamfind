@@ -451,6 +451,14 @@ _CLASS_LAYER = (
 )
 
 
+def unchanged(ctx: SequenceContext) -> str:
+    """What a write's refusal says it changed: nothing, or, once a write of the
+    call's may have gone (``ctx.wrote``), nothing further."""
+    if ctx.wrote:
+        return "no further setting was changed; this call's earlier settings were sent"
+    return "no setting was changed"
+
+
 @equipment_class
 class ScopeDriver(Driver, metaclass=ABCMeta):
     """The scope equipment class. See the module docstring."""
@@ -707,17 +715,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         return []
 
     def _taken_back(self, ctx: SequenceContext) -> ToolError:
-        """A write's refusal on a unit taken back: none of its settings is
-        changed (a read's framed HEADer OFF may have gone before it), and the
+        """A write's refusal on a unit taken back: nothing further is changed
+        (``unchanged`` says whether the call's earlier settings went; a read's
+        framed HEADer OFF may have gone before it), and the
         worker leaves the error queue unread. It gives the takeover's own reason
         where it isn't the user's (``ctx.takeover_why``)."""
         ctx.skip_error_collection()
         unit = self.unit.name
         why = ctx.takeover_why
         if why is None:
-            what = f"{TAKEN_BACK}: {unit} is the user's, so no setting was changed"
+            what = f"{TAKEN_BACK}: {unit} is the user's, so {unchanged(ctx)}"
         else:
-            what = f"{TREATED_AS_TAKEN_BACK} ({why}), so no setting was changed"
+            what = f"{TREATED_AS_TAKEN_BACK} ({why}), so {unchanged(ctx)}"
         return ToolError(
             what,
             unit=unit,
@@ -784,11 +793,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 self._save_setup(ctx, "before the first change")
             except SetupUncertain as e:
                 self._uncertain[unit] = (epoch, e.record.id)
-                raise self._uncertain_refusal(e) from e
+                raise self._uncertain_refusal(ctx, e) from e
             except (StoreRefused, OSError) as e:
                 raise ToolError(
                     f"couldn't keep {unit}'s setup before the first change in this"
-                    f" lease ({e}); no setting was changed",
+                    f" lease ({e}); {unchanged(ctx)}",
                     unit=unit,
                     command="SET?",
                     next_step="check the state directory's disk, then call again",
@@ -811,17 +820,19 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             self.setups.confirm(pending[1])
         except SetupUncertain as e:
             self._uncertain[unit] = pending
-            raise self._uncertain_refusal(e) from e
+            raise self._uncertain_refusal(ctx, e) from e
         except StoreRefused as e:
             log.warning("%s: %s; its setup is read again", unit, e)
             return False
         return True
 
-    def _uncertain_refusal(self, error: SetupUncertain) -> ToolError:
+    def _uncertain_refusal(
+        self, ctx: SequenceContext, error: SetupUncertain
+    ) -> ToolError:
         unit = self.unit.name
         return ToolError(
             f"kept {unit}'s setup before the first change in this lease as"
-            f" {error.record.id}, but {error.uncertainty}; no setting was changed",
+            f" {error.record.id}, but {error.uncertainty}; {unchanged(ctx)}",
             unit=unit,
             command="SET?",
             next_step=(
@@ -842,7 +853,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not isinstance(text, str) or not text.strip():
             raise ToolError(
                 f"{self.unit.name}'s reply to SET? was empty, so its setup couldn't"
-                " be kept; no setting was changed",
+                f" be kept; {unchanged(ctx)}",
                 unit=self.unit.name,
                 command="SET?",
                 next_step="call again; if the reply stays empty, the scope's"

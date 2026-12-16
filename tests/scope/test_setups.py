@@ -507,6 +507,59 @@ async def test_an_empty_setup_reply_refuses_the_write_saying_so(tmp_path, monkey
         assert r.kept == 0
 
 
+@pytest.mark.parametrize("failure", ["empty", "disk", "uncertain", "taken back"])
+async def test_a_refusal_after_a_setting_went_says_so(tmp_path, monkeypatch, failure):
+    """A call whose first setting went, refused before its next one (a new
+    lease began between them, and its save failed; or the unit was taken
+    back), says the earlier settings were sent, not that nothing changed (Sol's
+    round-2 finding)."""
+    async with rig(tmp_path) as r:
+        r.epoch = 1
+        real_scale = r.sim._set_scale
+        taken = [False]
+
+        def scale_then_new_lease(call):
+            real_scale(call)
+            r.epoch = 2  # released and reserved again, mid-call
+            if failure == "empty":
+                monkeypatch.setattr(r.sim, "_learn", lambda call: "")
+            elif failure == "disk":
+
+                def full(*args, **kwargs):
+                    raise OSError(28, "No space left on device")
+
+                monkeypatch.setattr(r.driver.setups, "save", full)
+            elif failure == "uncertain":
+                real_sync = stores._sync_directory
+
+                def sync(path):
+                    if path == r.driver.setups.root:
+                        raise OSError(5, "Input/output error")
+                    real_sync(path)
+
+                monkeypatch.setattr(stores, "_sync_directory", sync)
+            else:
+                taken[0] = True
+
+        monkeypatch.setattr(r.sim, "_set_scale", scale_then_new_lease)
+        services = r.driver._services
+        monkeypatch.setattr(
+            r.driver,
+            "_services",
+            dataclasses.replace(services, taken_back=lambda unit: taken[0]),
+        )
+        with pytest.raises(ToolError) as refused:
+            await r.call(
+                "channel_set", "CH1", ChannelChange(volts_per_div=0.5, offset_v=0.1)
+            )
+        text = str(refused.value)
+        assert any(t.startswith("CH1:SCAle ") for t in r.sent), r.sent
+        assert not any(t.startswith("CH1:OFFSet ") for t in r.sent), r.sent
+        assert "no setting was changed" not in text, text
+        assert "no further setting was changed" in text, text
+        assert "earlier settings" in text, text
+
+
 async def test_an_uncertain_save_refuses_the_write_and_a_retry_finishes_it(
     tmp_path, monkeypatch
 ):
