@@ -480,7 +480,7 @@ class SupplyLimitsTools:
                 f"{name}'s cap was installed, then {stopped}: {text};"
                 f" {self.unit.name}_status reads it"
             )
-            self._notice(ctx, notice)
+            self._installed_notice(ctx, name, work.channel["vlimit"], notice)
             return [notice]
         target = f"cap-target:{name}"
         if target not in self._conditions:
@@ -821,7 +821,9 @@ class SupplyLimitsTools:
             notice = f"{name}'s cap was {moved}, then {stopped}"
             if text is not None:
                 notice += f": {text}; {self.unit.name}_status reads it"
-            self._notice(ctx, notice)
+                self._installed_notice(ctx, name, work.channel["vlimit"], notice)
+            else:
+                self._notice(ctx, notice)
             return moved, notice
         if left == "none":
             if read["on"] is False:

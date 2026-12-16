@@ -1,5 +1,7 @@
 """Evidence behind a lower's notices, through the worker on both layouts."""
 
+import asyncio
+
 import pytest
 
 from beamfind.config import load_bench
@@ -9,9 +11,11 @@ from tests.instruments.test_supply_cap_targets import targets
 from tests.instruments.test_supply_limits_lower import lower, supply_notices
 from tests.instruments.test_supply_limits_raise import (
     optional_before_off,
+    raise_to,
     stop_after_command,
     with_a_turn_off_waiting,
 )
+from tests.test_server import wait_for
 
 pytestmark = pytest.mark.anyio
 bench = lowers.bench
@@ -228,3 +232,124 @@ async def test_sent_enable_without_readback_stays_unconfirmed(bench, session):
                 "its value reads back 3 V" in n and "state wasn't read back" in n
                 for n in surface
             )
+
+
+async def stopped_install(app, sim, session, client, op):
+    limit = 3 if op == "lower" else 5.5
+    change = {"CH1": {"volts": limit}}
+    result, off, mark = await stop_after_command(
+        app,
+        sim,
+        session,
+        OFF,
+        "voltage.limit.state?",
+        2,
+        lambda: (
+            lower(client, change) if op == "lower" else raise_to(app, client, change)
+        ),
+    )
+    assert not result.is_error and not off.is_error and not sim.master
+    assert optional_before_off(sim, mark) == []
+    lines = await supply_notices(client)
+    [line] = [n for n in lines if f"it is installed at {limit:g} V (read back)" in n]
+    assert not targets(lines) and line in result.structured_content["notices"]
+    return limit, line
+
+
+@pytest.mark.parametrize("op", ["lower", "raise"])
+@pytest.mark.parametrize(
+    "reading", ["both", "off", "above", "tighter", "value", "state"]
+)
+async def test_stale_install(bench, session, op, reading):
+    async with bench(audit=True) as (app, sim, _, client):
+        limit, line = await stopped_install(app, sim, session, client, op)
+        value, active = {
+            "both": (6, False),
+            "off": (limit, False),
+            "above": (limit + 0.001, True),
+            "tighter": (1, True),
+            "value": (None, False),
+            "state": (6, None),
+        }[reading]
+        sim.panel_set_vlimit("CH1", value or limit, bool(active))
+        if value is None:
+            sim.garble_next("VOLTAGE:LIMIT?")
+        if active is None:
+            sim.garble_next("VOLTAGE:LIMIT:STATE?")
+        assert line in await supply_notices(client)
+        result = await client.call_tool("supply_status", {})
+        assert not result.is_error
+        status = result.structured_content
+        ch = status["channels"]["CH1"]
+        assert (ch["vlimit"], ch["vlimit_on"]) == (value, active)
+        for lines in (status["notices"], await supply_notices(client)):
+            assert targets(lines) == ([] if reading == "tighter" else [f"{limit:g} V"])
+            assert line not in lines
+            assert not any("CH1" in n and "it is installed at" in n for n in lines)
+        [record] = app.journal.operations()
+        assert line in record["outcome_detail"]["notices"]
+
+
+@pytest.mark.parametrize("op", ["lower", "raise"])
+async def test_unchanged_install_keeps_its_line(bench, session, op):
+    async with bench(audit=True) as (app, sim, _, client):
+        limit, line = await stopped_install(app, sim, session, client, op)
+        sim.panel_set_vlimit("CH2", 6, False)
+        assert not (await lower(client, {"CH2": {"volts": 5}})).is_error
+        assert line in await supply_notices(client)
+        for replug in (False, True):
+            if replug:
+                sim.gone = True
+                sim.gone = False
+            status = await client.call_tool("supply_status", {})
+            assert not status.is_error
+            ch = status.structured_content["channels"]["CH1"]
+            assert (ch["vlimit"], ch["vlimit_on"]) == (limit, True)
+            for lines in (
+                status.structured_content["notices"],
+                await supply_notices(client),
+            ):
+                assert lines.count(line) == 1 and not targets(lines)
+
+
+@pytest.mark.parametrize("value", [3, 6])
+async def test_install_while_state_reply_is_pending(bench, session, value):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+        sim.panel_set_vlimit("CH1", value, True)
+        start = len(sim.received)
+        release = sim.hold_next("VOLTAGE:LIMIT:STATE?")
+        task = asyncio.create_task(client.call_tool("supply_status", {}))
+        try:
+            await wait_for(lambda: "VOLTAGE:LIMIT:STATE?" in sim.received[start:])
+            lines = await supply_notices(client)
+        finally:
+            release.set()
+            result = await task
+        assert not result.is_error
+        assert (line in lines) == (value == 3)
+
+
+@pytest.mark.parametrize("change", ["lower", "move", "disable", "leave"])
+async def test_stopped_install_after_another_change(bench, session, change):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+
+        async def edit():
+            if change == "lower":
+                return await lower(client, {"CH1": {"volts": 2}})
+            fields = {"volts": 5.5} if change == "move" else {"supply_volts_cap": False}
+            return await raise_to(app, client, {"CH1": fields})
+
+        if change in ("leave", "lower"):
+            result, off = await with_a_turn_off_waiting(app, session, OFF, edit)
+            assert not off.is_error
+        else:
+            result = await edit()
+        assert not result.is_error
+        ch = sim.channels["CH1"]
+        assert ch.vlimit == (5.5 if change == "move" else 3)
+        assert ch.vlimit_on == (change != "disable")
+        lines = await supply_notices(client)
+        assert targets(lines) == (["2 V"] if change == "lower" else [])
+        assert (line in lines) == (change == "leave")
