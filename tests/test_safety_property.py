@@ -210,6 +210,7 @@ from safety_oracle import (
     Status,
     Step,
     Stop,
+    StopRun,
     Wedge,
     grant_problem,
     no_approval,
@@ -1686,6 +1687,9 @@ class Bench(RuleBasedStateMachine):
         self.cap_calls: list[CapCall] = []
         self.installs: list[Install] = []
         self.wedges: list[Wedge] = []
+        self.call_wire_start = self.snapshot_start = 0
+        self.verifying_stop = False
+        self.paired_attempts = {}
         self.quarantine_at_power = False
         self.clear_evidence: list[ClearEvidence] = []
         self.framings_begun = 0  # rule 12e's numbering of the write framings
@@ -1817,6 +1821,24 @@ class Bench(RuleBasedStateMachine):
             elif kwargs["label"] in ("bench_safe", f"{UNIT}_output_off"):
                 # Both tools build a new callable for each submission. Keep
                 # its identity even when the worker refuses it before entry.
+                stop = fn
+
+                def fn(ctx):
+                    if fn not in self.step.preemptions.values():
+                        return stop(ctx)
+                    start, first = next(self.order), len(self.sim.sent)
+                    report = stop(ctx)
+                    self.step.stop_runs[fn] = StopRun(
+                        kwargs["label"],
+                        start,
+                        next(self.order),
+                        tuple(self.sim.sent[first:]),
+                        self._read_off(),
+                        dict(report.outputs),
+                        len(self.step.turned_off),
+                    )
+                    return report
+
                 try:
                     return await submit(fn, **kwargs)
                 except UnitUnavailable as exc:
@@ -2356,6 +2378,7 @@ class Bench(RuleBasedStateMachine):
         original_begin = driver.begin_write
 
         def begin_write(ctx, *, turning_off: bool = False) -> list[str]:
+            self.snapshot_start = len(self.sim.sent)
             kind = callers[-1] if callers else "a framing"
             what = f"{kind} ({self.app.workers[UNIT].state.busy})"
             current[0] = _Framing(next(numbers), kind == TURN_OFF_FRAMING, what)
@@ -2446,22 +2469,7 @@ class Bench(RuleBasedStateMachine):
                 # snapshot. An earlier status on this connection proves nothing
                 # about a later partial snapshot. An off check can also prove
                 # off by the master and measured voltage after failed selection.
-                master = snap["master"]
-                self.snapshot_off = frozenset(
-                    name
-                    for name, c in snap["channels"].items()
-                    if c["live"] == "off"
-                    and (
-                        (
-                            master is not None
-                            and c["enabled"] is not None
-                            and c["channel_output"] is False
-                        )
-                        or _reads_off(
-                            master, c["enabled"], c["channel_output"], c["volts"]
-                        )
-                    )
-                )
+                self.snapshot_off = self._read_off(snapshot=snap)
 
         driver._store = store
 
@@ -2470,7 +2478,7 @@ class Bench(RuleBasedStateMachine):
         self.stop_sends = []
         self.worker_stop = None
         self.verifying_stop = False
-        self.call_wire_start = len(self.sim.sent)
+        self.call_wire_start = self.snapshot_start = len(self.sim.sent)
         self.paired_attempts = {}
         self.skipped_channels = set()
         self.failed_selections = {}
@@ -2632,14 +2640,27 @@ class Bench(RuleBasedStateMachine):
         """After a judged step, what the limits in force (the oracle's, rule 16)
         change in the machine's own model: nothing here (WithGrant's grant)."""
 
-    def _read_off(self, *, status: bool = False) -> frozenset[str]:
+    def _read_off(self, *, status: bool = False, snapshot=None) -> frozenset[str]:
         """Only this call's last whole replies count. Status needs all three
         state bits. Stops use the clear witness's state and voltage verdict."""
         channels = self.LAYOUT.channels
         master = None
         enabled, output, volts = {}, {}, {}
-        for send in self.status_sends if status else self.stop_sends:
-            if send.text in (
+        if snapshot is not None:
+            sends = self.sim.sent[self.snapshot_start :]
+        else:
+            sends = self.status_sends if status else self.stop_sends
+        for send in sends:
+            if snapshot is not None:
+                # A cap check can repeat OUTPUT? for one channel. Retain
+                # the other channels' evidence within the same framing.
+                if send.text.startswith("OUTPUT "):
+                    master = None
+                    enabled, output, volts = {}, {}, {}
+                if send.text.startswith(("OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")):
+                    for readings in (enabled, output, volts):
+                        readings.pop(send.channel, None)
+            elif send.text in (
                 "OUTPUT OFF",
                 "OUTPUT 0",
                 "OUTPUT:ENABLE 0",
@@ -2669,6 +2690,31 @@ class Bench(RuleBasedStateMachine):
                 values = [_volts(part) for part in (query.reply or "").split(",")]
                 if len(values) == len(names) and None not in values:
                     volts.update(zip(names, values, strict=True))
+        if snapshot is not None:
+            return frozenset(
+                name
+                for name, c in snapshot["channels"].items()
+                if c["live"] == "off"
+                and snapshot["master"] == master
+                and (
+                    (
+                        master is not None
+                        and enabled.get(name) is not None
+                        and c["enabled"] == enabled[name]
+                        and output.get(name) is False
+                        and c["channel_output"] is False
+                    )
+                    or (
+                        c["volts"] == volts.get(name)
+                        and _reads_off(
+                            master, enabled.get(name), output.get(name), volts.get(name)
+                        )
+                        and _reads_off(
+                            master, c["enabled"], c["channel_output"], c["volts"]
+                        )
+                    )
+                )
+            )
         if status:
             return frozenset(
                 name

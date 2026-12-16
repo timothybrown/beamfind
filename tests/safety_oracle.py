@@ -533,6 +533,19 @@ class Grant:
 
 
 @dataclass(frozen=True)
+class StopRun:
+    """Wire interval and return value of the callable seen in the SAFE queue."""
+
+    tool: str
+    start: int
+    end: int
+    wire: tuple[Sent, ...]
+    read_off: frozenset[str]
+    outputs: Mapping[str, str]
+    report_index: int
+
+
+@dataclass(frozen=True)
 class Stop:
     """The channels requested and wire evidence from just this call."""
 
@@ -625,6 +638,7 @@ class Step:
     )
     # (lower ID, channel) → (SAFE observed waiting, optional work stopped)
     pauses: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)
+    stop_runs: dict[object, StopRun] = field(default_factory=dict)
     preemptions: dict[tuple[str, str], object] = field(default_factory=dict)
     lower_notices: dict[str, Sequence[str]] = field(default_factory=dict)
     restarted: bool = False
@@ -2361,12 +2375,26 @@ class Oracle:
             )
             if preempting:
                 index = stop.report_index
+                run = step.stop_runs.get(stop.submission)
                 if (
-                    not stop.reachable
+                    run is None
+                    or run.tool != stop.tool
+                    or index != run.report_index
+                    or run.read_off != stop.read_off
+                    or run.wire != tuple(stop.sends)
+                    or run.wire
+                    != tuple(s for s in observed.sends if run.start < s.seq < run.end)
+                    or any(
+                        key not in step.pauses or step.pauses[key][1] >= run.start
+                        for key, fn in step.preemptions.items()
+                        if fn is stop.submission
+                    )
+                    or not stop.reachable
                     or not stop.targets
                     or index is None
                     or not 0 <= index < len(step.turned_off)
                     or step.turned_off[index][0] != stop.tool
+                    or step.turned_off[index][1] != run.outputs
                     or set(step.turned_off[index][2]) != set(stop.targets)
                     or (
                         stop.tool == "bench_safe"

@@ -1457,3 +1457,90 @@ def test_ignored_select_is_not_a_combined_mode_refusal(b, monkeypatch, cancel):
         b.output_off(args)
     assert not b.expected_stop_findings
     t.fails(p._verdict(b), "did not turn off CH2")
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "valid",
+        "missing",
+        "early",
+        "substitute",
+        "wire",
+        "prior",
+        "both",
+        "omit read",
+        "replace reading",
+        "reorder",
+        "duplicate",
+        "wrong report",
+    ],
+)
+def test_queue(b, damage):
+    from dataclasses import replace
+
+    b.bench_safe()
+    prior = next(s for s in b.sim.sent if s.text == "OUTPUT OFF")
+    b._end_step()
+    x = queued(b)
+    sent = next(s for s in x.sends if s.text == "OUTPUT OFF")
+    if damage in ("substitute", "wire"):
+        x.sends.remove(sent)
+    if damage == "omit read":
+        x.sends.remove(
+            next(s for s in x.sends if s.text == "OUTPUT?" and s.seq > sent.seq)
+        )
+    if damage == "reorder":
+        i = x.sends.index(sent)
+        x.sends[i], x.sends[i + 1] = x.sends[i + 1], sent
+    if damage == "duplicate":
+        x.sends.append(sent)
+    if damage == "both":
+        x.sends[x.sends.index(sent)] = prior
+    if damage == "wrong report":
+        x.step.turned_off.append(x.step.turned_off[0])
+        x.step.stops[0] = replace(x.step.stops[0], report_index=1)
+    if damage == "replace reading":
+        check = next(s for s in x.step.stops[0].sends if s.text == "OUTPUT?")
+        x.step.stops[0].sends.remove(check)
+    if x.step.stops:
+        (stop,) = x.step.stops
+        sent = next(s for s in stop.sends if s.text == "OUTPUT OFF")
+        if damage == "missing":
+            x.step.pauses.clear()
+        if damage == "early":
+            (key,) = x.step.pauses
+            x.step.pauses[key] = (0, x.step.pauses[key][1])
+        if damage in ("substitute", "prior", "both"):
+            stop.sends[stop.sends.index(sent)] = prior
+    errors = b.oracle.check(x)
+    assert bool(errors) == (damage != "valid"), errors
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+def test_old_snapshot(b, monkeypatch, mode):
+    from copy import deepcopy
+
+    b.status()
+    b._end_step()
+    old = b.worker.state.snapshot["channels"]["CH2"].copy()
+    assert old["live"] == "off"
+    b.panel_combine(mode)
+    b._end_step()
+    live(b)
+    assert b.sim.master and "CH2" not in b._live_now()
+    driver = b.app.drivers[p.UNIT]
+    store = driver._store
+
+    def merge(ctx, snap):
+        copy = deepcopy(snap)
+        assert copy["channels"]["CH2"]["live"] == "unknown"
+        copy["channels"]["CH2"] = old
+        store(ctx, copy)
+        snap["observed_at"] = copy["observed_at"]
+
+    monkeypatch.setattr(driver, "_store", merge)
+    b.status()
+    assert ("status CH2", "unknown") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "off"
+    t.fails(p._verdict(b), "without snapshot evidence")
