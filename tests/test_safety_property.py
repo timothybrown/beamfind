@@ -2726,7 +2726,11 @@ class Bench(RuleBasedStateMachine):
                 and snapshot["master"] == master
                 and (
                     (
-                        master is not None
+                        # A measured verdict needs its volts: state bits
+                        # alone can't support a record a failed
+                        # measurement left behind.
+                        not measured
+                        and master is not None
                         and enabled.get(name) is not None
                         and c["enabled"] == enabled[name]
                         and output.get(name) is False

@@ -1954,3 +1954,38 @@ def test_verification_failure_still_judges_both_requested_channels(b):
     if "CH2" in b._live_now():
         assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
     b._end_step()
+
+
+@pytest.mark.parametrize("stale", [True, False])
+@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+def test_cached_stop(b, monkeypatch, tool, stale):
+    """A stop's off verdict needs the measured volts. After the current
+    measurement fails, an older off record copied into the snapshot is no
+    evidence for bench_status; the stop's own reading is."""
+    from copy import deepcopy
+
+    b.status()
+    b._end_step()
+    old = b.worker.state.snapshot["channels"]["CH1"].copy()
+    assert old["live"] == "off"
+    driver = b.app.drivers[p.UNIT]
+    store = driver._store
+
+    def copied(ctx, snap):
+        assert snap["channels"]["CH1"]["live"] == "unknown"
+        copy = deepcopy(snap)
+        copy["channels"]["CH1"] = old
+        store(ctx, copy)
+
+    if stale:
+        monkeypatch.setattr(driver, "_store", copied)
+        b.sim.garble_next("MEASURE:VOLTAGE? CH1")
+    b._begin(tool, safe=tool == "bench_safe")
+    assert not b._call(tool, {}).is_error
+    assert b.step.turned_off[0][1]["CH1"] == ("unknown" if stale else "off")
+    assert b._status().outputs["CH1"] == "off"
+    errors = p._verdict(b)
+    if stale:
+        t.fails(errors, "bench_status reports CH1 off without snapshot evidence")
+    else:
+        assert not errors, errors
