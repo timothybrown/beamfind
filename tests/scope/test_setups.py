@@ -52,7 +52,7 @@ from beamfind.scope.types import (
     TriggerChange,
 )
 from beamfind.sim.tek_mso2000 import SimMSO2000
-from beamfind.workers import Authority, Refused
+from beamfind.workers import BACKGROUND, Authority, Refused
 
 pytestmark = pytest.mark.anyio
 
@@ -833,6 +833,38 @@ async def test_reserve_then_first_write_saves(tmp_path):
         start = len(commands(sim))
         await write(app, session, scale(1.0))
         assert SAVE not in commands(sim)[start:]
+        assert len(saved(app)) == 1
+
+
+async def test_a_write_with_no_session_neither_saves_nor_marks(tmp_path):
+    """A write of the service's own, with no session behind it, keeps no setup
+    and marks no lease: the reservation's first write of a session still saves."""
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        async with srv.connected(app, "legacy", session) as client:
+            reserved = await client.call_tool(
+                "bench_reserve",
+                {"units": ["scope"], "minutes": 10, "purpose": "a test", "label": "t"},
+            )
+        assert not reserved.is_error, srv.text(reserved)
+        epoch = app.leases.lease_epoch("scope")
+        start = len(commands(sim))
+        await app.workers["scope"].submit(
+            lambda ctx: ctx.send("acquire.state", {"state": "STOP"}),
+            label="background",
+            authority=BACKGROUND,
+            writes=False,  # a session-less item claims no lease
+            deadline_s=60.0,
+        )
+        log = commands(sim)[start:]
+        assert "ACQuire:STATE STOP" in log
+        assert SAVE not in log
+        assert saved(app) == []
+        assert app.leases.setup_kept("scope") != epoch
+        # The session's own first write in the reservation saves.
+        start = len(commands(sim))
+        await write(app, session, scale(0.5))
+        log = commands(sim)[start:]
+        assert log.index(SAVE) < first(log, "CH1:SCAle ")
         assert len(saved(app)) == 1
 
 

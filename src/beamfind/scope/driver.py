@@ -743,8 +743,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         Task 22), which only stops the scope and puts its trigger mode back once
         the lease has ended, and records nothing then, so the next lease's first
         change still saves; nor for a family without setups (``supports_setups``
-        False). A write with no session never changes the epoch, so it never
-        saves. A save that fails refuses the write: ToolError, nothing changed. A
+        False); nor for a write with no session (``ctx.authority.session`` None),
+        which neither saves nor marks the lease, so the session's first write in
+        it still saves. A save that fails refuses the write: ToolError, nothing changed. A
         save stored whose folder couldn't be synced refuses it too, naming the
         record; the next write in the lease syncs that record again instead of
         keeping another."""
@@ -757,6 +758,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # goes, so a read's writes (waveform_read's DATa settings) are refused too.
         if self.services.taken_back(unit):
             raise self._taken_back(ctx)
+        # A write with no session behind it (the service's own: a clean-up, a
+        # poll) keeps no setup and marks no lease, whatever the epoch says: a
+        # bench_reserve, or a claim refused before it wrote, can leave the epoch
+        # new without any session's write.
+        if ctx.authority.session is None:
+            return
         epoch = self.services.lease_epoch(unit)
         if self.services.setup_kept(unit) == epoch:
             return
