@@ -88,7 +88,7 @@ from types import FunctionType, MappingProxyType
 from typing import ClassVar, Literal, get_args
 
 import anyio
-from pydantic import BaseModel, field_serializer
+from pydantic import BaseModel, PrivateAttr, field_serializer
 
 from beamfind.catalog.model import Form
 from beamfind.config import UnitConfig
@@ -1105,7 +1105,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         ctx.unit.snapshot_at = snap["observed_at"]
         identity = ctx.unit.identity
         assert identity is not None
-        return ScopeStatus(
+        result = ScopeStatus(
             model=identity.row.idn_model,
             firmware=identity.firmware,
             health=ctx.unit.health,
@@ -1120,6 +1120,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             outputs=self.outputs_inventory(),
             notices=list(ctx.unit.notices),
         )
+        result._generation = ctx.unit.generation
+        return result
 
     @tool(name="status", title="Scope status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
@@ -1135,9 +1137,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             writes=False,
         )
         unit = self.unit.name
-        # The worker collects errors after _status. A fault there can leave the
-        # readings intact but quarantine the scope, with a note on this result.
-        result.health = call.app.workers[unit].state.health
         # Keep disk reads off the worker so a slow disk can't delay an arm watch.
         store = call.app.capture_store
         if store is None:
@@ -1155,6 +1154,24 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         result.saved_setup_id = await anyio.to_thread.run_sync(
             self._lease_setup, call, result.notices, limiter=call.app.disk_read_limiter
         )
+        # Error collection can close and reopen the link after _status, and
+        # another call can reconnect while we read the stores. Check generation
+        # last, with no more waits before delivery. Preserve the worker's notes.
+        state = call.app.workers[unit].state
+        if (
+            not state.connected
+            or state.health != result.health
+            or state.generation != result._generation
+        ):
+            error = ToolError(
+                f"{unit}'s connection or health changed during status. The earlier"
+                " readings were discarded.",
+                unit=unit,
+                next_step=f"retry {unit}_status when the scope is back in service",
+            )
+            for note in result.notes:
+                error.add_note(note)
+            raise error
         return result
 
     def _lease_setup(self, call: CallContext, notices: list[str]) -> str | None:
@@ -1269,6 +1286,7 @@ class ScopeStatus(ToolResult):
 
     model: str
     firmware: str
+    _generation: int = PrivateAttr()
     health: Health
     running: bool | None
     trigger_state: TriggerState

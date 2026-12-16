@@ -307,10 +307,11 @@ async def test_status_reports_quarantine_during_error_collection(bench, wire):
         tap.rewrite = lambda text: (lambda _: b"BAD\n") if text == wire else None
         # Leave the scope quarantined by losing the reset link's identity reply.
         tap.drop = lambda text: text == "*IDN?"
-        status = await read(client)
-        assert any("error queue" in note for note in status["notes"])
+        result = await client.call_tool("scope_status", {})
+        assert result.is_error and "retry" in srv.text(result)
+        assert "error queue" in srv.text(result) and "quarantined" in srv.text(result)
         [unit] = (await read(client, "bench_status"))["units"]
-        assert status["health"] == unit["health"] == "quarantined"
+        assert unit["health"] == "quarantined" and unit["snapshot"] is None
 
 
 async def change_scale(client):
@@ -359,3 +360,27 @@ async def test_expiry_during_store_read_cannot_leave_a_stale_setup(bench, monkey
 
         monkeypatch.setattr(app.capture_store, "list", delayed)
         assert (await read(client))["saved_setup_id"] is None
+
+
+@pytest.mark.parametrize("wire", ["*ESR?", "ALLEv?"])
+async def test_recovery_during_status_discards_the_old_readings(bench, wire):
+    async with bench() as (client, sim, tap, app, clock):
+        sim.trigger_mode, sim.trigger_source = "NORM", "LINE"
+        sim.press_single()
+        clock.sleep(1.5)
+        assert sim.running
+        state = app.workers["scope"].state
+        old = state.generation
+        tap.drop = lambda text: text == wire and state.generation == old
+        result = await client.call_tool("scope_status", {})
+        assert state.generation > old and state.health == "ok"
+        assert not sim.running and state.snapshot is None
+        assert result.is_error and result.structured_content is None
+        message = srv.text(result)
+        assert (
+            "retry" in message
+            and wire in message
+            and "back in service on connection" in message
+        )
+        fresh = await read(client)
+        assert fresh["running"] is fresh["acquisition"]["running"] is False
