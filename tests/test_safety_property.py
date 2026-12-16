@@ -2693,6 +2693,8 @@ class Bench(RuleBasedStateMachine):
         channels = self.LAYOUT.channels
         master = None
         enabled, output, volts = {}, {}, {}
+        # Channels whose latest voltage measurement here got no value.
+        unmeasured: set[str] = set()
         if snapshot is not None:
             sends = self.sim.sent[self.snapshot_start :]
         else:
@@ -2704,9 +2706,11 @@ class Bench(RuleBasedStateMachine):
                 if send.text.startswith("OUTPUT "):
                     master = None
                     enabled, output, volts = {}, {}, {}
+                    unmeasured.clear()
                 if send.text.startswith(("OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")):
                     for readings in (enabled, output, volts):
                         readings.pop(send.channel, None)
+                    unmeasured.discard(send.channel)
             elif send.text in (
                 "OUTPUT OFF",
                 "OUTPUT 0",
@@ -2737,6 +2741,9 @@ class Bench(RuleBasedStateMachine):
                 values = [_volts(part) for part in (query.reply or "").split(",")]
                 if len(values) == len(names) and None not in values:
                     volts.update(zip(names, values, strict=True))
+                    unmeasured.difference_update(names)
+                else:
+                    unmeasured.update(names)
         if snapshot is not None:
             return frozenset(
                 name
@@ -2745,10 +2752,10 @@ class Bench(RuleBasedStateMachine):
                 and snapshot["master"] == master
                 and (
                     (
-                        # A measured verdict needs its volts: state bits
-                        # alone can't support a record a failed
-                        # measurement left behind.
-                        not measured
+                        # State bits can't support a record after this
+                        # framing's measurement of the channel failed: the
+                        # record may be older than the failure.
+                        name not in unmeasured
                         and master is not None
                         and enabled.get(name) is not None
                         and c["enabled"] == enabled[name]
