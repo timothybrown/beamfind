@@ -312,6 +312,7 @@ async def test_status_reports_quarantine_during_error_collection(bench, wire):
         result = await client.call_tool("scope_status", {})
         assert result.is_error and "retry" in srv.text(result)
         assert "error queue" in srv.text(result) and "quarantined" in srv.text(result)
+        assert "This call returns no readings" in srv.text(result)
         [unit] = (await read(client, "bench_status"))["units"]
         assert unit["health"] == "quarantined" and unit["snapshot"] is None
 
@@ -379,6 +380,7 @@ async def test_recovery_during_status_discards_the_old_readings(bench, wire):
         assert not sim.running and state.snapshot is None
         assert result.is_error and result.structured_content is None
         message = srv.text(result)
+        assert "This call returns no readings" in message
         assert (
             "retry" in message
             and wire in message
@@ -386,6 +388,28 @@ async def test_recovery_during_status_discards_the_old_readings(bench, wire):
         )
         fresh = await read(client)
         assert fresh["running"] is fresh["acquisition"]["running"] is False
+
+
+@pytest.mark.parametrize("wire", ["*ESR?", "ALLEv?"])
+async def test_retry_refusal_when_the_cached_readings_survive(bench, monkeypatch, wire):
+    async with bench() as (client, sim, tap, app, clock):
+        sim.trigger_mode, sim.trigger_source = "NORM", "LINE"
+        sim.press_single()
+        clock.sleep(1.5)
+        assert sim.running
+        tap.drop = lambda text: text == wire
+        # The simulated USB node never comes back, so no open clears the cache.
+        monkeypatch.setattr(app.workers["scope"]._usb, "has_node", lambda device: False)
+        result = await client.call_tool("scope_status", {})
+        assert result.is_error and result.structured_content is None
+        assert not sim.running
+        [unit] = (await read(client, "bench_status"))["units"]
+        assert unit["health"] == "quarantined" and not unit["connected"]
+        assert unit["snapshot"]["running"] is True
+        message = srv.text(result)
+        assert "retry" in message and wire in message and "error queue" in message
+        assert "This call returns no readings" in message
+        assert "discarded" not in message
 
 
 @pytest.mark.parametrize("restart", [False, True])

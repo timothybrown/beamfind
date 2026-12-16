@@ -1165,8 +1165,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             or state.generation != result._generation
         ):
             error = ToolError(
-                f"{unit}'s connection or health changed during status. The earlier"
-                " readings were discarded.",
+                f"{unit}'s connection or health changed during status."
+                " This call returns no readings.",
                 unit=unit,
                 next_step=f"retry {unit}_status when the scope is back in service",
             )
