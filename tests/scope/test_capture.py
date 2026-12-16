@@ -669,9 +669,16 @@ async def test_capture_prune_runs_on_the_capture_limiter(bench, monkeypatch):
             assert r.app.capture_read_limiter.borrowed_tokens == 1
             assert thread[0] != threading.current_thread()
             assert r.worker.state.busy is None and not r.sent
+            supply = r.app.sims["supply"]
             for tool in ("supply_status", "supply_output_off", "bench_safe"):
+                if tool != "supply_status":
+                    # Start each turn-off with an independently live output.
+                    supply.channels["CH1"].enabled = supply.master = True
+                    assert supply.live() == {"CH1"}
                 result = await r.client.call_tool(tool, {})
                 assert not result.is_error, srv.text(result)
+                if tool != "supply_status":
+                    assert supply.live() == set()
             assert not task.done()
         finally:
             resume.set()
