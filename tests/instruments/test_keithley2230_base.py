@@ -12,6 +12,7 @@ the design, or the bench (docs/Instruments.md).
 
 import ast
 import asyncio
+import copy
 import errno
 import inspect
 import itertools
@@ -1512,6 +1513,71 @@ async def test_status_with_an_output_unread_is_unknown(make_rig):
     assert status.channels["CH1"].enabled is False
     assert rig.state.snapshot["channels"]["CH1"]["channel_output"] is None
     assert status.channels["CH1"].live == "unknown"
+
+
+async def test_status_with_an_output_unread_and_the_master_off_is_unknown(make_rig):
+    """Through the driver: the master off, CH1 disabled and its output
+    unreadable, and CH1 is unknown, not off by the master."""
+    rig = make_rig()
+    await rig.initialize()
+    rig.sim.garble_next("CHANNEL:OUTPUT?")
+    status = await rig.call("status")
+    assert status.master is False
+    assert status.channels["CH1"].enabled is False
+    assert rig.state.snapshot["channels"]["CH1"]["channel_output"] is None
+    assert status.channels["CH1"].live == "unknown"
+    assert rig.state.snapshot["channels"]["CH1"]["live"] == "unknown"
+
+
+def stored_snapshots(rig, monkeypatch) -> list[dict]:
+    """A copy of each snapshot the driver stores as the unit's, in order."""
+    stored = []
+    store = rig.driver._store
+
+    def keep(ctx, snap):
+        stored.append(copy.deepcopy(snap))
+        store(ctx, snap)
+
+    monkeypatch.setattr(rig.driver, "_store", keep)
+    return stored
+
+
+async def test_connect_with_an_output_unread_is_unknown(make_rig, monkeypatch):
+    """The connect's own reading (on_connect's set-up, before its snapshot): the
+    master off, CH1 disabled and its output unreadable, and CH1 is unknown."""
+    rig = make_rig()
+    stored = stored_snapshots(rig, monkeypatch)
+    rig.sim.garble_next("CHANNEL:OUTPUT?")  # CH1's, in on_connect's set-up
+    await rig.initialize()
+    connect = stored[0]
+    assert connect["master"] is False
+    ch1 = connect["channels"]["CH1"]
+    assert (ch1["enabled"], ch1["channel_output"], ch1["live"]) == (
+        False,
+        None,
+        "unknown",
+    )
+    # The control: the channels read whole are off.
+    assert [connect["channels"][ch]["live"] for ch in ("CH2", "CH3")] == ["off"] * 2
+
+
+async def test_configure_preflight_with_an_output_unread_is_unknown(
+    make_rig, monkeypatch
+):
+    """A write's preflight: the master off, CH1's output unreadable, and its
+    reading is unknown, so the configure is refused and nothing is set."""
+    rig = make_rig()
+    await rig.initialize()
+    stored = stored_snapshots(rig, monkeypatch)
+    rig.sim.garble_next("CHANNEL:OUTPUT?")  # CH1's
+    with pytest.raises(ToolError, match="CH1"):
+        await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
+    assert rig.sim.channels["CH1"].volts == 1.0
+    assert stored, "the preflight stored no reading"
+    for snap in stored:
+        assert snap["master"] is False
+        ch1 = snap["channels"]["CH1"]
+        assert (ch1["channel_output"], ch1["live"]) == (None, "unknown")
 
 
 @pytest.mark.parametrize(

@@ -2305,6 +2305,99 @@ def test_bench_status_text_shows_each_output_as_read(outputs, compact):
     assert shown["units"][0]["outputs"] == outputs
 
 
+def read(enabled, output, live) -> dict:
+    """One channel's snapshot entry: its readings (None: unreadable) and verdict."""
+    return {"enabled": enabled, "channel_output": output, "live": live}
+
+
+UNREAD = dict.fromkeys(("volts_set", "amps_set", "enabled", "channel_output"))
+
+
+# Snapshots as the driver stores them, each with every output as the spec reads
+# it, written out: on only with the master, enable and channel output all read on;
+# off only with the channel output read off and the others read; else unknown.
+SNAPSHOT_OUTPUTS = {
+    "master off, CH2's output unreadable": (
+        {
+            "master": False,
+            "channels": {
+                "CH1": read(False, False, "off"),
+                "CH2": read(False, None, "unknown"),
+                "CH3": read(False, False, "off"),
+            },
+        },
+        {"CH1": "off", "CH2": "unknown", "CH3": "off"},
+    ),
+    "partly unread: CH2 unread whole, CH3 missing": (
+        {
+            "master": False,
+            "channels": {
+                "CH1": read(False, False, "off"),
+                "CH2": {**UNREAD, "live": "unknown"},
+            },
+        },
+        {"CH1": "off", "CH2": "unknown", "CH3": "unknown"},
+    ),
+    "garbled entries": (
+        {
+            "master": False,
+            "channels": {"CH1": "garbled", "CH2": {"live": "OFF"}, "CH3": {}},
+        },
+        ALL_UNKNOWN,
+    ),
+    "garbled channels": ({"master": False, "channels": "garbled"}, ALL_UNKNOWN),
+    "master unreadable": (
+        {
+            "master": None,
+            "channels": {ch: read(False, False, "unknown") for ch in ALL_OFF},
+        },
+        ALL_UNKNOWN,
+    ),
+    "the control: on, off, and a timed-out off": (
+        {
+            "master": True,
+            "channels": {
+                "CH1": read(True, True, "on"),
+                "CH2": read(False, False, "off"),
+                "CH3": read(True, False, "off"),  # bench 2026-12-11 17:50Z
+            },
+        },
+        {"CH1": "on", "CH2": "off", "CH3": "off"},
+    ),
+    "the control: all read off": (
+        {
+            "master": False,
+            "channels": {ch: read(False, False, "off") for ch in ALL_OFF},
+        },
+        ALL_OFF,
+    ),
+    "no snapshot": (None, ALL_UNKNOWN),
+}
+
+
+@pytest.mark.parametrize(
+    "snapshot,outputs", SNAPSHOT_OUTPUTS.values(), ids=SNAPSHOT_OUTPUTS
+)
+@pytest.mark.parametrize("compact", [False, True])
+async def test_bench_status_shows_a_snapshots_outputs_as_read(
+    app, snapshot, outputs, compact
+):
+    """Through production, from the unit's stored snapshot (``_unit_status``) to
+    the text (``BenchStatus.summary``), full and compact: each output as the
+    spec reads it, so an unreadable reading, a missing or garbled entry, or an
+    unread master is unknown, never off."""
+    state = app.workers["supply"].state
+    state.snapshot = snapshot
+    unit = _unit_status(app, "supply", {}, None)
+    assert unit.outputs == outputs
+    report = bench_status_of([unit], [])
+    if compact:
+        report.journal_diagnostics = ["x" * SUMMARY_MAX]  # too long for the full form
+    shown = json.loads(report.summary())
+    assert shown["journal_diagnostics"] == (1 if compact else [])
+    assert shown["units"][0]["outputs"] == outputs
+
+
 def test_a_compact_bench_status_gives_notice_counts_before_dropping_notes():
     """Unit notices too long to show as text become counts; the notes stay whole.
     Only notes too long even then are cut, after everything else that matters."""

@@ -13,14 +13,18 @@ see, so a client calling it directly is the prompted raise.
 """
 
 import json
+import re
 import signal
 import tomllib
 from pathlib import Path
 
 import anyio
 import pytest
+from pydantic import ValidationError
 
+from beamfind.bench_tools import BenchStatus
 from beamfind.benchfile import HISTORY_FOLDER
+from beamfind.instruments.base import SUMMARY_MAX
 
 from .conftest import Bridges, assert_no_token, audit, sim_state
 from .test_restart import (
@@ -107,6 +111,19 @@ REFUSAL_COMMANDS = frozenset(
         "OUTPUT:TIMER:DELAY?",
     }
 )
+# The catalog's bench-verified reads: any query it marks PASSIVE changes nothing,
+# so a refusal may send it too, with plain arguments such as a channel. Taken
+# from the catalog's data, not from the code under test.
+CATALOG = Path(__file__).parents[2] / "catalogs" / "keithley2230.json"
+PASSIVE_QUERIES = frozenset(
+    entry["query"]["wire"]
+    for entry in json.loads(CATALOG.read_text())["entries"]
+    if (entry.get("query") or {}).get("effect") == "PASSIVE"
+)
+QUERY_ARGS = re.compile(r"[A-Za-z0-9.,+-]+")
+# The 2230's channels, as the bench file names them: every report shows each
+# one's output, whatever the reply holds.
+CHANNELS = tuple(BENCH_LIMITS)
 
 
 def interrupted(result) -> None:
@@ -125,7 +142,9 @@ def outputs_agree(replies: list[str]) -> None:
     read it, and with no snapshot no output is shown off: unknown is never
     reported as off, in any report a person might read. That holds for the
     structured result and for the text sent beside it, each checked against
-    the same snapshot."""
+    the same snapshot. Each output is also what its readings support (``supported_outputs``),
+    for every channel of the layout, in the structured result, in the text sent and
+    in the production renderer's full and compact texts of the same report."""
     checked = 0
     for raw in replies:
         result = json.loads(raw)
@@ -135,6 +154,7 @@ def outputs_agree(replies: list[str]) -> None:
             continue
         [block] = result["content"]
         shown = {u["name"]: u["outputs"] for u in json.loads(block["text"])["units"]}
+        forms = rendered(content)
         for unit in units:
             checked += 1
             in_text = shown[unit["name"]]
@@ -150,7 +170,58 @@ def outputs_agree(replies: list[str]) -> None:
                 assert "off" not in in_text.values(), (in_text, unit)
                 assert set(unit["outputs"].values()) == {"unknown"}, unit
                 assert set(in_text.values()) == {"unknown"}, (in_text, unit)
+            # Every layout channel, as its readings support it, in every form.
+            expected = supported_outputs(snapshot)
+            assert unit["outputs"] == expected, (expected, unit)
+            assert in_text == expected, (expected, in_text, unit)
+            for form, outputs in forms.items():
+                assert outputs[unit["name"]] == expected, (form, expected, outputs)
     assert checked, "no bench_status report was checked"
+
+
+def supported_outputs(snapshot: dict | None) -> dict[str, str]:
+    """Each layout channel's output as its readings support it, from the spec,
+    not the driver: on only with the master, the enable and the channel output all
+    read on; off only with the channel output read off and the master and enable
+    read (a timed-out channel reads off with both on, bench 2026-12-11 17:50Z);
+    otherwise unknown, as with no snapshot, no entry or a garbled one. A verdict
+    the readings don't support is a finding, whatever the snapshot calls it."""
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    channels = snapshot.get("channels")
+    channels = channels if isinstance(channels, dict) else {}
+    master = snapshot.get("master")
+    expected = {}
+    for name in CHANNELS:
+        entry = channels.get(name)
+        entry = entry if isinstance(entry, dict) else {}
+        enabled, output = entry.get("enabled"), entry.get("channel_output")
+        on = master is True and enabled is True and output is True
+        off = output is False and master is not None and enabled is not None
+        live = entry.get("live")
+        if live == "on" and on:
+            expected[name] = "on"
+        elif live == "off" and off:
+            expected[name] = "off"
+        else:
+            expected[name] = "unknown"
+    return expected
+
+
+def rendered(content: dict) -> dict[str, dict]:
+    """The production renderer's texts of a bench_status result: as it fits, and
+    the compact form a long report falls back to. Each unit's outputs, by name."""
+    try:
+        report = BenchStatus.model_validate(content)
+    except ValidationError as e:  # such as an output spelled "OFF"
+        raise AssertionError(f"not a bench_status result: {e}") from e
+    long = report.model_copy(update={"journal_diagnostics": ["x" * SUMMARY_MAX]})
+    forms = {"as it fits": json.loads(report.summary())}
+    forms["compact"] = compact = json.loads(long.summary())
+    assert compact["journal_diagnostics"] == 1, "not the compact form"
+    return {
+        form: {u["name"]: u["outputs"] for u in shown["units"]}
+        for form, shown in forms.items()
+    }
 
 
 def file_limits(path: Path) -> dict:
@@ -232,7 +303,7 @@ async def refused_above_lowered(client, sim_dir: Path) -> None:
     before = held["channels"]["CH1"]["volts"]
     memory = remembered(held)
     since = mark(sim_dir)
-    result = await client.call_tool("supply_configure", BETWEEN)
+    result = await refused_writing_nothing(client, sim_dir, "supply_configure", BETWEEN)
     assert result.is_error and ABOVE_LOWERED in text(result), text(result)
     await quiet(client)
     assert sim_state(sim_dir)["channels"]["CH1"]["volts"] == before
@@ -251,11 +322,38 @@ async def refused_above_lowered(client, sim_dir: Path) -> None:
     assert beyond_a_refusal(sim_dir, since) == ["VOLTAGE 4.5"]
 
 
+async def refused_writing_nothing(client, sim_dir: Path, tool: str, arguments: dict):
+    """Call ``tool``, which must refuse, observed from a baseline taken before the
+    call to a bounded wait for idle after it, and checked before any later call:
+    it sent only what a refusal may (``beyond_a_refusal``), wrote no setting, and
+    left what the 2230 remembers as it was. Returns the refusal."""
+    await quiet(client)
+    memory = remembered(sim_state(sim_dir))
+    since = mark(sim_dir)
+    result = await client.call_tool(tool, arguments)
+    assert result.is_error, text(result)
+    await quiet(client)
+    assert server_setting_writes(sim_dir, since) == ([], [])
+    assert beyond_a_refusal(sim_dir, since) == []
+    assert remembered(sim_state(sim_dir)) == memory
+    return result
+
+
 def beyond_a_refusal(sim_dir: Path, since: tuple[int, int]) -> list[str]:
     """Each command the simulator received since ``since`` that a refusal has no
-    need of: anything not in REFUSAL_COMMANDS."""
+    need of: anything not in REFUSAL_COMMANDS and not a catalog PASSIVE read."""
     received = sim_state(sim_dir)["received"][since[1] :]
-    return [c for c in received if c not in REFUSAL_COMMANDS]
+    return [c for c in received if not refusal_may_send(c)]
+
+
+def refusal_may_send(command: str) -> bool:
+    """Whether a refusal may send ``command``: the framing and reads it needs
+    (REFUSAL_COMMANDS), or one PASSIVE query from the catalog with plain
+    arguments. Never a setting, a second command or *SAV."""
+    if command in REFUSAL_COMMANDS or command in PASSIVE_QUERIES:
+        return True
+    header, _, args = command.partition(" ")
+    return header in PASSIVE_QUERIES and QUERY_ARGS.fullmatch(args) is not None
 
 
 def remembered(held: dict) -> dict:
@@ -289,6 +387,14 @@ def cap_sent_by_the_lower(state: Path, op_id: str, done: float) -> None:
         for r in audit(state)
         if r.get("type") == "command" and r.get("session_id") == session
     ]
+    cap_confirmed(mine, done)
+
+
+def cap_confirmed(mine: list[dict], done: float) -> None:
+    """In one session's audited commands: CH3's 3.0 V cap written once, before
+    ``done``, and read back on CH3, value and state, before ``done``. A verified
+    re-selection of CH3 in between is still CH3; any other selection, or a
+    selection read back as another channel, ends the read-back."""
     selected, cap_writes = None, []
     for i, r in enumerate(mine):
         command = r["command"]
@@ -306,8 +412,15 @@ def cap_sent_by_the_lower(state: Path, op_id: str, done: float) -> None:
     assert mine[at]["wall_time"] <= done, (mine[at], done)
     after = []
     for r in mine[at + 1 :]:
-        if r["command"].startswith("INSTRUMENT:SELECT ") or r["wall_time"] > done:
-            break  # read back on CH3, before done
+        command = r["command"]
+        if r["wall_time"] > done:
+            break  # read back before done
+        if command.startswith("INSTRUMENT:SELECT ") and command != (
+            "INSTRUMENT:SELECT CH3"
+        ):
+            break  # read back on CH3
+        if command == "INSTRUMENT:SELECT?" and (r.get("reply") or "").strip() != "CH3":
+            break  # a selection verified as another channel
         after.append(r)
     values = [r["reply"] for r in after if r["command"] == "VOLTAGE:LIMIT?"]
     states = [r["reply"] for r in after if r["command"] == "VOLTAGE:LIMIT:STATE?"]
@@ -568,8 +681,13 @@ async def test_hand_edits_noticed_at_start(
                 edited = edited.replace(was, now)
             old.bench.write_text(edited)
 
-            refused = await client.call_tool(
-                "supply_limits_lower", {"limits": {"CH1": {"amps": 0.4}}}
+            # Observed from before the call: the refusal writes nothing, not even
+            # a setup saved as a backup.
+            refused = await refused_writing_nothing(
+                client,
+                sim_dir,
+                "supply_limits_lower",
+                {"limits": {"CH1": {"amps": 0.4}}},
             )
             assert refused.is_error and text(refused) == CHANGED_ON_DISK, text(refused)
             assert [i["op_id"] for i in ops(state)[0]] == [lowered["op_id"]]
@@ -675,14 +793,62 @@ async def test_stale_editor_save_noticed(
 
 def status_reply(live: dict | None, structured: dict, shown: dict) -> str:
     """A bench_status reply as ``replies`` records it: the snapshot's verdicts
-    (or no snapshot), the structured outputs and the outputs in the text."""
-    snapshot = live and {"channels": {ch: {"live": v} for ch, v in live.items()}}
-    unit = {"name": "supply", "outputs": structured, "snapshot": snapshot}
-    text_unit = {"name": "supply", "outputs": shown}
+    (or no snapshot), the structured outputs and the outputs in the text. The
+    channels not given are a real off as read (or unknown with no snapshot), each
+    verdict with the readings that support it: the master off, each channel
+    disabled, and its channel output read off, or unread for an unknown."""
+    rest = dict.fromkeys(CHANNELS, "off" if live else "unknown") | (live or {})
+    snapshot = live and {
+        "master": False,
+        "channels": {
+            ch: {
+                "enabled": False,
+                "channel_output": False if v == "off" else None,
+                "live": v,
+            }
+            for ch, v in (rest | live).items()
+        },
+    }
+    unit = {
+        "name": "supply",
+        "driver": "keithley2230",
+        "model": None,
+        "firmware": None,
+        "connected": True,
+        "health": "ok",
+        "health_reason": None,
+        "health_since": None,
+        "generation": 1,
+        "busy": None,
+        "busy_since": None,
+        "queued": 0,
+        "snapshot": snapshot,
+        "observed_at": None,
+        "outputs": rest | structured,
+        "found_on": [],
+        "notices": [],
+        "limits": {},
+        "lease": None,
+        "remote": "local",
+        "remote_since": None,
+    }
+    text_unit = {"name": "supply", "outputs": rest | shown}
+    report = {
+        "notes": [],
+        "units": [unit],
+        "leases": [],
+        "grants": [],
+        "incomplete": [],
+        "recent_operations": [],
+        "last_approvals": {},
+        "jobs": [],
+        "journal_diagnostics": [],
+        "notices": [],
+    }
     return json.dumps(
         {
             "content": [{"type": "text", "text": json.dumps({"units": [text_unit]})}],
-            "structured_content": {"units": [unit]},
+            "structured_content": report,
         }
     )
 
@@ -711,3 +877,195 @@ async def test_outputs_agree_reads_the_text_too(live, structured, shown, agrees)
     else:
         with pytest.raises(AssertionError):
             outputs_agree(replies)
+
+
+def edited_reply(edit) -> list[str]:
+    """A reply of CH2 unknown in its snapshot (master off, output unread),
+    changed by ``edit(result)``."""
+    result = json.loads(status_reply({"CH2": "unknown"}, {}, {}))
+    edit(result)
+    return [json.dumps(result)]
+
+
+def unit_of(result: dict) -> dict:
+    return result["structured_content"]["units"][0]
+
+
+def text_unit(result: dict) -> dict:
+    [block] = result["content"]
+    return json.loads(block["text"])["units"][0]
+
+
+def set_text_unit(result: dict, unit: dict) -> None:
+    result["content"][0]["text"] = json.dumps({"units": [unit]})
+
+
+def drop_from_text(result: dict, *names: str) -> None:
+    unit = text_unit(result)
+    for name in names:
+        del unit["outputs"][name]
+    set_text_unit(result, unit)
+
+
+def no_snapshot_missing_channels(result: dict) -> None:
+    """The reviewer's case: no snapshot, all unknown, the text CH1's alone."""
+    unit_of(result)["snapshot"] = None
+    unit_of(result)["outputs"] = dict.fromkeys(CHANNELS, "unknown")
+    set_text_unit(result, {"name": "supply", "outputs": {"CH1": "unknown"}})
+
+
+def unsupported_off(result: dict) -> None:
+    """The snapshot calls CH2 off with its channel output unread, and every
+    report follows it."""
+    unit = unit_of(result)
+    unit["snapshot"]["channels"]["CH2"]["live"] = "off"
+    unit["outputs"]["CH2"] = "off"
+    shown = text_unit(result)
+    shown["outputs"]["CH2"] = "off"
+    set_text_unit(result, shown)
+
+
+def missing_from_snapshot(result: dict) -> None:
+    """CH3 has no entry in the snapshot, and every report still calls it off."""
+    del unit_of(result)["snapshot"]["channels"]["CH3"]
+
+
+def master_unread(result: dict) -> None:
+    """The master unread: CH1 and CH3, read off, are off on no evidence."""
+    unit_of(result)["snapshot"]["master"] = None
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda result: drop_from_text(result, "CH3"),
+        lambda result: unit_of(result)["outputs"].pop("CH3"),
+        no_snapshot_missing_channels,
+        unsupported_off,
+        missing_from_snapshot,
+        master_unread,
+    ],
+    ids=[
+        "text-misses-CH3",
+        "structured-misses-CH3",
+        "no-snapshot-text-CH1-only",
+        "off-with-output-unread",
+        "off-with-no-entry",
+        "off-with-master-unread",
+    ],
+)
+async def test_outputs_agree_wants_every_channel_as_its_readings_show(edit):
+    """The control for the layout and readings check: a report missing a
+    channel, or showing off with a reading it needs missing, is rejected,
+    though the snapshot's own verdicts agree with it."""
+    with pytest.raises(AssertionError):
+        outputs_agree(edited_reply(edit))
+
+
+async def test_outputs_agree_accepts_a_partly_unread_report():
+    """The valid case beside it: CH2 unread with the master off, and CH1 and CH3
+    read off, agree in every form."""
+    outputs_agree(edited_reply(lambda result: None))
+
+
+def audited(*records: tuple[float, str, str | None]) -> list[dict]:
+    return [
+        {"wall_time": t, "command": command, "reply": reply}
+        for t, command, reply in records
+    ]
+
+
+# The lower's cap on CH3, verified, then read back, with ``done`` at 10.
+WRITE = [
+    (1.0, "INSTRUMENT:SELECT CH3", None),
+    (1.1, "INSTRUMENT:SELECT?", "CH3"),
+    (1.2, "VOLTAGE:LIMIT 3", None),
+]
+READ_BACK = [
+    (1.6, "VOLTAGE:LIMIT?", "3"),
+    (1.7, "VOLTAGE:LIMIT:STATE ON", None),
+    (1.8, "VOLTAGE:LIMIT:STATE?", "1"),
+]
+RESELECT = [(1.3, "INSTRUMENT:SELECT CH3", None), (1.4, "INSTRUMENT:SELECT?", "CH3")]
+
+
+@pytest.mark.parametrize(
+    ("records", "confirmed"),
+    [
+        (WRITE + READ_BACK, True),
+        (WRITE + RESELECT + READ_BACK, True),  # the reviewer's verified re-select
+        (WRITE + [(1.3, "INSTRUMENT:SELECT CH1", None)] + READ_BACK, False),
+        (WRITE + [(1.3, "INSTRUMENT:SELECT?", "CH1")] + READ_BACK, False),
+        (
+            WRITE
+            + [(1.3, "INSTRUMENT:SELECT CH3", None), (1.4, "INSTRUMENT:SELECT?", "CH1")]
+            + READ_BACK,
+            False,
+        ),
+        (WRITE, False),  # no read-back
+        (WRITE + READ_BACK[:2], False),  # no state read-back
+        (WRITE + [(11.0, *READ_BACK[0][1:])] + READ_BACK[1:], False),  # after done
+        ([(r[0] + 10, *r[1:]) for r in WRITE + READ_BACK], False),  # all after
+        (WRITE + READ_BACK + [(2.0, "VOLTAGE:LIMIT 3", None)], False),  # twice
+        (
+            [
+                (0.5, "INSTRUMENT:SELECT CH1", None),
+                (0.6, "VOLTAGE:LIMIT:STATE OFF", None),
+            ]
+            + WRITE
+            + READ_BACK,
+            False,  # a cap write to another channel
+        ),
+        (WRITE + [(1.6, "VOLTAGE:LIMIT?", "3.6")] + READ_BACK[1:], False),
+        (WRITE + READ_BACK[:2] + [(1.8, "VOLTAGE:LIMIT:STATE?", "0")], False),
+    ],
+)
+async def test_cap_confirmed_follows_the_selection(records, confirmed):
+    """The control for the audit check: a verified re-selection of CH3 between
+    the write and its read-back still confirms the cap; a read-back on another
+    channel, after done or missing, or a write elsewhere, doesn't."""
+    mine = audited(*records)
+    if confirmed:
+        cap_confirmed(mine, 10.0)
+    else:
+        with pytest.raises(AssertionError):
+            cap_confirmed(mine, 10.0)
+
+
+@pytest.mark.parametrize(
+    ("command", "allowed"),
+    [
+        *((c, True) for c in sorted(REFUSAL_COMMANDS)),  # every earlier one
+        ("SYSTEM:POSETUP?", True),  # the reviewer's verified PASSIVE read
+        ("MEASURE:VOLTAGE? ALL", True),
+        ("MEASURE:CURRENT? CH2", True),
+        ("*SAV 1", False),
+        ("*RCL 1", False),
+        ("*RST", False),
+        ("SYSTEM:POSETUP RST", False),
+        ("VOLTAGE 5.25", False),
+        ("VOLTAGE:LIMIT:STATE ON", False),
+        ("OUTPUT OFF", False),
+        ("APPLY CH1,5,0.1", False),
+        ("INSTRUMENT:SELECT CH4", False),
+        ("INSTRUMENT:COMBINE:SERIES", False),
+        ("MEASURE:VOLTAGE? ALL;*SAV 1", False),  # a second command
+        ("MEASURE:VOLTAGE? ALL *SAV", False),
+        ("VOLTAGE?;VOLTAGE 5", False),
+    ],
+)
+async def test_refusal_allows_passive_reads_only(command, allowed):
+    """The control for the allow-list: every catalog PASSIVE read and the
+    framing pass; a setting, a recall, a save or a second command fails."""
+    assert refusal_may_send(command) is allowed
+
+
+async def test_refusal_reads_are_passive_in_the_catalog():
+    """The allow-list's own reads are ones the catalog marks PASSIVE, and nothing
+    it allows from the catalog sets anything."""
+    # The worker's own framing read, which the catalog marks internal: it drains
+    # the error queue, and the list allows it by name.
+    queries = {c for c in REFUSAL_COMMANDS if c.endswith("?")} - {"SYSTEM:ERROR?"}
+    assert queries <= PASSIVE_QUERIES, queries - PASSIVE_QUERIES
+    assert "SYSTEM:ERROR?" not in PASSIVE_QUERIES
+    assert PASSIVE_QUERIES and all(q.endswith("?") for q in PASSIVE_QUERIES)

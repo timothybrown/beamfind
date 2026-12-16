@@ -861,6 +861,45 @@ async def test_read_caps_without_preflight_refreshes_other_outputs(
             await assert_live_without_timer(client, "CH2")
 
 
+async def test_lower_with_an_unchanged_output_unread_and_the_master_off(
+    bench, monkeypatch
+):
+    """The lower's refresh of an unchanged channel (output_only): the master off
+    and CH2's output reply unreadable. The lower still succeeds, CH2's reading is
+    missing, and its verdict is unknown, cached and reported, never off by the
+    master. The control: CH1, the channel lowered, reads off."""
+    async with bench() as (app, sim, _path, client):
+        driver = app.drivers["supply"]
+        worker = app.workers["supply"]
+        read_settings = driver._read_settings
+        spoiled = []
+
+        def spoil(ctx, master, channel, name, *, output_only=False):
+            if output_only and name == "CH2":
+                spoiled.append(master)
+                sim.garble_next("CHANNEL:OUTPUT?")
+            read_settings(ctx, master, channel, name, output_only=output_only)
+
+        monkeypatch.setattr(driver, "_read_settings", spoil)
+        lowered = await lower(client)
+        assert not lowered.is_error, text(lowered)
+        # CH2 refreshed, each time with the master read off.
+        assert spoiled and set(spoiled) == {False}, spoiled
+        assert sim.master is False
+        cached = worker.state.snapshot
+        assert cached["master"] is False
+        ch2 = cached["channels"]["CH2"]
+        assert (ch2["channel_output"], ch2["live"]) == (None, "unknown")
+        assert cached["channels"]["CH1"]["live"] == "off"
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert unit["snapshot"]["master"] is False
+        assert unit["snapshot"]["channels"]["CH2"]["channel_output"] is None
+        assert unit["snapshot"]["channels"]["CH2"]["live"] == "unknown"
+        assert unit["outputs"]["CH2"] == "unknown"
+        assert unit["outputs"]["CH1"] == "off"
+
+
 async def test_lower_preserves_earlier_changed_channels_in_status(bench):
     async with bench() as (_app, sim, _path, client):
         panel_on(sim, "CH1")
