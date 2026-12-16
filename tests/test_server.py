@@ -468,8 +468,8 @@ def test_instructions_route_limit_changes_through_the_tools():
     line = next(
         (s for s in INSTRUCTIONS.splitlines() if "supply_limits_lower" in s), ""
     )
-    assert "supply_limits_raise" in line
-    assert "never" in line and "bench.toml" in line and "restart" in line
+    assert "use only the unit's limits tools (like supply_limits_lower)" in line.lower()
+    assert "ask the user to check and reload a changed bench.toml" in line
     assert len(line) <= 120
 
 

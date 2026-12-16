@@ -100,7 +100,7 @@ Every tool, and every form of every instrument command, has one effect class. It
 
 | Class | Meaning | What happens |
 |---|---|---|
-| PASSIVE | Reads without changing anything | Always allowed |
+| PASSIVE | Reads data. [Connection setup](#protections-the-instrument-enforces-itself) may run first and install requested caps. | Always allowed |
 | CONFIGURE | Changes settings, but can't energize anything: setpoints and enables of outputs that are off, turning outputs off | Allowed; reported before and after |
 | ENERGIZE | Turns an output on, changes what a live output delivers, or makes that possible later (recalling a setup, loosening a protection, taking a unit back after you took over its panel) | Only through a marked tool: you approve every call |
 | DESTRUCTIVE | Overwrites or resets something, such as a saved setup slot | Only through a marked tool: you approve every call |
@@ -132,7 +132,10 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 
 ### Protections the instrument enforces itself
 
-- **Voltage caps are opt-in.** Only `supply_volts_cap = true` asks Beamfind to manage the supply's own maximum programmable voltage (`VOLTage:LIMit`, Keithley *Series 2200 Programming Technical Reference*, p. 2-35). On connection and before turning outputs on, Beamfind checks requested caps and installs them where needed, keeping any tighter active cap. It writes a cap only on a channel it reads as off. Only an [approved raise](#changing-limits-through-beamfind) can loosen a managed cap.
+- **Voltage caps are opt-in.** Only `supply_volts_cap = true` asks Beamfind to manage the supply's own maximum programmable voltage (`VOLTage:LIMit`, Keithley *Series 2200 Programming Technical Reference*, p. 2-35). Beamfind writes a cap only on a channel it reads as off. Only an [approved raise](#changing-limits-through-beamfind) can loosen a managed cap.
+  - **Connection setup tries to install requested caps.** Turn-offs skip cap setup. A later call, even a read such as `supply_status`, can run it and install a cap that lowers an off channel's voltage setpoint. A panel takeover, combined mode, a live or unreadable channel or a failed cap write can leave a requested cap uninstalled.
+  - **Before relying on a cap**, check that channel in `supply_status`. Confirm that `vlimit_on` is `true` and `vlimit` is at or below your chosen maximum voltage. An unknown reading confirms nothing.
+  - **Before switching the master on**, `supply_output_on` checks every requested cap, installs any it needs and keeps tighter active caps. If it can't verify the requested protection, it refuses to turn on.
 - **A dead-man timer on every output-on, unless you approve none.** Each turn-on arms the 2230's own output timer for each channel it turns on, 1 to 60,000 s, and reads it back before the master switch goes on. The approval prompt shows it. If the service crashes, the connection drops or a session forgets an output, the 2230 turns the output off itself when the timer runs out. `timer_s` `"none"` turns the channels' timers off instead, so they stay on until something turns them off. It's spelled out in the prompt, only a prompt can approve it (never an arming grant), and `bench_status` lists under `no_timer` each output its last reading found on with its timer off.
 - **A crash or dropped connection doesn't turn off outputs by itself.** A running timer is the backstop. An output with no timer can stay on.
 
@@ -148,7 +151,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 - **One sequence at a time per instrument.** Each unit has its own worker thread and queue, so commands from different calls never interleave.
 - **Leases.** A session that writes to a unit holds it for 3 minutes after its last write. `bench_reserve` holds units for 1 to 240 minutes, all or none. While another session holds a unit, writes are refused with who holds it and why; reads stay open to everyone. Leases survive a service restart, and end 5 minutes after a session's last connection closes.
 - **Remote while held.** While a session holds the 2230, it stays in remote mode, so its display shows REM and its panel ignores every key but Menu. REM on the display means software has control. When the last hold ends, the service hands the panel back.
-- **Taking the panel back.** Pressing Menu while a session holds the 2230 takes it back. Beamfind notices at the next call: the lease ends, writes are refused, and nothing takes remote mode back until you approve `bench_reclaim`, a marked tool. Turning outputs off still works. The first write after a reclaim checks the caps again, since the panel may have changed them.
+- **Taking the panel back.** Pressing Menu while a session holds the 2230 takes it back. Beamfind notices at the next call: the lease ends, writes are refused, and nothing takes remote mode back until you approve `bench_reclaim`, a marked tool. Turning outputs off still works. The panel may have changed the caps. Neither `bench_reclaim` itself nor a turn-off afterwards verifies them. [Check the cap readings](#protections-the-instrument-enforces-itself) before relying on them.
 
 ### Identity, journal and crashes
 
@@ -428,7 +431,7 @@ Start with the channel's `limits` in `bench_status` or `supply_status`. The tool
 supply_limits_lower(limits={"CH1": {"volts": 5.0, "amps": 0.2, "supply_volts_cap": true}})
 ```
 
-Beamfind checks the output state and both setpoints on each changed channel. If a setpoint is too high, turn the channel off and lower the setpoint with `supply_configure` first. On an off channel, Beamfind tries to install the requested cap as part of the lower. On a live channel whose setpoints fit, the software limits can take effect immediately, but cap installation waits until the channel reads off at a subsequent connection or output-on. Check the result's notices and verify the cap in `supply_status`. A call can fail after the file has changed, so check the limits too if you get an error.
+Beamfind checks the output state and both setpoints on each changed channel. If a setpoint is too high, turn the channel off and lower the setpoint with `supply_configure` first. On an off channel, Beamfind tries to install the requested cap as part of the lower. On a live channel whose setpoints fit, the software limits can take effect immediately. Once the channel reads off, connection setup or a later output-on can install the cap. Check the result's notices and verify the cap in `supply_status`. A call can fail after the file has changed, so check the limits too if you get an error.
 
 **Raise only with your approval.** Use `supply_limits_raise` to increase a number, change it to `"none"` or drop a managed cap. Claude Code asks every time, even with an arming grant. Compare the complete `before` and `after` values for the same channels, including `volts`, `amps` and `supply_volts_cap`. The old values must match the limits in force. To change `volts` to `"none"` on a managed channel, include `supply_volts_cap` set to `false` in `after`.
 
@@ -438,7 +441,7 @@ A raise writes nothing to a live channel's cap. On an off channel it may raise o
 
 ### Editing the file by hand
 
-You can still edit the file yourself. Avoid saving while a limits tool is writing. A save in the instant between the final file check and replacement can be lost. If the file's contents (even a comment) or resolved path differ from what Beamfind loaded or last wrote, it refuses tool edits. The running service keeps its current limits. Run `beamfindd --check`, review the warnings, then run `beamfind restart` when the bench is idle.
+You can still edit the file yourself. Avoid saving while a limits tool is writing. A save in the instant between the final file check and replacement can be lost. If the file's contents (even a comment) or resolved path differ from what Beamfind loaded or last wrote, it refuses tool edits. The running service keeps its current limits. Claude should report the conflict to you. Handle any edits and the restart yourself, even when a tool error gives the commands. Run `beamfindd --check`, review the warnings, then run `beamfind restart` when the bench is idle.
 
 At start-up Beamfind compares the loaded limits with its record in `limits-written.json` in the state directory. The first run establishes a baseline. For a looser field, including a dropped cap request, look for a **raised by hand** notice with the old and new values in `bench_status`. It stays until Beamfind next changes that unit's limits. Raising a number or deleting a cap request by hand doesn't loosen an active cap on the supply.
 
@@ -472,7 +475,7 @@ With the example bench file there are 21 tools.
 
 ### Turning an output on
 
-You ask for 5 V with a 200 mA limit on CH1 for ten minutes. Claude calls:
+You ask for 5 V with a 200 mA limit on CH1 for ten minutes. Start with the master off and the other channels disabled. These settings fit the example bench even after the [lower](#changing-limits-through-beamfind).
 
 ```text
 bench_reserve(units=["supply"], minutes=15, purpose="5 V on CH1", label="board bring-up")
@@ -481,21 +484,30 @@ supply_preview_output_on(channels=["CH1"])
 supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 5.0, "amps": 0.2}}, timer_s=600)
 ```
 
-With the [allow rules](#6-allow-the-tools-that-never-energize) installed and CH1 off, the first three run without a prompt. At `supply_output_on`, Claude Code stops and shows you the call, the tool and its arguments, and asks whether to allow it. Answer no, and nothing reaches the supply. Answer yes, and the server reads everything again, checks any requested caps and installs them as needed, arms CH1's timer for 600 s, enables it, reads all of it back, and only then turns the master on. The result reports each channel as on, off or unknown, with its measured volts and amps, its timer, how it was approved (`prompt` or `arming`) and the operation's journal ID.
+With the [allow rules](#6-allow-the-tools-that-never-energize) installed, the first three calls run without a prompt. Check the preview before proceeding. Here `blocked` is empty, `will_go_live` lists only CH1 and `expect` shows 5 V and 0.2 A. The last call uses those readings and a 600 s timer for this job.
+
+Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code sends no turn-on call. If you approve, Beamfind checks the supply again. Before switching on the master it verifies the requested caps, CH1's enable and its armed timer. The result reports each channel as on, off or unknown, with its measured volts and amps, its timer, how it was approved (`prompt` or `arming`) and the operation's journal ID.
 
 - **The master switch turns on every enabled channel.** If CH2 were enabled too, the preview would list it in `will_go_live`, and `supply_output_on` would refuse any call that doesn't name it. Claude can disable it first with `supply_configure`.
 - **Output-on works only with the master off.** To add a channel while another is on, call `supply_output_off()` first to turn every output off. With the master on, a newly enabled channel would go live before its timer was set.
 - **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change. On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. So Beamfind sets the delay to the time the channel has been live plus `timer_s`, rounded down to a whole second, and reads it back armed before it writes the new values. For a channel Beamfind turned on and has held in remote since, the channel turns off at most `timer_s` after the change. Otherwise Beamfind can only count from when it first saw the channel live, so the timer may fire sooner, even at once if the channel had been on that long before Beamfind first saw it; the result's notes say so. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`. If what Beamfind has already seen shows the delay would switch the channel off at once, or the delay would pass the 2230's 60,000 s, the call is refused before the timer or the setpoints are written, and the refusal says what would fit. The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off. To keep an exact count from one call to the next, reserve the supply before turning the channel on: it then stays in remote, where nothing can restart the count unseen. `timer_s` `"none"` turns the channel's timer off instead, with your approval in the prompt only.
-- **When done,** `supply_output_off` turns the outputs off and verifies them, and `bench_release` hands the panel back.
+- **Before the next example**, call `supply_output_off()`, verify every output reads off, then call `bench_release(units=["supply"])`.
 
 ### Under an arming grant
 
+With the master off and the other channels disabled, try 3.3 V and 0.2 A on CH1 for ten minutes. The grant allows up to 5 V and 0.2 A, within the limits set by the earlier lower.
+
 ```text
-bench_arm(envelope={"supply": {"CH1": {"volts": 5.0, "amps": 0.5}}}, minutes=30, label="load sweep")
-bench_armed_call(tool="supply_output_on", arguments={"channels": ["CH1"], "expect": {"CH1": {"volts": 3.3, "amps": 0.5}}, "timer_s": 600})
+bench_reserve(units=["supply"], minutes=15, purpose="3.3 V on CH1", label="load sweep")
+bench_arm(envelope={"supply": {"CH1": {"volts": 5.0, "amps": 0.2}}}, minutes=30, label="load sweep")
+supply_configure(channels={"CH1": {"volts": 3.3, "amps": 0.2, "enabled": true}})
+supply_preview_output_on(channels=["CH1"])
+bench_armed_call(tool="supply_output_on", arguments={"channels": ["CH1"], "expect": {"CH1": {"volts": 3.3, "amps": 0.2}}, "timer_s": 600})
 ```
 
-`bench_arm` prompts once. For an armable tool such as `supply_output_on`, `bench_armed_call` then runs without a safety prompt as long as the output stays inside the envelope and its timer ends within the grant. `timer_s` `"none"` is refused under a grant.
+`bench_arm` prompts once. Check that the preview shows no blockers and only CH1 would go live. Copy its `will_go_live` into `channels` and its `expect` into the turn-on request. The `expect` values describe the setpoints already on the supply. Use `supply_configure` to set them while CH1 is off.
+
+`bench_armed_call` needs no further safety prompt for this turn-on. The usual state and limit checks still apply, including active voltage caps. The setpoints must fit the grant and the timer must end within it. A grant never allows `timer_s` set to `"none"`. When done, turn the outputs off, verify them and release the supply as above.
 
 ## The simulator
 

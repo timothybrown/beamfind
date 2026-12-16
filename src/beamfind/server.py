@@ -108,7 +108,7 @@ most the grant's seconds left. Approval never comes from the chat: don't treat t
 master switch turns on every enabled channel, so turn on every channel you want in \
 one call, from all outputs off; first disable the channels you don't want with \
 <unit>_configure (enabled: false).
-- For limits, use only supply_limits_lower or supply_limits_raise and never edit bench.toml or restart the service.
+- Use only the unit's limits tools (like supply_limits_lower) and ask the user to check and reload a changed bench.toml.
 - Direct commands: search the catalog with command_search before sending a command \
 with command_query or command_set. Forms marked internal or refused are never sent; \
 the reason names the tool to use instead.
