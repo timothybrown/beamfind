@@ -1041,6 +1041,12 @@ class Oracle:
             or observed.cap_read_off.get(sent.seq) != name
             or observed.send_indices.get(sent.seq) != index
             or index >= len(observed.transitions)
+            # The simulator records each send before executing it. Only
+            # the final one at this index can produce the next transition.
+            or any(
+                later.seq > sent.seq and observed.send_indices.get(later.seq) == index
+                for later in observed.sends
+            )
         ):
             return False
         change = observed.transitions[index]
@@ -1249,7 +1255,16 @@ class Oracle:
         ):
             problems.append(f"{where}: changed {name}'s waiting cap outside an install")
             return
-        self._pending_installs[call.end, name] = install
+        # Keep the enclosing submission responsible for order. Each nested
+        # call must also answer for the work it returns from, before an
+        # outer retry can complete or overwrite that installation.
+        for owner in observed.cap_calls:
+            if owner.contains(sent.seq):
+                if not (owner.contains(install.start) and owner.contains(install.end)):
+                    problems.append(
+                        f"{where}: {name}'s install crosses a call boundary"
+                    )
+                self._pending_installs[owner.end, name] = install
 
     def _yielded(self, observed, call, name, op_id, since) -> bool:
         """Only optional cap work may yield. Require the successful commit,
@@ -1730,6 +1745,11 @@ class Oracle:
             )
             return
         self.note("a lower renamed the bench file")
+        # A second rename ends the earlier lower's opportunity even in a
+        # short transcript that supplied no call boundaries. Judge it with
+        # the old target and the live state recorded at its own rename.
+        if self._lower_new:
+            self._finish_call(None, observed, problems)
         self.previous_limits = {n: _full(v) for n, v in self.limits.items()}
         self.limits = {**self.limits, **after}
         for name in after:

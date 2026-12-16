@@ -430,3 +430,102 @@ def test_an_unanswered_measurement_replaces_the_old_one(b, wire):
     # A query ignored before execution has a send but no queued reply.
     b.stop_sends.append(t.Sent(next(b.order), wire, "CH1", remote=True))
     assert "CH1" not in b._read_off()
+
+
+@pytest.mark.parametrize("times", [2, 3])
+def test_one_twice(times):
+    s = t.Transcript()
+    t._stale(s)
+    sends = [
+        t.Sent(next(s.order), "VOLTAGE:LIMIT 1", "CH2", remote=True)
+        for _ in range(times)
+    ]
+    s.set("server", "CH2", "vlimit", 1)
+    fields = dict(sends=sends, send_indices={x.seq: 1 for x in sends})
+    fields["cap_read_off"] = {x.seq: "CH2" for x in sends}
+    errors = t.check_limits(s, **fields)
+    for send in sends[:-1]:
+        t.fails(errors, f"send #{send.seq}", "a setting sent while")
+    assert len(errors) == times - 1
+
+
+def test_one_retry(b, monkeypatch):
+    d = b.app.drivers[p.UNIT]
+
+    def fail(unit):
+        raise RuntimeError("swap")
+
+    monkeypatch.setattr(d, "replace_unit", fail)
+    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
+    b._end_step()
+    assert b.oracle.lagging
+    status = d._status
+
+    def retry(ctx):
+        with d._reading(ctx):
+            d._select(ctx, "CH2")
+            b.sim.ignore_next("VOLTAGE:LIMIT 1")
+            for limit in (b.sim.channels["CH2"].vlimit, 1):
+                master = ctx.query("output.state")
+                assert d._channel_live(ctx, master.strip() == "1") == "off"
+                ctx.send("voltage.limit", {"volts": 1})
+                assert float(ctx.query("voltage.limit")) == limit
+        return status(ctx)
+
+    monkeypatch.setattr(d, "_status", retry)
+    b._begin("frozen retry")
+    assert not b._call("supply_status", {}).is_error
+    obs = b._observed()
+    writes = [s for s in obs.sends if s.text == "VOLTAGE:LIMIT 1"]
+    assert len(writes) == 2
+    assert len({obs.send_indices[s.seq] for s in writes}) == 1
+    errors = b.oracle.check(obs)
+    t.fails(errors, f"send #{writes[0].seq}", "a setting sent while")
+    assert len(errors) == 1
+
+
+@pytest.mark.parametrize("kind", ["connect", "output_on"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_inner_incomplete(kind, reverse):
+    s = t.Transcript(CH1={"vlimit": 3, "vlimit_on": False})
+    s.oracle.limits = t.in_force(s, CH1={"supply_volts_cap": False})
+
+    def tick():
+        return next(s.order)
+
+    outer = tick()
+    t.lower(s, {"CH1": t.policy(5)})
+    start = tick()
+    s.connects.append(o.Connect(0, tick(), frozenset(), "NONE", done=True))
+    first = o.Install("CH1", tick())
+    value = t.Sent(tick(), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+    s.set("server", "CH1", "vlimit", 5)
+    first.end = tick()
+    inner = o.CapCall(kind, start, o.Boundary(tick(), 1))
+    second = o.Install("CH1", tick())
+    enable = t.Sent(tick(), "VOLTAGE:LIMIT:STATE ON", "CH1", remote=True)
+    s.set("server", "CH1", "vlimit_on", True)
+    second.end = tick()
+    lower = o.CapCall("lower", outer, o.Boundary(tick(), 2))
+    errors = t.check_limits(
+        s,
+        sends=[value, enable],
+        installs=[first, second],
+        cap_calls=[lower, inner] if reverse else [inner, lower],
+        send_indices={value.seq: 0, enable.seq: 1},
+    )
+    t.fails(errors, f"{kind} left CH1's cap half installed without a failure")
+
+
+def test_two_renames():
+    s = t.Transcript()
+    first = t.lower(s)
+    s.set("panel", "CH1", "enabled", True)
+    s.set("panel", None, "master", True)
+    t.lower(s, {"CH1": t.policy(4)})
+    end = {
+        "notices": [
+            "CH1 is on: its cap isn't installed until it's off. The target for CH1 is 4 V"
+        ]
+    }
+    t.fails(t.check_limits(s, end=end), f"the lower {first} could install CH1")
