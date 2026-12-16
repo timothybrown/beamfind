@@ -497,3 +497,32 @@ def test_existence_check_propagates_disk_error(tmp_path, monkeypatch, operation)
         else:
             with store.stage():
                 pass
+
+
+def test_reload_clips_above_average_rail(tmp_path):
+    from beamfind.capture_tools import _info
+
+    clock = FakeClock()
+    store = CaptureStore(tmp_path / "captures", clock=clock.wall)
+    with store.stage() as stage:
+        stage.add_channel(
+            "CH1",
+            b"\x7f\x01\x7e\xff",
+            dtype=">i2",
+            points=2,
+            preamble={
+                "YMULT": "1",
+                "YOFF": "0",
+                "YZERO": "0",
+                "XZERO": "0",
+                "XINCR": ".001",
+            },
+            settings={"rails": [-32768, 32512], "sentinel_codes": []},
+            filter_hz=None,
+        )
+        record = publish(stage, clock)
+    info = _info(store, record.id).channels["CH1"]
+    assert info.summary.clipped == 1 and info.summary.sentinels == 0
+    assert info.summary.max == 32511
+    assert info.preview.min == [None, 32511]
+    assert info.preview.max == [None, 32511]

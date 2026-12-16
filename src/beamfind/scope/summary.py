@@ -37,15 +37,19 @@ class Preview:
     max_index: list[int | None]
 
 
+def _clipped(wf: Waveform):
+    """The averaged Tek record can exceed the top eight-bit code (0x7F00)."""
+    low, high = wf.provenance.get("rails", signed_rails(wf.codes.itemsize))
+    return (wf.codes <= low) | (wf.codes >= high)
+
+
 def channel_summary(wf: Waveform) -> ChannelSummary:
     """Summarize valid readings across the record in volts and seconds."""
     import numpy as np
 
-    low, high = wf.provenance.get("rails", signed_rails(wf.codes.itemsize))
-    clipped = int(
-        np.count_nonzero(~wf.valid & ((wf.codes == low) | (wf.codes == high)))
-    )
-    volts = wf.volts()[wf.valid]
+    at_rail = _clipped(wf)
+    clipped = int(np.count_nonzero(at_rail))
+    volts = wf.volts()[wf.valid & ~at_rail]
     points = wf.codes.size
     settings = wf.provenance.get("settings", wf.provenance)
     minimum = maximum = mean = rms = ac_rms = pk_pk = None
@@ -84,12 +88,13 @@ def preview(wf: Waveform, buckets: int = 100) -> Preview:
     if type(buckets) is not int or buckets < 1:
         raise ValueError("preview buckets must be a positive integer")
     volts = wf.volts()
+    valid = wf.valid & ~_clipped(wf)
     result = Preview(min=[], max=[], min_index=[], max_index=[])
     count = min(buckets, volts.size)
     for bucket in range(count):
         start = bucket * volts.size // count
         stop = (bucket + 1) * volts.size // count
-        indices = start + np.flatnonzero(wf.valid[start:stop])
+        indices = start + np.flatnonzero(valid[start:stop])
         if indices.size:
             values = volts[indices]
             low = int(indices[values.argmin()])

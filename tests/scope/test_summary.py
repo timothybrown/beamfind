@@ -67,3 +67,19 @@ def test_preview_bucket_indices():
     assert result.min_index == [0, 3, 5]
     assert result.max_index == [1, 3, 4]
     assert preview(wf).min_index == [0, 1, None, 3, 4, 5, 6]
+
+
+def test_code_above_the_tek_rail_is_clipped():
+    wf = Waveform(
+        channel="CH1",
+        codes=np.array([0x7F01], dtype=np.int16),
+        t0=0,
+        dt=1,
+        y_mult=1,
+        y_off=0,
+        y_zero=0,
+        valid=np.array([False]),
+        provenance={"rails": [-32768, 0x7F00]},
+    )
+    stats = channel_summary(wf)
+    assert (stats.clipped, stats.sentinels) == (1, 0)
