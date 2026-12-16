@@ -1720,3 +1720,43 @@ async def test_other_units_stop_survives_a_lower_intent_sync(
     assert not live_after, (
         f"{off_tool} left second's CH1 on after the lower stopped stalling"
     )
+
+
+@pytest.mark.parametrize("when", ["queued", "partway", "replug"])
+async def test_first_defer(bench, session, when):
+    async with bench(audit=True) as (app, sim, _, client):
+        assert not any("The target" in n for n in await supply_notices(client))
+        sim.panel_set_vlimit("CH1", 5, False)
+        if when == "replug":
+            sim.gone = True
+            sim.gone = False
+            sim.ignore_next("VOLTAGE:LIMIT:STATE ON")
+
+        async def change():
+            return await lower(client, {"CH1": {"amps": 0.5}})
+
+        if when == "partway":
+            result, off, mark = await stop_after_command(
+                app, sim, session, "supply_output_off", "voltage.limit", 1, change
+            )
+            assert optional_before_off(sim, mark) == []
+        else:
+            result, off = await with_a_turn_off_waiting(
+                app, session, "supply_output_off", change
+            )
+        assert not result.is_error and not off.is_error and not sim.master
+        assert not sim.channels["CH1"].vlimit_on
+        [line] = [n for n in result.structured_content["notices"] if "The target" in n]
+        reason = "wasn't confirmed" if when == "partway" else "wasn't installed"
+        assert line.startswith(f"CH1's cap {reason}: a turn-off was waiting")
+        assert line.endswith(". The target for CH1 is 5 V")
+        [record] = app.journal.operations()
+        assert (
+            record["outcome_detail"]["notices"] == result.structured_content["notices"]
+        )
+        assert [n for n in await supply_notices(client) if "The target" in n] == [line]
+        status = await client.call_tool("supply_status", {})
+        assert line in status.structured_content["notices"]
+        sim.panel_set_vlimit("CH1", 5, True)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert not any("The target" in n for n in await supply_notices(client))

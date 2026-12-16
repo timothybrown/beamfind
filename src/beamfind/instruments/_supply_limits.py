@@ -422,7 +422,7 @@ class SupplyLimitsTools:
                 self._changed_cap_targets(ctx, changed_targets)
                 policies = {name: self._read_policy(source, name) for name in channels}
                 result = self._protect_lower(
-                    ctx, call, op_id, detail, policies, outcome, changed_targets
+                    ctx, call, op_id, detail, policies, outcome
                 )
                 result.notes.extend(self._found_notes(ctx, found))
             # Even the last remote hand-back can fail after the rename.
@@ -457,7 +457,6 @@ class SupplyLimitsTools:
         policy: ChannelPolicy,
         work: _CapWork,
         ceiling: ChannelLimit,
-        changed: bool,
     ) -> list[str]:
         """A lower's tightening of ``name``'s cap that a waiting turn-off stopped,
         before its first command (``work.sent`` empty) or at its next one: the notices
@@ -496,9 +495,9 @@ class SupplyLimitsTools:
                 f"{name}'s cap wasn't confirmed: {stopped}, partway through the"
                 f" cap's write: {text}; {later}"
             )
-        # Only this lower's new target gets the deferred wording. A current-only
-        # edit reports its own attempt without rewriting the earlier promise.
-        if changed:
+        # Even a current-only lower may be the first to find the cap missing.
+        # Preserve the text of a target that predates this operation.
+        if self._target_sources.get(target) is ctx:
             self._condition(ctx, target, notice)
         return [notice]
 
@@ -510,7 +509,6 @@ class SupplyLimitsTools:
         detail: dict,
         policies: Mapping[str, ChannelPolicy],
         outcome: dict,
-        changed_targets: list[str],
     ) -> LimitsResult:
         app = call.app
         unit = self.unit.name
@@ -533,13 +531,10 @@ class SupplyLimitsTools:
                 # connection), so tightening it here is only optional.
                 waiting = waiting or ctx.turn_off_waiting
                 work = _CapWork()
-                changed = name in changed_targets
                 if waiting:
                     outcome["caps"][name] = "not read"
                     notices.extend(
-                        self._lower_stopped(
-                            ctx, name, policy, work, ceilings[name], changed
-                        )
+                        self._lower_stopped(ctx, name, policy, work, ceilings[name])
                     )
                     continue
                 suffix = f". The target for {name} is {ceilings[name].volts:g} V"
@@ -552,7 +547,7 @@ class SupplyLimitsTools:
                     waiting = True
                     outcome["caps"][name] = "not read"
                     deferred = self._lower_stopped(
-                        ctx, name, policy, work, ceilings[name], changed
+                        ctx, name, policy, work, ceilings[name]
                     )
                     # A skip just before this read-back already gave its reason.
                     # Keep that reason and give the target on the deferred line.

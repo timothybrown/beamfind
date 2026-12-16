@@ -142,6 +142,7 @@ from dataclasses import dataclass, replace
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
+from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
@@ -1138,6 +1139,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # The standing notices about conditions, by key, so each can be withdrawn
         # when its condition clears (``_condition``).
         self._conditions: dict[str, str] = {}
+        # A lower can discover a missing cap during its connection setup,
+        # before its own sequence starts. Remember the opening operation
+        # without keeping a completed worker item alive.
+        self._target_sources: WeakValueDictionary[str, SequenceContext] = (
+            WeakValueDictionary()
+        )
         # Conditions that depend on an output verdict or a combine mode.
         self._skip_output: dict[str, OutputState] = {}
         self._skip_mode: dict[str, str] = {}
@@ -2374,6 +2381,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             )
         # Match the lower and the safety oracle. Digits beyond six
         # significant figures are below the supply's voltage resolution.
+        self._target_sources[key] = ctx
         self._condition(
             ctx,
             key,
