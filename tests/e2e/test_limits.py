@@ -12,6 +12,7 @@ A raise is a marked tool: Claude Code's prompt approves it, which the server can
 see, so a client calling it directly is the prompted raise.
 """
 
+import json
 import signal
 import tomllib
 from pathlib import Path
@@ -25,6 +26,7 @@ from .conftest import Bridges, assert_no_token, sim_state
 from .test_restart import (
     MODES,
     TEST_S,
+    idle,
     ok,
     ops,
     read,
@@ -60,21 +62,50 @@ RAISE = {"before": IN_FORCE, "after": RAISED, "reason": "CH3 now feeds a 5 V boa
 BY_HAND = "by hand"
 # The server's changes to a cap, in the simulator's transitions.
 CAP_FIELDS = ("vlimit", "vlimit_on")
-# What a person relies on in the product's guidance, written here rather than
-# taken from the product, so a change to its wording can't pass unseen.
-CHANGED_ON_DISK = "the bench file has changed on disk"
-HOW_TO_LOAD = "beamfind restart"
-CALL_UNCERTAIN = "may or may not have run"
-SEE_STATUS = "bench_status"
+# The guidance a person follows, whole, written here rather than taken from the
+# product: a change to what they are told to do (a --force, a retry) can't pass.
+CHANGED_ON_DISK = (
+    "the bench file has changed on disk: check it with beamfindd --check, "
+    "then load it with beamfind restart"
+)
+INTERRUPTED = (
+    "Beamfind restarted; this call may or may not have run: check bench_status"
+)
 # CH1 lowered from 5.5 V to 5.0 V: a setting between the two, and its refusal.
 BETWEEN = {"channels": {"CH1": {"volts": 5.25}}}
 ABOVE_LOWERED = "above its limit, 5.0 V"
 
 
 def interrupted(result) -> None:
-    """A call the service died in: an error that says it may have run."""
-    said = text(result)
-    assert result.is_error and CALL_UNCERTAIN in said and SEE_STATUS in said, said
+    """A call the service died in: the error that says it may have run."""
+    assert result.is_error and text(result) == INTERRUPTED, text(result)
+
+
+async def quiet(client) -> None:
+    """Wait until the supply runs nothing and nothing waits for it, such as the
+    hand-back a worker queues after replying, before reading the simulator."""
+    await settled(client, idle, "the supply idle")
+
+
+def outputs_agree(replies: list[str]) -> None:
+    """In every bench_status the test received, each output is as its snapshot
+    read it, and with no snapshot no output is shown off: unknown is never
+    reported as off, in any report a person might read."""
+    checked = 0
+    for raw in replies:
+        result = json.loads(raw)
+        content = result.get("structured_content") or {}
+        for unit in content.get("units") or []:
+            if "outputs" not in unit:
+                continue
+            checked += 1
+            snapshot = unit.get("snapshot")
+            if snapshot:
+                read_as = {ch: c["live"] for ch, c in snapshot["channels"].items()}
+                assert unit["outputs"] == read_as, unit
+            else:
+                assert "off" not in unit["outputs"].values(), unit
+    assert checked, "no bench_status report was checked"
 
 
 def file_limits(path: Path) -> dict:
@@ -120,9 +151,11 @@ def outputs_as_read(unit: dict) -> None:
 async def refused_above_lowered(client, sim_dir: Path) -> None:
     """A CH1 setting between the old 5.5 V and the lowered 5.0 V is refused for
     the 5.0 V limit, and CH1's setpoint is left as it was."""
+    await quiet(client)
     before = sim_state(sim_dir)["channels"]["CH1"]["volts"]
     result = await client.call_tool("supply_configure", BETWEEN)
     assert result.is_error and ABOVE_LOWERED in text(result), text(result)
+    await quiet(client)
     assert sim_state(sim_dir)["channels"]["CH1"]["volts"] == before
 
 
@@ -161,6 +194,7 @@ async def test_lower_survives_a_kill(
 
             lowered = await ok(client, "supply_limits_lower", LOWER)
             assert lowered["after"] == {"CH1": LOWERED["CH1"], "CH3": LOWERED["CH3"]}
+            await quiet(client)
             assert cap(sim_dir, "CH3") == (3.0, True)  # CH3 is off: tightened now
             assert file_limits(first.bench) == LOWERED
             me = session_of(state, lowered["op_id"])
@@ -191,6 +225,7 @@ async def test_lower_survives_a_kill(
     [intent], outcomes = ops(state)
     assert intent["detail"]["kind"] == "limits_lower"
     assert outcomes[intent["op_id"]]["status"] == "done"
+    outputs_agree(replies)
     assert_no_token(tmp_path, {me}, replies)
 
 
@@ -245,12 +280,14 @@ async def test_kill_before_the_rename_replays_nothing(
             # Nothing replayed: the file, and every cap, as the crash left them.
             assert second.bench.read_bytes() == original
             # (Observed up to here: the retry below writes the cap on purpose.)
+            await quiet(client)
             assert server_cap_writes(sim_dir, since) == ([], [])
 
             # The change needs a new call, which works.
             again = await ok(client, "supply_limits_lower", LOWER)
             assert again["op_id"] != intent["op_id"]
             assert file_limits(second.bench) == LOWERED
+            await quiet(client)
             assert cap(sim_dir, "CH3") == (3.0, True)
             final = await status(client)
 
@@ -261,6 +298,7 @@ async def test_kill_before_the_rename_replays_nothing(
     assert [i["op_id"] for i in intents_now] == [intent["op_id"], again["op_id"]]
     assert list(outcomes) == [again["op_id"]]
     assert outcomes[again["op_id"]]["status"] == "done"
+    outputs_agree(replies)
     assert_no_token(tmp_path, {me}, replies)
 
 
@@ -329,6 +367,7 @@ async def test_raise_killed_after_the_rename(
                 True,
                 "managed",
             )
+            await quiet(client)
 
     assert file_limits(second.bench) == RAISED
     assert cap(sim_dir, "CH3") == (3.6, True)
@@ -337,6 +376,7 @@ async def test_raise_killed_after_the_rename(
     assert intent["op_id"] in history.name
     assert history.read_bytes() == original  # the change can be undone by hand
     assert ops(state) == ([intent], {})
+    outputs_agree(replies)
     assert_no_token(tmp_path, {me}, replies)
 
 
@@ -371,9 +411,7 @@ async def test_hand_edits_noticed_at_start(
             refused = await client.call_tool(
                 "supply_limits_lower", {"limits": {"CH1": {"amps": 0.4}}}
             )
-            said = text(refused)
-            assert refused.is_error and CHANGED_ON_DISK in said, said
-            assert HOW_TO_LOAD in said, said
+            assert refused.is_error and text(refused) == CHANGED_ON_DISK, text(refused)
             assert [i["op_id"] for i in ops(state)[0]] == [lowered["op_id"]]
             # The refusal loaded nothing: the policy in force is still the
             # lowered one, in both status tools and in what's enforced.
@@ -411,10 +449,12 @@ async def test_hand_edits_noticed_at_start(
                 True,
                 "found, not managed by Beamfind",
             )
+            await quiet(client)
 
     assert file_limits(new.bench) == expected
     assert cap(sim_dir, "CH3") == (3.6, True)
     assert server_cap_writes(sim_dir, since) == ([], [])  # an unmanaged cap is left
+    outputs_agree(replies)
     assert_no_token(tmp_path, {me}, replies)
 
 
@@ -433,6 +473,7 @@ async def test_stale_editor_save_noticed(
             await started(client)
             lowered = await ok(client, "supply_limits_lower", LOWER)
             assert file_limits(old.bench) == LOWERED
+            await quiet(client)
             assert cap(sim_dir, "CH3") == (3.0, True)
             me = session_of(state, lowered["op_id"])
 
@@ -462,7 +503,9 @@ async def test_stale_editor_save_noticed(
             assert by_hand(report["notices"]) == hand
             assert kept in report["notices"]
             assert report["channels"]["CH3"]["vlimit"] == 3.0
+            await quiet(client)
 
     assert cap(sim_dir, "CH3") == (3.0, True)
     assert server_cap_writes(sim_dir, since) == ([], [])
+    outputs_agree(replies)
     assert_no_token(tmp_path, {me}, replies)
