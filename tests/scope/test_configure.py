@@ -1094,3 +1094,50 @@ async def test_new_scale_checks_rendered_offset_with_unreadable_old_scale(bench)
         text = await refused(client, channels={"CH1": {"enabled": True}, "CH2": change})
         assert not settings(tap.received) and "SET?" not in tap.received, text
         assert "rendered offset" in text
+
+
+async def test_requested_scale_is_not_a_reading(bench):
+    async with bench() as (client, _, tap, *_):
+        ch = (await read(client))["channels"]["CH1"]
+        assert (ch["volts_per_div"], ch["probe_ratio"]) == (0.5, 1)
+        change = {"volts_per_div": 0.1, "offset_v": 2}
+        text = await refused(client, channels={"CH1": change})
+        assert "requested scale 0.1 V/div" in text and "read gain" in text
+        assert "requested offset" in text and "exceeds" in text and "1.0 V" in text
+        assert "gain and scale at their reported precision" not in text
+        # At the endpoint the evidence is inconclusive, not a proven excess.
+        change["offset_v"] = 1
+        text = await refused(client, channels={"CH1": change})
+        assert "requested scale" in text and "read gain" in text
+        assert "precision" in text and "exceeds" not in text
+        assert not settings(tap.received) and "SET?" not in tap.received
+
+
+@pytest.mark.parametrize(
+    "change,labels",
+    [
+        ({"offset_v": -26}, ("requested offset", "read gain", "read scale")),
+        (
+            {"probe_ratio": 2, "offset_v": 3},
+            ("requested offset", "requested probe ratio", "read scale"),
+        ),
+        (
+            {"probe_ratio": 2, "volts_per_div": 0.1, "offset_v": 3},
+            ("requested offset", "requested probe ratio", "requested scale"),
+        ),
+        (
+            {"probe_ratio": 1.7, "volts_per_div": 0.1, "offset_v": 1.7},
+            ("rendered offset", "rendered gain", "rendered scale"),
+        ),
+        (
+            {"probe_ratio": 1.7, "offset_v": -42.5},
+            ("rendered offset", "rendered gain", "any scale"),
+        ),
+    ],
+)
+async def test_excessive_offset_names_the_source_of_each_value(bench, change, labels):
+    async with bench() as (client, sim, tap, *_):
+        sim.channels["CH1"].scale = 0.1
+        text = await refused(client, channels={"CH1": change})
+        assert "exceeds" in text and all(label in text for label in labels), text
+        assert not settings(tap.received) and "SET?" not in tap.received

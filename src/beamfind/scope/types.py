@@ -144,10 +144,10 @@ class OffsetBasis:
         self, ranges: OffsetRanges, magnitude: Fraction
     ) -> Fraction | None:
         """A write must fit even at the highest gain in every possible band."""
-        for limit, gain in self._bands(ranges):
-            if magnitude * gain > limit:
-                return limit
-        return None
+        return max(
+            (limit for limit, gain in self._bands(ranges) if magnitude * gain > limit),
+            default=None,
+        )
 
 
 @dataclass(frozen=True)

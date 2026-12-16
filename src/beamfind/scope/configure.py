@@ -129,41 +129,46 @@ def _check_offset_limit(
     driver: ScopeDriver,
     ch: str,
     volts: Fraction,
-    scale: Fraction | None,
-    ratio: Fraction,
-    *,
     basis: OffsetBasis | None,
-    rendered: bool,
+    *,
+    source: str,
+    evidence: str,
+    gain: Fraction,
 ) -> None:
-    which = "rendered" if rendered else "requested"
-    if basis is not None:
-        if driver.capabilities.offset_limit(basis.scale[1] * basis.gain[1]) is None:
+    caps = driver.capabilities
+    offset = f"{ch}'s {source} offset {float(volts)} V"
+    magnitude = abs(volts)
+    if basis is None:
+        # No scale until preflight. Only the largest limit can rule it out.
+        limit = caps.offset_limit(None)
+        if limit is not None and magnitude * gain <= limit:
+            return
+    else:
+        if caps.offset_limit(basis.scale[1] * basis.gain[1]) is None:
             raise ToolError(
-                f"no offset range covers all possible input scales for {ch}"
-                " at the reported precision",
+                f"no offset range covers all possible input scales for {offset}"
+                f" with {evidence}",
                 unit=driver.unit.name,
             )
-        uncertain = basis.unproven_limit(driver.capabilities.offset_ranges, abs(volts))
-        if uncertain is not None:
+        limit = basis.unproven_limit(caps.offset_ranges, magnitude)
+        if limit is None:
+            return
+        if basis.possible(caps.offset_ranges, magnitude):
             raise ToolError(
-                f"{ch}'s gain and scale at their reported precision don't establish"
-                f" that the {which} offset fits the {float(uncertain)} V input limit"
-                f" with a probe ratio of {ratio:.10g}",
+                f"{offset} may exceed the {float(limit)} V input limit."
+                f" The precision of the readings is insufficient to decide"
+                f" with {evidence}",
                 unit=driver.unit.name,
             )
-        return
-    limit = driver.capabilities.offset_limit(None if scale is None else scale / ratio)
     if limit is None:
         raise ToolError(
-            f"no offset range for {ch} at {scale} V/div and {ratio}×",
-            unit=driver.unit.name,
+            f"no offset range for {offset} with {evidence}", unit=driver.unit.name
         )
-    if abs(volts) / ratio > limit:
-        raise ToolError(
-            f"{ch}'s {which} offset exceeds the {float(limit)} V limit at the scope input"
-            f" with a probe ratio of {ratio:.10g}",
-            unit=driver.unit.name,
-        )
+    raise ToolError(
+        f"{offset} exceeds the applicable input limit (at most {float(limit)} V)"
+        f" with {evidence}",
+        unit=driver.unit.name,
+    )
 
 
 def check_offset(
@@ -195,52 +200,50 @@ def check_offset(
     if exact_ratio is None:
         return  # Needs a live probe reading.
     exact_scale = None if scale is None else Fraction(str(scale))
+    # A replacement scale uses the gain reply alone, even if the old scale
+    # was lost. Only two live readings can constrain each other.
+    live = current.offset_basis if current and change.volts_per_div is None else None
+    read_gain = current.reported_gain if current and ratio is None else None
+    if live is not None and ratio is None:
+        read_gain = live.gain
+    probe = (
+        f"read gain {float(1 / exact_ratio)} (probe ratio {exact_ratio:.10g})"
+        if ratio is None
+        else f"requested probe ratio {ratio}"
+    )
 
-    def basis(scale: Fraction | None, ratio_value: Fraction) -> OffsetBasis | None:
-        # A requested or rendered setting replaces only its own reading.
-        if current is None or scale is None:
-            return None
-        if (
-            change.volts_per_div is not None
-            and ratio is None
-            and current.reported_gain is not None
-        ):
-            return OffsetBasis(current.reported_gain, (scale, scale))
-        live = current.offset_basis
-        if live is None or ratio is None:
-            return live
-        gain = 1 / ratio_value
-        return OffsetBasis(
-            (gain, gain),
-            live.scale if change.volts_per_div is None else (scale, scale),
+    for source in ("requested", "rendered"):
+        if source == "rendered":
+            if ratio is not None:
+                if driver.capabilities.probe_convention == "gain":
+                    exact_ratio = 1 / Fraction(render_nr3(1 / ratio))
+                    probe = f"rendered gain {render_nr3(1 / ratio)}"
+                else:
+                    exact_ratio = Fraction(render_nr3(ratio))
+                    probe = f"rendered probe ratio {render_nr3(ratio)}"
+            if change.volts_per_div is not None:
+                exact_scale = Fraction(render_nr3(change.volts_per_div))
+
+        gain = 1 / exact_ratio
+        basis = None
+        scale_text = "any scale"
+        if exact_scale is not None:
+            origin = "read" if change.volts_per_div is None else source
+            scale_text = f"{origin} scale {float(exact_scale)} V/div"
+            basis = OffsetBasis(
+                read_gain or (gain, gain),
+                live.scale if live else (exact_scale, exact_scale),
+            )
+
+        _check_offset_limit(
+            driver,
+            ch,
+            Fraction(str(volts) if source == "requested" else render_nr3(volts)),
+            basis,
+            source=source,
+            evidence=f"{probe} and {scale_text}",
+            gain=gain,
         )
-
-    _check_offset_limit(
-        driver,
-        ch,
-        Fraction(str(volts)),
-        exact_scale,
-        exact_ratio,
-        basis=basis(exact_scale, exact_ratio),
-        rendered=False,
-    )
-
-    if ratio is not None:
-        if driver.capabilities.probe_convention == "gain":
-            exact_ratio = 1 / Fraction(render_nr3(1 / ratio))
-        else:
-            exact_ratio = Fraction(render_nr3(ratio))
-    if change.volts_per_div is not None:
-        exact_scale = Fraction(render_nr3(change.volts_per_div))
-    _check_offset_limit(
-        driver,
-        ch,
-        Fraction(render_nr3(volts)),
-        exact_scale,
-        exact_ratio,
-        basis=basis(exact_scale, exact_ratio),
-        rendered=True,
-    )
 
 
 def check_models(
