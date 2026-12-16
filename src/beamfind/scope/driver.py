@@ -826,9 +826,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         ctx.unit.snapshot = None
         ctx.unit.snapshot_at = None
 
-    def _prepare_write(self, ctx: SequenceContext, text: str | None = None) -> None:
-        """Ready the first write in a lease: keep the setup it changes (``text``,
-        when the caller has just read it) and mark the lease kept for."""
+    def _prepare_write(
+        self, ctx: SequenceContext, text: str | None = None
+    ) -> str | None:
+        """Keep the pre-change setup once per lease. Return its text only
+        for a fresh read, never a setup kept or recovered from an earlier call."""
         unit = self.unit.name
         # No write the caller asked for once the call is known cancelled, ahead
         # of every shortcut: in a lease already kept for, between two settings,
@@ -860,6 +862,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         record = self._confirm_uncertain(ctx, epoch)
         if record is None:
             try:
+                if text is None:
+                    text = self.setup_text(ctx)
                 record = self._save_setup(ctx, "before the first change", text)
             except SetupUncertain as e:
                 self._uncertain[unit] = (epoch, e.record.id)
@@ -876,6 +880,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # SET? took seconds: a caller gone meanwhile gets no write.
         if not ctx.cleaning:
             ctx.check_cancelled()
+        return text
 
     def _confirm_uncertain(
         self, ctx: SequenceContext, epoch: int
@@ -1326,6 +1331,34 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         no complete acquisition since."""
         return self.stopped_single_generation == generation
 
+    def record_stop(
+        self, ctx: SequenceContext, *, single: bool, running: bool | None
+    ) -> None:
+        """Keep earlier evidence until a capture verifies a complete record."""
+        if single and running is False:
+            self.stopped_single_generation = ctx.unit.generation
+
+    def configure_stop(self, ctx: SequenceContext) -> bool | None:
+        """Stop and return the same read-back that establishes the interruption."""
+        # A first-write SET? already reads both facts. The bench's Tek
+        # short-form prefix (2026-12-13) keeps STOP immediately after SET?.
+        # The worker still checks the lease and cancellation at the write.
+        text = self._prepare_write(ctx)
+        prefix = text.upper().split(";", 3)[:3] if text else []
+        if (
+            len(prefix) == 3
+            and prefix[0] == "*RST"
+            and prefix[1] in (":ACQ:STOPA SEQ", ":ACQ:STOPA RUNST")
+            and prefix[2] in ("STATE 0", "STATE 1")
+        ):
+            single = prefix[1] == ":ACQ:STOPA SEQ" and prefix[2] == "STATE 1"
+        else:
+            single = self.running(ctx) is True and self.stop_after(ctx) == "sequence"
+        self.stop(ctx)
+        running = self.running(ctx)
+        self.record_stop(ctx, single=single, running=running)
+        return running
+
     @tool(
         name="capture",
         title="Capture a new scope record",
@@ -1564,6 +1597,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> SetupRestoreOut:
         unit = self.unit.name
         before = self._status(ctx)
+        single = before.running is True and self.stop_after(ctx) == "sequence"
         # One SET? for both saves: what this restore replaces, to undo it with;
         # then, on the lease's first write, its automatic save, last before the
         # send as for every write (so a refused save keeps no automatic one).
@@ -1594,6 +1628,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         try:
             self.setup_send(ctx, body)
             after = self._status(ctx)
+            self.record_stop(ctx, single=single, running=after.running)
         except BaseException as e:
             if ctx.wrote:
                 e.add_note(undo)

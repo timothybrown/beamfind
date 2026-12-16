@@ -494,10 +494,10 @@ def _run_state(driver: ScopeDriver, ctx: SequenceContext) -> str | None:
 def _stop(driver: ScopeDriver, ctx: SequenceContext, previous: str | None) -> None:
     """Remember a cut-short Single, including one started at the panel."""
     driver.stop(ctx)
-    if driver.running(ctx) is not False:
+    running = driver.running(ctx)
+    driver.record_stop(ctx, single=previous == "sequence", running=running)
+    if running is not False:
         raise ToolError("couldn't confirm that the scope stopped", unit=ctx.unit.name)
-    if previous == "sequence":
-        driver.stopped_single_generation = ctx.unit.generation
 
 
 def _cleanup(
