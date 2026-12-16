@@ -4485,3 +4485,25 @@ def test_module_constants_match_the_class():
     assert not hasattr(k2230, "CHANNELS") and not hasattr(k2230, "MODEL_MAX")
     assert not hasattr(k2230, "TOGGLE_VIA")
     assert k2230.SEQUENCE_S >= 10  # MEASURE takes 0.66 s a query (bench)
+
+
+@layouts
+async def test_a_direct_limit_check_confirms_only_a_fresh_active_cap(
+    make_rig, unit_config, layout
+):
+    rig = make_rig(**opt_in_cap_options(unit_config, layout))
+    await rig.initialize()
+    name = OTHER[layout.name]
+    target = f". The target for {name} is 3.6 V"
+
+    def check(ctx):
+        with rig.driver.write_sequence(ctx):
+            rig.driver.check_limits(ctx, parse(rig.catalog, f"APPLY {name},3,0.1"))
+
+    rig.sim.panel_set_vlimit(name, 2, False)
+    await rig.run(check)
+    assert sum(line.endswith(target) for line in rig.state.notices) == 1
+    rig.sim.panel_set_vlimit(name, 2, True)
+    with pytest.raises(ToolError, match=rf"{name}.*cap.*2\.0"):
+        await rig.run(check)
+    assert not any(line.endswith(target) for line in rig.state.notices)

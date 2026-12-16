@@ -1211,7 +1211,9 @@ async def test_a_waiting_turn_off_goes_before_a_lowers_cap_work(
 
 
 @asynccontextmanager
-async def restart_with_waiting_cap(bench, session, *, two_caps=False, startup=None):
+async def restart_with_waiting_cap(
+    bench, session, *, two_caps=False, startup=None, disable_second=False
+):
     """Keep the instrument, the bench file and the takeover across a restart."""
     async with bench(managed=False) as (app, sim, path, client):
         limits = {"CH1": {"supply_volts_cap": True}}
@@ -1237,6 +1239,8 @@ async def restart_with_waiting_cap(bench, session, *, two_caps=False, startup=No
         assert app.leases.taken_back("supply") is not None
 
     sim.panel_select("CH1")
+    if disable_second:
+        sim.panel_set_vlimit("CH2", 4.125, False)
     again = daemon.build_app(
         path,
         drivers_dir=path.parent / daemon.DRIVERS_FOLDER,
@@ -1400,28 +1404,36 @@ async def test_waiting_cap_follows_the_new_policy_even_if_a_stop_is_queued(
         if change == "drop":
             assert targets == []
         elif change == "lower":
-            assert targets and all(
-                n.endswith(". The target for CH1 is 2 V") for n in targets
-            )
+            assert len(targets) == 1
+            assert targets[0].endswith(". The target for CH1 is 2 V")
         else:
             assert len(targets) == 1
             assert targets[0].endswith(". The target for CH1 is 4 V")
 
 
-@pytest.mark.parametrize("two_caps", [False, True], ids=["one-cap", "two-caps"])
-async def test_restart_reports_waiting_caps_until_rechecked(bench, session, two_caps):
-    async with restart_with_waiting_cap(bench, session, two_caps=two_caps) as (
+@pytest.mark.parametrize(
+    "two_caps,disable_second",
+    [(False, False), (True, False), (True, True)],
+    ids=["one-cap", "two-caps", "second-disabled"],
+)
+async def test_restart_reports_waiting_caps_until_rechecked(
+    bench, session, two_caps, disable_second
+):
+    async with restart_with_waiting_cap(
+        bench, session, two_caps=two_caps, disable_second=disable_second
+    ) as (
         _,
         sim,
         client,
     ):
-        # Local mode could only read CH1. Even a good CH2 cap in the later
-        # start-up snapshot doesn't mean the connection checked it.
+        # Local mode could only read CH1. The fresh startup snapshot also
+        # reads CH2 and can confirm its cap only if it is enabled.
         expected = {"CH1": "3"}
         if two_caps:
-            expected["CH2"] = "4.1256"  # the file's value, before flooring
             ch2 = sim.channels["CH2"]
-            assert (ch2.vlimit, ch2.vlimit_on) == (4.125, True)
+            assert (ch2.vlimit, ch2.vlimit_on) == (4.125, not disable_second)
+        if disable_second:
+            expected["CH2"] = "4.1256"  # the file's value, before flooring
         before = await supply_notices(client)
         [generic] = [n for n in before if "was only read" in n]
         pending = [n for n in before if "The target for" in n]
@@ -1558,12 +1570,13 @@ async def test_a_waiting_turn_off_stops_a_lower_at_its_next_command(
             assert (state.vlimit, state.vlimit_on) == (3, True)
         if stop in ("state-read", "setpoint-read"):
             assert f"cap-skipped:{channel}" not in conditions
+            assert f"cap-target:{channel}" not in conditions
         else:
             [notice] = [n for n in data["notices"] if n.startswith(f"{channel}'s cap")]
             if stop != "reading":
                 assert STOPPED_AS[stop].format(v=3) in notice, notice
             assert "installed at the next connection or output_on" in notice, notice
-            assert conditions[f"cap-skipped:{channel}"] == notice
+            assert conditions[f"cap-target:{channel}"] == notice
         if stop == "state-read":
             assert STOPPED_AS[stop].format(v=3) in notices, notices
         # The next step: output_on installs the cap before turning it on (the

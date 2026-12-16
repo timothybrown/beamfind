@@ -1130,6 +1130,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # The standing notices about conditions, by key, so each can be withdrawn
         # when its condition clears (``_condition``).
         self._conditions: dict[str, str] = {}
+        # A validated edit may reach disk even if the running driver refuses
+        # the swap. Only the target notice uses this copy, never installation.
+        self._unfinished_unit: UnitConfig | None = None
         # on_connect's sequence, while its set-up runs: a takeover its check finds
         # stops its framing there, as a write's (final review F13, backlog 3).
         self._connecting: SequenceContext | None = None
@@ -1870,9 +1873,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             master, channel["enabled"], channel["channel_output"]
         )
         if not output_only:
-            channel["vlimit"] = _number(ctx.query("voltage.limit"))
-            channel["vlimit_on"] = _bit(ctx.query("voltage.limit.state"))
-            self._confirm_pending_cap(ctx, name, channel)
+            self._read_cap(ctx, name, channel)
         channel["timer_on"] = _bit(ctx.query("output.timer"))
         channel["timer_s"] = _number(ctx.query("output.timer.delay"))
         self._saw(ctx, name, channel["live"], channel["timer_on"])
@@ -1961,7 +1962,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return notices
 
         ctx.edit_notices(edit)
-        self._note_setup_for_lower(ctx, text)
+        # A provisional target can change during this very lower. Report
+        # setup's changes and explanations, without copying a stale target.
+        if not key.startswith("cap-target:"):
+            self._note_setup_for_lower(ctx, text)
 
     def _clear(self, ctx: SequenceContext, key: str) -> None:
         """Withdraw the condition notice ``key``, if it stands: its condition cleared."""
@@ -1970,7 +1974,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             ctx.edit_notices(lambda notices: [n for n in notices if n != old])
 
     def _clear_cap_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
-        """Withdraw a cap notice when the policy stops asking for the cap or a
+        """Withdraw a skipped or kept explanation when the policy drops the cap or a
         reading clears the condition it reports. While the service is frozen, the
         caps asked for and their bounds are the frozen connect's own targets
         (``_connect_cap_targets``), so its notices are judged by what it tried to
@@ -2178,52 +2182,60 @@ class Keithley2230(SupplyLimitsTools, Driver):
             targets[name] = bound
         return targets
 
-    def _pending_cap_notices(
-        self, ctx: SequenceContext, *, local: bool = False
+    def _pending_cap_notices(self, ctx: SequenceContext) -> None:
+        """Publish every stored target before this connection's first I/O."""
+        for name in self.layout.channels:
+            self._cap_target(ctx, name, refresh=True)
+
+    def _cap_target(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        cap: float | None = None,
+        active: bool | None = None,
+        *,
+        refresh: bool = False,
     ) -> None:
-        """Open each requested cap's notice before local I/O. On a writable
-        re-check or a policy change, update only notices already standing."""
-        if not local and not any(
-            f"connect-cap:{name}" in self._conditions for name in self.layout.channels
-        ):
+        """Only a fresh pair can discharge a stored target. Never use _store:
+        a snapshot can carry earlier settings or a partial write. On connect
+        and policy change refresh the wording even when already pending."""
+        key = f"cap-target:{name}"
+        units = ctx.frozen_limit_units
+        source = self._unfinished_unit or (units[1] if units else self.unit)
+        policy = self._read_policy(source, name)
+        if policy["supply_volts_cap"] is not True:
+            self._clear(ctx, key)
             return
-        targets = self._connect_cap_targets(ctx)
+        # Report the file's limit, even when _connect_cap_targets installs
+        # the tighter of two limits after an unfinished rename.
+        limit = self.resolve(name, policy).volts
+        if _cap_installed(cap, active, limit):
+            self._clear(ctx, key)
+            return
+        if not refresh and key in self._conditions:
+            return  # preserve the lower's exact deferred explanation
         when = (
             "Before the first write once the unit is no longer taken back, Beamfind"
             " will re-check the cap and install it if needed and safe"
-            if local
+            if ctx.taken_back
             else "Beamfind can retry at the next connection or output_on"
         )
-        for name in self.layout.channels:
-            key = f"connect-cap:{name}"
-            if name not in targets:
-                self._clear(ctx, key)
-            elif local or key in self._conditions:
-                # Match the lower and the safety oracle. Digits beyond six
-                # significant figures are below the supply's voltage resolution.
-                limit = targets[name]
-                self._condition(
-                    ctx,
-                    key,
-                    f"{name}'s cap isn't confirmed. {when}. The target for {name} is {limit:g} V",
-                )
+        # Match the lower and the safety oracle. Digits beyond six
+        # significant figures are below the supply's voltage resolution.
+        self._condition(
+            ctx,
+            key,
+            f"{name}'s cap isn't confirmed. {when}. The target for {name} is {limit:g} V",
+        )
 
-    def _confirm_pending_cap(
-        self, ctx: SequenceContext, name: str, channel: dict
-    ) -> None:
-        """Only a fresh pair of cap readings can confirm a pending installation.
-        While a takeover still needs its re-check, the status snapshot following
-        a local connect cannot speak for what that connection verified."""
-        key = f"connect-cap:{name}"
-        if key not in self._conditions:
-            return
-        if self._connecting is not ctx and ctx.taken_back:
-            return
-        limit = self._connect_cap_targets(ctx).get(name)
-        if limit is None or _cap_installed(
-            channel["vlimit"], channel["vlimit_on"], limit
-        ):
-            self._clear(ctx, key)
+    def _read_cap(self, ctx: SequenceContext, name: str, channel: dict) -> None:
+        """Read the selected channel's pair, including partial results on failure."""
+        channel["vlimit"] = channel["vlimit_on"] = None
+        try:
+            channel["vlimit"] = _number(ctx.query("voltage.limit"))
+            channel["vlimit_on"] = _bit(ctx.query("voltage.limit.state"))
+        finally:
+            self._cap_target(ctx, name, channel["vlimit"], channel["vlimit_on"])
 
     def _take_stock_in_local(self, ctx: SequenceContext) -> None:
         """on_connect on a unit the user took back (final review F13, backlog 3): it
@@ -2232,7 +2244,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         Local mode refuses a selection, so the panel's own channel is read in full
         and the others stay unknown. The generic notice stands until the next
         on_connect. Each target stays until confirmed or no longer requested."""
-        self._pending_cap_notices(ctx, local=True)
+        self._pending_cap_notices(ctx)
         snap = _blank(self.layout.channels)
         try:
             snap["master"] = master = _bit(ctx.query("output.state"))
@@ -2455,6 +2467,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
     ) -> None:
         """Write a cap on the selected, off channel, verifying its value before enabling it."""
         self._forget_cap_reading(name)
+        # Once the value can change, its old state cannot confirm the new
+        # value, even if the cap was already on before a raise.
+        channel["vlimit"] = channel["vlimit_on"] = None
+        self._cap_target(ctx, name)
         ctx.send("voltage.limit", {"volts": limit})
         got = _number(ctx.query("voltage.limit"))
         channel["vlimit"] = got
@@ -2486,7 +2502,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 command="VOLTAGE:LIMIT:STATE",
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
-        self._confirm_pending_cap(ctx, name, channel)
+        self._cap_target(ctx, name, got, got_on)
 
     # A raise's caps (supply_limits_raise, Design 7.2)
 
@@ -3170,10 +3186,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         bench, _ = self._limit(channel)
 
         def read_cap() -> tuple[float | None, bool | None]:
-            return (
-                _number(ctx.query("voltage.limit")),
-                _bit(ctx.query("voltage.limit.state")),
-            )
+            reading = {}
+            self._read_cap(ctx, channel, reading)
+            return reading["vlimit"], reading["vlimit_on"]
 
         cap, cap_on = self._on_channel(ctx, channel, read_cap)
         if cap_on is None or (cap_on and cap is None):

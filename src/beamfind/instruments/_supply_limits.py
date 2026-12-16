@@ -259,9 +259,16 @@ class SupplyLimitsTools:
                 notice = (
                     f"{self._conditions[key]}. The target for {name} is {target:g} V"
                 )
-                self._condition(ctx, key, notice)
                 notices.append(notice)
         return notices
+
+    def _changed_cap_targets(self, ctx: SequenceContext, channels: list[str]) -> None:
+        """Replace the target and retire explanations about the old policy
+        before a waiting turn-off can pre-empt the next cap reading."""
+        for name in channels:
+            self._cap_target(ctx, name, refresh=True)
+            self._clear(ctx, f"cap-skipped:{name}")
+            self._clear(ctx, f"cap-kept:{name}")
 
     def _lower_policies(self, args: LowerArgs) -> tuple[dict, dict]:
         """Classify complete field sets before checking dependencies between fields."""
@@ -375,12 +382,22 @@ class SupplyLimitsTools:
                     # in this sequence even if the driver has the old policy.
                     outcome["file"] = "renamed"
                     source = candidate.config.units[self.unit.name]
+                    self._unfinished_unit = source
                 else:
                     outcome["file"] = "written"
                     source = self.unit
 
-                # A waiting turn-off may pre-empt every subsequent cap reading.
-                self._pending_cap_notices(ctx)
+                self._changed_cap_targets(
+                    ctx,
+                    [
+                        name
+                        for name in channels
+                        if any(
+                            before[name][k] != after[name][k]
+                            for k in ("volts", "supply_volts_cap")
+                        )
+                    ],
+                )
                 policies = {name: self._read_policy(source, name) for name in channels}
                 result = self._protect_lower(
                     ctx, call, op_id, detail, policies, outcome
@@ -453,7 +470,9 @@ class SupplyLimitsTools:
                 f"{name}'s cap wasn't confirmed: {stopped}, partway through the"
                 f" cap's write: {text}; {later}"
             )
-        self._condition(ctx, key, notice)
+        target = f"cap-target:{name}"
+        if target in self._conditions:
+            self._condition(ctx, target, notice)
         return [notice]
 
     def _protect_lower(
@@ -645,16 +664,20 @@ class SupplyLimitsTools:
                     unit, replace(candidate, check_cancelled=ctx.check_cancelled), op_id
                 )
             except RenamedButUnfinished as e:
-                return self._raise_unfinished(ctx, app, outcome, e, notes)
+                return self._raise_unfinished(
+                    ctx, app, outcome, e, notes, candidate, affected
+                )
             except (BenchFileChanged, BenchFileRefused, OSError, ToolError) as e:
                 if app.frozen_reason != frozen:
-                    return self._raise_unfinished(ctx, app, outcome, e, notes)
+                    return self._raise_unfinished(
+                        ctx, app, outcome, e, notes, candidate, affected
+                    )
                 outcome["reason"] = str(e)
                 ctx.set_outcome("failed", outcome)
                 return _Raised(None, ToolError(f"{e}; {RAISE_UNCHANGED}"), notes)
             outcome["file"] = "written"
             try:
-                self._pending_cap_notices(ctx)
+                self._changed_cap_targets(ctx, affected)
                 return self._raise_caps(
                     ctx,
                     op_id,
@@ -712,10 +735,13 @@ class SupplyLimitsTools:
         outcome: dict,
         e: BaseException,
         notes: list[str],
+        candidate: Candidate,
+        affected: list[str],
     ) -> _Raised:
         """The file was renamed but the service is frozen, perhaps still holding the
         old limits: no cap is moved, so each stays within the old limits."""
-        self._pending_cap_notices(ctx)
+        self._unfinished_unit = candidate.config.units[self.unit.name]
+        self._changed_cap_targets(ctx, affected)
         outcome["file"] = "renamed"
         outcome["reason"] = str(e)
         ctx.set_outcome("unknown", outcome)
