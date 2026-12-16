@@ -1261,6 +1261,7 @@ async def test_read_only_reconnect_reports_only_unconfirmed_caps(
     assert rig.worker.reclaimed(rig.worker.takeovers())
     assert await reconnect(3, True) == []
     assert await reconnect(3, True, garble="VOLTAGE:LIMIT:STATE?") == [notice]
+    assert not any(t.new and t.field in ("master", "live") for t in rig.sim.transitions)
 
 
 @base.layouts
@@ -1283,6 +1284,7 @@ async def test_local_cap_notice_uses_the_installation_threshold(
     assert not caps_written(rig.sim.received)
     warned = any("The target for CH1" in n for n in rig.state.notices)
     assert warned == (not k2230._cap_installed(cap, True, limit))
+    assert not any(t.new and t.field in ("master", "live") for t in rig.sim.transitions)
 
 
 async def test_the_read_only_notice_stays_true_once_reclaimed(make_rig):
@@ -1312,6 +1314,7 @@ async def test_the_read_only_notice_stays_true_once_reclaimed(make_rig):
         True,
     )
     assert read_only_notice(rig) == []
+    assert not any(t.new and t.field in ("master", "live") for t in rig.sim.transitions)
 
 
 async def test_a_unit_taken_back_for_an_unusable_lease_file_says_so(make_rig):

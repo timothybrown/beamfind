@@ -42,10 +42,41 @@ def layout(request):
     return request.param
 
 
+class NoticeSim(Sim2230):
+    """Audit the whole transition log, including startup and gaps between calls."""
+
+    checked = 0
+
+    def check_edges(self, expected=()):
+        self.tick()
+        edges = [
+            (t.origin, t.field, t.channel)
+            for t in self.transitions[self.checked :]
+            if t.new and t.field in ("master", "live")
+        ]
+        assert edges == list(expected)
+        self.checked = len(self.transitions)
+
+    def panel_on(self, *channels):
+        self.check_edges()
+        self.panel_press_output()
+        self.check_edges(
+            [("panel", "master", None), *(("panel", "live", ch) for ch in channels)]
+        )
+
+    async def approved_on(self, client, args):
+        self.check_edges()
+        result = await client.call_tool("supply_output_on", args)
+        self.check_edges([("server", "master", None), ("server", "live", "CH1")])
+        return result
+
+
 @pytest.fixture
 def bench(tmp_path, layout, session):
     @asynccontextmanager
-    async def start(*, volts=5.0, managed=True, file=True, second=False, **options):
+    async def start(
+        *, volts=5.0, managed=True, file=True, second=False, audit=False, **options
+    ):
         body = EXAMPLE.read_text().replace("volts = 12.0", f"volts = {volts}")
         body = body.replace("volts = 6.0", "volts = 30.0").replace(
             "volts = 0.0", "volts = 5.0"
@@ -58,7 +89,8 @@ def bench(tmp_path, layout, session):
             body = body.replace(", supply_volts_cap = true", "")
         clock = FakeClock()
         model = f"{layout}-30-1"
-        sim = Sim2230(model=model, clock=clock.monotonic)
+        simulator = NoticeSim if audit else Sim2230
+        sim = simulator(model=model, clock=clock.monotonic)
         sims = {"supply": sim}
         if second:
             body += "\n" + body.replace("units.supply", "units.second").replace(
@@ -85,6 +117,8 @@ def bench(tmp_path, layout, session):
         async with running(app, session), connected(app, "legacy", session) as client:
             await settle(app)
             yield app, sim, path, client
+        if audit:
+            sim.check_edges()
 
     return start
 
@@ -1215,7 +1249,7 @@ async def restart_with_waiting_cap(
     bench, session, *, two_caps=False, startup=None, disable_second=False
 ):
     """Keep the instrument, the bench file and the takeover across a restart."""
-    async with bench(managed=False) as (app, sim, path, client):
+    async with bench(managed=False, audit=True) as (app, sim, path, client):
         limits = {"CH1": {"supply_volts_cap": True}}
         if two_caps:
             limits["CH2"] = {"supply_volts_cap": True, "volts": 4.1256}
@@ -1273,6 +1307,7 @@ async def restart_with_waiting_cap(
         finally:
             if release:
                 release.set()
+    sim.check_edges()
 
 
 async def supply_notices(client):
@@ -1325,7 +1360,7 @@ async def test_waiting_cap_stands_until_confirmed(bench, session, case):
         ch1 = sim.channels["CH1"]
         if case == "busy":
             release = sim.hold_next("VOLTAGE:LIMIT?")
-            writing = asyncio.create_task(client.call_tool("supply_output_on", ON))
+            writing = asyncio.create_task(sim.approved_on(client, ON))
             try:
                 await wait_for(lambda: "VOLTAGE:LIMIT?" in sim.received[mark:])
                 assert ch1.vlimit == 5
@@ -1485,7 +1520,7 @@ async def test_output_on_refuses_a_waiting_cap_that_stays_too_high(bench, sessio
         assert any("CH1's cap read back 5.0 V" in n for n in state.notices)
         assert not sim.master and "OUTPUT ON" not in sim.received[start:]
         assert any(n.endswith(TARGET) for n in await supply_notices(client))
-        retried = await client.call_tool("supply_output_on", ON)
+        retried = await sim.approved_on(client, ON)
         assert not retried.is_error, text(retried)
         ch1 = sim.channels["CH1"]
         assert (ch1.vlimit, ch1.vlimit_on) == (3, True)
@@ -1504,7 +1539,7 @@ async def test_output_on_after_restart_with_waiting_cap(bench, session):
         assert not reclaimed.is_error, text(reclaimed)
         assert reclaimed.structured_content["reclaimed"] == ["supply"]
         assert sim.channels["CH1"].vlimit == 5 and not sim.master
-        on = await client.call_tool("supply_output_on", ON)
+        on = await sim.approved_on(client, ON)
         # Check every master edge, even if the call failed or turned back off.
         volts, active = 5, True
         for change in sim.transitions[mark:]:

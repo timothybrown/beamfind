@@ -24,7 +24,7 @@ session = lowers.session
 
 @pytest.mark.parametrize("mode", ["status", "local", "series", "ignored", "recheck"])
 async def test_verbatim(bench, session, mode):
-    async with bench() as (app, sim, _, client):
+    async with bench(audit=True) as (app, sim, _, client):
         result, off = await with_a_turn_off_waiting(
             app,
             session,
@@ -72,9 +72,9 @@ async def test_verbatim(bench, session, mode):
 
 @pytest.mark.parametrize("check", ["result", "standing", "recorded", "verified"])
 async def test_live_result(bench, session, check):
-    async with bench() as (app, sim, _, client):
+    async with bench(audit=True) as (app, sim, _, client):
         sim.panel_enable("CH1", True)
-        sim.panel_press_output()
+        sim.panel_on("CH1")
         assert sim.live() == {"CH1"}
         result, off, _ = await stop_after_command(
             app,
@@ -111,7 +111,7 @@ async def test_live_result(bench, session, check):
 @pytest.mark.parametrize("op", ["raise", "lower", "on"])
 @pytest.mark.parametrize("fault", ["deadline", "refusal"])
 async def test_unsent_cap_command(bench, monkeypatch, op, fault):
-    async with bench(volts=3) as (app, sim, path, client):
+    async with bench(audit=True, volts=3) as (app, sim, path, client):
         original = SequenceContext._io_deadline
         expired = []
 
@@ -188,10 +188,10 @@ async def test_a_changed_mode_retires_the_old_reason(bench, session, mode):
 
 
 async def test_panel_off_withdraws_only_the_corresponding_live_reason(bench):
-    async with bench() as (_, sim, _, client):
+    async with bench(audit=True) as (_, sim, _, client):
         for name in ("CH1", "CH2"):
             sim.panel_enable(name, True)
-        sim.panel_press_output()
+        sim.panel_on("CH1", "CH2")
         assert sim.live() == {"CH1", "CH2"}
         result = await lower(client, {"CH1": {"volts": 3}, "CH2": {"volts": 5}})
         assert not result.is_error, text(result)
@@ -210,9 +210,9 @@ async def test_panel_off_withdraws_only_the_corresponding_live_reason(bench):
 
 
 async def test_off_keeps_over_limit_warning_without_live_advice(bench):
-    async with bench() as (_, sim, _, client):
+    async with bench(audit=True) as (_, sim, _, client):
         sim.panel_enable("CH1", True)
-        sim.panel_press_output()
+        sim.panel_on("CH1")
         sim.panel_set("CH1", amps=1.2)
         assert not (await client.call_tool("supply_status", {})).is_error
         assert any("while it is on" in n for n in await supply_notices(client))
@@ -226,10 +226,13 @@ async def test_off_keeps_over_limit_warning_without_live_advice(bench):
 
 
 @pytest.mark.parametrize("limit,want", [*VALUES, (3, None)])
-async def test_release_at_the_representable_limit(bench, session, limit, want):
+@pytest.mark.parametrize("replug", [False, True])
+async def test_release_at_the_representable_limit(bench, session, limit, want, replug):
     async with pending(bench, session, limit=limit) as (app, sim, path, client):
         stored = load_bench(path).units["supply"].limits["CH1"]["volts"]
         assert stored == limit
+        assert any("was only read" in n for n in await supply_notices(client))
+        assert not any(m.text == "OUTPUT ON" for m in sim.sent)
         setting = {"volts": want or limit, "amps": 0.5 if limit == 5.5 else 0.3}
         sim.panel_set("CH1", **setting)
         args = ON | {"expect": {"CH1": setting}}
@@ -242,8 +245,12 @@ async def test_release_at_the_representable_limit(bench, session, limit, want):
         if want is None:
             for _ in range(2):
                 sim.ignore_next("VOLTAGE:LIMIT 3")
+        assert not any(m.text == "OUTPUT ON" for m in sim.sent)
         mark, pos = len(sim.transitions), len(sim.sent)
-        on = await client.call_tool("supply_output_on", args)
+        if want is None:
+            on = await client.call_tool("supply_output_on", args)
+        else:
+            on = await sim.approved_on(client, args)
         cap, active, edges = 6, True, []
         for event in sim.transitions[mark:]:
             if event.channel == "CH1" and event.field == "vlimit":
@@ -281,10 +288,15 @@ async def test_release_at_the_representable_limit(bench, session, limit, want):
             op["route"] == "prompt" and op["effect"] == "ENERGIZE"
             for op in app.journal.operations()
         )
+        if replug:
+            sim.gone = True
+            sim.gone = False
         mark = len(sim.received)
         assert not (await client.call_tool("bench_safe", {})).is_error
         assert not sim.master and not sim.live()
         stop = sim.received[mark:]
+        if replug:
+            assert "*IDN?" in stop[: stop.index("OUTPUT OFF")]
         assert not any(
             s.startswith("VOLTAGE:LIMIT") for s in stop[: stop.index("OUTPUT OFF")]
         )
@@ -307,9 +319,9 @@ async def test_unchanged_mode_and_failed_write_keep_their_reasons(bench, session
 
 
 async def test_ordinary_live_lower_keeps_its_reason_and_single_target(bench):
-    async with bench() as (app, sim, _, client):
+    async with bench(audit=True) as (app, sim, _, client):
         sim.panel_enable("CH1", True)
-        sim.panel_press_output()
+        sim.panel_on("CH1")
         result = await lower(client, {"CH1": {"volts": 3}})
         assert not result.is_error and sim.live() == {"CH1"}
         lines = result.structured_content["notices"]
@@ -341,11 +353,11 @@ async def test_first_write_retains_the_original_local_target(bench, session):
 async def test_late_live_check_retires_after_a_verified_stop(
     bench, monkeypatch, change
 ):
-    async with bench(volts=3) as (app, sim, _, client):
+    async with bench(audit=True, volts=3) as (app, sim, _, client):
 
         def turn_on_at_panel():
             sim.panel_enable("CH1", True)
-            sim.panel_press_output()
+            sim.panel_on("CH1")
 
         if change == "raise":
             sim.panel_set_vlimit("CH1", 6, True)
@@ -383,7 +395,7 @@ async def test_late_live_check_retires_after_a_verified_stop(
 
 
 async def test_setup_snapshot_cannot_retire_a_later_live_warning(bench, monkeypatch):
-    async with bench() as (_, sim, _, client):
+    async with bench(audit=True) as (_, sim, _, client):
         sim.panel_set_vlimit("CH1", 6, False)
         sim.gone = True
         sim.gone = False
@@ -393,7 +405,7 @@ async def test_setup_snapshot_cannot_retire_a_later_live_warning(bench, monkeypa
             send(ctx, entry, args)
             if entry == "voltage.limit":
                 sim.panel_enable("CH1", True)
-                sim.panel_press_output()
+                sim.panel_on("CH1")
 
         monkeypatch.setattr(SequenceContext, "send", after_value)
         status = await client.call_tool("supply_status", {})
@@ -408,14 +420,14 @@ async def test_setup_snapshot_cannot_retire_a_later_live_warning(bench, monkeypa
 async def test_unread_cap_follow_does_not_make_a_live_reason_permanent(
     bench, monkeypatch, off_before_readback
 ):
-    async with bench(volts=3) as (app, sim, _, client):
+    async with bench(audit=True, volts=3) as (app, sim, _, client):
         sim.panel_set_vlimit("CH1", 6, True)
         commit = app.commit_bench
 
         def after_commit(*args):
             written = commit(*args)
             sim.panel_enable("CH1", True)
-            sim.panel_press_output()
+            sim.panel_on("CH1")
             sim.garble_next("VOLTAGE:LIMIT?")
             return written
 
@@ -448,9 +460,10 @@ async def test_unread_cap_follow_does_not_make_a_live_reason_permanent(
 
 
 async def test_a_send_with_no_return_is_not_a_pre_send_refusal(bench, monkeypatch):
-    async with bench(volts=3) as (app, sim, _, client):
+    async with bench(audit=True, volts=3) as (app, sim, _, client):
         transport = app.workers["supply"]._transport
         send = transport.send
+        port = transport._port
 
         def disconnect(command, deadline):
             send(command, deadline)
@@ -460,15 +473,16 @@ async def test_a_send_with_no_return_is_not_a_pre_send_refusal(bench, monkeypatc
         monkeypatch.setattr(transport, "send", disconnect)
         result = await raise_to(app, client, {"CH1": {"volts": 4}})
         assert result.is_error and not sim.master
+        assert b"VOLTAGE:LIMIT 4\n" in port.writes
         assert sim.channels["CH1"].vlimit == 4
         assert targets(await supply_notices(client)) == ["4 V"]
 
 
 async def test_a_queued_stop_keeps_each_channels_reason_and_one_target(bench, session):
-    async with bench() as (app, sim, _, client):
+    async with bench(audit=True) as (app, sim, _, client):
         for name in ("CH1", "CH2"):
             sim.panel_enable(name, True)
-        sim.panel_press_output()
+        sim.panel_on("CH1", "CH2")
         result, off, held = await stop_after_command(
             app,
             sim,
@@ -503,3 +517,33 @@ async def test_track_read_retires_series_even_on_a_refusal(bench, session, call)
         lines = await supply_notices(client)
         assert targets(lines) == ["3 V"]
         assert not any("Series" in n for n in lines)
+
+
+async def test_live_reason_survives_an_unchanged_replug(bench):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_enable("CH1", True)
+        sim.panel_on("CH1")
+        assert not (await lower(client, {"CH1": {"volts": 3}})).is_error
+        [live] = [n for n in await supply_notices(client) if n.startswith("CH1 is on:")]
+        sim.gone = True
+        sim.gone = False
+        status = (await client.call_tool("supply_status", {})).structured_content
+        assert status["channels"]["CH1"]["live"] == "on"
+        assert sim.channels["CH1"].vlimit == 5
+        lines = await supply_notices(client)
+        assert targets(lines) == ["3 V"] and live in lines
+
+
+@pytest.mark.parametrize("value,active", [(5, True), (6, True), (3, False)])
+async def test_equal_higher_or_disabled_cap_is_no_longer_kept(bench, value, active):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set_vlimit("CH1", 3, True)
+        sim.gone = True
+        sim.gone = False
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert any("CH1 cap 3.0 V on" in n for n in await supply_notices(client))
+        sim.panel_set_vlimit("CH1", value, active)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        lines = await supply_notices(client)
+        assert not any("CH1 cap" in n and "tighter" in n for n in lines)
+        assert targets(lines) == ([] if active and value == 5 else ["5 V"])

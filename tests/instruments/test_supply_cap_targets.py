@@ -47,7 +47,7 @@ async def queued(app, session, write):
 @asynccontextmanager
 async def pending(bench, session, mode="local", limit=3):
     """Restart with a deferred lower, preserving the instrument and the file."""
-    async with bench(volts=6) as (old, sim, path, client):
+    async with bench(audit=True, volts=6) as (old, sim, path, client):
         changed = await queued(
             old, session, lambda: lower(client, {"CH1": {"volts": limit}})
         )
@@ -97,6 +97,7 @@ async def pending(bench, session, mode="local", limit=3):
         finally:
             if release:
                 release.set()
+    sim.check_edges()
 
 
 @pytest.mark.parametrize("mode", ["write-skip", "write-fail", "write-held"])
@@ -133,7 +134,7 @@ async def test_fresh_pair_confirms_the_panel_correction(bench, session, reclaime
 
 @pytest.mark.parametrize("fault", ["off", "above", "value", "state"])
 async def test_fresh_status_reopens_only_the_unconfirmed_target(bench, fault):
-    async with bench() as (_, sim, _, client):
+    async with bench(audit=True) as (_, sim, _, client):
         assert not targets(await supply_notices(client))
         sim.panel_select("CH1")
         sim.panel_set_vlimit("CH1", 5.001 if fault == "above" else 5, fault != "off")
@@ -181,7 +182,7 @@ async def test_target_after_another_lower(bench, session, case, expected, monkey
         if case in ("off", "drop", "unplug"):
             sim.panel_set_vlimit("CH1", 6, False)
             sim.panel_enable("CH1", True)
-            sim.panel_press_output()
+            sim.panel_on("CH1")
             await reclaim(client)
             assert not (await lower(client, down)).is_error and not ch.vlimit_on
             assert not (await client.call_tool("supply_output_off", {})).is_error
@@ -212,7 +213,7 @@ async def test_target_after_another_lower(bench, session, case, expected, monkey
             tail = sim.received[mark:]
             assert "VOLTAGE:LIMIT:STATE?" not in tail[tail.index("VOLTAGE:LIMIT 2") :]
         elif case == "confirmed":
-            assert not (await client.call_tool("supply_output_on", ON)).is_error
+            assert not (await sim.approved_on(client, ON)).is_error
             assert ch.vlimit == 2 and ch.vlimit_on
         else:
             fields = {"volts": 3.6 if case == "off" else 2.5}
@@ -254,7 +255,7 @@ async def test_target_after_another_lower(bench, session, case, expected, monkey
 async def test_frozen_raise_names_the_renamed_limit(bench, session, monkeypatch):
     async with pending(bench, session) as (app, sim, path, client):
         sim.panel_enable("CH1", True)
-        sim.panel_press_output()
+        sim.panel_on("CH1")
         await reclaim(client)
         assert not (await lower(client, {"CH2": {"volts": 5}})).is_error
         assert not (await client.call_tool("supply_output_off", {})).is_error
@@ -289,7 +290,7 @@ async def test_confirmed_caps_have_no_target(bench, session, mode, limit, expect
 
 
 async def test_unmanaged_gets_no_target_or_cap_write(bench):
-    async with bench(managed=False, volts=5.5) as (_, sim, _, client):
+    async with bench(audit=True, managed=False, volts=5.5) as (_, sim, _, client):
         assert not any("The target for" in n for n in await supply_notices(client))
         assert not any(m.text.startswith("VOLTAGE:LIMIT ") for m in sim.sent)
 
@@ -317,12 +318,12 @@ async def test_cap_at_every_master_edge(bench, session, limit, expected, monkeyp
         if expected is None:
             for _ in range(2):
                 sim.ignore_next("VOLTAGE:LIMIT 3")
-        on = await client.call_tool("supply_output_on", ON)
-        if expected is None:
+            on = await client.call_tool("supply_output_on", ON)
             assert on.is_error and not edges and not sim.master and ch.vlimit == 6
             assert not any(s.text == "OUTPUT ON" for s in sim.sent[start:])
             assert targets(await supply_notices(client)) == ["3 V"]
             return
+        on = await sim.approved_on(client, ON)
         assert not on.is_error and sim.live() == {"CH1"}, text(on)
         [(volts, active, end)] = edges
         assert active and volts == expected <= limit
@@ -349,7 +350,7 @@ async def test_cap_at_every_master_edge(bench, session, limit, expected, monkeyp
 
 
 async def test_rewriting_a_confirmed_cap_needs_a_new_state(bench):
-    async with bench(volts=3) as (app, sim, path, client):
+    async with bench(audit=True, volts=3) as (app, sim, path, client):
         assert not targets(await supply_notices(client))
         release = sim.hold_next("VOLTAGE:LIMIT:STATE ON")
         mark = len(sim.received)
@@ -375,7 +376,7 @@ async def test_renamed_policy_manages_a_new_cap_while_frozen(
         raise OSError("after rename")
 
     options = {} if refused_swap else {"on_rename": fail}
-    async with bench(managed=False, **options) as (app, sim, path, client):
+    async with bench(audit=True, managed=False, **options) as (app, sim, path, client):
         driver = app.drivers["supply"]
         if refused_swap:
             monkeypatch.setattr(driver, "replace_unit", fail)
@@ -394,7 +395,7 @@ async def test_renamed_policy_manages_a_new_cap_while_frozen(
 
 @pytest.mark.parametrize("change", ["raise", "lower"])
 async def test_an_unsent_command_cannot_invalidate_a_fresh_pair(bench, session, change):
-    async with bench(volts=3) as (app, sim, _, client):
+    async with bench(audit=True, volts=3) as (app, sim, _, client):
         if change == "raise":
             # The follow reads the old, tighter cap under the new policy, then
             # checks CH1 off just before it would replace the cap.
@@ -443,7 +444,7 @@ async def test_frozen_drop_withdraws_a_target_without_any_follow(bench):
     def fail(*args):
         raise OSError("after rename")
 
-    async with bench(on_rename=fail) as (app, sim, path, client):
+    async with bench(audit=True, on_rename=fail) as (app, sim, path, client):
         sim.panel_set_vlimit("CH1", 6, True)
         assert not (await client.call_tool("supply_status", {})).is_error
         assert targets(await supply_notices(client)) == ["5 V"]
@@ -455,7 +456,7 @@ async def test_frozen_drop_withdraws_a_target_without_any_follow(bench):
 
 
 async def test_zero_target_survives_an_unrelated_missing_reading(bench):
-    async with bench() as (_, sim, _, client):
+    async with bench(audit=True) as (_, sim, _, client):
         sim.panel_set("CH1", volts=0)
         assert not (await lower(client, {"CH1": {"volts": 0}})).is_error
         sim.panel_set_vlimit("CH1", 0, False)
@@ -475,7 +476,7 @@ async def test_zero_target_survives_an_unrelated_missing_reading(bench):
 async def test_another_units_freeze_cannot_publish_an_unwritten_target(
     bench, monkeypatch
 ):
-    async with bench() as (app, sim, path, client):
+    async with bench(audit=True) as (app, sim, path, client):
         sim.panel_set_vlimit("CH1", 7, True)
 
         def freeze_before_rename(*args):
