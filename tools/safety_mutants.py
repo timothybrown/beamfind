@@ -280,11 +280,11 @@ _REVOKE_EXCEEDING = (
     '            ended = app.arming.revoke_exceeding(unit, ceilings, reason="limits'
     ' lowered")\n'
 )
-_LIVE_NOTICE = "                self._condition(ctx, key, notice)\n                notices.append(notice)\n"
+_LIVE_NOTICE = "            if key in self._conditions:\n                notice = (\n"
 _LIVE_UNSAID = (
-    '                if snap["channels"][name]["live"] == "on":\n'
-    "                    self._clear(ctx, key)\n"
-    "                    continue\n" + _LIVE_NOTICE
+    '            if snap["channels"][name]["live"] == "on":\n'
+    "                self._clear(ctx, key)\n"
+    "                continue\n" + _LIVE_NOTICE
 )
 _REVISIONS = (
     "    revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}\n"
