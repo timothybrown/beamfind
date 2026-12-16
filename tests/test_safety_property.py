@@ -31,9 +31,8 @@ refusals, and the oracle judges every message against the layout's channels; the
 panel draws only the layout's. Where a rule leans on CH3 as a channel outside every
 combined output and outside the grant, the 2230's rule keeps it, and the 2220 runs a
 counterpart on CH2 in independent outputs. The live-recovery rules and the helpers
-use the layout's holder (``holder``): CH3 on the 2230, CH2 on the 2220, except that a
-reclaim's held writes turn off CH1 on a 2220 in series or parallel, where it can't
-select CH2 (``_held_off``). The 2220's firmware is one the bench hasn't checked, so
+use the layout's holder (``holder``): CH3 on the 2230, CH2 on the 2220, even in
+series or parallel. The 2220's firmware is one the bench hasn't checked, so
 its machines first draw whether a USBTMC clear drops the live outputs
 (``UncheckedClears``; the oracle's rule 3 judges what a clear changes). Where one
 does, the live-recovery rules hold the holder off after recovery's clear, and
@@ -278,8 +277,6 @@ SIM_MODELS = {
 # rules light at the panel and the held writes turn off, and on the 2230 outside
 # every combined output too (ruling R36(b)).
 HOLDERS = {LAYOUT_2230.name: "CH3", LAYOUT_2220.name: "CH2"}
-# The channels series and parallel join into one, carried by CH1 (the driver's).
-COMBINED = frozenset({"CH1", "CH2"})
 
 SETTINGS = settings(
     max_examples=300,
@@ -2819,13 +2816,13 @@ class Bench(RuleBasedStateMachine):
 
     def _take_back_for_the_reclaim(self, combine: bool) -> None:
         """A takeover for ``reclaim`` to reclaim, as a step of its own: A's held
-        write (``_held_off``'s channel off), the user's Menu key, then A's write,
+        write (the holder off), the user's Menu key, then A's write,
         which must be refused as taken back; then, if drawn, a panel Combine SERIES
         and back to NONE (revision 3.6: CH1's and CH2's caps end at 10.5 V, off)
         while the panel is the user's, in a step of its own: its way back to NONE
         enables CH2, which on a 2220 is the channel the held write turned off and
         reported off, truly, before the panel turned it on again."""
-        name = self._held_off()
+        name = self.holder
         self._set_up_for_a_hold(name)
         self._begin("a takeover before bench_reclaim")
         event("reclaim: its own takeover first")
@@ -2847,26 +2844,14 @@ class Bench(RuleBasedStateMachine):
 
     def _write_after_reclaim(self, tool: str) -> tuple[str, dict]:
         """The aimed write after a reclaim: ``tool`` where it can succeed, else a
-        turn-off of ``_held_off``'s channel. A configure writes 0 V to a channel that
+        turn-off of the holder. A configure writes 0 V to a channel that
         isn't live, in NONE mode (a combined mode refuses it)."""
         if tool == "supply_configure" and self.sim.combine == "NONE":
             live = self._live_now()
             for name in self.LAYOUT.channels:
                 if name not in live:
                     return tool, {"channels": {name: {"volts": 0.0}}}
-        return "supply_output_off", {"channels": [self._held_off()]}
-
-    def _held_off(self) -> str:
-        """The channel the reclaim's held writes turn off: one the unit can turn off
-        by itself in the mode it is in, so the write writes, takes A's automatic
-        lease and holds remote. The holder, but on a 2220 in series or parallel
-        CH1: there a selection of CH2 is ignored (design §8), so turning CH2 off
-        by itself writes nothing (the driver skips a channel it can't select, ruling
-        R36(d)) and holds nothing, which is right; CH1 is the one channel it can
-        select in every mode (its takeover check's channel)."""
-        if self.holder in COMBINED and self.sim.combine in ("SERIES", "PARALLEL"):
-            return "CH1"
-        return self.holder
+        return "supply_output_off", {"channels": [self.holder]}
 
     def _cap_installed(self, name: str) -> bool:
         """The oracle's ``installed``, read from the sim now: on, at most the bench
