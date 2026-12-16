@@ -1060,3 +1060,37 @@ async def test_zero_offset_needs_no_exponent_arithmetic(bench):
             (lambda _: b"0E+99999999999999999999999\n") if w == "CH1:OFFSet?" else None
         )
         assert (await read(client))["channels"]["CH1"]["offset_v"] == 0
+
+
+@pytest.mark.parametrize("old_scale", [None, b"?", b"500.0000", b"5.0000"])
+@pytest.mark.parametrize("offset", [1, -0.99998])
+async def test_new_scale_still_needs_gain_precision(bench, old_scale, offset):
+    async with bench() as (client, sim, tap, *_):
+
+        def rewrite(wire):
+            if old_scale is not None and wire == "CH2:SCAle?":
+                tap.rewrite = None
+                return lambda _: old_scale + b"\n"
+
+        tap.rewrite = rewrite
+        change = {"volts_per_div": 0.1, "offset_v": offset}
+        text = await refused(client, channels={"CH1": {"enabled": True}, "CH2": change})
+        assert not settings(tap.received) and "SET?" not in tap.received, text
+        assert not sim.channels["CH1"].on
+        assert "precision" in text
+        # The missing old scale does not preclude a provably safe replacement.
+        tap.rewrite = rewrite
+        change["offset_v"] = 0.99995
+        await configure(client, channels={"CH2": change})
+        assert sim.channels["CH2"].offset == 0.99995
+
+
+async def test_new_scale_checks_rendered_offset_with_unreadable_old_scale(bench):
+    async with bench() as (client, sim, tap, *_):
+        # The request fits even at gain 0.30000005, but the wire rounds up.
+        sim.channels["CH2"].gain = 0.3
+        tap.rewrite = lambda w: (lambda _: b"?\n") if w == "CH2:SCAle?" else None
+        change = {"volts_per_div": 0.1, "offset_v": 3.3333327}
+        text = await refused(client, channels={"CH1": {"enabled": True}, "CH2": change})
+        assert not settings(tap.received) and "SET?" not in tap.received, text
+        assert "rendered offset" in text

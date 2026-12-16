@@ -170,10 +170,14 @@ class ChannelSettings:
     # inverse for range checks. InitVar omits the gain from results and
     # SkipJsonSchema omits it from the schema published by tool discovery.
     probe_gain: InitVar[SkipJsonSchema[float | None]] = None
+    gain_bounds: InitVar[SkipJsonSchema[Bounds | None]] = None
     basis: InitVar[SkipJsonSchema[OffsetBasis | None]] = None
 
     def __post_init__(
-        self, probe_gain: float | None, basis: OffsetBasis | None
+        self,
+        probe_gain: float | None,
+        gain_bounds: Bounds | None,
+        basis: OffsetBasis | None,
     ) -> None:
         _check(self, _CHANNEL)
         ratio = None if self.probe_ratio is None else Fraction(str(self.probe_ratio))
@@ -186,7 +190,13 @@ class ChannelSettings:
             except OverflowError:
                 ratio = None
         object.__setattr__(self, "_exact_ratio", ratio)
+        object.__setattr__(self, "_gain_bounds", gain_bounds)
         object.__setattr__(self, "_basis", basis)
+
+    @property
+    def reported_gain(self) -> Bounds | None:
+        """The gain reply alone, independent of the old scale."""
+        return self._gain_bounds
 
     @property
     def offset_basis(self) -> OffsetBasis | None:

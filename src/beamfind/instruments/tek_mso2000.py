@@ -89,6 +89,7 @@ from beamfind.scope.driver import (
 from beamfind.scope.types import (
     AcquisitionChange,
     AcquisitionSettings,
+    Bounds,
     ChannelChange,
     ChannelSettings,
     OffsetBasis,
@@ -399,10 +400,10 @@ def _reading_bounds(reply: str) -> tuple[Fraction, Fraction]:
     return center - below, center + half
 
 
-def _offset_basis(scale_reply: str, gain_reply: str) -> OffsetBasis | None:
+def _offset_basis(scale_reply: str, gain_bounds: Bounds) -> OffsetBasis | None:
     """Project the possible input scales onto each reading's interval."""
     sl, sh = _reading_bounds(scale_reply)
-    gl, gh = _reading_bounds(gain_reply)
+    gl, gh = gain_bounds
     if sh * gh < _MIN_INPUT_SCALE or sl * gl > _MAX_INPUT_SCALE:
         return None
     return OffsetBasis(
@@ -819,36 +820,39 @@ class TekMSO2000Family(ScopeDriver):
     @staticmethod
     def _channel_inputs(
         gain_reply: str, scale_reply: str
-    ) -> tuple[float | None, float | None, OffsetBasis | None]:
+    ) -> tuple[float | None, float | None, Bounds | None, OffsetBasis | None]:
         gain = _positive(_setting_number(gain_reply))
         scale = _positive(_setting_number(scale_reply))
         if gain is not None and not math.isfinite(1 / gain):
             gain = None
+        gain_bounds = _reading_bounds(gain_reply) if gain is not None else None
         basis = None
-        if scale is not None and gain is not None:
-            basis = _offset_basis(scale_reply, gain_reply)
+        if scale is not None and gain_bounds is not None:
+            basis = _offset_basis(scale_reply, gain_bounds)
             if basis is None:
                 scale = None
-        return gain, scale, basis
+        return gain, scale, gain_bounds, basis
 
     def _check_live_offset(self, ctx: SequenceContext, ch: str, volts: float) -> None:
         n = self._channel(ctx, ch)
-        gain, scale, basis = self._channel_inputs(
+        gain, scale, gain_bounds, basis = self._channel_inputs(
             self._q(ctx, "channel.gain", n), self._q(ctx, "channel.scale", n)
         )
-        current = ChannelSettings(probe_gain=gain, volts_per_div=scale, basis=basis)
+        current = ChannelSettings(
+            probe_gain=gain, volts_per_div=scale, gain_bounds=gain_bounds, basis=basis
+        )
         check_offset(self, ch, ChannelChange(offset_v=volts), current)
 
     def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
         n = self._channel(ctx, ch)
         gain_reply = self._q(ctx, "channel.gain", n)
         enabled = _switch(self._q(ctx, "select", n))
-        gain, scale, basis = self._channel_inputs(
+        gain, scale, gain_bounds, basis = self._channel_inputs(
             gain_reply, self._q(ctx, "channel.scale", n)
         )
         offset_reply = self._q(ctx, "channel.offset", n)
         offset = _setting_number(offset_reply)
-        if gain is not None and offset is not None:
+        if gain_bounds is not None and offset is not None:
             smallest = _reading_bounds(offset_reply)[0] if offset else Fraction(0)
             if basis is not None:
                 if not basis.possible(self.capabilities.offset_ranges, smallest):
@@ -856,7 +860,7 @@ class TekMSO2000Family(ScopeDriver):
             else:
                 # No scale. Only the largest limit can rule out a reading.
                 limit = self.capabilities.offset_limit(None)
-                if limit is None or smallest * _reading_bounds(gain_reply)[0] > limit:
+                if limit is None or smallest * gain_bounds[0] > limit:
                     offset = None
         return ChannelSettings(
             enabled=enabled,
@@ -864,6 +868,7 @@ class TekMSO2000Family(ScopeDriver):
             offset_v=offset,
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
             probe_gain=gain,
+            gain_bounds=gain_bounds,
             basis=basis,
             probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
             bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),

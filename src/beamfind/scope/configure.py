@@ -198,12 +198,20 @@ def check_offset(
 
     def basis(scale: Fraction | None, ratio_value: Fraction) -> OffsetBasis | None:
         # A requested or rendered setting replaces only its own reading.
-        if current is None or current.offset_basis is None or scale is None:
+        if current is None or scale is None:
             return None
+        if (
+            change.volts_per_div is not None
+            and ratio is None
+            and current.reported_gain is not None
+        ):
+            return OffsetBasis(current.reported_gain, (scale, scale))
         live = current.offset_basis
+        if live is None or ratio is None:
+            return live
         gain = 1 / ratio_value
         return OffsetBasis(
-            live.gain if ratio is None else (gain, gain),
+            (gain, gain),
             live.scale if change.volts_per_div is None else (scale, scale),
         )
 
