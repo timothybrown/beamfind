@@ -767,10 +767,15 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # poll) keeps no setup and marks no lease, whatever the epoch says: a
         # bench_reserve, or a claim refused before it wrote, can leave the epoch
         # new without any session's write.
-        if ctx.authority.session is None:
-            return
-        epoch = self.services.lease_epoch(unit)
-        if self.services.setup_kept(unit) == epoch:
+        session = ctx.authority.session
+        if session is not None:
+            epoch = self.services.lease_epoch(unit)
+            kept = self.services.setup_kept(unit)
+        # The lookups can wait on the leases' lock: a cancel known meanwhile
+        # stops the write too, in a lease already kept for.
+        if not ctx.cleaning:
+            ctx.check_cancelled()
+        if session is None or kept == epoch:
             return
         if self._arm_permit == "cleanup" or not self.supports("setup_text"):
             return

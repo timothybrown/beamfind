@@ -1157,6 +1157,33 @@ async def test_no_setting_goes_once_a_cancel_is_known_in_a_lease_that_saved(
         assert SAVE not in traffic
 
 
+@pytest.mark.parametrize("lookup", ["taken_back", "lease_epoch", "setup_kept"])
+async def test_no_setting_goes_after_a_cancel_during_a_lease_lookup(
+    tmp_path, monkeypatch, lookup
+):
+    """A cancel that comes while the hook asks the leases (which can wait on
+    their lock) stops the write, in a lease already kept for too (Sol's
+    round-2 finding)."""
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        await write(app, session, scale(0.5))
+        driver = app.drivers["scope"]
+        entered, resume = threading.Event(), threading.Event()
+        services = driver.services
+        monkeypatch.setattr(
+            driver,
+            "_services",
+            dataclasses.replace(
+                services,
+                **{lookup: paused(getattr(services, lookup), entered, resume)},
+            ),
+        )
+        start = len(commands(sim))
+        task = asyncio.ensure_future(write(app, session, scale(1.0)))
+        await cancel_while(app, task, entered, resume)
+        traffic = commands(sim)[start:]
+        assert not [t for t in traffic if t.startswith("CH1:SCAle ")], traffic
+
+
 def put_back_after(change: ChannelChange) -> Callable:
     """A call that changes CH1, then puts the acquisition back in its clean-up
     whatever happened, as a capture puts its trigger mode back."""
