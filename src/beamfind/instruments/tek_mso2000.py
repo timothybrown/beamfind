@@ -23,8 +23,8 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
 - **Record length.** ``HORizontal:RECOrdlength?`` reads the record the scope takes,
   which can be longer than the setting (bench: 125,000 for 100k and 1,250,000 for
   1M at 1 to 40 ms/div, but 100,000 at 10 us/div). ``Timebase`` carries both: the
-  nominal is 100k for a length up to 125,000 and 1M from 1,000,000 up, and the
-  number read otherwise.
+  setting and the actual count. Only the four known counts below establish
+  a setting. Any other count leaves both fields unread.
 - **Probe.** ``CH<x>:PRObe:GAIN`` is the probe's gain, output over input, so a 10x
   probe reads 0.1 (Prog 2-105): the ratio is its inverse. Only "No Probe Detected"
   has been seen on the bench; any other probe is taken to set its own ratio.
@@ -109,7 +109,13 @@ from beamfind.workers import Health, SequenceContext
 
 MAKER = "TEKTRONIX"
 BENCH_FIRMWARE = frozenset({"v1.56"})
-NOMINAL_LENGTHS = (100_000, 1_000_000)
+_NOMINAL_BY_ACTUAL = {
+    100_000: 100_000,
+    125_000: 100_000,
+    1_000_000: 1_000_000,
+    1_250_000: 1_000_000,
+}
+NOMINAL_LENGTHS = tuple(sorted(set(_NOMINAL_BY_ACTUAL.values())))
 # Bandwidth by the model number's third digit: 70, 100 or 200 MHz (Prog p. 1-4).
 _BANDWIDTH = {"0": 70e6, "1": 100e6, "2": 200e6}
 
@@ -361,16 +367,6 @@ def _unquoted(reply: str) -> str | None:
         return None
     text = text[1:-1].replace('""', '"')
     return text if text.isprintable() and text.strip(_REPLY_SPACE) else None
-
-
-def _nominal(actual: int) -> int:
-    """The record-length setting an actual length reads as (ruling: up to 125,000
-    is 100k, 1,000,000 up is 1M, anything else the number)."""
-    if actual <= 125_000:
-        return 100_000
-    if actual >= 1_000_000:
-        return 1_000_000
-    return actual
 
 
 # ALLEv?'s reply: <code>,<quoted string> pairs, with a header first while headers
@@ -871,8 +867,9 @@ class TekMSO2000Family(ScopeDriver):
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
         actual = _count(ctx.query("horizontal.record"))
         row = self._row(ctx)
-        if actual is not None and not 0 < actual <= self._longest_record(ctx):
-            actual = None
+        nominal = _NOMINAL_BY_ACTUAL.get(actual)
+        if nominal not in row.record_lengths:
+            nominal = actual = None
         scale = _number(ctx.query("horizontal.scale"))
         low, high = row.seconds_per_div
         return Timebase(
@@ -881,7 +878,7 @@ class TekMSO2000Family(ScopeDriver):
             else None,
             delay_s=_number(ctx.query("horizontal.delay")),
             delay_on=_switch(ctx.query("horizontal.delay_mode")),
-            record_length_nominal=None if actual is None else _nominal(actual),
+            record_length_nominal=nominal,
             record_length_actual=actual,
         )
 

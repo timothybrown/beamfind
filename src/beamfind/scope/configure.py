@@ -329,9 +329,7 @@ def apply_changes(
         result.timebase = _settings(timebase, read)
         if length is not None:
             nominal = read.record_length_nominal
-            result.timebase["record_length"] = _setting(
-                length, LABELS.get(nominal, nominal)
-            )
+            result.timebase["record_length"] = _setting(length, LABELS.get(nominal))
         if "delay_s" in timebase and read.delay_on is not True:
             mode = "off" if read.delay_on is False else "not read"
             result.notes.append(f"Delay mode was {mode} on read-back.")

@@ -516,7 +516,7 @@ def test_a_sentinel_is_never_a_reading(unit_config):
         ("125000", 100_000),  # 1 to 40 ms/div (bench)
         ("1000000", 1_000_000),
         ("1250000", 1_000_000),  # bench, 1 ms/div
-        ("500000", 500_000),  # neither: reported as the number
+        ("500000", None),  # no nominal setting produces this length
         ("1.25E+6", None),
         ("0", None),
     ],

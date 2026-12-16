@@ -535,3 +535,24 @@ async def test_direct_impossible_setting_after_replug(bench, command):
         )
         assert result.is_error, srv.text(result)
         assert tap.received == []
+
+
+@pytest.mark.parametrize(
+    "count", [1, 12500, 99999, 100001, 124999, 125001, 500000, 999999, 1000001, 1249999]
+)
+async def test_unknown_record_length_cannot_confirm_a_setting(bench, count):
+    async with bench() as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (
+            (lambda _: f"{count}\n".encode())
+            if w == "HORizontal:RECOrdlength?"
+            else None
+        )
+        result = await configure(client, timebase={"record_length": "1m"})
+        assert result["timebase"]["record_length"] == {
+            "requested": "1m",
+            "accepted": "not read",
+        }
+        timebase = (await read(client))["timebase"]
+        assert timebase["record_length_nominal"] is None
+        assert timebase["record_length_actual"] is None
+        assert timebase["seconds_per_div"] is not None
