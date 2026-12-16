@@ -1613,3 +1613,17 @@ async def test_only_a_supported_record_length_can_set_data_stop(tmp_path, reply)
         assert not any(w.startswith("DATa:STOP ") for w in r.sent)
         assert r.sent[-1] == "WFMOutpre:RECOrdlength?"
         assert r.health is Health.OK
+
+
+def test_digital_trigger_source_is_limited_by_the_identified_row(unit_config):
+    replies = {entry: "?" for entry in CATALOG_ENTRIES_READ}
+    ctx = FakeCtx(replies | {"trigger.type": "EDG", "trigger.source": "D15"})
+    d = driver(unit_config)
+    assert d.trigger_get(ctx).source == "D15"
+    identity = ctx.unit.identity
+    ctx.unit.identity = dataclasses.replace(
+        identity, row=dataclasses.replace(identity.row, digital_channels=8)
+    )
+    assert d.trigger_get(ctx).source is None
+    ctx.replies["trigger.source"] = "D7"
+    assert d.trigger_get(ctx).source == "D7"

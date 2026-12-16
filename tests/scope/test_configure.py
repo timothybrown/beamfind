@@ -859,3 +859,20 @@ async def test_bandwidth_cannot_exceed_the_identified_model(
         assert (await read(client))["channels"]["CH1"]["bandwidth_limit"] is None
         tap.rewrite = None
         assert (await read(client))["channels"]["CH1"]["bandwidth_limit"] == "full"
+
+
+@pytest.mark.parametrize("reply", [b"AUX", b"EXT", b"CH3", b"D0"])
+async def test_unavailable_trigger_source_cannot_confirm_a_setting(bench, reply):
+    async with bench(model="DPO2002B", channels=2) as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (
+            (lambda _: reply + b"\n") if w == "TRIGger:A:EDGE:SOUrce?" else None
+        )
+        result = await configure(client, trigger={"source": "CH1", "slope": "rising"})
+        assert result["trigger"]["source"]["accepted"] == "not read"
+        assert result["trigger"]["slope"]["accepted"] == "rising"
+        trigger = (await read(client))["trigger"]
+        assert trigger["source"] is None and trigger["level_v"] is None
+        tap.received.clear()
+        await refused(client, trigger={"level_v": 1})
+        assert not settings(tap.received) and "SET?" not in tap.received
+        assert not any(":LEVel:" in w for w in tap.received)

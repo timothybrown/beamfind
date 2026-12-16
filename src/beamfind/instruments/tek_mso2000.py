@@ -974,20 +974,20 @@ class TekMSO2000Family(ScopeDriver):
     # Trigger
 
     def _source(self, ctx: SequenceContext, reply: str) -> str | None:
-        """The edge source's word: a channel's name, ``line``, a digital channel
-        (``D0`` to ``D15``), ``aux`` or ``ext`` (Prog 2-314)."""
+        """Only confirm inputs established for this row. EXT and AUX both
+        refer to auxiliary hardware (Prog 2-314–315), which no Plan 2 row
+        establishes (Design 5.2, 6)."""
         text = _upper(reply)
         if text == "LINE":
             return "line"
-        if text in ("AUX", "EXT"):
-            return text.lower()
-        if (match := re.fullmatch(r"CH([1-9])", text)) and int(match[1]) <= self._row(
-            ctx
-        ).analog_channels:
+        row = self._row(ctx)
+        if (match := re.fullmatch(r"CH([1-9])", text)) and int(
+            match[1]
+        ) <= row.analog_channels:
             return text
-        if (match := re.fullmatch(r"D([0-9]|1[0-5])", text)) and self._row(
-            ctx
-        ).digital_channels:
+        if (match := re.fullmatch(r"D([0-9]|1[0-5])", text)) and int(
+            match[1]
+        ) < row.digital_channels:
             return text
         return None
 
