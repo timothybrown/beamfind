@@ -20,7 +20,6 @@ from beamfind.scope.types import (
     AcquisitionChange,
     ChannelChange,
     ChannelSettings,
-    OffsetBasis,
     TimebaseChange,
     TriggerChange,
 )
@@ -129,46 +128,27 @@ def _check_offset_limit(
     driver: ScopeDriver,
     ch: str,
     volts: Fraction,
-    basis: OffsetBasis | None,
+    scale: Fraction | None,
     *,
     source: str,
     evidence: str,
     gain: Fraction,
 ) -> None:
-    caps = driver.capabilities
+    # Prog 2-102, 2-105. Select the band at the scope input and compare
+    # in tip volts. Without a scale only the largest limit can rule it out.
+    limit = driver.capabilities.offset_limit(None if scale is None else scale * gain)
     offset = f"{ch}'s {source} offset {float(volts)} V"
-    magnitude = abs(volts)
-    if basis is None:
-        # No scale until preflight. Only the largest limit can rule it out.
-        limit = caps.offset_limit(None)
-        if limit is not None and magnitude * gain <= limit:
-            return
-    else:
-        if caps.offset_limit(basis.scale[1] * basis.gain[1]) is None:
-            raise ToolError(
-                f"no offset range covers all possible input scales for {offset}"
-                f" with {evidence}",
-                unit=driver.unit.name,
-            )
-        limit = basis.unproven_limit(caps.offset_ranges, magnitude)
-        if limit is None:
-            return
-        if basis.possible(caps.offset_ranges, magnitude):
-            raise ToolError(
-                f"{offset} may exceed the {float(limit)} V input limit."
-                f" The precision of the readings is insufficient to decide"
-                f" with {evidence}",
-                unit=driver.unit.name,
-            )
     if limit is None:
         raise ToolError(
             f"no offset range for {offset} with {evidence}", unit=driver.unit.name
         )
-    raise ToolError(
-        f"{offset} exceeds the applicable input limit (at most {float(limit)} V)"
-        f" with {evidence}",
-        unit=driver.unit.name,
-    )
+    tip = limit / gain
+    if abs(volts) > tip:
+        raise ToolError(
+            f"{offset} exceeds the limit of ±{tip:.17g} V at the probe tip"
+            f" (±{float(limit)} V at the scope input) with {evidence}",
+            unit=driver.unit.name,
+        )
 
 
 def check_offset(
@@ -200,12 +180,8 @@ def check_offset(
     if exact_ratio is None:
         return  # Needs a live probe reading.
     exact_scale = None if scale is None else Fraction(str(scale))
-    # A replacement scale uses the gain reply alone, even if the old scale
-    # was lost. Only two live readings can constrain each other.
-    live = current.offset_basis if current and change.volts_per_div is None else None
-    read_gain = current.reported_gain if current and ratio is None else None
-    if live is not None and ratio is None:
-        read_gain = live.gain
+    requested = Fraction(str(volts))
+    rendered = Fraction(render_nr3(volts))
     probe = (
         f"read gain {float(1 / exact_ratio)} (probe ratio {exact_ratio:.10g})"
         if ratio is None
@@ -224,25 +200,23 @@ def check_offset(
             if change.volts_per_div is not None:
                 exact_scale = Fraction(render_nr3(change.volts_per_div))
 
-        gain = 1 / exact_ratio
-        basis = None
         scale_text = "any scale"
         if exact_scale is not None:
             origin = "read" if change.volts_per_div is None else source
             scale_text = f"{origin} scale {float(exact_scale)} V/div"
-            basis = OffsetBasis(
-                read_gain or (gain, gain),
-                live.scale if live else (exact_scale, exact_scale),
-            )
 
+        # At the wire gain and scale, both the request and what we send
+        # must fit, just as they must at read-back. Rounding the offset
+        # down can otherwise postpone a known refusal until after a write.
+        use_wire = source == "rendered" and abs(rendered) >= abs(requested)
         _check_offset_limit(
             driver,
             ch,
-            Fraction(str(volts) if source == "requested" else render_nr3(volts)),
-            basis,
-            source=source,
+            rendered if use_wire else requested,
+            exact_scale,
+            source="rendered" if use_wire else "requested",
             evidence=f"{probe} and {scale_text}",
-            gain=gain,
+            gain=1 / exact_ratio,
         )
 
 

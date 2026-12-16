@@ -1630,7 +1630,7 @@ def test_digital_trigger_source_is_limited_by_the_identified_row(unit_config):
 
 
 @pytest.mark.parametrize("set_basis", [False, True])
-async def test_channel_set_requires_a_proven_offset_band(tmp_path, set_basis):
+async def test_channel_set_uses_the_reported_offset_band(tmp_path, set_basis):
     async with rig(tmp_path) as r:
         ch = r.sim.channels["CH1"]
         if set_basis:
@@ -1638,8 +1638,11 @@ async def test_channel_set_requires_a_proven_offset_band(tmp_path, set_basis):
         else:
             ch.gain, ch.scale = 0.09090909, 2.2
             change = ChannelChange(offset_v=22)
-        with pytest.raises(ToolError, match="precision"):
-            await r.call("channel_set", "CH1", change)
+        result = await r.call("channel_set", "CH1", change)
+        assert "CH1:OFFSet 2.200000E+01" in r.sent
+        assert result.offset_v == ch.offset == 0
+        with pytest.raises(ToolError, match="probe tip"):
+            await r.call("channel_set", "CH1", ChannelChange(offset_v=276))
         assert not any(w.startswith("CH1:OFFSet ") for w in r.sent)
         result = await r.call("channel_set", "CH1", ChannelChange(offset_v=10))
         assert result.offset_v == 10

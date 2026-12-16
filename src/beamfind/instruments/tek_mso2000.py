@@ -835,12 +835,10 @@ class TekMSO2000Family(ScopeDriver):
 
     def _check_live_offset(self, ctx: SequenceContext, ch: str, volts: float) -> None:
         n = self._channel(ctx, ch)
-        gain, scale, gain_bounds, basis = self._channel_inputs(
+        gain, scale, _, _ = self._channel_inputs(
             self._q(ctx, "channel.gain", n), self._q(ctx, "channel.scale", n)
         )
-        current = ChannelSettings(
-            probe_gain=gain, volts_per_div=scale, gain_bounds=gain_bounds, basis=basis
-        )
+        current = ChannelSettings(probe_gain=gain, volts_per_div=scale)
         check_offset(self, ch, ChannelChange(offset_v=volts), current)
 
     def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
@@ -868,8 +866,6 @@ class TekMSO2000Family(ScopeDriver):
             offset_v=offset,
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
             probe_gain=gain,
-            gain_bounds=gain_bounds,
-            basis=basis,
             probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
             bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),
         )
