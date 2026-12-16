@@ -4875,6 +4875,10 @@ def test_a_lower_installs_the_cap_it_can(machine, monkeypatch):
     try:
         result = _lower(bench, {"CH1": {"volts": 6.0}})
         problems = _verdict(bench)
+        assert not any("not a lower" in e for e in problems)
+        assert not any("could install CH1" in e for e in problems)
+        assert not any("before its intent was journaled" in e for e in problems)
+        assert not any("no rename explains it" in e for e in problems)
         assert problems == []
         assert not result.is_error, result.content
         assert bench.sim.channels["CH1"].vlimit == 6.0
@@ -4894,6 +4898,7 @@ def test_a_lower_says_a_live_channels_cap_waits(machine, monkeypatch):
         assert "CH1" in bench._live_now()
         result = _lower(bench, {"CH1": {"volts": 6.0}})
         problems = _verdict(bench)
+        assert not any("no notice says so" in e for e in problems)
         assert problems == []
         assert not result.is_error, result.content
         assert bench.sim.channels["CH1"].vlimit == 12.0
@@ -4909,6 +4914,8 @@ def test_a_lower_writes_no_cap_before_its_rename(machine, monkeypatch):
     try:
         result = _lower(bench, {"CH2": {"volts": 4.0}})
         problems = _verdict(bench)
+        assert not any("before its intent" in e for e in problems)
+        assert not any("before its bench file was renamed" in e for e in problems)
         assert problems == []
         assert not result.is_error, result.content
         assert bench.sim.channels["CH2"].vlimit == 4.0
@@ -4942,6 +4949,21 @@ def test_a_lower_keeps_a_hand_edit_made_while_it_writes(machine, monkeypatch):
         assert result.is_error and "won't write over it" in result.content[0].text, (
             result.content
         )
+    finally:
+        bench.teardown()
+
+
+@GRANT_MACHINES
+def test_a_current_lower_revokes_the_actual_grant(machine, monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        result = _lower(bench, {"CH1": {"amps": 0.2}})
+        problems = _verdict(bench)
+        assert not any("active grant exceeds CH1" in e for e in problems)
+        assert problems == []
+        assert not result.is_error, result.content
+        assert bench.app.arming.active(bench.a.info.token) is None
     finally:
         bench.teardown()
 
@@ -4996,6 +5018,7 @@ def test_a_frozen_service_refuses_a_setting(machine, monkeypatch):
             "supply_configure", {"channels": {"CH1": {"volts": 2.0}}}
         )
         problems = _verdict(bench)
+        assert not any("a setting sent while" in e for e in problems)
         assert problems == []
         assert configured.is_error, configured.content
         assert FROZEN_TEXT in configured.content[0].text, configured.content
@@ -5022,6 +5045,7 @@ def test_a_frozen_lower_still_says_a_live_channels_cap_waits(machine, monkeypatc
         monkeypatch.setattr(driver, "replace_unit", swap_fails)
         result = _lower(bench, {"CH1": {"volts": 6.0}})
         problems = _verdict(bench)
+        assert not any("no notice says so" in e for e in problems)
         assert problems == []
         assert result.is_error and FROZEN_TEXT in result.content[0].text
         assert bench.sim.channels["CH1"].vlimit == 12.0

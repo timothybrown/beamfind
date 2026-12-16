@@ -248,22 +248,36 @@ _COMMIT_BENCH = (
 )
 _MEMORY_ONLY = "                    app.swap_unit(self.unit.name, candidate.config)\n"
 _FILE_FIRST = (
-    (_LIMITS_TOOLS, _RECORD_CHANGE, '                op_id = "unjournaled"\n'),
+    # Allocate the real ID before the rename, then give record_change that
+    # same ID when it finally appends the journal entry.
+    (
+        _LIMITS_TOOLS,
+        _RECORD_CHANGE,
+        "                op_id = app.journal.new_op_id()\n",
+    ),
     (
         _LIMITS_TOOLS,
         _COMMIT_BENCH,
-        _COMMIT_BENCH + _RECORD_CHANGE.replace("        op_id", "            op_id"),
+        _COMMIT_BENCH
+        + '                    ctx.record_change("limits_lower", detail, op_id)\n',
     ),
+    (
+        "src/beamfind/workers.py",
+        'def record_change(self, kind: Literal["limits_lower"], detail: dict)',
+        'def record_change(self, kind: Literal["limits_lower"], detail: dict, op_id: str)',
+    ),
+    ("src/beamfind/workers.py", "        op_id = journal.new_op_id()\n", ""),
 )
 _REVOKE_EXCEEDING = (
     '            ended = app.arming.revoke_exceeding(unit, ceilings, reason="limits'
     ' lowered")\n'
 )
-_LIVE_NOTICE = (
-    '        if channel["live"] == "on":\n'
-    "            self._condition(ctx, skipped, live_text)\n"
+_LIVE_NOTICE = "                self._condition(ctx, key, notice)\n                notices.append(notice)\n"
+_LIVE_UNSAID = (
+    '                if snap["channels"][name]["live"] == "on":\n'
+    "                    self._clear(ctx, key)\n"
+    "                    continue\n" + _LIVE_NOTICE
 )
-_LIVE_UNSAID = '        if channel["live"] == "on":\n'
 _REVISIONS = (
     "    revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}\n"
 )
@@ -954,7 +968,7 @@ MUTANTS = (
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
         ),
-        "assert problems == []",
+        'assert not any("not a lower" in e for e in problems)',
     ),
     Mutant(
         "SETUP_LOWER_SKIPS_CAP",
@@ -971,24 +985,24 @@ MUTANTS = (
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
         ),
-        "assert problems == []",
+        'assert not any("could install CH1" in e for e in problems)',
     ),
     Mutant(
         "SETUP_LIVE_CAP_UNSAID",
         "a cap left uninstalled because its channel is on gets no notice, so a"
         " lower on a live channel leaves its cap loose unseen",
         "NoApproval",
-        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+        ((_LIMITS_TOOLS, _LIVE_NOTICE, _LIVE_UNSAID),),
     ),
     Mutant(
         "SETUP_LIVE_CAP_UNSAID_AIMED",
         "SETUP_LIVE_CAP_UNSAID, judged by the regression aimed at it",
         None,
-        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+        ((_LIMITS_TOOLS, _LIVE_NOTICE, _LIVE_UNSAID),),
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_says_a_live_channels_cap_waits[{{layout}}]"
         ),
-        "assert problems == []",
+        'assert not any("no notice says so" in e for e in problems)',
     ),
     Mutant(
         "SETUP_LOWER_MEMORY_ONLY",
@@ -1005,7 +1019,7 @@ MUTANTS = (
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
         ),
-        "assert problems == []",
+        'assert not any("no rename explains it" in e for e in problems)',
     ),
     Mutant(
         "SETUP_LOWER_FILE_FIRST",
@@ -1021,7 +1035,7 @@ MUTANTS = (
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
         ),
-        "assert problems == []",
+        'assert not any("before its intent was journaled" in e for e in problems)',
     ),
     Mutant(
         "SETUP_CAP_BEFORE_RENAME",
@@ -1038,7 +1052,17 @@ MUTANTS = (
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_writes_no_cap_before_its_rename[{{layout}}]"
         ),
-        "assert problems == []",
+        'assert not any("before its bench file was renamed" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_CAP_BEFORE_INTENT",
+        "a lower installs its caps before journaling its intent",
+        None,
+        ((_LIMITS_TOOLS, _RECORD_CHANGE, _EARLY_CAPS + _RECORD_CHANGE),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_writes_no_cap_before_its_rename[{{layout}}]"
+        ),
+        'assert not any("before its intent" in e for e in problems)',
     ),
     Mutant(
         "SETUP_WRITE_OVER_CHANGED",
@@ -1089,9 +1113,9 @@ MUTANTS = (
         None,
         ((_LIMITS_TOOLS, _REVOKE_EXCEEDING, "            ended = []\n"),),
         _on_each_layout(
-            f"{_PROPERTY}::test_a_lower_ends_a_grant_above_its_limits[{{layout}}]"
+            f"{_PROPERTY}::test_a_current_lower_revokes_the_actual_grant[{{layout}}]"
         ),
-        "assert problems == []",
+        'assert not any("active grant exceeds CH1" in e for e in problems)',
     ),
     Mutant(
         "SETUP_FROZEN_WRITES",
@@ -1108,7 +1132,7 @@ MUTANTS = (
         _on_each_layout(
             f"{_PROPERTY}::test_a_frozen_service_refuses_a_setting[{{layout}}]"
         ),
-        "assert problems == []",
+        'assert not any("a setting sent while" in e for e in problems)',
     ),
     Mutant(
         "SETUP_FROZEN_LOWER_UNSAID",
@@ -1120,7 +1144,7 @@ MUTANTS = (
             f"{_PROPERTY}::test_a_frozen_lower_still_says_a_live_channels_cap_waits"
             "[{layout}]"
         ),
-        "assert problems == []",
+        'assert not any("no notice says so" in e for e in problems)',
     ),
     # No machine makes a raise yet (Task 10 adds them): each regression aims at its
     # guard every time.

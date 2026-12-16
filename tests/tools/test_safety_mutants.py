@@ -803,3 +803,33 @@ def test_a_plain_tuple_of_tests_runs_once_as_today(group_runs):
     assert (
         summary == f"CAUGHT after 1.0 s: 'assert refused.is_error' failed in {_TWO[0]}"
     )
+
+
+@pytest.mark.parametrize(
+    "name,words",
+    [
+        ("SETUP_LOWER_LOOSENS", "not a lower"),
+        ("SETUP_LOWER_SKIPS_CAP", "could install CH1"),
+        ("SETUP_LIVE_CAP_UNSAID", "no notice says so"),
+        ("SETUP_LOWER_MEMORY_ONLY", "no rename explains it"),
+        ("SETUP_LOWER_FILE_FIRST", "before its intent was journaled"),
+        ("SETUP_CAP_BEFORE_RENAME", "before its bench file was renamed"),
+        ("SETUP_LOWER_KEEPS_GRANTS", "active grant exceeds CH1"),
+        ("SETUP_FROZEN_WRITES", "a setting sent while"),
+    ],
+)
+def test_each_limits_twin_requires_its_own_diagnostic(name, words):
+    mutant = safety_mutants.BY_NAME[name]
+    twin = safety_mutants.BY_NAME[name + "_AIMED"]
+    assert twin.edits == mutant.edits
+    assert len(twin.groups) == 2
+    assert words in twin.expect
+
+
+def test_the_file_first_mutant_is_caught_by_the_shared_id(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["SETUP_LOWER_FILE_FIRST_AIMED"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("before its intent was journaled") >= 2
