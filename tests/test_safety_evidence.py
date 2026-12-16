@@ -1924,3 +1924,33 @@ def test_unrecognized_model_does_not_supply_a_cap_notice():
         t._read_only_after_a_live_lower(restarted=True, notices=[notice]),
         "no notice says so",
     )
+
+
+@pytest.mark.parametrize(
+    "lost", ["OUTPUT?", "MEASURE", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"]
+)
+@pytest.mark.parametrize("ignored", [True, False])
+def test_paired_stop_with_failed_verification(b, monkeypatch, lost, ignored):
+    _paired_failure(b, monkeypatch)
+    if ignored:
+        b.sim.ignore_next("INSTRUMENT:SELECT CH2")
+    b.lost_reply(lost, ("supply_output_off", {"channels": ["CH2"]}))
+    (stop,) = b.step.stops
+    assert stop.recovery_fault is b.wedges[-1] and b.worker_stop is None
+    assert "CH2" in b._live_now()
+    expected = b.expected_stop_findings.copy()
+    finding = ["supply_output_off did not turn off CH2"]
+    assert p._verdict(b) == finding
+    assert expected == ([] if ignored else finding)
+
+
+def test_verification_failure_still_judges_both_requested_channels(b):
+    b.panel_combine("SERIES")
+    b._end_step()
+    b.lost_reply_while_on(
+        "CH2", "OUTPUT?", ("supply_output_off", {"channels": ["CH1", "CH2"]})
+    )
+    assert "CH1" not in b._live_now()
+    if "CH2" in b._live_now():
+        assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
+    b._end_step()

@@ -2406,7 +2406,12 @@ class Bench(RuleBasedStateMachine):
         def checking(ctx, snap, not_turned_off):
             self.verifying_stop = True
             self.skipped_channels = set(not_turned_off)
-            return off_check(ctx, snap, not_turned_off)
+            before = len(self.wedges)
+            try:
+                return off_check(ctx, snap, not_turned_off)
+            finally:
+                if len(self.wedges) > before:
+                    self.verification_fault = self.wedges[-1]
 
         driver._select = selecting
         driver._off_check = checking
@@ -2503,7 +2508,7 @@ class Bench(RuleBasedStateMachine):
         self.paired_attempts = {}
         self.skipped_channels = set()
         self.failed_selections = {}
-        self.emergency_fault = self.recovered_fault = None
+        self.emergency_fault = self.recovered_fault = self.verification_fault = None
         self.stop_unavailable = None
         self.stop_submission = None
         self.other_holder = None
@@ -2933,14 +2938,28 @@ class Bench(RuleBasedStateMachine):
             # Delete this expectation when the combined-output stop lands.
             # R36(d), R37: CH2 cannot be selected separately in paired
             # modes. Require the failed selection, unknown and explanation.
+            # A deliberate wedge inside verification itself can prevent a
+            # report. It never explains a live target or a failed selection.
             elif (
                 name == "CH2"
                 and self.sim.combine in _PAIRED
                 and name in (args.get("channels") or ())
-                and not refused
-                and outputs[name] == "unknown"
-                and "wasn't turned off by itself" in details[name]
                 and self._failed_paired_selection(stop, name)
+                and (
+                    (
+                        not refused
+                        and outputs[name] == "unknown"
+                        and "wasn't turned off by itself" in details[name]
+                    )
+                    or (
+                        refused
+                        and self.step.fault
+                        and self.worker_stop is None
+                        and self.verification_fault is not None
+                        and stop.recovery_fault is self.verification_fault
+                        and self.wedges[-1] is self.verification_fault
+                    )
+                )
             ):
                 event("paired CH2 could not be turned off individually")
             else:
