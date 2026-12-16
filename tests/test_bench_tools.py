@@ -53,7 +53,7 @@ from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.workers import NEXT_STEPS, TAKEN_BACK, Authority, Health, Refused
 from tests.output_audit import check_off, check_stop
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 
 # test_server's fixtures: the example bench, simulated on a fake clock and started,
 # with the session's connection open.
@@ -285,6 +285,7 @@ async def test_bench_safe_reaches_a_quarantined_unit(app, session):
         after = await c.call_tool("supply_status")
     assert refused.is_error and "quarantined" in text(refused)
     assert safe_report(safe)["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     assert sim.master is False and sim.live() == set()
     assert sim.clears >= 1  # emergency_off cleared it first
     assert app.workers["supply"].state.health is Health.OK
@@ -338,6 +339,7 @@ async def test_bench_safe_on_a_replugged_quarantined_unit_turns_off_first(app, s
         mark = len(sim.received)
         safe = await c.call_tool("bench_safe")
     assert safe_report(safe)["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     sent = sim.received[mark:]
     off_at = sent.index("OUTPUT OFF")
     assert not any(m.startswith("VOLTAGE:LIMIT") for m in sent[:off_at])
@@ -360,6 +362,7 @@ async def test_bench_safe_reopens_a_stale_connection(app, session, health):
             sim.ignore_next("OUTPUT OFF")  # this bench_safe can't turn it off
             first = await c.call_tool("bench_safe")
             assert sim.live() == {"CH1"}
+            assert first.structured_content["all_off"] is False
             assert safe_report(first)["outputs"]["CH1"] == "on"  # never "off"
             assert worker.state.health is Health.QUARANTINED
         assert worker.state.connected
@@ -370,6 +373,7 @@ async def test_bench_safe_reopens_a_stale_connection(app, session, health):
         safe = await c.call_tool("bench_safe")
     report = safe_report(safe)
     assert report["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     assert any("is trying to reopen it once" in note for note in report["notes"])
     assert worker.state.generation == generation + 1
     assert worker.state.health is Health.OK
@@ -404,6 +408,7 @@ async def test_bench_safe_is_not_blocked_by_a_lease_or_a_failed_on_connect(
             "supply_configure", {"channels": {"CH1": {"volts": 1.0}}}
         )
     assert safe_report(safe)["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     assert sim.live() == set()
     assert configure.is_error and "session B" in text(configure)
 
@@ -454,6 +459,7 @@ async def test_bench_safe_reports_a_journal_failure_and_still_turns_off(
     async with Client(server=build_server(app), mode="legacy") as c:
         safe = await c.call_tool("bench_safe")
     assert safe_report(safe)["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     assert any("disk full" in note for note in safe.structured_content["notes"])
     assert sim.live() == set()
 

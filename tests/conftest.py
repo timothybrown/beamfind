@@ -30,6 +30,31 @@ from beamfind.transports.usbtmc import MAV
 from beamfind.workers import IDN_ENTRY, Health
 
 
+@pytest.fixture
+def output_audit():
+    from tests.output_audit import OutputAudit
+
+    with pytest.MonkeyPatch.context() as patch:
+        audit = OutputAudit(patch)
+        yield audit
+        audit.check()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """Report sequence violations as test failures, then audit teardown too."""
+    try:
+        return (yield)
+    finally:
+        if audit := item.funcargs.get("output_audit"):
+            try:
+                audit.check()
+            except AssertionError as exc:
+                # The disk-stall tests expect an AssertionError. An unrelated
+                # energizing violation must still fail them.
+                pytest.fail(str(exc))
+
+
 @pytest.fixture(scope="session")
 def anyio_backend():
     return "asyncio"

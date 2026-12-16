@@ -27,7 +27,7 @@ from tests.test_app_swap import write_bench
 from tests.test_command_tools import panel_on
 from tests.test_server import connected, running, settle, text
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 session = server.session
 RAISE = "supply_limits_raise"
 LOWER = "supply_limits_lower"

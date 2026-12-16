@@ -17,7 +17,7 @@ from tests.instruments.test_supply_limits_raise import (
 from tests.output_audit import check_off, check_stop
 from tests.test_server import text
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench = lowers.bench
 layout = lowers.layout
 session = lowers.session

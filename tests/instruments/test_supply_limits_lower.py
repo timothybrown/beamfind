@@ -32,7 +32,7 @@ from tests.test_app_swap import EXAMPLE, edit_for, submit_write, write_bench
 from tests.test_command_tools import panel_on
 from tests.test_server import connected, running, settle, text, wait_for
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 session = server.session
 LOWER = "supply_limits_lower"
 CHANGE = {"CH1": {"volts": 4}}

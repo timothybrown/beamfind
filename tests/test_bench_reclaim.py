@@ -27,7 +27,7 @@ from beamfind.server import build_server
 from beamfind.workers import TAKEN_BACK, Refused
 from tests.output_audit import check_safe
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 
 # Fixtures from test_server and test_remote_hold.
 session = srv.session

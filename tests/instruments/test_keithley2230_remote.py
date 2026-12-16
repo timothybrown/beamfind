@@ -33,7 +33,7 @@ from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, Health
 from tests.output_audit import check_off
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 
 make_rig = base.make_rig  # Task 15's rig fixture
 
