@@ -43,6 +43,8 @@ def short_socket_path() -> Iterator[Path]:
     /tmp)."""
     directory = Path(tempfile.mkdtemp(prefix="tg-", dir="/tmp"))
     try:
+        # The CLI's XDG_RUNTIME_DIR case binds the longest derived path.
+        assert len(os.fsencode(directory / "beamfind" / "mcp.sock")) < 104
         yield directory / "mcp.sock"
     finally:
         shutil.rmtree(directory, ignore_errors=True)
