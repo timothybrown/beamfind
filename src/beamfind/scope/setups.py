@@ -171,33 +171,33 @@ class SetupStore:
 
     def get(self, setup_id: str) -> tuple[SetupRecord, str]:
         """The setup's record and its text. SetupRefused for an ID that isn't one,
-        or a file that can't be read as a setup."""
-        with self._lock:
-            stored = self._read(setup_id)
+        or a file that can't be read as a setup. It takes no lock: a setup's file
+        appears whole, by rename, so a read that stalls never holds up a save."""
+        stored = self._read(setup_id)
         return _record(stored), stored.text
 
     def list(self, unit: str) -> list[SetupRecord]:
         """``unit``'s setups, newest first. A file that can't be read is left out,
-        with a line in the service log."""
+        with a line in the service log. Like ``get``, it takes no lock."""
         records = []
-        with self._lock:
+        try:
+            names = [path.name for path in self.root.iterdir()]
+        except FileNotFoundError:
+            return []
+        except OSError as error:
+            raise SetupRefused(f"can't list the setups: {error}") from error
+        for name in names:
+            setup_id = name.removesuffix(".json")
+            if name == setup_id or not _SETUP_ID.fullmatch(setup_id):
+                continue
             try:
-                names = [path.name for path in self.root.iterdir()]
-            except FileNotFoundError:
-                return []
-            except OSError as error:
-                raise SetupRefused(f"can't list the setups: {error}") from error
-            for name in names:
-                setup_id = name.removesuffix(".json")
-                if name == setup_id or not _SETUP_ID.fullmatch(setup_id):
-                    continue
-                try:
-                    stored = self._read(setup_id)
-                except SetupRefused as error:
-                    log.warning("%s", error)
-                    continue
-                if stored.unit == unit:
-                    records.append(_record(stored))
+                stored = self._read(setup_id)
+            except SetupRefused as error:
+                # Damaged, or removed since the folder was listed.
+                log.warning("%s", error)
+                continue
+            if stored.unit == unit:
+                records.append(_record(stored))
         records.sort(key=lambda record: (record.taken_wall, record.id), reverse=True)
         return records
 

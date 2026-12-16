@@ -152,6 +152,50 @@ def test_store_round_trip_and_atomic(tmp_path, monkeypatch):
     assert sorted(names) == sorted(f"{r.id}.json" for r in (first, second, other))
 
 
+@pytest.mark.parametrize("reader", ["list", "get"])
+def test_a_stalled_read_never_makes_a_save_wait(tmp_path, monkeypatch, reader):
+    """Reading takes no lock (a setup's file appears whole, by rename), so a
+    read that stalls on the disk (setup_list's, on a disk-read thread) never
+    holds up a save before the first change on the scope's worker (Opus M4)."""
+    store, _, root = store_at(tmp_path)
+    kept = save(store)
+    entered, resume, done = threading.Event(), threading.Event(), threading.Event()
+    path_type = type(root)
+    real = path_type.read_bytes
+    reading = None
+
+    def read_bytes(self):
+        if threading.current_thread() is reading and not entered.is_set():
+            entered.set()
+            assert resume.wait(5)
+        return real(self)
+
+    monkeypatch.setattr(path_type, "read_bytes", read_bytes)
+
+    def read():
+        if reader == "list":
+            store.list("scope")
+        else:
+            store.get(kept.id)
+
+    def write():
+        save(store, "*RST;:CH2:SCA 1.0")
+        done.set()
+
+    reading = threading.Thread(target=read)
+    saving = threading.Thread(target=write, daemon=True)
+    reading.start()
+    try:
+        assert entered.wait(5)
+        saving.start()
+        assert done.wait(2), f"a save waited on a stalled {reader}"
+    finally:
+        resume.set()
+        reading.join(5)
+        saving.join(5)
+    assert len(store.list("scope")) == 2
+
+
 def test_store_refuses_what_isnt_a_setup(tmp_path):
     store, _, root = store_at(tmp_path)
     for text in ("", "   ", None):
