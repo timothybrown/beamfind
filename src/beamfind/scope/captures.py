@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -88,12 +89,18 @@ def _decode_manifest(capture_id: str, data: bytes) -> CaptureRecord:
     return record
 
 
-def _real_directory(path: Path, what: str) -> bool:
-    """Whether ``path`` exists, read with ``lstat``; refuse anything there but a
-    real directory."""
+def _mode(path: Path) -> int | None:
+    """Only a missing path permits a fallback or a new capture ID."""
     try:
-        mode = path.lstat().st_mode
+        return os.stat(path, follow_symlinks=False).st_mode
     except FileNotFoundError:
+        return None
+
+
+def _real_directory(path: Path, what: str) -> bool:
+    """Reject symlinks and other entries in place of a store directory."""
+    mode = _mode(path)
+    if mode is None:
         return False
     if not stat.S_ISDIR(mode):
         raise CaptureRefused(f"{what} must be a real directory")
@@ -175,9 +182,8 @@ class CaptureStaging:
 class CaptureStore:
     """Published captures and their retention policy, shared by the app's threads.
 
-    Opening the store writes nothing, so a disk that stalls writes can't hold
-    up start-up: it only checks, with ``lstat``, that the root, ``.staging`` and
-    ``.trash`` are real directories where they exist, and a missing root lists
+    Opening the store writes nothing. It checks that the root, ``.staging``
+    and ``.trash`` are real directories where they exist. A missing root lists
     as empty. The first ``stage()`` makes the folders and clears the stages an
     earlier process abandoned, once, before it makes its own; a stage this
     store made is never cleared. ``prune`` first finishes deleting what an
@@ -211,7 +217,7 @@ class CaptureStore:
         self._stages_cleared = False
         if _real_directory(root, "the capture directory"):
             _real_directory(root / _STAGING, "the capture staging directory")
-            _real_directory(root / _TRASH, "the capture trash directory")
+            _real_directory(root / _TRASH, "the capture .trash directory")
 
     def _clear_abandoned_stages(self) -> None:
         """Make the folders and remove stages an earlier process left. Runs
@@ -230,7 +236,7 @@ class CaptureStore:
         """Refuse unless the disk holds ``expected_bytes`` and the margin. Before
         the first stage makes the root, measure its nearest existing parent."""
         measured = self.root
-        while not measured.exists() and measured.parent != measured:
+        while _mode(measured) is None and measured.parent != measured:
             measured = measured.parent
         try:
             free_space_check(measured, expected_bytes, self._margin_bytes)
@@ -244,7 +250,7 @@ class CaptureStore:
                 self._clear_abandoned_stages()
             for _ in range(256):
                 capture_id = f"c-{stamp}-{secrets.token_hex(2)}"
-                if (self.root / capture_id).exists():
+                if _mode(self.root / capture_id) is not None:
                     continue
                 try:
                     staging = Staging(self.root, _STAGING, capture_id)
@@ -354,6 +360,7 @@ class CaptureStore:
         with self._prune_lock:
             if not _real_directory(self.root, "the capture directory"):
                 return []
+            _real_directory(self.root / _TRASH, "the capture .trash directory")
             clean_trash(self.root)
             with self._lock:
                 readers = set(self._readers)

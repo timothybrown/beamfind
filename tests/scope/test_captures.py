@@ -466,3 +466,34 @@ def test_list_filters_by_unit_before_limiting(tmp_path):
         second = publish(stage, clock, unit="other")
     assert store.list(limit=1) == [second]
     assert store.list(limit=1, unit="scope") == [first]
+
+
+def test_trash_refusal_names_the_directory(tmp_path):
+    root = tmp_path / "captures"
+    root.mkdir()
+    (root / ".trash").touch()
+    with pytest.raises(CaptureRefused, match=r"\.trash"):
+        CaptureStore(root)
+
+
+@pytest.mark.parametrize("operation", ["check_space", "stage"])
+def test_existence_check_propagates_disk_error(tmp_path, monkeypatch, operation):
+    store = CaptureStore(tmp_path / "captures", clock=FakeClock().wall)
+    original = os.stat
+
+    def broken(path, *args, **kwargs):
+        if isinstance(path, Path) and (
+            path == store.root
+            if operation == "check_space"
+            else path.name.startswith("c-") and path.parent == store.root
+        ):
+            raise PermissionError("cannot stat capture")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", broken)
+    with pytest.raises(PermissionError, match="cannot stat capture"):
+        if operation == "check_space":
+            store.check_space(10)
+        else:
+            with store.stage():
+                pass
