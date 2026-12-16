@@ -2326,3 +2326,48 @@ def test_snapshot(b, monkeypatch, tool, case):
         assert not errors, errors
     else:
         t.fails(errors, "bench_status reports CH1 off without snapshot evidence")
+
+
+@pytest.mark.parametrize("damage", ["none", "1", "garbled"])
+@pytest.mark.parametrize("machine", [p.WithGrant, p.WithGrant2220])
+def test_readback(tmp_path, monkeypatch, machine, damage):
+    """output_on's readback judges CH2, beside CH1's turn-on, by off_verdict
+    (B2): its cached off rests on CH2's measured volts in that readback, and
+    fresh state bits don't stand in for a reading of 1 V or a garbled one.
+    The damage is to CH2's part of each ALL reading, as the harness judges a
+    store, then undone."""
+    monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
+    monkeypatch.setattr(p, "event", lambda *a: None)
+    g = p._started(machine)
+    try:
+        driver = g.app.drivers[p.UNIT]
+        store = driver._store
+        slot = g.LAYOUT.channels.index("CH2")
+
+        def judged(ctx, snap):
+            q = g.witness.queries
+            sends = g.sim.sent[g.snapshot_start :]
+            alls = [s.seq for s in sends if s.text == "MEASURE:VOLTAGE? ALL"]
+            old = {seq: q[seq].reply for seq in alls if seq in q}
+            for seq, reply in old.items():
+                parts = (reply or "").split(",")
+                if damage != "none" and len(parts) == len(g.LAYOUT.channels):
+                    parts[slot] = "1" if damage == "1" else "?#!"
+                    q[seq].reply = ",".join(parts)
+            try:
+                store(ctx, snap)
+            finally:
+                for seq, reply in old.items():
+                    q[seq].reply = reply
+
+        monkeypatch.setattr(driver, "_store", judged)
+        g.armed_on_from_preview(600, None, None)
+        assert g.worker.state.snapshot["channels"]["CH2"]["live"] == "off"
+        assert g._status().outputs["CH2"] == "off"
+        errors = p._verdict(g)
+        if damage == "none":
+            assert not errors, errors
+        else:
+            t.fails(errors, "bench_status reports CH2 off without snapshot evidence")
+    finally:
+        g.teardown()
