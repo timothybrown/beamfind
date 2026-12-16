@@ -1042,6 +1042,30 @@ MUTANTS = (
         "assert cap(sim, capped) == (2.0, True)",
     ),
     Mutant(
+        "SETUP_RAISE_STEP_NUMBERS_NONE",
+        "raise: a dropped cap's step turns a \"none\" limit into a number, crashing",
+        None,
+        (
+            (
+                DRIVER,
+                (
+                    "        unit = self.unit.name\n"
+                    '        if new["supply_volts_cap"] is not True:\n'
+                ),
+                (
+                    "        unit = self.unit.name\n"
+                    '        cap_volts(new["volts"])\n'
+                    '        if new["supply_volts_cap"] is not True:\n'
+                ),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_raise_that_drops_the_cap_finishes_after_the"
+            "_rename[{layout}-none-kept]",
+        ),
+        "assert not result.is_error, text(result)",
+    ),
+    Mutant(
         "SETUP_RAISE_CAP_UNSELECTED",
         "raise: a cap is written on whichever channel is selected, not its own",
         None,
