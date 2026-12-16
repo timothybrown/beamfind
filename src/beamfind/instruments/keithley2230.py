@@ -150,7 +150,7 @@ from beamfind.catalog.model import ArgType, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments._supply_limits import ChannelName, SupplyLimitsTools
+from beamfind.instruments._supply_limits import ChannelName, SupplyLimitsTools, _CapWork
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -2751,6 +2751,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         name: str,
         old: ChannelPolicy,
         new: ChannelPolicy,
+        work: _CapWork | None = None,
     ) -> tuple[str, str | None, str | None]:
         """After the raise's rename, move ``name``'s managed cap to the new limit, or
         switch it off if the new policy drops it, only if it reads off now and is
@@ -2814,6 +2815,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             "vlimit": cap,
             "vlimit_on": cap_on,
         }
+        if work is not None:
+            work.channel = channel
         try:
             # The cap commands act on the selected channel: select it, and read it
             # off once more on that selection (as _install_cap does).
@@ -2836,6 +2839,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ctx.send("voltage.limit.state", {"state": False})
                 if _bit(ctx.query("voltage.limit.state")) is not False:
                     raise ToolError(f"{name}'s cap didn't read back off")
+                channel["vlimit_on"] = False
         except ToolError as e:
             notice = f"{unconfirmed}: {e.what}"
             if keeps:

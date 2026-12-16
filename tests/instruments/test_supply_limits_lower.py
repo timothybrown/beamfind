@@ -1103,19 +1103,21 @@ async def test_no_later_cap_is_sent_after_ambiguous_io_on_another_channel(
         )
         [op] = app.journal.operations()
         assert op["status"] == "unknown"
-        # The fault came in CH1's own readback, so CH1 is unconfirmed too, until
-        # the recovery's reading finds its cap installed and withdraws that notice.
+        # CH1 was verified before its final refresh failed at selection.
+        # CH2's installation never ran. Both refresh results remain unknown.
         for name in ("CH1", "CH2"):
-            assert f"{name}'s cap at 4 V could not be confirmed" in message
             assert op["outcome_detail"]["caps"][name] == "unknown"
+        assert "CH1's final cap refresh was incomplete" in message
+        assert "CH1's cap at 4 V could not be confirmed" not in message
         notice = "CH2's cap at 4 V could not be confirmed"
+        assert notice in message
         assert app.drivers["supply"]._conditions["cap-skipped:CH2"] == notice
         assert notice in app.workers["supply"].state.notices
 
 
 async def test_a_written_cap_isnt_shown_at_its_old_reading(bench, monkeypatch):
-    # CH1's cap is written, then its readback fails. CH2's refresh mustn't
-    # carry CH1's preflight cap into its newer snapshot: it is unknown until read.
+    # CH1's write was verified, then its final refresh fails. CH2's refresh
+    # mustn't carry CH1's preflight cap into its newer snapshot.
     async with bench() as (app, sim, _path, client):
         driver = app.drivers["supply"]
         read_caps = driver._read_caps
@@ -1133,8 +1135,12 @@ async def test_a_written_cap_isnt_shown_at_its_old_reading(bench, monkeypatch):
         result = await lower(client, {**CHANGE, "CH2": {"volts": 4}})
         assert result.is_error
         assert sim.channels["CH1"].vlimit == sim.channels["CH2"].vlimit == 4
-        assert "CH1's cap at 4 V could not be confirmed" in text(result)
+        assert "CH1's final cap refresh was incomplete" in text(result)
+        assert "CH1's cap at 4 V could not be confirmed" not in text(result)
         [op] = app.journal.operations()
+        assert (
+            "CH1's final cap refresh was incomplete" in op["outcome_detail"]["notices"]
+        )
         assert op["outcome_detail"]["caps"]["CH1"] == "unknown"
 
         status = await client.call_tool("bench_status", {})

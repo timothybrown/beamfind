@@ -85,6 +85,15 @@ class _Raised:
 RAISE_UNCHANGED = "the limits weren't raised and the bench file wasn't changed"
 
 
+@dataclass
+class _CapWork:
+    """One optional cap attempt. The commands locate the interruption. The
+    channel being written holds the actual replies, including partial ones."""
+
+    sent: list[tuple[str, dict | None]] = dataclass_field(default_factory=list)
+    channel: dict = dataclass_field(default_factory=dict)
+
+
 class CapRead(BaseModel):
     vlimit: float | None
     on: bool | None
@@ -189,13 +198,14 @@ class SupplyLimitsTools:
         }
 
     @staticmethod
-    def _cap_stopped(sent: list[tuple[str, dict | None]]) -> tuple[str, str | None]:
+    def _cap_stopped(work: _CapWork) -> tuple[str, str | None]:
         """What a cap write that a waiting turn-off stopped (``TurnOffFirst``) left,
-        from the commands it sent (``SequenceContext.optional_io``): "none" if it
+        from its commands and readbacks: "none" if it
         sent no cap command, "installed" once the cap reads back on, else
         "partial"; and, unless the setpoint was read back after it, what state that
         leaves the cap in. A command sent but not read back may or may not have
         taken effect, so the text names both."""
+        sent = work.sent
         entries = [entry for entry, _ in sent]
 
         def last(entry: str) -> int | None:
@@ -207,7 +217,7 @@ class SupplyLimitsTools:
 
         value_at, state_at = last("voltage.limit"), last("voltage.limit.state")
         if state_at is not None and not (sent[state_at][1] or {}).get("state"):
-            if read_after(state_at, "voltage.limit.state?"):
+            if work.channel.get("vlimit_on") is False:
                 return "installed", None
             return "partial", (
                 "VOLTAGE:LIMIT:STATE OFF was sent but not read back, so it is off,"
@@ -221,6 +231,10 @@ class SupplyLimitsTools:
                 f"VOLTAGE:LIMIT {volts} was sent but not read back, so it holds its"
                 f" old value or {volts} V, switched on or off as it was"
             )
+        got = work.channel.get("vlimit")
+        if got is None:
+            return "partial", "the cap value was unreadable after the write"
+        volts = f"{got:g}"
         if state_at is None:
             return "partial", (
                 f"its value reads back {volts} V but it wasn't switched on"
@@ -230,6 +244,13 @@ class SupplyLimitsTools:
             return "partial", (
                 f"its value reads back {volts} V and it was switched on, but its"
                 " state wasn't read back, so it is on at that value, or as it was"
+            )
+        active = work.channel.get("vlimit_on")
+        if active is not True:
+            state = "off" if active is False else "unreadable"
+            return (
+                "partial",
+                f"its value reads back {volts} V but its state was {state}",
             )
         if read_after(state_at, "source.voltage?"):
             return "installed", None
@@ -243,6 +264,7 @@ class SupplyLimitsTools:
         ctx: SequenceContext,
         channels: list[str],
         policies: Mapping[str, ChannelPolicy],
+        work: _CapWork,
     ) -> list[str]:
         """The caller supplies the renamed policies even if publication failed."""
         notices = []
@@ -252,6 +274,7 @@ class SupplyLimitsTools:
                 continue
             target = self.resolve(name, policy).volts
             snap = self._read_selected(ctx, [name])
+            work.channel = snap["channels"][name]
             key = f"cap-skipped:{name}"
             self._clear(ctx, key)
             if (lowered := self._install_cap(ctx, name, snap, target)) is not None:
@@ -388,20 +411,18 @@ class SupplyLimitsTools:
                     outcome["file"] = "written"
                     source = self.unit
 
-                self._changed_cap_targets(
-                    ctx,
-                    [
-                        name
-                        for name in channels
-                        if any(
-                            before[name][k] != after[name][k]
-                            for k in ("volts", "supply_volts_cap")
-                        )
-                    ],
-                )
+                changed_targets = [
+                    name
+                    for name in channels
+                    if any(
+                        before[name][k] != after[name][k]
+                        for k in ("volts", "supply_volts_cap")
+                    )
+                ]
+                self._changed_cap_targets(ctx, changed_targets)
                 policies = {name: self._read_policy(source, name) for name in channels}
                 result = self._protect_lower(
-                    ctx, call, op_id, detail, policies, outcome
+                    ctx, call, op_id, detail, policies, outcome, changed_targets
                 )
                 result.notes.extend(self._found_notes(ctx, found))
             # Even the last remote hand-back can fail after the rename.
@@ -434,11 +455,12 @@ class SupplyLimitsTools:
         ctx: SequenceContext,
         name: str,
         policy: ChannelPolicy,
-        sent: list[tuple[str, dict | None]],
+        work: _CapWork,
         ceiling: ChannelLimit,
+        changed: bool,
     ) -> list[str]:
         """A lower's tightening of ``name``'s cap that a waiting turn-off stopped,
-        before its first command (``sent`` empty) or at its next one: the notices
+        before its first command (``work.sent`` empty) or at its next one: the notices
         saying what it left. Until the cap is known installed, the condition
         stands; the next connection or output_on installs it."""
         managed = policy["supply_volts_cap"] is True
@@ -449,7 +471,7 @@ class SupplyLimitsTools:
             "a turn-off was waiting, so the lower stopped once the bench file was"
             " written"
         )
-        left, text = self._cap_stopped(sent)
+        left, text = self._cap_stopped(work)
         if left == "installed":
             self._clear(ctx, key)
             if text is None:
@@ -460,6 +482,9 @@ class SupplyLimitsTools:
             )
             self._notice(ctx, notice)
             return [notice]
+        target = f"cap-target:{name}"
+        if target not in self._conditions:
+            return []  # already confirmed, even if the final refresh was skipped
         later = (
             "it is installed at the next connection or output_on. The target for"
             f" {name} is {ceiling.volts:g} V"
@@ -471,8 +496,9 @@ class SupplyLimitsTools:
                 f"{name}'s cap wasn't confirmed: {stopped}, partway through the"
                 f" cap's write: {text}; {later}"
             )
-        target = f"cap-target:{name}"
-        if target in self._conditions:
+        # Only this lower's new target gets the deferred wording. A current-only
+        # edit reports its own attempt without rewriting the earlier promise.
+        if changed:
             self._condition(ctx, target, notice)
         return [notice]
 
@@ -484,6 +510,7 @@ class SupplyLimitsTools:
         detail: dict,
         policies: Mapping[str, ChannelPolicy],
         outcome: dict,
+        changed_targets: list[str],
     ) -> LimitsResult:
         app = call.app
         unit = self.unit.name
@@ -505,27 +532,30 @@ class SupplyLimitsTools:
                 # before any output_on turns the channel on (or at the next
                 # connection), so tightening it here is only optional.
                 waiting = waiting or ctx.turn_off_waiting
+                work = _CapWork()
+                changed = name in changed_targets
                 if waiting:
                     outcome["caps"][name] = "not read"
                     notices.extend(
-                        self._lower_stopped(ctx, name, policy, [], ceilings[name])
+                        self._lower_stopped(
+                            ctx, name, policy, work, ceilings[name], changed
+                        )
                     )
                     continue
-                sent: list[tuple[str, dict | None]] = []
+                suffix = f". The target for {name} is {ceilings[name].volts:g} V"
                 try:
-                    with ctx.optional_io(sent):
-                        notices.extend(self._tighten_caps(ctx, [name], policies))
+                    with ctx.optional_io(work.sent):
+                        notices.extend(self._tighten_caps(ctx, [name], policies, work))
                         cap = self._read_caps(ctx, [name])[name]
                 except TurnOffFirst:
                     # It stopped before its next command: say what that left.
                     waiting = True
                     outcome["caps"][name] = "not read"
                     deferred = self._lower_stopped(
-                        ctx, name, policy, sent, ceilings[name]
+                        ctx, name, policy, work, ceilings[name], changed
                     )
                     # A skip just before this read-back already gave its reason.
                     # Keep that reason and give the target on the deferred line.
-                    suffix = f". The target for {name} is {ceilings[name].volts:g} V"
                     if notices and deferred and deferred[0].endswith(suffix):
                         notices[-1] = notices[-1].removesuffix(suffix)
                     notices.extend(deferred)
@@ -535,6 +565,11 @@ class SupplyLimitsTools:
                     # this one stays unknown, with its notice below.
                     failed = failed or e
                     continue
+                finally:
+                    # A final pair can confirm even a previously skipped cap.
+                    # Keep the history without reporting a target that has gone.
+                    if notices and f"cap-target:{name}" not in self._conditions:
+                        notices[-1] = notices[-1].removesuffix(suffix)
                 cap.managed = policy["supply_volts_cap"]
                 caps[name] = cap
                 outcome["caps"][name] = cap.model_dump()
@@ -560,9 +595,12 @@ class SupplyLimitsTools:
         except (Refused, ToolError, TransportError) as e:
             for name, policy in policies.items():
                 if outcome["caps"][name] == "unknown" and policy["supply_volts_cap"]:
-                    target = ceilings[name].volts
-                    notice = f"{name}'s cap at {target:g} V could not be confirmed"
-                    self._condition(ctx, f"cap-skipped:{name}", notice)
+                    if f"cap-target:{name}" in self._conditions:
+                        target = ceilings[name].volts
+                        notice = f"{name}'s cap at {target:g} V could not be confirmed"
+                        self._condition(ctx, f"cap-skipped:{name}", notice)
+                    else:
+                        notice = f"{name}'s final cap refresh was incomplete"
                     notices.append(notice)
                     e.add_note(notice)
             raise
@@ -761,11 +799,11 @@ class SupplyLimitsTools:
         name: str,
         old: ChannelPolicy,
         new: ChannelPolicy,
-        sent: list[tuple[str, dict | None]],
+        work: _CapWork,
         read: Mapping,
     ) -> tuple[str, str | None]:
         """A raise's follow of ``name``'s cap that a waiting turn-off stopped,
-        before its first command (``sent`` empty) or at its next one: what it left
+        before its first command (``work.sent`` empty) or at its next one: what it left
         ("left", "deferred", "moved", "switched off" or "stopped") and its notice.
         ``read`` is the cap as the recheck read it. Until the cap is known moved,
         the condition stands if the bench file manages it."""
@@ -775,7 +813,7 @@ class SupplyLimitsTools:
         )
         managed = new["supply_volts_cap"] is True
         key = f"cap-skipped:{name}"
-        left, text = self._cap_stopped(sent)
+        left, text = self._cap_stopped(work)
         if left == "installed":
             self._clear(ctx, key)
             self._clear(ctx, f"cap-kept:{name}")
@@ -829,25 +867,25 @@ class SupplyLimitsTools:
         waiting = False
         for name in affected:
             waiting = waiting or ctx.turn_off_waiting
+            work = _CapWork()
             if waiting:
                 followed, notice = self._raise_stopped(
-                    ctx, name, before[name], after[name], [], caps_read[name]
+                    ctx, name, before[name], after[name], work, caps_read[name]
                 )
                 outcome["followed"][name] = followed
                 if notice is not None:
                     notices.append(notice)
                 continue
-            sent: list[tuple[str, dict | None]] = []
             try:
-                with ctx.optional_io(sent):
+                with ctx.optional_io(work.sent):
                     followed, notice, why = self._follow_raised_cap(
-                        ctx, name, before[name], after[name]
+                        ctx, name, before[name], after[name], work
                     )
             except TurnOffFirst:
                 # It stopped before its next command: say what that left.
                 waiting = True
                 followed, notice = self._raise_stopped(
-                    ctx, name, before[name], after[name], sent, caps_read[name]
+                    ctx, name, before[name], after[name], work, caps_read[name]
                 )
                 why = None
             outcome["followed"][name] = followed

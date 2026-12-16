@@ -1,0 +1,187 @@
+"""Evidence behind a lower's notices, through the worker on both layouts."""
+
+import pytest
+
+from beamfind.config import load_bench
+from beamfind.workers import SequenceContext
+from tests.instruments import test_supply_limits_lower as lowers
+from tests.instruments.test_supply_cap_targets import targets
+from tests.instruments.test_supply_limits_lower import lower, supply_notices
+from tests.instruments.test_supply_limits_raise import (
+    optional_before_off,
+    stop_after_command,
+    with_a_turn_off_waiting,
+)
+
+pytestmark = pytest.mark.anyio
+bench = lowers.bench
+layout = lowers.layout
+session = lowers.session
+VOLTS = {"CH1": {"volts": 3}}
+AMPS = {"CH1": {"amps": 0.5}}
+OFF = "supply_output_off"
+
+
+@pytest.mark.parametrize("first", ["deferred", "status"])
+async def test_twice(bench, session, first):
+    async with bench(audit=True, volts=5 if first == "deferred" else 3) as (
+        app,
+        sim,
+        path,
+        client,
+    ):
+        sim.panel_set_vlimit("CH1", 5, False)
+        if first == "deferred":
+            result, off = await with_a_turn_off_waiting(
+                app, session, OFF, lambda: lower(client, VOLTS)
+            )
+            assert not result.is_error and not off.is_error
+            [line] = [
+                n for n in result.structured_content["notices"] if "The target" in n
+            ]
+            assert "cap wasn't installed: a turn-off was waiting" in line
+            assert line in await supply_notices(client)
+        else:
+            assert not (await client.call_tool("supply_status", {})).is_error
+            [line] = [n for n in await supply_notices(client) if "The target" in n]
+        second, off, mark = await stop_after_command(
+            app, sim, session, OFF, "voltage.limit", 1, lambda: lower(client, AMPS)
+        )
+        assert not second.is_error and not off.is_error and not sim.master
+        assert optional_before_off(sim, mark) == []
+        stored = load_bench(path).units["supply"].limits["CH1"]
+        assert stored["volts"] == 3 and stored["amps"] == 0.5
+        ch = sim.channels["CH1"]
+        assert (ch.vlimit, ch.vlimit_on) == (3, False)
+        lines = await supply_notices(client)
+        returned = second.structured_content["notices"]
+        assert targets(returned) == ["3 V"]
+        assert any("was sent but not read back" in n for n in returned)
+        assert targets(lines) == ["3 V"] and line in lines
+
+
+@pytest.mark.parametrize("cap", [5, 3.6])
+async def test_already(bench, session, cap):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", cap, True)
+        result, off = await with_a_turn_off_waiting(
+            app, session, OFF, lambda: lower(client, AMPS)
+        )
+        assert not result.is_error and not off.is_error and not sim.master
+        ch = sim.channels["CH1"]
+        assert (ch.vlimit, ch.vlimit_on) == (cap, True)
+        assert not targets(await supply_notices(client))
+        lines = result.structured_content["notices"]
+        [op] = app.journal.operations()
+        assert op["outcome_detail"]["notices"] == lines
+        assert op["outcome_detail"]["caps"] == {"CH1": "not read"}
+        assert any("weren't read back" in n for n in lines)
+        assert not targets(lines) and not any("wasn't installed" in n for n in lines)
+
+
+@pytest.mark.parametrize("state", [False, True], ids=["value", "state"])
+@pytest.mark.parametrize("fault", ["ignored", "garbled"])
+async def test_bad_readback(bench, session, monkeypatch, state, fault):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 5, False)
+        command = "VOLTAGE:LIMIT:STATE ON" if state else "VOLTAGE:LIMIT 3"
+        query = "voltage.limit.state?" if state else "voltage.limit?"
+        if fault == "ignored":
+            sim.ignore_next(command)
+        else:
+            send = SequenceContext.send
+
+            def garble(ctx, entry, args=None):
+                send(ctx, entry, args)
+                if sim.received[-1] == command:
+                    sim.garble_next(query.upper().replace(".", ":"))
+
+            monkeypatch.setattr(SequenceContext, "send", garble)
+        result, off, mark = await stop_after_command(
+            app, sim, session, OFF, query, 2, lambda: lower(client, VOLTS)
+        )
+        assert not result.is_error and not off.is_error and not sim.master
+        assert optional_before_off(sim, mark) == []
+        ch = sim.channels["CH1"]
+        assert ch.vlimit == (3 if state or fault == "garbled" else 5)
+        assert ch.vlimit_on == (state and fault == "garbled")
+        standing = await supply_notices(client)
+        [op] = app.journal.operations()
+        recorded = op["outcome_detail"]["notices"]
+        assert recorded == result.structured_content["notices"]
+        assert targets(standing) == ["3 V"] and targets(recorded) == ["3 V"]
+        for lines in (standing, recorded):
+            assert not any(
+                "it is installed at 3 V" in n or "cap was installed" in n for n in lines
+            )
+            if not state:
+                assert not any("its value reads back 3 V" in n for n in lines)
+            detail = (
+                "unreadable" if fault == "garbled" else ("(off)" if state else "5.0 V")
+            )
+            assert any(detail in n for n in lines)
+
+
+async def test_redundant(bench, monkeypatch):
+    async with bench(audit=True) as (app, sim, _, client):
+        original = SequenceContext._io_deadline
+        expired = []
+
+        def expire(ctx, command):
+            if command == "VOLTAGE:LIMIT?" and "VOLTAGE:LIMIT 3" in sim.received[:-1]:
+                expired.append(command)
+                ctx.deadline = ctx.clock()
+            return original(ctx, command)
+
+        monkeypatch.setattr(SequenceContext, "_io_deadline", expire)
+        assert (await lower(client, VOLTS)).is_error
+        assert expired == ["VOLTAGE:LIMIT?"]
+        ch = sim.channels["CH1"]
+        assert (ch.vlimit, ch.vlimit_on) == (3, True)
+        lines = await supply_notices(client)
+        assert not targets(lines)
+        [op] = app.journal.operations()
+        assert op["status"] == "unknown" and op["outcome_detail"]["caps"] == {
+            "CH1": "unknown"
+        }
+        recorded = op["outcome_detail"]["notices"]
+        assert not [n for n in lines + recorded if "could not be confirmed" in n]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_final_pair_retires_a_skipped_targets_suffix(
+    bench, session, monkeypatch, stop
+):
+    """A failed enable is real history, but a panel correction is read afterwards."""
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 5, False)
+        sim.ignore_next("VOLTAGE:LIMIT:STATE ON")
+        driver = app.drivers["supply"]
+        read = driver._read_caps
+
+        def corrected(ctx, channels):
+            assert not sim.channels["CH1"].vlimit_on
+            sim.panel_set_vlimit("CH1", 3, True)
+            return read(ctx, channels)
+
+        monkeypatch.setattr(driver, "_read_caps", corrected)
+        if stop:
+            result, off, mark = await stop_after_command(
+                app,
+                sim,
+                session,
+                OFF,
+                "voltage.limit.state?",
+                3,
+                lambda: lower(client, VOLTS),
+            )
+            assert not off.is_error and optional_before_off(sim, mark) == []
+        else:
+            result = await lower(client, VOLTS)
+        assert not result.is_error and not sim.master
+        assert not targets(await supply_notices(client))
+        lines = result.structured_content["notices"]
+        assert any("3.0 V (off)" in n for n in lines)
+        assert app.journal.operations()[0]["outcome_detail"]["notices"] == lines
+        assert not targets(lines)
+        assert not any("wasn't confirmed: a turn-off" in n for n in lines)
