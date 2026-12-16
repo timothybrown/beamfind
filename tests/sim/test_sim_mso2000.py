@@ -1979,3 +1979,47 @@ def test_learn_offsets_use_restored_scale_even_when_it_comes_later(scope):
     assert scope.events()[0] != "0"
     ch = scope.sim.channels["CH2"]
     assert ch.scale == 0.02 and ch.offset == 10
+
+
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("channel", ["CH2", "CH1"])
+@pytest.mark.parametrize("panel", [False, True])
+def test_gain_clip_is_a_vertical_change(scope, channel, running, panel):
+    scope.send(f"SEL:{channel} ON")
+    if channel == "CH1":
+        scope.send("CH1:OFFS 20")
+    else:
+        scope.send("CH2:SCA 0.01")
+    record = scope.sim.acquire()
+    if running:
+        scope.send("ACQ:STATE RUN")
+    runs = len(kinds(scope.sim, "run"))
+    if panel:
+        scope.sim.turn(f"{channel}:PRO:GAIN", "0.1")
+    else:
+        scope.send(f"{channel}:PRO:GAIN 0.1")
+    ch = scope.sim.channels[channel]
+    assert (ch.scale, ch.offset) == ((0.02, 0) if channel == "CH2" else (0.5, 10))
+    # Refuse the next offset outside the new band without another restart.
+    with pytest.raises(ValueError, match="Data out of range"):
+        scope.sim.turn(f"{channel}:OFFS", "10.00001")
+    if running:
+        assert len(kinds(scope.sim, "run")) == runs + 1
+        assert kinds(scope.sim, "run")[-1].detail["restart"]
+    else:
+        scope.clock.sleep(scope.sim.zero_lag_s + 0.1)
+        assert scope.sim.record is record
+        assert scope.ask("ACQ:NUMACQ?") == "0"
+
+
+def test_gain_without_a_clip_leaves_acquisition_alone(scope):
+    scope.sim.acquire()
+    scope.send("CH1:PRO:GAIN 0.5")
+    scope.clock.sleep(scope.sim.zero_lag_s + 0.1)
+    assert scope.ask("ACQ:NUMACQ?") == "1"
+    scope.send("ACQ:STATE RUN")
+    runs = len(kinds(scope.sim, "run"))
+    scope.send("CH1:PRO:GAIN 1")
+    scope.send("CH1:PRO:GAIN 0")
+    assert "222," in scope.events()[1]
+    assert len(kinds(scope.sim, "run")) == runs

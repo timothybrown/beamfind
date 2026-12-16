@@ -526,7 +526,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " even of the value already set, and turning a channel off doesn't. A"
         " change during a run starts the run over, the count zeroing 1.0 s later"
         " and the previous state showing again for 1.4 s; a RUN while running and a"
-        " panel Single do the same, with the count zeroing 0.46 s later. Not yet"
+        " panel Single do the same, with the count zeroing 0.46 s later. A gain"
+        " change counts as one vertical change if it clips the scale or offset"
+        " or both. Otherwise it leaves the acquisition alone. Not yet"
         " settled on the bench."
     ),
     (
@@ -2093,8 +2095,11 @@ class SimMSO2000(SimDevice):
         if gain <= 0:
             raise call.refuse(222, "Data out of range")
         state = self.channels[call.channel]
+        before = state.scale, state.offset
         state.gain = gain
         state.clip_settings()
+        if (state.scale, state.offset) != before:
+            self._setting_changed()
 
     def _gain(self, call: Call) -> str:
         call.none()
