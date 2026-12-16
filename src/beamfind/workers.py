@@ -1025,6 +1025,12 @@ class SequenceContext:
         finally:
             self._cleaning -= 1
 
+    @property
+    def cleaning(self) -> bool:
+        """Whether a ``cleanup()`` block is open: its writes put things back, so a
+        hook that stops the caller's writes once a cancel is known lets them go."""
+        return self._cleaning > 0
+
     def check_cancelled(self) -> None:
         """Raise Cancelled if the caller has gone and the sequence hasn't committed."""
         with self._item.lock:

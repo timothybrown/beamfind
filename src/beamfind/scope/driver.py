@@ -64,8 +64,9 @@ implements the hooks.
   cancellation. What a framing sends and connection set-up (``HEADer OFF``,
   ``panel_release``) never reach it: they change nothing of the user's setup.
   ``before_write`` checks the call's cancellation first, before any shortcut,
-  and again after the save (``SET?`` takes seconds), so no write goes once a
-  cancellation is known. A save made before the cancel was known is kept: it
+  and again after the save (``SET?`` takes seconds), so no write the caller
+  asked for goes once a cancellation is known; a clean-up's put-backs still go,
+  though never to a scope taken back. A save made before the cancel was known is kept: it
   is still the setup before the lease's first change. The setups go to the
   unit's ``SetupStore`` (``setups``).
 - **The class's own methods** (``attach``, ``supports``, the polls,
@@ -728,8 +729,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     def before_write(self, ctx: SequenceContext, form: Form) -> None:
         """Just before each write of the caller's goes out: none once the call is
-        known cancelled (checked first, whatever else holds), none on a unit taken
-        back, and the save before the first change (Design 8; the module
+        known cancelled (checked first, whatever else holds) but a clean-up's
+        put-backs (``ctx.cleaning``), none on a unit taken back, a clean-up's
+        included, and the save before the first change (Design 8; the module
         docstring has the rule): when the
         unit's lease epoch (``services.lease_epoch``) isn't the one its setup was
         last kept for (``services.setup_kept``, 0 before any), read the setup
@@ -750,10 +752,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         record; the next write in the lease syncs that record again instead of
         keeping another."""
         unit = self.unit.name
-        # No write once the call is known cancelled, ahead of every shortcut: in a
-        # lease already kept for, between two settings, or in a read's writes. A
-        # scope has no outputs, so this is never a turn-off's path.
-        ctx.check_cancelled()
+        # No write the caller asked for once the call is known cancelled, ahead
+        # of every shortcut: in a lease already kept for, between two settings,
+        # or in a read's writes. A clean-up's put-backs still go (a capture puts
+        # its trigger mode back). A scope has no outputs, so this is never a
+        # turn-off's path.
+        if not ctx.cleaning:
+            ctx.check_cancelled()
         # No write, and so no save, on a unit taken back: asked as each write
         # goes, so a read's writes (waveform_read's DATa settings) are refused too.
         if self.services.taken_back(unit):
@@ -785,7 +790,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 ) from e
         self.services.mark_setup_kept(unit, epoch)
         # SET? took seconds: a caller gone meanwhile gets no write.
-        ctx.check_cancelled()
+        if not ctx.cleaning:
+            ctx.check_cancelled()
 
     def _confirm_uncertain(self, ctx: SequenceContext, epoch: int) -> bool:
         """Whether this lease's save is a record stored before whose folder

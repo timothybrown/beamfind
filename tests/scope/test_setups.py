@@ -1157,6 +1157,56 @@ async def test_no_setting_goes_once_a_cancel_is_known_in_a_lease_that_saved(
         assert SAVE not in traffic
 
 
+def put_back_after(change: ChannelChange) -> Callable:
+    """A call that changes CH1, then puts the acquisition back in its clean-up
+    whatever happened, as a capture puts its trigger mode back."""
+
+    def body(driver, ctx):
+        try:
+            driver.channel_set(ctx, "CH1", change)
+        finally:
+            with ctx.cleanup():
+                ctx.send("acquire.state", {"state": "RUN"})
+
+    return body
+
+
+async def test_a_cancelled_calls_put_back_still_goes_out(tmp_path, monkeypatch):
+    """Once a cancel is known no further setting the caller asked for goes out,
+    but the clean-up's put-back does."""
+    async with scope_app(tmp_path) as (app, sim, session, _clock):
+        await write(app, session, scale(0.5))
+        entered, resume = threading.Event(), threading.Event()
+        monkeypatch.setattr(sim, "_set_scale", paused(sim._set_scale, entered, resume))
+        start = len(commands(sim))
+        task = asyncio.ensure_future(
+            write(
+                app,
+                session,
+                put_back_after(ChannelChange(volts_per_div=1.0, offset_v=0.1)),
+            )
+        )
+        await cancel_while(app, task, entered, resume)
+        traffic = commands(sim)[start:]
+        assert not [t for t in traffic if t.startswith("CH1:OFFSet ")], traffic
+        assert "ACQuire:STATE RUN" in traffic, traffic
+
+
+async def test_a_put_back_on_a_scope_taken_back_is_refused(tmp_path):
+    """The clean-up's exemption is from the cancellation only: on a scope taken
+    back its put-back is refused like any other write."""
+    async with taken_back_app(tmp_path) as (app, sim, session):
+        start = len(commands(sim))
+
+        def body(driver, ctx):
+            with ctx.cleanup():
+                ctx.send("acquire.state", {"state": "RUN"})
+
+        with pytest.raises(ToolError, match="treated as taken back"):
+            await write(app, session, body, writes=False)
+        assert "ACQuire:STATE RUN" not in commands(sim)[start:]
+
+
 async def test_a_cancelled_waveform_read_sends_no_data_settings(tmp_path, monkeypatch):
     """A waveform read cancelled during its channel check (no lease, so nothing
     to keep) sends none of its DATa settings."""
