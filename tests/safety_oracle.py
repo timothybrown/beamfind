@@ -294,7 +294,7 @@ FROZEN_TEXT = "couldn't be completed in memory"
 _NUMBER = r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
 _LATER = "it is installed at the next connection or output_on"
 _WAIT = "a turn-off was waiting, so the lower stopped once the bench file was written"
-_MODEL = r"the (?:2230|2220|supply)"
+_MODEL = r"the (?:(?:2230|2220)G?J?|supply)"
 
 
 def _unchecked_notice(kind: str | None, notice: str) -> bool:

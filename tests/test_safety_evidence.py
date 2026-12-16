@@ -1903,3 +1903,24 @@ def test_effective_but_unread_cap_cannot_authorize_relight(b, entry):
         b.sim._set("CH1", "enabled", True)
         b.sim._set(None, "master", True)
     t.fails(p._verdict(b), "energized CH1 without its managed cap")
+
+
+@pytest.mark.parametrize("suffix", ["", "G", "J", "GJ"])
+def test_track_notice_for_each_identified_model(b, suffix):
+    short = b.sim.model.removesuffix("-30-1") + suffix
+    b.sim.model = short + "-30-1"
+    b.panel_cap("CH1", 0.4, False)
+    b._end_step()
+    b.panel_combine("TRACK")
+    b._end_step()
+    b.restart()
+    assert any(f"on the {short} read 'TRACK'" in n for n in b.worker.state.notices)
+    assert not p._verdict(b)
+
+
+def test_unrecognized_model_does_not_supply_a_cap_notice():
+    notice = t.READ_ONLY_NOTICE.replace("2230", "2230JG")
+    t.fails(
+        t._read_only_after_a_live_lower(restarted=True, notices=[notice]),
+        "no notice says so",
+    )
