@@ -266,7 +266,7 @@ class SupplyLimitsTools:
         """Replace the target and retire explanations about the old policy
         before a waiting turn-off can pre-empt the next cap reading."""
         for name in channels:
-            self._cap_target(ctx, name, refresh=True)
+            self._cap_target(ctx, name, policy_changed=True)
             self._clear(ctx, f"cap-skipped:{name}")
             self._clear(ctx, f"cap-kept:{name}")
 

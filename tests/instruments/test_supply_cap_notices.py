@@ -1,0 +1,174 @@
+"""Cap notice wording, explanations and evidence across worker calls."""
+
+import pytest
+
+from beamfind.config import load_bench
+from tests.instruments import test_supply_limits_lower as lowers
+from tests.instruments.test_supply_cap_targets import VALUES, pending, reclaim, targets
+from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
+from tests.instruments.test_supply_limits_raise import with_a_turn_off_waiting
+
+pytestmark = pytest.mark.anyio
+bench = lowers.bench
+layout = lowers.layout
+session = lowers.session
+
+
+@pytest.mark.parametrize("mode", ["status", "local", "series", "ignored", "recheck"])
+async def test_verbatim(bench, session, mode):
+    async with bench() as (app, sim, _, client):
+        result, off = await with_a_turn_off_waiting(
+            app,
+            session,
+            "supply_output_off",
+            lambda: lower(client, {"CH1": {"volts": 3}}),
+        )
+        assert not result.is_error and not off.is_error
+        line = (
+            "CH1's cap wasn't installed: a turn-off was waiting, so the lower stopped"
+            " once the bench file was written; it is installed at the next connection"
+            " or output_on. The target for CH1 is 3 V"
+        )
+        assert line in result.structured_content[
+            "notices"
+        ] and line in await supply_notices(client)
+        if mode in ("local", "recheck"):
+            sim.press_menu()
+            assert (await client.call_tool("supply_output_on", ON)).is_error
+            assert app.leases.taken_back("supply")
+        if mode == "status":
+            assert not (await lower(client, {"CH2": {"volts": 5}})).is_error
+        elif mode == "recheck":
+            sim.panel_combine("SERIES")
+            await reclaim(client)
+            assert (await client.call_tool("supply_output_on", ON)).is_error
+        else:
+            sim.gone = True
+            sim.gone = False
+            sim.panel_select("CH1")
+        if mode == "series":
+            sim.panel_combine("SERIES")
+        if mode == "ignored":
+            sim.ignore_next("VOLTAGE:LIMIT 3")
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error and sim.channels["CH1"].vlimit == 5
+        standing = await supply_notices(client)
+        shown = status.structured_content["notices"]
+        sim.panel_set_vlimit("CH1", 3, True)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        final = targets(await supply_notices(client))
+    assert line in standing, [n for n in standing if "The target for CH1" in n]
+    assert line in shown
+    assert targets(standing) == ["3 V"] and not final
+
+
+@pytest.mark.parametrize("limit,want", [*VALUES, (3, None)])
+async def test_release_at_the_representable_limit(bench, session, limit, want):
+    async with pending(bench, session, limit=limit) as (app, sim, path, client):
+        stored = load_bench(path).units["supply"].limits["CH1"]["volts"]
+        assert stored == limit
+        setting = {"volts": want or limit, "amps": 0.5 if limit == 5.5 else 0.3}
+        sim.panel_set("CH1", **setting)
+        args = ON | {"expect": {"CH1": setting}}
+        start = len(sim.received)
+        denied = await client.call_tool("supply_output_on", args)
+        assert denied.is_error and len(sim.received) == start and not sim.master
+        await reclaim(client)
+        ch = sim.channels["CH1"]
+        assert (ch.vlimit, ch.vlimit_on, sim.master) == (6, True, False)
+        if want is None:
+            for _ in range(2):
+                sim.ignore_next("VOLTAGE:LIMIT 3")
+        mark, pos = len(sim.transitions), len(sim.sent)
+        on = await client.call_tool("supply_output_on", args)
+        cap, active, edges = 6, True, []
+        for event in sim.transitions[mark:]:
+            if event.channel == "CH1" and event.field == "vlimit":
+                cap = event.new
+            if event.channel == "CH1" and event.field == "vlimit_on":
+                active = event.new
+            if event.field in ("master", "live") and event.new:
+                assert active and cap <= stored
+                edges.append((event.field, event.channel, cap))
+        wire = [m.text for m in sim.sent[pos:]]
+        if want is None:
+            assert on.is_error and not edges and "OUTPUT ON" not in wire
+            assert wire.count("VOLTAGE:LIMIT 3") == 2 and ch.vlimit == 6
+            return
+        assert not on.is_error and sim.live() == {"CH1"}
+        assert edges == [("master", None, want), ("live", "CH1", want)]
+        assert wire.count("OUTPUT ON") == 1
+        traffic = [
+            m.text
+            for m in sim.sent[pos : pos + wire.index("OUTPUT ON")]
+            if m.channel == "CH1" and m.text.startswith("VOLTAGE:LIMIT")
+        ]
+        assert traffic[-8:] == [
+            f"VOLTAGE:LIMIT {want:g}",
+            "VOLTAGE:LIMIT?",
+            "VOLTAGE:LIMIT:STATE ON",
+            "VOLTAGE:LIMIT:STATE?",
+            "VOLTAGE:LIMIT?",
+            "VOLTAGE:LIMIT:STATE?",
+            "VOLTAGE:LIMIT?",
+            "VOLTAGE:LIMIT:STATE?",
+        ]
+        assert not targets(await supply_notices(client))
+        assert any(
+            op["route"] == "prompt" and op["effect"] == "ENERGIZE"
+            for op in app.journal.operations()
+        )
+        mark = len(sim.received)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+        assert not sim.master and not sim.live()
+        stop = sim.received[mark:]
+        assert not any(
+            s.startswith("VOLTAGE:LIMIT") for s in stop[: stop.index("OUTPUT OFF")]
+        )
+
+
+async def test_unchanged_mode_and_failed_write_keep_their_reasons(bench, session):
+    async with pending(bench, session, "write-skip") as (_, sim, _, client):
+        before = await supply_notices(client)
+        [series] = [n for n in before if "CH1's cap" in n and "Series" in n]
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert series in await supply_notices(client)
+        sim.garble_next("INSTRUMENT:COMBINE?")
+        await client.call_tool("supply_status", {})
+        assert series in await supply_notices(client)
+    async with pending(bench, session, "write-fail") as (_, _, _, client):
+        before = await supply_notices(client)
+        [failure] = [n for n in before if "couldn't be verified" in n]
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert failure in await supply_notices(client)
+
+
+async def test_ordinary_live_lower_keeps_its_reason_and_single_target(bench):
+    async with bench() as (app, sim, _, client):
+        sim.panel_enable("CH1", True)
+        sim.panel_press_output()
+        result = await lower(client, {"CH1": {"volts": 3}})
+        assert not result.is_error and sim.live() == {"CH1"}
+        lines = result.structured_content["notices"]
+        assert targets(lines) == ["3 V"]
+        assert any("CH1 is on:" in n for n in lines)
+        [op] = app.journal.operations()
+        assert op["outcome_detail"]["notices"] == lines
+        sim.garble_next("CHANNEL:OUTPUT?")
+        status = await client.call_tool("supply_status", {})
+        assert status.structured_content["channels"]["CH1"]["live"] == "unknown"
+        assert any(n.startswith("CH1 is on:") for n in await supply_notices(client))
+
+
+async def test_first_write_retains_the_original_local_target(bench, session):
+    async with pending(bench, session) as (_, sim, _, client):
+        [original] = [
+            n for n in await supply_notices(client) if "The target for CH1" in n
+        ]
+        await reclaim(client)
+        sim.panel_combine("SERIES")
+        refused = await client.call_tool("supply_output_on", ON)
+        assert refused.is_error and not sim.master
+        lines = await supply_notices(client)
+        assert targets(lines) == ["3 V"]
+        assert original in lines

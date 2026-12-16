@@ -2185,7 +2185,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _pending_cap_notices(self, ctx: SequenceContext) -> None:
         """Publish every stored target before this connection's first I/O."""
         for name in self.layout.channels:
-            self._cap_target(ctx, name, refresh=True)
+            self._cap_target(ctx, name)
 
     def _cap_target(
         self,
@@ -2194,11 +2194,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         cap: float | None = None,
         active: bool | None = None,
         *,
-        refresh: bool = False,
+        policy_changed: bool = False,
     ) -> None:
         """Only a fresh pair can discharge a stored target. Never use _store:
-        a snapshot can carry earlier settings or a partial write. On connect
-        and policy change refresh the wording even when already pending."""
+        a snapshot can carry earlier settings or a partial write. Keep the
+        original line across connections while the target stays the same."""
         key = f"cap-target:{name}"
         units = ctx.frozen_limit_units
         source = self._unfinished_unit or (units[1] if units else self.unit)
@@ -2212,14 +2212,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if _cap_installed(cap, active, limit):
             self._clear(ctx, key)
             return
-        if not refresh and key in self._conditions:
+        if not policy_changed and key in self._conditions:
             return  # preserve the lower's exact deferred explanation
-        when = (
-            "Before the first write once the unit is no longer taken back, Beamfind"
-            " will re-check the cap and install it if needed and safe"
-            if ctx.taken_back
-            else "Beamfind can retry at the next connection or output_on"
-        )
+        when = "Beamfind can retry at the next connection or output_on"
+        if ctx.taken_back:
+            when = (
+                "Before the first write once the unit is no longer taken back, Beamfind"
+                f" will re-check the cap and install it if needed and safe. {when}"
+            )
         # Match the lower and the safety oracle. Digits beyond six
         # significant figures are below the supply's voltage resolution.
         self._condition(
