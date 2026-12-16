@@ -1989,3 +1989,33 @@ def test_cached_stop(b, monkeypatch, tool, stale):
         t.fails(errors, "bench_status reports CH1 off without snapshot evidence")
     else:
         assert not errors, errors
+
+
+@pytest.mark.parametrize("first", ["garble", "ignore", None])
+def test_later_target(b, monkeypatch, first):
+    """A fault excuses only the targets it prevented. CH1 skipped after its
+    garbled selection, with no off sent, stays owed when CH2's reply is lost;
+    CH1's own lost reply still excuses it."""
+    live(b)
+    d = b.app.drivers[p.UNIT]
+    select = d._select
+
+    def fault(ctx, name):
+        if d._framing is ctx and not b.verifying_stop:
+            if name == "CH1" and first == "garble":
+                b.sim.garble_next("INSTRUMENT:SELECT?")
+            elif name == ("CH1" if first == "ignore" else "CH2"):
+                b.sim.ignore_next("INSTRUMENT:SELECT?")
+        return select(ctx, name)
+
+    monkeypatch.setattr(d, "_select", fault)
+    b._begin("two targets", fault=True)
+    r = b._call("supply_output_off", {"channels": ["CH1", "CH2"]})
+    assert r.is_error
+    assert ("CH1" in b._live_now()) == (first is not None)
+    errors = p._verdict(b)
+    if first == "garble":
+        assert "CH1" in b.failed_selections
+        assert "supply_output_off did not turn off CH1" in errors, errors
+    else:
+        assert not errors, errors

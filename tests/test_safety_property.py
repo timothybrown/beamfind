@@ -2210,6 +2210,13 @@ class Bench(RuleBasedStateMachine):
                     pending.clear()
                 if sent.text in ("CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"):
                     pending.discard(sent.channel)
+            # A target abandoned before this fault, and not tried again since,
+            # was not prevented by it.
+            pending -= {
+                name
+                for name, at in self.abandoned.items()
+                if self.selections_begun.get(name) == at
+            }
             self.wedges.append(Wedge(message, sim.remote, frozenset(pending)))
             original()
 
@@ -2396,11 +2403,15 @@ class Bench(RuleBasedStateMachine):
 
         def selecting(ctx, name):
             start = len(self.sim.sent)
+            if driver._turning_off is ctx and not self.verifying_stop:
+                self.selections_begun[name] = start
             try:
                 return select(ctx, name)
             except ToolError:
                 if driver._turning_off is ctx and not self.verifying_stop:
                     self.failed_selections[name] = self.sim.sent[start:]
+                    # Skipped with no off sent: a later fault didn't stop it.
+                    self.abandoned[name] = start
                 raise
 
         def checking(ctx, snap, not_turned_off):
@@ -2508,6 +2519,7 @@ class Bench(RuleBasedStateMachine):
         self.paired_attempts = {}
         self.skipped_channels = set()
         self.failed_selections = {}
+        self.selections_begun, self.abandoned = {}, {}
         self.emergency_fault = self.recovered_fault = self.verification_fault = None
         self.stop_unavailable = None
         self.stop_submission = None
