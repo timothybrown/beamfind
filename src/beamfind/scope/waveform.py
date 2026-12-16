@@ -6,9 +6,8 @@ codes and five numbers. On the Tek, a sample's value is (code − YOFf) × YMUlt
 DS1000Z's (code − YORigin − YREFerence) × YINCrement maps the same way (its
 programming guide, p. 2-226).
 
-``valid`` marks the samples that mean something as a reading: not at the ADC's rail
-codes, where the signal was clipped and the true value lies beyond, and not at a
-code the family reserves for "no value" (``validity`` builds it).
+``validity`` builds the ``valid`` mask. Samples at or beyond the ADC's rails
+are clipped. Neither those nor the family's sentinel codes give a reading.
 
 numpy is imported inside the functions and methods only, so importing the scope
 layer costs nothing until a waveform is used.
@@ -45,15 +44,15 @@ def validity(
     rails: tuple[int, int],
     sentinel_codes: frozenset[int] | set[int] | tuple[int, ...] = (),
 ) -> np.ndarray:
-    """A bool array, one per code: False at either rail code (clipped) and at each
-    of ``sentinel_codes`` (codes the family uses for no value), True elsewhere."""
+    """Only codes strictly inside the rails can be readings. Exclude the
+    family's sentinel codes there too."""
     import numpy as np
 
     low, high = rails
     if not low < high:
         raise ValueError(f"the rails are (lowest, highest), not {rails!r}")
     codes = np.asarray(codes)
-    valid = (codes != low) & (codes != high)
+    valid = (codes > low) & (codes < high)
     if len(sentinel_codes):
         valid &= ~np.isin(codes, list(sentinel_codes))
     return valid

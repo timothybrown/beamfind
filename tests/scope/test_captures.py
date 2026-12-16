@@ -500,7 +500,7 @@ def test_existence_check_propagates_disk_error(tmp_path, monkeypatch, operation)
 
 
 def test_reload_clips_above_average_rail(tmp_path):
-    from beamfind.capture_tools import _info
+    from beamfind.capture_tools import WindowArgs, _info, _window
 
     clock = FakeClock()
     store = CaptureStore(tmp_path / "captures", clock=clock.wall)
@@ -526,3 +526,7 @@ def test_reload_clips_above_average_rail(tmp_path):
     assert info.summary.max == 32511
     assert info.preview.min == [None, 32511]
     assert info.preview.max == [None, 32511]
+    window = _window(
+        store, WindowArgs(capture_id=record.id, channel="CH1", start_s=0, stop_s=0.001)
+    )
+    assert window.volts == [None, 32511]

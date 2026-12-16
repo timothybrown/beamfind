@@ -163,3 +163,16 @@ def test_numpy_is_imported_lazily():
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "False"
+
+
+def test_validity_only_inside_saved_rails():
+    codes = np.array([-101, -100, -99, 0, 99, 100, 101], dtype=np.int16)
+    assert validity(codes, rails=(-100, 100), sentinel_codes={0}).tolist() == [
+        False,
+        False,
+        True,
+        False,
+        True,
+        False,
+        False,
+    ]
