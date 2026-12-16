@@ -2976,6 +2976,71 @@ async def test_output_off_one_channel_while_another_is_live(make_rig):
     assert rig.busy() == ["CH2 on"]
 
 
+pair_targets = pytest.mark.parametrize(
+    "targets", [["CH2"], ["CH1"], ["CH1", "CH2"]], ids=["CH2", "CH1", "both"]
+)
+
+
+@layouts
+@pytest.mark.parametrize("mode", ["NONE", "TRACK"])
+@pair_targets
+async def test_unpaired_stop_keeps_the_wire_and_result(
+    make_rig, unit_config, layout, mode, targets
+):
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, *layout.channels)
+    rig.sim.panel_combine(mode)
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {"channels": targets})
+
+    def select(name):
+        return [f"INSTRUMENT:SELECT {name}", "INSTRUMENT:SELECT?"]
+
+    expected = [
+        "SYSTEM:REMOTE",
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:COMBINE?",
+        "*CLS",
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:SELECT?",
+        *select(layout.channels[-1]),
+        *select("CH1"),
+    ]
+    for name in targets:
+        expected += [*select(name), "CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"]
+    expected.append("OUTPUT?")
+    for name in layout.channels:
+        expected += [
+            *select(name),
+            "OUTPUT:ENABLE?",
+            "CHANNEL:OUTPUT?",
+            f"MEASURE:VOLTAGE? {name}",
+            f"MEASURE:CURRENT? {name}",
+        ]
+    expected += [*select("CH1"), "SYSTEM:LOCAL", "SYSTEM:ERROR?"]
+    assert rig.sent_since(mark) == expected
+    assert rig.sim.master and rig.sim.live() == set(layout.channels) - set(targets)
+    assert report.outputs == {
+        name: "off" if name in targets else "on" for name in layout.channels
+    }
+    assert not any("whole unit" in note for note in report.notes)
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+async def test_paired_ch3_only_leaves_the_pair_live(make_rig, mode):
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH1", "CH2", "CH3")
+    rig.sim.panel_combine(mode)
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {"channels": ["CH3"]})
+    assert "OUTPUT OFF" not in rig.sent_since(mark)
+    assert rig.sim.live() == {"CH1", "CH2"}
+    assert report.outputs == {"CH1": "on", "CH2": "unknown", "CH3": "off"}
+    assert not any("whole unit" in note for note in report.notes)
+
+
 async def test_output_off_ignored_reports_on(make_rig):
     rig = make_rig()
     await rig.initialize()
