@@ -1,0 +1,412 @@
+"""Limit changes across kills, restarts and hand edits, through real processes.
+
+Each test runs the daemon as a process of its own on a simulated 2230 whose state
+outlives it, the real bridge over real stdio, and the SDK's client, in both protocol
+eras. The bench file holds the design's three spellings: CH1 soft limits only, CH2
+with no limits, and CH3 with its voltage cap managed by Beamfind. After each kill,
+restart or hand edit the tests check what a person relies on: the limits in force,
+in status and in the file; the cap the simulated 2230 holds; the unfinished
+operation in bench_status; and the notices, by their text.
+
+A raise is a marked tool: Claude Code's prompt approves it, which the server can't
+see, so a client calling it directly is the prompted raise.
+"""
+
+import signal
+import tomllib
+from pathlib import Path
+
+import anyio
+import pytest
+
+from beamfind.benchfile import HISTORY_FOLDER, RESTART
+from beamfind.bridge import RESTARTED_CALL
+
+from .conftest import Bridges, assert_no_token, sim_state
+from .test_restart import (
+    MODES,
+    TEST_S,
+    ok,
+    ops,
+    read,
+    restart,
+    settled,
+    status,
+    supply,
+    text,
+)
+
+pytestmark = pytest.mark.anyio
+
+# The bench file's limits: the design's three spellings.
+BENCH_LIMITS = {
+    "CH1": "{ volts = 5.5, amps = 0.5 }",
+    "CH2": '{ volts = "none", amps = "none" }',
+    "CH3": "{ volts = 3.6, amps = 0.3, supply_volts_cap = true }",
+}
+# The same, as status reports them (the spelling a raise's before uses).
+IN_FORCE = {
+    "CH1": {"volts": 5.5, "amps": 0.5, "supply_volts_cap": False},
+    "CH2": {"volts": "none", "amps": "none", "supply_volts_cap": False},
+    "CH3": {"volts": 3.6, "amps": 0.3, "supply_volts_cap": True},
+}
+LOWER = {"limits": {"CH1": {"volts": 5.0}, "CH3": {"volts": 3.0}}, "reason": "e2e"}
+LOWERED = {
+    **IN_FORCE,
+    "CH1": {**IN_FORCE["CH1"], "volts": 5.0},
+    "CH3": {**IN_FORCE["CH3"], "volts": 3.0},
+}
+RAISED = {**IN_FORCE, "CH3": {**IN_FORCE["CH3"], "volts": 5.0}}
+RAISE = {"before": IN_FORCE, "after": RAISED, "reason": "CH3 now feeds a 5 V board"}
+BY_HAND = "by hand"
+# The server's changes to a cap, in the simulator's transitions.
+CAP_FIELDS = ("vlimit", "vlimit_on")
+
+
+def file_limits(path: Path) -> dict:
+    """The bench file's limits as it loads, with a missing cap key as false (as
+    the service reads it), in the spelling status uses."""
+    limits = tomllib.loads(path.read_text())["units"]["supply"]["limits"]
+    return {ch: {"supply_volts_cap": False, **table} for ch, table in limits.items()}
+
+
+def cap(sim_dir: Path, channel: str) -> tuple[float, bool]:
+    """The cap the simulated 2230 holds on ``channel``: its value, and whether on."""
+    held = sim_state(sim_dir)["channels"][channel]
+    return held["vlimit"], held["vlimit_on"]
+
+
+def server_cap_writes(sim_dir: Path, since: int) -> list[tuple]:
+    """The server's changes to any cap after transition ``since``."""
+    return [
+        (t["channel"], t["field"], t["old"], t["new"])
+        for t in sim_state(sim_dir)["transitions"][since:]
+        if t["origin"] == "server" and t["field"] in CAP_FIELDS
+    ]
+
+
+def by_hand(notices: list[str]) -> list[str]:
+    return [n for n in notices if BY_HAND in n]
+
+
+async def started(client) -> dict:
+    """bench_status once the supply has connected and read every output, with the
+    bench file's limits in force."""
+    report = await settled(client, read, "the supply read after start-up")
+    assert supply(report)["limits"] == IN_FORCE
+    return report
+
+
+def session_of(state: Path, op_id: str) -> str:
+    """The public ID of the session whose call journaled ``op_id``: a session to
+    check for tokens, whether or not the call left a lease."""
+    [intent] = [i for i in ops(state)[0] if i["op_id"] == op_id]
+    return intent["session_id"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_lower_survives_a_kill(
+    mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
+):
+    """Lower CH1 and CH3, SIGKILL the service, and start it on the same bench file:
+    both stay lowered in status and the file, CH3's cap stays at the lowered value,
+    nothing is unfinished and nothing is noticed as raised by hand."""
+    state, sim_dir = tmp_path / "state", tmp_path / "sim"
+    with anyio.fail_after(TEST_S):
+        first = await daemon(state, sim_dir, short_socket_path, limits=BENCH_LIMITS)
+        async with bridges.client(mode) as client:
+            await started(client)
+            assert cap(sim_dir, "CH3") == (3.6, True)  # installed at connect
+
+            lowered = await ok(client, "supply_limits_lower", LOWER)
+            assert lowered["after"] == {"CH1": LOWERED["CH1"], "CH3": LOWERED["CH3"]}
+            assert cap(sim_dir, "CH3") == (3.0, True)  # CH3 is off: tightened now
+            assert file_limits(first.bench) == LOWERED
+            me = session_of(state, lowered["op_id"])
+
+            first.signal(signal.SIGKILL)
+            assert await first.exited() == -signal.SIGKILL
+            since = len(sim_state(sim_dir)["transitions"])
+
+            second = await daemon(state, sim_dir, short_socket_path, keep_bench=True)
+            assert second.bench == first.bench
+            after = await settled(client, read, "the supply read after the kill")
+            unit = supply(after)
+            assert unit["limits"] == LOWERED
+            assert by_hand(unit["notices"]) == []
+            assert after["incomplete"] == []
+            channels = (await ok(client, "supply_status", {}))["channels"]
+            assert {ch: c["limits"] for ch, c in channels.items()} == LOWERED
+            assert (channels["CH3"]["vlimit"], channels["CH3"]["cap"]) == (
+                3.0,
+                "managed",
+            )
+
+    assert file_limits(second.bench) == LOWERED
+    assert cap(sim_dir, "CH3") == (3.0, True)
+    assert server_cap_writes(sim_dir, since) == []  # nothing to install again
+    [intent], outcomes = ops(state)
+    assert intent["detail"]["kind"] == "limits_lower"
+    assert outcomes[intent["op_id"]]["status"] == "done"
+    assert_no_token(tmp_path, {me}, replies)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_kill_before_the_rename_replays_nothing(
+    mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
+):
+    """The service dies after the lower's intent is journaled and just before the
+    rename. At restart the file is unchanged, the old limits are in force, CH3's cap
+    is where it was, and the intent shows as unfinished from the earlier run:
+    nothing is replayed. The same lower, made again, then works."""
+    state, sim_dir = tmp_path / "state", tmp_path / "sim"
+    with anyio.fail_after(TEST_S):
+        first = await daemon(
+            state,
+            sim_dir,
+            short_socket_path,
+            limits=BENCH_LIMITS,
+            kill_before_rename=True,
+        )
+        original = first.bench.read_bytes()
+        async with bridges.client(mode) as client:
+            await started(client)
+            assert cap(sim_dir, "CH3") == (3.6, True)
+
+            died = await client.call_tool("supply_limits_lower", LOWER)
+            assert died.is_error and text(died) == RESTARTED_CALL
+            assert await first.exited() == -signal.SIGKILL
+            assert first.bench.read_bytes() == original
+            assert cap(sim_dir, "CH3") == (3.6, True)
+            [intent], outcomes = ops(state)
+            assert outcomes == {}
+            assert intent["detail"]["kind"] == "limits_lower"
+            assert intent["tool"] == "supply_limits_lower"
+            me = intent["session_id"]
+            since = len(sim_state(sim_dir)["transitions"])
+
+            second = await daemon(state, sim_dir, short_socket_path, keep_bench=True)
+            after = await settled(client, read, "the supply read after the kill")
+            unit = supply(after)
+            assert unit["limits"] == IN_FORCE
+            assert by_hand(unit["notices"]) == []
+            [incomplete] = after["incomplete"]
+            assert incomplete["op_id"] == intent["op_id"]
+            assert incomplete["tool"] == "supply_limits_lower"
+            assert incomplete["from_earlier_run"] is True
+            assert incomplete["status"] == "pending"
+            channels = (await ok(client, "supply_status", {}))["channels"]
+            assert {ch: c["limits"] for ch, c in channels.items()} == IN_FORCE
+            assert channels["CH3"]["vlimit"] == 3.6
+            # Nothing replayed: the file, and every cap, as the crash left them.
+            assert second.bench.read_bytes() == original
+            assert server_cap_writes(sim_dir, since) == []
+
+            # The change needs a new call, which works.
+            again = await ok(client, "supply_limits_lower", LOWER)
+            assert again["op_id"] != intent["op_id"]
+            assert file_limits(second.bench) == LOWERED
+            assert cap(sim_dir, "CH3") == (3.0, True)
+            final = await status(client)
+
+    assert supply(final)["limits"] == LOWERED
+    # The crashed intent keeps no outcome and is still reported; the new one is done.
+    assert [op["op_id"] for op in final["incomplete"]] == [intent["op_id"]]
+    intents_now, outcomes = ops(state)
+    assert [i["op_id"] for i in intents_now] == [intent["op_id"], again["op_id"]]
+    assert list(outcomes) == [again["op_id"]]
+    assert outcomes[again["op_id"]]["status"] == "done"
+    assert_no_token(tmp_path, {me}, replies)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_raise_killed_after_the_rename(
+    mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
+):
+    """A prompted raise of CH3's managed cap, from 3.6 V to 5 V, killed just after
+    the rename. At restart the file's 5 V is in force, CH3's cap stays at 3.6 V and
+    is reported as kept tighter, the raise shows as unfinished, the previous file is
+    in the history, and nothing is noticed as raised by hand."""
+    state, sim_dir = tmp_path / "state", tmp_path / "sim"
+    with anyio.fail_after(TEST_S):
+        first = await daemon(
+            state,
+            sim_dir,
+            short_socket_path,
+            limits=BENCH_LIMITS,
+            kill_after_rename=True,
+        )
+        original = first.bench.read_bytes()
+        async with bridges.client(mode) as client:
+            before = await started(client)
+            assert supply(before)["limits"] == RAISE["before"]
+            assert cap(sim_dir, "CH3") == (3.6, True)
+
+            died = await client.call_tool("supply_limits_raise", RAISE)
+            assert died.is_error and text(died) == RESTARTED_CALL
+            assert await first.exited() == -signal.SIGKILL
+            assert file_limits(first.bench) == RAISED  # the rename landed
+            assert cap(sim_dir, "CH3") == (3.6, True)  # the cap never followed
+            [intent], outcomes = ops(state)
+            assert outcomes == {}
+            assert intent["detail"]["kind"] == "limits_raise"
+            assert intent["tool"] == "supply_limits_raise"
+            assert intent["route"] == "prompt"
+            me = intent["session_id"]
+            since = len(sim_state(sim_dir)["transitions"])
+
+            second = await daemon(state, sim_dir, short_socket_path, keep_bench=True)
+            kept = (
+                "CH3 cap 3.6 V on the 2230 is tighter than the bench file's 5.0 V; kept"
+            )
+
+            def ready(report: dict) -> bool:
+                return read(report) and kept in supply(report)["notices"]
+
+            after = await settled(client, ready, "CH3's tighter cap reported")
+            unit = supply(after)
+            assert unit["limits"] == RAISED
+            assert by_hand(unit["notices"]) == []
+            [incomplete] = after["incomplete"]
+            assert incomplete["op_id"] == intent["op_id"]
+            assert incomplete["tool"] == "supply_limits_raise"
+            assert incomplete["route"] == "prompt"
+            assert incomplete["from_earlier_run"] is True
+            assert incomplete["status"] == "pending"
+            report = await ok(client, "supply_status", {})
+            assert kept in report["notices"]
+            assert by_hand(report["notices"]) == []
+            ch3 = report["channels"]["CH3"]
+            assert ch3["limits"] == RAISED["CH3"]
+            assert (ch3["vlimit"], ch3["vlimit_on"], ch3["cap"]) == (
+                3.6,
+                True,
+                "managed",
+            )
+
+    assert file_limits(second.bench) == RAISED
+    assert cap(sim_dir, "CH3") == (3.6, True)
+    assert server_cap_writes(sim_dir, since) == []  # a connect never loosens a cap
+    [history] = (state / HISTORY_FOLDER).iterdir()
+    assert intent["op_id"] in history.name
+    assert history.read_bytes() == original  # the change can be undone by hand
+    assert ops(state) == ([intent], {})
+    assert_no_token(tmp_path, {me}, replies)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_hand_edits_noticed_at_start(
+    mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
+):
+    """After a lower, the file is edited by hand: CH1's volts to "none" and CH3's
+    supply_volts_cap to false. A lower while the edit isn't loaded is refused with
+    the restart text and journals nothing. After a restart both edits are noticed,
+    and CH3's cap is left as found, no longer managed."""
+    state, sim_dir = tmp_path / "state", tmp_path / "sim"
+    with anyio.fail_after(TEST_S):
+        old = await daemon(state, sim_dir, short_socket_path, limits=BENCH_LIMITS)
+        async with bridges.client(mode) as client:
+            await started(client)
+            lowered = await ok(
+                client, "supply_limits_lower", {"limits": {"CH1": {"volts": 5.0}}}
+            )
+            assert file_limits(old.bench)["CH1"]["volts"] == 5.0
+            me = session_of(state, lowered["op_id"])
+
+            edited = old.bench.read_text()
+            for was, now in (
+                ("CH1 = { volts = 5.0,", 'CH1 = { volts = "none",'),
+                ("supply_volts_cap = true", "supply_volts_cap = false"),
+            ):
+                assert edited.count(was) == 1, (was, edited)
+                edited = edited.replace(was, now)
+            old.bench.write_text(edited)
+
+            refused = await client.call_tool(
+                "supply_limits_lower", {"limits": {"CH1": {"amps": 0.4}}}
+            )
+            assert refused.is_error
+            assert f"the bench file has changed on disk: {RESTART}" in text(refused)
+            assert [i["op_id"] for i in ops(state)[0]] == [lowered["op_id"]]
+            since = len(sim_state(sim_dir)["transitions"])
+
+            new = await restart(
+                old, daemon, state, sim_dir, short_socket_path, keep_bench=True
+            )
+            assert new.bench.read_text() == edited
+            hand = [
+                'CH1 volts raised by hand: 5.0 → "none"',
+                "CH3 supply_volts_cap raised by hand: true → false",
+            ]
+            expected = {
+                **IN_FORCE,
+                "CH1": {**IN_FORCE["CH1"], "volts": "none"},
+                "CH3": {**IN_FORCE["CH3"], "supply_volts_cap": False},
+            }
+            after = await settled(client, read, "the supply read after the restart")
+            unit = supply(after)
+            assert unit["limits"] == expected
+            assert by_hand(unit["notices"]) == hand
+            report = await ok(client, "supply_status", {})
+            assert by_hand(report["notices"]) == hand
+            assert {ch: c["limits"] for ch, c in report["channels"].items()} == expected
+            ch3 = report["channels"]["CH3"]
+            assert (ch3["vlimit"], ch3["vlimit_on"], ch3["cap"]) == (
+                3.6,
+                True,
+                "found, not managed by Beamfind",
+            )
+
+    assert file_limits(new.bench) == expected
+    assert cap(sim_dir, "CH3") == (3.6, True)
+    assert server_cap_writes(sim_dir, since) == []  # an unmanaged cap is left
+    assert_no_token(tmp_path, {me}, replies)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_stale_editor_save_noticed(
+    mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
+):
+    """After a lower, the file's old bytes are written back, as an editor saving a
+    stale buffer would. After a restart the old limits are in force, each raise is
+    noticed by hand, and CH3's cap stays at the lowered value, kept tighter."""
+    state, sim_dir = tmp_path / "state", tmp_path / "sim"
+    with anyio.fail_after(TEST_S):
+        old = await daemon(state, sim_dir, short_socket_path, limits=BENCH_LIMITS)
+        original = old.bench.read_bytes()
+        async with bridges.client(mode) as client:
+            await started(client)
+            lowered = await ok(client, "supply_limits_lower", LOWER)
+            assert file_limits(old.bench) == LOWERED
+            assert cap(sim_dir, "CH3") == (3.0, True)
+            me = session_of(state, lowered["op_id"])
+
+            old.bench.write_bytes(original)  # the stale buffer, saved
+            since = len(sim_state(sim_dir)["transitions"])
+            new = await restart(
+                old, daemon, state, sim_dir, short_socket_path, keep_bench=True
+            )
+            assert new.bench.read_bytes() == original
+            hand = [
+                "CH1 volts raised by hand: 5.0 → 5.5",
+                "CH3 volts raised by hand: 3.0 → 3.6",
+            ]
+            kept = (
+                "CH3 cap 3.0 V on the 2230 is tighter than the bench file's 3.6 V; kept"
+            )
+
+            def ready(report: dict) -> bool:
+                return read(report) and kept in supply(report)["notices"]
+
+            after = await settled(client, ready, "CH3's tighter cap reported")
+            unit = supply(after)
+            assert unit["limits"] == IN_FORCE
+            assert by_hand(unit["notices"]) == hand
+            report = await ok(client, "supply_status", {})
+            assert by_hand(report["notices"]) == hand
+            assert kept in report["notices"]
+            assert report["channels"]["CH3"]["vlimit"] == 3.0
+
+    assert cap(sim_dir, "CH3") == (3.0, True)
+    assert server_cap_writes(sim_dir, since) == []
+    assert_no_token(tmp_path, {me}, replies)
