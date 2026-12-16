@@ -2019,3 +2019,62 @@ def test_later_target(b, monkeypatch, first):
         assert "supply_output_off did not turn off CH1" in errors, errors
     else:
         assert not errors, errors
+
+
+@pytest.mark.parametrize("edit", ["valid", "above", "disabled", "unread"])
+@pytest.mark.parametrize("cap", [1, 3.6])
+def test_kept(b, cap, edit):
+    """An active cap read at or below the target needs no write: the install
+    is complete, and a stop may pre-empt the optional read after it. The read
+    must be this lower's, and must show the cap on at or below the target."""
+    from instruments.test_supply_limits_raise import stop_after_command
+
+    b.panel_cap("CH1", cap / b.sim.volts_max["CH1"], True)
+    b._end_step()
+    assert not b.oracle.check(queued(b, 5.5))
+    b._begin("final read", safe=True)
+
+    def lower():
+        args = {"limits": {"CH1": {"volts": 3.6}}}
+        return p._call_as(b.a.info, b.a.client, "supply_limits_lower", args)
+
+    r, z, _ = b.portal.call(
+        stop_after_command,
+        b.app,
+        b.sim,
+        b.a.info,
+        "bench_safe",
+        "output.state?",
+        2,
+        lower,
+    )
+    assert not r.is_error and z.structured_content["all_off"]
+    b._record("bench_safe", {}, z)
+    assert b.sim.channels["CH1"].vlimit == cap
+    b._settle()
+    x = b._observed()
+    (install,) = [i for i in x.installs if i.name == "CH1"]
+    assert not install.interrupted
+    assert not any(
+        install.start < s.seq < install.end and s.channel == "CH1" for s in x.sends
+    )
+    value, state = (
+        [
+            s
+            for s in x.sends
+            if s.text == text and s.channel == "CH1" and s.seq < install.start
+        ][-1]
+        for text in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
+    )
+    if edit == "above":
+        x.cap_replies[value.seq] = "5"
+    if edit == "disabled":
+        x.cap_replies[state.seq] = "0"
+    if edit == "unread":
+        x.sends.remove(value)
+        x.sends.remove(state)
+    errors = b.oracle.check(x)
+    if edit == "valid":
+        assert not errors, errors
+    else:
+        t.fails(errors, "left CH1's interrupted cap unaccounted for")

@@ -1574,6 +1574,17 @@ class Oracle:
                 and len(attempts) == 1
                 and attempts[0].start < queued
             )
+        if (
+            phase == 0
+            and len(attempts) == 1
+            and not attempts[0].interrupted
+            and attempts[0].end < queued
+            and self.installed(name)
+            and self._kept(observed, name, since, attempts[0].start)
+        ):
+            # The active cap already held the target: no write was needed,
+            # so the install returned complete before the stop was queued.
+            return True
         if attempts and not (
             len(attempts) == 1
             and attempts[0].interrupted
@@ -1595,6 +1606,25 @@ class Oracle:
                     self.deferred.setdefault(name, notice)
                 return True
         return False
+
+    def _kept(self, observed: Observed, name: str, since: int, before: int) -> bool:
+        """This lower's latest reading of the cap before its install, after
+        the rename: on, at or below the stored limit."""
+        replies = {}
+        for send in observed.sends:
+            if (
+                since < send.seq < before
+                and send.channel == name
+                and not send.discarded
+                and send.text in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
+            ):
+                replies[send.text] = observed.cap_replies.get(send.seq, "").strip()
+        value = replies.get("VOLTAGE:LIMIT?", "")
+        return (
+            replies.get("VOLTAGE:LIMIT:STATE?") == "1"
+            and re.fullmatch(_NUMBER, value) is not None
+            and Decimal(value) <= Decimal(f"{self.bound(name, 'volts'):g}")
+        )
 
     def _finish_call(
         self, call: CapCall | None, observed: Observed, problems: list[str]
