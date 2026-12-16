@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -16,6 +17,7 @@ from pathlib import Path
 
 import pytest
 import xdist
+from xdist.scheduler import LoadGroupScheduling
 
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import Identity, ModelRow, ToolError, untested_notice
@@ -39,6 +41,23 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
     return None
 
 
+class _RepeatedItemsScheduling(LoadGroupScheduling):
+    def add_node_collection(self, node, collection, group_names=None):
+        # loadgroup keys its queue by node ID. Distinguish repeated entries
+        # inside the scheduler only. Workers run by index and report the
+        # original IDs, including every occurrence of --keep-duplicates.
+        if len(set(collection)) != len(collection):
+            collection = [f"{i}:{nodeid}" for i, nodeid in enumerate(collection)]
+        super().add_node_collection(node, collection, group_names)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_make_scheduler(config, log):
+    if config.getoption("dist") == "loadgroup":
+        return _RepeatedItemsScheduling(config, log)
+    return None
+
+
 def pytest_collection_modifyitems(
     session: pytest.Session, items: list[pytest.Item]
 ) -> None:
@@ -51,6 +70,12 @@ def pytest_collection_modifyitems(
     # Start the four full runs first so only the short one has to wait.
     if xdist.is_xdist_worker(session):
         items.sort(key=machine_examples, reverse=True)
+        counts = Counter(item.nodeid for item in items)
+        for item in items:
+            if counts[item.nodeid] > 1 and machine_examples(item):
+                # Copies of the same machine read and rewrite the same saved
+                # Hypothesis examples. Keep its repetitions on one worker.
+                item.add_marker(pytest.mark.xdist_group(item.nodeid))
 
 
 @pytest.fixture(scope="session")
