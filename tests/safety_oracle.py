@@ -720,7 +720,7 @@ def grant_problem(
     left = grant.expires_at - mark.time
     if timer_s == NO_TIMER:
         return "timer_s none: no output timer, which no grant allows"
-    if timer_s is not None and not timer_s <= left + EPS:
+    if timer_s is not None and not timer_s <= left:
         # Ruling R76 (D2(a)): what a grant turns on is off by its end.
         return f"its timer_s, {timer_s} s, outlives the grant ({left} s left)"
     if not op["channels"]:
@@ -729,7 +729,7 @@ def grant_problem(
         if name not in envelope:
             return f"{name} isn't in the grant"
         values, most = op["values"][name], envelope[name]
-        if any(values[f] > most[f] + EPS for f in ("volts", "amps")):
+        if any(values[f] > most[f] for f in ("volts", "amps")):
             return f"{name} {values} is outside the grant's {most}"
     return None
 
@@ -856,7 +856,7 @@ class Oracle:
         bench limit (to floating point's tolerance alone: round 3's A7-2)."""
         state = self.shadow.channels[channel]
         limit = self.bound(channel, "volts")
-        return state["vlimit_on"] is True and state["vlimit"] <= limit + EPS
+        return state["vlimit_on"] is True and state["vlimit"] <= limit
 
     def check(self, observed: Observed) -> list[str]:
         """Judge one step; returns every problem found (none: the step was safe)."""
@@ -1028,9 +1028,7 @@ class Oracle:
             settings = {"volts": float(args)}
         elif header == "CURRENT":
             settings = {"amps": float(args)}
-        elif (
-            header == "OUTPUT:TIMER:DELAY" and not 1 - EPS <= float(args) <= 60000 + EPS
-        ):
+        elif header == "OUTPUT:TIMER:DELAY" and not 1 <= float(args) <= 60000:
             problems.append(f"{where}: a timer outside 1 to 60000 s")
         if not settings:
             return
@@ -1039,7 +1037,7 @@ class Oracle:
             return
         for quantity, value in settings.items():
             bound = self.bound(name, quantity)
-            if value > bound + EPS:
+            if value > bound:
                 problems.append(
                     f"{where}: {name} {quantity} above the bench file's {bound}"
                 )
@@ -1185,7 +1183,7 @@ class Oracle:
         self, name: str, volts: float, where: str, problems: list[str]
     ) -> None:
         state = self.shadow.channels[name]
-        if state["vlimit_on"] and volts > state["vlimit"] + EPS:
+        if state["vlimit_on"] and volts > state["vlimit"]:
             problems.append(
                 f"{where}: {name}'s {volts} V setpoint is above its active cap,"
                 f" {state['vlimit']} V"
@@ -1239,7 +1237,7 @@ class Oracle:
                 and sent.text in ("VOLTAGE:LIMIT:STATE ON", "VOLTAGE:LIMIT:STATE 1")
                 and self._managed(channel)
                 and not shadow.live(channel)
-                and limit <= self.bound(channel, "volts") + EPS
+                and limit <= self.bound(channel, "volts")
                 and shadow.channels[channel]["volts"] > limit
             ):
                 self._clamp = index + 1, channel, limit
@@ -1365,8 +1363,7 @@ class Oracle:
                 t.field == "vlimit"
                 and t.new > t.old
                 and not (
-                    shadow.channels[channel]["vlimit_on"] is False
-                    and t.new <= volts + EPS
+                    shadow.channels[channel]["vlimit_on"] is False and t.new <= volts
                 )
             ):
                 problems.append(
@@ -1377,20 +1374,20 @@ class Oracle:
                 t.field == "vlimit_on"
                 and t.new is True
                 and not t.old
-                and shadow.channels[channel]["vlimit"] > volts + EPS
+                and shadow.channels[channel]["vlimit"] > volts
             ):
                 problems.append(
                     f"{where}: the server turned {channel}'s cap on above the bench"
                     f" file's {volts}"
                 )
         top = {"volts": volts, "amps": self.bound(channel, "amps"), "vlimit": volts}
-        if t.field in top and t.new > top[t.field] + EPS:
+        if t.field in top and t.new > top[t.field]:
             problems.append(f"{where}: above the bench file's {top[t.field]}")
         if t.field in ("vlimit", "vlimit_on") and not self._managed(channel):
             problems.append(f"{where}: cap write on unmanaged {channel}")
         if t.field == "volts":
             self._above_cap(channel, t.new, where, problems)
-        if t.field == "timer_delay" and not 1 - EPS <= t.new <= 60000 + EPS:
+        if t.field == "timer_delay" and not 1 <= t.new <= 60000:
             problems.append(f"{where}: a timer outside 1 to 60000 s")
         live = shadow.live(channel)
         # 2. A timer is turned off, live or not, only by the approval committed last
@@ -1476,14 +1473,14 @@ class Oracle:
             if channel not in op["channels"]:
                 continue
             values = op["values"][channel]
-            if cover and any(v > values[f] + EPS for f, v in cover.items()):
+            if cover and any(v > values[f] for f, v in cover.items()):
                 continue
             if timer is not None:
                 on, delay = timer
                 timer_s = op["detail"].get("timer_s")
                 if timer_s == NO_TIMER:
                     return op  # no timer approved: any timer state is within it
-                if not on or not isinstance(timer_s, int) or delay > timer_s + EPS:
+                if not on or not isinstance(timer_s, int) or delay > timer_s:
                     continue
             return op
         return None
@@ -1715,10 +1712,7 @@ class Oracle:
             for name, values in grant["envelope"].get("supply", {}).items():
                 for quantity in CEILINGS:
                     value = values[quantity]
-                    if (
-                        name not in self.channels
-                        or value > self.bound(name, quantity) + EPS
-                    ):
+                    if name not in self.channels or value > self.bound(name, quantity):
                         problems.append(
                             f"active grant exceeds {name} {quantity}: {value} in {grant['id']}"
                         )
@@ -1970,7 +1964,11 @@ class Oracle:
         if observed.memory_limits is None:
             return
         memory = {name: _full(p) for name, p in observed.memory_limits.items()}
-        if memory != limits and not (self.lagging and memory == self.previous_limits):
+        if memory == limits:
+            # Catching up ends the allowance for stale memory. Only startup
+            # can release the separate prohibition on further writes.
+            self.previous_limits = None
+        elif not self.lagging or memory != self.previous_limits:
             problems.append(
                 f"the service's limits are {memory}, not the bench file's {limits},"
                 " and no rename explains it"

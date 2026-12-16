@@ -2493,8 +2493,8 @@ def test_7_a_later_lower_keeps_the_excuse_until_an_install():
 
 @pytest.mark.parametrize("names", [CHANNELS, TWO_CHANNELS], ids=["2230", "2220"])
 def test_7_a_managed_cap_above_a_fractional_bound_isnt_installed(names):
-    """Round 3's A7-2: a cap is installed only at most the bench limit, to
-    floating point's tolerance alone. 5.001 V is above a 5.0008 V limit, and a
+    """Round 3's A7-2: a cap is installed only at or below the exact
+    bench limit. 5.001 V is above a 5.0008 V limit, and a
     turn-on's commit, which clears the exceptions, leaves nothing excusing it."""
     step = Transcript(names=names, CH1={"vlimit": 5.001})
     step.oracle.limits["CH1"] = LIMITS["CH1"] | {"volts": 5.0008}

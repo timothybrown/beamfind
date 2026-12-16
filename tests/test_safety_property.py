@@ -190,7 +190,6 @@ from hypothesis.stateful import (
 )
 from mcp import Client
 from safety_oracle import (
-    EPS,
     FROZEN_TEXT,
     NO_LIMIT,
     RATINGS,
@@ -3349,7 +3348,7 @@ class Bench(RuleBasedStateMachine):
         limit (to floating point's tolerance alone: round 3's A7-2)."""
         state = self.sim.channels[name]
         limit, _ = self._limit(name)
-        return state.vlimit_on is True and state.vlimit <= limit + EPS
+        return state.vlimit_on is True and state.vlimit <= limit
 
     # The simplest draws (hypothesis's first) make the write and the Combine.
     @rule(
