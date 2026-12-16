@@ -1689,7 +1689,7 @@ class Bench(RuleBasedStateMachine):
         self.wedges: list[Wedge] = []
         self.call_wire_start = self.snapshot_start = 0
         self.verifying_stop = False
-        # The channels whose latest verdict in this call is off_verdict's.
+        # The channels whose latest verdict written is off_verdict's.
         self.measured_verdicts: set[str] = set()
         self.paired_attempts = {}
         self.quarantine_at_power = False
@@ -2535,7 +2535,6 @@ class Bench(RuleBasedStateMachine):
         self.stop_sends = []
         self.worker_stop = None
         self.verifying_stop = False
-        self.measured_verdicts = set()
         self.call_wire_start = self.snapshot_start = len(self.sim.sent)
         self.paired_attempts = {}
         self.skipped_channels = set()
