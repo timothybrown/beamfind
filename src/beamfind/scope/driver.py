@@ -70,7 +70,7 @@ implements the hooks.
   is still the setup before the lease's first change. The setups go to the
   unit's ``SetupStore`` (``setups``).
 - **The class's own methods** (``attach``, ``supports``, the polls,
-  ``before_write``, the sequence wrapper and the setup tools) are the class's
+  ``before_write``, the sequence wrapper, status and the setup tools) are the class's
   policy: a family doesn't override them.
 """
 
@@ -88,7 +88,7 @@ from types import FunctionType, MappingProxyType
 from typing import ClassVar, Literal, get_args
 
 import anyio
-from pydantic import BaseModel
+from pydantic import BaseModel, field_serializer
 
 from beamfind.catalog.model import Form
 from beamfind.config import UnitConfig
@@ -130,7 +130,7 @@ from beamfind.scope.types import (
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
 from beamfind.transports.usbtmc import StbMode
-from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, SequenceContext
+from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, Health, SequenceContext
 
 log = logging.getLogger(__name__)
 
@@ -144,6 +144,8 @@ ARM_PERMITS: tuple[str, ...] = get_args(ArmPermit)
 # Builder's number: a sequence that reads the setup (SET?: 3.22 s on the bench,
 # its read deadline 15 s) and stores it.
 SETUP_SEQUENCE_S = 30.0
+# Allow for a full set of channel readings on a four-channel model.
+STATUS_SEQUENCE_S = 30.0
 
 
 class Unsupported(Exception):
@@ -446,6 +448,8 @@ _CLASS_LAYER = (
     "setups",
     "sequence_call",
     "in_sequence",
+    "snapshot",
+    "status",
     "setup_snapshot",
     "setup_list",
 )
@@ -1051,7 +1055,112 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """The scope's own outputs, each described, such as a probe compensation
         terminal that is always on. No I/O."""
 
-    # Tools
+    # Status
+
+    def _channels(self, ctx: SequenceContext) -> dict[str, ChannelSettings]:
+        identity = ctx.unit.identity
+        if identity is None:
+            raise ToolError(
+                f"{self.unit.name} hasn't been identified", unit=self.unit.name
+            )
+        row = identity.row
+        assert isinstance(row, ScopeModelRow)
+        return {
+            f"CH{n}": self.channel_get(ctx, f"CH{n}")
+            for n in range(1, row.analog_channels + 1)
+        }
+
+    def _compact(
+        self,
+        channels: dict[str, ChannelSettings],
+        running: bool | None,
+        trigger_state: TriggerState,
+    ) -> dict:
+        # A list of just the channels seen on would lose the difference
+        # between a channel read as off and one we couldn't read.
+        return {
+            "observed_at": self.services.wall(),
+            "running": running,
+            "trigger_state": trigger_state,
+            "enabled_channels": {ch: s.enabled for ch, s in channels.items()},
+        }
+
+    def snapshot(self, ctx: SequenceContext) -> dict:
+        """The worker's start-up reading for bench_status, after connection setup."""
+        return self._compact(
+            self._channels(ctx), self.running(ctx), self.trigger_state(ctx)
+        )
+
+    def _status(self, ctx: SequenceContext) -> ScopeStatus:
+        channels = self._channels(ctx)
+        timebase = self.timebase_get(ctx)
+        trigger = self.trigger_get(ctx)
+        acquisition = self.acquisition_get(ctx)
+        state = self.trigger_state(ctx)
+        # A Single can finish between queries. Both views use the same readings.
+        snap = self._compact(channels, acquisition.running, state)
+        ctx.unit.snapshot = snap
+        ctx.unit.snapshot_at = snap["observed_at"]
+        identity = ctx.unit.identity
+        assert identity is not None
+        return ScopeStatus(
+            model=identity.row.idn_model,
+            firmware=identity.firmware,
+            health=ctx.unit.health,
+            running=acquisition.running,
+            trigger_state=state,
+            channels=channels,
+            timebase=timebase,
+            trigger=trigger,
+            acquisition=acquisition,
+            last_capture_id=None,
+            saved_setup_id=None,
+            outputs=self.outputs_inventory(),
+            notices=list(ctx.unit.notices),
+        )
+
+    @tool(name="status", title="Scope status", effect=Effect.PASSIVE)
+    async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
+        """Read the scope's channels, timebase, trigger and acquisition without
+        changing settings or interrupting a pending arm. Null means unread or
+        inapplicable. An unread trigger state is "unknown". Includes fixed outputs
+        and the latest capture and setup IDs kept for this unit."""
+        result = await self.sequence_call(
+            call,
+            self._status,
+            label="status",
+            deadline_s=STATUS_SEQUENCE_S,
+            writes=False,
+        )
+        unit = self.unit.name
+        # The worker collects errors after _status. A fault there can leave the
+        # readings intact but quarantine the scope, with a note on this result.
+        result.health = call.app.workers[unit].state.health
+        # Keep disk reads off the worker so a slow disk can't delay an arm watch.
+        try:
+            setups = await anyio.to_thread.run_sync(
+                self.setups.list, unit, limiter=call.app.disk_read_limiter
+            )
+            if setups:
+                result.saved_setup_id = setups[0].id
+        except (StoreRefused, OSError) as e:
+            result.notices.append(f"Couldn't list {unit}'s saved setups ({e})")
+        store = call.app.capture_store
+        if store is None:
+            result.notices.append("The capture store is unavailable")
+        else:
+            try:
+                captures = await anyio.to_thread.run_sync(
+                    lambda: store.list(limit=1, unit=unit),
+                    limiter=call.app.capture_read_limiter,
+                )
+                if captures:
+                    result.last_capture_id = captures[0].id
+            except (StoreRefused, OSError) as e:
+                result.notices.append(f"Couldn't list {unit}'s captures ({e})")
+        return result
+
+    # Setup tools
 
     @tool(
         name="setup_snapshot",
@@ -1135,6 +1244,37 @@ def _check_permit(arm_permit: object) -> None:
             f"an arm permit is one of {', '.join(map(repr, ARM_PERMITS))} or None,"
             f" not {arm_permit!r}"
         )
+
+
+class StatusArgs(ToolInput):
+    pass
+
+
+class ScopeStatus(ToolResult):
+    """The scope as read, with the latest records kept for this unit."""
+
+    model: str
+    firmware: str
+    health: Health
+    running: bool | None
+    trigger_state: TriggerState
+    channels: dict[str, ChannelSettings]
+    timebase: Timebase
+    trigger: TriggerSettings
+    acquisition: AcquisitionSettings
+    last_capture_id: str | None
+    saved_setup_id: str | None
+    outputs: list[str]
+    notices: list[str]
+
+    @field_serializer("trigger")
+    def _trigger_fields(self, trigger: TriggerSettings) -> dict:
+        """Omit inapplicable edge fields. On edge, keep unread fields as null."""
+        fields = dataclasses.asdict(trigger)
+        if trigger.type != "edge":
+            for name in ("source", "slope", "level_v"):
+                del fields[name]
+        return fields
 
 
 class SetupSnapshotArgs(ToolInput):

@@ -651,6 +651,8 @@ def test_scope_hooks_are_plain_sync_methods_with_their_signatures(hook, body):
         "setups",
         "sequence_call",
         "in_sequence",
+        "snapshot",
+        "status",
         "setup_snapshot",
         "setup_list",
     ],
@@ -1241,13 +1243,13 @@ async def test_a_scope_that_could_not_attach_takes_no_calls(tmp_path, monkeypatc
     entered: list[str] = []
 
     class WithTool(SimScope):
-        @tool(name="status", title="Status", effect=Effect.PASSIVE)
-        async def status(self, call: CallContext, args: srv.NoArgs) -> srv.Reached:
+        @tool(name="probe", title="Probe", effect=Effect.PASSIVE)
+        async def probe(self, call: CallContext, args: srv.NoArgs) -> srv.Reached:
             """Read the scope's state."""
             entered.append("handler")
             await call.app.workers["scope"].submit(
                 lambda ctx: None,
-                label="scope_status",
+                label="scope_probe",
                 authority=call.authority,
                 writes=False,
                 deadline_s=2.0,
@@ -1267,7 +1269,7 @@ async def test_a_scope_that_could_not_attach_takes_no_calls(tmp_path, monkeypatc
         await srv.settle(app)
         notices = list(app.notices)
         async with srv.connected(app, "2026-07-28", session) as client:
-            refused = await client.call_tool("scope_status", {})
+            refused = await client.call_tool("scope_probe", {})
             safe = await client.call_tool("bench_safe", {})
         # A call that doesn't come through the unit's own tools, such as a direct
         # command, is refused as it reaches the worker; bench_safe's items pass.

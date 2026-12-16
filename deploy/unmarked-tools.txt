@@ -12,6 +12,7 @@ command_search
 command_set
 scope_setup_list
 scope_setup_snapshot
+scope_status
 supply_configure
 supply_output_off
 supply_preview_output_on

@@ -1,0 +1,312 @@
+"""Scope status on the simulated Tek, through the server and its worker."""
+
+from contextlib import asynccontextmanager
+
+import pytest
+import test_server as srv
+from conftest import FakeClock
+from scope.conformance import SERIAL, DeviceTap
+
+from beamfind.app import App
+from beamfind.catalog.scpi import parse, render
+from beamfind.config import BenchConfig
+from beamfind.effects import Effect
+from beamfind.instruments.tek_mso2000 import PROBE_COMP, TekMSO2000Family
+from beamfind.sim.tek_mso2000 import SimMSO2000
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def bench(tmp_path, unit_config):
+    unit = unit_config(
+        name="scope",
+        driver=TekMSO2000Family.model,
+        usb_serial=SERIAL,
+        instrument_serial=SERIAL,
+        limits={},
+        wiring={},
+    )
+
+    @asynccontextmanager
+    async def start(*, rewrite=None, **options):
+        clock = FakeClock()
+        sim = SimMSO2000(serial=SERIAL, clock=clock.monotonic, **options)
+        tap = DeviceTap(sim)
+        tap.rewrite = rewrite
+        app = App(
+            BenchConfig(units={"scope": unit}, state_dir=tmp_path),
+            simulate=True,
+            sims={"scope": tap},
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+            wall=clock.wall,
+            hand_back_poll_s=None,
+        )
+        session = srv.new_session()
+        async with srv.running(app, session):
+            await srv.settle(app)
+            async with srv.connected(app, "2026-07-28", session) as client:
+                yield client, sim, tap, app, clock
+
+    return start
+
+
+async def read(client, tool="scope_status"):
+    result = await client.call_tool(tool, {})
+    assert not result.is_error, srv.text(result)
+    return result.structured_content
+
+
+async def test_status_reads_every_section(bench):
+    async with bench() as (client, sim, _tap, app, _clock):
+        spec = app.registry.get("scope_status")
+        assert spec.effect is Effect.PASSIVE and spec.read_only and not spec.marked
+        assert spec.output_model.__name__ == "ScopeStatus"
+        ch = sim.channels["CH2"]
+        ch.on, ch.scale, ch.offset, ch.coupling = True, 0.25, -0.2, "AC"
+        ch.gain, ch.bandwidth, ch.trigger_level = 0.1, 20e6, 0.125
+        sim.trigger_source, sim.slope = "CH2", "FALL"
+        sim.acq_mode, sim.num_avg, sim.numacq = "AVE", 64, 5
+        status = await read(client)
+        assert status["model"] == "MSO2024B" and status["firmware"] == "v1.56"
+        assert status["health"] == "ok" and status["notices"] == []
+        assert status["running"] is False and status["trigger_state"] == "saved"
+        assert set(status["channels"]) == set(sim.channel_names)
+        assert status["channels"]["CH2"] == {
+            "enabled": True,
+            "volts_per_div": 0.25,
+            "offset_v": -0.2,
+            "coupling": "ac",
+            "probe_ratio": 10.0,
+            "probe_type": "No Probe Detected",
+            "bandwidth_limit": "20mhz",
+        }
+        assert status["timebase"] == {
+            "seconds_per_div": 0.04,
+            "delay_on": True,
+            "delay_s": 0.0,
+            "record_length_actual": 125_000,
+            "record_length_nominal": 100_000,
+        }
+        assert status["trigger"] == {
+            "type": "edge",
+            "mode": "auto",
+            "source": "CH2",
+            "slope": "falling",
+            "level_v": 0.125,
+            "holdoff_s": 20e-9,
+        }
+        assert status["acquisition"] == {
+            "running": False,
+            "mode": "average",
+            "averages": 64,
+            "numacq": 5,
+        }
+        assert status["outputs"] == [PROBE_COMP]
+        assert status["last_capture_id"] is status["saved_setup_id"] is None
+
+
+async def test_two_channel_model_lists_two(bench):
+    async with bench(model="DPO2002B", channels=2) as (client, _sim, tap, _app, _clock):
+        status = await read(client)
+        assert set(status["channels"]) == {"CH1", "CH2"}
+        assert any("DPO2002B" in n for n in status["notices"])
+        assert not any("CH3" in w or "CH4" in w for w in tap.received)
+
+
+async def test_status_sends_only_verified_queries(bench):
+    async with bench() as (client, sim, tap, app, _clock):
+        sim.trigger_source = "CH3"
+        sim.channels["CH3"].on = False
+        start = len(tap.received)
+        await read(client)
+        sent = tap.received[start:]
+        assert sent[0] == "HEADer OFF"
+        assert sent[-2:] == ["*ESR?", "ALLEv?"]
+        assert sent.count("ACQuire:STATE?") == 1
+        assert sent.count("TRIGger:STATE?") == 1
+        for wire in tap.received:
+            if wire == "HEADer OFF":
+                continue
+            parsed = parse(app.catalogs["scope"], wire)
+            assert parsed.kind == "query" and parsed.form.verified_on_bench
+            assert render(parsed.form, parsed.args) == wire
+            assert not wire.upper().startswith(("WFMO", "WAVF"))
+        assert not app.leases.is_held("scope")
+        assert not app.drivers["scope"].setups.list("scope")
+
+
+@pytest.mark.parametrize(
+    "word,kind",
+    [
+        ("VID", "video"),
+        ("PULS", "pulse"),
+        ("LOG", "logic"),
+        ("BUS", "bus"),
+        ("ODD", None),
+    ],
+)
+async def test_non_edge_trigger_reported_as_such(bench, word, kind):
+    async with bench() as (client, sim, tap, _app, _clock):
+        sim.trigger_type, sim.trigger_source = word, "CH1"
+        start = len(tap.received)
+        trigger = (await read(client))["trigger"]
+        assert trigger["type"] == kind and trigger["mode"] == "auto"
+        assert not {"source", "slope", "level_v"}.intersection(trigger)
+        assert not any(":EDGE:" in w or ":LEVel:" in w for w in tap.received[start:])
+
+
+async def test_bench_status_shows_the_compact_snapshot_and_no_outputs(bench):
+    async with bench() as (client, sim, tap, app, clock):
+        start = len(tap.received)
+        [unit] = (await read(client, "bench_status"))["units"]
+        assert len(tap.received) == start
+        assert unit["outputs"] == {}
+        snap = unit["snapshot"]
+        assert snap == {
+            "observed_at": unit["observed_at"],
+            "running": False,
+            "trigger_state": "saved",
+            "enabled_channels": {ch: state.on for ch, state in sim.channels.items()},
+        }
+        clock.sleep(2)
+        sim.channels["CH1"].on = True
+        sim.trigger_mode, sim.trigger_source = "NORM", "CH1"
+        sim.press_single()
+        clock.sleep(3)  # beyond the stale state and the pre-trigger fill
+        assert sim.trigger_state == "READY"
+        worker = app.workers["scope"]
+        worker.schedule_background(
+            "watch", lambda ctx: True, interval_s=60, deadline_s=1
+        )
+        status = await read(client)
+        assert sim.running and sim.stop_after == "SEQ"
+        assert worker.background_scheduled("watch")
+        assert status["running"] is True and status["trigger_state"] == "ready"
+        [after] = (await read(client, "bench_status"))["units"]
+        assert after["observed_at"] > unit["observed_at"]
+        assert after["snapshot"]["running"] is True
+        assert after["snapshot"]["trigger_state"] == "ready"
+        assert after["snapshot"]["enabled_channels"]["CH1"] is True
+
+
+async def test_unread_states_stay_unknown_in_both_snapshots(bench):
+    def rewrite(wire):
+        if wire in {"SELect:CH2?", "ACQuire:STATE?", "TRIGger:STATE?"}:
+            return lambda _: b"OTHER\n"
+
+    async with bench(rewrite=rewrite) as (client, sim, _tap, _app, _clock):
+        for at_start in (True, False):
+            if not at_start:
+                status = await read(client)
+                assert status["channels"]["CH2"]["enabled"] is None
+                assert status["running"] is status["acquisition"]["running"] is None
+                assert status["trigger_state"] == "unknown"
+            [unit] = (await read(client, "bench_status"))["units"]
+            snap = unit["snapshot"]
+            assert snap["enabled_channels"]["CH2"] is None
+            assert snap["enabled_channels"]["CH1"] is sim.channels["CH1"].on
+            assert snap["running"] is None and snap["trigger_state"] == "unknown"
+            assert unit["health"] == "ok"
+
+
+async def test_garbled_settings_are_not_read(bench):
+    async with bench() as (client, sim, tap, _app, _clock):
+
+        def rewrite(wire):
+            if wire not in {"*ESR?", "ALLEv?", "TRIGger:A:TYPe?"}:
+                return lambda _: b"?GARBLED?\n"
+
+        tap.rewrite = rewrite
+        status = await read(client)
+        assert status["health"] == "ok"
+        assert status["running"] is None and status["trigger_state"] == "unknown"
+        for settings in [
+            *status["channels"].values(),
+            status["timebase"],
+            status["acquisition"],
+        ]:
+            assert settings and all(v is None for v in settings.values())
+        assert status["trigger"].pop("type") == "edge"
+        assert all(v is None for v in status["trigger"].values())
+        assert not any(":LEVel:" in w for w in tap.received)
+        sim.trigger_source = "CH1"
+        tap.rewrite = lambda wire: (lambda _: b"BAD\n") if ":LEVel:" in wire else None
+        trigger = (await read(client))["trigger"]
+        assert trigger["source"] == "CH1" and trigger["level_v"] is None
+
+
+async def test_lost_status_reply_ends_io_on_that_connection(bench):
+    async with bench(reauthorize_recovers=False) as (client, sim, tap, _app, _clock):
+        connection = sim.connection
+        sent = []
+
+        def record(wire):
+            if sim.connection == connection:
+                sent.append(wire)
+
+        tap.before = record
+        tap.drop = lambda wire: wire == "CH2:OFFSet?"
+        result = await client.call_tool("scope_status", {})
+        assert result.is_error
+        assert sent[-1] == "CH2:OFFSet?"
+        assert "CH2:OFFSet?" in srv.text(result)
+        assert not any(e.kind in ("clear", "read_stb") for e in sim.log)
+
+
+async def test_status_names_the_latest_records_for_this_unit(bench):
+    async with bench() as (client, sim, _tap, app, clock):
+        await read(client, "scope_setup_snapshot")
+        clock.sleep(1)
+        setup = (await read(client, "scope_setup_snapshot"))["setup"]
+        for unit in ("scope", "scope", "other"):
+            clock.sleep(1)
+            with app.capture_store.stage() as stage:
+                record = stage.publish(
+                    unit=unit,
+                    model=sim.model,
+                    firmware=sim.firmware,
+                    taken_wall=clock.wall(),
+                    session_public_id="session-a",
+                    label="triggered",
+                    bracket=None,
+                    stimulus=None,
+                    numacq=1,
+                    averages=None,
+                    settings={},
+                    notes=[],
+                    warnings=[],
+                )
+            if unit == "scope":
+                latest = record.id
+        status = await read(client)
+        assert status["saved_setup_id"] == setup["id"]
+        assert status["last_capture_id"] == latest
+
+
+async def test_unavailable_stores_leave_the_readings_intact(bench, monkeypatch):
+    async with bench() as (client, sim, _tap, app, _clock):
+
+        def fail(unit):
+            raise OSError("unreadable directory")
+
+        monkeypatch.setattr(app.drivers["scope"].setups, "list", fail)
+        app.capture_store = None
+        status = await read(client)
+        assert status["saved_setup_id"] is status["last_capture_id"] is None
+        assert status["channels"]["CH1"]["enabled"] is sim.channels["CH1"].on
+        assert any("setup" in n for n in status["notices"])
+        assert any("capture" in n for n in status["notices"])
+
+
+@pytest.mark.parametrize("wire", ["*ESR?", "ALLEv?"])
+async def test_status_reports_quarantine_during_error_collection(bench, wire):
+    async with bench(reauthorize_recovers=False) as (client, _sim, tap, _app, _clock):
+        tap.rewrite = lambda text: (lambda _: b"BAD\n") if text == wire else None
+        # Leave the scope quarantined by losing the reset link's identity reply.
+        tap.drop = lambda text: text == "*IDN?"
+        status = await read(client)
+        assert any("error queue" in note for note in status["notes"])
+        [unit] = (await read(client, "bench_status"))["units"]
+        assert status["health"] == unit["health"] == "quarantined"
