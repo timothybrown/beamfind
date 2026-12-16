@@ -233,8 +233,9 @@ SIM_ASSUMPTIONS: list[str] = [
         "Saved channels: preserve extra digits in a learned gain, scale or offset"
         " when the usual reply would lose them. A saved scale has already been"
         " set and clipped, so restore it within the physical limits without"
-        " truncating it again. In a complete learn string, check each offset"
-        " where it appears against its channel's saved scale. If that scale is"
+        " truncating it again. In a complete learn string, its labels aside"
+        " wherever they sit, check each offset where it appears against its"
+        " channel's saved scale. If that scale is"
         " malformed use the current scale at that point. An interrupted restore"
         " clips earlier offsets to the scales actually reached. A later reset or"
         " a failed message discards a pending RUN."
@@ -301,8 +302,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Restore details: the longer silence follows any message with *RST in it,"
         " the shorter one a message without *RST that sets every header of the sim's"
-        " learn string; other messages bring none. Messages during the silence take"
-        " effect at once and their replies come when it ends. A *RST resets the"
+        " learn string but the labels; other messages bring none. Messages during"
+        " the silence take effect at once and their replies come when it ends. A"
+        " *RST resets the"
         " modelled settings to a new sim's, and leaves the run state, the record,"
         " headers, the lock and the events. A restore's settings neither zero the"
         " count nor restart a run; its STATE 1 takes effect once the rest of it has"
@@ -313,11 +315,15 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Labels: CH<x>:LABel takes one double-quoted string (Prog 2-101), a"
-        " doubled quote inside it one quote, and a ? inside it the label's, not a"
-        " query; CH<x>:LABel? reads it back in double quotes. Anything else is 104."
-        " A new sim's labels and a *RST's are empty. The sim's SET? leaves labels"
-        ' out, though the bench\'s carries one per channel (:CH1:LAB ""). Not yet'
-        " settled on the bench: the bench never set a label."
+        " doubled quote inside it one quote, and a ? or ; inside it the label's;"
+        " CH<x>:LABel? reads it back in double quotes. Anything else is 104. A new"
+        " sim's labels are empty, and *RST empties them as it resets the other"
+        " modelled settings. SET? carries each channel's label after the channels'"
+        " scales and before :TRIG:A:MOD, where the bench's header order has them"
+        ' (2026-12-12; it read only empty ones, :CH1:LAB ""). A learn string may'
+        " hold its labels anywhere or not at all: the check of an offset against"
+        " its saved scale and the shorter silence without *RST look past them."
+        " Not yet settled on the bench: the bench never set a label."
     ),
     (
         "Screenshots: SAVe:IMAGe:FILEFormat and HARDCopy:INKSaver read PNG and 1, as"
@@ -813,6 +819,16 @@ def _full_bandwidth(model: str) -> float:
     return BANDWIDTH_BY_DIGIT.get(m[1], 200e6) if m else 200e6
 
 
+def _is_label(unit: Unit) -> bool:
+    """Whether ``unit`` sets a channel's label."""
+    return not unit.query and re.fullmatch(r"CH\d:LABEL", unit.long or "") is not None
+
+
+def _quoted(label: str) -> str:
+    """A label in double quotes, as CH<x>:LABel? and SET? write it."""
+    return '"' + label.replace('"', '""') + '"'
+
+
 def _byte(code: int) -> int:
     """A code as the 8-bit ADC holds it, -128 to 127, as an unsigned byte."""
     return min(127, max(-128, code)) & 0xFF
@@ -1011,10 +1027,11 @@ class SimMSO2000(SimDevice):
         self._took_hung_write = False  # the one write a hang still takes is used
         self._seq = 0
         self._stall_next = False
+        # The labels left out: a learn string may hold them anywhere, or not at all.
         self._learn_order = tuple(
             unit.long
             for unit in parse(self._learn_string())
-            if unit.long is not None and not unit.common
+            if unit.long is not None and not unit.common and not _is_label(unit)
         )
         self._learn_paths = frozenset(self._learn_order)
 
@@ -1652,24 +1669,27 @@ class SimMSO2000(SimDevice):
             self._replies.append(_Reply(b";".join(replies) + b"\n", ready_at, rate))
 
     def _saved_scales(self, units: list[Unit]) -> dict[int, Call]:
-        """Match only contiguous learn strings, with or without their *RST.
-        Pair each offset with its later scale by position. No queries, resets
-        or unrelated writes can intervene or borrow a saved scale.
+        """Match only contiguous learn strings, with or without their *RST, the
+        labels aside wherever they sit. Pair each offset with its later scale by
+        position. No queries, resets or unrelated writes can intervene or borrow
+        a saved scale.
         """
         order = self._learn_order
+        at = [i for i, unit in enumerate(units) if not _is_label(unit)]
+        rest = [units[i] for i in at]
         saved = {}
-        for start, unit in enumerate(units):
+        for start, unit in enumerate(rest):
             if unit.logged != order[0]:
                 continue
-            block = units[start : start + len(order)]
+            block = rest[start : start + len(order)]
             if tuple(u.logged for u in block) != order:
                 continue
             for ch in self.channel_names:
                 i = order.index(f"{ch}:SCALE")
                 unit = block[i]
                 scale = Call(unit.args, unit.suffix, unit.header)
-                saved[start + i] = scale
-                saved[start + order.index(f"{ch}:OFFSET")] = scale
+                saved[at[start + i]] = scale
+                saved[at[start + order.index(f"{ch}:OFFSET")]] = scale
         return saved
 
     def _run_units(
@@ -1915,6 +1935,8 @@ class SimMSO2000(SimDevice):
             ("SCA", lambda s: saved(s.scale)),
         ):
             units += [f":{name}:{node} {value(chans[name])}" for name in names]
+        # After the scales, before the trigger (bench 2026-12-12's header order).
+        units += [f":{name}:LAB {_quoted(chans[name].label)}" for name in names]
         units += [f":TRIG:A:MOD {self.trigger_mode}", f"TYP {self.trigger_type}"]
         units += [
             ("LEV:" if i == 0 else "") + f"{name} {nr3(chans[name].trigger_level)}"
@@ -2153,7 +2175,7 @@ class SimMSO2000(SimDevice):
 
     def _label(self, call: Call) -> str:
         call.none()
-        return '"' + self.channels[call.channel].label.replace('"', '""') + '"'
+        return _quoted(self.channels[call.channel].label)
 
     def _set_gain(self, call: Call) -> None:
         gain = call.number()

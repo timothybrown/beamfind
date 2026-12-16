@@ -440,6 +440,105 @@ def test_the_learn_strings_headers_are_the_bench_scopes():
     assert set(resolve(learn)) <= bench_headers
 
 
+LABELS = [f":CH{n}:LAB" for n in (1, 2, 3, 4)]
+
+
+def test_the_learn_string_carries_the_labels_after_the_scales(scope):
+    # Bench 2026-12-12 (SET?'s headers in order): the four channels' labels come
+    # after the channels' scales and before :TRIG:A:MOD, in double quotes (bench
+    # 2026-12-13: :CH1:LAB ""), a quote inside one doubled as CH<x>:LABel takes it.
+    scope.send('CH1:LAB "Vout 1?";:CH2:LAB "say ""hi"""')
+    learn = scope.ask("SET?")
+    paths = resolve(learn)
+    at = [paths.index(label) for label in LABELS]
+    assert at == list(range(at[0], at[0] + 4))
+    assert paths[at[0] - 1] == ":CH4:SCA" and paths[at[-1] + 1] == ":TRIG:A:MOD"
+    assert ':CH1:LAB "Vout 1?";:CH2:LAB "say ""hi""";:CH3:LAB "";:CH4:LAB "";' in learn
+    assert paths.count(":CH1:LAB") == 1
+
+
+@pytest.mark.skipif(not BENCH.is_dir(), reason="research/bench-results/ is absent")
+def test_the_learn_strings_labels_sit_where_the_bench_scopes_do():
+    # Each label has the same headers of the sim's before it as the bench's has.
+    report = json.loads((BENCH / "scope-bench-2026-12-12.json").read_text())
+    bench = report["experiments"]["learn_string"]["read_stopped"]["headers"]
+    paths = resolve(Scope().ask("SET?"))
+    shared = [path for path in bench if path in set(paths)]
+    for label in LABELS:
+        assert set(shared[: shared.index(label)]) == set(paths[: paths.index(label)])
+
+
+def test_a_labelled_setup_comes_back_with_its_labels(scope):
+    scope.send('CH1:LAB "Vout 1?";:CH3:LAB "a;b"')
+    learn = scope.ask("SET?")
+    scope.send('CH1:LAB "CLK 2?";:CH3:LAB ""')
+    scope.send(learn)
+    scope.port.set_timeout(30000)
+    assert scope.ask("CH1:LAB?") == '"Vout 1?"'
+    assert scope.ask("CH3:LAB?") == '"a;b"'
+
+
+def moved_labels(learn: str, where: str, label: str = "Vout") -> str:
+    """The learn string with labels of its own (CH1's ``label``, the others empty)
+    put ``where``: the bench's place, first after *RST, between the offsets and
+    the positions, last, or nowhere."""
+    units = [u for u in split_units(learn) if not re.match(r":CH\d:LAB ", u)]
+    labels = [f':CH1:LAB "{label}"'] + [f':CH{n}:LAB ""' for n in (2, 3, 4)]
+    at = {
+        "bench": units.index(next(u for u in units if u.startswith(":TRIG:A:MOD"))),
+        "first": 1,
+        "between": units.index(next(u for u in units if u.startswith(":CH1:POS"))),
+        "last": len(units),
+    }
+    if where == "none":
+        return ";".join(units)
+    return ";".join(units[: at[where]] + labels + units[at[where] :])
+
+
+def split_units(learn: str) -> list[str]:
+    """The message's units, a ; inside double quotes kept."""
+    return re.findall(r'(?:[^;"]|"(?:[^"]|"")*")+', learn)
+
+
+WHERE = ["bench", "first", "between", "last", "none"]
+
+
+@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize("offset", [1, 2, 25])
+def test_a_saved_offset_is_checked_against_its_saved_scale_wherever_labels_sit(
+    scope, where, offset
+):
+    # CH2 at 1 V/div takes an offset up to 25 V (Prog 2-102, 2-105), its reset
+    # 2 mV/div only 1 V; the saved scale decides (SIM_ASSUMPTIONS: Saved channels).
+    scope.send(f"CH2:SCA 1;OFFS {offset}")
+    text = moved_labels(scope.ask("SET?"), where)
+    scope.send("*RST")
+    scope.port.set_timeout(30000)
+    scope.events()
+    scope.send(text)
+    ch = scope.sim.channels["CH2"]
+    assert scope.events() == ("0", NO_EVENTS)
+    assert (ch.scale, ch.offset) == (1, offset)
+    assert scope.sim.channels["CH1"].label == ("" if where == "none" else "Vout")
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_a_saved_offset_too_wide_for_its_saved_scale_is_refused_wherever_labels_sit(
+    scope, where
+):
+    # CH1 at 200 mV/div takes an offset of 1 V at most (Prog 2-102, 2-105).
+    scope.send("CH1:SCA 0.2;OFFS 1")
+    learn = scope.ask("SET?")
+    assert ":CH1:OFFS 1.0000;" in learn
+    text = moved_labels(learn.replace(":CH1:OFFS 1.0000;", ":CH1:OFFS 2;"), where)
+    scope.port.set_timeout(30000)
+    scope.events()
+    scope.send(text)
+    code, events = scope.events()
+    assert code != "0" and events.startswith('222,"Data out of range; :CH1:OFFS"')
+    assert scope.sim.channels["CH1"].offset != 2
+
+
 def test_learn_string_with_a_leading_set_is_refused_whole(scope):
     # Bench 2026-12-13 13:06Z: event 100, ESR 32, nothing applied, and the scope
     # answers at once.
@@ -581,6 +680,26 @@ def test_restore_without_the_rst_is_silent_for_8_74_s(scope):
     start = scope.clock.monotonic()
     scope.ask("*IDN?")
     assert scope.clock.monotonic() - start == pytest.approx(8.74, abs=0.02)
+
+
+@pytest.mark.parametrize(
+    ("left_out", "silence"),
+    [(None, 8.74), (r":CH\d:LAB ", 8.74), (":CH1:SCA ", 0.0), (":TRIG:A:MOD ", 0.0)],
+)
+def test_without_the_rst_only_every_header_but_the_labels_brings_the_silence(
+    scope, left_out, silence
+):
+    # SIM_ASSUMPTIONS (Restore details): the shorter silence needs every header of
+    # the sim's learn string; the labels, which a learn string may hold anywhere
+    # or not at all, aren't needed.
+    units = split_units(scope.ask("SET?").removeprefix("*RST;"))
+    if left_out is not None:
+        units = [u for u in units if not re.match(left_out, u)]
+    scope.send(";".join(units))
+    scope.port.set_timeout(30000)
+    start = scope.clock.monotonic()
+    scope.ask("*IDN?")
+    assert scope.clock.monotonic() - start == pytest.approx(silence, abs=0.02)
 
 
 def test_a_restore_sent_unforced_comes_back_running(scope):

@@ -695,6 +695,35 @@ async def test_a_label_holding_a_question_mark_is_restored(bench):
         assert not any(e.kind == "not_modelled" for e in sim.log)
 
 
+async def test_a_labelled_setup_keeps_its_labels_through_a_restore_and_undo(bench):
+    # R1b: a snapshot holds the labels, a restore puts them back and its undo
+    # brings back the ones it replaced.
+    async with bench() as (client, sim, _tap, _app, _clock):
+        sim.turn("CH1:LAB", '"Vout 1?"')
+        target = await snapshot(client)
+        sim.turn("CH1:LAB", '"CLK 2?"')
+        out = await restored(client, target)
+        first = sim.channels["CH1"].label
+        await restored(client, out["replaced"]["id"])
+        assert (first, sim.channels["CH1"].label) == ("Vout 1?", "CLK 2?")
+
+
+@pytest.mark.parametrize("offset", [1, 2, 25])
+async def test_a_labelled_setup_restores_an_offset_its_own_scale_allows(bench, offset):
+    # R1c, through the tool: CH2 at 1 V/div, labelled, with an offset its reset
+    # 2 mV/div wouldn't take beyond 1 V (Prog 2-102, 2-105).
+    async with bench() as (client, sim, _tap, _app, _clock):
+        sim.turn("CH1:LAB", '"Vout"')
+        sim.turn("CH2:SCA", "1")
+        sim.turn("CH2:OFFS", str(offset))
+        target = await snapshot(client)
+        sim.turn("CH2:SCA", "0.002")
+        sim.turn("CH1:LAB", '""')
+        await restored(client, target)
+        ch = sim.channels["CH2"]
+        assert (ch.scale, ch.offset, sim.channels["CH1"].label) == (1, offset, "Vout")
+
+
 # The note on the record on screen (bench 2026-12-13: a restore sent stopped kept
 # the record of a scope stopped before it). Run state before x after:
 #   stopped, stopped:            kept, if there is one (a scope that has
