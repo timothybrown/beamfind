@@ -1447,3 +1447,32 @@ async def test_stray_bytes_cannot_turn_a_bad_read_into_a_setting(
         if wire == "SELect:CH1?":
             with pytest.raises(ToolError, match="whether CH1 is on"):
                 await r.call("channel_on", "CH1")
+
+
+@pytest.mark.parametrize(
+    ("wire", "reply", "field"),
+    [
+        ("CH1:PRObe:GAIN?", b"1E-310", "probe_ratio"),
+        ("CH1:OFFSet?", b"-1E-999", "offset_v"),
+    ],
+)
+async def test_unrepresentable_channel_reading_is_not_read(
+    tmp_path, wire, reply, field
+):
+    async with rig(tmp_path) as r:
+        r.tap.rewrite = lambda text: (lambda _: reply + b"\n") if text == wire else None
+        channel = await r.call("channel_get", "CH1")
+        assert getattr(channel, field) is None
+        assert channel.volts_per_div is not None
+
+
+async def test_sentinel_in_whole_number_form_is_not_a_count(tmp_path):
+    async with rig(tmp_path) as r:
+        r.tap.rewrite = lambda text: (
+            (lambda _: b"991" + b"0" * 35 + b"\n")
+            if text == "HORizontal:RECOrdlength?"
+            else None
+        )
+        timebase = await r.call("timebase_get")
+        assert timebase.record_length_actual is None
+        assert timebase.record_length_nominal is None

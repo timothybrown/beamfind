@@ -308,7 +308,9 @@ def _switch(reply: str) -> bool | None:
 
 def _count(reply: str) -> int | None:
     text = reply.strip(_REPLY_SPACE)
-    return int(text) if _NR1.fullmatch(text) else None
+    if not _NR1.fullmatch(text) or float(text) in SENTINELS:
+        return None
+    return int(text)
 
 
 def _number(reply: str) -> float | None:
@@ -317,7 +319,12 @@ def _number(reply: str) -> float | None:
         value = parse_nr3(reply, SENTINELS)
     except ValueError:
         return None
-    return None if isinstance(value, Sentinel) else value
+    if isinstance(value, Sentinel):
+        return None
+    # A nonzero significand that underflowed isn't a reading of zero.
+    if value == 0 and re.search("[1-9]", reply.upper().partition("E")[0]):
+        return None
+    return value
 
 
 def _positive(value: float | None) -> float | None:
@@ -698,12 +705,13 @@ class TekMSO2000Family(ScopeDriver):
     def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
         n = self._channel(ctx, ch)
         gain = _positive(_number(self._q(ctx, "channel.gain", n)))
+        ratio = None if gain is None else 1.0 / gain
         return ChannelSettings(
             enabled=_switch(self._q(ctx, "select", n)),
             volts_per_div=_positive(_number(self._q(ctx, "channel.scale", n))),
             offset_v=_number(self._q(ctx, "channel.offset", n)),
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
-            probe_ratio=None if gain is None else 1.0 / gain,
+            probe_ratio=ratio if ratio is not None and math.isfinite(ratio) else None,
             probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
             bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),
         )
