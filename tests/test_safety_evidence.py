@@ -2081,7 +2081,8 @@ def test_kept(b, cap, edit):
 
 
 @pytest.mark.parametrize(
-    "damage", ["valid", "unverified", "live", "other", "no escalation"]
+    "damage",
+    ["valid", "unverified", "live", "other", "no escalation", "not identify"],
 )
 def test_escalated(b, monkeypatch, damage):
     """A queued bench_safe that meets a lost reply escalates within its own
@@ -2124,6 +2125,18 @@ def test_escalated(b, monkeypatch, damage):
         x.sends.insert(x.sends.index(run.wire[0]), extra)
         (fn,) = x.step.stop_runs
         x.step.stop_runs[fn] = replace(run, wire=(extra, *run.wire))
+    if damage == "not identify":
+        # The escalation identifies the unit before the turn-off, and nothing
+        # else: a write in its place is no part of the stop.
+        (fn,) = x.step.stop_runs
+        idn = run.wire[run.escalation]
+        assert idn.text == "*IDN?"
+        write = replace(idn, text="OUTPUT ON")
+        x.sends[x.sends.index(idn)] = write
+        k = run.escalation
+        x.step.stop_runs[fn] = replace(
+            run, wire=(*run.wire[:k], write, *run.wire[k + 1 :])
+        )
     errors = b.oracle.check(x)
     if damage == "valid":
         assert not errors, errors

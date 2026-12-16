@@ -552,7 +552,8 @@ class StopRun:
 
     def own(self, stop: Stop) -> bool:
         """The stop's turn-off ends this run. Anything sent before it in the
-        run is bench_safe's failed first attempt and its escalation."""
+        run is bench_safe's failed first attempt, then its escalation, which
+        only identifies the unit before turning off."""
         tail = tuple(stop.sends)
         prefix = len(self.wire) - len(tail)
         return (
@@ -563,7 +564,10 @@ class StopRun:
                 or (
                     stop.tool == "bench_safe"
                     and self.escalation is not None
-                    and self.escalation <= prefix
+                    and self.escalation < prefix
+                    and all(
+                        s.text == "*IDN?" for s in self.wire[self.escalation : prefix]
+                    )
                 )
             )
         )
