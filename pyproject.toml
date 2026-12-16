@@ -47,7 +47,12 @@ beamfind = "beamfind.cli:main"
 beamfind-bridge = "beamfind.bridge:main"
 
 [dependency-groups]
-dev = ["pytest", "hypothesis", "ruff"]
+dev = [
+    "pytest",
+    "hypothesis",
+    "ruff",
+    "pytest-xdist>=3.9.0",
+]
 
 [build-system]
 # 1.27 is the first hatchling with PEP 639 licence metadata (license-files).
