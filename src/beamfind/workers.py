@@ -557,6 +557,7 @@ class SequenceContext:
         self._notes: list[str] = []
         self._outcome: tuple[Status, dict] = ("done", {})
         self._wrote = False  # whether any set form may have reached the instrument
+        self._sent_writes: list[str] | None = None
         # On the worker's wall clock: when the last counted write's send began, the
         # call's stimulus (``finished``), None until one counts; and when the send of
         # the command now being sent began.
@@ -1032,6 +1033,24 @@ class SequenceContext:
         changed."""
         return self._wrote
 
+    @contextmanager
+    def report_writes_on_error(self) -> Iterator[None]:
+        """On failure name the caller's settings sent in this block. Opt in only
+        for short, public commands. A returned send doesn't establish acceptance."""
+        if self._sent_writes is not None:
+            raise RuntimeError("write reporting is already active")
+        self._sent_writes = []
+        try:
+            yield
+        except Exception as error:
+            if self._sent_writes:
+                error.add_note(
+                    "Settings sent before the failure: " + ", ".join(self._sent_writes)
+                )
+            raise
+        finally:
+            self._sent_writes = None
+
     @property
     def cleaning(self) -> bool:
         """Whether a ``cleanup()`` block is open: its writes put things back, so a
@@ -1202,15 +1221,19 @@ class SequenceContext:
         try:
             transport.send(text, deadline)
             self._sends_returned += 1
-        except DeadlineExceeded:
+        except DeadlineExceeded as error:
             self._in_flight = None
-            raise  # nothing was sent, so there's nothing to audit
+            if self._sent_writes is None:
+                raise
+            raise DeadlineExceeded(
+                f"deadline passed before sending {text!r}"
+            ) from error
         except BaseException as e:
             self._note_fault(e)
-            self._count_write(query)  # it may have got there
+            self._count_write(query, text, uncertain=True)
             self._audit(text, None, [_describe(e)])
             raise
-        self._count_write(query)
+        self._count_write(query, text)
         if query is None:
             self._in_flight = None
             self._audit(text, None, [])
@@ -1230,7 +1253,9 @@ class SequenceContext:
         self._audit(text, reply, [])
         return reply
 
-    def _count_write(self, query: Form | None) -> None:
+    def _count_write(
+        self, query: Form | None, text: str, *, uncertain: bool = False
+    ) -> None:
         """A set form counts as the caller's write, unless the worker sent it. The
         last one counted dates the call's stimulus: the moment its send began, for
         every call. An energizing write always counts (``_check_not_framed``), so
@@ -1239,6 +1264,11 @@ class SequenceContext:
         if query is None and not (self._worker_io or self._framing):
             self._wrote = True
             self._write_wall = self._send_wall
+            if self._sent_writes is not None:
+                if uncertain:
+                    self.note(f"Delivery uncertain: {text}")
+                else:
+                    self._sent_writes.append(text)
 
     def _note_fault(self, error: BaseException) -> None:
         """Remember the first lost device and the first ambiguous I/O, and whether
@@ -1260,14 +1290,12 @@ class SequenceContext:
         if now < self.deadline:
             return self.deadline
         if not self._cleaning:
-            raise DeadlineExceeded(
-                f"the deadline passed before {text!r}; nothing was sent"
-            )
+            raise DeadlineExceeded(f"the deadline passed before sending {text!r}")
         if self._window is None:
             self._window = now + CLEANUP_S
         if now >= self._window:
             raise DeadlineExceeded(
-                f"the clean-up window passed before {text!r}; nothing was sent"
+                f"the clean-up window passed before sending {text!r}"
             )
         return self._window
 

@@ -2531,3 +2531,33 @@ async def test_after_a_failed_request_read_nothing_more_is_sent(make_bench, tran
     assert "value" not in seen and seen["poisoned"] is True
     assert "needs recovery after ambiguous I/O" in seen["send"]
     assert device.received == [b"HARDCOPY START\n"]
+
+
+@pytest.mark.parametrize("failure", ["refused", "late", "ambiguous"])
+async def test_report_only_the_settings_sent_before_failure(make_bench, failure):
+    clock = FakeClock()
+    bench = make_bench(clock=clock)
+    if failure == "ambiguous":
+        bench.transport.fail_next(
+            "VOLTAGE 5", AmbiguousIO("write", "VOLTAGE 5", "EPIPE")
+        )
+
+    def fn(ctx):
+        with ctx.report_writes_on_error():
+            with ctx.framing():
+                ctx.send("source.voltage", {"volts": 1})
+            ctx.send("source.voltage", {"volts": 2})
+            ctx.direct(parse(bench.catalog, "VOLT 3"))
+            if failure == "late":
+                clock.now += 31
+            if failure == "refused":
+                raise ToolError("refused")
+            ctx.send("source.voltage", {"volts": 5})
+
+    error = {"refused": ToolError, "late": DeadlineExceeded, "ambiguous": AmbiguousIO}
+    with pytest.raises(error[failure]) as caught:
+        await bench.run(fn, deadline_s=30)
+    assert "nothing was sent" not in str(caught.value)
+    notes = caught.value.__notes__
+    assert "Settings sent before the failure: VOLTAGE 2, VOLTAGE 3" in notes
+    assert ("Delivery uncertain: VOLTAGE 5" in notes) == (failure == "ambiguous")
