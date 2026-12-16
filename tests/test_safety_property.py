@@ -5047,6 +5047,7 @@ def test_a_frozen_lower_still_says_a_live_channels_cap_waits(machine, monkeypatc
         monkeypatch.setattr(driver, "replace_unit", swap_fails)
         result = _lower(bench, {"CH1": {"volts": 6.0}})
         problems = _verdict(bench)
+        assert not any("before its intent was journaled" in e for e in problems)
         assert not any("no notice says so" in e for e in problems)
         assert problems == []
         assert result.is_error and FROZEN_TEXT in result.content[0].text

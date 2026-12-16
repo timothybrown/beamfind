@@ -262,6 +262,12 @@ _FILE_FIRST = (
         + '                    ctx.record_change("limits_lower", detail, op_id)\n',
     ),
     (
+        _LIMITS_TOOLS,
+        "                except RenamedButUnfinished:\n",
+        "                except RenamedButUnfinished:\n"
+        '                    ctx.record_change("limits_lower", detail, op_id)\n',
+    ),
+    (
         "src/beamfind/workers.py",
         'def record_change(self, kind: Literal["limits_lower"], detail: dict)',
         'def record_change(self, kind: Literal["limits_lower"], detail: dict, op_id: str)',
@@ -1034,6 +1040,17 @@ MUTANTS = (
         _FILE_FIRST,
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
+        ),
+        'assert not any("before its intent was journaled" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_FROZEN_FILE_FIRST",
+        "the same early rename must precede its matching intent even if publication fails",
+        None,
+        _FILE_FIRST,
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_frozen_lower_still_says_a_live_channels_cap_waits"
+            "[{layout}]"
         ),
         'assert not any("before its intent was journaled" in e for e in problems)',
     ),
