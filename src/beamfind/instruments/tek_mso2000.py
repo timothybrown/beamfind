@@ -97,7 +97,12 @@ from beamfind.scope.types import (
 )
 from beamfind.scope.waveform import Waveform, signed_rails, validity
 from beamfind.sim.tek_mso2000 import simulator as _simulator
-from beamfind.transports.base import AmbiguousIO, ContractViolation, ReplyKind
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    ReplyKind,
+    TransportError,
+)
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import Health, SequenceContext
 
@@ -830,11 +835,15 @@ class TekMSO2000Family(ScopeDriver):
         return self.channel_get(ctx, ch)
 
     def require_probe_ratio(self, ctx: SequenceContext, ch: str) -> None:
-        probe = self._probe_type(ctx, ch)
+        unread = f"couldn't read {ch}'s probe type, so its probe ratio wasn't set"
+        try:
+            probe = self._probe_type(ctx, ch)
+        except TransportError as error:
+            error.add_note(unread)
+            raise
         if probe is None:
             raise ToolError(
-                f"couldn't read {ch}'s probe type, so its probe ratio wasn't set. "
-                f"{unchanged(ctx)}",
+                f"{unread}. {unchanged(ctx)}",
                 unit=self.unit.name,
                 command=f"{ch}:PRObe:ID:TYPE?",
             )
@@ -916,6 +925,18 @@ class TekMSO2000Family(ScopeDriver):
             return text
         return None
 
+    def level_channel(self, ctx: SequenceContext) -> str:
+        # Even under a panel trigger such as video, the stored edge source
+        # decides which level to set when switching back to edge.
+        source = self._source(ctx, ctx.query("trigger.source"))
+        if source is None or not source.startswith("CH"):
+            raise ToolError(
+                f"the trigger level needs a channel source. The source is"
+                f" {source or 'not read'}",
+                unit=self.unit.name,
+            )
+        return source
+
     def trigger_get(self, ctx: SequenceContext) -> TriggerSettings:
         """The trigger as read. The source, slope and level are the edge trigger's
         (``TRIGger:A:EDGE``, Prog 2-314): the scope keeps them under any other
@@ -986,17 +1007,12 @@ class TekMSO2000Family(ScopeDriver):
                 )
         level_channel = None
         if change.level_v is not None:
-            if source is None:
-                source_now = self._source(ctx, ctx.query("trigger.source"))
-            else:
-                source_now = source
-            if source_now is None or not source_now.startswith("CH"):
+            if source == "line":
                 raise ToolError(
-                    f"the trigger level is set for a channel source; the source is"
-                    f" {source_now or 'not read'}",
+                    "a trigger level needs a channel source. The source is line",
                     unit=unit,
                 )
-            level_channel = int(source_now[2:])
+            level_channel = int((source or self.level_channel(ctx))[2:])
         if change.type is not None:
             ctx.send("trigger.type", {"type": _SET_TRIGGER_TYPE[change.type]})
         if change.mode is not None:

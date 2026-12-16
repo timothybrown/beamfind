@@ -70,7 +70,7 @@ implements the hooks.
   is still the setup before the lease's first change. The setups go to the
   unit's ``SetupStore`` (``setups``).
 - **The class's own methods** (``attach``, ``supports``, the polls,
-  ``before_write``, the sequence wrapper, status and the setup tools) are the class's
+  ``before_write``, the sequence wrapper, status, configure and the setup tools) are the class's
   policy: a family doesn't override them.
 """
 
@@ -106,6 +106,12 @@ from beamfind.instruments.base import (
 )
 from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
+from beamfind.scope.configure import (
+    ConfigureIn,
+    ConfigureOut,
+    apply_changes,
+    check_request,
+)
 from beamfind.scope.setups import (
     SetupReason,
     SetupRecord,
@@ -410,6 +416,8 @@ _SCOPE_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "channel_get": (("ctx", "ch"), ()),
     "channel_set": (("ctx", "ch", "change"), ()),
     "probe_ratio_settable": (("ctx", "ch"), ()),
+    "require_probe_ratio": (("ctx", "ch"), ()),
+    "level_channel": (("ctx",), ()),
     "timebase_get": (("ctx",), ()),
     "timebase_set": (("ctx", "change"), ()),
     "trigger_get": (("ctx",), ()),
@@ -451,6 +459,7 @@ _CLASS_LAYER = (
     "in_sequence",
     "snapshot",
     "status",
+    "configure",
     "setup_snapshot",
     "setup_list",
 )
@@ -656,15 +665,25 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         deadline_s: float,
         writes: bool,
         arm_permit: ArmPermit | None = None,
+        before_framing: Callable[[SequenceContext], None] | None = None,
     ) -> T:
         """Run ``fn`` as one sequence on the unit's worker, as every scope tool
         does: ``in_sequence`` on the worker's thread, labelled ``<unit>_<label>``,
         with the call's authority. ``writes`` claims the unit's lease as the
-        worker admits it and frames the body as a write sequence."""
+        worker admits it and frames the body as a write sequence. An optional
+        ``before_framing`` checks the identified model without I/O."""
         _check_permit(arm_permit)
         worker = call.app.workers[self.unit.name]
+
+        def sequence(ctx: SequenceContext) -> T:
+            if before_framing is not None:
+                # A local validation failure sends nothing, including error reads.
+                ctx.skip_error_collection()
+                before_framing(ctx)
+            return self.in_sequence(ctx, fn, writes=writes, arm_permit=arm_permit)
+
         return await worker.submit(
-            lambda ctx: self.in_sequence(ctx, fn, writes=writes, arm_permit=arm_permit),
+            sequence,
             label=f"{self.unit.name}_{label}",
             authority=call.authority,
             writes=writes,
@@ -924,6 +943,22 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def probe_ratio_settable(self, ctx: SequenceContext, ch: str) -> bool:
         """Whether ``ch``'s probe ratio may be set: False where the probe sets its
         own."""
+
+    def require_probe_ratio(self, ctx: SequenceContext, ch: str) -> None:
+        """Refuse a manual ratio. Families with probe identification name the
+        type from the same query that decides the refusal."""
+        if not self.probe_ratio_settable(ctx, ch):
+            raise ToolError(f"{ch}'s probe ratio can't be set", unit=self.unit.name)
+
+    def level_channel(self, ctx: SequenceContext) -> str:
+        """The channel whose level a change without a source would set."""
+        source = self.trigger_get(ctx).source
+        if source is None or not source.startswith("CH"):
+            raise ToolError(
+                f"a trigger level needs a channel source. The source is {source or 'not read'}",
+                unit=self.unit.name,
+            )
+        return source
 
     # Timebase
 
@@ -1199,6 +1234,51 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             notices.append(f"Setup {setup_id} isn't an automatic save for {unit}")
             return None
         return setup_id if leases.live_setup_id(unit) == setup_id else None
+
+    @tool(name="configure", title="Configure the scope", effect=Effect.CONFIGURE)
+    async def configure(self, call: CallContext, args: ConfigureIn) -> ConfigureOut:
+        """Set any subset of channels, timebase, edge trigger and acquisition,
+        then optionally run continuously (true) or stop (false). Any trigger
+        field selects edge. A level needs a channel source. Probe ratio is
+        attenuation (10 for a 10× probe). The first change in a lease saves the
+        setup. Compare requested with accepted, the read-back or "not read".
+        Run reports acquisition state, stop_after the continuous mode setting.
+        Use <unit>_status for trigger state and its limitations."""
+        worker = call.app.workers[self.unit.name]
+        identity = worker.state.identity
+        check_request(self, args, None if identity is None else identity.row)
+        if args.empty():
+            return ConfigureOut()
+
+        def change(ctx: SequenceContext) -> ConfigureOut:
+            with ctx.report_writes_on_error():
+                return apply_changes(self, ctx, args)
+
+        def check_model(ctx: SequenceContext) -> None:
+            # Identification may have changed while the request waited.
+            current = ctx.unit.identity
+            if current is None:
+                raise ToolError(
+                    f"{self.unit.name} hasn't been identified", unit=self.unit.name
+                )
+            if current is not identity:
+                check_request(self, args, current.row)
+
+        result = await self.sequence_call(
+            call,
+            change,
+            label="configure",
+            deadline_s=SETUP_SEQUENCE_S + STATUS_SEQUENCE_S,
+            writes=True,
+            before_framing=check_model,
+        )
+        # A recovery during error collection can change what is now running.
+        if not worker.state.connected or worker.state.generation != result._generation:
+            result.notes.append(
+                "These settings were read before the connection changed. Check"
+                f" {self.unit.name}_status for the current settings."
+            )
+        return result
 
     # Setup tools
 

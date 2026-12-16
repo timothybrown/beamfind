@@ -1,0 +1,283 @@
+"""Scope configuration requests, checks and read-backs (Design 5.2)."""
+
+import dataclasses
+import math
+from typing import TYPE_CHECKING, Annotated, Literal
+
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    StrictBool,
+    StrictInt,
+    field_validator,
+)
+
+from beamfind.catalog.scpi import quantize_nr3
+from beamfind.instruments.base import ToolError, ToolInput, ToolResult
+from beamfind.scope.types import (
+    AcquisitionChange,
+    ChannelChange,
+    TimebaseChange,
+    TriggerChange,
+)
+
+if TYPE_CHECKING:
+    from beamfind.scope.driver import ScopeDriver, ScopeModelRow
+    from beamfind.workers import SequenceContext
+
+Channel = Literal["CH1", "CH2", "CH3", "CH4"]
+Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
+LENGTHS = {"100k": 100_000, "1m": 1_000_000}
+LABELS = {points: label for label, points in LENGTHS.items()}
+
+
+class ChannelIn(ToolInput):
+    enabled: StrictBool | None = None
+    volts_per_div: Number | None = Field(None, gt=0)
+    offset_v: Number | None = None
+    coupling: Literal["ac", "dc", "gnd"] | None = None
+    probe_ratio: Number | None = Field(None, gt=0)
+    bandwidth_limit: Literal["20mhz", "full"] | None = None
+
+
+class TimebaseIn(ToolInput):
+    seconds_per_div: Number | None = None
+    delay_s: Number | None = None
+    record_length: Literal["100k", "1m"] | None = None
+
+
+class TriggerIn(ToolInput):
+    source: Channel | Literal["line"] | None = None
+    level_v: Number | None = None
+    slope: Literal["rising", "falling"] | None = None
+    mode: Literal["auto", "normal"] | None = None
+    # Prog 2-315.
+    holdoff_s: Number | None = Field(None, ge=20e-9, le=8)
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def _refuse_aux(cls, value: object) -> object:
+        if isinstance(value, str) and value.lower() == "aux":
+            raise ValueError(
+                "no bench scope has an AUX input, so its level query can't be verified"
+            )
+        return value
+
+
+class AcquisitionIn(ToolInput):
+    mode: Literal["sample", "average"] | None = None
+    averages: StrictInt | None = None
+
+
+class ConfigureIn(ToolInput):
+    channels: dict[Channel, ChannelIn] = Field(default_factory=dict)
+    timebase: TimebaseIn = TimebaseIn()
+    trigger: TriggerIn = TriggerIn()
+    acquisition: AcquisitionIn = AcquisitionIn()
+    run: StrictBool | None = None
+
+    def empty(self) -> bool:
+        sections = (
+            *self.channels.values(),
+            self.timebase,
+            self.trigger,
+            self.acquisition,
+        )
+        return self.run is None and not any(
+            s.model_dump(exclude_none=True) for s in sections
+        )
+
+
+class Setting(BaseModel):
+    requested: bool | int | float | str
+    accepted: bool | int | float | str
+
+
+class ConfigureOut(ToolResult):
+    _generation: int = PrivateAttr()
+    channels: dict[str, dict[str, Setting]] = Field(default_factory=dict)
+    timebase: dict[str, Setting] = Field(default_factory=dict)
+    trigger: dict[str, Setting] = Field(default_factory=dict)
+    acquisition: dict[str, Setting] = Field(default_factory=dict)
+    run: Setting | None = None
+    stop_after: Setting | None = None
+
+
+def _setting(requested, read) -> Setting:
+    return Setting(requested=requested, accepted="not read" if read is None else read)
+
+
+def _settings(asked: dict, read) -> dict[str, Setting]:
+    return {name: _setting(value, getattr(read, name)) for name, value in asked.items()}
+
+
+def _offset(
+    driver: ScopeDriver, ch: str, volts: float, scale: float | None, ratio: float | None
+) -> None:
+    """Both the divisions and the offset are at the tip. With only a ratio
+    we can still reject offsets beyond every band (Tek Prog 2-102)."""
+    unit = driver.unit.name
+    ranges = driver.capabilities.offset_ranges
+    if ratio is None:
+        raise ToolError(
+            f"couldn't read {ch}'s probe ratio to check its offset", unit=unit
+        )
+    if scale is None:
+        raise ToolError(f"couldn't read {ch}'s scale to check its offset", unit=unit)
+    for top, limit in ranges:
+        if scale <= top * ratio:
+            if abs(volts) > limit * ratio:
+                raise ToolError(
+                    f"{ch}'s offset {volts} V exceeds ±{limit * ratio} V at"
+                    f" {scale} V/div with a {ratio}× probe",
+                    unit=unit,
+                )
+            return
+    raise ToolError(
+        f"no offset range for {ch} at {scale} V/div and {ratio}×", unit=unit
+    )
+
+
+def check_request(
+    driver: ScopeDriver, args: ConfigureIn, row: ScopeModelRow | None
+) -> None:
+    """All checks that need no live readings, including later sections."""
+    caps = driver.capabilities
+    unit = driver.unit.name
+    trigger = args.trigger
+    if row is not None:
+        names = list(args.channels)
+        if trigger.source and trigger.source != "line":
+            names.append(trigger.source)
+        for ch in names:
+            if int(ch[2:]) > row.analog_channels:
+                raise ToolError(
+                    f"can't use {ch} on {row.idn_model} because this model has"
+                    f" {row.analog_channels} channels",
+                    unit=unit,
+                )
+        low, high = row.seconds_per_div
+        scale = args.timebase.seconds_per_div
+        if scale is not None and not low <= scale <= high:
+            raise ToolError(
+                f"seconds_per_div must be between {low} and {high} on {row.idn_model}",
+                unit=unit,
+            )
+        length = args.timebase.record_length
+        if length and LENGTHS[length] not in row.record_lengths:
+            raise ToolError(f"{row.idn_model} has no {length} record length", unit=unit)
+    if trigger.source == "line" and trigger.level_v is not None:
+        raise ToolError(
+            "a trigger level needs a channel source. The source is line", unit=unit
+        )
+    count = args.acquisition.averages
+    if count is not None and count not in caps.average_counts:
+        choices = ", ".join(map(str, caps.average_counts))
+        raise ToolError(f"averages must be one of {choices}", unit=unit)
+    for ch, change in args.channels.items():
+        bw = change.bandwidth_limit
+        if bw is not None and bw not in caps.bw_limits:
+            raise ToolError(
+                f"{ch}'s bandwidth limit must be one of {', '.join(caps.bw_limits)}",
+                unit=unit,
+            )
+        ratio = change.probe_ratio
+        if ratio is None:
+            continue
+        if caps.probe_convention == "gain" and not math.isfinite(
+            quantize_nr3(1 / ratio)
+        ):
+            raise ToolError(
+                f"{ch}'s probe ratio is too small to send as a gain", unit=unit
+            )
+        offset = change.offset_v
+        if offset is not None:
+            if change.volts_per_div is not None:
+                _offset(driver, ch, offset, change.volts_per_div, ratio)
+            elif abs(offset) > max(limit for _, limit in caps.offset_ranges) * ratio:
+                raise ToolError(
+                    f"{ch}'s offset exceeds every range for a {ratio}× probe", unit=unit
+                )
+
+
+def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) -> None:
+    """Check every dependency before writing even the first channel."""
+    for ch, change in args.channels.items():
+        ratio, scale = change.probe_ratio, change.volts_per_div
+        if ratio is not None:
+            driver.require_probe_ratio(ctx, ch)
+        if change.offset_v is not None and (ratio is None or scale is None):
+            current = driver.channel_get(ctx, ch)
+            _offset(
+                driver,
+                ch,
+                change.offset_v,
+                scale or current.volts_per_div,
+                ratio or current.probe_ratio,
+            )
+    if args.trigger.level_v is not None and args.trigger.source is None:
+        driver.level_channel(ctx)
+
+
+def apply_changes(
+    driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn
+) -> ConfigureOut:
+    _check_live(driver, ctx, args)
+    result = ConfigureOut()
+    result._generation = ctx.unit.generation
+    for ch, channel in args.channels.items():
+        asked = channel.model_dump(exclude_none=True)
+        if not asked:
+            continue
+        change = ChannelChange(**asked)
+        if change.offset_v is not None and (
+            change.volts_per_div is not None or change.probe_ratio is not None
+        ):
+            # Rounding alone can put the offset in a different band. Check the
+            # accepted basis before sending the offset (Prog 2-102, 2-109).
+            basis = ChannelChange(
+                volts_per_div=change.volts_per_div, probe_ratio=change.probe_ratio
+            )
+            read = driver.channel_set(ctx, ch, basis)
+            _offset(driver, ch, change.offset_v, read.volts_per_div, read.probe_ratio)
+            change = dataclasses.replace(change, volts_per_div=None, probe_ratio=None)
+        result.channels[ch] = _settings(asked, driver.channel_set(ctx, ch, change))
+
+    if timebase := args.timebase.model_dump(exclude_none=True):
+        length = timebase.pop("record_length", None)
+        read = driver.timebase_set(
+            ctx, TimebaseChange(**timebase, record_length_nominal=LENGTHS.get(length))
+        )
+        result.timebase = _settings(timebase, read)
+        if length is not None:
+            nominal = read.record_length_nominal
+            result.timebase["record_length"] = _setting(
+                length, LABELS.get(nominal, nominal)
+            )
+        if "delay_s" in timebase and read.delay_on is not True:
+            mode = "off" if read.delay_on is False else "not read"
+            result.notes.append(f"Delay mode was {mode} on read-back.")
+
+    if trigger := args.trigger.model_dump(exclude_none=True):
+        trigger["type"] = "edge"
+        result.trigger = _settings(
+            trigger, driver.trigger_set(ctx, TriggerChange(**trigger))
+        )
+
+    if acquisition := args.acquisition.model_dump(exclude_none=True):
+        result.acquisition = _settings(
+            acquisition, driver.acquisition_set(ctx, AcquisitionChange(**acquisition))
+        )
+
+    if args.run is not None:
+        if args.run:
+            driver.run(ctx)
+            after = driver.stop_after(ctx)
+            result.stop_after = _setting("runstop", after)
+            if after != "runstop":
+                result.notes.append("The scope didn't confirm continuous mode.")
+        else:
+            driver.stop(ctx)
+        result.run = _setting(args.run, driver.running(ctx))
+    return result

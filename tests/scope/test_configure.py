@@ -1,0 +1,394 @@
+"""Configure through MCP, with faults injected at the simulated scope."""
+
+import errno
+
+import pytest
+import test_server as srv
+from scope.bench import read, scope_bench  # noqa: F401 - bench fixture
+
+from beamfind.effects import Effect
+
+pytestmark = pytest.mark.anyio
+
+
+async def configure(client, **args):
+    result = await client.call_tool("scope_configure", args)
+    assert not result.is_error, srv.text(result)
+    return result.structured_content
+
+
+async def refused(client, **args):
+    result = await client.call_tool("scope_configure", args)
+    assert result.is_error and "unknown tool" not in srv.text(result)
+    return srv.text(result)
+
+
+def settings(sent):
+    return [wire for wire in sent if "?" not in wire and wire != "HEADer OFF"]
+
+
+CHANNEL = {
+    "enabled": True,
+    "volts_per_div": 0.1234,
+    "offset_v": -0.1,
+    "coupling": "ac",
+    "probe_ratio": 10,
+    "bandwidth_limit": "20mhz",
+}
+TIMEBASE = {"seconds_per_div": 0.001, "delay_s": -0.01, "record_length": "1m"}
+TRIGGER = {
+    "source": "CH1",
+    "level_v": 0.25,
+    "slope": "falling",
+    "mode": "normal",
+    "holdoff_s": 1e-6,
+}
+ACQUISITION = {"mode": "average", "averages": 32}
+
+
+async def test_configure_round_trip_reports_requested_and_accepted(bench):
+    async with bench() as (client, sim, tap, app, _):
+        spec = app.registry.get("scope_configure")
+        assert (
+            spec.effect is Effect.CONFIGURE and not spec.read_only and not spec.marked
+        )
+        assert spec.input_model.__name__ == "ConfigureIn"
+        assert spec.output_model.__name__ == "ConfigureOut"
+        tap.received.clear()
+        result = await configure(
+            client,
+            channels={"CH1": CHANNEL},
+            timebase=TIMEBASE,
+            trigger=TRIGGER,
+            acquisition=ACQUISITION,
+            run=True,
+        )
+        for asked, got in [
+            (CHANNEL, result["channels"]["CH1"]),
+            (TIMEBASE, result["timebase"]),
+            (TRIGGER | {"type": "edge"}, result["trigger"]),
+            (ACQUISITION, result["acquisition"]),
+        ]:
+            for key, value in asked.items():
+                assert got[key] == {
+                    "requested": value,
+                    "accepted": 0.123 if key == "volts_per_div" else value,
+                }
+        assert sim.running and result["run"] == {"requested": True, "accepted": True}
+        assert tap.received[0] == "HEADer OFF"
+        assert tap.received[-2:] == ["*ESR?", "ALLEv?"]
+        writes = settings(tap.received)
+        assert [w.split(":")[0] for w in writes] == (
+            ["CH1"] * 5
+            + ["SELect"]
+            + ["HORizontal"] * 3
+            + ["TRIGger"] * 6
+            + ["ACQuire"] * 4
+        )
+        assert writes[-2:] == ["ACQuire:STOPAfter RUNSTOP", "ACQuire:STATE RUN"]
+        [unit] = (await read(client, "bench_status"))["units"]
+        assert unit["snapshot"] is unit["observed_at"] is None
+
+
+@pytest.mark.parametrize(
+    "args", [{"channels": {"CH3": {"enabled": True}}}, {"trigger": {"source": "CH4"}}]
+)
+async def test_channel_beyond_model_refused_before_io(bench, args):
+    async with bench(model="DPO2002B", channels=2) as (client, _, tap, *_rest):
+        tap.received.clear()
+        assert "this model has 2 channels" in await refused(client, **args)
+        assert not tap.received
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"timebase": {"seconds_per_div": 1e-9}},
+        {"timebase": {"seconds_per_div": 101}},
+        {"trigger": {"holdoff_s": 19e-9}},
+        {"trigger": {"holdoff_s": 8.1}},
+        {"trigger": {"source": "line", "level_v": 0.1}},
+        {"channels": {"CH2": {"probe_ratio": 1e-320}}},
+        {"channels": {"CH2": {"probe_ratio": 10, "offset_v": 251}}},
+        {
+            "channels": {
+                "CH2": {"volts_per_div": 2, "probe_ratio": 10, "offset_v": 10.1}
+            }
+        },
+    ],
+)
+async def test_static_limits_precede_all_io(bench, args):
+    async with bench() as (client, _, tap, *_rest):
+        tap.received.clear()
+        args.setdefault("channels", {})["CH1"] = {"probe_ratio": 1}
+        await refused(client, **args)
+        assert not tap.received
+
+
+async def test_offset_range_by_scale_and_ratio(bench):
+    async with bench() as (client, sim, tap, app, _):
+        sim.channels["CH1"].gain = 0.1
+        sim.channels["CH1"].scale = 2
+        text = await refused(client, channels={"CH1": {"offset_v": -11}})
+        assert "offset" in text and "10" in text
+        assert not settings(tap.received) and not app.leases.is_held("scope")
+        for scale, offset in [(2, -10), (2.5, 250)]:
+            result = await configure(
+                client, channels={"CH1": {"volts_per_div": scale, "offset_v": offset}}
+            )
+            assert result["channels"]["CH1"]["offset_v"]["accepted"] == offset
+
+
+@pytest.mark.parametrize("wire", ["CH2:PRObe:GAIN?", "CH2:SCAle?"])
+async def test_missing_offset_basis_stops_all_changes(bench, wire):
+    async with bench() as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (lambda _: b"garbled\n") if w == wire else None
+        text = await refused(
+            client, channels={"CH1": {"enabled": True}, "CH2": {"offset_v": 2}}
+        )
+        assert "CH2" in text and "offset" in text
+        assert not settings(tap.received) and "SET?" not in tap.received
+
+
+@pytest.mark.parametrize("bad", [False, True])
+async def test_probe_ratio_refused_for_a_probe_that_sets_its_own(bench, bad):
+    async with bench() as (client, sim, tap, *_rest):
+        sim.channels["CH2"].probe_type = "TPP0101"
+        if bad:
+            tap.rewrite = lambda w: (
+                (lambda _: b"garbled\n") if w == "CH2:PRObe:ID:TYPE?" else None
+            )
+        text = await refused(
+            client, channels={"CH1": {"enabled": True}, "CH2": {"probe_ratio": 10}}
+        )
+        if bad:
+            assert (
+                "couldn't read" in text
+                and "probe type" in text
+                and "sets its own" not in text
+            )
+        else:
+            assert "TPP0101" in text and "sets its own" in text
+        assert not settings(tap.received) and "SET?" not in tap.received
+
+
+@pytest.mark.parametrize("field,value", TRIGGER.items())
+async def test_trigger_field_sets_edge(bench, field, value):
+    async with bench() as (client, sim, tap, *_rest):
+        sim.trigger_type, sim.trigger_source = "VID", "CH1"
+        result = await configure(client, trigger={field: value})
+        assert settings(tap.received)[0] == "TRIGger:A:TYPe EDGE"
+        assert result["trigger"]["type"]["accepted"] == "edge"
+        assert result["trigger"][field]["accepted"] == value
+
+
+@pytest.mark.parametrize("source", [b"LINE", b"UNKNOWN"])
+async def test_level_needs_a_readable_channel_before_any_setting(bench, source):
+    async with bench() as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (
+            (lambda _: source + b"\n") if w == "TRIGger:A:EDGE:SOUrce?" else None
+        )
+        text = await refused(client, timebase=TIMEBASE, trigger={"level_v": 1})
+        assert (
+            "source" in text and ("line" if source == b"LINE" else "not read") in text
+        )
+        assert not settings(tap.received)
+
+
+async def test_averages_must_be_power_of_two(bench):
+    async with bench() as (client, _, tap, *_rest):
+        tap.received.clear()
+        for count in [1, 3, 513]:
+            text = await refused(
+                client, channels={"CH1": CHANNEL}, acquisition={"averages": count}
+            )
+            assert "2, 4, 8" in text and "512" in text
+        assert not tap.received
+
+
+async def test_aux_source_refused_with_the_reason(bench):
+    async with bench() as (client, _, tap, *_rest):
+        tap.received.clear()
+        for name in ["aux", "AUX"]:
+            text = await refused(client, trigger={"source": name})
+            assert "no bench scope has an AUX input" in text and "level query" in text
+        assert not tap.received
+
+
+async def test_run_true_runs_continuously_and_false_stops(bench):
+    async with bench() as (client, sim, tap, *_rest):
+        sim.press_single()
+        tap.received.clear()
+        result = await configure(client, run=True)
+        assert result["run"]["accepted"] is True and sim.running
+        assert result["stop_after"]["accepted"] == "runstop"
+        assert "trigger_state" not in result and "TRIGger:STATE?" not in tap.received
+        tap.received.clear()
+        result = await configure(client, run=False)
+        assert result["run"]["accepted"] is False and not sim.running
+        assert settings(tap.received) == ["ACQuire:STATE STOP"]
+
+
+async def test_configure_saves_setup_first_in_lease(bench):
+    async with bench() as (client, _, tap, app, _clock):
+        tap.received.clear()
+        await configure(client)
+        await configure(
+            client,
+            channels={"CH1": {}},
+            trigger={"mode": None},
+            timebase={},
+            acquisition={},
+            run=None,
+        )
+        assert not tap.received and not app.leases.is_held("scope")
+        await configure(client, run=False)
+        await configure(client, run=True)
+        assert tap.received[:3] == ["HEADer OFF", "SET?", "ACQuire:STATE STOP"]
+        assert tap.received.count("SET?") == 1
+        assert len(app.drivers["scope"].setups.list("scope")) == 1
+
+
+async def test_garbled_replies_are_not_read_and_ignored_writes_are_not_echoed(bench):
+    async with bench() as (client, sim, tap, *_rest):
+
+        def garble(wire):
+            if not any(w.startswith("CH1:OFFSet ") for w in tap.received):
+                return None
+            if wire.endswith("?") and wire not in {
+                "SET?",
+                "*ESR?",
+                "ALLEv?",
+                "CH1:PRObe:ID:TYPE?",
+                "TRIGger:A:TYPe?",
+                "TRIGger:A:EDGE:SOUrce?",
+            }:
+                return lambda _: b"BAD\n"
+
+        tap.rewrite = garble
+        result = await configure(
+            client,
+            channels={"CH1": CHANNEL},
+            timebase=TIMEBASE,
+            trigger=TRIGGER,
+            acquisition=ACQUISITION,
+            run=True,
+        )
+        for group in [
+            result["channels"]["CH1"],
+            result["timebase"],
+            result["acquisition"],
+            result["trigger"],
+        ]:
+            for key, pair in group.items():
+                if key not in {"source", "type"}:
+                    assert pair["accepted"] == "not read", key
+        assert (
+            result["run"]["accepted"] == result["stop_after"]["accepted"] == "not read"
+        )
+        tap.rewrite = lambda wire: (
+            (lambda _: b"BAD\n") if wire == "TRIGger:A:TYPe?" else None
+        )
+        result = await configure(client, trigger=TRIGGER)
+        assert result["trigger"]["type"]["accepted"] == "not read"
+        assert result["trigger"]["source"]["accepted"] == "not read"
+        tap.rewrite = None
+        tap.drop = lambda wire: wire in {"ACQuire:STATE STOP", "SELect:CH1 OFF"}
+        result = await configure(
+            client, channels={"CH1": {"enabled": False}}, run=False
+        )
+        assert result["run"]["accepted"] is True and sim.running
+        assert result["channels"]["CH1"]["enabled"]["accepted"] is True
+
+
+async def test_later_probe_refusal_names_only_settings_already_sent(bench):
+    async with bench() as (client, sim, tap, *_rest):
+
+        def change_probe(wire):
+            if wire == "SELect:CH1 ON":
+                sim.channels["CH2"].probe_type = "TPP0101"
+
+        tap.after = change_probe
+        text = await refused(
+            client,
+            channels={"CH1": {"enabled": True}, "CH2": {"probe_ratio": 10}},
+            run=True,
+        )
+        assert "TPP0101" in text and "SELect:CH1 ON" in text
+        assert "no setting was changed" not in text
+        assert settings(tap.received) == ["SELect:CH1 ON"]
+        [unit] = (await read(client, "bench_status"))["units"]
+        assert unit["snapshot"] is None
+
+
+async def test_lost_readback_ends_io_and_lists_the_writes(bench):
+    async with bench(reauthorize_recovers=False) as (client, sim, tap, *_rest):
+        sent = []
+        connection = sim.connection
+        tap.before = lambda wire: (
+            sent.append(wire) if sim.connection == connection else None
+        )
+        tap.drop = lambda wire: wire == "CH1:OFFSet?"
+        text = await refused(
+            client, channels={"CH1": {"enabled": True, "coupling": "ac"}}, run=True
+        )
+        assert sent[-1] == "CH1:OFFSet?" and "CH1:OFFSet?" in text
+        assert "CH1:COUPling AC, SELect:CH1 ON" in text
+        assert not any("STATE RUN" in w for w in sent)
+
+
+async def test_ambiguous_write_is_not_confirmed(bench, monkeypatch):
+    async with bench(reauthorize_recovers=False) as (client, sim, tap, *_rest):
+        original = sim.bulk_out_fault
+
+        def fault():
+            if tap.received[-1] == "ACQuire:STOPAfter RUNSTOP":
+                return errno.EPIPE
+            return original()
+
+        monkeypatch.setattr(sim, "bulk_out_fault", fault)
+        text = await refused(client, run=True)
+        assert "Settings sent before the failure: ACQuire:STOPAfter RUNSTOP" in text
+        assert "Delivery uncertain: ACQuire:STATE RUN" in text
+
+
+async def test_offset_rechecks_a_rounded_scale(bench):
+    async with bench() as (client, _, tap, *_rest):
+        text = await refused(
+            client, channels={"CH1": {"volts_per_div": 0.2001, "offset_v": 2}}
+        )
+        assert "CH1:SCAle" in text and "offset" in text
+        assert not any(w.startswith("CH1:OFFSet ") for w in tap.received)
+
+
+async def test_lost_probe_reply_says_why_no_ratio_was_set(bench):
+    async with bench(reauthorize_recovers=False) as (client, _, tap, *_rest):
+        tap.drop = lambda wire: wire == "CH2:PRObe:ID:TYPE?"
+        text = await refused(client, channels={"CH2": {"probe_ratio": 10}})
+        assert "couldn't read CH2's probe type" in text and "sets its own" not in text
+        assert "SET?" not in tap.received and not settings(tap.received)
+
+
+async def test_recovery_after_readback_qualifies_the_result(bench):
+    async with bench() as (client, _sim, tap, app, _):
+        state = app.workers["scope"].state
+        old = state.generation
+        tap.drop = lambda wire: wire == "*ESR?" and state.generation == old
+        result = await configure(client, run=True)
+        assert state.generation > old
+        assert result["run"]["accepted"] is True
+        assert any(
+            "before" in note and "connection" in note and "scope_status" in note
+            for note in result["notes"]
+        )
+        [unit] = (await read(client, "bench_status"))["units"]
+        assert unit["snapshot"] is None
+
+
+async def test_a_single_is_not_confirmed_as_continuous_run(bench):
+    async with bench() as (client, sim, tap, *_rest):
+        sim.press_single()
+        tap.drop = lambda wire: wire == "ACQuire:STOPAfter RUNSTOP"
+        result = await configure(client, run=True)
+        assert result["stop_after"] == {"requested": "runstop", "accepted": "sequence"}
+        assert any("continuous" in note for note in result["notes"])

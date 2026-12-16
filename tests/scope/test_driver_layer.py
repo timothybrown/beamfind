@@ -653,6 +653,7 @@ def test_scope_hooks_are_plain_sync_methods_with_their_signatures(hook, body):
         "in_sequence",
         "snapshot",
         "status",
+        "configure",
         "setup_snapshot",
         "setup_list",
     ],
