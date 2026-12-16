@@ -114,6 +114,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
+from beamfind.scope.capture import MAX_SECONDS, CaptureIn, CaptureOut, capture_new
 from beamfind.scope.configure import (
     ConfigureIn,
     ConfigureOut,
@@ -492,6 +493,7 @@ _CLASS_LAYER = (
     "snapshot",
     "status",
     "configure",
+    "capture",
     "setup_snapshot",
     "setup_list",
     "setup_restore",
@@ -526,6 +528,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._uncertain: dict[str, tuple[int, str]] = {}
         self._arm_permit: ArmPermit | None = None
         self._setups: SetupStore | None = None
+        self.stopped_single_generation: int | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -1317,6 +1320,64 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 f" {self.unit.name}_status for the current settings."
             )
         return result
+
+    def stopped_single(self, generation: int) -> bool:
+        """Whether we cut short a Single on this connection and have seen
+        no complete acquisition since."""
+        return self.stopped_single_generation == generation
+
+    @tool(
+        name="capture",
+        title="Capture a new scope record",
+        effect=Effect.CONFIGURE,
+        always_load=True,
+    )
+    async def capture(self, call: CallContext, args: CaptureIn) -> CaptureOut:
+        """Take a new Single in Sample or Average and save the requested channels.
+        Turns on requested channels as needed and leaves the scope stopped. Wait
+        up to timeout_s (default 10 s) after the pre-trigger fill. With no trigger,
+        fail unless if_no_trigger is force. Use timeout_s=0 with force to sample
+        now. Returns summaries and previews. Use capture_window for samples."""
+        unit = self.unit.name
+        if args.record == "on_screen":
+            raise ToolError("on-screen capture is not built yet", unit=unit)
+        store = call.app.capture_store
+        if store is None:
+            raise ToolError("the capture store is unavailable", unit=unit)
+
+        def check_model(ctx: SequenceContext) -> None:
+            identity = ctx.unit.identity
+            if identity is None:
+                raise ToolError(f"{unit} hasn't been identified", unit=unit)
+            row = identity.row
+            for ch in args.channels:
+                if int(ch[2:]) > row.analog_channels:
+                    raise ToolError(f"{row.idn_model} has no {ch}", unit=unit)
+
+        def take(ctx: SequenceContext) -> CaptureOut:
+            try:
+                return capture_new(self, ctx, args, store, call.session.public_id)
+            except (OSError, StoreRefused) as error:
+                raise ToolError(
+                    f"capture store failure ({error})", unit=unit
+                ) from error
+
+        try:
+            await anyio.to_thread.run_sync(
+                store.prune, limiter=call.app.capture_read_limiter
+            )
+        except (OSError, StoreRefused) as error:
+            raise ToolError(
+                f"couldn't prune saved captures ({error})", unit=unit
+            ) from error
+        return await self.sequence_call(
+            call,
+            take,
+            label="capture",
+            deadline_s=MAX_SECONDS,
+            writes=True,
+            before_framing=check_model,
+        )
 
     # Setup tools
 

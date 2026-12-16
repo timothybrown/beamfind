@@ -484,7 +484,7 @@ def parse_events(reply: str) -> list[tuple[int, str]] | None:
 # its value: a word, a quoted string, a whole number or an NR3 number (a
 # sentinel included).
 _PREAMBLE_WORDS = ("ENCDG", "BN_FMT", "BYT_OR", "PT_FMT", "COMPOSITION")
-_PREAMBLE_QUOTED = ("XUNIT", "YUNIT")
+_PREAMBLE_QUOTED = ("WFID", "XUNIT", "YUNIT")
 _PREAMBLE_WHOLE = ("BYT_NR", "NR_PT", "PT_OFF", "RECORDLENGTH")
 _PREAMBLE_NUMBERS = ("XINCR", "XZERO", "YMULT", "YOFF", "YZERO")
 _PREAMBLE_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
@@ -1369,6 +1369,38 @@ class TekMSO2000Family(ScopeDriver):
                 unit=unit,
                 command="WAVFrm?",
             )
+        # The first field of the description names the source (bench
+        # 2026-12-13). A complete block can still be another channel's.
+        wfid = _unquoted(preamble["WFID"])
+        if not wfid or _upper(wfid.partition(",")[0]) != ch:
+            raise ToolError(
+                f"{ch}'s transfer has WFID {preamble['WFID']!r}. Can't confirm the source.",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        # A full record spans ten divisions. Check the model's range, since
+        # the panel scale may have changed since this record was acquired.
+        # A sentinel has no numeric value. As for the other calibration
+        # fields, to_waveform refuses it when converting the raw record.
+        shortest, longest = row.seconds_per_div
+        low, high = signed_rails(width)
+        increment = _number(preamble["XINCR"])
+        offset = _number(preamble["YOFF"])
+        for field, impossible in (
+            ("YMULT", _number(preamble["YMULT"]) == 0),
+            (
+                "XINCR",
+                increment is not None
+                and not 10 * shortest / record <= increment <= 10 * longest / record,
+            ),
+            ("YOFF", offset is not None and not low <= offset <= high),
+        ):
+            if impossible:
+                raise ToolError(
+                    f"{ch}'s transfer has impossible {field} {preamble[field]!r}",
+                    unit=unit,
+                    command="WAVFrm?",
+                )
         # Filter frequency is optional metadata, independent of the codes.
         if _setting_number(preamble["FILTERFREQ"]) != filter_hz:
             filter_hz = None

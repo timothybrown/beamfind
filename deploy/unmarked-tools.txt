@@ -10,6 +10,7 @@ capture_window
 command_query
 command_search
 command_set
+scope_capture
 scope_configure
 scope_setup_list
 scope_setup_restore

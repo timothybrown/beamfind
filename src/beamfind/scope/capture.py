@@ -1,0 +1,570 @@
+"""One stopped record from a new Single. All poll times use the worker clock."""
+
+from dataclasses import asdict, dataclass, field, replace
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import Field, field_validator
+
+from beamfind.instruments.base import ToolError, ToolInput, ToolResult
+from beamfind.scope.captures import CaptureStaging, CaptureStore
+from beamfind.scope.configure import Channel, Number
+from beamfind.scope.summary import ChannelSummary, Preview, channel_summary, preview
+from beamfind.scope.types import ChannelChange, TriggerChange
+
+if TYPE_CHECKING:
+    from beamfind.scope.driver import ScopeDriver
+    from beamfind.scope.waveform import Waveform
+    from beamfind.workers import SequenceContext
+
+POLL_S = 0.1
+FORCE_S = 0.4
+MAX_SECONDS = 120.0
+NOT_NEW = "can't tell this record is new"
+PANEL = "the panel was used during the fetch"
+PANEL_NOTE = (
+    "The scope's panel stays live: a Force Trig pressed there during the capture, "
+    "or a Single that completed while a channel was being transferred, would look "
+    "the same as this trigger."
+)
+
+
+class CaptureIn(ToolInput):
+    channels: list[Channel] = Field(min_length=1, max_length=4)
+    timeout_s: Number | None = Field(None, ge=0, le=60)
+    if_no_trigger: Literal["error", "force"] | None = None
+    record: Literal["new", "on_screen"] = "new"
+
+    @field_validator("channels")
+    @classmethod
+    def unique(cls, channels: list[Channel]) -> list[Channel]:
+        if len(set(channels)) != len(channels):
+            raise ValueError("name each channel once")
+        return channels
+
+
+class CaptureOut(ToolResult):
+    capture_id: str
+    trigger: Literal["triggered", "forced", "reused"]
+    trigger_wall: float | None
+    waited_s: float
+    channels_turned_on: list[str]
+    summaries: dict[str, ChannelSummary]
+    previews: dict[str, Preview]
+    settings: dict
+    bracket: tuple[float, float] | None = None
+    stimulus: tuple[str, float, str] | None = None
+    warnings: list[str]
+
+
+type Timeline = list[tuple[float, str, str, str]]
+
+
+@dataclass(frozen=True)
+class ReadyResult:
+    ready: bool
+    triggered_first: bool
+    reset_seen: bool
+    ready_wall: float | None
+    timeline: Timeline
+
+
+@dataclass(frozen=True)
+class DoneResult:
+    done: bool
+    reset_seen: bool
+    restarted: bool
+    timeline: Timeline
+
+
+@dataclass
+class CaptureSequence:
+    """Evidence for one RUN, shared by readiness, completion and force polls.
+
+    A stopped state ends the wait. Only a settled count can then confirm the
+    record. Trigger state alone says nothing once stopped (bench 2026-12-13).
+    """
+
+    driver: ScopeDriver
+    ctx: SequenceContext
+    started: float
+    pretrigger_s: float = 0.0
+    timeline: Timeline = field(default_factory=list)
+    reset_seen: bool = False
+    fresh: bool = False
+    ready_wall: float | None = None
+    trigger_wall: float | None = None
+    triggered_at: float | None = None
+    restarted: bool = False
+    running: bool = True
+    count: int = 0
+    forced: bool = False
+    _previous: str | None = None
+    _ready_since: float | None = None
+
+    def read_count(self) -> int:
+        count = self.driver.poll_acquisition_counter(self.ctx)
+        if count == 0:
+            if self.reset_seen and self.count > 0:
+                self.restarted = True
+            self.reset_seen = True
+        self.count = count
+        return count
+
+    def poll(self) -> None:
+        self.ctx.check_cancelled()
+        self.running = self.driver.poll_running(self.ctx)
+        count = self.read_count()
+        state = self.driver.poll_trigger_state(self.ctx)
+        now = self.ctx.clock()
+        self.timeline.append((now, str(int(self.running)), str(count), state))
+        if state != "ready":
+            self._ready_since = None
+        elif self._ready_since is None:
+            self._ready_since = now
+        if not self.reset_seen:
+            return
+        if self._previous is not None and self._previous != state:
+            self.fresh = True
+        self._previous = state
+        if state == "armed" and self.ready_wall is not None:
+            self.restarted = True
+        if not self.running or self.restarted:
+            return
+        if (
+            self._ready_since is not None
+            and self.ready_wall is None
+            and (self.fresh or now >= self._ready_since + 2.0 + self.pretrigger_s)
+        ):
+            self.ready_wall = self.driver.services.wall()
+        if self.fresh and state == "triggered" and self.triggered_at is None:
+            self.triggered_at = now
+            self.trigger_wall = self.driver.services.wall()
+
+    def pause(self, deadline: float) -> bool:
+        self.ctx.check_cancelled()
+        left = deadline - self.ctx.clock()
+        if left <= 0:
+            return False
+        self.driver.sleep(min(POLL_S, left))
+        return True
+
+
+def wait_ready(
+    seq: CaptureSequence, *, pretrigger_s: float, deadline: float
+) -> ReadyResult:
+    seq.pretrigger_s = pretrigger_s
+    while True:
+        seq.poll()
+        triggered = seq.reset_seen and (not seq.running or seq.triggered_at is not None)
+        if seq.restarted or triggered or seq.ready_wall is not None or not seq.running:
+            break
+        if not seq.pause(deadline):
+            break
+    return ReadyResult(
+        not seq.restarted and seq.ready_wall is not None,
+        not seq.restarted and triggered and seq.ready_wall is None,
+        seq.reset_seen,
+        seq.ready_wall,
+        seq.timeline.copy(),
+    )
+
+
+def wait_done(
+    seq: CaptureSequence, *, deadline: float, ready: ReadyResult | None
+) -> DoneResult:
+    if ready is not None:
+        seq.reset_seen |= ready.reset_seen
+        if ready.ready:
+            seq.ready_wall = ready.ready_wall
+    while True:
+        seq.poll()
+        if seq.restarted or not seq.running or not seq.pause(deadline):
+            break
+    return DoneResult(
+        not seq.running and not seq.restarted,
+        seq.reset_seen,
+        seq.restarted,
+        seq.timeline.copy(),
+    )
+
+
+def settle_count(
+    seq: CaptureSequence, *, expected: int, limit_s: float = 2.0
+) -> int | None:
+    deadline = seq.ctx.clock() + limit_s
+    while True:
+        seq.ctx.check_cancelled()
+        count = seq.read_count()
+        if seq.restarted or count > expected:
+            return None
+        if count == expected:
+            return count
+        if not seq.pause(deadline):
+            return None
+
+
+@dataclass(frozen=True)
+class _Plan:
+    points: int
+    width: Literal[1, 2]
+    expected: int
+    timeout_s: float
+    force: bool
+    half_span: float
+
+    @property
+    def pretrigger_s(self) -> float:
+        return self.half_span + 1.5
+
+    @property
+    def transfer_s(self) -> float:
+        # Per-channel rates measured on the bench, 2026-12-13.
+        return self.points * self.width / (454000 if self.width == 1 else 505000)
+
+    def budget(self, ctx: SequenceContext, channels: int) -> None:
+        extra = FORCE_S * (self.expected - 1) if self.force else 0
+        transfer = channels * self.transfer_s
+        seconds = (
+            5
+            + self.timeout_s
+            + self.pretrigger_s
+            + self.half_span
+            + 3 * transfer
+            + 10
+            + extra
+        )
+        if seconds > MAX_SECONDS:
+            raise ToolError(
+                f"capture needs {seconds:.2f} s, over the 120 s limit "
+                f"({self.points} points × {self.width} bytes × {channels} channels, "
+                f"5 s preparation + {self.timeout_s:g} s timeout + {self.pretrigger_s:g} s "
+                f"pre-trigger + {self.half_span:g} s fill + 3 × {transfer:.3f} s transfer "
+                f"+ 10 s margin + {extra:g} s for forces, {self.expected} acquisitions)",
+                unit=ctx.unit.name,
+            )
+        # The worker admitted this call with the ceiling. Charge the preflight
+        # to this same item's deadline, beginning before HEADer OFF.
+        ctx.deadline -= MAX_SECONDS - seconds
+
+
+def _preflight(
+    driver: ScopeDriver, ctx: SequenceContext, args: CaptureIn, store: CaptureStore
+) -> _Plan:
+    unit = driver.unit.name
+    # Unlike acquisition_get, these two queries don't read a pre-RUN count.
+    # Preserve the actual mode word in a refusal, including panel-only modes.
+    mode = ctx.query("acquire.mode").strip(" \t\r\n").upper()
+    count = 1
+    if mode in ("AVE", "AVERAGE"):
+        word = ctx.query("acquire.numavg").strip(" \t\r\n")
+        if (
+            not word.isascii()
+            or not word.removeprefix("+").isdecimal()
+            or int(word) not in driver.capabilities.average_counts
+        ):
+            raise ToolError("couldn't read the average count", unit=unit)
+        count = int(word)
+    elif mode not in ("SAM", "SAMPLE"):
+        raise ToolError(
+            f"capture requires Sample or Average, acquisition mode read {mode!r}",
+            unit=unit,
+        )
+    base = driver.timebase_get(ctx)
+    points, scale = base.record_length_actual, base.seconds_per_div
+    if points is None or scale is None:
+        raise ToolError(
+            "couldn't read the time per division and record length", unit=unit
+        )
+    plan = _Plan(
+        points,
+        1 if count == 1 else 2,
+        count,
+        10 if args.timeout_s is None else args.timeout_s,
+        args.if_no_trigger == "force",
+        5 * scale,
+    )
+    store.check_space((points * plan.width + 64 * 1024) * len(args.channels))
+    plan.budget(ctx, len(args.channels))
+    return plan
+
+
+def _force(seq: CaptureSequence, plan: _Plan) -> None:
+    ctx = seq.ctx
+    # Keep the first wait's history. READY can be stale for the entire fill.
+    ready = wait_ready(
+        seq,
+        pretrigger_s=plan.pretrigger_s,
+        deadline=min(ctx.deadline - 5, ctx.clock() + 2 + plan.pretrigger_s),
+    )
+    if seq.restarted or not seq.running or not ready.reset_seen:
+        return
+    # Average reads TRIG between acquisitions (bench 2026-12-13). Even
+    # the first natural trigger may have preceded the first READY poll.
+    if not ready.ready and not ready.triggered_first:
+        return
+    if plan.width == 1 and seq.triggered_at is not None:
+        # A signal can arrive during the extra wait for a trustworthy READY.
+        # It still gets its post-trigger fill, without a force from us.
+        wait_done(seq, deadline=seq.triggered_at + plan.half_span + 1, ready=ready)
+        return
+    missing = plan.expected - seq.count
+    for remaining in range(missing, 0, -1):
+        if ctx.remaining_s() < 5 + FORCE_S * (remaining - 1):
+            raise ToolError(
+                "can't finish the forces with 5 s left", unit=seq.driver.unit.name
+            )
+        seq.driver.force_trigger(ctx)
+        seq.forced = True
+        if remaining > 1:
+            until = ctx.clock() + FORCE_S
+            while seq.pause(until):
+                seq.poll()
+                if not seq.running or seq.restarted:
+                    return
+    if ctx.remaining_s() < 5:
+        raise ToolError(
+            "can't finish the forces with 5 s left", unit=seq.driver.unit.name
+        )
+    wait_done(
+        seq,
+        deadline=min(ctx.deadline - 2, ctx.clock() + plan.half_span + 1),
+        ready=ready,
+    )
+
+
+def _wait(seq: CaptureSequence, plan: _Plan) -> float:
+    ctx = seq.ctx
+    deadline = seq.started + plan.pretrigger_s + plan.timeout_s
+    result = wait_done(seq, deadline=deadline, ready=None)
+    if not result.done and not result.restarted and seq.triggered_at is not None:
+        # Allow the rest of a record triggered just before the timeout to fill.
+        end = seq.triggered_at + plan.half_span + 1
+        if end > deadline:
+            result = wait_done(seq, deadline=end, ready=None)
+    if not result.restarted and result.reset_seen and not result.done:
+        if plan.force:
+            _force(seq, plan)
+        elif seq.triggered_at is not None:
+            raise ToolError(
+                "the scope triggered but the record didn't complete in time",
+                unit=seq.driver.unit.name,
+            )
+        else:
+            raise ToolError(
+                f"no trigger in {plan.timeout_s:g} s; scope stopped; nothing captured",
+                unit=seq.driver.unit.name,
+            )
+    waited = ctx.clock() - seq.started
+    if (
+        seq.restarted
+        or not seq.reset_seen
+        or seq.running
+        or settle_count(seq, expected=plan.expected) is None
+    ):
+        raise ToolError(NOT_NEW, unit=seq.driver.unit.name)
+    return waited
+
+
+def _check_record(seq: CaptureSequence, expected: int) -> None:
+    ctx = seq.ctx
+    ctx.check_cancelled()
+    running = seq.driver.poll_running(ctx)
+    count = seq.driver.poll_acquisition_counter(ctx)
+    if running or count != expected:
+        raise ToolError(PANEL, unit=ctx.unit.name)
+
+
+def _settings(seq: CaptureSequence, plan: _Plan, channels: list[Channel]) -> dict:
+    driver, ctx = seq.driver, seq.ctx
+    trigger = driver.trigger_get(ctx)
+    if trigger.mode is None:
+        raise ToolError(
+            "couldn't read the trigger mode after the acquisition", unit=ctx.unit.name
+        )
+    if trigger.mode != "normal":
+        raise ToolError(
+            "the trigger mode was changed at the panel during the capture, so how "
+            "this record was triggered is unknown",
+            unit=ctx.unit.name,
+        )
+    acq = driver.acquisition_get(ctx)
+    base = driver.timebase_get(ctx)
+    if (
+        acq.running is not False
+        or acq.numacq != plan.expected
+        or acq.mode != ("average" if plan.width == 2 else "sample")
+        or (plan.width == 2 and acq.averages != plan.expected)
+        or base.record_length_actual != plan.points
+    ):
+        raise ToolError(NOT_NEW, unit=ctx.unit.name)
+    return {
+        "trigger": asdict(trigger),
+        "acquisition": asdict(acq),
+        "timebase": asdict(base),
+        "channels": {ch: asdict(driver.channel_get(ctx, ch)) for ch in channels},
+    }
+
+
+def _fetch(
+    seq: CaptureSequence, plan: _Plan, stage: CaptureStaging, settings: dict
+) -> dict[str, Waveform]:
+    driver, ctx = seq.driver, seq.ctx
+    waves = {}
+    for ch, channel in settings["channels"].items():
+        _check_record(seq, plan.expected)
+        if ctx.remaining_s() < 3 * plan.transfer_s + 2:
+            raise ToolError(
+                f"not enough time left to fetch {ch} safely", unit=ctx.unit.name
+            )
+        raw = driver.waveform_read(ctx, ch, width=plan.width)
+        _check_record(seq, plan.expected)
+        wf = driver.to_waveform(raw)
+        if wf.codes.size != plan.points:
+            raise ToolError(PANEL, unit=ctx.unit.name)
+        channel["rails"] = list(wf.provenance["rails"])
+        channel["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
+        stage.add_channel(
+            ch,
+            raw.codes,
+            dtype="int8" if plan.width == 1 else ">i2",
+            preamble=raw.preamble,
+            points=plan.points,
+            filter_hz=raw.filter_hz,
+            settings=channel,
+        )
+        waves[ch] = replace(wf, provenance=wf.provenance | {"settings": channel})
+    # A RUN can leave the previous count visible for 0.46 s (bench 2026-12-13).
+    driver.sleep(0.5)
+    _check_record(seq, plan.expected)
+    return waves
+
+
+def _run_state(driver: ScopeDriver, ctx: SequenceContext) -> str | None:
+    running = driver.running(ctx)
+    if running is None:
+        return None
+    return driver.stop_after(ctx) if running else "stopped"
+
+
+def _stop(driver: ScopeDriver, ctx: SequenceContext, previous: str | None) -> None:
+    """Remember a cut-short Single, including one started at the panel."""
+    driver.stop(ctx)
+    if driver.running(ctx) is not False:
+        raise ToolError("couldn't confirm that the scope stopped", unit=ctx.unit.name)
+    if previous == "sequence":
+        driver.stopped_single_generation = ctx.unit.generation
+
+
+def _cleanup(
+    driver: ScopeDriver, ctx: SequenceContext, restore: str | None
+) -> str | None:
+    with ctx.cleanup():
+        try:
+            previous = _run_state(driver, ctx)
+            _stop(driver, ctx, previous)
+        finally:
+            # A failed confirmation mustn't prevent the put-back. Ambiguous
+            # I/O, including during cleanup itself, belongs to recovery.
+            if restore and ctx.transport is not None and not ctx.transport.poisoned:
+                accepted = driver.trigger_set(ctx, TriggerChange(mode=restore))
+                if accepted.mode != restore:
+                    raise ToolError(
+                        "couldn't confirm the original trigger mode was restored",
+                        unit=ctx.unit.name,
+                    )
+        return previous
+
+
+def capture_new(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    args: CaptureIn,
+    store: CaptureStore,
+    session: str,
+) -> CaptureOut:
+    identity = ctx.unit.identity
+    assert identity is not None
+    plan = _preflight(driver, ctx, args, store)
+    # The family refuses unknown selection replies. Resolve every channel
+    # before the first enable so a later refusal leaves all of them alone.
+    turn_on = [ch for ch in args.channels if driver.channel_on(ctx, ch) is False]
+    original = driver.trigger_get(ctx).mode
+    if original is None:
+        raise ToolError(
+            "couldn't read the trigger mode before arming", unit=ctx.unit.name
+        )
+
+    initial = _run_state(driver, ctx)
+    if initial is None:
+        raise ToolError("couldn't read the run state before arming", unit=ctx.unit.name)
+    with store.stage() as stage:
+        restore = None
+        before_stop = None
+        try:
+            for ch in turn_on:
+                if (
+                    driver.channel_set(ctx, ch, ChannelChange(enabled=True)).enabled
+                    is not True
+                ):
+                    raise ToolError(f"couldn't confirm {ch} is on", unit=ctx.unit.name)
+            _stop(driver, ctx, initial)
+            restore = original
+            if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
+                raise ToolError(
+                    "couldn't confirm Normal trigger mode", unit=ctx.unit.name
+                )
+            driver.arm_single(ctx)
+            seq = CaptureSequence(driver, ctx, ctx.clock(), plan.pretrigger_s)
+            if driver.stop_after(ctx) != "sequence":
+                raise ToolError(NOT_NEW, unit=ctx.unit.name)
+            waited = _wait(seq, plan)
+            driver.stopped_single_generation = None
+            taken = driver.services.wall()
+            settings = _settings(seq, plan, args.channels)
+            waves = _fetch(seq, plan, stage, settings)
+        finally:
+            if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
+                before_stop = _cleanup(driver, ctx, restore)
+
+        if before_stop != "stopped":
+            raise ToolError(
+                PANEL if before_stop else "couldn't verify the final run state",
+                unit=ctx.unit.name,
+            )
+        ctx.check_cancelled()
+        summaries = {ch: channel_summary(wf) for ch, wf in waves.items()}
+        previews = {ch: preview(wf) for ch, wf in waves.items()}
+        warnings = []
+        for ch, stats in summaries.items():
+            if stats.clipped:
+                warnings.append(f"{ch} has {stats.clipped} clipped samples")
+            if stats.sentinels:
+                warnings.append(f"{ch} has {stats.sentinels} sentinel codes")
+        ctx.check_cancelled()
+        record = stage.publish(
+            unit=ctx.unit.name,
+            model=identity.row.idn_model,
+            firmware=identity.firmware,
+            taken_wall=taken,
+            session_public_id=session,
+            label="forced" if seq.forced else "triggered",
+            bracket=None,
+            stimulus=None,
+            numacq=plan.expected,
+            averages=plan.expected if plan.width == 2 else None,
+            settings=settings,
+            notes=[] if seq.forced else [PANEL_NOTE],
+            warnings=warnings,
+        )
+        return CaptureOut(
+            capture_id=record.id,
+            trigger=record.label,
+            trigger_wall=seq.trigger_wall,
+            waited_s=waited,
+            channels_turned_on=turn_on,
+            summaries=summaries,
+            previews=previews,
+            settings=settings,
+            notes=record.notes,
+            warnings=warnings,
+        )
