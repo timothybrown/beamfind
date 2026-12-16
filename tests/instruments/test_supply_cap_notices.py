@@ -727,3 +727,52 @@ async def test_latest_setup_verdict_also_selects_the_limit_advice(bench, monkeyp
         assert any("channel reads on" in n for n in lines)
         [warning] = [n for n in lines if "CH1's setpoint" in n]
         assert "while it is on" in warning and "supply_set_live" in warning
+
+
+@pytest.mark.parametrize("replug", [False, True])
+@pytest.mark.parametrize("new", [2, 4])
+async def test_step(bench, replug, new):
+    async with bench(audit=True, volts=3.6) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 3, True)
+        raised = await raise_to(app, client, {"CH1": {"volts": 5.5}})
+        assert not raised.is_error
+        [original] = [n for n in await supply_notices(client) if "then raise" in n]
+        assert original in raised.structured_content["notices"]
+        if replug:
+            sim.gone = True
+            sim.gone = False
+        for value in (new, 3.6):
+            sim.panel_set_vlimit("CH1", value, True)
+            status = await client.call_tool("supply_status", {})
+            assert not status.is_error
+            assert status.structured_content["channels"]["CH1"]["vlimit"] == value
+            for lines in (
+                status.structured_content["notices"],
+                await supply_notices(client),
+            ):
+                [line] = [n for n in lines if "CH1 cap" in n and "tighter" in n]
+                assert line.startswith(f"CH1 cap {float(value)} V on")
+                assert f"lower its limit to {value:g} V, then raise it again" in line
+                assert "supply_limits_lower and supply_limits_raise" in line
+                assert not targets(lines)
+
+
+@pytest.mark.parametrize("origin", ["connect", "raise"])
+async def test_kept_instruction_origin(bench, origin):
+    async with bench(audit=True, volts=3.6) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 3, True)
+        if origin == "raise":
+            assert not (await raise_to(app, client, {"CH1": {"volts": 5.5}})).is_error
+        else:
+            sim.gone = True
+            sim.gone = False
+            assert not (await client.call_tool("supply_status", {})).is_error
+            sim.panel_set_vlimit("CH1", 2, True)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error
+        [line] = [n for n in await supply_notices(client) if "tighter" in n]
+        if origin == "raise":
+            assert "lower its limit to 3 V, then raise it again" in line
+        else:
+            assert "then raise" not in line
+        assert line in status.structured_content["notices"]

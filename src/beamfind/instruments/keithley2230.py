@@ -1150,6 +1150,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._skip_mode: dict[str, str] = {}
         self._installed_values: dict[str, float] = {}
         self._kept_values: dict[str, float] = {}
+        self._kept_with_step: set[str] = set()
         self._limit_advice: dict[str, dict[str, str]] = {}
         # A validated edit may reach disk even if the running driver refuses
         # the swap. Only the target notice uses this copy, never installation.
@@ -2032,6 +2033,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._skip_mode.pop(key, None)
             self._installed_values.pop(key, None)
             self._kept_values.pop(key, None)
+            self._kept_with_step.discard(key)
             self._limit_advice.pop(key, None)
             ctx.edit_notices(lambda notices: [n for n in notices if n != old])
 
@@ -2072,29 +2074,33 @@ class Keithley2230(SupplyLimitsTools, Driver):
         name: str,
         cap: float,
         bench: float,
-        notice: str | None = None,
+        raise_notice: str | None = None,
         *,
         report_setup: bool = True,
     ) -> None:
         key = f"cap-kept:{name}"
         self._kept_values[key] = cap
-        self._condition(
-            ctx,
-            key,
-            notice
-            or (
+        if raise_notice is not None:
+            self._kept_with_step.add(key)
+            notice = raise_notice
+        else:
+            notice = (
                 f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
                 f" {bench} V; kept"
-            ),
-            report_setup=report_setup,
-        )
+            )
+            if key in self._kept_with_step:
+                # The raise is complete. The next lower starts at today's
+                # limit, so it can move to any tighter value just read.
+                policy = self.policy(name)
+                notice += "; " + self._raised_cap_step(name, cap, True, policy, policy)
+        self._condition(ctx, key, notice, report_setup=report_setup)
 
     def _refresh_kept_cap(
         self, ctx: SequenceContext, name: str, cap: float | None, active: bool | None
     ) -> None:
         """A partial pair can contradict the old value or state. Only a fresh
-        active pair can support a replacement. Preserve a raise's specific
-        instructions while its reading still holds."""
+        active pair can support a replacement. Keep a raise's instructions
+        current while the tighter cap stands."""
         key = f"cap-kept:{name}"
         if key not in self._kept_values:
             return
