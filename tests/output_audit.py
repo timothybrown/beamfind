@@ -222,9 +222,9 @@ class OutputAudit:
             if args["volts"] != limit:
                 return None
             state = sim.channels[ch]
-            if sim.remote and state.vlimit_on and limit > state.vlimit:
-                if not raising or not _intent(ctx):
-                    return None
+            loosens = sim.remote and state.vlimit_on and limit > state.vlimit
+            if loosens and (not raising or not _intent(ctx)):
+                return None
         if entry in sent:
             return None
         sent.add(entry)

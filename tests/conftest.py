@@ -43,16 +43,29 @@ def output_audit():
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item):
     """Report sequence violations as test failures, then audit teardown too."""
-    try:
+    audit = item.funcargs.get("output_audit")
+    if audit is None:
         return (yield)
-    finally:
-        if audit := item.funcargs.get("output_audit"):
-            try:
-                audit.check()
-            except AssertionError as exc:
-                # The disk-stall tests expect an AssertionError. An unrelated
-                # energizing violation must still fail them.
-                pytest.fail(str(exc))
+    try:
+        result = yield
+    except BaseException as original:
+        # Preserve the sequence's own assertion, including the specific
+        # assertion required by the mutation check.
+        try:
+            audit.check()
+        except AssertionError as violation:
+            raise BaseExceptionGroup(
+                "Sequence and output audit both failed", [original, violation]
+            ) from None
+        raise
+    try:
+        audit.check()
+    except AssertionError as violation:
+        # A strict xfail for a disk stall must not absorb an energizing fault.
+        if item.get_closest_marker("xfail"):
+            pytest.fail(str(violation))
+        raise
+    return result
 
 
 @pytest.fixture(scope="session")
