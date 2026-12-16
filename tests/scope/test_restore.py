@@ -12,6 +12,7 @@ the server sends and reads, not what the scope does with it.
 import json
 
 import pytest
+import scope.bench as bench_module
 import test_server as srv
 from conftest import FakeClock
 from scope.bench import read, scope_bench  # noqa: F401 - bench fixture
@@ -24,6 +25,7 @@ from beamfind.journal import JournalError
 from beamfind.scope import driver as driver_module
 from beamfind.sim import tek_mso2000 as sim_module
 from beamfind.sim.tek_mso2000 import SimMSO2000
+from beamfind.stores import StoreRefused
 
 pytestmark = pytest.mark.anyio
 
@@ -301,8 +303,78 @@ def keep(app, text: str, **fields) -> str:
     return store(app).save(text, **given).id
 
 
+# The tap and the app the bench fixture made last (a test here runs one bench at a
+# time), so that every restore's obligations are checked wherever one is called.
+RIG: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def recorded_rig(monkeypatch):
+    RIG.clear()
+
+    def tap(device) -> DeviceTap:
+        RIG["tap"] = DeviceTap(device)
+        return RIG["tap"]
+
+    def app(*args, **kwargs) -> App:
+        RIG["app"] = App(*args, **kwargs)
+        return RIG["app"]
+
+    monkeypatch.setattr(bench_module, "DeviceTap", tap)
+    monkeypatch.setattr(bench_module, "App", app)
+
+
 async def restore(client, setup_id: str):
-    return await client.call_tool(TOOL, {"setup_id": setup_id})
+    """The tool's result, once what every restore owes the scope is checked in the
+    traffic it saw: nothing but reads before the learn string (R3a); no write at
+    all from a restore that didn't send it (R3b); and the busy marker cleared
+    once, after the identity read's reply (R3c)."""
+    tap, app = RIG["tap"], RIG["app"]
+    journal = app.journal
+    try:
+        result = check(store(app).get(setup_id)[1])
+        sent = result.body if result.ok else None
+    except StoreRefused, OSError:
+        sent = None
+    start = len(tap.received)
+    answered, clears = [], []
+    transfer, clear = tap.next_transfer, journal.busy_cleared
+    own_clear = "busy_cleared" in vars(journal)  # a test's own stands in for it
+
+    def next_transfer(max_len: int):
+        chunk = transfer(max_len)
+        if chunk is not None and chunk[1]:  # a reply has come whole
+            answered.append(len(tap.received))
+        return chunk
+
+    def busy_cleared(unit: str) -> None:
+        replied = answered[-1:] == [len(tap.received)]
+        clears.append((tap.received[start:], replied))
+        clear(unit)
+
+    tap.next_transfer, journal.busy_cleared = next_transfer, busy_cleared
+    try:
+        result = await client.call_tool(TOOL, {"setup_id": setup_id})
+    finally:
+        del tap.next_transfer
+        if own_clear:
+            journal.busy_cleared = clear
+        else:
+            del journal.busy_cleared
+    traffic = tap.received[start:]
+    if sent is not None and sent in traffic:
+        at = traffic.index(sent)
+        assert writes(traffic[:at]) == [HEADER_OFF], traffic[:at]
+        assert len(clears) == 1, clears
+        seen, replied = clears[0]
+        assert seen[at:] == [sent, IDN], seen
+        # Its reply read, unless the read failed: the error says so.
+        assert replied or result.is_error, seen
+    else:
+        assert result.is_error
+        assert set(writes(traffic)) <= {HEADER_OFF}, traffic
+        assert clears == [], clears
+    return result
 
 
 async def restored(client, setup_id: str) -> dict:
@@ -776,12 +848,14 @@ async def test_the_restore_marks_40_s_covering_its_identity_read(bench):
         assert marker["until_wall"] >= asked + 30.0
 
 
+@pytest.mark.parametrize("left", ["after the read", "just written"])
 async def test_a_restart_waits_out_a_restore_marker_left_standing(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, left
 ):
     """A restore whose marker couldn't be cleared leaves it standing; the next
     start-up sends nothing to the scope, its identity query included, until the
-    marker's time is up."""
+    marker's time is up: what the identity read left of it, or nearly all of its
+    40 s, as a run that died just after writing it would leave (R3d)."""
     clock = FakeClock()
     sim = SimMSO2000(serial=SERIAL, clock=clock.monotonic)
     tap = DeviceTap(sim)
@@ -804,14 +878,18 @@ async def test_a_restart_waits_out_a_restore_marker_left_standing(
     reset = srv.current_session.set(session)
     try:
         first = app()
+        RIG.update(tap=tap, app=first)
         async with srv.running(first, session):
             await srv.settle(first)
             async with srv.connected(first, "2026-07-28", session) as client:
                 setup_id = await snapshot(client)
                 monkeypatch.setattr(first.journal, "busy_cleared", unclearable)
                 await restored(client, setup_id)
-            until = first.journal.busy_until("scope")
-            assert until is not None and until > clock.wall()
+        if left == "just written":
+            first.journal.busy("scope", clock.wall() + 40.0, "the setup restore")
+        until = first.journal.busy_until("scope")
+        assert until is not None and until > clock.wall()
+        assert (until - clock.wall() > 30.0) == (left == "just written")
         arrived = []
         tap.before = lambda text: arrived.append((clock.wall(), text))
         restarted = app()
