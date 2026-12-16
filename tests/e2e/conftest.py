@@ -33,7 +33,7 @@ import re
 import signal
 import subprocess
 import sys
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import TextIO
@@ -43,6 +43,7 @@ import pytest
 from mcp import Client, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from beamfind.benchfile import KILL_AFTER_RENAME_ENV, KILL_BEFORE_RENAME_ENV
 from beamfind.connection import CONTROL_KEY
 from beamfind.daemon import KILL_AFTER_ENV
 from beamfind.journal import AUDIT, INTENTS, public_id
@@ -52,6 +53,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # The behavioural tests' bench file: the shipped example's supply, with a voltage
 # cap asked for on every channel.
 FIXTURE = ROOT / "tests" / "fixtures" / "bench.toml"
+LIMITS_HEADER = "[units.supply.limits]"
 # Real seconds: a process to start and answer, or to exit; a daemon told to stop at
 # the end before it is killed; how often to look again.
 PROCESS_S = 60.0
@@ -73,24 +75,46 @@ LOGGED_SESSION = re.compile(r"\bsession ([0-9a-f]{12})\b")
 # The daemon
 
 
-def write_bench(directory: Path, state_dir: Path) -> Path:
+def write_bench(
+    directory: Path, state_dir: Path, limits: Mapping[str, str] | None = None
+) -> Path:
     """The tests' bench file, with its unit and wiring_date as they are and
-    ``state_dir`` set, as ``directory/bench.toml``."""
+    ``state_dir`` set, as ``directory/bench.toml``. ``limits``, if given, replaces
+    the fixture's limits table: each channel's inline table as TOML text, such as
+    ``{"CH1": "{ volts = 5.5, amps = 0.5 }", ...}``, naming every channel."""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "bench.toml"
-    path.write_text(
-        f"state_dir = {json.dumps(str(state_dir))}\n\n{FIXTURE.read_text()}"
-    )
+    bench = FIXTURE.read_text()
+    if limits is not None:
+        bench = _with_limits(bench, limits)
+    path.write_text(f"state_dir = {json.dumps(str(state_dir))}\n\n{bench}")
     return path
+
+
+def _with_limits(bench: str, limits: Mapping[str, str]) -> str:
+    """``bench`` with the lines of its limits table, up to the blank line that ends
+    it, replaced by one line per channel of ``limits``."""
+    lines = bench.splitlines(keepends=True)
+    start = lines.index(f"{LIMITS_HEADER}\n") + 1
+    end = lines.index("\n", start)
+    table = [f"{channel} = {table}\n" for channel, table in limits.items()]
+    return "".join([*lines[:start], *table, *lines[end:]])
 
 
 class Daemon:
     """A beamfindd process; its stdout and stderr go to files."""
 
-    def __init__(self, process: subprocess.Popen, out: Path, err: Path) -> None:
+    def __init__(
+        self,
+        process: subprocess.Popen,
+        out: Path,
+        err: Path,
+        bench: Path | None = None,
+    ) -> None:
         self.process = process
         self.out = out
         self.err = err
+        self.bench = bench  # the bench file it was started on
         # How the fixture's stop at the end went: the exit status, and whether
         # SIGTERM wasn't enough.
         self.stopped_with: int | None = None
@@ -125,9 +149,15 @@ class Daemon:
 
 
 def _spawn(
-    command: list[str], environment: dict[str, str], cwd: Path, out: Path, err: Path
+    command: list[str],
+    environment: dict[str, str],
+    cwd: Path,
+    out: Path,
+    err: Path,
+    bench: Path | None = None,
 ) -> Daemon:
-    """Start the daemon's process, its output going to ``out`` and ``err``."""
+    """Start the daemon's process, its output going to ``out`` and ``err``;
+    ``bench`` is the bench file it is given."""
     with out.open("wb") as stdout, err.open("wb") as stderr:
         process = subprocess.Popen(
             command,
@@ -137,7 +167,7 @@ def _spawn(
             env=environment,
             cwd=cwd,
         )
-    return Daemon(process, out, err)
+    return Daemon(process, out, err, bench)
 
 
 async def control(socket_path: Path, op: str) -> dict:
@@ -181,18 +211,38 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
     daemon still running at the end is stopped and reaped; one that needed SIGKILL
     (its drain hung) or didn't exit 0 fails the test. A daemon the test itself ended
     is left to the test. It depends on ``short_socket_path`` so that the socket's
-    folder is removed only after every daemon has stopped."""
+    folder is removed only after every daemon has stopped.
+
+    Keyword-only options, each off by default:
+
+    - ``limits``: the bench file's limits table, as ``write_bench`` takes it.
+    - ``keep_bench``: start on the bench file as an earlier daemon (or the test)
+      left it, rather than writing it afresh: a restart on the same file.
+    - ``kill_before_rename`` and ``kill_after_rename``: the daemon SIGKILLs itself
+      just before, or just after, its bench-file writer's rename
+      (``KILL_BEFORE_RENAME_ENV``, ``KILL_AFTER_RENAME_ENV``)."""
     started: list[Daemon] = []
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
+    folder = tmp_path / "config"
 
     async def start(
         state_dir: Path,
         sim_dir: Path,
         socket_path: Path,
         kill_after: str | None = None,
+        *,
+        limits: Mapping[str, str] | None = None,
+        keep_bench: bool = False,
+        kill_before_rename: bool = False,
+        kill_after_rename: bool = False,
     ) -> Daemon:
-        config = write_bench(tmp_path / "config", state_dir)
+        if keep_bench:
+            assert limits is None, "a kept bench file keeps its limits"
+            config = folder / "bench.toml"
+            assert config.is_file(), f"no bench file to keep at {config}"
+        else:
+            config = write_bench(folder, state_dir, limits)
         environment = {
             key: value
             for key, value in os.environ.items()
@@ -201,6 +251,10 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
         environment["HOME"] = str(home)
         if kill_after is not None:
             environment[KILL_AFTER_ENV] = kill_after
+        if kill_before_rename:
+            environment[KILL_BEFORE_RENAME_ENV] = "1"
+        if kill_after_rename:
+            environment[KILL_AFTER_RENAME_ENV] = "1"
         command = [
             sys.executable,
             "-m",
@@ -221,6 +275,7 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
                 tmp_path,
                 tmp_path / f"daemon{number}.out",
                 tmp_path / f"daemon{number}.err",
+                config,
             )
         )
         await answering(socket_path, started[-1])

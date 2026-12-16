@@ -153,13 +153,14 @@ async def preview_and_turn_on(client: Client) -> dict:
     }
 
 
-async def restart(old, daemon, state_dir, sim_dir, socket_path):
+async def restart(old, daemon, state_dir, sim_dir, socket_path, **options):
     """SIGTERM ``old``, which drains and exits 0; then a new daemon on the same
-    state and simulator."""
+    state and simulator, given ``options`` (the ``daemon`` fixture's keywords, such
+    as ``keep_bench=True`` for the same bench file)."""
     old.signal(signal.SIGTERM)
     assert await old.exited() == 0, old.stderr()
     assert "every committed sequence finished" in old.stderr()
-    return await daemon(state_dir, sim_dir, socket_path)
+    return await daemon(state_dir, sim_dir, socket_path, **options)
 
 
 @pytest.mark.parametrize("mode", MODES)
