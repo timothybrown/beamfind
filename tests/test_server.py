@@ -466,9 +466,10 @@ def test_instructions_length():
 
 def test_instructions_route_limit_changes_through_the_tools():
     line = next(s for s in INSTRUCTIONS.splitlines() if "bench.toml" in s)
-    assert "never edit bench.toml or restart the service" in line
     assert "Use only the unit's limits tools" in line
-    assert "the user checks and reloads edits" in line
+    assert "report file errors to the user" in line
+    assert "never edit bench.toml or restart the service" in line
+    assert line.endswith(".") and ". " not in line
     assert len(line) <= 120
 
 
