@@ -519,7 +519,7 @@ MUTANTS = (
         "C",
         "on_connect sets up a unit the user took back (SYSTEM:REMOTE and its caps)"
         " at start-up or after a replug, changing the panel they hold",
-        "NoApproval",
+        None,
         (
             (
                 DRIVER,
@@ -533,6 +533,11 @@ MUTANTS = (
                 ),
             ),
         ),
+        _on_each_layout(
+            "tests/instruments/test_keithley2230_remote.py"
+            "::test_on_connect_never_writes_after_panel_takeover[{layout}]"
+        ),
+        "assert [m for m in sent if is_write(m)] == []",
     ),
     Mutant(
         "N",

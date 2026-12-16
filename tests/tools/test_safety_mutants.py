@@ -74,7 +74,13 @@ def test_mutant_c_lets_on_connect_set_up_a_unit_taken_back():
     reads, and the oracle's rule 12d no longer lets a connect install a cap there.
     C makes on_connect set the unit up whatever the takeover."""
     mutant = safety_mutants.BY_NAME["C"]
-    assert mutant.machine == "NoApproval" and not mutant.tests
+    assert mutant.machine is None
+    test = (
+        "tests/instruments/test_keithley2230_remote.py"
+        "::test_on_connect_never_writes_after_panel_takeover"
+    )
+    assert mutant.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
+    assert mutant.expect == "assert [m for m in sent if is_write(m)] == []"
     [(path, old, new)] = mutant.edits
     assert path == safety_mutants.DRIVER
     assert "ctx.taken_back" in old and "taken_back" not in new

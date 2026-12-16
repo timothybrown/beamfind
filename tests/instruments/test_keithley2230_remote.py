@@ -1088,6 +1088,22 @@ async def test_texts_say_caps_only_where_asked(make_rig, unit_config, layout):
         assert "only where the bench file asks" in description
 
 
+@base.layouts
+async def test_on_connect_never_writes_after_panel_takeover(
+    make_rig, unit_config, layout
+):
+    """Replug after Menu with CH1's cap disabled. Even a temporary return to
+    remote would take the panel back from the user."""
+    rig = await taken_back_rig(make_rig, **base.rig_options(unit_config, layout))
+    await unplugged(rig)
+    mark = len(rig.sim.received)
+    await rig.run(lambda ctx: None, writes=False)
+    sent = rig.sent_since(mark)
+    assert sent[0] == "*IDN?"
+    assert [m for m in sent if is_write(m)] == []
+    assert "VOLTAGE:LIMIT?" in sent
+
+
 async def test_a_replug_while_taken_back_connects_reading_only(make_rig):
     """F13: the new connection's on_connect reads what local mode answers and sets
     nothing: no SYSTEM:REMOTE, no selection, no cap (the user's CH1 cap stays off).
