@@ -19,9 +19,9 @@ from beamfind.scope import captures
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 
 
-def publish(stage, clock, *, notes=()):
+def publish(stage, clock, *, notes=(), unit="scope"):
     return stage.publish(
-        unit="scope",
+        unit=unit,
         model="MSO2024B",
         firmware="1.0",
         taken_wall=clock.wall(),
@@ -454,3 +454,15 @@ def test_load_detects_a_corrupt_file(tmp_path):
     (root / record.id / record.channels["CH1"].file).write_bytes(b"\x00\x02\xff")
     with pytest.raises(CaptureRefused, match="SHA-256"):
         store.load(record.id, "CH1")
+
+
+def test_list_filters_by_unit_before_limiting(tmp_path):
+    clock = FakeClock()
+    store = CaptureStore(tmp_path / "captures", clock=clock.wall)
+    with store.stage() as stage:
+        first = publish(stage, clock)
+    clock.sleep(1)
+    with store.stage() as stage:
+        second = publish(stage, clock, unit="other")
+    assert store.list(limit=1) == [second]
+    assert store.list(limit=1, unit="scope") == [first]

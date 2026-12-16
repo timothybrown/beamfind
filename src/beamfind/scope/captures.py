@@ -275,7 +275,8 @@ class CaptureStore:
         with self._lock:
             return self._get(capture_id)
 
-    def list(self, limit: int = 50) -> list[CaptureRecord]:
+    def list(self, limit: int = 50, *, unit: str | None = None) -> list[CaptureRecord]:
+        """Newest first, applying the limit within the requested unit."""
         records = []
         with self._lock:
             try:
@@ -292,7 +293,9 @@ class CaptureStore:
                 ):
                     continue
                 try:
-                    records.append(self._get(path.name))
+                    record = self._get(path.name)
+                    if unit is None or record.unit == unit:
+                        records.append(record)
                 except CaptureRefused as error:
                     log.warning("%s", error)
         records.sort(key=lambda record: (record.taken_wall, record.id), reverse=True)
