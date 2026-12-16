@@ -1111,6 +1111,29 @@ async def test_the_setup_tools_list_newest_first(tmp_path):
         assert len(commands(sim)) == sent  # R3e: nothing to the scope
 
 
+@pytest.mark.parametrize("kept", [0, 1], ids=["empty", "populated"])
+async def test_listing_setups_leaves_a_waiting_single_alone(tmp_path, kept):
+    # R4e: the list reads the store alone, empty as on a new laptop or not, so a
+    # Single waiting for its trigger is sent nothing and still waits.
+    async with (
+        scope_app(tmp_path) as (app, sim, session, clock),
+        srv.connected(app, "legacy", session) as client,
+    ):
+        for _ in range(kept):
+            result = await client.call_tool("scope_setup_snapshot", {})
+            assert not result.is_error, srv.text(result)
+        sim.trigger_mode, sim.trigger_source = "NORM", "CH1"
+        sim.press_single()
+        clock.sleep(3.0)
+        assert sim.running
+        start = len(commands(sim))
+        listed = await client.call_tool("scope_setup_list", {})
+        assert not listed.is_error, srv.text(listed)
+        assert commands(sim)[start:] == []
+        assert sim.running
+        assert len(listed.structured_content["setups"]) == kept
+
+
 def _stall_setup_list(monkeypatch, stalled):
     monkeypatch.setattr(SetupStore, "list", stalled(SetupStore.list))
     return "scope_setup_list", {}
