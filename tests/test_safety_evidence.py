@@ -1059,3 +1059,25 @@ def test_stop_limit_never_licenses_a_false_off(b, monkeypatch, case):
         problem = f"status {name} reported off, but {name} is live"
     with pytest.raises(AssertionError, match=problem):
         b._end_step()
+
+
+@pytest.mark.parametrize("skipped", [False, True])
+def test_cancelled_paired_selection(b, monkeypatch, skipped):
+    _paired_failure(b, monkeypatch)
+    if skipped:
+        driver = b.app.drivers[p.UNIT]
+        select = driver._select
+
+        def skip(ctx, name):
+            if name == "CH2":
+                monkeypatch.setattr(driver, "_select", select)
+                raise p.ToolError("never tried")
+            return select(ctx, name)
+
+        monkeypatch.setattr(driver, "_select", skip)
+    b.cancelled_call((("supply_output_off", {"channels": ["CH2"]}), "CHANNEL:OUTPUT"))
+    (stop,) = b.step.stops
+    assert stop.report_index is None and "CH2" in stop.live_after
+    expected = ["supply_output_off did not turn off CH2"]
+    assert b.expected_stop_findings == ([] if skipped else expected)
+    assert p._verdict(b) == expected

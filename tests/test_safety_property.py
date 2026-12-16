@@ -2330,7 +2330,10 @@ class Bench(RuleBasedStateMachine):
                 callers.append(kind)
                 start = len(self.sim.sent)
                 try:
-                    return original(*args, **kwargs)
+                    result = original(*args, **kwargs)
+                    if kind == TURN_OFF_FRAMING:
+                        self.worker_stop = result
+                    return result
                 finally:
                     callers.pop()
                     if kind == TURN_OFF_FRAMING:
@@ -2443,6 +2446,7 @@ class Bench(RuleBasedStateMachine):
     def _call_begins(self, *, stop_caller: Session | None = None) -> None:
         """A call, or a step, begins now (``call_began``, rule 14)."""
         self.stop_sends = []
+        self.worker_stop = None
         self.verifying_stop = False
         self.skipped_channels = set()
         self.failed_selections = {}
@@ -2559,7 +2563,9 @@ class Bench(RuleBasedStateMachine):
             self._record(name, args, result)
         elif name in ("supply_output_off", "bench_safe"):
             if self.stop_submission is not None:
-                self._record_stop(name, args, None)
+                stop = self._record_stop(name, args, None)
+                if name == "supply_output_off" and self.worker_stop is not None:
+                    self._check_known_stop_limits(stop, args, None)
             if name == "bench_safe":
                 self._grants_end()  # shielded: it ran on without its caller
         return result
@@ -2774,6 +2780,14 @@ class Bench(RuleBasedStateMachine):
             )
         ):
             return
+        # Cancellation has no client report. Only a completed driver
+        # verification can supply the paired-mode evidence in that case.
+        refused = result is not None and result.is_error
+        if result is None:
+            outputs, details = self.worker_stop.outputs, self.worker_stop.details
+        elif not refused:
+            outputs = result.structured_content["outputs"]
+            details = result.structured_content["details"]
         for name in stop.targets:
             if name not in self._live_now():
                 continue
@@ -2782,7 +2796,7 @@ class Bench(RuleBasedStateMachine):
             if (
                 self.other_holder
                 and not stop.sends
-                and result.is_error
+                and refused
                 and "supply is held by" in stop.error
                 and f"({self.other_holder})" in stop.error
                 and "bench_safe still turns every output off, past any lease"
@@ -2800,7 +2814,7 @@ class Bench(RuleBasedStateMachine):
                 in stop.error
                 and self.step.health is Health.QUARANTINED
                 and not stop.sends
-                and result.is_error
+                and refused
                 and "supply is quarantined since" in stop.error
             ):
                 event("quarantine blocks output_off")
@@ -2811,10 +2825,9 @@ class Bench(RuleBasedStateMachine):
                 name == "CH2"
                 and self.sim.combine in _PAIRED
                 and name in (args.get("channels") or ())
-                and not result.is_error
-                and result.structured_content["outputs"][name] == "unknown"
-                and "wasn't turned off by itself"
-                in result.structured_content["details"][name]
+                and not refused
+                and outputs[name] == "unknown"
+                and "wasn't turned off by itself" in details[name]
                 and self._failed_paired_selection(stop, name)
             ):
                 event("paired CH2 could not be turned off individually")
