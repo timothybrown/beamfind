@@ -2618,7 +2618,9 @@ def test_17_only_the_cap_command_may_write_one_while_frozen(wire):
     sent = Sent(next(step.order), wire, "CH2", remote=True)
     if wire == "VOLTAGE:LIMIT 1":
         step.set("server", "CH2", "vlimit", 1)
-    errors = check_limits(step, sends=[sent], send_indices={sent.seq: 1})
+    errors = check_limits(
+        step, sends=[sent], send_indices={sent.seq: 1}, cap_read_off={sent.seq: "CH2"}
+    )
     if wire == "VOLTAGE:LIMIT 1":
         assert errors == []
     else:

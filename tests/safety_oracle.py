@@ -1020,6 +1020,28 @@ class Oracle:
                     )
         self.messages_seen += len(fresh)
 
+    def _protective_value(self, sent: Sent, observed: Observed, index: int) -> bool:
+        """The exception for a frozen value write requires an actual
+        tightening on the managed channel just read off."""
+        name = sent.channel
+        if (
+            name not in self.channels
+            or not self._managed(name)
+            or self.shadow.live(name)
+            or observed.cap_read_off.get(sent.seq) != name
+            or observed.send_indices.get(sent.seq) != index
+            or index >= len(observed.transitions)
+        ):
+            return False
+        change = observed.transitions[index]
+        return (
+            change.origin == "server"
+            and change.channel == name
+            and change.field == "vlimit"
+            and change.new < change.old
+            and self._matches_cap_send(index, name, change)
+        )
+
     def _sent(
         self, sent: Sent, observed: Observed, index: int, problems: list[str]
     ) -> None:
@@ -1032,7 +1054,14 @@ class Oracle:
         cap = header in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
         if self.lagging and (
             header in SETTING_HEADERS
-            or (not cap and args.strip().upper() in ("ON", "1"))
+            or (
+                header != "VOLTAGE:LIMIT:STATE"
+                and args.strip().upper() in ("ON", "1")
+                and not (
+                    header == "VOLTAGE:LIMIT"
+                    and self._protective_value(sent, observed, index)
+                )
+            )
         ):
             problems.append(
                 f"{where}: a setting sent while the service's limits lag the bench file's"

@@ -90,6 +90,23 @@ def test_connect(b, monkeypatch, reclaim):
     t.fails(b.oracle.check(x), "no notice says so")
 
 
+@pytest.mark.parametrize("claimed_off", [False, True])
+def test_live_one(claimed_off):
+    s = t.Transcript(master=True, CH2={"enabled": True})
+    t._stale(s)
+    send = t.Sent(next(s.order), "VOLTAGE:LIMIT 1", "CH2", remote=True)
+    s.set("server", "CH2", "vlimit", 1)
+    t.fails(
+        t.check_limits(
+            s,
+            sends=[send],
+            send_indices={send.seq: 1},
+            cap_read_off={send.seq: "CH2"} if claimed_off else {},
+        ),
+        "a setting sent while",
+    )
+
+
 def test_cancelled_stops_send_off_and_retire_their_holds(b):
     for name in ("bench_safe", "supply_output_off"):
         at = len(b.sim.sent)
@@ -146,6 +163,36 @@ def test_driver_failure_needs_independent_evidence(fault):
         assert errors == []
     else:
         t.fails(errors, "could install CH1")
+
+
+@pytest.mark.parametrize(
+    "case", ["unread", "wrong channel", "local", "discarded", "looser", "unchanged"]
+)
+def test_frozen_one_needs_a_protective_write(case):
+    s = t.Transcript()
+    t._stale(s)
+    if case in ("looser", "unchanged"):
+        s.set("panel", "CH2", "vlimit", 0.5 if case == "looser" else 1)
+        assert not t.check_limits(s)
+    send = t.Sent(
+        next(s.order),
+        "VOLTAGE:LIMIT 1",
+        "CH2",
+        remote=case != "local",
+        discarded=case == "discarded",
+    )
+    read = (
+        {}
+        if case == "unread"
+        else {send.seq: "CH1" if case == "wrong channel" else "CH2"}
+    )
+    index = len(s.transitions)
+    if case not in ("local", "discarded", "unchanged"):
+        s.set("server", "CH2", "vlimit", 1)
+    errors = t.check_limits(
+        s, sends=[send], send_indices={send.seq: index}, cap_read_off=read
+    )
+    t.fails(errors, "a setting sent while")
 
 
 @pytest.mark.parametrize("read_only", [True, False])
