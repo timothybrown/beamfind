@@ -67,7 +67,7 @@ def write_json_atomic(path, value, *, mode: int = 0o600) -> None:
     written). Then a temporary file in the same folder, hidden and named for
     ``path``, is created with ``mode`` (exactly: the umask doesn't narrow it),
     written, synced, and renamed onto ``path``; then the folder is synced. A
-    failure before the rename removes the temporary file and leaves the old one as
+    failure before the rename, any exception at all, removes the temporary file and leaves the old one as
     it was; only a process that dies there leaves the temporary file, which no
     reader of ``path`` sees. A failure of the folder's sync is
     ``PublishUncertain`` (its ``record_id`` is the file's name): the new file is
@@ -91,7 +91,7 @@ def write_json_atomic(path, value, *, mode: int = 0o600) -> None:
         finally:
             os.close(fd)
         os.replace(temporary, path)
-    except Exception:
+    except BaseException:  # KeyboardInterrupt and the like too: no file left
         temporary.unlink(missing_ok=True)
         raise
     try:

@@ -32,6 +32,29 @@ def test_write_json_atomic_round_trips(tmp_path):
     assert entries(tmp_path) == ["record.json"]
 
 
+@pytest.mark.parametrize("call", ["fsync", "replace"])
+def test_write_json_atomic_removes_its_temporary_file_on_any_exception(
+    tmp_path, monkeypatch, call
+):
+    """An exception that isn't an Exception (KeyboardInterrupt, a cancellation)
+    before the rename still removes the temporary file (Opus M6)."""
+
+    class Stop(BaseException):
+        pass
+
+    def stop(*args):
+        raise Stop
+
+    path = tmp_path / "x.json"
+    write_json_atomic(path, {"n": 1})
+    monkeypatch.setattr(stores.os, call, stop)
+    with pytest.raises(Stop):
+        write_json_atomic(path, {"n": 2})
+    monkeypatch.undo()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x.json"]
+    assert json.loads(path.read_text()) == {"n": 1}
+
+
 @pytest.mark.parametrize("mode", [0o600, 0o640, 0o444])
 def test_write_json_atomic_sets_the_mode_given(tmp_path, mode):
     path = tmp_path / "record.json"
