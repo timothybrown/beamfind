@@ -285,7 +285,9 @@ async def test_release_at_the_representable_limit(bench, session, limit, want, r
         ]
         assert not targets(await supply_notices(client))
         assert any(
-            op["route"] == "prompt" and op["effect"] == "ENERGIZE"
+            op["tool"] == "supply_output_on"
+            and op["route"] == "prompt"
+            and op["effect"] == "ENERGIZE"
             for op in app.journal.operations()
         )
         if replug:
@@ -653,3 +655,48 @@ async def test_dropping_management_leaves_only_the_history_of_the_kept_cap(bench
         lines = await supply_notices(client)
         assert not targets(lines)
         assert not any("CH1 cap" in n and "is tighter" in n for n in lines)
+
+
+@pytest.mark.parametrize("warning", ["unchanged", "tighter"])
+async def test_lower_includes_each_setup_warning_once(bench, warning):
+    async with bench(audit=True) as (_, sim, _, client):
+        if warning == "unchanged":
+            sim.panel_set("CH1", amps=1.2)
+            wanted = "CH1's setpoint, 1.2 A, is above its limit"
+        else:
+            sim.panel_set_vlimit("CH1", 2, True)
+            sim.gone = True
+            sim.gone = False
+            wanted = "CH1 cap 3.0 V on"
+        assert not (await client.call_tool("supply_status", {})).is_error
+        if warning == "tighter":
+            sim.panel_set_vlimit("CH1", 3, True)
+        sim.gone = True
+        sim.gone = False
+        result = await lower(client, {"CH2": {"volts": 5}})
+        assert not result.is_error, text(result)
+        notes = result.structured_content["notes"]
+        assert sum(wanted in line for line in notes) == 1, notes
+
+
+async def test_late_live_refusal_updates_advice_without_a_new_snapshot(
+    bench, monkeypatch
+):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set("CH1", amps=1.2)
+        sim.panel_enable("CH1", True)
+        driver = app.drivers["supply"]
+        check = driver.live_predicates
+
+        def before_check(ctx, parsed):
+            sim.panel_on("CH1")
+            return check(ctx, parsed)
+
+        monkeypatch.setattr(driver, "live_predicates", before_check)
+        result = await client.call_tool(
+            "command_set", {"unit": "supply", "command": "APPLY CH1,2,0.4"}
+        )
+        assert result.is_error and sim.live() == {"CH1"}, text(result)
+        assert sim.channels["CH1"].amps == 1.2
+        [line] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
+        assert "while it is on" in line and "supply_set_live" in line

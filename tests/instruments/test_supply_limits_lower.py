@@ -49,13 +49,14 @@ class NoticeSim(Sim2230):
 
     def check_edges(self, expected=()):
         self.tick()
+        end = len(self.transitions)
         edges = [
             (t.origin, t.field, t.channel)
-            for t in self.transitions[self.checked :]
+            for t in self.transitions[self.checked : end]
             if t.new and t.field in ("master", "live")
         ]
         assert edges == list(expected)
-        self.checked = len(self.transitions)
+        self.checked = end
 
     def panel_on(self, *channels):
         self.check_edges()

@@ -1142,7 +1142,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._skip_output: dict[str, OutputState] = {}
         self._skip_mode: dict[str, str] = {}
         self._kept_values: dict[str, float] = {}
-        self._above_limit: dict[str, float] = {}
+        self._limit_advice: dict[str, dict[str, str]] = {}
         # A validated edit may reach disk even if the running driver refuses
         # the swap. Only the target notice uses this copy, never installation.
         self._unfinished_unit: UnitConfig | None = None
@@ -1870,6 +1870,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         live = live_verdict(master, enabled, channel_output)
         if self._selected is not None:
             self._clear_output_skip(ctx, self._selected, live)
+            # Direct commands may refuse here without another snapshot.
+            if self._limit_advice:
+                for quantity, _ in _QUANTITIES:
+                    self._refresh_advice(
+                        ctx, f"above-limit:{self._selected}:{quantity}", live
+                    )
         return live
 
     def _read_settings(
@@ -1977,6 +1983,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         *,
         output: OutputState | None = None,
         mode: str | None = None,
+        report_setup: bool = True,
     ) -> None:
         """A notice about a condition, standing until ``_clear(key)``; a new text for
         the same key replaces the old. The list is replaced, never changed."""
@@ -2001,7 +2008,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx.edit_notices(edit)
         # A provisional target can change during this very lower. Report
         # setup's changes and explanations, without copying a stale target.
-        if not key.startswith("cap-target:"):
+        if report_setup and not key.startswith("cap-target:"):
             self._note_setup_for_lower(ctx, text)
 
     def _clear(self, ctx: SequenceContext, key: str) -> None:
@@ -2011,7 +2018,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._skip_output.pop(key, None)
             self._skip_mode.pop(key, None)
             self._kept_values.pop(key, None)
-            self._above_limit.pop(key, None)
+            self._limit_advice.pop(key, None)
             ctx.edit_notices(lambda notices: [n for n in notices if n != old])
 
     def _clear_output_skip(
@@ -2035,6 +2042,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         cap: float,
         bench: float,
         notice: str | None = None,
+        *,
+        report_setup: bool = True,
     ) -> None:
         key = f"cap-kept:{name}"
         self._kept_values[key] = cap
@@ -2046,6 +2055,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
                 f" {bench} V; kept"
             ),
+            report_setup=report_setup,
         )
 
     def _refresh_kept_cap(
@@ -2063,7 +2073,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         elif changed:
             bound = self._connect_cap_targets(ctx).get(name)
             if bound is not None and cap < cap_volts(bound):
-                self._keep_cap(ctx, name, cap, bound)
+                # Setup reports the cap once at its installation decision.
+                self._keep_cap(ctx, name, cap, bound, report_setup=False)
             else:
                 self._clear(ctx, key)
 
@@ -2118,6 +2129,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if (text := self._no_limit(name)) is not None
         ]
 
+    def _refresh_advice(
+        self, ctx: SequenceContext, key: str, live: OutputState
+    ) -> None:
+        """Only a known output verdict can change the advice on its own."""
+        advice = self._limit_advice.get(key, {}).get(live)
+        if advice is not None and self._conditions.get(key) != advice:
+            self._condition(ctx, key, advice, report_setup=False)
+
     def _limit_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
         """Each channel's standing line for a setpoint above its limit (§7.3), such
         as one set at the panel, from ``snap``'s readings, which goes once a reading
@@ -2133,30 +2152,28 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 value = channel[f"{quantity}_set"]
                 key = f"above-limit:{name}:{quantity}"
                 if value is None:
-                    if channel["live"] == "unknown" or key not in self._above_limit:
-                        continue
-                    value = self._above_limit[key]
+                    self._refresh_advice(ctx, key, channel["live"])
+                    continue
                 if value <= most:
                     self._clear(ctx, key)
                     continue
-                self._above_limit[key] = value
                 bound = "rating" if policy[quantity] == NONE else "limit"
                 said = (
                     f"{name}'s setpoint, {value:g} {symbol}, is above its {bound},"
                     f" {most:g} {symbol}"
                 )
-                if channel["live"] == "on":
-                    said += (
-                        f", while it is on: lower it ({unit}_set_live) or turn it"
+                self._limit_advice[key] = {
+                    "on": (
+                        f"{said}, while it is on: lower it ({unit}_set_live) or turn it"
                         f" off ({unit}_output_off)"
-                    )
-                else:
-                    said += (
-                        f": {unit}_output_on refuses {name} until it is lowered"
+                    ),
+                    "off": (
+                        f"{said}: {unit}_output_on refuses {name} until it is lowered"
                         f" ({unit}_configure)"
-                    )
-                if self._conditions.get(key) != said:
-                    self._condition(ctx, key, said)
+                    ),
+                }
+                advice = "on" if channel["live"] == "on" else "off"
+                self._condition(ctx, key, self._limit_advice[key][advice])
 
     # Hooks the worker calls
 
