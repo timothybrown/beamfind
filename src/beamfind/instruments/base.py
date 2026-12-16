@@ -918,7 +918,9 @@ class Driver:
         stops the command, so a hook that must come before the first change, such
         as a scope's save of its setup, comes there and only once something will
         be written. It may read (``ctx.query``); a write here would come back to
-        it. The base does nothing."""
+        it. The base does nothing, and an output-bearing driver keeps the base's
+        (``check_driver``): there the hook would also come before a turn-off's
+        writes, which nothing but a safety problem may stop."""
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The instrument's state as read now, JSON-able. It is also called inside an
@@ -1062,6 +1064,15 @@ def _check_framework(cls: type[Driver]) -> None:
                 f"{name} is output-bearing, so it must implement {', '.join(missing)}:"
                 " the base versions would read as nothing on, no errors and nothing"
                 " to frame"
+            )
+        if (
+            inspect.getattr_static(cls, "before_write")
+            is not vars(Driver)["before_write"]
+        ):
+            raise TypeError(
+                f"{name} is output-bearing, so it keeps the base before_write: the"
+                " hook runs before every write, a turn-off's included, and must"
+                " never refuse one or do I/O"
             )
 
 

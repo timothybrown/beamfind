@@ -1510,6 +1510,22 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
     check_driver(Framed)
 
 
+def test_an_output_bearing_driver_keeps_the_base_before_write():
+    """The worker calls ``before_write`` on every write of the caller's, a
+    turn-off's included: a driver with outputs keeps the base's, which neither
+    refuses nor does I/O, so it can never keep an output from turning off."""
+
+    class Refuses(Framed):
+        model = "refuses"
+
+        def before_write(self, ctx, form) -> None:
+            raise ToolError("not now")
+
+    with pytest.raises(TypeError, match="before_write"):
+        check_driver(Refuses)
+    check_driver(Framed)
+
+
 @pytest.mark.parametrize(
     ("hook", "body"),
     [
