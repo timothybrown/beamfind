@@ -444,6 +444,7 @@ _CLASS_LAYER = (
     "poll_acquisition_counter",
     "begin_write",
     "before_write",
+    "_prepare_write",
     "arm_permit",
     "setups",
     "sequence_call",
@@ -764,6 +765,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         save stored whose folder couldn't be synced refuses it too, naming the
         record; the next write in the lease syncs that record again instead of
         keeping another."""
+        self._prepare_write(ctx)
+        # A direct command, a tool or a clean-up can change what bench_status
+        # shows. Drop the old readings before the send, even if it later times out.
+        ctx.unit.snapshot = None
+        ctx.unit.snapshot_at = None
+
+    def _prepare_write(self, ctx: SequenceContext) -> None:
         unit = self.unit.name
         # No write the caller asked for once the call is known cancelled, ahead
         # of every shortcut: in a lease already kept for, between two settings,

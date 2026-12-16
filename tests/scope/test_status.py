@@ -489,3 +489,17 @@ async def test_complete_error_reply_over_cap_poisons_the_connection(
         assert all(conn != old for conn, _ in sent[start:])
         assert sim.connection > old
         assert result.is_error and "retry" in srv.text(result)
+
+
+async def test_direct_write_drops_the_previous_bench_snapshot(bench):
+    async with bench() as (client, _sim, _tap, _app, _clock):
+        await read(client)
+        result = await client.call_tool(
+            "command_set", {"unit": "scope", "command": "SELect:CH2 ON"}
+        )
+        assert not result.is_error, srv.text(result)
+        [unit] = (await read(client, "bench_status"))["units"]
+        assert unit["snapshot"] is unit["observed_at"] is None
+        await read(client)
+        [unit] = (await read(client, "bench_status"))["units"]
+        assert unit["snapshot"]["enabled_channels"]["CH2"] is True
