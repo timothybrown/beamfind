@@ -1335,6 +1335,8 @@ def test_a_composition_it_doesnt_read_is_refused(unit_config):
 @pytest.mark.parametrize(
     ("field", "value", "problem"),
     [
+        ("ENCDG", "BIN\x85", "ENCDG"),
+        ("COMPOSITION", "COMPOSITE_YT\xa0", "COMPOSITION"),
         ("YMULT", "9.9100E+37", "YMULT"),
         ("XINCR", "0.0E+0", "XINCR"),
         ("PT_OFF", "1", "PT_OFF"),
@@ -1476,3 +1478,67 @@ async def test_sentinel_in_whole_number_form_is_not_a_count(tmp_path):
         timebase = await r.call("timebase_get")
         assert timebase.record_length_actual is None
         assert timebase.record_length_nominal is None
+
+
+@pytest.mark.parametrize(
+    "token", [b"TEKTRONIX", b"MSO2024B", SERIAL.encode(), b"CF:91.1CT", b"FV:v1.56"]
+)
+async def test_identity_does_not_discard_stray_bytes(tmp_path, token):
+    async with rig(tmp_path, initialize=False) as r:
+        r.tap.rewrite = lambda wire: (
+            (lambda reply: reply.replace(token, token + b"\x85"))
+            if wire == "*IDN?"
+            else None
+        )
+        with pytest.raises(ToolError):
+            await r.call("running")
+        assert r.received and set(r.received) == {"*IDN?"}
+        assert r.worker.state.identity is None
+
+
+@pytest.mark.parametrize("reply", [b"NON\x85", b"LOC\xa0NONE", b"LOC\x1cNONE"])
+async def test_lock_with_stray_spacing_is_unknown(tmp_path, reply):
+    async with rig(tmp_path) as r:
+        r.tap.rewrite = lambda wire: (
+            (lambda _: reply + b"\n") if wire == "LOCk?" else None
+        )
+        assert await r.call("panel_lock_state") == "unknown"
+
+
+@pytest.mark.parametrize(
+    "wire,bad",
+    [
+        ("DATa:SOUrce?", b"CH1\x85"),
+        ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV,\x85COMPOSITE_YT"),
+        ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV\x85,COMPOSITE_YT"),
+        ("DATa:COMPosition?", b"COMPOSITE_YT\x1c"),
+    ],
+)
+async def test_stray_bytes_refuse_a_transfer_before_record_queries(tmp_path, wire, bad):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.rewrite = lambda text: (lambda _: bad + b"\n") if text == wire else None
+        with pytest.raises(ToolError):
+            await r.call("waveform_read", "CH1", width=1)
+        assert r.sent[-1] == wire and not waveform_queries(r.sent)
+
+
+async def test_direct_snapshot_does_not_strip_corruption(tmp_path):
+    async with rig(tmp_path) as r:
+        parsed = parse(CATALOG, "SELect:CH2 ON")
+        r.tap.rewrite = lambda text: (
+            (lambda _: b"0\x85\n") if text == "SELect:CH2?" else None
+        )
+        assert await r.call("direct_snapshot", parsed) == {"SELect:CH2?": "0\x85"}
+
+
+async def test_stray_control_in_learn_string_refuses_first_change(tmp_path):
+    async with rig(tmp_path) as r:
+        r.epoch = 1
+        r.tap.rewrite = lambda text: (
+            (lambda _: b"*RST;\x85:CH1:SCA 1\n") if text == "SET?" else None
+        )
+        with pytest.raises(ToolError, match="SET"):
+            await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        assert r.sent == ["SET?"] and r.kept == 0

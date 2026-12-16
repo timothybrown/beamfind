@@ -416,3 +416,27 @@ async def test_stale_ready_is_qualified_in_both_views(bench, restart, compact):
         assert "stopped" in warning and "meaningless" in warning
         assert "previous" in warning and "1.4" in warning and "run" in warning
         assert "ready" in warning and "alone" in warning
+
+
+@pytest.mark.parametrize(
+    "wire,reply",
+    [
+        ("*ESR?", b"0\x85"),
+        ("*ESR?", b"256"),
+        ("ALLEv?", b'0,"None"\xa0'),
+        ("ALLEv?", b':ALLE\x850,"None"'),
+        ("ALLEv?", b'0\x1c,"None"'),
+        ("ALLEv?", b'0,"None"\x85,401,"Power on"'),
+        ("ALLEv?", b'0,"No\x85events"'),
+    ],
+)
+async def test_bad_error_reply_poisons_before_any_more_io(bench, wire, reply):
+    async with bench() as (client, sim, tap, _app, _clock):
+        old = sim.connection
+        sent = []
+        tap.before = lambda text: sent.append((sim.connection, text))
+        tap.rewrite = lambda text: (lambda _: reply + b"\n") if text == wire else None
+        result = await client.call_tool("scope_status", {})
+        assert [text for conn, text in sent if conn == old][-1] == wire
+        assert result.is_error and "error queue" in srv.text(result)
+        assert sim.connection > old

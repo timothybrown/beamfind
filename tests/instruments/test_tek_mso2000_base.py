@@ -600,6 +600,11 @@ def with_field(name: str, value: bytes):
 @pytest.mark.parametrize(
     "malform",
     [
+        with_field("ENCDG", b"BIN\x85"),
+        with_field("NR_PT", b"9" * 5000),
+        with_field("XUNIT", b'"s"\xa0'),
+        with_field("WFID", b'"bad\x85id"'),
+        lambda reply: as_ascii()(reply).replace(b"0,-1,", b"0,\x85-1,", 1),
         lambda reply: b"not a WAVFrm frame\n",  # no preamble, no block
         lambda reply: reply[:-11] + reply[-1:],  # the block cut short
         # A preamble field the conversion needs, in no form it takes.
@@ -611,6 +616,11 @@ def with_field(name: str, value: bytes):
         with_field("COMPOSITION", b'"COMPOSITE_YT"'),
     ],
     ids=[
+        "encoding-byte",
+        "overlong-count",
+        "unit-byte",
+        "wfid-byte",
+        "ascii-byte",
         "no-block",
         "short-block",
         "xincr",

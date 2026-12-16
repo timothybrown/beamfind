@@ -759,7 +759,9 @@ class Driver:
         that failed. The worker checks every ``*IDN?`` reply on a connection with
         it, so it does no I/O."""
         unit = self.unit.name
-        fields = [field.strip() for field in reply.split(",")]
+        # Latin-1 decoding preserves every byte. A stray byte like 0x85
+        # beside a model or serial must not disappear as Python whitespace.
+        fields = [field.strip(" \t\r\n") for field in reply.split(",")]
         if len(fields) != 4:
             raise ToolError(
                 f"{unit}'s *IDN? read {reply!r}, not the four fields maker, model,"

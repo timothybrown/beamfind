@@ -202,7 +202,7 @@ TRIGGER_STATE_NOTICE = (
 )
 _LOCKS: dict[str, PanelLock] = {"NON": "unlocked", "NONE": "unlocked", "ALL": "locked"}
 # LOCk?'s header, which comes first while headers are on (the sim's ``:LOC``).
-_LOCK_HEADER = re.compile(r":?LOC(?:K)?\s+", re.IGNORECASE)
+_LOCK_HEADER = re.compile(r":?LOC(?:K)?[ \t\r\n]+", re.IGNORECASE)
 
 # The class's words to the catalog's values.
 _SET_COUPLING = {"ac": "AC", "dc": "DC", "gnd": "GND"}
@@ -301,6 +301,11 @@ back, ask the user to power-cycle it.
 _REPLY_SPACE = " \t\r\n"
 
 
+def _clean_text(reply: str) -> bool:
+    """Allow printable text and the spacing the instrument uses."""
+    return all(c.isprintable() or c in _REPLY_SPACE for c in reply)
+
+
 def _upper(reply: str) -> str:
     return reply.strip(_REPLY_SPACE).upper()
 
@@ -317,7 +322,10 @@ def _count(reply: str) -> int | None:
     text = reply.strip(_REPLY_SPACE)
     if not _NR1.fullmatch(text) or float(text) in SENTINELS:
         return None
-    return int(text)
+    try:
+        return int(text)
+    except ValueError:  # a preamble count beyond the integer conversion limit
+        return None
 
 
 def _number(reply: str) -> float | None:
@@ -345,7 +353,7 @@ def _unquoted(reply: str) -> str | None:
     if not re.fullmatch(r'"(?:[^"]|"")*"', text):
         return None
     text = text[1:-1].replace('""', '"')
-    return text if text.isprintable() and text.strip() else None
+    return text if text.isprintable() and text.strip(_REPLY_SPACE) else None
 
 
 def _nominal(actual: int) -> int:
@@ -364,14 +372,16 @@ def _nominal(actual: int) -> int:
 # 1 to 3), so a comma, a number or the other quote inside it is text. The pairs
 # are delimited by commas (Prog 2-67); the manual's own example has none between
 # two events, which is just as clear, so it is taken too.
-_ALLEV_HEADER = re.compile(r":?ALLE(?:V)?\s+", re.IGNORECASE)
-_EVENT_CODE = re.compile(r"\s*(-?\d+)\s*,\s*")
+_ALLEV_HEADER = re.compile(r":?ALLE(?:V)?[ \t\r\n]+", re.IGNORECASE)
+_EVENT_CODE = re.compile(r"[ \t\r\n]*(-?[0-9]+)[ \t\r\n]*,[ \t\r\n]*")
 
 
 def parse_events(reply: str) -> list[tuple[int, str]] | None:
     """ALLEv?'s reply as (code, text) pairs, or None for a reply without that
     structure."""
-    text = reply.strip()
+    if not _clean_text(reply):
+        return None
+    text = reply.strip(_REPLY_SPACE)
     header = _ALLEV_HEADER.match(text)
     if header is not None:
         text = text[header.end() :]
@@ -396,13 +406,13 @@ def parse_events(reply: str) -> list[tuple[int, str]] | None:
             i = end + 1
             break
         events.append((int(code[1]), "".join(parts)))
-        rest = text[i:].lstrip()
+        rest = text[i:].lstrip(_REPLY_SPACE)
         if not rest:
             return events
         i = len(text) - len(rest)
         if rest.startswith(","):
             i += 1
-        elif not re.match(r"-?\d", rest):
+        elif not re.match(r"-?[0-9]", rest):
             return None
 
 
@@ -423,10 +433,10 @@ def malformed_fields(preamble: Mapping[str, str]) -> list[str]:
     conversion then refuses."""
     bad = []
     for name in _PREAMBLE_WORDS:
-        if not _PREAMBLE_WORD.fullmatch(preamble.get(name, "").strip()):
+        if not _PREAMBLE_WORD.fullmatch(preamble.get(name, "").strip(_REPLY_SPACE)):
             bad.append(name)
     for name in _PREAMBLE_QUOTED:
-        if not _QUOTED.fullmatch(preamble.get(name, "").strip()):
+        if not _QUOTED.fullmatch(preamble.get(name, "").strip(_REPLY_SPACE)):
             bad.append(name)
     for name in _PREAMBLE_WHOLE:
         if _count(preamble.get(name, "")) is None:
@@ -444,13 +454,14 @@ def malformed_fields(preamble: Mapping[str, str]) -> list[str]:
 # after its header (Prog 2-50, 2-127).
 _ASCII = frozenset({"ASC", "ASCII"})
 _ASCII_CURVE = re.compile(
-    r"(?::?CURV(?:E)?\s+)?(-?\d+(?:\s*,\s*-?\d+)*)", re.IGNORECASE
+    r"(?::?CURV(?:E)?[ \t\r\n]+)?(-?[0-9]+(?:[ \t\r\n]*,[ \t\r\n]*-?[0-9]+)*)",
+    re.IGNORECASE,
 )
 
 
 def ascii_points(rest: bytes) -> int | None:
     """How many points an ASCII curve carries, or None if ``rest`` isn't one."""
-    curve = _ASCII_CURVE.fullmatch(rest.decode("latin-1").strip())
+    curve = _ASCII_CURVE.fullmatch(rest.decode("latin-1").strip(_REPLY_SPACE))
     return None if curve is None else curve[1].count(",") + 1
 
 
@@ -468,7 +479,10 @@ def split_preamble(reply: bytes) -> tuple[dict[str, str], bytes]:
         if byte == 0x22:  # "
             quoted = not quoted
         elif byte == 0x3B and not quoted:  # ;
-            fields.append(reply[start:i].decode("latin-1"))
+            field = reply[start:i].decode("latin-1")
+            if not _clean_text(field):
+                raise ValueError(f"invalid character in {PREAMBLE_FIELDS[len(fields)]}")
+            fields.append(field)
             start = i + 1
         i += 1
     return dict(zip(PREAMBLE_FIELDS, fields, strict=True)), reply[start:]
@@ -543,6 +557,8 @@ class TekMSO2000Family(ScopeDriver):
     def parse_firmware(cls, field: str) -> str | None:
         """The ``FV:`` token's version (``CF:91.1CT FV:v1.56`` gives ``v1.56``), or
         None for a field without exactly one, or with an empty one."""
+        if not _clean_text(field):
+            return None
         tokens = [token for token in field.split() if token.startswith("FV:")]
         if len(tokens) != 1:
             return None
@@ -609,9 +625,11 @@ class TekMSO2000Family(ScopeDriver):
         isn't complete: it raises, so the worker runs it again at the next call
         (once a call) and refuses calls that write until it completes."""
         ctx.edit_notices(
-            lambda notices: notices
-            if TRIGGER_STATE_NOTICE in notices
-            else [TRIGGER_STATE_NOTICE, *notices]
+            lambda notices: (
+                notices
+                if TRIGGER_STATE_NOTICE in notices
+                else [TRIGGER_STATE_NOTICE, *notices]
+            )
         )
         with ctx.framing():
             ctx.send("header", {"state": "OFF"})
@@ -675,14 +693,15 @@ class TekMSO2000Family(ScopeDriver):
         the next call's read reports them. A reply in neither form is never taken for no errors: it is a reply
         the driver can't parse, so ``ctx.poison`` (Global Constraints): nothing
         more is sent on the connection, ALLEv? after a bad ``*ESR?`` included."""
-        esr = ctx.query("common.esr")
-        if not _NR1.fullmatch(esr.strip()):
-            ctx.poison(f"*ESR? read {esr.strip()!r}, not the event register's number")
+        esr = ctx.query("common.esr").strip(_REPLY_SPACE)
+        register = _count(esr)
+        if register is None or register > 255:
+            ctx.poison(f"*ESR? read {esr!r}, not the event register's number")
         reply = ctx.query("events.all")
         events = parse_events(reply)
         if events is None:
             ctx.poison(
-                f"ALLEv? read {reply.strip()!r}, not the event queue's"
+                f"ALLEv? read {reply.strip(_REPLY_SPACE)!r}, not the event queue's"
                 ' code,"text" pairs'
             )
         found = []
@@ -701,7 +720,7 @@ class TekMSO2000Family(ScopeDriver):
         """``LOCk?`` (Prog 2-172): bare, or after its header while headers are on
         (a HEADer OFF that didn't take), so a locked panel never reads as unknown
         for that alone."""
-        reply = ctx.query("lock").strip()
+        reply = ctx.query("lock").strip(_REPLY_SPACE)
         header = _LOCK_HEADER.match(reply)
         if header is not None:
             reply = reply[header.end() :]
@@ -1067,7 +1086,7 @@ class TekMSO2000Family(ScopeDriver):
             )
         # 2. The source, read back.
         ctx.send("data.source", {"source": ch})
-        source = ctx.query("data.source").strip().upper()
+        source = _upper(ctx.query("data.source"))
         if source != ch:
             raise ToolError(
                 f"DATa:SOUrce read {source!r} after it was set to {ch}; nothing was"
@@ -1085,14 +1104,13 @@ class TekMSO2000Family(ScopeDriver):
                 command="ACQuire:MODe?",
             )
         composition = _COMPOSITION[mode]
-        available = [
-            word.strip().upper() for word in ctx.query("data.available").split(",")
-        ]
-        if composition not in available:
+        reply = ctx.query("data.available")
+        available = [_upper(word) for word in reply.split(",")]
+        if not _clean_text(reply) or composition not in available:
             raise ToolError(
-                f"{ch}'s record isn't available as {composition}, which {mode} mode"
-                f" needs (the scope lists {', '.join(available)}); nothing was"
-                " transferred",
+                f"Couldn't confirm that {ch}'s record is available as {composition},"
+                f" which {mode} mode needs (the scope replied {reply!r})."
+                " Nothing was transferred.",
                 unit=unit,
                 command="DATa:COMPosition:AVAILable?",
                 next_step="Acquire a complete record, then read it.",
@@ -1100,7 +1118,7 @@ class TekMSO2000Family(ScopeDriver):
         ctx.send("data.composition", {"composition": composition})
         # Read back: a write that didn't take leaves the old composition, which the
         # scope may not offer now (bench-verified query, 2026-12-13).
-        taken = ctx.query("data.composition").strip().upper()
+        taken = _upper(ctx.query("data.composition"))
         if taken != composition:
             raise ToolError(
                 f"DATa:COMPosition read {taken!r} after it was set to {composition};"
@@ -1149,7 +1167,7 @@ class TekMSO2000Family(ScopeDriver):
             preamble, rest = split_preamble(reply)
         except ValueError as e:
             ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}")
-        encoding = preamble["ENCDG"].strip().upper()
+        encoding = _upper(preamble["ENCDG"])
         if encoding in _ASCII:
             self._refuse_ascii(ctx, ch, preamble, rest)
         try:
@@ -1195,12 +1213,12 @@ class TekMSO2000Family(ScopeDriver):
         catalog has no bench-verified DATa:ENCdg? to read it back before). A
         complete one, NR_PT whole numbers, is well formed, so it is refused with
         the scope in service; one that isn't is a reply the driver can't parse."""
-        encoding = preamble["ENCDG"].strip()
+        encoding = preamble["ENCDG"].strip(_REPLY_SPACE)
         points = _count(preamble["NR_PT"])
         if points is None or ascii_points(rest) != points:
             ctx.poison(
                 f"{ch}'s transfer says ENCDG {encoding} and NR_PT"
-                f" {preamble['NR_PT'].strip()}, but what follows isn't that many"
+                f" {preamble['NR_PT'].strip(_REPLY_SPACE)}, but what follows isn't that many"
                 " ASCII numbers"
             )
         raise ToolError(
@@ -1233,7 +1251,7 @@ class TekMSO2000Family(ScopeDriver):
         if width == 2:
             expected["BYT_OR"] = "MSB"
         for field, value in expected.items():
-            if p.get(field, "").strip().upper() != value.upper():
+            if _upper(p.get(field, "")) != value.upper():
                 raise refuse(field, f"isn't {value}")
         if _count(p.get("BYT_NR", "")) != width:
             raise refuse("BYT_NR", f"isn't {width}")
@@ -1248,7 +1266,7 @@ class TekMSO2000Family(ScopeDriver):
             numbers[field] = value
         if not numbers["XINCR"] > 0:
             raise refuse("XINCR", "isn't above 0")
-        composition = p.get("COMPOSITION", "").strip().upper()
+        composition = _upper(p.get("COMPOSITION", ""))
         if composition not in _NATIVE_BITS:
             raise refuse("COMPOSITION", "isn't COMPOSITE_YT or SINGULAR_YT")
         codes = np.frombuffer(raw.codes, dtype=">i1" if width == 1 else ">i2")
@@ -1293,7 +1311,15 @@ class TekMSO2000Family(ScopeDriver):
         its line ending (bench, v1.56: about 9.1 kB, starting ``*RST``, short-form
         headers, no ``:SET`` prefix; about 3.2 s). Every scope sequence turns
         headers off first, as the reply would otherwise carry them."""
-        return ctx.query("setup.read").removesuffix("\n")
+        text = ctx.query("setup.read").removesuffix("\n")
+        if not _clean_text(text):
+            raise ToolError(
+                f"SET? included an invalid character, so its setup couldn't be kept;"
+                f" {unchanged(ctx)}",
+                unit=self.unit.name,
+                command="SET?",
+            )
+        return text
 
     # Direct commands
 
@@ -1332,7 +1358,7 @@ class TekMSO2000Family(ScopeDriver):
             if name in parsed.args
         }
         text = render(query, infixes)
-        return {text: ctx.query(parsed.entry.id, infixes or None).strip()}
+        return {text: ctx.query(parsed.entry.id, infixes or None).strip(_REPLY_SPACE)}
 
     # Outputs
 
