@@ -17,8 +17,8 @@ implements the hooks.
   ``SequenceContext`` first. The required ones are abstract. Each optional one is
   paired with a capability flag (``supports``) and by default raises
   ``Unsupported``: the class checks the flag and never calls an absent hook, and a
-  flag that says a hook is there needs the family's own (the setup hooks and
-  ``screen_image`` stay staged for their tasks).
+  flag that says a hook is there needs the family's own (``screen_image`` stays
+  staged for its task).
 - **Read-backs never guess.** A hook returns None (or ``"unknown"``) for a reply in
   none of the family's known forms: "not read". Where a wait loop reads the run
   state, the trigger state or the acquisition counter (``poll_running``,
@@ -69,6 +69,12 @@ implements the hooks.
   though never to a scope taken back. A save made before the cancel was known is kept: it
   is still the setup before the lease's first change. The setups go to the
   unit's ``SetupStore`` (``setups``).
+- **A restore** (``setup_restore``) refuses before any I/O a setup the family's
+  ``learn_check`` refuses, or one kept from another unit, model or firmware. In
+  its sequence it reads the setup once and keeps it as "asked for" (what the
+  restore replaces, to undo it with), then, as the lease's first write, as its
+  automatic save from the same text, before ``setup_send``; it reports the
+  settings status's readers read before and after.
 - **The class's own methods** (``attach``, ``supports``, the polls,
   ``before_write``, the sequence wrapper, status, configure and the setup tools) are the class's
   policy: a family doesn't override them.
@@ -98,6 +104,7 @@ from beamfind.instruments.base import (
     CallContext,
     Driver,
     DriverServices,
+    Identity,
     ModelRow,
     ToolError,
     ToolInput,
@@ -153,6 +160,12 @@ ARM_PERMITS: tuple[str, ...] = get_args(ArmPermit)
 SETUP_SEQUENCE_S = 30.0
 # Allow for a full set of channel readings on a four-channel model.
 STATUS_SEQUENCE_S = 30.0
+# The plan's number for a restore: the readings before and after, the SET? that
+# keeps what it replaces, and the send with its wait (the family's, such as the
+# Tek's 30 s identity read after a silence of about 10.5 s, bench).
+RESTORE_SEQUENCE_S = 60.0
+# A setting the read-back couldn't read, in a restore's report.
+NOT_READ = "not read"
 
 
 class Unsupported(Exception):
@@ -410,8 +423,8 @@ _OPTIONAL: dict[str, tuple[str, Callable[[ScopeCapabilities], bool]]] = {
     "screen_image": ("supports_screenshots", lambda c: c.supports_screenshots),
 }
 # The optional hooks a family whose flag says so must implement, with why where
-# it isn't plain. (The setup hooks and screen_image stay staged: a family may set
-# their flags before its later tasks implement them.)
+# it isn't plain. (screen_image stays staged: a family may set its flag before its
+# later task implements it.)
 _NEEDED: dict[str, str] = {
     "read_errors": "",
     "panel_release": "",
@@ -419,6 +432,9 @@ _NEEDED: dict[str, str] = {
     "record_triggered": (
         ", and a stop at the panel shows the same trigger status as a finished Single"
     ),
+    "setup_text": "",
+    "learn_check": "",
+    "setup_send": "",
 }
 # Each hook, with the parameters after self its signature must take: positional,
 # then keyword.
@@ -475,6 +491,7 @@ _CLASS_LAYER = (
     "configure",
     "setup_snapshot",
     "setup_list",
+    "setup_restore",
 )
 
 
@@ -803,7 +820,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         ctx.unit.snapshot = None
         ctx.unit.snapshot_at = None
 
-    def _prepare_write(self, ctx: SequenceContext) -> None:
+    def _prepare_write(self, ctx: SequenceContext, text: str | None = None) -> None:
+        """Ready the first write in a lease: keep the setup it changes (``text``,
+        when the caller has just read it) and mark the lease kept for."""
         unit = self.unit.name
         # No write the caller asked for once the call is known cancelled, ahead
         # of every shortcut: in a lease already kept for, between two settings,
@@ -835,7 +854,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         record = self._confirm_uncertain(ctx, epoch)
         if record is None:
             try:
-                record = self._save_setup(ctx, "before the first change")
+                record = self._save_setup(ctx, "before the first change", text)
             except SetupUncertain as e:
                 self._uncertain[unit] = (epoch, e.record.id)
                 raise self._uncertain_refusal(ctx, e) from e
@@ -887,15 +906,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             ),
         )
 
-    def _save_setup(self, ctx: SequenceContext, reason: SetupReason) -> SetupRecord:
-        """Read the setup and store it with ``reason``, the unit's identity and the
-        call's session."""
+    def _save_setup(
+        self, ctx: SequenceContext, reason: SetupReason, text: str | None = None
+    ) -> SetupRecord:
+        """Read the setup, unless ``text`` holds it already read, and store it with
+        ``reason``, the unit's identity and the call's session."""
         identity = ctx.unit.identity
         if identity is None:  # the worker identifies before any hook runs
             raise ToolError(
                 f"{self.unit.name} hasn't been identified", unit=self.unit.name
             )
-        text = self.setup_text(ctx)
+        if text is None:
+            text = self.setup_text(ctx)
         if not isinstance(text, str) or not text.strip():
             raise ToolError(
                 f"{self.unit.name}'s reply to SET? was empty, so its setup couldn't"
@@ -1370,6 +1392,210 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 next_step="check the state directory's disk, then call again",
             ) from e
 
+    @tool(
+        name="setup_restore",
+        title="Restore a kept scope setup",
+        effect=Effect.CONFIGURE,
+    )
+    async def setup_restore(
+        self, call: CallContext, args: SetupRestoreArgs
+    ) -> SetupRestoreOut:
+        """Send a setup kept by <unit>_setup_snapshot or kept automatically back to
+        the scope, from the same model and firmware only. It keeps the current
+        setup first, as "replaced", so restoring that one undoes it. Every header
+        is checked before anything is sent. The setup comes back stopped, with
+        the record on screen kept, the panel unlocked and aliases off. The scope
+        is silent about 11 s afterwards. Reports each setting that differs, or
+        that wasn't read, as read before and after ("not read")."""
+        self._needs_setups()
+        unit = self.unit.name
+        setup_id = args.setup_id
+
+        def load() -> tuple[SetupRecord, LearnCheck]:
+            record, text = self.setups.get(setup_id)
+            return record, self.learn_check(text)
+
+        try:
+            # The disk reads' own threads (``App.disk_read_limiter``), as in
+            # setup_list; the header list is read here too, on the first check.
+            record, check = await anyio.to_thread.run_sync(
+                load, limiter=call.app.disk_read_limiter
+            )
+        except (StoreRefused, OSError, ValueError) as e:
+            raise ToolError(
+                f"couldn't read setup {setup_id} ({e}); nothing was sent",
+                unit=unit,
+                next_step=f"{unit}_setup_list lists the setups kept",
+            ) from e
+        if record.unit != unit:
+            raise ToolError(
+                f"setup {setup_id} was kept from {record.unit}, not {unit};"
+                " nothing was sent",
+                unit=unit,
+                next_step=f"{unit}_setup_list lists {unit}'s setups",
+            )
+        if not check.ok:
+            raise ToolError(
+                f"setup {setup_id} can't be restored: {check.problem}; nothing was"
+                " sent",
+                unit=unit,
+                next_step=(
+                    f"restore another of {unit}'s setups ({unit}_setup_list), or"
+                    f" set the scope with {unit}_configure"
+                ),
+            )
+        body = check.body
+        assert body is not None
+        worker = call.app.workers[unit]
+        if worker.state.identity is not None:  # else checked once identified
+            self._check_origin(record, worker.state.identity)
+
+        def check_origin(ctx: SequenceContext) -> None:
+            # Identification may have changed while the request waited.
+            self._check_origin(record, ctx.unit.identity)
+
+        def restore(ctx: SequenceContext) -> SetupRestoreOut:
+            return self._restore(ctx, record, body)
+
+        result = await self.sequence_call(
+            call,
+            restore,
+            label="setup_restore",
+            deadline_s=RESTORE_SEQUENCE_S,
+            writes=True,
+            before_framing=check_origin,
+        )
+        if not worker.state.connected or worker.state.generation != result._generation:
+            result.notes.append(
+                "These settings were read before the connection changed. Check"
+                f" {unit}_status for the current settings."
+            )
+        return result
+
+    def _check_origin(self, record: SetupRecord, identity: Identity | None) -> None:
+        """Refuse a setup kept from another model or firmware than the scope
+        identified now: the learn string's headers and ranges are the
+        firmware's."""
+        unit = self.unit.name
+        if identity is None:
+            raise ToolError(f"{unit} hasn't been identified", unit=unit)
+        model, firmware = identity.row.idn_model, identity.firmware
+        if (record.model, record.firmware) != (model, firmware):
+            raise ToolError(
+                f"setup {record.id} was kept from a {record.model} with firmware"
+                f" {record.firmware}, and {unit} is now a {model} with firmware"
+                f" {firmware}; nothing was sent",
+                unit=unit,
+                next_step=(
+                    f"restore a setup kept from this scope as it is now"
+                    f" ({unit}_setup_list), or set it with {unit}_configure"
+                ),
+            )
+
+    def _restore(
+        self, ctx: SequenceContext, record: SetupRecord, body: str
+    ) -> SetupRestoreOut:
+        unit = self.unit.name
+        before = self._status(ctx)
+        # One SET? for both saves: what this restore replaces, to undo it with;
+        # then, on the lease's first write, its automatic save, last before the
+        # send as for every write (so a refused save keeps no automatic one).
+        text = self.setup_text(ctx)
+        try:
+            replaced = self._save_setup(ctx, "asked for", text)
+        except SetupUncertain as e:
+            raise ToolError(
+                f"read {unit}'s setup and kept it as {e.record.id}, but"
+                f" {e.uncertainty}, so setup {record.id} wasn't sent;"
+                f" {unchanged(ctx)}",
+                unit=unit,
+                next_step="check the state directory's disk, then call again",
+            ) from e
+        except (StoreRefused, OSError) as e:
+            raise ToolError(
+                f"read {unit}'s setup, but couldn't keep it ({e}), so setup"
+                f" {record.id} wasn't sent; {unchanged(ctx)}",
+                unit=unit,
+                next_step="check the state directory's disk, then call again",
+            ) from e
+        self._prepare_write(ctx, text)
+        undo = (
+            f"Setup {record.id} may have been sent, and {unit}'s settings weren't"
+            f" read back after it (not read). Setup {replaced.id} holds what it"
+            f" replaced: restore it to undo."
+        )
+        try:
+            self.setup_send(ctx, body)
+            after = self._status(ctx)
+        except BaseException as e:
+            if ctx.wrote:
+                e.add_note(undo)
+            raise
+        notes = []
+        if after.running is False:
+            notes.append(
+                "The record on screen was kept: the setup's run state was sent as"
+                " stopped (bench, 2026-12-13)."
+            )
+        else:
+            state = "read back as running" if after.running else "wasn't read"
+            notes.append(
+                f"{unit}'s run state {state} after the restore, which sends it"
+                " stopped; the record on screen may not be the one shown before."
+            )
+        result = SetupRestoreOut(
+            restored=SetupInfo.of(record),
+            replaced=SetupInfo.of(replaced),
+            changed=_changes(before, after),
+            running=after.running,
+            trigger_state=after.trigger_state,
+            notes=notes,
+        )
+        result._generation = after._generation
+        return result
+
+
+def _settings(status: ScopeStatus, edge: bool) -> dict[str, object]:
+    """``status``'s settings by flat name (``CH1.volts_per_div``), as read; the
+    acquisition counter, which moves by itself, is left out, and so are the
+    edge-only trigger fields unless ``edge``."""
+    flat: dict[str, object] = {}
+    for ch, settings in status.channels.items():
+        for f in dataclasses.fields(settings):
+            flat[f"{ch}.{f.name}"] = getattr(settings, f.name)
+    for name, part in (
+        ("timebase", status.timebase),
+        ("trigger", status.trigger),
+        ("acquisition", status.acquisition),
+    ):
+        for f in dataclasses.fields(part):
+            flat[f"{name}.{f.name}"] = getattr(part, f.name)
+    del flat["acquisition.numacq"]
+    if not edge:
+        for f in ("source", "slope", "level_v"):
+            del flat[f"trigger.{f}"]
+    return flat
+
+
+def _changes(before: ScopeStatus, after: ScopeStatus) -> list[SettingChange]:
+    """Each setting that reads differently after than before, or wasn't read
+    after: unknown is "not read", never a value. The edge fields count when
+    either side was on edge."""
+    edge = "edge" in (before.trigger.type, after.trigger.type)
+    old, new = _settings(before, edge), _settings(after, edge)
+    changes = []
+    for name in sorted(old.keys() | new.keys()):
+        was, now = old.get(name), new.get(name)
+        if now is None or was != now:
+            changes.append(
+                SettingChange(
+                    setting=name,
+                    before=NOT_READ if was is None else was,
+                    after=NOT_READ if now is None else now,
+                )
+            )
+    return changes
+
 
 def _check_permit(arm_permit: object) -> None:
     if arm_permit is not None and arm_permit not in ARM_PERMITS:
@@ -1447,6 +1673,31 @@ class SetupListOut(ToolResult):
 
     unit: str
     setups: list[SetupInfo]
+
+
+class SetupRestoreArgs(ToolInput):
+    setup_id: str
+
+
+class SettingChange(BaseModel):
+    """A setting as read before a restore and after it ("not read": unknown)."""
+
+    setting: str
+    before: bool | int | float | str
+    after: bool | int | float | str
+
+
+class SetupRestoreOut(ToolResult):
+    """The setup restored, the one kept of what it replaced, each setting that
+    reads differently afterwards or wasn't read, and the run and trigger state as
+    read back."""
+
+    _generation: int = PrivateAttr()
+    restored: SetupInfo
+    replaced: SetupInfo
+    changed: list[SettingChange]
+    running: bool | None
+    trigger_state: TriggerState
 
 
 def _is_default(cls: type, hook: str) -> bool:

@@ -63,11 +63,14 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
 """
 
 import dataclasses
+import functools
+import json
 import math
 import re
 from collections.abc import Mapping
 from decimal import Decimal
 from fractions import Fraction
+from pathlib import Path
 from typing import ClassVar, Literal, NoReturn
 
 import numpy as np
@@ -92,6 +95,7 @@ from beamfind.scope.types import (
     Bounds,
     ChannelChange,
     ChannelSettings,
+    LearnCheck,
     OffsetBasis,
     RawWaveform,
     Timebase,
@@ -1475,13 +1479,59 @@ class TekMSO2000Family(ScopeDriver):
         headers off first, as the reply would otherwise carry them."""
         text = ctx.query("setup.read").removesuffix("\n")
         if not _clean_text(text):
+            where = _unclean_header(text)
             raise ToolError(
-                f"SET? included an invalid character, so its setup couldn't be kept;"
-                f" {unchanged(ctx)}",
+                f"SET? included a character that isn't printable text, in {where},"
+                f" so its setup couldn't be kept; {unchanged(ctx)}",
                 unit=self.unit.name,
                 command="SET?",
+                next_step=(
+                    "call again; if SET? still carries it, check that setting on the"
+                    " scope and set it again, then call again"
+                ),
             )
         return text
+
+    def learn_check(self, text: str) -> LearnCheck:
+        """Check a kept learn string before it is sent back (design 8), with no
+        I/O but the header list's one read (``learn_headers``).
+
+        It splits ``text`` at semicolons outside quotes, either kind; resolves each
+        header's full path by Tek's rule (a header without a leading colon
+        continues the previous one's path; ``*RST``, only first, has none); and
+        refuses the whole restore, naming the header, for any path a v1.56 ``SET?``
+        doesn't hold, any ``?``, a value that isn't a list of numbers, words and
+        quoted strings, or text that isn't printable ASCII. A leading ``:SET`` is
+        removed (the scope refuses it whole, bench). The pinned values are set in
+        place, whichever spelling holds them: the run state stopped
+        (``:ACQ:STATE 0``, so the record on screen stays, bench), the panel
+        unlocked (``:LOC NONE``) and aliases off (``:ALI 0``); a
+        ``:USBDEVICE:CONFIGURE`` must read ``USBTMC``. Each pinned setting may
+        come once, and the run state must come, or there's nothing to force."""
+        return _learn_check(text, learn_headers(self.catalog_path()))
+
+    def setup_send(self, ctx: SequenceContext, body: str) -> None:
+        """Send a learn string ``learn_check`` passed, in one write, and wait out
+        the scope's silence after it (bench: 10.5 s with the ``*RST``, 8.7 s
+        without, once 10.7 s) on one ``*IDN?`` read with a 30 s deadline, inside
+        the busy marker: one read, never a second after a timeout, which hangs the
+        link (bench). Then ``HEADer OFF`` (framing), since the string carries its
+        own ``:HEAD``. Refused, nothing sent, with less than the read's 30 s left
+        of the sequence."""
+        left = ctx.remaining_s()
+        if left < RESTORE_IDENTITY_S:
+            raise ToolError(
+                f"{self.unit.name}'s restore needs {RESTORE_IDENTITY_S:g} s to wait"
+                f" out the scope's silence after it, and the call had {left:.0f} s"
+                f" left; {unchanged(ctx)}",
+                unit=self.unit.name,
+                next_step="call again",
+            )
+        with ctx.busy(RESTORE_BUSY_S, "the setup restore"):
+            ctx.send("setup.restore", {"text": body})
+            ctx.query("common.idn", deadline_s=RESTORE_IDENTITY_S)
+        with ctx.framing():
+            ctx.send("header", {"state": "OFF"})
 
     # Direct commands
 
@@ -1559,3 +1609,198 @@ class TekMSO2000Family(ScopeDriver):
 
     def outputs_inventory(self) -> list[str]:
         return [PROBE_COMP]
+
+
+# --- The learn string (SET?, Prog 2-288) -------------------------------------------
+
+LEARN_HEADERS_FILE = "tek_mso2000.learn-headers.json"
+# The busy marker stands through the restore's write and its identity read.
+RESTORE_BUSY_S = 40.0
+# The identity read's deadline after a restore: the bench's silence was 10.5 s,
+# once 10.7 s; a read that times out is never followed by a second (it hangs).
+RESTORE_IDENTITY_S = 30.0
+# setup.restore's own limit on its text (the catalog's max_len).
+LEARN_MAX = 65536
+# The spellings of each pinned setting, as the path rule resolves them in upper
+# case, and its path in the header list. ALIas's STATE is optional (Prog 2-58).
+_PINNED_PATHS = {
+    ":ACQ:STATE": ":ACQ:STATE",
+    ":ACQUIRE:STATE": ":ACQ:STATE",
+    ":LOC": ":LOC",
+    ":LOCK": ":LOC",
+    ":ALI": ":ALI",
+    ":ALIAS": ":ALI",
+    ":ALI:STATE": ":ALI",
+    ":ALIAS:STATE": ":ALI",
+    ":USBD:CONF": ":USBD:CONF",
+    ":USBD:CONFIGURE": ":USBD:CONF",
+    ":USBDEVICE:CONF": ":USBD:CONF",
+    ":USBDEVICE:CONFIGURE": ":USBD:CONF",
+}
+# The value each is sent with, whatever the string held.
+_FORCED = {":ACQ:STATE": "0", ":LOC": "NONE", ":ALI": "0"}
+# The one value each may hold, or the restore is refused.
+_REQUIRED = {":USBD:CONF": "USBTMC"}
+# The header file's own pins, by long path, as these name them.
+_FILE_PINS = {
+    ":LOCK": ":LOC",
+    ":ALIAS:STATE": ":ALI",
+    ":USBDEVICE:CONFIGURE": ":USBD:CONF",
+}
+_HEADER = re.compile(r":?[A-Za-z][A-Za-z0-9]*(?::[A-Za-z][A-Za-z0-9]*)*")
+_COMMON = re.compile(r"\*[A-Za-z]+")
+_UNIT = re.compile(r"( *)([^ ]+)(?:( +)(.*?))?( *)", re.DOTALL)
+# A value: numbers, words and quoted strings (a doubled quote is one quote),
+# separated by commas.
+_ITEM = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|[A-Za-z0-9_.+\-]+")
+_VALUE = re.compile(rf"(?:{_ITEM.pattern})(?: *, *(?:{_ITEM.pattern}))*")
+_LEADING_SET = re.compile(r":?SET +", re.IGNORECASE)
+
+
+@functools.cache
+def learn_headers(catalog: Path) -> frozenset[str]:
+    """The header paths a v1.56 ``SET?`` holds, from the list beside the catalog
+    (``tek_mso2000.learn-headers.json``, bench 2026-12-13), read once. Its pins
+    must be the ones ``learn_check`` sets, or it is refused (ValueError)."""
+    data = json.loads(catalog.with_name(LEARN_HEADERS_FILE).read_text())
+    headers = frozenset(data["headers"])
+    pins = {_FILE_PINS.get(path, path): value for path, value in data["pinned"].items()}
+    expected = {
+        path: value for path, value in (_FORCED | _REQUIRED).items() if path in pins
+    }
+    if pins != expected or not {":ACQ:STATE", ":LOC", ":ALI"} <= headers:
+        raise ValueError(
+            f"{LEARN_HEADERS_FILE}'s pins {data['pinned']} aren't the values the"
+            " restore sets"
+        )
+    return headers
+
+
+def _learn_units(text: str) -> list[str] | None:
+    """``text`` split at semicolons outside quotes, of either kind (a doubled
+    quote inside a string is one quote); None if a quote is left open."""
+    units, start, quote = [], 0, None
+    for i, char in enumerate(text):
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == ";":
+            units.append(text[start:i])
+            start = i + 1
+    if quote is not None:
+        return None
+    units.append(text[start:])
+    return units
+
+
+def _shown(header: str) -> str:
+    return ascii(header)[1:-1]
+
+
+def _path(header: str, group: str | None) -> str | None:
+    """The full path of ``header`` (upper case), or None for a relative header
+    with no path before it to continue."""
+    header = header.upper()
+    if header.startswith(":"):
+        return header
+    return None if group is None else f"{group}:{header}"
+
+
+def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
+    def refuse(problem: str) -> LearnCheck:
+        return LearnCheck(ok=False, problem=problem, body=None, model_hint=None)
+
+    if not isinstance(text, str) or not text.strip():
+        return refuse("the setup is empty")
+    lead = _LEADING_SET.match(text)
+    if lead is not None:  # the scope refuses a leading :SET whole (bench)
+        text = text[lead.end() :]
+    units = _learn_units(text)
+    if units is None:
+        return refuse("the setup leaves a quote open")
+    allowed = headers | {":USBD:CONF"}  # design 8: if present, it must be USBTMC
+    group: str | None = None
+    seen: set[str] = set()
+    first = True
+    out = []
+    for unit in units:
+        if not unit.strip(" "):  # an empty message unit: nothing to send
+            continue
+        match = _UNIT.fullmatch(unit)
+        assert match is not None
+        before, header, gap, value, after = match.groups()
+        name = _shown(header)
+        if not all(" " <= char <= "~" for char in unit):
+            return refuse(f"{name}'s setting holds a character that isn't printable")
+        if "?" in unit:
+            return refuse(f"{name} holds a ?, which would ask the scope a question")
+        if _COMMON.fullmatch(header):
+            if header.upper() != "*RST" or not first or value is not None:
+                return refuse(
+                    f"{name} isn't a header a SET? reply holds there: only *RST,"
+                    " alone and first"
+                )
+            first = False
+            out.append(unit)
+            continue
+        first = False
+        if not _HEADER.fullmatch(header):
+            return refuse(f"{name} isn't a header a SET? reply holds")
+        path = _path(header, group)
+        if path is None:
+            return refuse(
+                f"{name} has no colon and no header before it whose path it"
+                " continues, so it isn't a header a SET? reply holds"
+            )
+        group = path.rsplit(":", 1)[0]
+        listed = _PINNED_PATHS.get(path, path)
+        if listed not in allowed:
+            shown = name if path == header.upper() else f"{name} ({path})"
+            return refuse(f"{shown} isn't a header a v1.56 SET? reply holds")
+        if value is None or not _VALUE.fullmatch(value):
+            return refuse(
+                f"{name}'s value isn't a list of numbers, words and quoted strings"
+            )
+        if any(item.startswith("'") and '"' in item for item in _ITEM.findall(value)):
+            return refuse(
+                f"{name}'s value has a double quote inside single quotes, which"
+                " the restore command would take for an open string"
+            )
+        if listed in _FORCED or listed in _REQUIRED:
+            if listed in seen:
+                return refuse(f"{name} sets {listed} more than once")
+            seen.add(listed)
+        if listed in _REQUIRED and value.upper() != _REQUIRED[listed]:
+            return refuse(f"{name} must read {_REQUIRED[listed]}, not {value}")
+        if listed in _FORCED:
+            value = _FORCED[listed]
+        out.append(f"{before}{header}{gap}{value}{after}")
+    if ":ACQ:STATE" not in seen:
+        return refuse(
+            "the setup holds no run state (:ACQ:STATE), so it can't be sent back"
+            " stopped"
+        )
+    body = ";".join(out)
+    if len(body) > LEARN_MAX:
+        return refuse(
+            f"the setup is {len(body)} characters, more than the {LEARN_MAX} a"
+            " restore sends"
+        )
+    return LearnCheck(ok=True, problem=None, body=body, model_hint=None)
+
+
+def _unclean_header(text: str) -> str:
+    """Which header of a learn string holds a character that isn't printable, as
+    the path rule resolves it, for setup_text's refusal; "its text" if none can
+    be named."""
+    group: str | None = None
+    for unit in _learn_units(text) or text.split(";"):
+        header = unit.strip(_REPLY_SPACE).partition(" ")[0]
+        path = _path(header, group) if _HEADER.fullmatch(header) else None
+        if not _clean_text(unit):
+            return path or _shown(header) or "its text"
+        if path is not None:
+            group = path.rsplit(":", 1)[0]
+    return "its text"

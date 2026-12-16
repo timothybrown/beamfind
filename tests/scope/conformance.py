@@ -173,7 +173,9 @@ READER = Authority("token-a", "session A", "none")
 WAIT_S = 5.0  # real seconds to wait for the worker's thread at teardown
 GARBLED = b"?GARBLED?\n"
 # The hooks whose flag a family may set before their task implements them.
-STAGED = ("setup_text", "learn_check", "setup_send", "screen_image")
+STAGED = ("screen_image",)
+# The setup hooks, all three present or absent with ``supports_setups``.
+SETUP_HOOKS = ("setup_text", "learn_check", "setup_send")
 # The optional hooks that take only the context, which a check can call as they are.
 CALLABLE_OPTIONAL = (
     "read_errors",
@@ -704,7 +706,7 @@ async def check_optional_hooks_follow_their_flags(
                 sent = await rig.refused(hook)
                 assert sent == [], f"{hook} is absent, but sent {sent} first"
                 assert rig.health is Health.OK
-        absent = [hook for hook in STAGED if not family.supports(hook)]
+        absent = [hook for hook in (*SETUP_HOOKS, *STAGED) if not family.supports(hook)]
         for hook in absent:
             if hook == "learn_check":
                 with pytest.raises(Unsupported):
@@ -721,11 +723,8 @@ async def check_setups(family, make_sim, tmp_path, **_) -> None:
             with pytest.raises(Unsupported):
                 await rig.call("setup_text")
             return
-        try:
-            text = await rig.call("setup_text")
-            check = rig.driver.learn_check(text)
-        except Unsupported:
-            pytest.skip("the setup hooks are staged for a later task")
+        text = await rig.call("setup_text")
+        check = rig.driver.learn_check(text)
         assert check.ok, check.problem
 
 

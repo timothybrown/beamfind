@@ -1,0 +1,555 @@
+"""scope_setup_restore, with the Tek family's learn_check and setup_send (plan Task
+19; design 8).
+
+``learn_check`` is tested on its own, with strings in the bench's spellings
+(``docs/Instruments.md``, 2026-12-13: short-form compound headers, ``:LOC NON``,
+``:ACQ:STOPA RUNST;STATE 1`` for a setup saved while running). The tool runs the
+family on its simulated MSO2024B, through the server, its worker and its setup
+store. A restore round-trip on the simulator is no bench evidence: it shows what
+the server sends and reads, not what the scope does with it.
+"""
+
+import json
+
+import pytest
+import test_server as srv
+from scope.bench import read, scope_bench  # noqa: F401 - bench fixture
+from scope.conformance import scope_unit
+
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.scope import driver as driver_module
+from beamfind.sim import tek_mso2000 as sim_module
+
+pytestmark = pytest.mark.anyio
+
+FAMILY = TekMSO2000Family
+DRIVER = FAMILY(scope_unit(FAMILY))
+TOOL = "scope_setup_restore"
+SAVE = "SET?"
+IDN = "*IDN?"
+HEADER_OFF = "HEADer OFF"
+# A setup saved while running, in the bench's spellings (Instruments.md 46, 65).
+RUNNING = (
+    "*RST;:ACQ:STOPA RUNST;STATE 1;MOD SAM;NUMAV 16;:HEAD 0;:LOC NON;:ALI 0"
+    ';:CH1:SCA 5.0000E-1;POS 0.0E+0;:CH1:LAB "";:HOR:SCA 4.0000E-3'
+)
+
+
+def check(text: str):
+    return DRIVER.learn_check(text)
+
+
+def refused(text: str, *needles: str) -> str:
+    """learn_check's refusal of ``text``, which names each of ``needles``."""
+    result = check(text)
+    assert not result.ok, f"{text!r} passed as {result.body!r}"
+    assert result.body is None
+    for needle in needles:
+        assert needle in result.problem, result.problem
+    return result.problem
+
+
+def body(text: str) -> str:
+    result = check(text)
+    assert result.ok, result.problem
+    return result.body
+
+
+def units(text: str) -> list[str]:
+    return text.split(";")
+
+
+# --- learn_check ----------------------------------------------------------------
+
+
+def test_path_rule_resolves_compound_headers():
+    # Each relative header continues the previous one's path.
+    assert body(RUNNING) == RUNNING.replace("STATE 1", "STATE 0").replace(
+        ":LOC NON", ":LOC NONE"
+    )
+    # A compound relative header: LEV:CH1 after ...:TRIG:A:LEV is ...:TRIG:A:LEV:CH1.
+    nested = "*RST;:ACQ:STATE 0;:SEARCH:SEARCH1:TRIG:A:LEV 0.0E+0;LEV:CH1 1.0E+0"
+    assert body(nested) == nested
+    # ...and a relative header resolved where the rule puts it, not by its name:
+    # NUMAV after :HOR:SCA is :HOR:NUMAV, which no SET? holds.
+    refused("*RST;:ACQ:STATE 0;:HOR:SCA 4.0E-3;NUMAV 16", "NUMAV", ":HOR:NUMAV")
+    # A STATE after a channel's setting is no run state, so it isn't forced: it's
+    # :CH1:STATE, which no SET? holds.
+    refused("*RST;:ACQ:STATE 0;:CH1:SCA 1.0;STATE 1", ":CH1:STATE")
+    # *RST has no path, so nothing can continue it.
+    refused("*RST;STATE 0", "STATE")
+    # Short and long spellings, in any case, of the headers whose values are
+    # pinned; others are matched as the scope's short spelling.
+    assert body("*RST;:acq:stopa RUNST;state 1") == "*RST;:acq:stopa RUNST;state 0"
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("*RST;:ACQ:STATE 0;:FOO:BAR 1", ":FOO:BAR"),
+        ("*RST;:ACQ:STATE 0;:CH1:SCA 1.0;:HARDCOPY START", ":HARDCOPY"),
+        ("*RST;:ACQ:STATE 0;:HARDC START", ":HARDC"),
+        ("*RST;:ACQ:STATE 0;:CH1:SCA?", "?"),
+        ("*RST;:ACQ:STATE 0;*IDN?", "*IDN?"),
+        ("*RST;:ACQ:STATE 0;*CLS", "*CLS"),
+        ("*RST;:ACQ:STATE 0;*RST", "*RST"),  # only the first, or it undoes the stop
+        ("*RST;:ACQ:STATE 0;:TEKSECURE", ":TEKSECURE"),
+        ("*RST;:ACQ:STATE 0;:CH1:SCA 1.0 2.0", ":CH1:SCA"),  # one value, no spaces
+        ("*RST;:ACQ:STATE 0;:CH1:SCA :LOCK", ":CH1:SCA"),  # a value is no header
+        ("*RST;:ACQ:STATE 0;:CH1:SCA", ":CH1:SCA"),  # every setting has a value
+        ('*RST;:ACQ:STATE 0;:CH1:LAB "open', "quote"),
+        ("*RST;:ACQ:STATE 0;:CH1:LAB 'open", "quote"),
+        ("*RST;:CH1:SCA 1.0", ":ACQ:STATE"),  # no run state to force
+        ("", "empty"),
+        ("   ", "empty"),
+    ],
+)
+def test_unknown_header_refuses_whole_restore_before_io(text, named):
+    refused(text, named)
+
+
+@pytest.mark.parametrize("label", ["'a\"b'", '"a\'b"', "'\"'", '"\'"'])
+def test_both_quote_kinds_hide_nothing(label):
+    """A quote of the other kind inside a label neither hides a split nor a ``?``:
+    what follows the label is checked as its own header, or the label itself is
+    refused (a double quote inside single quotes, which the catalog's own check
+    would take for an open string)."""
+    for tail, named in (
+        (";*IDN?", "*IDN?"),
+        (";:HARDCOPY START", ":HARDCOPY"),
+        (";:LOCK ALL;:LOC NON", ":LOC"),
+    ):
+        problem = refused(f"*RST;:ACQ:STATE 0;:CH1:LAB {label}{tail}")
+        expected = named if label.startswith('"') else ":CH1:LAB"
+        assert expected in problem, problem
+    # Quoted the same way, with nothing after it, a double-quoted label passes.
+    if label.startswith('"'):
+        assert body(f"*RST;:ACQ:STATE 0;:CH1:LAB {label}").endswith(label)
+
+
+def test_empty_units_are_left_out():
+    """Nothing reaches the scope that isn't a header with its value: an empty
+    message unit is dropped, not sent."""
+    assert (
+        body("*RST;;:ACQ:STATE 1; ;:CH1:SCA 1.0;") == "*RST;:ACQ:STATE 0;:CH1:SCA 1.0"
+    )
+
+
+def test_labels_keep_their_text():
+    # A semicolon inside a label is the label's; doubled quotes are one quote.
+    # A comma inside a label is the label's too.
+    for label in ('"a;b"', "'a;b'", '"say ""hi"""', "'it''s'", '""', '"a, b"', "'a,b'"):
+        text = f'*RST;:ACQ:STATE 0;:CH1:LAB {label};:CH2:LAB "x"'
+        assert body(text) == text
+    # A ? the catalog's own check would find outside a double quote, and a single
+    # double quote inside single quotes, which would leave it open, are refused
+    # here, so whatever passes is sent whole.
+    refused("*RST;:ACQ:STATE 0;:CH1:LAB 'why?'", "?", ":CH1:LAB")
+    refused('*RST;:ACQ:STATE 0;:CH1:LAB "why?"', "?", ":CH1:LAB")
+    refused("*RST;:ACQ:STATE 0;:CH1:LAB 'a\"b'", ":CH1:LAB")
+
+
+@pytest.mark.parametrize(
+    ("given", "forced"),
+    [
+        (":ACQ:STOPA RUNST;STATE 1", ":ACQ:STOPA RUNST;STATE 0"),
+        (":ACQ:STATE 1", ":ACQ:STATE 0"),
+        (":ACQUIRE:STATE RUN", ":ACQUIRE:STATE 0"),
+        (":ACQUIRE:STOPAFTER RUNSTOP;STATE ON", None),  # long STOPA isn't listed
+        (":Acq:State 1", ":Acq:State 0"),
+        (":ACQ:STATE 0;:LOC ALL", ":ACQ:STATE 0;:LOC NONE"),
+        (":ACQ:STATE 0;:LOCK ALL", ":ACQ:STATE 0;:LOCK NONE"),
+        (":ACQ:STATE 0;:LOC NON", ":ACQ:STATE 0;:LOC NONE"),
+        (":ACQ:STATE 0;:ALI 1", ":ACQ:STATE 0;:ALI 0"),
+        (":ACQ:STATE 0;:ALIAS ON", ":ACQ:STATE 0;:ALIAS 0"),
+        (":ACQ:STATE 0;:ALIAS:STATE 1", ":ACQ:STATE 0;:ALIAS:STATE 0"),
+        (":ACQ:STATE 0;:ALI:STATE 1", ":ACQ:STATE 0;:ALI:STATE 0"),
+    ],
+)
+def test_forced_values_set_in_every_spelling(given, forced):
+    text = f"*RST;{given};:CH1:SCA 1.0"
+    if forced is None:
+        refused(text, ":ACQUIRE:STOPAFTER")
+    else:
+        assert body(text) == f"*RST;{forced};:CH1:SCA 1.0"
+
+
+def test_a_pinned_setting_given_twice_is_refused():
+    """A SET? reply holds each setting once, so a second one is an edit."""
+    refused(f"{RUNNING};:LOCK ALL", ":LOCK", "more than once")
+    refused(f"{RUNNING};:ACQ:STATE 1", ":ACQ:STATE", "more than once")
+    refused(f"{RUNNING};:ALIAS:STATE 1", ":ALIAS:STATE", "more than once")
+
+
+@pytest.mark.parametrize("prefix", [":SET ", ":set ", "SET ", ":SET  "])
+def test_leading_set_removed(prefix):
+    assert body(prefix + RUNNING) == body(RUNNING)
+    # Only at the start: a SET further in is no header a SET? holds.
+    refused(f"{RUNNING};:SET 1", ":SET")
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [":USBD:CONF", ":USBDEVICE:CONFIGURE", ":USBDevice:CONFigure", ":USBD:CONFIGURE"],
+)
+def test_usbdevice_other_than_usbtmc_refused(spelling):
+    for value in ("IMAGE", "OFF", '"USBTMC"', "USBTMC2"):
+        refused(f"{RUNNING};{spelling} {value}", spelling, "USBTMC")
+    kept = f"{RUNNING};{spelling} USBTMC"
+    assert body(kept).endswith(f"{spelling} USBTMC")
+    assert body(f"{RUNNING};{spelling} usbtmc").endswith(f"{spelling} usbtmc")
+    refused(f"{kept};{spelling} USBTMC", "more than once")
+
+
+def test_unprintable_text_is_refused_naming_its_header():
+    refused(f'{RUNNING};:CH2:LAB "a\x07b"', ":CH2:LAB", "printable")
+    refused(f'{RUNNING};:CH2:LAB "café"', ":CH2:LAB", "printable")
+    refused(f"{RUNNING}\n;:CH2:SCA 1.0", "printable")
+
+
+def test_sims_own_learn_string_passes():
+    sim = sim_module.SimMSO2000(serial="C000000")
+    sim.channels["CH1"].scale = 1 / 17  # a str() spelling, as the sim can give
+    text = sim._learn_string()
+    result = check(text)
+    assert result.ok, result.problem
+    assert ":LOC NONE" in result.body and ";STATE 0;" in result.body
+
+
+# --- The tool, on the simulated scope ------------------------------------------
+
+
+def commands(sim) -> list[dict]:
+    return [e.detail for e in sim.log if e.kind == "command"]
+
+
+def texts(sim, start: int = 0) -> list[str]:
+    return [c["text"] for c in commands(sim)[start:]]
+
+
+async def snapshot(client) -> str:
+    out = await read(client, "scope_setup_snapshot")
+    return out["setup"]["id"]
+
+
+def store(app):
+    return app.drivers["scope"].setups
+
+
+def keep(app, text: str, **fields) -> str:
+    identity = app.workers["scope"].state.identity
+    given = {
+        "unit": "scope",
+        "model": identity.row.idn_model,
+        "firmware": identity.firmware,
+        "session_public_id": None,
+        "reason": "asked for",
+    } | fields
+    return store(app).save(text, **given).id
+
+
+async def restore(client, setup_id: str):
+    return await client.call_tool(TOOL, {"setup_id": setup_id})
+
+
+async def restored(client, setup_id: str) -> dict:
+    result = await restore(client, setup_id)
+    assert not result.is_error, srv.text(result)
+    return result.structured_content
+
+
+async def refused_before_io(client, sim, app, setup_id: str, *needles: str) -> str:
+    start = len(commands(sim))
+    kept = len(store(app).list("scope"))
+    result = await restore(client, setup_id)
+    assert result.is_error
+    message = srv.text(result)
+    for needle in needles:
+        assert needle in message, message
+    assert texts(sim, start) == []
+    assert len(store(app).list("scope")) == kept
+    assert not app.leases.is_held("scope")
+    return message
+
+
+async def test_the_tool_is_configure_and_unmarked(bench):
+    async with bench() as (_client, _sim, _tap, app, _clock):
+        spec = app.registry.get(TOOL)
+        assert spec.effect.name == "CONFIGURE"
+        assert spec.marked is False
+
+
+async def test_unknown_header_in_a_kept_setup_sends_nothing(bench):
+    async with bench() as (client, sim, _tap, app, _clock):
+        bad = keep(app, f"{RUNNING};:HARDCOPY START")
+        await refused_before_io(client, sim, app, bad, ":HARDCOPY")
+        # After a single-quoted label; and between two that a splitter knowing
+        # only double quotes would read as one string, hiding the *IDN? (the
+        # label with a double quote inside is refused first).
+        after = keep(app, f"{RUNNING};:CH1:LAB 'x';*IDN?")
+        await refused_before_io(client, sim, app, after, "*IDN?")
+        smuggled = keep(app, f"{RUNNING};:CH1:LAB 'x\"';*IDN?;:CH2:LAB '\"'")
+        await refused_before_io(client, sim, app, smuggled, ":CH1:LAB")
+        await refused_before_io(client, sim, app, "s-20260101-000000-abcd", "no setup")
+
+
+async def test_other_model_or_firmware_refused(bench):
+    async with bench() as (client, sim, _tap, app, _clock):
+        text = store(app).get(await snapshot(client))[1]
+        for fields in ({"model": "MSO2014B"}, {"firmware": "v1.52"}):
+            other = keep(app, text, **fields)
+            await refused_before_io(client, sim, app, other, *fields.values())
+        elsewhere = keep(app, text, unit="scope2")
+        await refused_before_io(client, sim, app, elsewhere, "scope2")
+
+
+async def test_tampered_store_file_refused(bench):
+    async with bench() as (client, sim, _tap, app, _clock):
+        setup_id = await snapshot(client)
+        path = store(app).root / f"{setup_id}.json"
+        original = json.loads(path.read_text())
+
+        def edit(text: str, *, fix_size: bool = True) -> None:
+            record = dict(original, text=text)
+            if fix_size:
+                record["bytes"] = len(text.encode())
+            path.write_text(json.dumps(record))
+
+        # Added as a relative header, it continues the last path.
+        edit(original["text"] + ";LOCK ALL")
+        await refused_before_io(client, sim, app, setup_id, "LOCK")
+        # Added with its own path, it is a second lock setting.
+        edit(original["text"] + ";:LOCK ALL")
+        await refused_before_io(client, sim, app, setup_id, ":LOCK", "more than once")
+        # Its size left as it was, the store refuses it.
+        edit(original["text"] + ";:LOCK ALL", fix_size=False)
+        await refused_before_io(client, sim, app, setup_id, "bytes")
+        # The lock edited in place is forced back: the scope ends unlocked.
+        edit(original["text"].replace(":LOC NON", ":LOC ALL"))
+        out = await restored(client, setup_id)
+        assert sim.lock == "NON"
+        assert out["restored"]["id"] == setup_id
+
+
+async def test_restore_waits_out_the_silence(bench, monkeypatch):
+    """The scope is silent about 10.5 s after a restore (bench). The restore waits
+    in its own sequence, on one identity read whose deadline is at least 30 s;
+    neither the error queue's reads nor the worker's recovery meet the silence."""
+    async with bench() as (client, sim, _tap, app, clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        # Longer than the bench's silence, short of the read's deadline.
+        monkeypatch.setattr(sim_module, "RESTORE_SILENCE_S", 29.0)
+        generation = app.workers["scope"].state.generation
+        start = len(commands(sim))
+        began = clock.monotonic()
+        await restored(client, setup_id)
+        sent = commands(sim)[start:]
+        at = [c["text"] for c in sent].index(body)
+        assert sent[at + 1]["text"] == IDN
+        assert sent[at + 2]["text"] == HEADER_OFF
+        assert [c["text"] for c in sent].count(IDN) == 1
+        assert {c["connection"] for c in sent} == {sent[0]["connection"]}
+        # The error queue is read after the reply, at the sequence's end.
+        assert "*ESR?" not in [c["text"] for c in sent[:at]]
+        assert "*ESR?" in [c["text"] for c in sent[at + 2 :]]
+        assert clock.monotonic() - began >= 29.0
+        assert not any(e.kind in ("reauthorize", "hang") for e in sim.log)
+        state = app.workers["scope"].state
+        assert state.generation == generation
+        assert state.health.name == "OK"
+
+
+async def test_restore_marks_and_clears_busy(bench):
+    async with bench() as (client, _sim, _tap, app, clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        await restored(client, setup_id)
+        audit = app.journal.recent_audit(200)
+        kinds = [(r["type"], r.get("command"), r.get("until_wall")) for r in audit]
+        sent = next(i for i, k in enumerate(kinds) if k[1] == body)
+        marked = max(i for i, k in enumerate(kinds[:sent]) if k[0] == "busy")
+        identity = next(i for i, k in enumerate(kinds) if i > sent and k[1] == IDN)
+        cleared = next(
+            i for i, k in enumerate(kinds) if i > identity and k[0] == "busy_cleared"
+        )
+        assert marked < sent < identity < cleared
+        # The marker outlasts the identity read, which ended before now.
+        assert audit[marked]["until_wall"] > clock.wall()
+        assert audit[marked]["reason"] == "the setup restore"
+        assert app.journal.busy_until("scope") is None
+
+
+async def test_busy_is_cleared_after_ambiguous_io_in_the_restore(bench, monkeypatch):
+    """Decision (outcome 4): the marker is cleared after ambiguous I/O, as for
+    every caller. The quarantine owns the device from there, and the identity read
+    can only time out at 30 s, well after the longest silence the bench saw. The
+    one read is never followed by a second on that connection."""
+    async with bench() as (client, sim, _tap, app, _clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        monkeypatch.setattr(sim_module, "RESTORE_SILENCE_S", 45.0)
+        start = len(commands(sim))
+        result = await restore(client, setup_id)
+        assert result.is_error
+        sent = commands(sim)[start:]
+        at = [c["text"] for c in sent].index(body)
+        connection = sent[at]["connection"]
+        after = [c["text"] for c in sent[at + 1 :] if c["connection"] == connection]
+        assert after == [IDN]
+        assert app.journal.busy_until("scope") is None
+        message = srv.text(result)
+        # What it replaced was kept, so the error says how to undo it.
+        (replaced,) = [
+            r
+            for r in store(app).list("scope")
+            if r.id != setup_id and r.reason == "asked for"
+        ]
+        assert "not read" in message, message
+        assert f"{replaced.id} holds what it replaced" in message, message
+
+
+async def test_restore_keeps_the_record(bench):
+    """A setup saved while running comes back stopped and unlocked, the record on
+    screen kept (bench 2026-12-13, where the scope did the same)."""
+    async with bench() as (client, sim, _tap, app, clock):
+        sim.press_run()
+        clock.sleep(1.0)
+        sim.lock = "ALL"
+        setup_id = await snapshot(client)
+        text = store(app).get(setup_id)[1]
+        assert ";STATE 1;" in text and ":LOC ALL" in text
+        sim.press_stop()
+        if sim.record is None:
+            sim.acquire()
+        record = sim.record.id
+        out = await restored(client, setup_id)
+        assert sim.record.id == record
+        assert not sim.running
+        assert sim.lock == "NON"
+        assert out["running"] is False
+        assert any("record" in note for note in out["notes"]), out["notes"]
+
+
+async def test_restore_saves_current_first(bench):
+    async with bench() as (client, sim, _tap, app, _clock):
+        target = await snapshot(client)
+        kept_scale = sim.channels["CH1"].scale
+        assert kept_scale != 2.0
+        sim.channels["CH1"].scale = 2.0
+        sim.time_scale = 1e-3
+        current = sim._learn_string()
+        start = len(commands(sim))
+        out = await restored(client, target)
+        sent = texts(sim, start)
+        body = check(store(app).get(target)[1]).body
+        # One SET?, before the restore, read once for both saves (decision,
+        # outcome 5): the lease's automatic save and the record the restore
+        # replaces, to undo it with.
+        assert sent.count(SAVE) == 1
+        assert sent.index(SAVE) < sent.index(body)
+        replaced = out["replaced"]
+        assert replaced["reason"] == "asked for"
+        assert store(app).get(replaced["id"])[1] == current
+        automatic = [r for r in store(app).list("scope") if r.id not in (target,)]
+        assert sorted(r.reason for r in automatic) == [
+            "asked for",
+            "before the first change",
+        ]
+        assert app.leases.live_setup_id("scope") in {r.id for r in automatic}
+        assert sim.channels["CH1"].scale == kept_scale
+        # What changed, as read back.
+        changed = {c["setting"]: c for c in out["changed"]}
+        assert changed["CH1.volts_per_div"]["before"] == 2.0
+        assert changed["CH1.volts_per_div"]["after"] == kept_scale
+        assert changed["timebase.seconds_per_div"]["before"] == 1e-3
+        # A second restore in the lease reads SET? once more, for its own record,
+        # and makes no second automatic save.
+        start = len(commands(sim))
+        undo = await restored(client, replaced["id"])
+        assert texts(sim, start).count(SAVE) == 1
+        assert sim.channels["CH1"].scale == 2.0
+        reasons = [r.reason for r in store(app).list("scope")]
+        assert reasons.count("before the first change") == 1
+        assert undo["replaced"]["id"] not in (target, replaced["id"])
+
+
+async def test_a_refused_save_sends_nothing(bench, monkeypatch):
+    """What the restore replaces is kept before the send, or nothing is sent; and
+    no automatic save is made for a call that sent no write."""
+    async with bench() as (client, sim, _tap, app, _clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        save = store(app).save
+
+        def refuse(text, **fields):
+            if fields["reason"] == "asked for":
+                raise OSError("the disk is full")
+            return save(text, **fields)
+
+        monkeypatch.setattr(store(app), "save", refuse)
+        start = len(commands(sim))
+        result = await restore(client, setup_id)
+        assert result.is_error
+        message = srv.text(result)
+        assert "the disk is full" in message and "wasn't sent" in message, message
+        assert body not in texts(sim, start)
+        assert [r.id for r in store(app).list("scope")] == [setup_id]
+
+
+async def test_restore_without_time_for_the_wait_sends_nothing(bench, monkeypatch):
+    """With less than the identity read's 30 s left, nothing is sent: a read
+    cut short in the silence would be a second read's risk."""
+    async with bench() as (client, sim, _tap, app, _clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        monkeypatch.setattr(driver_module, "RESTORE_SEQUENCE_S", 20.0)
+        start = len(commands(sim))
+        result = await restore(client, setup_id)
+        assert result.is_error
+        message = srv.text(result)
+        assert "needs 30 s" in message and "no setting was changed" in message, message
+        assert body not in texts(sim, start)
+        assert app.journal.busy_until("scope") is None
+
+
+async def test_unread_settings_say_not_read(bench):
+    """What the scope didn't answer in a known form is "not read", never off; and
+    the read-back refreshes bench_status's snapshot."""
+    async with bench() as (client, _sim, tap, app, _clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        restoring = []
+
+        def garble(text: str):
+            if text == body:
+                restoring.append(True)
+            if restoring and text in ("SELect:CH2?", "CH1:SCAle?"):
+                return lambda reply: b"WHAT\n"
+            return None
+
+        tap.rewrite = garble
+        app.workers["scope"].state.snapshot = None
+        out = await restored(client, setup_id)
+        changed = {c["setting"]: c for c in out["changed"]}
+        assert changed["CH2.enabled"]["after"] == "not read"
+        assert changed["CH1.volts_per_div"]["after"] == "not read"
+        snap = app.workers["scope"].state.snapshot
+        assert snap is not None
+        assert snap["enabled_channels"]["CH2"] is None
+
+
+async def test_setup_text_names_the_unprintable_header(bench):
+    async with bench() as (client, _sim, tap, _app, _clock):
+
+        def bell(text: str):
+            if text == SAVE:
+                return lambda reply: reply.replace(b":HOR:SCA ", b":HOR:SCA \x07", 1)
+            return None
+
+        tap.rewrite = bell
+        result = await client.call_tool("scope_setup_snapshot", {})
+        assert result.is_error
+        message = srv.text(result)
+        assert ":HOR:SCA" in message, message
+        assert "next" in message.lower() or "call again" in message, message

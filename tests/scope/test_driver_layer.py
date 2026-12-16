@@ -554,12 +554,19 @@ def test_absent_counter_requires_trigger_status_done_check():
 
 
 @pytest.mark.parametrize(
-    "hook", ["acquisition_counter", "panel_release", "read_errors"]
+    "hook",
+    [
+        "acquisition_counter",
+        "panel_release",
+        "read_errors",
+        "setup_text",
+        "learn_check",
+        "setup_send",
+    ],
 )
 def test_a_capability_flag_needs_its_hook(hook):
     """A flag that says a hook is there needs the family's own, not the class's
-    stub that raises Unsupported. (The setup and screen flags stay staged for
-    their tasks.)"""
+    stub that raises Unsupported. (The screen flag stays staged for its task.)"""
     stub = type("Stub", (MiniScope,), {hook: vars(ScopeDriver)[hook]})
     with pytest.raises(TypeError, match=hook):
         check_driver(stub)
