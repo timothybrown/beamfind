@@ -948,7 +948,7 @@ async def test_hidden_gain_digits_leave_the_offset_to_the_scope(bench, same_call
     "scale,endpoint,inside", [(1, -10, -9.99999), (2.5, 250, 249.9998)]
 )
 async def test_live_gain_includes_the_offset_endpoint(bench, scale, endpoint, inside):
-    async with bench() as (client, sim, tap, *_):
+    async with bench() as (client, sim, *_):
         ch = sim.channels["CH1"]
         ch.gain, ch.scale = 0.1, scale
         result = await configure(client, channels={"CH1": {"offset_v": endpoint}})
