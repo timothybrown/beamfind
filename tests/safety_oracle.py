@@ -350,6 +350,27 @@ class Install:
     end: int = -1
     failed: bool = False
     target: float | None = None
+    driver_failure: bool = False
+
+    def tried_and_failed(self, sends: Sequence[Sent]) -> bool:
+        """The driver failed selecting or writing this channel, or an
+        exception interrupted actual work on it within this installation."""
+        return self.failed and (
+            self.driver_failure
+            or any(
+                self.start < sent.seq < self.end
+                and not sent.discarded
+                and (
+                    sent.text == f"INSTRUMENT:SELECT {self.name}"
+                    or (
+                        sent.channel == self.name
+                        and sent.text.partition(" ")[0]
+                        in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
+                    )
+                )
+                for sent in sends
+            )
+        )
 
 
 @dataclass
@@ -1162,7 +1183,7 @@ class Oracle:
             del self._lower_new[name]
             failed = any(
                 i.name == name
-                and i.failed
+                and i.tried_and_failed(observed.sends)
                 and since < i.start < i.end
                 and call is not None
                 and call.contains(i.end)
@@ -1174,7 +1195,11 @@ class Oracle:
                 )
         if call is not None:
             for (end, name), install in self._pending_installs.items():
-                if end == call.end and not self.installed(name) and not install.failed:
+                if (
+                    end == call.end
+                    and not self.installed(name)
+                    and not install.tried_and_failed(observed.sends)
+                ):
                     problems.append(
                         f"{call.kind} left {name}'s cap half installed without a failure"
                     )

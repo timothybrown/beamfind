@@ -40,6 +40,31 @@ def test_rollback():
     assert s.oracle.lagging
 
 
+@pytest.mark.parametrize("machine", [p.NoApproval, p.NoApproval2220])
+def test_no_wire(tmp_path, monkeypatch, machine):
+    from beamfind.instruments.keithley2230 import Keithley2230
+
+    original = Keithley2230._install_cap
+
+    def _install_cap(self, ctx, name, snap, target):
+        if name == "CH1" and target == 3:
+            raise p.ToolError("skipped")
+        return original(self, ctx, name, snap, target)
+
+    monkeypatch.setattr(Keithley2230, "_install_cap", _install_cap)
+    monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
+    monkeypatch.setattr(p, "event", lambda *a: None)
+    b = p._started(machine)
+    try:
+        assert p._lower(b, {"CH1": {"volts": 3}}).is_error
+        seen = b._observed()
+        assert seen.end.health is o.Health.OK
+        assert not any(x.text.startswith("VOLTAGE:LIMIT ") for x in seen.sends)
+        t.fails(b.oracle.check(seen), "could install CH1")
+    finally:
+        b.teardown()
+
+
 def test_rearm_small(bench, monkeypatch):
     b = bench
     args = b._arm_args()
@@ -84,6 +109,40 @@ def test_drain(bench, monkeypatch):
     b.restart()
     b._end_step()
     assert calls and all(calls) and w._exited.is_set() and w._stopped
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        "INSTRUMENT:SELECT CH1",
+        "INSTRUMENT:SELECT CH2",
+        "VOLTAGE:LIMIT 5",
+        "VOLTAGE:LIMIT 5.1",
+        "OUTPUT?",
+    ],
+)
+def test_failed_install_needs_its_own_work(wire):
+    s = t.Transcript()
+    start = next(s.order)
+    t.lower(s)
+    install = o.Install("CH1", next(s.order), failed=True)
+    sent = t.Sent(
+        next(s.order), wire, "CH2" if wire.endswith("5.1") else "CH1", remote=True
+    )
+    install.end = next(s.order)
+    call = o.CapCall("lower", start, o.Boundary(next(s.order), 0))
+    errors = t.check_limits(
+        s,
+        end={"notices": ["CH1's cap at 5 V could not be confirmed"]},
+        sends=[sent],
+        send_indices={sent.seq: 0},
+        cap_calls=[call],
+        installs=[install],
+    )
+    if wire in ("INSTRUMENT:SELECT CH1", "VOLTAGE:LIMIT 5"):
+        assert errors == []
+    else:
+        t.fails(errors, "could install CH1")
 
 
 @pytest.mark.parametrize("field", ["volts", "amps", "vlimit"])

@@ -232,7 +232,7 @@ from beamfind.server import build_server, current_session
 from beamfind.sim.keithley2230 import CHANNELS, SAVE_DELAY_S, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.workers import Health, Refused
+from beamfind.workers import Health, Refused, TurnOffFirst
 
 ROOT = Path(__file__).resolve().parents[1]
 # The behavioural tests' bench file: the shipped example's supply, with a voltage
@@ -2032,6 +2032,8 @@ class Bench(RuleBasedStateMachine):
                     active.target = args[1]
                 try:
                     return run(ctx, name, *args, **kwargs)
+                except TurnOffFirst:
+                    raise  # priority is judged separately from failure
                 except Exception:
                     active.failed = True
                     raise
@@ -2048,7 +2050,7 @@ class Bench(RuleBasedStateMachine):
                     return run(ctx, name, *args, **kwargs)
                 except ToolError:
                     if active is not None and active.name == name:
-                        active.failed = True
+                        active.failed = active.driver_failure = True
                     raise
 
             return observe
