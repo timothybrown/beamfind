@@ -2118,6 +2118,48 @@ def recall_bench(example_config, unit_config, clock, layout: str) -> App:
     )
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+@pytest.mark.parametrize("route", ["prompt", "arming"])
+async def test_approved_on_after_panel_turn_on(
+    layout, route, example_config, unit_config, clock, session, monkeypatch
+):
+    """The panel wins the race after commit. The approved ON has no edge."""
+    built = recall_bench(example_config, unit_config, clock, layout)
+    sim = built.sims["supply"]
+    handle = sim.handle
+
+    def panel_first(message):
+        if message.strip() == b"OUTPUT ON":
+            sim.panel_press_output()
+        handle(message)
+
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode="legacy") as c:
+            await configure_ch1(c)
+            if route == "arming":
+                await arm(c)
+            monkeypatch.setattr(sim, "handle", panel_first)
+            if route == "arming":
+                on = await c.call_tool(
+                    "bench_armed_call", armed("supply_output_on", on_args())
+                )
+            else:
+                on = await c.call_tool("supply_output_on", on_args())
+            assert not on.is_error, text(on)
+            assert sim.received.count("OUTPUT ON") == 1
+            assert sim.live() == {"CH1"}
+            assert [
+                (t.origin, t.field)
+                for t in sim.transitions
+                if t.new and t.field in ("master", "live")
+            ] == [("panel", "master"), ("panel", "live")]
+            safe = await c.call_tool("bench_safe")
+            assert safe_report(safe)["outputs"] == dict.fromkeys(sim.channels, "off")
+            assert safe.structured_content["all_off"] is True
+            assert not sim.master and sim.live() == set()
+
+
 def supply_notes(result, tool: str) -> list[str]:
     """The notes ``result`` gives for the supply: bench_status labels each pending
     note with its unit, and bench_safe gives each unit's in its report."""
