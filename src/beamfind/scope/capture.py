@@ -102,8 +102,7 @@ class CaptureSequence:
     _previous: str | None = None
     _ready_since: float | None = None
 
-    def read_count(self) -> int:
-        count = self.driver.poll_acquisition_counter(self.ctx)
+    def observe_count(self, count: int) -> None:
         if count == 0:
             if self._count_rose:
                 self.restarted = True
@@ -120,12 +119,11 @@ class CaptureSequence:
             # or the end of the bench's half-second reset interval.
             self._count_rose = True
         self.count = count
-        return count
 
     def poll(self) -> None:
         self.ctx.check_cancelled()
         self.running = self.driver.poll_running(self.ctx)
-        count = self.read_count()
+        count = self.driver.poll_acquisition_counter(self.ctx)
         state = self.driver.poll_trigger_state(self.ctx)
         now = self.ctx.clock()
         self.timeline.append((now, str(int(self.running)), str(count), state))
@@ -133,31 +131,34 @@ class CaptureSequence:
             self._ready_since = None
         elif self._ready_since is None:
             self._ready_since = now
-        if not self.reset_seen:
-            return
+        # Count and trigger state belong to the same poll. The first
+        # fresh state can arrive alongside the first positive count.
         if self._previous is not None and self._previous != state:
             self.fresh = True
+        self.observe_count(count)
+        if not self.reset_seen:
+            return
         self._previous = state
-        if state == "armed" and self.ready_wall is not None:
+        # A poll isn't atomic. A rearm can show between the acquisition
+        # state read and the trigger read, even on the completion poll.
+        if (state == "armed" and self.ready_wall is not None) or (
+            self.triggered_at is not None and state in ("armed", "auto")
+        ):
             self.restarted = True
-        if self.triggered_at is not None and self.running and not self.restarted:
-            # A trigger can fall between READY polls. Changing mode can
-            # hide a rearm behind the previous TRIG and leave no count yet.
-            if state in ("armed", "auto"):
-                self.restarted = True
-            else:
-                mode = self.ctx.query("trigger.mode").strip(" \t\r\n").upper()
-                if mode == "AUTO":
-                    self.restarted = True
-                elif mode not in ("NORM", "NORMAL"):
-                    # Mode is a setting. As in _settings, an unrecognized
-                    # value refuses the capture without attributing a change.
-                    raise ToolError(
-                        "couldn't read the trigger mode during the acquisition",
-                        unit=self.ctx.unit.name,
-                    )
         if not self.running or self.restarted:
             return
+        if self.triggered_at is not None:
+            # Changing mode can hide a rearm behind the previous TRIG and
+            # leave no count yet. Check the setting while the record fills.
+            mode = self.ctx.query("trigger.mode").strip(" \t\r\n").upper()
+            if mode == "AUTO":
+                self.restarted = True
+                return
+            if mode not in ("NORM", "NORMAL"):
+                raise ToolError(
+                    "couldn't read the trigger mode during the acquisition",
+                    unit=self.ctx.unit.name,
+                )
         if (
             self._ready_since is not None
             and self.ready_wall is None
@@ -222,7 +223,8 @@ def settle_count(
     deadline = seq.ctx.clock() + limit_s
     while True:
         seq.ctx.check_cancelled()
-        count = seq.read_count()
+        count = seq.driver.poll_acquisition_counter(seq.ctx)
+        seq.observe_count(count)
         if seq.restarted or count > expected:
             return None
         if count == expected:

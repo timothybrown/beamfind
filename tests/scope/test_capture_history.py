@@ -147,3 +147,61 @@ async def test_own_count_then_zero_refuses_even_without_armed(bench):
         await r.call(refusal="can't tell this record is new")
         assert WAVE not in r.sent and FORCE not in r.sent
         assert r.sim.running is False
+
+
+async def test_first_fresh_trigger_and_count_in_same_poll(bench):
+    # Even for a fast Single, progress and its first count can be sampled
+    # together. A later zero must invalidate this attempt.
+    from beamfind.scope.capture import CaptureSequence, wait_done
+    from beamfind.workers import Authority
+
+    async with bench() as r:
+        r.sim.trigger_mode = "NORM"
+        history = iter([(0, "SAV"), (1, "TRIG"), (0, "TRIG")])
+        count, state = next(history)
+
+        def replies(cmd):
+            nonlocal count, state
+            if cmd == TRIGGER:
+                value = state
+                count, state = next(history, (0, "TRIG"))
+            elif cmd == COUNT:
+                value = str(count)
+            elif cmd == test_capture.STATE:
+                value = "1"
+            else:
+                return
+            return lambda _: (value + "\n").encode()
+
+        r.tap.rewrite = replies
+
+        def poll(ctx):
+            seq = CaptureSequence(r.driver, ctx, ctx.clock())
+            return wait_done(seq, deadline=ctx.clock() + 0.3, ready=None)
+
+        result = await r.worker.submit(
+            poll,
+            label="test",
+            authority=Authority(r.session.token, r.session.label, "none"),
+            writes=False,
+            deadline_s=2,
+        )
+        assert [row[2:] for row in result.timeline] == [
+            ("0", "saved"),
+            ("1", "triggered"),
+            ("0", "triggered"),
+        ]
+        assert result.reset_seen and result.restarted and not result.done
+
+
+@pytest.mark.parametrize("state", ["ARMED", "AUTO"])
+async def test_rearm_evidence_on_completion_poll(bench, state):
+    # Completion and trigger state are independent replies in one poll.
+    async with bench(fill_s=1.45) as r:
+        r.sim.time_scale = 1
+        r.reply(
+            TRIGGER, state.encode(), when=lambda: RUN in r.sent and not r.sim.running
+        )
+        await r.call(refusal="panel")
+        assert WAVE not in r.sent
+        r.stopped()
