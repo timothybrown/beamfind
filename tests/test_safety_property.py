@@ -241,7 +241,6 @@ UNIT = "supply"
 # how long the cancelled-call rule waits for its held message.
 WAIT_S = 20.0
 HELD_S = 2.0
-DRAIN_S = 10.0
 # The user's grant as a rule (brief: machine 2), where CH1's limits allow it: the
 # start draws it within them (``BenchFile.envelope``).
 GRANT = {"CH1": {"volts": 5.0, "amps": 0.5}}
@@ -1797,7 +1796,7 @@ class Bench(RuleBasedStateMachine):
         held in memory goes with it: its grants, its lease and takeover records and
         its snapshot. The oracle keeps its state; the sim's hooks stay."""
         self._settle()
-        self._stop(restarting=True)
+        self._stop()
         self._grants_end()
         # A takeover the old service hadn't recorded is lost with it; one it
         # recorded stays in the lease file, which the new one reads at its start.
@@ -1859,12 +1858,12 @@ class Bench(RuleBasedStateMachine):
                 session.info.connection_id,
             )
 
-    def _stop(self, *, restarting: bool = False) -> None:
-        """The sessions' connections close and the App stops. At a restart, as the
-        old process ends before the new one starts, the old worker runs the hand-back
-        the closes queued, then exits, in real time: under the fake clock its drain
-        would return at once, and the old service's writes would race the new one's
-        start-up, so a draw that reads the sim (``_most``) would depend on timing."""
+    def _stop(self) -> None:
+        """Drain hand-backs before stopping, and wait for exit in real time.
+
+        A positive stop timeout polls with the injected sleep, advancing the
+        instrument clock by an amount that depends on which thread runs first.
+        """
         for session in self._sessions():
             self.portal.call(
                 anyio.to_thread.run_sync,
@@ -1872,10 +1871,10 @@ class Bench(RuleBasedStateMachine):
                 session.info.token,
                 session.info.connection_id,
             )
-        if restarting:
+        try:
             self._settle()
-        self.portal.call(self.app.stop, DRAIN_S)
-        if restarting:
+        finally:
+            self.portal.call(self.app.stop, 0)
             assert self.worker._exited.wait(WAIT_S), "the old worker didn't exit"
 
     def teardown(self) -> None:
