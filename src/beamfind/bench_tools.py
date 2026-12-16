@@ -666,10 +666,14 @@ def _unit_status(
     state = app.workers[name].state
     remote, remote_since = _remote(app, name, taken_back)
     driver = app.drivers[name]
-    notices = list(state.notices)
     for _ in range(STATUS_READS):
         generation = state.generation
         identity = state.identity
+        notices = list(state.notices)
+        connected = state.connected
+        health = state.health
+        health_reason = state.health_reason
+        health_since = state.health_since
         snapshot = _copied(state.snapshot)
         snapshot_at = state.snapshot_at
         turned_on_by = dict(state.turned_on_by)
@@ -696,10 +700,10 @@ def _unit_status(
         driver=driver.model,
         model=model,
         firmware=firmware,
-        connected=state.connected,
-        health=state.health,
-        health_reason=state.health_reason,
-        health_since=state.health_since,
+        connected=connected,
+        health=health,
+        health_reason=health_reason,
+        health_since=health_since,
         generation=generation,
         busy=state.busy,
         busy_since=state.busy_since,
