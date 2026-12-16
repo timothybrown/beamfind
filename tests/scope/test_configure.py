@@ -643,7 +643,7 @@ async def test_live_gain_with_a_repeating_reciprocal(bench):
 @pytest.mark.parametrize(
     "gain,scale,volts,reply",
     [
-        (1, 0.5, 0.25, b"250.0000"),
+        pytest.param(1, 0.5, 0.25, b"250.0000", id="lost-offset-exponent"),
         (1, 0.5, 24.99, b"25.000000000000001"),
         (0.1, 1.99, -9.99, b"-10.00001"),
         (0.1, 2.5, -249.99, b"-251"),
@@ -659,7 +659,7 @@ async def test_offset_outside_read_band(bench, tool, gain, scale, volts, reply):
         ch.gain, ch.scale, ch.offset = gain, scale, volts
 
         def rewrite(wire):
-            if wire == "CH1:PRObe:GAIN?":
+            if wire == "CH1:PRObe:GAIN?" and reply in (b"-10.00001", b"1.00000001"):
                 return lambda _: f"{gain:.14f}\n".encode()
             if wire == "CH1:OFFSet?" and (
                 tool == "scope_status"
@@ -667,6 +667,10 @@ async def test_offset_outside_read_band(bench, tool, gain, scale, volts, reply):
             ):
                 return lambda _: reply + b"\n"
 
+        if reply == b"250.0000":
+            # Losing only the offset exponent must fail with the bench's
+            # ordinary 1.0000 gain reply, with no extra digits injected.
+            assert rewrite("CH1:PRObe:GAIN?") is None
         tap.rewrite = rewrite
         if tool == "scope_configure":
             result = await configure(
