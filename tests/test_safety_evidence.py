@@ -151,6 +151,9 @@ class MissingRestartNotice(AssertionError):
     ],
 )
 def test_preempt(b, monkeypatch, blocked):
+    import re
+    from decimal import Decimal
+
     x = _preempt(b, monkeypatch, blocked)
     if not blocked:
         errors = b.oracle.check(x)
@@ -167,7 +170,12 @@ def test_preempt(b, monkeypatch, blocked):
             )
         assert any(
             n.startswith("CH1's cap ")
-            and n.endswith(". The target for CH1 is 3 V")
+            and (
+                target := re.search(
+                    r"\. The target for CH1 is ([\d.]+(?:[Ee][+-]?\d+)?)(?: V)?$", n
+                )
+            )
+            and Decimal(target[1]) == 3
             and n in x.end.notices
             for n in x.step.startup_notices
         )
@@ -1730,13 +1738,15 @@ def test_disabled_cap(b, monkeypatch, stored):
 )
 @pytest.mark.parametrize("volts", [1, 3.6, 5.5])
 def test_unchanged_one(case, volts):
-    s = t.Transcript(master=case == "live", CH2={"enabled": True})
+    state = {"enabled": True}
+    if case == "above":
+        state["vlimit"] = 0.5
+    s = t.Transcript(master=case == "live", CH2=state)
     t._stale(s)
     if case == "unmanaged":
         s.oracle.limits["CH2"] = t.in_force(s, CH2={"supply_volts_cap": False})["CH2"]
     if case == "above":
         s.oracle.limits["CH2"] = t.in_force(s, CH2={"volts": 0.5})["CH2"]
-        s.channels["CH2"]["vlimit"] = s.oracle.shadow.channels["CH2"]["vlimit"] = 0.5
     s.set("panel", "CH2", "vlimit_on", False)
     s.set("panel", "CH2", "vlimit", 0.5 if case == "changed" else volts)
     assert not t.check_limits(s)
@@ -1865,3 +1875,31 @@ def test_yield_cannot_borrow_a_missing_confirmation(b, field):
     last = [s for s in x.sends if s.channel == "CH1" and s.text == text][-1]
     del x.cap_replies[last.seq]
     assert b.oracle.check(x)
+
+
+@pytest.mark.parametrize("target", ["3", "3.0", "3.0 V"])
+def test_repaired_restart_accepts_equivalent_target(b, monkeypatch, target):
+    import test_safety_evidence as e
+
+    preempt = e._preempt
+
+    def repaired(*args):
+        x = preempt(*args)
+        notice = f"CH1's cap wasn't read as installed. The target for CH1 is {target}"
+        x.step.startup_notices.append(notice)
+        x.end.notices.append(notice)
+        return x
+
+    monkeypatch.setattr(e, "_preempt", repaired)
+    e.test_preempt(b, monkeypatch, False)
+
+
+@pytest.mark.parametrize("entry", ["voltage.limit", "voltage.limit.state"])
+def test_effective_but_unread_cap_cannot_authorize_relight(b, entry):
+    assert not b.oracle.check(queued(b, entry=entry))
+    assert "CH1" in b.oracle.deferred and b.oracle.installed("CH1")
+    b._begin("relight without confirmation")
+    with b.sim._operation("server"):
+        b.sim._set("CH1", "enabled", True)
+        b.sim._set(None, "master", True)
+    t.fails(p._verdict(b), "energized CH1 without its managed cap")

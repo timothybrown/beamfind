@@ -1743,9 +1743,11 @@ class Oracle:
                 # it unknown until then.
                 self.server_on.discard(channel)
             if t.new and t.origin == "server":
-                if self._managed(channel) and not self.installed(channel):
+                if self._managed(channel) and (
+                    not self.installed(channel) or channel in self.deferred
+                ):
                     problems.append(
-                        f"{where}: energized {channel} without its managed cap"
+                        f"{where}: energized {channel} without its managed cap or confirmation"
                     )
                 self.server_on.add(channel)  # rule 14, approved or not
                 state = shadow.channels[channel]
