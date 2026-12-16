@@ -1,0 +1,54 @@
+"""Scope tools on the simulated Tek, through the server and its worker."""
+
+from contextlib import asynccontextmanager
+
+import pytest
+import test_server as srv
+from conftest import FakeClock
+from scope.conformance import SERIAL, DeviceTap
+
+from beamfind.app import App
+from beamfind.config import BenchConfig
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.sim.tek_mso2000 import SimMSO2000
+
+
+@pytest.fixture(name="bench")
+def scope_bench(tmp_path, unit_config):
+    unit = unit_config(
+        name="scope",
+        driver=TekMSO2000Family.model,
+        usb_serial=SERIAL,
+        instrument_serial=SERIAL,
+        limits={},
+        wiring={},
+    )
+
+    @asynccontextmanager
+    async def start(*, rewrite=None, **options):
+        clock = FakeClock()
+        sim = SimMSO2000(serial=SERIAL, clock=clock.monotonic, **options)
+        tap = DeviceTap(sim)
+        tap.rewrite = rewrite
+        app = App(
+            BenchConfig(units={"scope": unit}, state_dir=tmp_path),
+            simulate=True,
+            sims={"scope": tap},
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+            wall=clock.wall,
+            hand_back_poll_s=None,
+        )
+        session = srv.new_session()
+        async with srv.running(app, session):
+            await srv.settle(app)
+            async with srv.connected(app, "2026-07-28", session) as client:
+                yield client, sim, tap, app, clock
+
+    return start
+
+
+async def read(client, tool="scope_status"):
+    result = await client.call_tool(tool, {})
+    assert not result.is_error, srv.text(result)
+    return result.structured_content

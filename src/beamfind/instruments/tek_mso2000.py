@@ -1370,6 +1370,12 @@ class TekMSO2000Family(ScopeDriver):
 
     # Direct commands
 
+    def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """A direct gain write also changes the ratio at the probe tip."""
+        super().check_limits(ctx, parsed)
+        if parsed.entry.id == "channel.gain":
+            self.require_probe_ratio(ctx, f"CH{parsed.args['x']}")
+
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """Refuse a direct query naming a channel this model lacks, before it is
         sent."""
