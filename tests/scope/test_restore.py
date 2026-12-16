@@ -1020,6 +1020,24 @@ async def test_the_description_promises_no_record_kept(bench):
         ), described
 
 
+async def test_the_description_names_the_reason_the_replaced_setup_is_kept_under(
+    bench,
+):
+    # An assistant filtering setup_list by reason finds the one the description
+    # names: the record the restore returns as replaced.
+    async with bench() as (client, _sim, _tap, app, _clock):
+        (tool,) = [t for t in (await client.list_tools()).tools if t.name == TOOL]
+        described = " ".join(tool.description.split())
+        assert 'with the reason "asked for"' in described, described
+        assert 'as "replaced"' not in described, described
+        out = await restored(client, await snapshot(client))
+        assert out["replaced"]["reason"] == "asked for"
+        (record,) = [
+            r for r in store(app).list("scope") if r.id == out["replaced"]["id"]
+        ]
+        assert record.reason == "asked for"
+
+
 async def test_a_restore_claims_no_record_on_a_scope_that_has_none(bench):
     # A new sim has acquired nothing, and reads stopped before and after.
     async with bench() as (client, sim, _tap, _app, _clock):

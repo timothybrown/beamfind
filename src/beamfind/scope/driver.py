@@ -1405,14 +1405,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> SetupRestoreOut:
         """Send a setup kept by <unit>_setup_snapshot or kept automatically back to
         the scope, from the same model and firmware only. It keeps the current
-        setup first, as "replaced", so restoring that one undoes it. Every header
-        is checked before anything is sent. The setup comes back stopped, the
-        panel unlocked and aliases off; on the bench, a scope already stopped
-        kept the record on screen when the restore sent its run state stopped.
-        The scope is silent about 11 s afterwards. Reports each setting that
-        differs, or that wasn't read, as read before and after ("not read";
-        "doesn't apply" for one with no value on that side, such as an edge
-        trigger's level on LINE)."""
+        setup first, with the reason "asked for", and returns that record as
+        replaced, so restoring it undoes the restore. Every header is checked
+        before anything is sent. The setup comes back stopped, the panel unlocked
+        and aliases off; on the bench, a scope already stopped kept the record on
+        screen when the restore sent its run state stopped. The scope is silent
+        about 11 s afterwards. Reports each setting that differs, or that wasn't
+        read, as read before and after ("not read"; "doesn't apply" for one with
+        no value on that side, such as an edge trigger's level on LINE)."""
         self._needs_setups()
         unit = self.unit.name
         setup_id = args.setup_id
