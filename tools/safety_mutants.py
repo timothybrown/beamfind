@@ -233,10 +233,10 @@ _PROPERTY = "tests/test_safety_property.py"
 # because its channel is on; and the frozen service's refusal of writes.
 _AFTER = "            after[name] = dict(policy)\n"
 _TIGHTEN = (
-    "            self._install_cap(ctx, name, snap, target)\n"
-    "            if key in self._conditions:\n"
+    "            if (lowered := self._install_cap(ctx, name, snap, target)) is not None:\n"
+    "                notices.append(lowered)  # the panel moved the setpoint since\n"
 )
-_TIGHTEN_SKIPPED = "            if key in self._conditions:\n"
+_TIGHTEN_SKIPPED = ""
 _RECORD_CHANGE = '                op_id = ctx.record_change("limits_lower", detail)\n'
 _EARLY_CAPS = "                self._tighten_caps(ctx, channels, after)\n"
 _COMMIT_BENCH = (
