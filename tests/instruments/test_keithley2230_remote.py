@@ -31,6 +31,7 @@ from beamfind.leases import UNUSABLE_FILE, UNUSABLE_FILE_CAUSE
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, Health
+from tests.output_audit import check_off
 
 pytestmark = pytest.mark.anyio
 
@@ -90,7 +91,9 @@ async def test_free_sequences_return_to_local(make_rig):
         ("output_off", {}),
     ]:
         mark = len(rig.sim.received)
-        await rig.call(tool, arguments)
+        result = await rig.call(tool, arguments)
+        if tool == "output_off":
+            check_off(rig.sim, result.outputs)
         assert (rig.sim.remote, rig.state.remote) == (False, "local"), tool
         assert [m for m in rig.sent_since(mark) if is_write(m)][-1] == "SYSTEM:LOCAL"
 
@@ -137,6 +140,7 @@ async def test_menu_then_output_is_the_users_stop(make_rig):
     rig.sim.panel_press_output()
     assert rig.sim.live() == set()
     report = await rig.call("output_off")
+    check_off(rig.sim, report.outputs)
     assert report.outputs == ALL_OFF
     assert len(rig.takeovers) == 1
     assert rig.sim.remote is False
@@ -159,6 +163,7 @@ async def test_while_taken_back_writes_send_nothing_and_turning_off_dips(make_ri
     panel_on(rig.sim, "CH1")
     mark = len(rig.sim.received)
     report = await rig.call("output_off")
+    check_off(rig.sim, report.outputs)
     assert report.outputs["CH1"] == "off"
     assert rig.sim.live() == set()
     writes = [m for m in rig.sent_since(mark) if is_write(m)]
@@ -239,6 +244,7 @@ async def test_lost_reply_while_held_then_menu_is_seen_by_bench_safe(make_rig):
     assert rig.state.remote == "held"
     rig.sim.press_menu()
     report = await rig.bench_safe()
+    check_off(rig.sim, report.outputs)
     assert report.outputs["CH1"] == "off"
     assert rig.sim.live() == set()
     assert (rig.sim.remote, rig.state.remote) == (False, "local")
@@ -273,6 +279,7 @@ async def test_bench_safe_on_a_quarantined_held_unit_returns_to_local(make_rig):
     assert (rig.sim.remote, rig.state.remote) == (True, "held")
     mark = len(rig.sim.received)
     report = await rig.bench_safe()
+    check_off(rig.sim, report.outputs)
     assert report.outputs == ALL_OFF
     sent = rig.sent_since(mark)
     start = sent.index("*IDN?") + 1  # after the clear and the identity check

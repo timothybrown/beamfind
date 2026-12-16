@@ -22,6 +22,7 @@ from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import Priority, SequenceContext
 from tests import test_server as server
 from tests.conftest import FakeClock
+from tests.output_audit import check_stop
 from tests.test_app_swap import write_bench
 from tests.test_command_tools import panel_on
 from tests.test_server import connected, running, settle, text
@@ -654,8 +655,12 @@ async def with_a_turn_off_waiting(app, session, stop_tool, write):
         async with connected(app, "legacy", session) as stopper:
             writing = asyncio.create_task(write())
             await asyncio.wait_for(written.wait(), server.WAIT_S)
+            sim = app.sims["supply"]
+            start = len(sim.received)
             stopped = await stopper.call_tool(stop_tool, {})
             done = await writing
+            check_stop(sim, stopped, stop_tool)
+            assert "OUTPUT OFF" in sim.received[start:]
     finally:
         app.commit_bench, queue.put = commit, put
     return done, stopped
@@ -886,6 +891,7 @@ async def test_a_cap_left_after_the_rename_gives_a_step_that_moves_it(bench, cap
         assert "lower its limit to 3.6 V, then raise it again" in notice, notice
         off = await client.call_tool("supply_output_off", {})
         assert not off.is_error, text(off)
+        check_stop(sim, off)
         lowered = await client.call_tool(LOWER, {"limits": {capped: {"volts": 3.6}}})
         assert not lowered.is_error, text(lowered)
         again = await raise_to(app, client, {capped: {"volts": 5.0}})
@@ -989,6 +995,7 @@ async def stop_after_command(app, sim, session, stop_tool, entry, occurrence, wr
     finally:
         app.commit_bench, queue.put = commit, put
         SequenceContext.send, SequenceContext.query = send, query
+    check_stop(sim, stopped, stop_tool)
     [mark] = marks
     return done, stopped, mark
 

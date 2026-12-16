@@ -27,6 +27,7 @@ from tests.instruments.test_supply_limits_raise import (
     stop_after_command,
     with_a_turn_off_waiting,
 )
+from tests.output_audit import check_off, check_stop
 from tests.test_app_swap import EXAMPLE, edit_for, submit_write, write_bench
 from tests.test_command_tools import panel_on
 from tests.test_server import connected, running, settle, text, wait_for
@@ -201,6 +202,7 @@ async def test_lower_that_changes_nothing(bench):
         sim.gone = True
         sim.gone = False
         stopped = await client.call_tool("bench_safe", {})
+        check_stop(sim, stopped, "bench_safe")
         assert not stopped.is_error, text(stopped)
         limits = {"CH1": {"volts": 5}, "CH2": {"amps": 0.1}}
         result = await lower(client, limits)
@@ -318,6 +320,7 @@ async def test_unknown_preflight_refusal_accounts_for_reconnect_setup(
         sim.gone = False
         if preopen:
             stopped = await client.call_tool("bench_safe", {})
+            check_stop(sim, stopped, "bench_safe")
             assert not stopped.is_error, text(stopped)
             assert stopped.structured_content["all_off"]
             assert worker.state.generation == generation + 1
@@ -368,6 +371,7 @@ async def test_lower_installs_a_managed_cap(bench, layout, live):
             assert any(channel in n and "3" in n and "on" in n for n in data["notices"])
             assert not any(s.text.startswith("VOLTAGE:LIMIT ") for s in sim.sent[mark:])
             off = await client.call_tool("supply_output_off", {})
+            check_stop(sim, off)
             assert not off.is_error, text(off)
             refused = await client.call_tool(
                 "supply_configure", {"channels": {channel: {"volts": 3.5}}}
@@ -1191,7 +1195,8 @@ async def test_a_pending_turn_off_isnt_held_by_its_units_bench_file_write(
             release.set()
             changed = await lowering
             if stopping is not None:
-                await stopping
+                stopped = await stopping
+                check_stop(sim, stopped, off_tool)
         if changed.is_error:
             pytest.fail(text(changed))
         if sim.live():
@@ -1714,12 +1719,19 @@ async def test_other_units_stop_survives_a_lower_intent_sync(
         finally:
             release.set()
             if stopping is not None:
-                await stopping
+                stopped = await stopping
             await lowering
         live_after = set(sim.live())
     assert not live_after, (
         f"{off_tool} left second's CH1 on after the lower stopped stalling"
     )
+    assert stopping is not None
+    if off_tool == "bench_safe":
+        assert not stopped.is_error and stopped.structured_content["all_off"]
+        for name, device in app.sims.items():
+            check_off(device, stopped.structured_content["units"][name]["outputs"])
+    else:
+        check_stop(sim, stopped, off_tool)
 
 
 @pytest.mark.parametrize("when", ["queued", "partway", "replug", "above", "manage"])

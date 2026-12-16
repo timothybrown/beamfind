@@ -15,6 +15,7 @@ from tests.instruments.test_supply_limits_raise import (
     stop_after_command,
     with_a_turn_off_waiting,
 )
+from tests.output_audit import check_stop
 from tests.test_server import connected, running, settle, text, wait_for
 
 pytestmark = pytest.mark.anyio
@@ -185,7 +186,9 @@ async def test_target_after_another_lower(bench, session, case, expected, monkey
             sim.panel_on("CH1")
             await reclaim(client)
             assert not (await lower(client, down)).is_error and not ch.vlimit_on
-            assert not (await client.call_tool("supply_output_off", {})).is_error
+            off = await client.call_tool("supply_output_off", {})
+            assert not off.is_error
+            check_stop(sim, off)
         else:
             await reclaim(client)
             await queued(app, session, lambda: lower(client, down))
@@ -258,7 +261,9 @@ async def test_frozen_raise_names_the_renamed_limit(bench, session, monkeypatch)
         sim.panel_on("CH1")
         await reclaim(client)
         assert not (await lower(client, {"CH2": {"volts": 5}})).is_error
-        assert not (await client.call_tool("supply_output_off", {})).is_error
+        off = await client.call_tool("supply_output_off", {})
+        assert not off.is_error
+        check_stop(sim, off)
         assert targets(await supply_notices(client)) == ["3 V"]
 
         def fail(*args):
@@ -347,6 +352,7 @@ async def test_cap_at_every_master_edge(bench, session, limit, expected, monkeyp
         assert not targets(await supply_notices(client))
         stopped = await client.call_tool("supply_output_off", {})
         assert not stopped.is_error and not sim.master and not sim.live()
+        check_stop(sim, stopped)
 
 
 async def test_rewriting_a_confirmed_cap_needs_a_new_state(bench):

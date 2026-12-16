@@ -14,6 +14,7 @@ from tests.instruments.test_supply_limits_raise import (
     stop_after_command,
     with_a_turn_off_waiting,
 )
+from tests.output_audit import check_off, check_stop
 from tests.test_server import text
 
 pytestmark = pytest.mark.anyio
@@ -217,6 +218,7 @@ async def test_off_keeps_over_limit_warning_without_live_advice(bench):
         assert not (await client.call_tool("supply_status", {})).is_error
         assert any("while it is on" in n for n in await supply_notices(client))
         off = await client.call_tool("supply_output_off", {})
+        check_stop(sim, off)
         assert not off.is_error and not sim.master
         [line] = [
             n for n in await supply_notices(client) if "CH1's setpoint, 1.2 A" in n
@@ -294,7 +296,9 @@ async def test_release_at_the_representable_limit(bench, session, limit, want, r
             sim.gone = True
             sim.gone = False
         mark = len(sim.received)
-        assert not (await client.call_tool("bench_safe", {})).is_error
+        safe = await client.call_tool("bench_safe", {})
+        assert not safe.is_error
+        check_stop(sim, safe, "bench_safe")
         assert not sim.master and not sim.live()
         stop = sim.received[mark:]
         if replug:
@@ -390,6 +394,7 @@ async def test_late_live_check_retires_after_a_verified_stop(
         [live] = [n for n in before if "reads on" in n]
         assert targets(before) == [expected]
         stopped = await client.call_tool("bench_safe", {})
+        check_stop(sim, stopped, "bench_safe")
         assert not stopped.is_error and not sim.master
         after = await supply_notices(client)
         assert targets(after) == [expected]
@@ -455,7 +460,9 @@ async def test_unread_cap_follow_does_not_make_a_live_reason_permanent(
         assert sim.live() == {"CH1"}
         [live] = [n for n in await supply_notices(client) if "CH1 reads on" in n]
         assert "read afterwards" in live
-        assert not (await client.call_tool("supply_output_off", {})).is_error
+        off = await client.call_tool("supply_output_off", {})
+        assert not off.is_error
+        check_stop(sim, off)
         lines = await supply_notices(client)
         assert targets(lines) == ["4 V"]
         assert live not in lines
@@ -594,17 +601,16 @@ async def test_advice(bench, quantity, value, start_live):
         [initial] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
         assert ("while it is on" in initial) == start_live
         for _ in range(2):
-            assert (
-                not (await client.call_tool("bench_safe", {})).is_error
-                and not sim.master
-            )
+            safe = await client.call_tool("bench_safe", {})
+            assert not safe.is_error and not sim.master
+            check_stop(sim, safe, "bench_safe")
             [off] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
             assert "supply_configure" in off and "while it is on" not in off
             sim.panel_on("CH1")
             assert sim.live() == {"CH1"}
-            assert not (
-                await client.call_tool("supply_output_off", {"channels": ["CH2"]})
-            ).is_error
+            off = await client.call_tool("supply_output_off", {"channels": ["CH2"]})
+            assert not off.is_error
+            check_off(sim, off.structured_content["outputs"], ["CH2"])
             channel = app.workers["supply"].state.snapshot["channels"]["CH1"]
             assert channel["live"] == "on" and channel[f"{quantity}_set"] is None
             [live] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]

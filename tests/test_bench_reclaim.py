@@ -25,6 +25,7 @@ from beamfind.instruments.base import CallContext
 from beamfind.journal import JournalError
 from beamfind.server import build_server
 from beamfind.workers import TAKEN_BACK, Refused
+from tests.output_audit import check_safe
 
 pytestmark = pytest.mark.anyio
 
@@ -268,7 +269,7 @@ async def test_reclaim_reinstalls_caps_turned_off_at_the_panel(bench, session):
         await ok(a, "bench_reclaim", SUPPLY)
         assert sim.received[mark:] == []
         await ok(a, "supply_status")
-        await ok(a, "bench_safe")  # nor does turning off (the safe route)
+        check_safe(sim, await ok(a, "bench_safe"))  # nor does turning off
         await srv.settle(app)
         for name in ("CH1", "CH2"):
             assert sim.channels[name].vlimit_on is False, name
@@ -310,7 +311,7 @@ async def test_a_read_after_bench_safe_leaves_the_re_check_to_the_next_write(
         await take_back(app, a, sim)
         sim.panel_set_vlimit("CH1", 10.5, False)  # changed while it was the user's
         await ok(a, "bench_reclaim", SUPPLY)
-        await ok(a, "bench_safe")
+        check_safe(sim, await ok(a, "bench_safe"))
         mark = len(sim.received)
         await ok(a, "supply_status")
         await srv.settle(app)
