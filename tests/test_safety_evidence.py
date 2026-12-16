@@ -1135,3 +1135,120 @@ def test_omitted_unit(b, field):
     out["all_off"] = field == "details"
     b._record("bench_safe", {}, r)
     t.fails(p._verdict(b), "incomplete bench_safe")
+
+
+def queued(b, limit=3, entry=None):
+    from instruments.test_supply_limits_raise import (
+        stop_after_command,
+        with_a_turn_off_waiting,
+    )
+
+    b._begin("lower + stop", safe=True)
+
+    def lower():
+        args = {"limits": {"CH1": {"volts": limit}}}
+        return p._call_as(b.a.info, b.a.client, "supply_limits_lower", args)
+
+    args = b.app, b.a.info, "bench_safe"
+    if entry:
+        result, stop, _ = b.portal.call(
+            stop_after_command, b.app, b.sim, *args[1:], entry, 1, lower
+        )
+    else:
+        result, stop = b.portal.call(with_a_turn_off_waiting, *args, lower)
+    assert not result.is_error and not stop.is_error
+    b._record("bench_safe", {}, stop)
+    b._settle()
+    return b._observed()
+
+
+@pytest.mark.parametrize("entry", [None, "voltage.limit", "voltage.limit.state"])
+@pytest.mark.parametrize("initial,latest", [(5.5, 3.6), (3, 1)])
+def test_two(b, entry, initial, latest):
+    b.panel_cap("CH1", 0.4, False)
+    b._end_step()
+    assert not b.oracle.check(queued(b, initial))
+    x = queued(b, latest, entry)
+    errors = b.oracle.check(x)
+    assert not errors, errors
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        "wasn't read as installed",
+        "could not be verified",
+        "wasn't confirmed but is now in effect",
+        "could not be verified but is now installed",
+        "wasn't installed earlier",
+    ],
+)
+def test_first(b, why):
+    assert not b.oracle.check(queued(b))
+    b._take_back_for_the_reclaim(False)
+    b.restart()
+    x = b._observed()
+    text = f"CH1's cap {why}. The target for CH1 is 3 V"
+    x.step.startup_notices.append(text)
+    x.end.notices.append(text)
+    errors = b.oracle.check(x)
+    assert bool(errors) == (
+        why not in ("wasn't read as installed", "could not be verified")
+    ), errors
+
+
+@pytest.mark.parametrize(
+    "target", ["3", "3.0", "3 V", "3.0 V", "3.01 V", "30 V", "3 bananas", "3 V more"]
+)
+def test_notice_target(b, target):
+    assert not b.oracle.check(queued(b, 3))
+    b._take_back_for_the_reclaim(False)
+    b.restart()
+    x = b._observed()
+    text = f"CH1's cap wasn't read as installed. The target for CH1 is {target}"
+    x.step.startup_notices.append(text)
+    x.end.notices.append(text)
+    errors = b.oracle.check(x)
+    if target in ("3", "3.0", "3 V", "3.0 V"):
+        assert not errors, errors
+    else:
+        t.fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize("limit", [0, 1, 3, 3.6, 5.5])
+def test_exact(b, limit):
+    b.panel_set("CH1", limit / b.sim.volts_max["CH1"], 0)
+    b._end_step()
+    assert b.sim.channels["CH1"].volts == limit
+    assert not b.oracle.check(queued(b, limit))
+    b.restart()
+    b._end_step()
+    assert b.oracle.installed("CH1") and not b.oracle.deferred
+    b.status()
+    b._end_step()
+    b.bench_safe()
+    b._end_step()
+
+
+def test_spec(tmp_path, monkeypatch):
+    monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
+    monkeypatch.setattr(p, "event", lambda *a: None)
+    file = p._bench_file(
+        p.LAYOUT_2230,
+        CH1={"volts": 5.5, "amps": 0.5, "supply_volts_cap": False},
+        CH2={"volts": "none", "amps": "none", "supply_volts_cap": False},
+        CH3={"volts": 6, "amps": 5},
+    )
+    b = p._started(p.NoApproval, file)
+    try:
+        b._begin("at the limit")
+        b.sim.panel_set("CH3", volts=3.6, amps=0.3)
+        b._end_step()
+        assert not p._lower(b, {"CH3": {"volts": 3.6, "amps": 0.3}}).is_error
+        b._end_step()
+        b.restart()
+        b._end_step()
+        b.bench_safe()
+        b._end_step()
+    finally:
+        b.teardown()

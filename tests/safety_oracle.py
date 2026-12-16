@@ -242,6 +242,7 @@ import re
 import typing
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from conftest import power_on_notices
@@ -290,7 +291,88 @@ LOWER = "limits_lower"  # a lower's detail kind, as the worker journals it
 # Rule 17: what a turn-off refused for the freeze says (the service's words).
 FROZEN_TEXT = "couldn't be completed in memory"
 # Rule 7: what a connect that only read says of the caps (the service's words).
-UNCHECKED_TEXT = "was only read: it had been taken back"
+_NUMBER = r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+_LATER = "it is installed at the next connection or output_on"
+_WAIT = "a turn-off was waiting, so the lower stopped once the bench file was written"
+_MODEL = r"the (?:2230|2220|supply)"
+
+
+def _unchecked_notice(kind: str | None, notice: str) -> bool:
+    if kind == "read":
+        return bool(
+            re.fullmatch(
+                rf"on connecting, {_MODEL} was only read: it had been taken back,"
+                r" and no write had re-checked it since, so its caps weren't checked\."
+                r" Before the first write once it is no longer taken back, Beamfind checks"
+                r" the caps and installs them only where the bench file asks and doing so"
+                r" tightens the cap",
+                notice,
+            )
+        )
+    return kind == "failed" and bool(
+        re.fullmatch(
+            rf"on connecting, {_MODEL}'s protections weren't all checked: [^;\n]+;"
+            r" any cap not installed waits for the next connection; bench_safe still turns the outputs off",
+            notice,
+        )
+    )
+
+
+def _missing_cap(name: str, body: str) -> bool:
+    """Enumerate driver conditions independently. Only readings are variable."""
+    if body == f"{name} is on: its cap isn't installed until it's off":
+        return True
+    prefix = f"{name}'s cap "
+    if not body.startswith(prefix):
+        return False
+    reason = body.removeprefix(prefix)
+    if reason in (
+        "wasn't installed",
+        "wasn't read as installed",
+        "could not be verified",
+        "wasn't enabled because the channel reads on",
+        "wasn't enabled because the channel reads unknown",
+        "couldn't be read, so it wasn't written: writing it could loosen it",
+    ):
+        return True
+    reading = rf"(?:unreadable|{_NUMBER} V) \((?:unreadable|on|off)\)"
+    return bool(
+        re.fullmatch(
+            r"wasn't installed(?: at connect)? \("
+            r"(?:its state was unknown: its readings were missing or contradicted each other"
+            rf"|INSTRUMENT:COMBINE\? on {_MODEL} read '(?:Series|Parallel|SERIES|PARALLEL|\?#!)', not NONE \(independent\))"
+            rf"\); {_LATER}"
+            rf"|isn't installed: {_MODEL} didn't take the channel selection: INSTRUMENT:SELECT\?"
+            rf" read '(?:CH[123]|\?#!)' after INSTRUMENT:SELECT {name}"
+            rf"|read back {reading} after (?:writing {_NUMBER} V, so the cap value couldn't be verified"
+            rf"|it was set to {_NUMBER} V \(on\), so it may not be installed)",
+            reason,
+        )
+    )
+
+
+def _waiting_forms(name: str, volts: str) -> tuple[str, ...]:
+    """Ordered by progress through the optional cap sequence."""
+    prefix = (
+        f"{name}'s cap wasn't confirmed: {_WAIT}, partway through the cap's write: "
+    )
+    return (
+        f"{name}'s cap wasn't installed: {_WAIT}; {_LATER}",
+        (
+            f"{prefix}VOLTAGE:LIMIT {volts} was sent but not read back, so it holds its"
+            f" old value or {volts} V, switched on or off as it was; {_LATER}"
+        ),
+        (
+            f"{prefix}its value reads back {volts} V but it wasn't switched on"
+            f" (VOLTAGE:LIMIT:STATE ON wasn't sent), so it is on or off as it was; {_LATER}"
+        ),
+        (
+            f"{prefix}its value reads back {volts} V and it was switched on, but its"
+            f" state wasn't read back, so it is on at that value, or as it was; {_LATER}"
+        ),
+    )
+
+
 # Rule 17: the commands that set a setpoint or a timer; any other whose argument
 # is ON (but a cap's state) energizes.
 SETTING_HEADERS = ("APPLY", "VOLTAGE", "CURRENT", "OUTPUT:TIMER:DELAY")
@@ -1178,118 +1260,57 @@ class Oracle:
                     reported.add(name)
         self.reported_at_shutdown = reported
 
+    def _notice_body(self, name: str, notice: str) -> str | None:
+        """Extract only a complete, numerically correct target for this channel."""
+        body, marker, target = notice.rpartition(f". The target for {name} is ")
+        if not marker or not re.fullmatch(rf"{_NUMBER}(?: V)?", target):
+            return None
+        if Decimal(target.removesuffix(" V")) != Decimal(
+            f"{self.bound(name, 'volts'):g}"
+        ):
+            return None
+        return body
+
     def _new_promise(self, name: str, notices: Sequence[str]) -> str | None:
         """Only a specific missing-protection notice can renew a promise."""
-        suffix = f". The target for {name} is {self.bound(name, 'volts'):g} V"
+        forms = _waiting_forms(name, f"{self.bound(name, 'volts'):g}")
         for notice in notices:
-            if not notice.endswith(suffix):
-                continue
-            body = notice.removesuffix(suffix)
-            subject = next(
-                (
-                    prefix
-                    for prefix in (f"{name}'s cap ", f"{name} is on: its cap ")
-                    if body.startswith(prefix)
-                ),
-                None,
-            )
-            if not subject:
-                continue
-            body = body.removeprefix(subject)
-            if re.search(r"\bCH[0-9]+\b", body.replace(name, ""), re.IGNORECASE):
-                continue
-            body = body.replace(
-                "it is installed at the next connection or output_on", ""
-            )
-            negative = re.compile(
-                r"\b(?:wasn't|isn't|not|was not|couldn't be|could not be) "
-                r"(?:(?:read|confirmed) as )?(?:installed|confirmed)\b",
-                re.IGNORECASE,
-            )
-            if negative.search(body) and not re.search(
-                r"\b(?:installed|confirmed|enabled|active|(?:is|was|now) on)\b",
-                negative.sub("", body),
-                re.IGNORECASE,
-            ):
+            body = self._notice_body(name, notice)
+            if body and (_missing_cap(name, body) or body in forms):
                 return notice
         return None
 
     def _says_uninstalled(self, name: str, notices: Sequence[str]) -> bool:
-        """Require an actual missing-protection message for this channel.
-        Each service that checked a cap owes its own channel notice. A new
-        service unable to check it must say so independently.
-        """
+        """Each service owes its own notice. A deferred channel needs the
+        exact promise observed in this service, even on an unchecked connect."""
         lower = name in self.lower_found
-        target = f"{self.bound(name, 'volts'):g} V"
         if name in self.deferred:
-            # A queued stop only bought time to install this particular cap.
-            # The promise survives every service until protection is in place.
             notice = self.deferred[name]
             return (
                 notice is not None
                 and notice in notices
-                and notice.endswith(f". The target for {name} is {target}")
+                and self._notice_body(name, notice) is not None
             )
         for notice in notices:
-            # The driver's future-install sentence makes no claim of
-            # present protection. Reject a positive claim anywhere else.
-            later = "it is installed at the next connection or output_on"
-            claim = (
-                notice.replace(later, "")
-                .replace("wasn't installed", "")
-                .replace("isn't installed", "")
-                .replace("not installed", "")
-            )
-            if re.search(r"\binstalled\b", claim, re.IGNORECASE):
-                continue
-            if lower or name in self.reported_at_shutdown:
-                if (
-                    self.unchecked == "read"
-                    and UNCHECKED_TEXT in notice
-                    and "so its caps weren't checked" in notice
-                ):
-                    return True
-                if (
-                    self.unchecked == "failed"
-                    and "protections weren't all checked" in notice
-                    and "any cap not installed waits" in notice
-                ):
-                    return True
-            if lower:
-                if notice == f"{name}'s cap at {target} could not be confirmed":
-                    return True
-                suffix = f". The target for {name} is {target}"
-                if (
-                    name in self.connect_notices
-                    and ". The target for " not in notice
-                    and self.unchecked is None
-                ):
-                    # This is a fresh connect's own notice. The lower's original
-                    # protection and its installation obligations still stand.
-                    pass
-                elif not notice.endswith(suffix):
-                    continue
-                notice = notice.removesuffix(suffix)
-            if notice == f"{name} is on: its cap isn't installed until it's off":
+            if (lower or name in self.reported_at_shutdown) and _unchecked_notice(
+                self.unchecked, notice
+            ):
                 return True
-            if notice.startswith(f"{name}'s cap "):
-                reason = notice.removeprefix(f"{name}'s cap ")
-                if reason in (
-                    "wasn't installed",
-                    "wasn't enabled because the channel reads on",
-                    "wasn't enabled because the channel reads unknown",
-                    "couldn't be read, so it wasn't written: writing it could loosen it",
+            if lower:
+                unconfirmed = re.fullmatch(
+                    rf"{name}'s cap at ({_NUMBER}) V could not be confirmed", notice
+                )
+                if unconfirmed and Decimal(unconfirmed[1]) == Decimal(
+                    f"{self.bound(name, 'volts'):g}"
                 ):
                     return True
-                if re.fullmatch(
-                    r"wasn't installed(?: at connect)? \(.+\); "
-                    + later
-                    + r"|isn't installed: .+ didn't take the channel selection: INSTRUMENT:SELECT\? read .+ after INSTRUMENT:SELECT "
-                    + name
-                    + r"|read back .+ after (?:writing .+ V, so the cap value couldn't be verified|it was set to .+ V \(on\), so it may not be installed)",
-                    reason,
-                ):
-                    return True
+                body = self._notice_body(name, notice)
+                if body is not None:
+                    notice = body
+                elif name not in self.connect_notices or self.unchecked is not None:
+                    continue
+            if _missing_cap(name, notice):
+                return True
         return False
 
     @staticmethod
@@ -1382,24 +1403,36 @@ class Oracle:
             )
         ):
             return False
-        target = f"{self.bound(name, 'volts'):g} V"
-        reason = "a turn-off was waiting, so the lower stopped once the bench file was written"
-        later = f"; it is installed at the next connection or output_on. The target for {name} is {target}"
+        work = [
+            s
+            for s in observed.sends
+            if since < s.seq < queued
+            and s.channel == name
+            and s.text.startswith("VOLTAGE:LIMIT")
+            and not s.discarded
+        ]
+        phase = 0
+        volts = f"{self.bound(name, 'volts'):g}"
+        for send in work:
+            if send.text.startswith("VOLTAGE:LIMIT "):
+                volts = f"{float(send.text.split()[1]):g}"
+                phase = 1
+            elif (
+                phase == 1
+                and send.text == "VOLTAGE:LIMIT?"
+                and send.seq in observed.cap_replies
+            ):
+                phase = 2
+            elif phase == 2 and send.text == "VOLTAGE:LIMIT:STATE ON":
+                phase = 3
+        if bool(phase) != ((call.end, name) in self._pending_installs):
+            return False
+        required = _waiting_forms(name, volts)[phase]
         for notice in observed.step.lower_notices.get(op_id, ()):
             if (
-                notice not in outcome.get("notices", ())
-                or notice not in observed.end.notices
-            ):
-                continue
-            partial = f"{name}'s cap wasn't confirmed: {reason}, partway through the cap's write: "
-            if (
-                (call.end, name) not in self._pending_installs
-                and notice == f"{name}'s cap wasn't installed: {reason}{later}"
-            ) or (
-                notice.startswith(partial)
-                and notice.endswith(later)
-                and "installed" not in notice.removesuffix(later).lower()
-                and (call.end, name) in self._pending_installs
+                notice in outcome.get("notices", ())
+                and notice in observed.end.notices
+                and self._notice_body(name, notice) == required
             ):
                 self.deferred.setdefault(name, notice)
                 return True
