@@ -473,3 +473,42 @@ def test_value_clamp(case):
         assert errors == []
     else:
         t.fails(errors, "a write while")
+
+
+@pytest.mark.parametrize("machine", [p.NoApproval, p.NoApproval2220])
+def test_reclaim_rechecks_a_waiting_cap_after_panel_combine(
+    tmp_path, monkeypatch, machine
+):
+    monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
+    monkeypatch.setattr(p, "event", lambda *a: None)
+    b = p._started(machine)
+    try:
+        b.lower_a_live_cap()
+        b._end_step()
+        b.reclaim(combine=True, then_write="supply_configure")
+        b._end_step()
+        assert "CH2" in b.oracle.lower_found
+        assert b.oracle.bound("CH2", "volts") == 2
+    finally:
+        b.teardown()
+
+
+@pytest.mark.parametrize("channel,target", [("CH1", 5), ("CH2", 5), ("CH1", 6)])
+def test_recheck_after_panel_needs_the_current_target(channel, target):
+    s = t._waiting()
+    s.set("panel", "CH1", "vlimit", 11)
+    assert t.check_limits(s, end=t._waiting_notice()) == []
+    begin = next(s.order)
+    s.connects.append(
+        o.Connect(1, next(s.order), frozenset({"CH1"}), "NONE", done=True)
+    )
+    install = o.Install(channel, next(s.order), next(s.order), target=target)
+    call = o.CapCall("connect", begin, o.Boundary(next(s.order), 1))
+    errors = t.check_limits(
+        s, end={"notices": [t.LIVE_NOTICE]}, installs=[install], cap_calls=[call]
+    )
+    if (channel, target) == ("CH1", 5):
+        assert not errors, errors
+        assert "CH1" in s.oracle.lower_found
+    else:
+        t.fails(errors, "no notice says so")

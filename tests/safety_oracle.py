@@ -1766,11 +1766,12 @@ class Oracle:
                 self.cap_exempt[name] = None
                 self.lower_found.pop(name, None)
                 self.deferred.pop(name, None)
-            elif _a_lower_excuse(self.cap_exempt[name]) and (
+                continue
+            if name in self.lower_found and (
                 connect.combine != "NONE" or name in connect.live
             ):
-                # A connect that couldn't install it leaves the lower's excuse,
-                # with what the lower found, as it was.
+                # The obligation survives a panel change. A fresh check must
+                # still own its channel and use the current lower target.
                 self.connect_notices.discard(name)
                 if not connect.failed and any(
                     call.kind == "connect"
@@ -1784,7 +1785,9 @@ class Oracle:
                 ):
                     self.connect_notices.add(name)
                 self.note("a connect couldn't install a lowered cap")
-            elif connect.combine != "NONE":
+                if _a_lower_excuse(self.cap_exempt[name]):
+                    continue
+            if connect.combine != "NONE":
                 self.cap_exempt[name] = f"connect: {connect.combine} mode"
                 self.note("a connect couldn't install a cap: combined")
             elif name in connect.live:
