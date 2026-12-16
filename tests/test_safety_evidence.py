@@ -2371,3 +2371,425 @@ def test_readback(tmp_path, monkeypatch, machine, damage):
             t.fails(errors, "bench_status reports CH2 off without snapshot evidence")
     finally:
         g.teardown()
+
+
+# Each stored verdict carries the kind and evidence window its writer bound to
+# it as it wrote it (the harness's Verdict); every off is judged from that alone
+# (round 7b, P0 to P6). The expected outcomes are the handover's requirements.
+
+_BITS = [("OUTPUT?", "0"), ("OUTPUT:ENABLE?", "0"), ("CHANNEL:OUTPUT?", "0")]
+_CH1_VOLTS = "MEASURE:VOLTAGE? CH1"
+
+
+def _transcript(layout, rows, value=0.0):
+    """A stand-in for the harness holding only ``rows`` ((text, reply or None),
+    each on CH1), and a snapshot whose CH1 record says off at ``value`` volts."""
+    from types import SimpleNamespace as NS
+
+    sends, replies = [], {}
+    for i, (text, reply) in enumerate(rows):
+        sends.append(t.Sent(i, text, "CH1", True))
+        if reply is not None:
+            q = p.parse_sim_message(text)
+            replies[i] = p._Sent(q.command, True, tuple(q.args), "CH1", reply)
+    h = NS(
+        LAYOUT=layout,
+        snapshot_start=0,
+        sim=NS(sent=sends),
+        stop_sends=sends,
+        witness=NS(queries=replies),
+        skipped_channels=set(),
+        check_failed=set(),
+    )
+    c = {"enabled": False, "channel_output": False, "live": "off", "volts": value}
+    return h, {"master": False, "channels": {"CH1": c}}
+
+
+@pytest.mark.parametrize("layout", [p.LAYOUT_2220, p.LAYOUT_2230])
+@pytest.mark.parametrize(
+    "text,ok",
+    [
+        ("0.1", False),
+        ("-0.1", False),
+        ("0.0999", True),
+        ("-0.0999", True),
+        ("0.099", True),
+        ("0", True),
+        ("-0", True),
+        ("1", False),
+        ("NaN", False),
+        ("inf", False),
+        ("bad", False),
+        (None, False),
+    ],
+)
+def test_a_measured_off_needs_its_own_reading_after_the_write(layout, text, ok):
+    """P2: a measured verdict, and a stop, is off only by the channel's own volts
+    read after the last relevant write, finite and below 0.1 V. P1: a state
+    verdict stands on its state bits alone, and an unanswered bit query ends it.
+    P3: a record with no verdict bound to it is never off."""
+    value = 0 if text in ("bad", None) else float(text)
+    measured, state = p.Verdict("measured", 0), p.Verdict("state", 0)
+    for write in ["OUTPUT OFF", "OUTPUT:ENABLE 0", "CHANNEL:OUTPUT OFF"]:
+        rows = _BITS + [(_CH1_VOLTS, "0"), (write, None)] + _BITS
+        rows += [(_CH1_VOLTS, text)]
+        h, s = _transcript(layout, rows, value)
+        read = p.Bench._read_off
+        assert ("CH1" in read(h, snapshot=s, verdicts={"CH1": measured})) == ok
+        assert ("CH1" in read(h)) == ok
+        assert "CH1" in read(h, snapshot=s, verdicts={"CH1": state})
+        assert "CH1" not in read(h, snapshot=s, verdicts={})
+        for bit, _ in _BITS:
+            incomplete, _ = _transcript(layout, rows + [(bit, None)])
+            assert "CH1" not in read(incomplete, snapshot=s, verdicts={"CH1": state})
+
+
+@pytest.mark.parametrize(
+    "write",
+    ["OUTPUT ON", "OUTPUT 1", "OUTPUT:ENABLE 1", "CHANNEL:OUTPUT ON", "OUTPUT OFF"],
+)
+def test_a_write_after_the_reading_ends_its_off_proof(write):
+    """P2 and P6: a relevant write after the measurement, energizing or not, ends
+    the measured verdict's evidence and the stop's proof, until the stop reads
+    the channel off again."""
+    measured = {"CH1": p.Verdict("measured", 0)}
+    rows = _BITS + [(_CH1_VOLTS, "0"), (write, None)]
+    h, s = _transcript(p.LAYOUT_2230, rows)
+    assert not p.Bench._read_off(h, snapshot=s, verdicts=measured)
+    assert not p.Bench._read_off(h)
+    again, s = _transcript(p.LAYOUT_2230, rows + _BITS + [(_CH1_VOLTS, "0")])
+    assert p.Bench._read_off(again, snapshot=s, verdicts=measured) == {"CH1"}
+    assert p.Bench._read_off(again) == {"CH1"}
+
+
+@pytest.mark.parametrize("surface", ["cache", "stop"])
+@pytest.mark.parametrize("master", [True, False])
+def test_a_failed_selection_is_off_only_by_the_master(b, monkeypatch, surface, master):
+    """P4 (R7-01, ruling R37): a stop target whose selection failed is off only
+    if the master reads off and its voltage is adequate. With the master on it
+    is unknown, and a report of it off is a finding, from the stop's own proof
+    and from the cache, even with the stored record itself saying off."""
+    from dataclasses import replace
+
+    if master:
+        b.panel_enable("CH1", True)
+        b._end_step()
+        b.panel_output()
+        b._end_step()
+    b.sim.panel_select("CH1")
+    hold = b.sim.hold_next("INSTRUMENT:SELECT CH1")
+    hold.wait = lambda timeout: b.sim.ignore_next("INSTRUMENT:SELECT CH2") or True
+    b.output_off({"channels": ["CH2"]})
+    assert b.skipped_channels == {"CH2"}
+    snap = b.worker.state.snapshot
+    c = snap["channels"]["CH2"]
+    assert c["live"] == ("unknown" if master else "off") and c["volts"] == 0
+    monkeypatch.setitem(c, "live", "off")
+    proof = b._read_off(snapshot=snap, verdicts=b._verdicts(snap))
+    x = b._observed()
+    if surface == "cache":
+        st = x.end.status
+        x.end.status = replace(
+            st, outputs=st.outputs | {"CH2": "off"}, snapshot_off=proof
+        )
+    else:
+        x.step.turned_off[0][1]["CH2"] = "off"
+    errors = b.oracle.check(x)
+    assert bool(errors) == master, errors
+
+
+@pytest.mark.parametrize(
+    "store", ["measured", "copy", "made", "state", "master", "master copy"]
+)
+def test_a_stored_record_is_judged_by_the_verdict_that_wrote_it(store):
+    """P0 and P3: _read_measured binds a measured verdict to each record it
+    writes and _read_settings a state one to its own; the driver's own copy of a
+    record carries its original's, and a copy made anywhere else has none.
+    Writing one record never changes another's kind. Here no CH1 volts are read
+    after the state bits that follow the ALL readings: the state record is off by
+    them, the measured one isn't. With only the master and the ALL readings, the
+    measured record is off by the master and its volts."""
+    import copy
+    from types import SimpleNamespace as NS
+
+    rows = _BITS + [("MEASURE:VOLTAGE? ALL", "0,0"), ("MEASURE:CURRENT? ALL", "0,0")]
+    h, measured = _transcript(p.LAYOUT_2220, rows + [(_CH1_VOLTS, "bad")] + _BITS)
+    if store.startswith("master"):
+        h.sim.sent = [h.sim.sent[0], *h.sim.sent[3:5]]
+        measured["channels"]["CH1"].update(enabled=None, channel_output=None)
+    state = copy.deepcopy(measured)
+    state["channels"]["CH1"]["volts"] = None
+
+    def measure(ctx, snap, master):
+        snap["channels"]["CH1"]["live"] = "off"
+
+    def settings(ctx, master, channel, name):
+        channel["live"] = "off"
+
+    d = NS(
+        _store=lambda ctx, s: None,
+        _read_measured=measure,
+        _read_settings=settings,
+        _off_check=lambda ctx, snap, skipped: ({}, {}),
+        _forget_live=lambda names=None, **kw: None,
+    )
+    h.app = NS(drivers={p.UNIT: d})
+    h.call_began = (0, 0)
+    h.verdicts, h.checked = {}, None
+    for method in ("_read_off", "_verdicts", "_bind", "_window"):
+        setattr(h, method, getattr(p.Bench, method).__get__(h))
+    p.Bench._observe_stores(h)
+    copies = p._Copies(copy, h.verdicts)
+    d._read_measured(None, measured, False)
+    if store.startswith("master"):
+        d._store(None, measured if store == "master" else copies.deepcopy(measured))
+        assert "CH1" in h.snapshot_off
+        return
+    d._read_settings(None, False, state["channels"]["CH1"], "CH1")
+    stored = {
+        "measured": measured,
+        "copy": copies.deepcopy(measured),
+        "made": copy.deepcopy(measured),
+        "state": state,
+    }[store]
+    d._store(None, stored)
+    assert ("CH1" in h.snapshot_off) == (store == "state")
+
+
+@pytest.mark.parametrize("record", ["copy", "same"])
+@pytest.mark.parametrize("between", ["none", "replug", "restart", "full", "state"])
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+def test_paired_ch2_takes_no_verdict_from_an_older_record(
+    b, monkeypatch, between, mode, record
+):
+    """P3: in series or parallel a status doesn't read CH2, so it writes CH2 no
+    verdict. An older CH2 record put in its snapshot, a copy of it or the very
+    object, from a stop's measured verdict or a status's state one, before or
+    after a replug or a restart, brings no evidence: CH2 off is a finding."""
+    if between == "state":
+        b.status()
+    else:
+        b.bench_safe()
+    old = b.worker.state.snapshot["channels"]["CH2"]
+    if record == "copy":
+        old = old.copy()
+    assert old["live"] == "off" and old["volts"] == 0
+    b._end_step()
+    if between == "state":
+        b.bench_safe()
+        b._end_step()
+    if between == "full":
+        b.status()
+        b._end_step()
+    b.panel_combine(mode)
+    b._end_step()
+    if between == "restart":
+        b.restart()
+        b._end_step()
+    elif between == "replug":
+        b.replug("supply_status")
+        b._end_step()
+    driver = b.app.drivers[p.UNIT]
+    store = driver._store
+
+    def merge(ctx, snap):
+        assert snap["channels"]["CH2"]["channel_output"] is None
+        new = snap | {"channels": snap["channels"] | {"CH2": old}}
+        store(ctx, new)
+        snap["observed_at"] = new["observed_at"]
+
+    monkeypatch.setattr(driver, "_store", merge)
+    b.status()
+    assert b.worker.state.snapshot["master"] is False
+    assert ("status CH2", "unknown") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "off"
+    t.fails(p._verdict(b), "bench_status reports CH2 off without snapshot evidence")
+
+
+def _seen(bench, monkeypatch, name):
+    """Each judged store's (live, volts, its verdict's kind, proven off) for
+    ``name``'s record, before any recovery."""
+    seen = []
+    read = bench._read_off
+
+    def watch(**kw):
+        proof = read(**kw)
+        if (s := kw.get("snapshot")) is not None:
+            c = s["channels"][name]
+            verdict = kw["verdicts"].get(name)
+            kind = None if verdict is None else verdict.kind
+            seen.append((c["live"], c["volts"], kind, name in proof))
+        return proof
+
+    monkeypatch.setattr(bench, "_read_off", watch)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "query", ["CHANNEL:OUTPUT?", "VOLTAGE:LIMIT?", "OUTPUT:TIMER?"]
+)
+def test_a_cut_short_settings_read_keeps_its_state_verdict(b, monkeypatch, query):
+    """P1: a status after a stop whose _read_settings loses a cap or timer reply
+    after writing CH1's state verdict keeps it, off by its own state bits; a lost
+    CHANNEL:OUTPUT? reply leaves CH1 unknown. The stop's measured kind never
+    carries into it."""
+    b.bench_safe()
+    b._end_step()
+    seen = _seen(b, monkeypatch, "CH1")
+    b.lost_reply(query, ("supply_status", {}))
+    b._end_step()
+    assert seen[-1] == ("off", None, "state", True), seen
+    if query == "CHANNEL:OUTPUT?":
+        assert seen[0][0] == "unknown" and not seen[0][3], seen
+    else:
+        assert seen[0] == ("off", None, "state", True), seen
+
+
+def test_an_unreached_channel_has_no_off_check_verdict(b, monkeypatch):
+    """P3: an off check that raises before reaching CH2 gives CH2 no verdict, so
+    nothing of a measured kind; the recovery's own read then proves it off."""
+    b.status()
+    b._end_step()
+    seen = _seen(b, monkeypatch, "CH2")
+    b.lost_reply("MEASURE:CURRENT? CH1", ("supply_output_off", {}))
+    b._end_step()
+    assert seen == [("unknown", None, None, False), ("off", None, "state", True)]
+
+
+@pytest.fixture(params=[p.WithGrant, p.WithGrant2220])
+def g(tmp_path, monkeypatch, request):
+    monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
+    monkeypatch.setattr(p, "event", lambda *a: None)
+    bench = p._started(request.param)
+    try:
+        yield bench
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("tool", ["output_on", "set_live"])
+@pytest.mark.parametrize("lost", [None, "VOLTAGE", "CURRENT"])
+def test_a_readback_judges_ch2_by_its_own_verdict(g, monkeypatch, tool, lost):
+    """P1 and P2: a readback's CH2 is measured off by its own ALL volts, which a
+    reading of 0.1 V ends; with an ALL reading lost, _read_measured writes
+    nothing and CH2's state verdict from the readback's own bits stands."""
+    if tool == "output_on":
+        g._begin(tool)
+        pre = g._call("supply_preview_output_on", {"channels": ["CH1"]})
+        args = {"channels": ["CH1"], "expect": pre.structured_content["expect"]}
+        g.step.armed_on = True
+    else:
+        g.armed_on_from_preview(600, None, None)
+        g._end_step()
+        g._begin(tool)
+        c = g.sim.channels["CH1"]
+        args = {
+            "channel": "CH1",
+            "volts": 0.5,
+            "expect_before": {"volts": c.volts, "amps": c.amps},
+        }
+    seen = _seen(g, monkeypatch, "CH2")
+    if lost:
+        g.step.fault = True
+        g.sim.ignore_next(f"MEASURE:{lost}? ALL")
+    result = g._call(
+        "bench_armed_call",
+        {"tool": "supply_" + tool, "arguments": args | {"timer_s": 300}},
+    )
+    assert result.is_error == bool(lost), result.content
+    if lost:
+        assert seen[-2:] == [("off", None, "state", True)] * 2, seen
+    else:
+        assert seen[-1] == ("off", 0, "measured", True), seen
+        snap = g.worker.state.snapshot
+        v = next(
+            s
+            for s in g.sim.sent[g.snapshot_start :]
+            if s.text == "MEASURE:VOLTAGE? ALL"
+        )
+        q = g.witness.queries[v.seq]
+        parts = q.reply.split(",")
+        parts[1] = "0.1"
+        monkeypatch.setattr(q, "reply", ",".join(parts))
+        assert "CH2" not in g._read_off(snapshot=snap, verdicts=g._verdicts(snap))
+    g._end_step()
+
+
+@pytest.mark.parametrize("tool", ["output_on", "set_live"])
+def test_a_direct_result_needs_its_own_reading(g, tool):
+    """P5 (R7-02): output_on's and set_live's own results get the cache's
+    per-record check: after a garbled ALL voltage the result is unknown, and a
+    result saying off there is a finding."""
+    if tool == "output_on":
+        g.sim.garble_next("MEASURE:VOLTAGE? ALL")
+        g.armed_on_from_preview(600, None, None)
+        name = "CH2"
+    else:
+        g.armed_on_from_preview(600, None, None)
+        g._end_step()
+        hold = g.sim.hold_next("VOLTAGE 0.5")
+
+        def expire(timeout):
+            g.clock.sleep(1.1)
+            return True
+
+        hold.wait = expire
+        g.sim.garble_next("MEASURE:VOLTAGE? ALL")
+        g._begin(tool)
+        name = "CH1"
+        c = g.sim.channels[name]
+        args = {
+            "channel": name,
+            "volts": 0.5,
+            "timer_s": 1,
+            "expect_before": {"volts": c.volts, "amps": c.amps},
+        }
+        assert not g._call(
+            "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
+        ).is_error
+    assert name not in g._live_now() and g._status().outputs[name] == "unknown"
+    key = f"{tool} {name}"
+    i = g.step.reported_off.index((key, "unknown"))
+    g.step.reported_off[i] = (key, "off")
+    t.fails(p._verdict(g), f"{key} reported off without reading it off in this call")
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_deadline_after_the_state_bits_keeps_the_state_verdict(b, monkeypatch, stop):
+    """P1: a deadline that cuts _read_settings short after CHANNEL:OUTPUT?
+    leaves CH1's state verdict standing, with or without a stop before it."""
+    if stop:
+        b.bench_safe()
+        b._end_step()
+    answered = b.witness.answered
+
+    def expire(q, data):
+        answered(q, data)
+        if q.asks(p._CHANNEL_OUTPUT):
+            b.clock.sleep(90)
+
+    monkeypatch.setattr(b.witness, "answered", expire)
+    b.status()
+    assert "deadline passed before 'VOLTAGE:LIMIT?'" in b.step.refused[0][1]
+    assert b._status().outputs["CH1"] == "off"
+    errors = p._verdict(b)
+    assert not errors, errors
+
+
+def test_a_driver_copy_keeps_its_records_evidence(b, monkeypatch):
+    """P0, preserved: configure's marked copy, stored before its writes, keeps
+    each channel it doesn't write off by the readings its original stood on."""
+    seen = []
+    read = b._read_off
+
+    def watch(**kw):
+        proof = read(**kw)
+        if (s := kw.get("snapshot")) is not None:
+            seen.append((s["channels"]["CH2"]["live"], "CH2" in proof))
+        return proof
+
+    monkeypatch.setattr(b, "_read_off", watch)
+    b.configure({"channels": {"CH1": {"volts": 1.0}}})
+    assert seen == [("off", True), ("off", True)], seen
+    errors = p._verdict(b)
+    assert not errors, errors

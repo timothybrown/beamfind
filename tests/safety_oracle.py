@@ -648,6 +648,8 @@ class Step:
     on_ran: bool = False  # a supply_output_on returned a result (after its commit)
     reported_off: list[tuple[str, str]] = field(default_factory=list)
     status_read_off: dict[int, str] = field(default_factory=dict)
+    # For an output_on or set_live result: the channel its readback proved off.
+    result_read_off: dict[int, str] = field(default_factory=dict)
     # (what, its outputs, the channels it turns off)
     turned_off: list[tuple[str, dict[str, str], list[str]]] = field(
         default_factory=list
@@ -2466,10 +2468,12 @@ class Oracle:
             name = what.split()[-1]
             if state == "off" and name in live:
                 problems.append(f"{what} reported off, but {name} is live")
-            if (
-                state == "off"
-                and what.startswith("status ")
-                and step.status_read_off.get(index) != name
+            if state == "off" and (
+                (what.startswith("status ") and step.status_read_off.get(index) != name)
+                or (
+                    what.startswith(("output_on ", "set_live "))
+                    and step.result_read_off.get(index) != name
+                )
             ):
                 problems.append(
                     f"{what} reported off without reading it off in this call"

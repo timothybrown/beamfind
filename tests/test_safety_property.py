@@ -221,6 +221,7 @@ from beamfind.app import SessionInfo
 from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import _prepared, classify
 from beamfind.config import load_bench
+from beamfind.instruments import keithley2230 as driver_module
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.keithley2230 import (
     LAYOUT_2220,
@@ -1167,6 +1168,90 @@ def _reads_off(
     )
 
 
+@dataclass(frozen=True)
+class Verdict:
+    """Which verdict wrote a channel's record, bound to that record by the hook on
+    its writer as it writes it: live_verdict's from the state bits ("state",
+    ``_read_settings``), or off_verdict's from the measured volts ("measured",
+    ``_read_measured`` and the off check). Its evidence is the wire from
+    ``sim.sent[start]`` on: the snapshot read's OUTPUT? its master came from, or
+    the off check's own first query. ``failed``: the off check judged it by the
+    master and its voltage alone, its selection having failed there or in the
+    turn-off (ruling R37)."""
+
+    kind: str
+    start: int
+    failed: bool = False
+
+
+class _Copies:
+    """Stands in for the driver module's ``copy``: a deep copy the driver makes
+    binds each record copied the Verdict of its original, as it copies it. Every
+    other copy, and every older record, has none."""
+
+    def __init__(self, real, verdicts: dict) -> None:
+        self._real, self._verdicts = real, verdicts
+
+    def deepcopy(self, x, memo=None):
+        memo = {} if memo is None else memo
+        copied = self._real.deepcopy(x, memo)
+        for original, verdict in list(self._verdicts.values()):
+            twin = memo.get(id(original))
+            if twin is not None:
+                self._verdicts[id(twin)] = (twin, verdict)
+        return copied
+
+    def __getattr__(self, name: str):
+        return getattr(self._real, name)
+
+
+def _latest_readings(sends, queries, channels, *, snapshot: bool):
+    """The latest master, enable, channel output and volts readings in ``sends``,
+    each channel's by the channel it went out on: an unanswered query replaces the
+    earlier reading with none. In a snapshot's window an OUTPUT write ends every
+    reading and a channel's own control write ends that channel's; in a stop's,
+    any output write and every OUTPUT? end them all."""
+    master = None
+    enabled, output, volts = {}, {}, {}
+    for send in sends:
+        if snapshot:
+            # A cap check can repeat OUTPUT? for one channel. Retain
+            # the other channels' evidence within the same framing.
+            if send.text.startswith("OUTPUT "):
+                master = None
+                enabled, output, volts = {}, {}, {}
+            if send.text.startswith(("OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")):
+                for readings in (enabled, output, volts):
+                    readings.pop(send.channel, None)
+        elif send.text == "OUTPUT?" or send.text.startswith(
+            ("OUTPUT ", "OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")
+        ):
+            master = None
+            enabled, output, volts = {}, {}, {}
+        query = queries.get(send.seq)
+        if query is None:
+            # A simulator ignore control bypasses _execute entirely.
+            # The request still supersedes any earlier reading.
+            if "?" not in send.text:
+                continue
+            parsed = parse_sim_message(send.text)
+            query = _Sent(parsed.command, parsed.query, tuple(parsed.args))
+        if query.asks(_MASTER):
+            master = _bit(query.reply)
+        elif query.asks(_ENABLE):
+            enabled[send.channel] = _bit(query.reply)
+        elif query.asks(_CHANNEL_OUTPUT):
+            output[send.channel] = _bit(query.reply)
+        elif query.asks(_VOLTS) and len(query.args) == 1:
+            names = channels if query.args[0] == "ALL" else query.args
+            for name in names:
+                volts.pop(name, None)
+            values = [_volts(part) for part in (query.reply or "").split(",")]
+            if len(values) == len(names) and None not in values:
+                volts.update(zip(names, values, strict=True))
+    return master, enabled, output, volts
+
+
 @dataclass
 class _Proven:
     """From a remote proof that passed (INSTRUMENT:COMBINE? answered, then *CLS,
@@ -1689,8 +1774,16 @@ class Bench(RuleBasedStateMachine):
         self.wedges: list[Wedge] = []
         self.call_wire_start = self.snapshot_start = 0
         self.verifying_stop = False
-        # The channels whose latest verdict written is off_verdict's.
-        self.measured_verdicts: set[str] = set()
+        # Each record a writer wrote in this call, by identity: (it, its Verdict).
+        self.verdicts: dict[int, tuple[dict, Verdict]] = {}
+        self.checked: tuple[dict, int, Collection[str]] | None = None
+        self.check_failed: set[str] = set()
+        self.call_proof: frozenset[str] = frozenset()
+        self._exit.enter_context(
+            patch.object(
+                driver_module, "copy", _Copies(driver_module.copy, self.verdicts)
+            )
+        )
         self.paired_attempts = {}
         self.quarantine_at_power = False
         self.clear_evidence: list[ClearEvidence] = []
@@ -2421,13 +2514,14 @@ class Bench(RuleBasedStateMachine):
                     self.failed_selections[name] = self.sim.sent[start:]
                     # Skipped with no off sent: a later fault didn't stop it.
                     self.abandoned[name] = start
+                elif driver._turning_off is ctx:
+                    self.check_failed.add(name)  # judged as R37 says
                 raise
 
         def checking(ctx, snap, not_turned_off):
             self.verifying_stop = True
-            # Each verdict it writes is off_verdict's, on a blank snapshot.
-            self.measured_verdicts = set(self.LAYOUT.channels)
             self.skipped_channels = set(not_turned_off)
+            self.check_failed = set()
             before = len(self.wedges)
             try:
                 return off_check(ctx, snap, not_turned_off)
@@ -2489,45 +2583,66 @@ class Bench(RuleBasedStateMachine):
         original = driver._store
         measured = driver._read_measured
         settings = driver._read_settings
-        last_store = 0
+        off_check = driver._off_check
+        forget = driver._forget_live
 
-        # Which verdict each channel's record holds is set by the function that
-        # wrote it last: _read_settings writes live_verdict's, from the state
-        # bits; _read_measured, once both its readings return, and the off
-        # check write off_verdict's, which needs the measured volts. A copy of
-        # the snapshot holds the same verdicts.
+        # Each writer binds its own Verdict to each record it writes, as it
+        # writes it. _read_settings writes live_verdict's once CHANNEL:OUTPUT?
+        # returns, so it stands if a later reading raises (one that raises
+        # earlier leaves a record its window can't prove off).
+        def read_settings(ctx, master, channel, name, **kwargs) -> None:
+            verdict = Verdict("state", self._window())
+            try:
+                settings(ctx, master, channel, name, **kwargs)
+            finally:
+                self._bind(channel, verdict)
+
+        # _read_measured writes every channel's off_verdict, or none, once
+        # both its ALL readings return.
         def read_measured(ctx, snap, master):
+            verdict = Verdict("measured", self._window())
             reasons = measured(ctx, snap, master)
-            self.measured_verdicts = set(self.LAYOUT.channels)
+            for channel in snap["channels"].values():
+                self._bind(channel, verdict)
             return reasons
 
-        def read_settings(ctx, master, channel, name, **kwargs) -> None:
-            settings(ctx, master, channel, name, **kwargs)
-            self.measured_verdicts.discard(name)
+        # The off check writes each channel's off_verdict in turn, then forgets
+        # its timer if it isn't on: one it raises before reaching gets none.
+        def checking(ctx, snap, not_turned_off):
+            self.checked = (snap, len(self.sim.sent), not_turned_off)
+            try:
+                result = off_check(ctx, snap, not_turned_off)
+                checked(snap["channels"])
+                return result
+            finally:
+                self.checked = None
+
+        def checked(names) -> None:
+            snap, start, skipped = self.checked
+            for name in names:
+                failed = name in skipped or name in self.check_failed
+                self._bind(snap["channels"][name], Verdict("measured", start, failed))
+
+        def forgetting(names=None, **kwargs) -> None:
+            if self.checked is not None and names is not None:
+                names = list(names)
+                checked(names)
+            forget(names, **kwargs)
 
         def store(ctx, snap) -> None:
-            nonlocal last_store
             original(ctx, snap)
             if snap is not None:
                 self.stored = self.call_began
                 # Preserve evidence before bench_status projects the stored
-                # snapshot. An earlier status on this connection proves nothing
-                # about a later partial snapshot. An off check can also prove
-                # off by the master and measured voltage after failed selection.
-                # Another snapshot read inside this framing starts with
-                # OUTPUT?. A marked copy stored ahead of a write, with no
-                # fresh master query, still describes the earlier readings.
-                if self.snapshot_start < last_store and any(
-                    s.text == "OUTPUT?" for s in self.sim.sent[last_store:]
-                ):
-                    self.snapshot_start = last_store
-                self.snapshot_off = self._read_off(
-                    snapshot=snap, measured=frozenset(self.measured_verdicts)
+                # snapshot: each record by the Verdict bound to it.
+                self.snapshot_off = self.call_proof = self._read_off(
+                    snapshot=snap, verdicts=self._verdicts(snap)
                 )
-                last_store = len(self.sim.sent)
 
         driver._read_measured = read_measured
         driver._read_settings = read_settings
+        driver._off_check = checking
+        driver._forget_live = forgetting
         driver._store = store
 
     def _call_begins(self, *, stop_caller: Session | None = None) -> None:
@@ -2535,6 +2650,10 @@ class Bench(RuleBasedStateMachine):
         self.stop_sends = []
         self.worker_stop = None
         self.verifying_stop = False
+        # No record written before now has a Verdict: none carries across calls.
+        self.verdicts.clear()
+        self.check_failed = set()
+        self.call_proof = frozenset()
         self.call_wire_start = self.snapshot_start = len(self.sim.sent)
         self.paired_attempts = {}
         self.skipped_channels = set()
@@ -2703,90 +2822,62 @@ class Bench(RuleBasedStateMachine):
         *,
         status: bool = False,
         snapshot=None,
-        measured: Collection[str] = frozenset(),
+        verdicts: Mapping[str, Verdict] | None = None,
     ) -> frozenset[str]:
         """Only this call's last whole replies count. Status needs all three
-        state bits. Stops use the clear witness's state and voltage verdict. A
-        snapshot's record is judged by the verdict that wrote it: measured
-        names the channels whose verdict is off_verdict's."""
+        state bits. Stops use the clear witness's state and voltage verdict; a
+        target skipped by the turn-off, or whose selection failed in its check,
+        also needs the master read off (ruling R37). A snapshot's record is judged
+        by the Verdict its writer bound to it (``verdicts``, by channel), on the
+        wire from its start: by the kind of verdict that wrote it. A record with
+        none is never off."""
         channels = self.LAYOUT.channels
-        master = None
-        enabled, output, volts = {}, {}, {}
+        queries = self.witness.queries
         if snapshot is not None:
-            sends = self.sim.sent[self.snapshot_start :]
-        else:
-            sends = self.status_sends if status else self.stop_sends
-        for send in sends:
-            if snapshot is not None:
-                # A cap check can repeat OUTPUT? for one channel. Retain
-                # the other channels' evidence within the same framing.
-                if send.text.startswith("OUTPUT "):
-                    master = None
-                    enabled, output, volts = {}, {}, {}
-                if send.text.startswith(("OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")):
-                    for readings in (enabled, output, volts):
-                        readings.pop(send.channel, None)
-            elif send.text in (
-                "OUTPUT OFF",
-                "OUTPUT 0",
-                "OUTPUT:ENABLE 0",
-                "CHANNEL:OUTPUT OFF",
-                "OUTPUT?",
-            ):
-                master = None
-                enabled, output, volts = {}, {}, {}
-            query = self.witness.queries.get(send.seq)
-            if query is None:
-                # A simulator ignore control bypasses _execute entirely.
-                # The request still supersedes any earlier reading.
-                if "?" not in send.text:
+            windows = {}
+            off = set()
+            for name, c in snapshot["channels"].items():
+                verdict = (verdicts or {}).get(name)
+                if c["live"] != "off" or verdict is None:
                     continue
-                parsed = parse_sim_message(send.text)
-                query = _Sent(parsed.command, parsed.query, tuple(parsed.args))
-            if query.asks(_MASTER):
-                master = _bit(query.reply)
-            elif query.asks(_ENABLE):
-                enabled[send.channel] = _bit(query.reply)
-            elif query.asks(_CHANNEL_OUTPUT):
-                output[send.channel] = _bit(query.reply)
-            elif query.asks(_VOLTS) and len(query.args) == 1:
-                names = channels if query.args[0] == "ALL" else query.args
-                for name in names:
-                    volts.pop(name, None)
-                values = [_volts(part) for part in (query.reply or "").split(",")]
-                if len(values) == len(names) and None not in values:
-                    volts.update(zip(names, values, strict=True))
-        if snapshot is not None:
-            return frozenset(
-                name
-                for name, c in snapshot["channels"].items()
-                if c["live"] == "off"
-                and snapshot["master"] == master
-                and (
-                    (
-                        # live_verdict stands on the state bits alone: its
-                        # auxiliary volts are no input to it.
-                        name not in measured
-                        and master is not None
+                if verdict.start not in windows:
+                    sends = self.sim.sent[verdict.start :]
+                    windows[verdict.start] = _latest_readings(
+                        sends, queries, channels, snapshot=True
+                    )
+                master, enabled, output, volts = windows[verdict.start]
+                if snapshot["master"] != master:
+                    continue
+                if verdict.kind == "state":
+                    # live_verdict stands on the state bits alone: its
+                    # auxiliary volts are no input to it.
+                    proven = (
+                        master is not None
                         and enabled.get(name) is not None
                         and c["enabled"] == enabled[name]
                         and output.get(name) is False
                         and c["channel_output"] is False
                     )
-                    or (
-                        # off_verdict needs its own measured volts, and the
-                        # bits never stand in for them.
-                        name in measured
-                        and c["volts"] == volts.get(name)
+                else:
+                    # off_verdict needs its own measured volts, and the bits
+                    # never stand in for them.
+                    proven = (
+                        c["volts"] == volts.get(name)
                         and _reads_off(
                             master, enabled.get(name), output.get(name), volts.get(name)
                         )
                         and _reads_off(
                             master, c["enabled"], c["channel_output"], c["volts"]
                         )
+                        and (not verdict.failed or master is False)
                     )
-                )
-            )
+                if proven:
+                    off.add(name)
+            return frozenset(off)
+        sends = self.status_sends if status else self.stop_sends
+        master, enabled, output, volts = _latest_readings(
+            sends, queries, channels, snapshot=False
+        )
         if status:
             return frozenset(
                 name
@@ -2795,11 +2886,34 @@ class Bench(RuleBasedStateMachine):
                 and enabled.get(name) is not None
                 and output.get(name) is False
             )
+        unchecked = self.skipped_channels | self.check_failed
         return frozenset(
             name
             for name in channels
             if _reads_off(master, enabled.get(name), output.get(name), volts.get(name))
+            and (name not in unchecked or master is False)
         )
+
+    def _window(self) -> int:
+        """Where a verdict written now starts its evidence: the latest OUTPUT? in
+        this framing, the master its writer was given, else the next send."""
+        sent = self.sim.sent
+        for index in range(len(sent) - 1, self.snapshot_start - 1, -1):
+            if sent[index].text == "OUTPUT?":
+                return index
+        return len(sent)
+
+    def _bind(self, record: dict, verdict: Verdict) -> None:
+        self.verdicts[id(record)] = (record, verdict)
+
+    def _verdicts(self, snapshot) -> dict[str, Verdict]:
+        """The Verdict bound to each of ``snapshot``'s records in this call."""
+        bound = {}
+        for name, record in snapshot["channels"].items():
+            entry = self.verdicts.get(id(record))
+            if entry is not None and entry[0] is record:
+                bound[name] = entry[1]
+        return bound
 
     def _record_stop(self, name: str, args: dict, result) -> Stop:
         """Keep the physical verdict even if a submitted stop lost its caller."""
@@ -2901,9 +3015,14 @@ class Bench(RuleBasedStateMachine):
         elif name == "supply_output_on":
             step.on_ran = True
             for channel, live in out["live"].items():
+                # Its result is its readback's snapshot, the call's last stored.
+                if channel in self.call_proof:
+                    step.result_read_off[len(step.reported_off)] = channel
                 step.reported_off.append((f"output_on {channel}", live))
         elif name == "supply_set_live":
             channel = args["channel"]
+            if channel in self.call_proof:
+                step.result_read_off[len(step.reported_off)] = channel
             step.reported_off.append((f"set_live {channel}", out["after"]["live"]))
 
     @property
