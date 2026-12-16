@@ -836,12 +836,20 @@ class TekMSO2000Family(ScopeDriver):
             bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),
         )
 
+    def _frequency(self, ctx: SequenceContext, reply: str) -> float | None:
+        # Channel bandwidth and FilterVu are separate settings. Both top
+        # out at the model's full bandwidth (Prog 2-99, 2-143, 2-160).
+        value = _setting_number(reply)
+        if value is not None and 0 < value <= self._row(ctx).bandwidth_hz:
+            return value
+        return None
+
     def _bandwidth(self, ctx: SequenceContext, reply: str) -> str | float | None:
         """``CH<x>:BANdwidth?`` reads a frequency (bench: ``20.0000E+6``). It reads
         as a preset's label only when the number is exactly the preset's (20 MHz,
-        or the model's full bandwidth), with no tolerance; any other frequency is
-        reported as the number read if it retains its precision."""
-        value = _positive(_setting_number(reply))
+        or the model's full bandwidth), with no tolerance. Other in-range
+        readings are possible with probes (Prog 2-99)."""
+        value = self._frequency(ctx, reply)
         if value is None:
             return None
         if value == TWENTY_MHZ:
@@ -1267,7 +1275,7 @@ class TekMSO2000Family(ScopeDriver):
                 command="WFMOutpre:RECOrdlength?",
             )
         self._still_on(ctx, ch, n, "its filter frequency was read")
-        filter_hz = _positive(_setting_number(ctx.query("wfm.filter")))
+        filter_hz = self._frequency(ctx, ctx.query("wfm.filter"))
         # 5. The whole record, inside the busy marker, SELect the last thing first.
         ctx.send("data.stop", {"point": record})
         estimate = TRANSFER_START_S + record * width / TRANSFER_BPS

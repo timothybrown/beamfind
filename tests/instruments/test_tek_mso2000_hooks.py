@@ -420,7 +420,7 @@ def test_trigger_state_reads_its_words_and_nothing_else(unit_config, reply, stat
         ("200.0000E+6", "full"),
         ("100.0000E+6", 100e6),  # neither: reported as the number
         ("20.00001E+6", 20_000_010.0),  # near a preset, but not it: the number
-        ("200.0001E+6", 200_000_100.0),
+        ("200.0001E+6", None),  # above this model's full bandwidth
         ("20E+6", "20mhz"),
         ("9.9100E+37", None),
         ("TWE", None),

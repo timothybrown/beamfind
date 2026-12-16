@@ -841,3 +841,21 @@ async def test_requested_ratio_cannot_validate_the_old_scale(bench):
         )
         assert "probe ratio" in text
         assert not settings(tap.received) and "SET?" not in tap.received
+
+
+@pytest.mark.parametrize(
+    "model,channels,full",
+    [("DPO2002B", 2, 70), ("MSO2014", 4, 100), ("MSO2024B", 4, 200)],
+)
+async def test_bandwidth_cannot_exceed_the_identified_model(
+    bench, model, channels, full
+):
+    async with bench(model=model, channels=channels) as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (
+            (lambda _: f"{full}.0001E+6\n".encode()) if w == "CH1:BANdwidth?" else None
+        )
+        result = await configure(client, channels={"CH1": {"bandwidth_limit": "full"}})
+        assert result["channels"]["CH1"]["bandwidth_limit"]["accepted"] == "not read"
+        assert (await read(client))["channels"]["CH1"]["bandwidth_limit"] is None
+        tap.rewrite = None
+        assert (await read(client))["channels"]["CH1"]["bandwidth_limit"] == "full"

@@ -956,3 +956,19 @@ def test_the_instructions_paragraph():
         assert words in flat, words
     assert not HARD_CODED_UNIT.search(paragraph)
     assert paragraph in instructions_for([FAMILY])
+
+
+async def test_filter_above_model_bandwidth_is_unread_even_if_repeated(tmp_path):
+    async with rig(tmp_path, model="DPO2002B") as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+
+        def rewrite(text):
+            if text == "WFMOutpre:FILTERFreq?":
+                return lambda _: b"100000000\n"
+            if text == "WAVFrm?":
+                return with_field("FILTERFREQ", b"100000000")
+
+        r.tap.rewrite = rewrite
+        raw = await r.call("waveform_read", "CH1", width=1)
+        assert raw.filter_hz is None and len(raw.codes) == 125_000
