@@ -122,19 +122,23 @@ def _load_waveform(store: CaptureStore, record: CaptureRecord, name: str) -> Wav
     """Apply the saved Tek preamble, even if the scope is no longer on the bench."""
     import numpy as np
 
+    from beamfind.instruments.tek_mso2000 import calibration
+
     codes = store.load(record.id, name)
     info = record.channels[name]
     try:
         rails = tuple(info.settings.get("rails", signed_rails(codes.itemsize)))
-        preamble = {key.upper(): value for key, value in info.preamble.items()}
+        numbers = calibration(
+            {key.upper(): value for key, value in info.preamble.items()}
+        )
         return Waveform(
             channel=name,
             codes=codes.astype(np.int16, copy=False) if info.dtype == ">i2" else codes,
-            t0=float(preamble["XZERO"]),
-            dt=float(preamble["XINCR"]),
-            y_mult=float(preamble["YMULT"]),
-            y_off=float(preamble["YOFF"]),
-            y_zero=float(preamble["YZERO"]),
+            t0=numbers["XZERO"],
+            dt=numbers["XINCR"],
+            y_mult=numbers["YMULT"],
+            y_off=numbers["YOFF"],
+            y_zero=numbers["YZERO"],
             valid=validity(
                 codes,
                 rails=rails,

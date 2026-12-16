@@ -427,6 +427,19 @@ _PREAMBLE_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _QUOTED = re.compile(r'"(?:[^"]|"")*"')
 
 
+def calibration(preamble: Mapping[str, str]) -> dict[str, float]:
+    """Read the same Tek calibration from a live transfer or a stored record."""
+    numbers = {}
+    for field in _PREAMBLE_NUMBERS:
+        value = _number(preamble.get(field, ""))
+        if value is None:
+            raise ValueError(f"{field} isn't a reading: {preamble.get(field)!r}")
+        numbers[field] = value
+    if numbers["XINCR"] <= 0:
+        raise ValueError(f"XINCR isn't above 0: {preamble['XINCR']!r}")
+    return numbers
+
+
 def malformed_fields(preamble: Mapping[str, str]) -> list[str]:
     """The preamble fields the conversion needs that aren't in their form: a
     reply the driver can't parse, as against a field in its form whose value the
@@ -1258,14 +1271,12 @@ class TekMSO2000Family(ScopeDriver):
         points = _count(p.get("NR_PT", ""))
         if points is None or points * width != len(raw.codes):
             raise refuse("NR_PT", f"doesn't match the {len(raw.codes)} bytes sent")
-        numbers = {}
-        for field in ("XINCR", "XZERO", "YMULT", "YOFF", "YZERO"):
-            value = _number(p.get(field, ""))
-            if value is None:
-                raise refuse(field, "isn't a number")
-            numbers[field] = value
-        if not numbers["XINCR"] > 0:
-            raise refuse("XINCR", "isn't above 0")
+        try:
+            numbers = calibration(p)
+        except ValueError as error:
+            raise ToolError(
+                f"{raw.channel}'s preamble {error}", unit=self.unit.name
+            ) from error
         composition = _upper(p.get("COMPOSITION", ""))
         if composition not in _NATIVE_BITS:
             raise refuse("COMPOSITION", "isn't COMPOSITE_YT or SINGULAR_YT")

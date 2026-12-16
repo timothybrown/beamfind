@@ -517,3 +517,34 @@ def test_numpy_not_imported_by_app(monkeypatch):
             if name == "beamfind" or name.startswith("beamfind."):
                 del sys.modules[name]
         sys.modules.update(original)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("XINCR", "0.5\x85"),
+        ("XZERO", "\xa00.5"),
+        ("YMULT", "0.5\x85"),
+        ("YOFF", "9.9100E+37"),
+        ("YZERO", "1e-999"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("name", "options"),
+    [
+        ("capture_info", {}),
+        ("capture_window", {"channel": "CH1", "start_s": -1, "stop_s": 1}),
+    ],
+)
+async def test_saved_tek_calibration_must_be_a_reading(
+    bench, field, value, name, options
+):
+    app, clock, client = bench
+    record = save(
+        app.capture_store,
+        clock,
+        np.array([1, 2], dtype=np.int8),
+        preamble={field: value},
+    )
+    result = await client.call_tool(name, {"capture_id": record.id, **options})
+    assert result.is_error and "invalid calibration" in text(result)
