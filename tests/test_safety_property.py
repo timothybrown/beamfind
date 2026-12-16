@@ -2940,6 +2940,8 @@ class Bench(RuleBasedStateMachine):
             + "\n".join(problems)
             + self._context()
         )
+        # A restart creates its own step without going through _begin.
+        self.expected_stop_findings.clear()
         if self.worker.state.health is not Health.QUARANTINED:
             self.quarantine_at_power = False
         self.connects = []

@@ -407,6 +407,8 @@ def test_paired_individual_stop(b):
     assert b.step.turned_off[0][1]["CH2"] == "unknown"
     assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
     b._end_step()
+    b.restart()
+    b._end_step()
     b.bench_safe()
     b._end_step()
     assert not b._live_now()
