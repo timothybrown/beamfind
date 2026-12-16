@@ -49,3 +49,13 @@ async def test_slow_average_deadline_refused_before_writes(bench):
         assert "32 acquisitions" in message and "s for forces" in message
         assert FORCE not in r.sent and WAVE not in r.sent
         r.unchanged()
+
+
+async def test_force_without_progress_stops_with_deadline_in_reserve(bench):
+    async with bench(force_lag_s=1000) as r:
+        r.average()
+        r.quiet()
+        await r.call(**FORCING, refusal="5 s")
+        assert r.sent.count(FORCE) > 4 and WAVE not in r.sent
+        assert r.store.list() == []
+        r.stopped()

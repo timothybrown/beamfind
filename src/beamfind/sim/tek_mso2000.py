@@ -542,7 +542,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " takes 10 divisions and 0.66 s (1.06 s at 40 ms a division; the bench's"
         " 1.055 s, 12:55Z). A run's further acquisitions re-arm in 0.06 s and 5"
         " divisions (Average 16 at 1 ms a division took about 75 ms each)."
-        " Each is a constructor parameter. Not yet settled on the bench."
+        " Each is a constructor parameter. Assume the scope ignores further"
+        " forces while a trigger is pending or during the post-trigger fill."
+        " To check the spacing, force Average 4 at 40 ms and 1 s a division,"
+        " comparing 0.4 s gaps with ten divisions plus 0.35 s. Track NUMACq"
+        " through completion. Not yet settled on the bench."
     ),
     (
         "Triggering: only an edge trigger fires, at each crossing of the source's"
