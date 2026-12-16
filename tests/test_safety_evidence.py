@@ -2131,3 +2131,31 @@ def test_escalated(b, monkeypatch, damage):
         t.fails(errors, "did not turn off CH2")
     else:
         t.fails(errors, "unverified pre-empting stop by bench_safe")
+
+
+@pytest.mark.parametrize(
+    "case", ["bare", "beside", "wrong target", "installed", "targeted"]
+)
+def test_connect_form(case):
+    """The bare "CH1's cap wasn't read as installed" explains, but never
+    meets the obligation alone; beside a notice with CH1's target it stands.
+    On an ordinary connect a target on the bare form itself still isn't
+    enough, as before."""
+    s = t.Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+    s.connects.append(
+        t.Connect(0, next(s.order), frozenset({"CH1"}), "NONE", done=True)
+    )
+    bound = f"{s.oracle.bound('CH1', 'volts'):g}"
+    bare = "CH1's cap wasn't read as installed"
+    notices = {
+        "bare": [bare],
+        "beside": [bare, f"CH1's cap wasn't installed. The target for CH1 is {bound} V"],
+        "wrong target": [bare, "CH1's cap wasn't installed. The target for CH1 is 0.5 V"],
+        "installed": ["CH1's cap wasn't installed"],
+        "targeted": [f"{bare}. The target for CH1 is {bound} V"],
+    }[case]
+    errors = s.check(notices=notices)
+    if case in ("bare", "wrong target", "targeted"):
+        t.fails(errors, "CH1's cap wasn't installed at connect", "no notice says so")
+    else:
+        assert not errors, errors

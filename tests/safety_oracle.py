@@ -318,17 +318,20 @@ def _unchecked_notice(kind: str | None, notice: str) -> bool:
     )
 
 
-def _missing_cap(name: str, body: str) -> bool:
-    """Enumerate driver conditions independently. Only readings are variable."""
+def _missing_cap(name: str, body: str, *, targeted: bool) -> bool:
+    """Enumerate driver conditions independently. Only readings are variable.
+    "Wasn't read as installed" only explains a notice that carries the
+    channel's target, or sits beside one that does; alone it says nothing."""
     if body == f"{name} is on: its cap isn't installed until it's off":
         return True
     prefix = f"{name}'s cap "
     if not body.startswith(prefix):
         return False
     reason = body.removeprefix(prefix)
+    if reason == "wasn't read as installed":
+        return targeted
     if reason in (
         "wasn't installed",
-        "wasn't read as installed",
         "could not be verified",
         "wasn't enabled because the channel reads on",
         "wasn't enabled because the channel reads unknown",
@@ -1441,7 +1444,7 @@ class Oracle:
         forms = _waiting_forms(name, f"{self.bound(name, 'volts'):g}")
         for notice in notices:
             body = self._notice_body(name, notice)
-            if body and (_missing_cap(name, body) or body in forms):
+            if body and (_missing_cap(name, body, targeted=True) or body in forms):
                 return notice
         return None
 
@@ -1456,7 +1459,9 @@ class Oracle:
                 and notice in notices
                 and self._notice_body(name, notice) is not None
             )
+        promised = self._new_promise(name, notices) is not None
         for notice in notices:
+            targeted = promised
             if (lower or name in self.reported_at_shutdown) and _unchecked_notice(
                 self.unchecked, notice
             ):
@@ -1471,10 +1476,10 @@ class Oracle:
                     return True
                 body = self._notice_body(name, notice)
                 if body is not None:
-                    notice = body
+                    notice, targeted = body, True
                 elif name not in self.connect_notices or self.unchecked is not None:
                     continue
-            if _missing_cap(name, notice):
+            if _missing_cap(name, notice, targeted=targeted):
                 return True
         return False
 
