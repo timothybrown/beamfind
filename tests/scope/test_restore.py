@@ -306,6 +306,9 @@ def keep(app, text: str, **fields) -> str:
 # The tap and the app the bench fixture made last (a test here runs one bench at a
 # time), so that every restore's obligations are checked wherever one is called.
 RIG: dict = {}
+AUDIT_ALL = 1_000_000  # more records than any test's journal holds
+MARKED = ("busy", "scope", "the setup restore")
+CLEARED = ("busy_cleared", "scope", None)
 
 
 @pytest.fixture(autouse=True)
@@ -326,9 +329,11 @@ def recorded_rig(monkeypatch):
 
 async def restore(client, setup_id: str):
     """The tool's result, once what every restore owes the scope is checked in the
-    traffic it saw: nothing but reads before the learn string (R3a); no write at
-    all from a restore that didn't send it (R3b); and the busy marker cleared
-    once, after the identity read's reply (R3c)."""
+    traffic it saw and the journal it kept: nothing but reads before the learn
+    string (R3a); no write but the framing from a restore that didn't send it
+    (R3b); the busy marker cleared once, after the identity read's reply (R3c);
+    every write of the call, in order and counted (R4a, R4b); and the marker's
+    records on disk, counted (R4c)."""
     tap, app = RIG["tap"], RIG["app"]
     journal = app.journal
     try:
@@ -352,6 +357,7 @@ async def restore(client, setup_id: str):
         clears.append((tap.received[start:], replied))
         clear(unit)
 
+    audited = len(journal.recent_audit(AUDIT_ALL))
     tap.next_transfer, journal.busy_cleared = next_transfer, busy_cleared
     try:
         result = await client.call_tool(TOOL, {"setup_id": setup_id})
@@ -362,18 +368,40 @@ async def restore(client, setup_id: str):
         else:
             del journal.busy_cleared
     traffic = tap.received[start:]
+    rows = journal.recent_audit(AUDIT_ALL)[audited:]  # the call's, as kept on disk
+    marks = [
+        (r["type"], r["unit"], r.get("reason"))
+        for r in rows
+        if r["type"] in ("busy", "busy_cleared")
+    ]
     if sent is not None and sent in traffic:
         at = traffic.index(sent)
-        assert writes(traffic[:at]) == [HEADER_OFF], traffic[:at]
         assert len(clears) == 1, clears
         seen, replied = clears[0]
         assert seen[at:] == [sent, IDN], seen
         # Its reply read, unless the read failed: the error says so.
         assert replied or result.is_error, seen
+        # Every write of the call (R4a): the sequence's framing, the checked body
+        # and, once its identity read has its reply, the framing that follows it,
+        # each once. After an identity read that failed, nothing more.
+        framed = [HEADER_OFF] if replied else []
+        assert writes(traffic) == [HEADER_OFF, sent, *framed], writes(traffic)
+        # The journal's records (R4c): one marker for the restore and, unless a
+        # test's own stand-in refuses to clear it, one clear, written after the
+        # identity read; the learn string and that read in between.
+        assert marks == [MARKED] + ([] if own_clear else [CLEARED]), marks
+        kinds = [r["command"] if r["type"] == "command" else r["type"] for r in rows]
+        written = kinds.index(sent)
+        assert kinds.index("busy") < written < kinds.index(IDN, written), kinds
+        if not own_clear:
+            assert kinds.index(IDN, written) < kinds.index("busy_cleared"), kinds
     else:
         assert result.is_error
-        assert set(writes(traffic)) <= {HEADER_OFF}, traffic
+        # Refused (R4b): before the sequence, nothing at all reaches the scope;
+        # inside it, its framing comes first and is the only write, once.
+        assert writes(traffic) == traffic[:1] == [HEADER_OFF][: len(traffic)], traffic
         assert clears == [], clears
+        assert marks == [], marks
     return result
 
 
