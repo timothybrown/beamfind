@@ -309,6 +309,24 @@ RIG: dict = {}
 AUDIT_ALL = 1_000_000  # more records than any test's journal holds
 MARKED = ("busy", "scope", "the setup restore")
 CLEARED = ("busy_cleared", "scope", None)
+# What a restore pins in the setup it sends (design 8), as the simulator holds it:
+# stopped, the panel unlocked, aliases off.
+FORCED = {"running": False, "lock": "NON", "alias": False}
+
+
+def forced_values(sim) -> dict:
+    """The simulator's own run state, panel lock and alias switch, read now."""
+    return {"running": sim.running, "lock": sim.lock, "alias": sim.alias}
+
+
+def marker_records(journal, since: int) -> list[dict]:
+    """The busy and cleared records on disk after the first ``since``."""
+    rows = journal.recent_audit(AUDIT_ALL)[since:]
+    return [r for r in rows if r["type"] in ("busy", "busy_cleared")]
+
+
+def mark(record: dict) -> tuple:
+    return record["type"], record["unit"], record.get("reason")
 
 
 @pytest.fixture(autouse=True)
@@ -333,9 +351,17 @@ async def restore(client, setup_id: str):
     string (R3a); no write but the framing from a restore that didn't send it
     (R3b); the busy marker cleared once, after the identity read's reply (R3c);
     every write of the call, in order and counted (R4a, R4b); and the marker's
-    records on disk, counted (R4c)."""
+    records on disk, counted (R4c).
+
+    Three more are observed where and when they must hold, never taken from the
+    code under test (R5a-R5c). As the device takes the call's one write that
+    isn't framing, the simulator's own state reads stopped, unlocked and aliases
+    off, and still does at the end of a restore that succeeded. As that write
+    arrives, the journal on disk already holds the restore's marker, standing
+    for the identity read's 30 s. And the kernel gets one read request for the
+    identity read's reply on its connection, whether the reply came or not."""
     tap, app = RIG["tap"], RIG["app"]
-    journal = app.journal
+    journal, sim = app.journal, tap.device
     try:
         result = check(store(app).get(setup_id)[1])
         sent = result.body if result.ok else None
@@ -345,6 +371,18 @@ async def restore(client, setup_id: str):
     answered, clears = [], []
     transfer, clear = tap.next_transfer, journal.busy_cleared
     own_clear = "busy_cleared" in vars(journal)  # a test's own stands in for it
+    # The tap's hooks as the test left them, called through.
+    before, after, requested = tap.before, tap.after, tap.on_read_request
+    own_request = "on_read_request" in vars(tap)
+    connection_of: dict[int, int] = {}  # each message's connection, by its index
+    last_on: dict[int, int] = {}  # each connection's newest message, by index
+    requests: list[tuple[int, int | None]] = []  # (connection, its newest message)
+    marked_at_body: list[tuple[list[tuple], float | None]] = []
+    forced_at_body: list[dict] = []
+
+    def body_like(text: str) -> bool:
+        # A write that isn't the framing: in a restore, only its learn string.
+        return text != HEADER_OFF and writes([text]) == [text]
 
     def next_transfer(max_len: int):
         chunk = transfer(max_len)
@@ -357,12 +395,40 @@ async def restore(client, setup_id: str):
         clears.append((tap.received[start:], replied))
         clear(unit)
 
+    def arrived(text: str) -> None:
+        index = len(tap.received) - 1  # the tap lists a message before this runs
+        connection_of[index] = tap.connection
+        last_on[tap.connection] = index
+        if body_like(text):  # the marker on disk as the scope gets it (R5c)
+            records = marker_records(journal, audited)
+            busy = [r for r in records if r["type"] == "busy"]
+            left = busy[-1]["until_wall"] - app.wall() if busy else None
+            marked_at_body.append(([mark(r) for r in records], left))
+        if before is not None:
+            before(text)
+
+    def took(text: str) -> None:
+        if body_like(text):  # what the scope holds once it has taken it (R5a)
+            forced_at_body.append(forced_values(sim))
+        if after is not None:
+            after(text)
+
+    def read_request(size: int) -> None:  # the kernel's, at the port (R5b)
+        requests.append((tap.connection, last_on.get(tap.connection)))
+        requested(size)
+
     audited = len(journal.recent_audit(AUDIT_ALL))
     tap.next_transfer, journal.busy_cleared = next_transfer, busy_cleared
+    tap.before, tap.after, tap.on_read_request = arrived, took, read_request
     try:
         result = await client.call_tool(TOOL, {"setup_id": setup_id})
     finally:
         del tap.next_transfer
+        tap.before, tap.after = before, after
+        if own_request:
+            tap.on_read_request = requested
+        else:
+            del tap.on_read_request
         if own_clear:
             journal.busy_cleared = clear
         else:
@@ -379,6 +445,19 @@ async def restore(client, setup_id: str):
         assert len(clears) == 1, clears
         seen, replied = clears[0]
         assert seen[at:] == [sent, IDN], seen
+        # R5c: as the learn string reached the scope, the restore's marker stood
+        # on disk, alone, through at least the identity read's deadline.
+        assert [m for m, _ in marked_at_body] == [[MARKED]], marked_at_body
+        assert marked_at_body[0][1] >= 30.0, marked_at_body
+        # R5a: once the scope took it, it held the pinned values.
+        assert forced_at_body == [FORCED], forced_at_body
+        if not result.is_error:
+            assert forced_values(sim) == FORCED, forced_values(sim)
+        # R5b: one read request for the identity read's reply on its connection,
+        # made while that query was the connection's newest message.
+        asked = start + at + 1
+        reads = [r for r in requests if r == (connection_of[asked], asked)]
+        assert len(reads) == 1, requests
         # Its reply read, unless the read failed: the error says so.
         assert replied or result.is_error, seen
         # Every write of the call (R4a): the sequence's framing, the checked body
