@@ -928,8 +928,9 @@ def _timer_off_reason(seen: LiveSince | None) -> str:
 def _cap_installed(cap: float | None, cap_on: bool | None, limit: float) -> bool:
     """A cap that is on and at or below the bench limit, as the 2230 can hold it
     (``cap_volts``: floored to QUANTUM, final review F20): installed, so output_on
-    leaves it (never loosened)."""
-    return cap_on is True and cap is not None and cap <= cap_volts(limit) + QUANTUM / 2
+    leaves it (never loosened). No tolerance above it: a cap a step above the
+    floored limit is above the limit itself (round 3's A7-2)."""
+    return cap_on is True and cap is not None and cap <= cap_volts(limit)
 
 
 def _expect_json(setpoints: dict[str, tuple[float, float]]) -> str:
@@ -1156,6 +1157,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # A validated edit may reach disk even if the running driver refuses
         # the swap. Only the target notice uses this copy, never installation.
         self._unfinished_unit: UnitConfig | None = None
+        # The caps a lower asked for while the service was frozen, by channel: so a
+        # notice that one waits stands until the restart, though the frozen
+        # targets are looser (``_clear_cap_conditions``).
+        self._frozen_lower_caps: dict[str, float] = {}
         # on_connect's sequence, while its set-up runs: a takeover its check finds
         # stops its framing there, as a write's (final review F13, backlog 3).
         self._connecting: SequenceContext | None = None
@@ -2135,13 +2140,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
         reading clears the condition it reports. While the service is frozen, the
         caps asked for and their bounds are the frozen connect's own targets
         (``_connect_cap_targets``), so its notices are judged by what it tried to
-        install, not by the running policy."""
+        install, not by the running policy. A cap a lower asked for while frozen
+        bounds its notices too, until the restart."""
         if self._skip_mode:
             self._clear_mode_skips(ctx, snap["combine"])
         targets = self._connect_cap_targets(ctx) if ctx.bench_frozen else None
+        lowered = self._frozen_lower_caps
         for name, channel in snap["channels"].items():
             managed = self._managed(name) if targets is None else name in targets
-            if not managed:
+            if not (managed or name in lowered):
                 self._clear(ctx, f"cap-skipped:{name}")
                 self._clear(ctx, f"cap-kept:{name}")
                 continue
@@ -2153,8 +2160,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
             cap, cap_on = channel["vlimit"], channel["vlimit_on"]
             if cap is None or cap_on is None:
                 continue
-            bound = self._limit(name)[0] if targets is None else targets[name]
-            limit = cap_volts(bound)
+            if not managed:
+                bound = lowered[name]
+            elif targets is None:
+                bound = self._limit(name)[0]
+            else:
+                bound = targets[name]
+            limit = cap_volts(min(bound, lowered.get(name, bound)))
             if cap_on and cap <= limit:
                 self._clear(ctx, f"cap-skipped:{name}")
             if not (cap_on and cap < limit):
@@ -2441,6 +2453,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
         and the others stay unknown. The generic notice stands until the next
         on_connect. Each target stays until confirmed or no longer requested."""
         self._pending_cap_notices(ctx)
+        # Frozen or not, the caps weren't checked, whether or not the reading below
+        # fails, so this is said first. This notice stands until the next
+        # on_connect, including one in bench_reclaim. The takeover's own notice
+        # says whether reclaim is needed.
+        self._condition(
+            ctx,
+            "connect",
+            f"on connecting, {self._name(ctx)} was only read: it had been taken back,"
+            " and no write had re-checked it since, so its caps weren't checked."
+            " Before the first write once it is no longer taken back, Beamfind checks"
+            " the caps and installs them only where the bench file asks and doing so"
+            " tightens the cap",
+        )
         snap = _blank(self.layout.channels)
         try:
             snap["master"] = master = _bit(ctx.query("output.state"))
@@ -2452,18 +2477,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 self._read_settings(ctx, master, snap["channels"][selected], selected)
         finally:
             self._store(ctx, snap)
-        # Frozen or not, the caps weren't checked. This notice stands until the
-        # next on_connect, including one in bench_reclaim. The takeover's own
-        # notice says whether reclaim is needed.
-        self._condition(
-            ctx,
-            "connect",
-            f"on connecting, {self._name(ctx)} was only read: it had been taken back,"
-            " and no write had re-checked it since, so its caps weren't checked."
-            " Before the first write once it is no longer taken back, Beamfind checks"
-            " the caps and installs them only where the bench file asks and doing so"
-            " tightens the cap",
-        )
 
     def _install_cap(
         self,

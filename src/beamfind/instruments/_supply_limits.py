@@ -273,6 +273,11 @@ class SupplyLimitsTools:
             if policy["supply_volts_cap"] is not True:
                 continue
             target = self.resolve(name, policy).volts
+            if ctx.bench_frozen:
+                # The frozen targets may be the old limits: this cap's notices
+                # answer to the lower's target until the restart.
+                caps = self._frozen_lower_caps
+                caps[name] = min(target, caps.get(name, target))
             snap = self._read_selected(ctx, [name])
             work.channel = snap["channels"][name]
             key = f"cap-skipped:{name}"

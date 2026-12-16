@@ -1043,6 +1043,23 @@ async def unplugged(rig) -> None:
 
 
 @base.layouts
+async def test_a_taken_back_connect_whose_reading_fails_still_says_so(
+    make_rig, unit_config, layout
+):
+    """A reconnect to a unit taken back withdraws the last connect's notice. If its
+    reading then fails, nothing has checked the caps: the notice still says so."""
+    rig = await taken_back_rig(make_rig, **base.rig_options(unit_config, layout))
+    await unplugged(rig)
+    await rig.run(lambda ctx: None, writes=False)
+    [notice] = [n for n in rig.state.notices if "was only read" in n]
+    await unplugged(rig)
+    rig.sim.ignore_next("INSTRUMENT:COMBINE?")
+    with pytest.raises(AmbiguousIO):
+        await rig.run(lambda ctx: None, writes=False)
+    assert notice in rig.state.notices, rig.state.notices
+
+
+@base.layouts
 async def test_prepare_cap_rereads_the_channel(
     make_rig, unit_config, layout, monkeypatch
 ):

@@ -394,6 +394,31 @@ async def test_lower_installs_a_managed_cap(bench, layout, live):
         )
 
 
+async def test_a_live_channels_waiting_cap_stays_said_when_memory_refuses_a_lower(
+    bench, layout, monkeypatch
+):
+    """The safety property test: a lower renames the file, but the running driver
+    refuses the new limits, so the service freezes with the old ones as its
+    targets. The lower still asks for the new cap, and the notice that a live
+    channel's waits stands in the unit's status until a restart, though the old
+    cap is within the old target."""
+    channel = "CH3" if layout == "2230" else "CH1"
+    async with bench() as (app, sim, _path, client):
+        panel_on(sim, channel)
+
+        def refuse(unit):
+            raise RuntimeError("the swap refused")
+
+        monkeypatch.setattr(app.drivers["supply"], "replace_unit", refuse)
+        result = await lower(client, {channel: {"volts": 3.0}})
+        assert result.is_error and app.frozen_reason is not None, text(result)
+        waits = f"{channel} is on: its cap isn't installed until it's off"
+        assert waits in text(result)
+        assert sim.channels[channel].vlimit == 5
+        notices = app.workers["supply"].state.notices
+        assert any(n.startswith(waits) for n in notices), notices
+
+
 async def test_lower_turns_a_cap_on(bench):
     async with bench(managed=False) as (_app, sim, _path, client):
         result = await lower(client, {"CH1": {"supply_volts_cap": True}})

@@ -2698,6 +2698,21 @@ def test_a_cap_is_floored_to_the_2230s_resolution(limit, cap):
     assert cap <= limit
 
 
+@pytest.mark.parametrize(
+    ("cap", "limit", "installed"),
+    [
+        (5.0, 5.0008, True),
+        (5.0004, 5.0, False),
+        (5.001, 5.0008, False),
+        (4.999, 5.0, True),
+    ],
+)
+def test_a_cap_above_the_floored_limit_isnt_installed(cap, limit, installed):
+    """Round 3's A7-2: the driver's check agrees with the safety oracle's, with
+    no tolerance above the floored limit."""
+    assert k2230._cap_installed(cap, True, limit) is installed
+
+
 def sub_millivolt_unit(unit_config, volts: float = 5.0006):
     """The example unit with CH1's limit at ``volts``, between two of the 2230's
     1 mV steps."""
