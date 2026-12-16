@@ -616,3 +616,73 @@ async def test_a_label_holding_a_question_mark_is_restored(bench):
         assert sim.channels["CH1"].label == "Vout?"
         assert out["restored"]["id"] == setup_id
         assert not any(e.kind == "not_modelled" for e in sim.log)
+
+
+# The note on the record on screen (bench 2026-12-13: a restore sent stopped kept
+# the record of a scope stopped before it). Run state before x after:
+#   stopped, stopped:            kept
+#   running, stopped:            not known (it was acquiring)
+#   a waiting Single, stopped:   not known (a waiting Single reads running)
+#   not read, stopped:           not known
+#   any, running or not read:    not known
+KEPT = "The record on screen was kept"
+UNKNOWN = "whether the record on screen is the one from before isn't known"
+
+
+@pytest.mark.parametrize("before", ["stopped", "running", "single", "not read"])
+async def test_the_record_is_said_kept_only_when_stopped_before(bench, before):
+    async with bench() as (client, sim, tap, app, clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        record = sim.acquire()
+        if before == "running":
+            sim.press_run()
+            clock.sleep(1.0)
+        elif before == "single":
+            sim.trigger_mode, sim.trigger_source = "NORM", "CH1"
+            sim.press_single()
+            clock.sleep(3.0)
+            assert sim.running and sim.record is record  # waiting for its trigger
+        elif before == "not read":
+            sent = []
+
+            def garble(text: str):
+                sent.append(text)
+                if text == "ACQuire:STATE?" and body not in sent:
+                    return lambda reply: b"WHAT\n"
+                return None
+
+            tap.rewrite = garble
+        out = await restored(client, setup_id)
+        assert out["running"] is False
+        notes = " ".join(out["notes"])
+        if before == "stopped":
+            assert KEPT in notes, notes
+            assert UNKNOWN not in notes, notes
+            assert sim.record is record
+        else:
+            assert KEPT not in notes, notes
+            assert UNKNOWN in notes, notes
+            said = "wasn't read before" if before == "not read" else "running before"
+            assert said in notes, notes
+
+
+async def test_the_record_isnt_said_kept_when_unread_after(bench):
+    async with bench() as (client, sim, tap, app, _clock):
+        setup_id = await snapshot(client)
+        body = check(store(app).get(setup_id)[1]).body
+        sim.acquire()
+        sent = []
+
+        def garble(text: str):
+            sent.append(text)
+            if text == "ACQuire:STATE?" and body in sent:
+                return lambda reply: b"WHAT\n"
+            return None
+
+        tap.rewrite = garble
+        out = await restored(client, setup_id)
+        assert out["running"] is None
+        (note,) = out["notes"]
+        assert KEPT not in note and UNKNOWN in note, note
+        assert note.startswith("scope's run state wasn't read after"), note
