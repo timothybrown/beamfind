@@ -63,6 +63,33 @@ def test_nested(b, monkeypatch):
     t.fails(b.oracle.check(x), "before its bench file was renamed")
 
 
+@pytest.mark.parametrize("reclaim", [True, False])
+def test_connect(b, monkeypatch, reclaim):
+    b.panel_set("CH2", 0, 0)
+    b._end_step()
+    b.panel_enable("CH2", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    assert not p._lower(b, {"CH2": {"volts": 2}}).is_error
+    b._end_step()
+    if reclaim:
+        b.reclaim(combine=True, then_write="supply_configure")
+        b._end_step()
+        assert "CH2" in b.oracle.lower_found
+        return
+
+    def fail(*a, **kw):
+        raise p.ToolError("setup refused")
+
+    monkeypatch.setattr(p.Keithley2230, "begin_write", fail)
+    b.restart()
+    x = b._observed()
+    assert x.connects[-1].done and not x.connects[-1].read_only
+    assert any("protections weren't all checked" in n for n in x.end.notices)
+    t.fails(b.oracle.check(x), "no notice says so")
+
+
 def test_cancelled_stops_send_off_and_retire_their_holds(b):
     for name in ("bench_safe", "supply_output_off"):
         at = len(b.sim.sent)
@@ -119,3 +146,39 @@ def test_driver_failure_needs_independent_evidence(fault):
         assert errors == []
     else:
         t.fails(errors, "could install CH1")
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+@pytest.mark.parametrize("standing", [True, False])
+def test_deferred_notice_survives_unchecked_restart(read_only, standing):
+    s = t._waiting()
+    notice = t._waiting_notice()["notices"][0]
+    s.oracle.deferred["CH1"] = notice
+    s.step.restarted = True
+    s.step.startup = o.Boundary(next(s.order), len(s.transitions))
+    s.step.shutdown_notices = [notice]
+    s.connects.append(
+        o.Connect(
+            0,
+            next(s.order),
+            frozenset({"CH1"}),
+            "NONE",
+            done=read_only,
+            read_only=read_only,
+        )
+    )
+    notices = [t.READ_ONLY_NOTICE if read_only else t.UNFINISHED_NOTICE]
+    if standing:
+        notices.append(notice)
+    errors = t.check_limits(s, end={"notices": notices})
+    if standing:
+        assert not errors, errors
+    else:
+        t.fails(errors, "no notice says so")
+
+
+def test_deferred_notice_cannot_be_replaced_by_a_later_lower():
+    s = t._waiting()
+    s.oracle.deferred["CH1"] = "a previous specific waiting notice"
+    t.lower(s, {"CH1": t.policy(5, amps=0.5)})
+    t.fails(t.check_limits(s, end=t._waiting_notice()), "no notice says so")

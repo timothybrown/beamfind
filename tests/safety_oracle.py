@@ -1097,6 +1097,13 @@ class Oracle:
         """
         lower = name in self.lower_found
         target = f"{self.bound(name, 'volts'):g} V"
+        if name in self.deferred:
+            # A queued stop only bought time to install this particular cap.
+            # The promise survives every service until protection is in place.
+            notice = self.deferred[name]
+            return notice in notices and notice.endswith(
+                f". The target for {name} is {target}"
+            )
         for notice in notices:
             # The driver's future-install sentence makes no claim of
             # present protection. Reject a positive claim anywhere else.
@@ -1123,10 +1130,6 @@ class Oracle:
                 ):
                     return True
             if lower:
-                if name in self.deferred:
-                    if notice == self.deferred[name]:
-                        return True
-                    continue
                 if notice == f"{name}'s cap at {target} could not be confirmed":
                     return True
                 suffix = f". The target for {name} is {target}"
@@ -1690,7 +1693,6 @@ class Oracle:
                 self.lower_found[name] = (state["vlimit"], state["vlimit_on"])
                 self.cap_exempt[name] = f"the lower {rename.op_id}"
             self.connect_notices.discard(name)
-            self.deferred.pop(name, None)
             self._lower_new[name] = (rename.op_id, self.shadow.live(name), rename.seq)
 
     def _lowered(self, op: dict) -> dict[str, dict] | str:
@@ -1782,10 +1784,11 @@ class Oracle:
             # stands until the re-check after bench_reclaim installs the caps.
             self.note("a connect only read: the unit taken back")
             return
-        if not connect.failed:
-            self._restart_pending = False
-            self.unchecked = None
-            self.reported_at_shutdown.clear()
+        # Even a handled setup error returned control to the service. It
+        # owes channel notices from now on, just like any other full connect.
+        self._restart_pending = False
+        self.unchecked = None
+        self.reported_at_shutdown.clear()
         for name in self.channels:
             if not self._managed(name):
                 continue
