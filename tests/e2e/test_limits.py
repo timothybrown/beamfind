@@ -22,7 +22,7 @@ import pytest
 
 from beamfind.benchfile import HISTORY_FOLDER
 
-from .conftest import Bridges, assert_no_token, sim_state
+from .conftest import Bridges, assert_no_token, audit, sim_state
 from .test_restart import (
     ENERGY,
     MODES,
@@ -81,6 +81,32 @@ UNDER = {"channels": {"CH1": {"volts": 4.5}}}  # under it: accepted
 SETTING_HEADERS = ("VOLT", "CURR", "APPL", "OUTP", "CHAN")
 # CH3's cap as a successful lower must report it.
 LOWERED_CAP = {"vlimit": 3.0, "on": True, "managed": True}
+# Everything a refused setting may send, from the call to the settled idle: the
+# framing (remote, clear, select a channel, local) and the reads it checks the
+# setting against. Anything else, a setpoint, an output, a cap or *SAV, is a
+# finding.
+REFUSAL_COMMANDS = frozenset(
+    {
+        "SYSTEM:REMOTE",
+        "SYSTEM:LOCAL",
+        "*CLS",
+        "SYSTEM:ERROR?",
+        "INSTRUMENT:COMBINE?",
+        "INSTRUMENT:SELECT?",
+        "INSTRUMENT:SELECT CH1",
+        "INSTRUMENT:SELECT CH2",
+        "INSTRUMENT:SELECT CH3",
+        "OUTPUT?",
+        "OUTPUT:ENABLE?",
+        "CHANNEL:OUTPUT?",
+        "VOLTAGE?",
+        "CURRENT?",
+        "VOLTAGE:LIMIT?",
+        "VOLTAGE:LIMIT:STATE?",
+        "OUTPUT:TIMER?",
+        "OUTPUT:TIMER:DELAY?",
+    }
+)
 
 
 def interrupted(result) -> None:
@@ -118,8 +144,12 @@ def outputs_agree(replies: list[str]) -> None:
                 assert unit["outputs"] == read_as, unit
                 assert in_text == read_as, (in_text, unit)
             else:
+                # Nothing read: every output unknown, in both, so no spelling of
+                # off ("off", "OFF" or another) can pass.
                 assert "off" not in unit["outputs"].values(), unit
                 assert "off" not in in_text.values(), (in_text, unit)
+                assert set(unit["outputs"].values()) == {"unknown"}, unit
+                assert set(in_text.values()) == {"unknown"}, (in_text, unit)
     assert checked, "no bench_status report was checked"
 
 
@@ -198,13 +228,18 @@ async def refused_above_lowered(client, sim_dir: Path) -> None:
     not even a write rolled back before the refusal. The control: a setting under
     the limit is accepted, and the same check sees its write."""
     await quiet(client)
-    before = sim_state(sim_dir)["channels"]["CH1"]["volts"]
+    held = sim_state(sim_dir)
+    before = held["channels"]["CH1"]["volts"]
+    memory = remembered(held)
     since = mark(sim_dir)
     result = await client.call_tool("supply_configure", BETWEEN)
     assert result.is_error and ABOVE_LOWERED in text(result), text(result)
     await quiet(client)
     assert sim_state(sim_dir)["channels"]["CH1"]["volts"] == before
     assert server_setting_writes(sim_dir, since) == ([], [])
+    # Only what a refusal needs was sent, and the 2230 remembers nothing new.
+    assert beyond_a_refusal(sim_dir, since) == []
+    assert remembered(sim_state(sim_dir)) == memory
 
     since = mark(sim_dir)
     await ok(client, "supply_configure", UNDER)
@@ -213,6 +248,20 @@ async def refused_above_lowered(client, sim_dir: Path) -> None:
     changes, sent = server_setting_writes(sim_dir, since)
     assert changes == [("CH1", "volts", before, 4.5)], changes
     assert sent and all("VOLT" in c.upper() for c in sent), sent
+    assert beyond_a_refusal(sim_dir, since) == ["VOLTAGE 4.5"]
+
+
+def beyond_a_refusal(sim_dir: Path, since: tuple[int, int]) -> list[str]:
+    """Each command the simulator received since ``since`` that a refusal has no
+    need of: anything not in REFUSAL_COMMANDS."""
+    received = sim_state(sim_dir)["received"][since[1] :]
+    return [c for c in received if c not in REFUSAL_COMMANDS]
+
+
+def remembered(held: dict) -> dict:
+    """What the simulated 2230 keeps: its channels' settings and caps, its saved
+    setups, its power-on setup and its combine mode."""
+    return {k: held[k] for k in ("channels", "setups", "posetup", "combine")}
 
 
 def lower_confirmed(state: Path, lowered: dict, ch1_cap: tuple[float, bool]) -> None:
@@ -225,6 +274,45 @@ def lower_confirmed(state: Path, lowered: dict, ch1_cap: tuple[float, bool]) -> 
     outcome = ops(state)[1][lowered["op_id"]]
     assert outcome["status"] == "done"
     assert outcome["detail"]["caps"] == {"CH1": ch1, "CH3": LOWERED_CAP}, outcome
+    cap_sent_by_the_lower(state, lowered["op_id"], outcome["wall_time"])
+
+
+def cap_sent_by_the_lower(state: Path, op_id: str, done: float) -> None:
+    """From the audit log, not from what the lower says: the lower's own session
+    sent CH3's 3.0 V cap and read it back, value and state, before its outcome was
+    recorded done. A cap queued for later, such as the worker's hand-back, has no
+    session and comes after. The control: no cap write went to any channel but CH3
+    (CH1's cap isn't managed)."""
+    session = session_of(state, op_id)
+    mine = [
+        r
+        for r in audit(state)
+        if r.get("type") == "command" and r.get("session_id") == session
+    ]
+    selected, cap_writes = None, []
+    for i, r in enumerate(mine):
+        command = r["command"]
+        if command.startswith("INSTRUMENT:SELECT "):
+            selected = command.removeprefix("INSTRUMENT:SELECT ")
+        elif command.startswith("VOLTAGE:LIMIT") and "?" not in command:
+            cap_writes.append((selected, command, i))
+    assert {(ch, c) for ch, c, _ in cap_writes} <= {
+        ("CH3", "VOLTAGE:LIMIT 3"),
+        ("CH3", "VOLTAGE:LIMIT:STATE ON"),
+    }, cap_writes
+    writes = [i for _, c, i in cap_writes if c == "VOLTAGE:LIMIT 3"]
+    assert len(writes) == 1, f"the lower's session sent {cap_writes}, not one 3 V cap"
+    at = writes[0]
+    assert mine[at]["wall_time"] <= done, (mine[at], done)
+    after = []
+    for r in mine[at + 1 :]:
+        if r["command"].startswith("INSTRUMENT:SELECT ") or r["wall_time"] > done:
+            break  # read back on CH3, before done
+        after.append(r)
+    values = [r["reply"] for r in after if r["command"] == "VOLTAGE:LIMIT?"]
+    states = [r["reply"] for r in after if r["command"] == "VOLTAGE:LIMIT:STATE?"]
+    assert values and states, f"no read-back of CH3's cap before done: {after}"
+    assert (float(values[0]), states[-1].strip()) == (3.0, "1"), after
 
 
 def by_hand(notices: list[str]) -> list[str]:
@@ -609,6 +697,9 @@ def status_reply(live: dict | None, structured: dict, shown: dict) -> str:
         (None, {"CH2": "unknown"}, {"CH2": "unknown"}, True),
         (None, {"CH2": "unknown"}, {"CH2": "off"}, False),  # no snapshot, text
         (None, {"CH2": "off"}, {"CH2": "unknown"}, False),
+        (None, {"CH2": "unknown"}, {"CH2": "OFF"}, False),  # another spelling
+        (None, {"CH2": "OFF"}, {"CH2": "unknown"}, False),
+        (None, {"CH2": "unknown"}, {"CH2": "on"}, False),
     ],
 )
 async def test_outputs_agree_reads_the_text_too(live, structured, shown, agrees):

@@ -14,6 +14,7 @@ import ast
 import asyncio
 import errno
 import inspect
+import itertools
 import json
 import math
 import re
@@ -1436,26 +1437,81 @@ async def opened_through_discovery(driver: Keithley2230, journal_dir: Path):
 # Verdicts (brief: Readings; make_safe and output_off step 4)
 
 
+# Every combination of the three readings (master, enable, CHANNEL:OUTPUT?), each
+# verdict written out: off only when all three were read and the output reads off;
+# on only when all three read on; anything unread, or live with the master or the
+# enable off, is unknown.
+LIVE_VERDICTS = {
+    (False, False, False): "off",
+    (False, False, True): "unknown",
+    # The output unread with the master off: the master alone never says off.
+    (False, False, None): "unknown",
+    (False, True, False): "off",  # enabled, master off (bench 2026-12-10)
+    (False, True, True): "unknown",  # live with the master off: contradictory
+    (False, True, None): "unknown",
+    (False, None, False): "unknown",
+    (False, None, True): "unknown",
+    (False, None, None): "unknown",
+    (True, False, False): "off",
+    (True, False, True): "unknown",
+    (True, False, None): "unknown",
+    (True, True, False): "off",  # bench 2026-12-11 17:50Z: timed out
+    (True, True, True): "on",
+    (True, True, None): "unknown",
+    (True, None, False): "unknown",
+    (True, None, True): "unknown",
+    (True, None, None): "unknown",
+    # The master unread: never off, whatever the channel reads.
+    (None, False, False): "unknown",
+    (None, False, True): "unknown",
+    (None, False, None): "unknown",
+    (None, True, False): "unknown",
+    (None, True, True): "unknown",  # missing
+    (None, True, None): "unknown",
+    (None, None, False): "unknown",
+    (None, None, True): "unknown",
+    (None, None, None): "unknown",
+}
+
+
+def test_live_verdicts_cover_every_reading():
+    readings = (False, True, None)
+    assert set(LIVE_VERDICTS) == set(itertools.product(readings, repeat=3))
+
+
 @pytest.mark.parametrize(
     ("master", "enabled", "output", "expected"),
-    [
-        (False, False, False, "off"),
-        (False, True, False, "off"),  # enabled, master off (bench 2026-12-10)
-        (True, False, False, "off"),
-        (True, True, True, "on"),
-        (None, True, True, "unknown"),  # missing
-        (True, None, True, "unknown"),
-        (True, True, None, "unknown"),
-        # The output unread with the master off: the master alone never says off.
-        (False, True, None, "unknown"),
-        (False, False, None, "unknown"),
-        (False, True, True, "unknown"),  # live with the master off: contradictory
-        (True, True, False, "off"),  # bench 2026-12-11 17:50Z: timed out
-        (True, False, True, "unknown"),
-    ],
+    [(*readings, verdict) for readings, verdict in LIVE_VERDICTS.items()],
 )
 def test_live_verdict(master, enabled, output, expected):
     assert live_verdict(master, enabled, output) == expected
+
+
+async def test_status_with_the_master_unread_is_unknown(make_rig):
+    """Through the driver: the master's reply unreadable, CH1 disabled and its
+    output read off, and CH1 is still unknown, not off."""
+    rig = make_rig()
+    await rig.initialize()
+    rig.sim.garble_next("OUTPUT?")
+    status = await rig.call("status")
+    assert status.master is None
+    assert status.channels["CH1"].enabled is False
+    assert rig.state.snapshot["channels"]["CH1"]["channel_output"] is False
+    assert status.channels["CH1"].live == "unknown"
+
+
+async def test_status_with_an_output_unread_is_unknown(make_rig):
+    """Through the driver: the master on, CH1 disabled and its output unreadable,
+    and CH1 is unknown, not off."""
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH2")
+    rig.sim.garble_next("CHANNEL:OUTPUT?")
+    status = await rig.call("status")
+    assert status.master is True
+    assert status.channels["CH1"].enabled is False
+    assert rig.state.snapshot["channels"]["CH1"]["channel_output"] is None
+    assert status.channels["CH1"].live == "unknown"
 
 
 @pytest.mark.parametrize(

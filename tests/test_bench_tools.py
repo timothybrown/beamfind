@@ -2282,6 +2282,29 @@ def bench_status_of(units: list[UnitStatus], notes: list[str]) -> BenchStatus:
     )
 
 
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        ALL_UNKNOWN,
+        {"CH1": "on", "CH2": "off", "CH3": "unknown"},
+        ALL_OFF,  # the control: a real off stays off
+    ],
+)
+@pytest.mark.parametrize("compact", [False, True])
+def test_bench_status_text_shows_each_output_as_read(outputs, compact):
+    """The text sent beside bench_status, in its full form and in the compact one
+    a long report falls back to, shows each output exactly as read: an unknown is
+    never shown as off, or in any other spelling."""
+    unit = unit_status_of("supply", [])
+    unit.outputs = dict(outputs)
+    report = bench_status_of([unit], [])
+    if compact:
+        report.journal_diagnostics = ["x" * 3000]  # too long for the full form
+    shown = json.loads(report.summary())
+    assert shown["journal_diagnostics"] == (1 if compact else [])
+    assert shown["units"][0]["outputs"] == outputs
+
+
 def test_a_compact_bench_status_gives_notice_counts_before_dropping_notes():
     """Unit notices too long to show as text become counts; the notes stay whole.
     Only notes too long even then are cut, after everything else that matters."""
