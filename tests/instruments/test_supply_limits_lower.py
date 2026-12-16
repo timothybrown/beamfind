@@ -19,6 +19,7 @@ from beamfind.transports.base import DeadlineExceeded
 from beamfind.workers import Authority, Refused, SequenceContext
 from tests import test_server as server
 from tests.conftest import FakeClock
+from tests.instruments.test_supply_limits_raise import with_a_turn_off_waiting
 from tests.test_app_swap import EXAMPLE, edit_for, submit_write, write_bench
 from tests.test_command_tools import panel_on
 from tests.test_server import connected, running, settle, text, wait_for
@@ -1111,6 +1112,80 @@ async def test_a_pending_turn_off_isnt_held_by_its_units_bench_file_write(
     assert not live_while_held, (
         "the pending turn-off left CH1 on until the file writer resumed"
     )
+
+
+@pytest.mark.parametrize("stop_tool", ["bench_safe", "supply_output_off"])
+async def test_a_waiting_turn_off_goes_before_a_lowers_cap_work(
+    bench, layout, session, stop_tool
+):
+    """Once the file is written, a turn-off queued for the unit stops the lower's
+    cap tightening: the turn-off makes every channel safe now, and output_on (or
+    the next connection) installs the cap before anything is turned on again."""
+    channel, other = ("CH3", "CH1") if layout == "2230" else ("CH1", "CH2")
+    async with bench() as (app, sim, _path, client):
+        panel_on(sim, other)
+        mark = len(sim.sent)
+        lowered, stopped = await with_a_turn_off_waiting(
+            app, session, stop_tool, lambda: lower(client, {channel: {"volts": 3.0}})
+        )
+        assert not stopped.is_error, text(stopped)
+        assert not sim.live()
+        writes = [
+            s.text
+            for s in sim.sent[mark:]
+            if s.text.startswith("VOLTAGE:LIMIT") and "?" not in s.text
+        ]
+        assert writes == []
+        assert not lowered.is_error, text(lowered)
+        data = lowered.structured_content
+        [notice] = [n for n in data["notices"] if n.startswith(channel)]
+        assert "a turn-off was waiting" in notice, notice
+        assert "installed at the next connection or output_on" in notice, notice
+        assert data["caps"] == {}
+        [op] = [
+            o for o in app.journal.operations() if o["detail"]["kind"] == "limits_lower"
+        ]
+        assert (op["status"], op["outcome_detail"]["file"]) == ("done", "written")
+        assert op["outcome_detail"]["caps"] == {channel: "not read"}
+        assert sim.channels[channel].vlimit == 5
+        # What the notice promises: output_on installs it before turning it on
+        # (the master switch takes both enabled channels).
+        both = sorted([channel, other])
+        on = await client.call_tool(
+            "supply_output_on",
+            {
+                "channels": both,
+                "expect": {name: {"volts": 1, "amps": 0.1} for name in both},
+                "timer_s": 10,
+            },
+        )
+        assert not on.is_error, text(on)
+        state = sim.channels[channel]
+        assert (state.vlimit, state.vlimit_on) == (3, True)
+
+
+async def test_a_setpoint_a_lowers_cap_lowered_is_in_its_result(bench, layout):
+    """The panel raises an off channel's setpoint after the lower's checks: the
+    tighter cap still goes in, and the lower's own result says it lowered the
+    setpoint (not only status)."""
+    channel = "CH3" if layout == "2230" else "CH1"
+    async with bench() as (app, sim, _path, client):
+        commit = app.commit_bench
+
+        def commit_then_panel(*args):
+            committed = commit(*args)
+            sim.panel_set(channel, volts=4.0)
+            return committed
+
+        app.commit_bench = commit_then_panel
+        lowered = await lower(client, {channel: {"volts": 3.0}})
+        app.commit_bench = commit
+        assert not lowered.is_error, text(lowered)
+        state = sim.channels[channel]
+        assert (state.volts, state.vlimit, state.vlimit_on) == (3, 3, True)
+        [notice] = [n for n in lowered.structured_content["notices"] if "setpoint" in n]
+        assert f"{channel}'s setpoint was 4 V" in notice, notice
+        assert "installing the cap lowered it to 3 V" in notice, notice
 
 
 @pytest.mark.xfail(

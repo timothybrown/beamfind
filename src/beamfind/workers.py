@@ -548,6 +548,13 @@ class SequenceContext:
         return "free"
 
     @property
+    def turn_off_waiting(self) -> bool:
+        """Whether a turn-off (bench_safe, or this unit's output-off tool) is queued
+        behind this sequence: work that is only optional stops at its next safe
+        boundary, so the turn-off isn't kept waiting for it. Memory only."""
+        return self._worker._turn_off_waiting()
+
+    @property
     def bench_frozen(self) -> bool:
         """Whether the service has a half-finished bench-file change."""
         return self._worker._bench_frozen()
@@ -2429,19 +2436,23 @@ class InstrumentWorker:
         if unhealthy:
             self._set_health(Health.OK, f"{item.label} verified every output off")
 
+    def _turn_off_waiting(self) -> bool:
+        """Whether a turn-off is queued behind the running item: bench_safe's
+        item, or a unit's output-off tool (a SAFE item, not the startup's)."""
+        with self._lock:
+            return any(
+                i.priority is Priority.SAFE and not i.startup for i in self._pending
+            )
+
     def _fault(
         self, ctx: SequenceContext, command: str | None, tried: str
     ) -> TransportFault:
         """The report on a transport fault, with the kernel's lines since the device
         last answered without one."""
         usb_path = self._usb_path
-        with self._lock:
-            # A turn-off waiting (bench_safe's item, or a unit's output-off tool):
-            # journalctl may take JOURNALCTL_TIMEOUT_S on this thread, so it waits
-            # for a report that is only advice (final review F27).
-            turn_off_waiting = any(
-                i.priority is Priority.SAFE and not i.startup for i in self._pending
-            )
+        # journalctl may take JOURNALCTL_TIMEOUT_S on this thread, so a waiting
+        # turn-off would wait for a report that is only advice (final review F27).
+        turn_off_waiting = self._turn_off_waiting()
         if usb_path is None:
             lines: tuple[str, ...] = (
                 "no USB path is known: it hasn't been found since the service started",

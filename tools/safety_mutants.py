@@ -1092,6 +1092,64 @@ MUTANTS = (
         _on_each_layout(f"{_RAISE_TOOL}::test_raise_switches_a_cap_off[{{layout}}]"),
         'assert sent[off + 1] == "VOLTAGE:LIMIT:STATE?"  # its own read-back',
     ),
+    # A waiting turn-off goes before a limits change's optional cap work, and a
+    # raise never lowers a setpoint (Task 9 fix round 1).
+    Mutant(
+        "SETUP_RAISE_IGNORES_TURN_OFF",
+        "raise: a turn-off queued once the file is written waits for the cap follow",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                (
+                    "        for name in affected:\n"
+                    "            waiting = waiting or ctx.turn_off_waiting\n"
+                ),
+                "        for name in affected:\n            waiting = False\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_waiting_turn_off_goes_before_a_raises_cap_work"
+            "[{layout}-supply_output_off]"
+        ),
+        "assert cap_writes(sim, mark) == []",
+    ),
+    Mutant(
+        "SETUP_LOWER_IGNORES_TURN_OFF",
+        "lower: a turn-off queued once the file is written waits for the tightening",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                "                waiting = waiting or ctx.turn_off_waiting\n",
+                "                waiting = False\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_LOWER}::test_a_waiting_turn_off_goes_before_a_lowers_cap_work"
+            "[{layout}-supply_output_off]"
+        ),
+        "assert writes == []",
+    ),
+    Mutant(
+        "SETUP_RAISE_CLAMPS_SETPOINT",
+        "raise: a cap below an off channel's setpoint is installed, lowering it",
+        None,
+        (
+            (
+                DRIVER,
+                "            elif setpoint > target + QUANTUM / 2:\n",
+                "            elif False:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_raise_refuses_a_cap_below_the_channels_setpoint"
+            "[{layout}-gate]",
+            f"{_RAISE_TOOL}::test_a_raise_refuses_a_cap_below_the_channels_setpoint"
+            "[{layout}-recheck]",
+        ),
+        "assert result.is_error, message",
+    ),
     Mutant(
         "COMMIT_POINT",
         "commit gate: the transition to COMMITTED doesn't check again with the"

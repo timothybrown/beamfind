@@ -2211,11 +2211,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         name: str,
         snap: dict[str, Any],
         target: float,
-    ) -> None:
+    ) -> str | None:
         """Install ``name``'s cap if that only tightens it and the channel reads off;
         otherwise leave it, with a notice saying why (ruling R36(a)). The cap is the
         bench limit floored to the 2230's resolution (``cap_volts``, F20). After an
-        unfinished rename, even the stored value of a disabled cap can only tighten."""
+        unfinished rename, even the stored value of a disabled cap can only tighten.
+        Return the notice of a setpoint the cap lowered, if any (the lower's result
+        says it too)."""
         channel = snap["channels"][name]
         bench = target
         limit = cap_volts(bench)
@@ -2243,7 +2245,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._condition(
                 ctx,
                 skipped,
-                f"{name}'s cap wasn't installed at connect"
+                f"{name}'s cap wasn't installed{when}"
                 f" ({self._combine_read_text(ctx, self._combine_reply)}, not NONE"
                 f" (independent)); {later}",
             )
@@ -2274,15 +2276,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._condition(ctx, skipped, live_text if live == "on" else unknown_text)
             return
         try:
-            self._write_cap_read_setpoint(ctx, name, channel, limit, master, bench)
+            lowered = self._write_cap_read_setpoint(
+                ctx, name, channel, limit, master, bench
+            )
         except ToolError as e:
             self._condition(ctx, skipped, e.what)
-            return
+            return None
         self._clear(ctx, skipped)
         self._notice(
             ctx,
             f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(channel['vlimit'], True)}",
         )
+        return lowered
 
     def _write_cap_read_setpoint(
         self,
@@ -2292,7 +2297,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         limit: float,
         master: bool | None,
         bound: float,
-    ) -> None:
+    ) -> str | None:
         """``_write_cap``, then the setpoint read back into ``channel``, whether the
         cap was verified or refused (ToolError): a cap that goes active below the
         setpoint lowers it to the cap (bench 2026-12-15, a channel that was off), so
@@ -2301,7 +2306,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         connect's target, or the bench file's). Until it is read back the setpoint
         is unknown, so a fault or a deadline before the read-back leaves no stale
         value; a transport fault reads nothing more. A change seen after a cap that
-        couldn't be verified isn't credited to the cap."""
+        couldn't be verified isn't credited to the cap. Return the setpoint's
+        notice, if any, once the cap is verified."""
         before = channel["volts_set"]
         channel["volts_set"] = None  # the cap may lower it: unknown until read
         try:
@@ -2311,7 +2317,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ctx, name, channel, before, limit, bound, installed=False
             )
             raise
-        self._setpoint_after_cap(ctx, name, channel, before, limit, bound)
+        return self._setpoint_after_cap(ctx, name, channel, before, limit, bound)
 
     def _setpoint_after_cap(
         self,
@@ -2323,37 +2329,49 @@ class Keithley2230(SupplyLimitsTools, Driver):
         bound: float,
         *,
         installed: bool = True,
-    ) -> None:
+    ) -> str | None:
         """Read the selected channel's voltage setpoint after its ``cap`` was
         written, and say so if the cap lowered it: above its limit, ``bound``, or,
         where a frozen connect kept a tighter stored cap, above that cap. If the cap
         wasn't verified as ``installed``, any change seen is reported as seen, not
-        as the cap's doing (the panel may have made it)."""
+        as the cap's doing (the panel may have made it). Return the notice given,
+        if any, for a caller whose result should say it too."""
         after = _number(ctx.query("source.voltage"))
         channel["volts_set"] = after
-        if before is None or after is None:
-            return
-        if not installed:
-            if abs(after - before) > QUANTUM / 2:
-                self._notice(
-                    ctx,
-                    f"{name}'s setpoint read {before:g} V before its cap was written"
-                    f" and {after:g} V after; the cap couldn't be verified as"
-                    " installed, so what changed it isn't known",
-                )
-            return
-        if after >= before - QUANTUM / 2:
-            return
-        above = (
-            f"its {bound:g} V limit"
-            if before > bound + QUANTUM / 2
-            else f"the {cap:g} V cap"
-        )
-        self._notice(
-            ctx,
-            f"{name}'s setpoint was {before:g} V, above {above}; installing the cap"
-            f" lowered it to {after:g} V",
-        )
+        if before is None:
+            return None
+        if after is None:
+            # Unread, but a cap verified below the setpoint lowers it (bench
+            # 2026-12-15): say it may have, rather than nothing.
+            if not installed or before <= cap + QUANTUM / 2:
+                return None
+            text = (
+                f"{name}'s setpoint was {before:g} V, above the {cap:g} V cap;"
+                f" installing the cap may have lowered it to {cap:g} V (its"
+                " setpoint couldn't be read back)"
+            )
+        elif not installed:
+            if abs(after - before) <= QUANTUM / 2:
+                return None
+            text = (
+                f"{name}'s setpoint read {before:g} V before its cap was written"
+                f" and {after:g} V after; the cap couldn't be verified as"
+                " installed, so what changed it isn't known"
+            )
+        elif after >= before - QUANTUM / 2:
+            return None
+        else:
+            above = (
+                f"its {bound:g} V limit"
+                if before > bound + QUANTUM / 2
+                else f"the {cap:g} V cap"
+            )
+            text = (
+                f"{name}'s setpoint was {before:g} V, above {above}; installing the"
+                f" cap lowered it to {after:g} V"
+            )
+        self._notice(ctx, text)
+        return text
 
     def _forget_cap_reading(self, name: str) -> None:
         """Once ``name``'s cap is written, its earlier cap reading, and its setpoint
@@ -2435,15 +2453,27 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 "why": why,
                 "vlimit": channel["vlimit"],
                 "on": channel["vlimit_on"],
+                "volts_set": channel["volts_set"],
             }
         return readings
 
     def _raise_problems(
-        self, ctx: SequenceContext, readings: Mapping[str, Mapping[str, Any]]
+        self,
+        ctx: SequenceContext,
+        readings: Mapping[str, Mapping[str, Any]],
+        before: Mapping[str, ChannelPolicy] | None = None,
+        after: Mapping[str, ChannelPolicy] | None = None,
     ) -> list[str]:
         """Why a raise can't move these channels' caps: one that doesn't read off
-        (on or unknown), a cap that couldn't be read, or outputs combined."""
+        (on or unknown), a cap that couldn't be read, or outputs combined; and,
+        given ``before`` and ``after`` (the gate and the recheck, before the
+        file is written), a setpoint that the new cap would lower, or that
+        couldn't be read: a cap installed below the setpoint lowers it (bench
+        2026-12-15). Without them (after the rename) no next step is given: a
+        raise again would change nothing."""
         problems = []
+        gate = after is not None
+        then = ": turn it off, then raise" if gate else ""
         if readings and self._combine != "NONE":
             problems.append(
                 f"{self._combine_read_text(ctx, self._combine_reply)}, not NONE"
@@ -2453,14 +2483,63 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if reading["verdict"] != "off":
                 problems.append(
                     f"{name} reads {reading['verdict']} on {self._name(ctx)}"
-                    f" ({reading['why']}): turn it off, then raise"
+                    f" ({reading['why']}){then}"
                 )
             elif reading["vlimit"] is None or reading["on"] is None:
                 problems.append(
                     f"{name}'s cap couldn't be read on {self._name(ctx)}, so it"
                     " can't be moved"
                 )
+            if not gate or after[name]["supply_volts_cap"] is not True:
+                continue
+            assert before is not None
+            target = cap_volts(after[name]["volts"])
+            setpoint = reading["volts_set"]
+            if setpoint is None:
+                problems.append(
+                    f"{name}'s voltage setpoint couldn't be read on"
+                    f" {self._name(ctx)}, so the raise can't check that its"
+                    f" {target:g} V cap leaves the setpoint alone"
+                )
+            elif setpoint > target + QUANTUM / 2:
+                problems.append(
+                    f"{name}'s setpoint of {setpoint:g} V is above the {target:g} V"
+                    " cap this raise would install, which would lower it: set it to"
+                    f" {before[name]['volts']:g} V or less with"
+                    f" {self.unit.name}_configure, or raise it to at least"
+                    f" {setpoint:g} V"
+                )
         return problems
+
+    def _raised_cap_step(
+        self,
+        name: str,
+        cap: float | None,
+        cap_on: bool | None,
+        old: ChannelPolicy,
+        new: ChannelPolicy,
+    ) -> str:
+        """What moves ``name``'s cap once a raise wrote the file but left the cap
+        as it was: raising again would change nothing, so it is refused."""
+        if new["supply_volts_cap"] is not True:
+            return (
+                f"the bench file no longer manages {name}'s cap, so Beamfind leaves"
+                " it as it is; change it at the panel if it should be off"
+            )
+        if cap_on is False:
+            return (
+                f"it is installed at {cap_volts(new['volts']):g} V at the next"
+                " connection or output_on"
+            )
+        to = (
+            old["volts"]
+            if cap is None or cap_on is not True
+            else min(cap, old["volts"])
+        )
+        return (
+            f"to move it, with {name} off and its setpoint at or below {to:g} V,"
+            f" lower its limit to {to:g} V, then raise it again"
+        )
 
     def _follow_raised_cap(
         self,
@@ -2481,54 +2560,58 @@ class Keithley2230(SupplyLimitsTools, Driver):
         what = f"at {target:g} V" if keeps else "off"
         unconfirmed = f"{name}'s cap {what} could not be confirmed"
         skipped, kept = f"cap-skipped:{name}", f"cap-kept:{name}"
+
+        def left(why: str, cap: float | None, cap_on: bool | None) -> tuple[str, str]:
+            step = self._raised_cap_step(name, cap, cap_on, old, new)
+            notice = f"{name}'s cap wasn't moved: {why}; {step}"
+            if keeps:
+                self._condition(ctx, skipped, notice)
+            return "left", notice
+
         try:
             # Its state again, just before the write (Design 9.1).
             reading = self._raise_readings(ctx, [name])[name]
         except ToolError as e:
-            return "left", f"{name}'s cap wasn't moved: {e.what}"
+            return left(e.what, None, None)
         cap, cap_on = reading["vlimit"], reading["on"]
         if problems := self._raise_problems(ctx, {name: reading}):
-            notice = f"{name}'s cap wasn't moved: {'; '.join(problems)}"
-            if keeps:
-                self._condition(ctx, skipped, notice)
-            return "left", notice
+            return left("; ".join(problems), cap, cap_on)
         if cap_on is False:
             # Nothing binds; the next connection or output_on installs a kept cap.
             return "left", None
         if cap < cap_volts(old["volts"]) - QUANTUM / 2:
+            step = self._raised_cap_step(name, cap, cap_on, old, new)
             notice = (
                 f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench"
-                f" file's {old['volts']} V, so it was kept; to move it, lower the"
-                " limit to the cap, then raise"
+                f" file's {old['volts']} V, so it was kept; {step}"
             )
             if keeps:
                 self._condition(ctx, kept, notice)
             else:
                 self._notice(ctx, notice)
             return "kept", notice
-        channel = {"volts_set": None, "vlimit": cap, "vlimit_on": cap_on}
+        # The setpoint as read just now: a cap installed below it lowers it, and
+        # _write_cap_read_setpoint says so (the gate refused a setpoint above the
+        # new cap; the panel can still change it since).
+        channel = {
+            "volts_set": reading["volts_set"],
+            "vlimit": cap,
+            "vlimit_on": cap_on,
+        }
         try:
             # The cap commands act on the selected channel: select it, and read it
             # off once more on that selection (as _install_cap does).
             self._select(ctx, name)
             master = _bit(ctx.query("output.state"))
             if (live := self._channel_live(ctx, master)) != "off":
-                notice = (
-                    f"{name}'s cap wasn't moved: {name} reads {live} on"
-                    f" {self._name(ctx)}: turn it off, then raise"
-                )
-                if keeps:
-                    self._condition(ctx, skipped, notice)
-                return "left", notice
+                return left(f"{name} reads {live} on {self._name(ctx)}", cap, cap_on)
         except ToolError as e:
-            notice = f"{name}'s cap wasn't moved: {e.what}"
-            if keeps:
-                self._condition(ctx, skipped, notice)
-            return "left", notice
+            return left(e.what, cap, cap_on)
+        lowered = None
         try:
             if keeps:
-                self._write_cap_read_setpoint(
-                    ctx, name, channel, target, master, target
+                lowered = self._write_cap_read_setpoint(
+                    ctx, name, channel, target, master, new["volts"]
                 )
             else:
                 self._forget_cap_reading(name)
@@ -2547,6 +2630,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         after = _cap_text(target, True) if keeps else _cap_text(cap, False)
         notice = f"{name} cap {_cap_text(cap, cap_on)} → {after}"
         self._notice(ctx, notice)
+        if lowered is not None:
+            # The panel changed the setpoint since the recheck: the result says so.
+            notice = f"{notice}; {lowered}"
         return ("moved" if keeps else "switched off"), notice
 
     def snapshot(self, ctx: SequenceContext) -> dict:

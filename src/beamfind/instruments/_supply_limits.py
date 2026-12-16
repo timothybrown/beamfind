@@ -203,7 +203,8 @@ class SupplyLimitsTools:
             snap = self._read_selected(ctx, [name])
             key = f"cap-skipped:{name}"
             self._clear(ctx, key)
-            self._install_cap(ctx, name, snap, target)
+            if (lowered := self._install_cap(ctx, name, snap, target)) is not None:
+                notices.append(lowered)  # the panel moved the setpoint since
             if key in self._conditions:
                 notice = (
                     f"{self._conditions[key]}. The target for {name} is {target:g} V"
@@ -380,7 +381,25 @@ class SupplyLimitsTools:
             outcome["grants_ended"] = ended
             caps = {}
             failed: ToolError | ContractViolation | None = None
+            waiting = False
             for name, policy in policies.items():
+                # A turn-off queued for the unit goes first: it makes every channel
+                # safe now, and a cap left looser than the new limit is installed
+                # before any output_on turns the channel on (or at the next
+                # connection), so tightening it here is only optional.
+                waiting = waiting or ctx.turn_off_waiting
+                if waiting:
+                    outcome["caps"][name] = "not read"
+                    if policy["supply_volts_cap"] is True:
+                        notice = (
+                            f"{name}'s cap wasn't installed: a turn-off was waiting,"
+                            " so the lower stopped once the bench file was written;"
+                            " it is installed at the next connection or output_on."
+                            f" The target for {name} is {ceilings[name].volts:g} V"
+                        )
+                        self._condition(ctx, f"cap-skipped:{name}", notice)
+                        notices.append(notice)
+                    continue
                 try:
                     notices.extend(self._tighten_caps(ctx, [name], policies))
                     cap = self._read_caps(ctx, [name])[name]
@@ -491,7 +510,7 @@ class SupplyLimitsTools:
         with self.write_sequence(ctx) as found:
             notes = self._found_notes(ctx, found)
             readings = self._raise_readings(ctx, affected)
-            if problems := self._raise_problems(ctx, readings):
+            if problems := self._raise_problems(ctx, readings, before, after):
                 raise ToolError(f"{'; '.join(problems)}; {RAISE_UNCHANGED}", unit=unit)
             caps_read = {
                 name: {"vlimit": r["vlimit"], "on": r["on"]}
@@ -509,7 +528,7 @@ class SupplyLimitsTools:
             }
 
             def recheck() -> str | None:
-                return self._raise_recheck(ctx, before, caps_read)
+                return self._raise_recheck(ctx, before, after, caps_read)
 
             op_id = ctx.commit_limits(before, after, detail, recheck=recheck)
             # Committed: from here every path sets its outcome and returns.
@@ -530,7 +549,15 @@ class SupplyLimitsTools:
             outcome["file"] = "written"
             try:
                 return self._raise_caps(
-                    ctx, op_id, before, after, affected, cleared, outcome, notes
+                    ctx,
+                    op_id,
+                    before,
+                    after,
+                    affected,
+                    caps_read,
+                    cleared,
+                    outcome,
+                    notes,
                 )
             finally:
                 try:
@@ -546,10 +573,11 @@ class SupplyLimitsTools:
                     ctx.note(f"couldn't audit the limits change: {e}")
 
     def _raise_recheck(
-        self, ctx: SequenceContext, before: dict, caps_read: dict
+        self, ctx: SequenceContext, before: dict, after: dict, caps_read: dict
     ) -> str | None:
         """After the intent: identity, the policy in force and each affected
-        channel's off verdict and cap, read again; why the raise can't go on."""
+        channel's off verdict, cap and setpoint, read again; why the raise can't
+        go on."""
         not_applied = "the raise was never applied and the bench file wasn't changed"
         self.identify(ctx)
         in_force = {name: dict(self.policy(name)) for name in self.unit.limits}
@@ -559,7 +587,7 @@ class SupplyLimitsTools:
                 f" {not_applied}"
             )
         readings = self._raise_readings(ctx, list(caps_read))
-        if problems := self._raise_problems(ctx, readings):
+        if problems := self._raise_problems(ctx, readings, before, after):
             return f"{'; '.join(problems)}; {not_applied}"
         for name, reading in readings.items():
             now = {"vlimit": reading["vlimit"], "on": reading["on"]}
@@ -596,17 +624,40 @@ class SupplyLimitsTools:
         before: dict,
         after: dict,
         affected: list[str],
+        caps_read: dict,
         cleared: list[str],
         outcome: dict,
         notes: list[str],
     ) -> _Raised:
         """Design 7.2 steps 5 and 6: the managed caps follow, then every channel's
-        cap is read, and the outcome records the file and each cap."""
+        cap is read, and the outcome records the file and each cap. All of it is
+        optional once the file is written (a cap left is the one found, which the
+        gate and recheck read on an off channel): a turn-off queued for the unit
+        stops it at the next channel, so the turn-off isn't kept waiting."""
         unit = self.unit.name
         notices: list[str] = []
         outcome["notices"] = notices
         unconfirmed = []
+        waiting = False
         for name in affected:
+            waiting = waiting or ctx.turn_off_waiting
+            if waiting:
+                read = caps_read[name]
+                if read["on"] is False:
+                    outcome["followed"][name] = "left"  # nothing binds, as followed
+                    continue
+                outcome["followed"][name] = "deferred"
+                step = self._raised_cap_step(
+                    name, read["vlimit"], read["on"], before[name], after[name]
+                )
+                notice = (
+                    f"{name}'s cap wasn't moved: a turn-off was waiting, so the raise"
+                    f" stopped once the bench file was written; {step}"
+                )
+                if after[name]["supply_volts_cap"] is True:
+                    self._condition(ctx, f"cap-skipped:{name}", notice)
+                notices.append(notice)
+                continue
             followed, notice = self._follow_raised_cap(
                 ctx, name, before[name], after[name]
             )
@@ -618,6 +669,10 @@ class SupplyLimitsTools:
         caps: dict[str, CapRead] = {}
         for name in self.layout.channels:
             if name not in after:
+                continue
+            waiting = waiting or ctx.turn_off_waiting
+            if waiting:
+                outcome["caps"][name] = "not read"
                 continue
             outcome["caps"][name] = "unknown"
             try:
@@ -641,6 +696,11 @@ class SupplyLimitsTools:
                     " by Beamfind, so it was left, and it still binds below the"
                     f" {limit:g} V limit"
                 )
+        if unread := [n for n, c in outcome["caps"].items() if c == "not read"]:
+            notices.append(
+                f"the caps of {', '.join(unread)} weren't read back: a turn-off was"
+                f" waiting; {unit}_status reads them"
+            )
         for line in cleared:
             notices.append(
                 f"cleared the notice '{line}': the limits this raise wrote are"
@@ -675,9 +735,10 @@ class SupplyLimitsTools:
         Give before, the limits in force, and after, each with every channel's
         volts, amps and supply_volts_cap. Only loosens: a change that lowers
         anything is refused. Moves or switches off a managed voltage cap only on
-        a channel that reads off, keeping a tighter one; never touches an
-        unmanaged cap, a setpoint or an output. Can set wiring text. Never under
-        an arming grant. Clears status events (*CLS)."""
+        a channel that reads off, keeping a tighter one, and refuses one whose
+        setpoint is above the cap it would install; never touches an unmanaged
+        cap or an output. Can set wiring text. Never under an arming grant.
+        Clears status events (*CLS)."""
         self._refuse_lacking(
             "limits_raise", [*args.before, *args.after, *(args.wiring or {})]
         )

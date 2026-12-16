@@ -3,8 +3,10 @@
 Every call here goes straight to the tool, which the test server treats as approved
 in Claude Code's prompt (the route a marked tool's call has)."""
 
+import asyncio
 import hashlib
 import json
+import threading
 from contextlib import asynccontextmanager
 from itertools import count
 
@@ -16,6 +18,7 @@ from beamfind.cli import render_status
 from beamfind.config import load_bench
 from beamfind.effects import Effect
 from beamfind.sim.keithley2230 import Sim2230
+from beamfind.workers import Priority
 from tests import test_server as server
 from tests.conftest import FakeClock
 from tests.test_app_swap import write_bench
@@ -619,3 +622,271 @@ async def test_raise_cap_readback_garbled_is_unknown(bench, capped, change):
         assert op["status"] == "unknown", op
         assert op["outcome_detail"]["file"] == "written"
         assert op["outcome_detail"]["followed"] == {capped: "unconfirmed"}
+
+
+# A waiting turn-off goes before optional cap work (fix round 1, Sol's Important 1)
+
+
+async def with_a_turn_off_waiting(app, session, stop_tool, write):
+    """Run ``write()`` (a limits tool on the supply), hold its sequence just after
+    the bench file is written until ``stop_tool``'s item is queued behind it, and
+    return both results: ``write``'s, then the turn-off's."""
+    loop = asyncio.get_running_loop()
+    written, queued = asyncio.Event(), threading.Event()
+    commit, queue = app.commit_bench, app.workers["supply"]._queue
+    put = queue.put
+
+    def commit_then_wait(unit, candidate, op_id):
+        committed = commit(unit, candidate, op_id)
+        loop.call_soon_threadsafe(written.set)
+        assert queued.wait(server.WAIT_S), "the turn-off was never queued"
+        return committed
+
+    def put_and_signal(item, *args, **kwargs):
+        result = put(item, *args, **kwargs)
+        if item[0] is Priority.SAFE and item[2].label == stop_tool:
+            queued.set()
+        return result
+
+    app.commit_bench, queue.put = commit_then_wait, put_and_signal
+    try:
+        async with connected(app, "legacy", session) as stopper:
+            writing = asyncio.create_task(write())
+            await asyncio.wait_for(written.wait(), server.WAIT_S)
+            stopped = await stopper.call_tool(stop_tool, {})
+            done = await writing
+    finally:
+        app.commit_bench, queue.put = commit, put
+    return done, stopped
+
+
+def raise_op(app) -> dict:
+    [op] = [
+        o for o in app.journal.operations() if o["detail"]["kind"] == "limits_raise"
+    ]
+    return op
+
+
+@pytest.mark.parametrize("stop_tool", ["bench_safe", "supply_output_off"])
+async def test_a_waiting_turn_off_goes_before_a_raises_cap_work(
+    bench, capped, session, stop_tool
+):
+    """Once the file is written, a turn-off queued for the unit stops the raise's
+    cap follow and read-backs: nothing more is sent before OUTPUT OFF, and the
+    result and the journal say the file is written and the cap wasn't moved."""
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set("CH1", volts=5.0)
+        panel_on(sim, "CH1")
+        # The commands sent from the file's write on (the gate and the recheck
+        # read the caps before it).
+        commit, marks = app.commit_bench, []
+
+        def commit_and_mark(*args):
+            committed = commit(*args)
+            marks.append(len(sim.sent))
+            return committed
+
+        app.commit_bench = commit_and_mark
+        raised, stopped = await with_a_turn_off_waiting(
+            app,
+            session,
+            stop_tool,
+            lambda: raise_to(app, client, {capped: {"volts": 5.0}}),
+        )
+        app.commit_bench = commit
+        assert not stopped.is_error, text(stopped)
+        assert not sim.live()
+        [mark] = marks
+        assert cap_writes(sim, mark) == []
+        off = next(i for i, s in enumerate(sim.sent[mark:]) if s.text == "OUTPUT OFF")
+        assert not [
+            s.text
+            for s in sim.sent[mark : mark + off]
+            if s.text.startswith("VOLTAGE:LIMIT")
+        ]
+        assert not raised.is_error, text(raised)
+        data = raised.structured_content
+        [notice] = [n for n in data["notices"] if n.startswith(capped)]
+        assert "a turn-off was waiting" in notice and "wasn't moved" in notice, notice
+        assert data["caps"] == {}
+        assert cap(sim, capped) == (3.6, True)
+        op = raise_op(app)
+        assert op["status"] == "done", op
+        assert op["outcome_detail"]["file"] == "written"
+        assert op["outcome_detail"]["followed"] == {capped: "deferred"}
+        assert set(op["outcome_detail"]["caps"].values()) == {"not read"}
+        # Its next step works: lower to the old limit, then raise again.
+        assert "lower its limit to 3.6 V, then raise it again" in notice, notice
+        lowered = await client.call_tool(LOWER, {"limits": {capped: {"volts": 3.6}}})
+        assert not lowered.is_error, text(lowered)
+        again = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert not again.is_error, text(again)
+        assert cap(sim, capped) == (5.0, True)
+
+
+# A raise doesn't silently change a setpoint (fix round 1, Sol's Important 3)
+
+
+@pytest.mark.parametrize("when", ["gate", "recheck"])
+async def test_a_raise_refuses_a_cap_below_the_channels_setpoint(bench, capped, when):
+    """An off channel's cap raised at the panel above the policy, with its setpoint
+    between the raise's new cap and that one: installing the new cap would lower
+    the setpoint, so the raise is refused before anything changes. Each next step
+    the refusal gives works."""
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        sim.panel_set_vlimit(capped, 6.0, True)
+        intent = app.journal.intent
+        if when == "gate":
+            sim.panel_set(capped, volts=5.5)
+        else:
+            sim.panel_set(capped, volts=4.0)
+
+            def then_panel(*args, **kwargs):
+                op_id = intent(*args, **kwargs)
+                sim.panel_set(capped, volts=5.5)
+                return op_id
+
+            app.journal.intent = then_panel
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        message = text(result)
+        assert result.is_error, message
+        assert f"{capped}'s setpoint of 5.5 V is above the 5 V cap" in message, message
+        assert sim.channels[capped].volts == 5.5
+        assert cap_writes(sim, mark) == []
+        no_change(app, path, original, journaled=when == "recheck")
+        if when == "recheck":
+            app.journal.intent = intent
+            return
+        assert "raise it to at least 5.5 V" in message, message
+        assert "supply_configure" in message and "3.6 V or less" in message, message
+        # Either next step works: a raise to the setpoint keeps it ...
+        to_setpoint = await raise_to(app, client, {capped: {"volts": 5.5}})
+        assert not to_setpoint.is_error, text(to_setpoint)
+        assert sim.channels[capped].volts == 5.5 and cap(sim, capped) == (5.5, True)
+
+
+async def test_a_raise_can_go_ahead_once_the_setpoint_is_lowered(bench, capped):
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set_vlimit(capped, 6.0, True)
+        sim.panel_set(capped, volts=5.5)
+        refused = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert refused.is_error
+        configured = await client.call_tool(
+            "supply_configure", {"channels": {capped: {"volts": 3.6}}}
+        )
+        assert not configured.is_error, text(configured)
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert not result.is_error, text(result)
+        assert sim.channels[capped].volts == 3.6 and cap(sim, capped) == (5.0, True)
+
+
+@pytest.mark.parametrize("when", ["gate", "recheck"])
+async def test_a_raise_refuses_when_a_capped_setpoint_cannot_be_read(
+    bench, capped, when
+):
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        intent = app.journal.intent
+        if when == "gate":
+            sim.garble_next("VOLTAGE?")
+        else:
+
+            def then_garble(*args, **kwargs):
+                op_id = intent(*args, **kwargs)
+                sim.garble_next("VOLTAGE?")
+                return op_id
+
+            app.journal.intent = then_garble
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        message = text(result)
+        assert result.is_error, message
+        assert f"{capped}'s voltage setpoint couldn't be read" in message, message
+        assert cap_writes(sim, mark) == []
+        no_change(app, path, original, journaled=when == "recheck")
+        app.journal.intent = intent
+
+
+@pytest.mark.parametrize("readback", ["read", "garbled"])
+async def test_a_setpoint_raised_after_the_recheck_is_reported_lowered(
+    bench, capped, readback
+):
+    """The panel raises the setpoint above the new cap after the recheck (moments
+    before the write): the managed cap still goes in at the new limit, and the
+    result says the setpoint was lowered, or may have been if it can't be read."""
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set_vlimit(capped, 6.0, True)
+        commit = app.commit_bench
+        driver = app.drivers["supply"]
+        write_cap = driver._write_cap
+
+        def commit_then_panel(unit, candidate, op_id):
+            committed = commit(unit, candidate, op_id)
+            sim.panel_set(capped, volts=5.5)
+            return committed
+
+        def write_then_garble(*args, **kwargs):
+            write_cap(*args, **kwargs)
+            sim.garble_next("VOLTAGE?")  # the setpoint's read-back
+
+        app.commit_bench = commit_then_panel
+        if readback == "garbled":
+            driver._write_cap = write_then_garble
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert not result.is_error, text(result)
+        assert sim.channels[capped].volts == 5.0 and cap(sim, capped) == (5.0, True)
+        [notice] = [n for n in result.structured_content["notices"] if "setpoint" in n]
+        assert f"{capped}'s setpoint was 5.5 V" in notice, notice
+        if readback == "read":
+            assert "installing the cap lowered it to 5 V" in notice, notice
+        else:
+            assert "may have lowered it to 5 V" in notice, notice
+        assert raise_op(app)["status"] == "done"
+
+
+# A notice's next step works (fix round 1, Sol's Important 6)
+
+
+async def test_a_dropped_caps_notice_promises_no_raise_moves_it(bench, capped):
+    """Dropping management of a cap tighter than the old limit leaves it on: the
+    notice doesn't offer a lower and a raise, which can't move an unmanaged cap."""
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set_vlimit(capped, 2.0, True)
+        dropped = await raise_to(app, client, {capped: {"supply_volts_cap": False}})
+        assert not dropped.is_error, text(dropped)
+        assert cap(sim, capped) == (2.0, True)
+        [notice] = [n for n in dropped.structured_content["notices"] if "2.0 V" in n]
+        assert "then raise" not in notice and "lower" not in notice, notice
+        assert "no longer manages" in notice and "panel" in notice, notice
+
+
+async def test_a_cap_left_after_the_rename_gives_a_step_that_moves_it(bench, capped):
+    """The channel turns on after the recheck: the raise is already written, so
+    'turn it off, then raise' would be refused as changing nothing; the notice
+    says what does move it, and that works."""
+    async with bench() as (app, sim, _path, client):
+        commit = app.commit_bench
+
+        def commit_then_on(unit, candidate, op_id):
+            committed = commit(unit, candidate, op_id)
+            panel_on(sim, capped)
+            return committed
+
+        app.commit_bench = commit_then_on
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        app.commit_bench = commit
+        assert not result.is_error, text(result)
+        [notice] = [
+            n for n in result.structured_content["notices"] if "wasn't moved" in n
+        ]
+        assert TURN_OFF_FIRST not in notice, notice
+        assert "lower its limit to 3.6 V, then raise it again" in notice, notice
+        off = await client.call_tool("supply_output_off", {})
+        assert not off.is_error, text(off)
+        lowered = await client.call_tool(LOWER, {"limits": {capped: {"volts": 3.6}}})
+        assert not lowered.is_error, text(lowered)
+        again = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert not again.is_error, text(again)
+        assert cap(sim, capped) == (5.0, True)
