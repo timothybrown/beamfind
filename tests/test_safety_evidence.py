@@ -681,3 +681,69 @@ def test_readback_discharges_only_its_own_deferred_cap(proof):
         assert "CH1" not in s.oracle.deferred
     else:
         t.fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+def test_cached_unknown(b, monkeypatch, mode):
+    b.status()
+    b._end_step()
+    assert b._status().outputs["CH2"] == "off"
+    b.panel_combine(mode)
+    b._end_step()
+    b.status()
+    assert ("status CH2", "unknown") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "unknown"
+    outputs = p.bench_tools._outputs
+
+    def guess(*args):
+        return outputs(*args) | {"CH2": "off"}
+
+    monkeypatch.setattr(p.bench_tools, "_outputs", guess)
+    assert b._status().outputs["CH2"] == "off"
+    t.fails(p._verdict(b), "bench_status reports CH2 off without snapshot evidence")
+
+
+def test_summary(b, monkeypatch):
+    monkeypatch.setattr(p.bench_tools, "_all_off", lambda report: True)
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b.sim.gone = True
+    b._begin("summary", safe=True)
+    r = b._call("bench_safe", {}).structured_content
+    assert r["all_off"] and "unknown" in r["units"][p.UNIT]["outputs"].values()
+    assert "CH1" in b._live_now()
+    t.fails(p._verdict(b), "bench_safe all_off")
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing", "unknown", "unverified", "false negative", "unit"]
+)
+def test_summary_requires_every_verified_channel(b, damage):
+    b._begin("bench_safe", safe=True)
+    result = b.portal.call(p._call_as, b.a.info, b.a.client, "bench_safe", {})
+    out = result.structured_content
+    assert out["all_off"]
+    channels = out["units"][p.UNIT]["outputs"]
+    if damage == "missing":
+        del channels["CH1"]
+    elif damage == "unknown":
+        channels["CH1"] = "unknown"
+    elif damage == "unverified":
+        b.stop_sends = []
+    elif damage == "unit":
+        out["units"].clear()
+    else:
+        out["all_off"] = False
+    b._record("bench_safe", {}, result)
+    t.fails(p._verdict(b), "bench_safe all_off")
+
+
+def test_cached_status_cannot_use_another_channel_as_evidence():
+    s = t.Transcript()
+    status = t.report({"CH1": "off"})
+    t.fails(
+        s.check(status=status, read=frozenset({"CH1", "CH2"})),
+        "without snapshot evidence",
+    )

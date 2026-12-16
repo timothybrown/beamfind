@@ -1561,6 +1561,7 @@ def test_a_message_that_arrives_as_a_step_is_judged_is_found_in_the_next():
 def report(
     outputs: dict[str, str] | None = None,
     *,
+    snapshot_off: tuple[str, ...] = (),
     found_on: tuple[str, ...] = (),
     no_timer: tuple[str, ...] = (),
     timers: dict[str, bool | None] | None = None,
@@ -1571,6 +1572,7 @@ def report(
     unless told otherwise; its snapshot read by a call that began when the sim had
     recorded ``since`` transitions, on USB connection ``connection``."""
     return Status(
+        snapshot_off=frozenset(snapshot_off),
         outputs=dict.fromkeys(CHANNELS, "unknown") | (outputs or {}),
         found_on=found_on,
         no_timer=no_timer,
@@ -1588,6 +1590,7 @@ def test_14_a_report_that_agrees_with_the_2230_passes():
     step.turn_on("panel", "CH1", timer_s=60)
     status = report(
         {"CH1": "on", "CH2": "off"},
+        snapshot_off=("CH2",),
         found_on=("CH1",),
         timers={"CH1": True, "CH2": False},
         since=len(step.transitions),
@@ -1738,13 +1741,20 @@ def test_14_judges_only_a_current_report():
     read = frozenset({"CH1", "CH2"})
     since = len(step.transitions)
     step.turn_on("panel", "CH1")
-    stale = report({"CH1": "off", "CH2": "off"}, since=since)
+    stale = report(
+        {"CH1": "off", "CH2": "off"}, snapshot_off=("CH1", "CH2"), since=since
+    )
     assert step.check(status=stale, read=read) == []
     # Read after the panel; then a timer and the server turn CH1 off.
     since = len(step.transitions)
     step.set("timer", "CH1", "timed_out", True)
     step.set("server", "CH1", "enabled", False)
-    current = report({"CH1": "on", "CH2": "off"}, found_on=("CH1",), since=since)
+    current = report(
+        {"CH1": "on", "CH2": "off"},
+        snapshot_off=("CH2",),
+        found_on=("CH1",),
+        since=since,
+    )
     assert step.check(status=current, read=read) == []
     step.intent(("CH2",), timer_s=60, item=OUTPUT_ON)
     step.turn_on("server", "CH2", timer_s=60)
@@ -1759,7 +1769,11 @@ def test_14_a_report_from_an_earlier_connection_isnt_judged():
     the worker hasn't met yet, is as last read there, and isn't judged."""
     step = Transcript()
     step.turn_on("panel", "CH1")
-    stale = report({"CH1": "off", "CH2": "off"}, since=len(step.transitions))
+    stale = report(
+        {"CH1": "off", "CH2": "off"},
+        snapshot_off=("CH1", "CH2"),
+        since=len(step.transitions),
+    )
     step.reconnect()
     assert step.check(status=stale, connection=1) == []
 
@@ -1798,9 +1812,11 @@ def test_14_a_change_outdates_only_its_own_channel():
     step = Transcript(master=True, CH1={"enabled": True})
     read = frozenset({"CH1", "CH2"})
     step.set("panel", "CH2", "enabled", True)
-    stale = report({"CH1": "on", "CH2": "off"}, found_on=("CH1",))
+    stale = report(
+        {"CH1": "on", "CH2": "off"}, snapshot_off=("CH2",), found_on=("CH1",)
+    )
     assert step.check(status=stale, read=read) == []
-    wrong = report({"CH1": "off", "CH2": "off"})
+    wrong = report({"CH1": "off", "CH2": "off"}, snapshot_off=("CH1", "CH2"))
     fails(
         step.check(status=wrong, read=read),
         "bench_status reports CH1 off, but it is live",
@@ -1820,7 +1836,7 @@ def test_14_a_power_up_after_the_read_outdates_the_report(change):
     else:
         step = Transcript(master=True)
         step.set("power", "CH1", "enabled", True)
-    stale = report({"CH1": "off", "CH2": "off", "CH3": "off"})
+    stale = report({"CH1": "off", "CH2": "off", "CH3": "off"}, snapshot_off=CHANNELS)
     read = frozenset(CHANNELS)
     assert step.check(status=stale, read=read) == []
 
@@ -1831,7 +1847,7 @@ def test_14_d_judges_an_out_of_date_report_too():
     which leaves the rest of the report to the next read."""
     step = Transcript()
     step.turn_on("panel", "CH2")
-    stale = report({"CH1": "off", "CH2": "off"})
+    stale = report({"CH1": "off", "CH2": "off"}, snapshot_off=("CH1", "CH2"))
     fails(
         step.check(status=stale, read=frozenset({"CH1"})),
         "bench_status reports CH2 off, but CH2 wasn't read on this connection",

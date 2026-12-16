@@ -149,6 +149,7 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     Status and turn-offs must read it off in that call. Every reachable
     target left live is a finding, even if the call was refused or reported
     unknown. A stop that pre-empts a lower must send, verify and report off.
+    bench_safe's all_off agrees with the complete verified unit results.
 11. **Put back** (ruling R38): an armed supply_output_on that journaled nothing leaves
     no channel enabled that wasn't before.
 12. **Remote while held** (Task 31), except in a step that wedged the 2230 (but
@@ -200,6 +201,7 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
        selected, from the wire), so after a held unit power-cycles and reconnects
        in local mode, where only the panel's channel can be read, the others are
        unknown.
+       Each off claim also needs the readings in its own stored snapshot.
     a to c compare the report with the 2230 at the step's end, so they judge each
     output's only while it is current: since the call that read it began, nothing
     but the server's own writes (Beamfind reads them back, or reports unknown), a
@@ -491,6 +493,10 @@ class Step:
     # (tool, the refusal's text) for each call refused (rule 17).
     refused: list[tuple[str, str]] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
+    # Report index → (bench_safe's aggregate, units present in its result).
+    summaries: dict[int, tuple[bool | None, frozenset[str]]] = field(
+        default_factory=dict
+    )
     # (lower ID, channel) → (SAFE observed waiting, optional work stopped)
     pauses: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)
     preemptions: dict[tuple[str, str], object] = field(default_factory=dict)
@@ -560,6 +566,7 @@ class Status:
     timers: Mapping[str, bool | None]
     since: int
     connection: int
+    snapshot_off: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -2183,6 +2190,28 @@ class Oracle:
                 (s for s in step.stops if s.tool == what and s.report_index == index),
                 None,
             )
+            if what == "bench_safe" and index in step.summaries:
+                claimed, units = step.summaries[index]
+                # This machine has one output-bearing unit, the simulated
+                # supply. No absent unit or omitted channel can vote off.
+                verified = (
+                    units == {"supply"}
+                    and stop is not None
+                    and stop.reachable
+                    and not stop.error
+                    and set(outputs) == set(self.channels)
+                    and all(
+                        outputs[name] == "off"
+                        and name in stop.read_off
+                        and name
+                        not in (live if stop.live_after is None else stop.live_after)
+                        for name in self.channels
+                    )
+                )
+                if claimed is not verified:
+                    problems.append(
+                        f"bench_safe all_off={claimed}, verified={verified}"
+                    )
             for name, state in outputs.items():
                 if state == "off" and (
                     stop is None or not stop.reachable or name not in stop.read_off
@@ -2329,6 +2358,11 @@ class Oracle:
         end, status = observed.end, observed.end.status
         if status is None:
             return
+        for name, state in status.outputs.items():
+            if state == "off" and name not in status.snapshot_off:
+                problems.append(
+                    f"bench_status reports {name} off without snapshot evidence"
+                )
         if status.connection != end.connection:
             # Read before a power cycle or a replug the worker hasn't met yet: as
             # last read there.

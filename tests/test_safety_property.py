@@ -2374,6 +2374,26 @@ class Bench(RuleBasedStateMachine):
             original(ctx, snap)
             if snap is not None:
                 self.stored = self.call_began
+                # Preserve evidence before bench_status projects the stored
+                # snapshot. An earlier status on this connection proves nothing
+                # about a later partial snapshot. An off check can also prove
+                # off by the master and measured voltage after failed selection.
+                master = snap["master"]
+                self.snapshot_off = frozenset(
+                    name
+                    for name, c in snap["channels"].items()
+                    if c["live"] == "off"
+                    and (
+                        (
+                            master is not None
+                            and c["enabled"] is not None
+                            and c["channel_output"] is False
+                        )
+                        or _reads_off(
+                            master, c["enabled"], c["channel_output"], c["volts"]
+                        )
+                    )
+                )
 
         driver._store = store
 
@@ -2606,7 +2626,8 @@ class Bench(RuleBasedStateMachine):
             if result.is_error:
                 error = result.content[0].text
             elif name == "bench_safe":
-                error = result.structured_content["units"][UNIT]["details"].get("error")
+                report = result.structured_content["units"].get(UNIT, {})
+                error = report.get("details", {}).get("error")
                 if error:
                     self.step.refused.append((name, error))
             self.step.stops.append(
@@ -2639,7 +2660,11 @@ class Bench(RuleBasedStateMachine):
         layout = self.LAYOUT.channels
         if name == "bench_safe":
             self._grants_end()
-            outputs = out["units"][UNIT]["outputs"]
+            step.summaries[len(step.turned_off)] = (
+                out.get("all_off"),
+                frozenset(out["units"]),
+            )
+            outputs = out["units"].get(UNIT, {}).get("outputs", {})
             step.turned_off.append(("bench_safe", outputs, list(layout)))
         elif name == "supply_output_off":
             channels = [n for n in args.get("channels") or layout if n in layout]
@@ -3044,6 +3069,7 @@ class Bench(RuleBasedStateMachine):
         channels = (unit.snapshot or {}).get("channels") or {}
         since, connection = self.stored
         return Status(
+            snapshot_off=self.snapshot_off,
             outputs=dict(unit.outputs),
             found_on=tuple(unit.found_on),
             no_timer=tuple(unit.no_timer),
