@@ -105,6 +105,113 @@ def test_unread_off(bench, monkeypatch):
     t.fails(p._verdict(b), "without reading")
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "bench_safe",
+        "supply_output_off",
+        "no queue",
+        "late",
+        "no result",
+        "other channel",
+        "no store",
+        "lost notice",
+        "replaced notice",
+        "late partial",
+        "relight",
+        "partial",
+    ],
+)
+def test_stop_first(bench, case):
+    from instruments.test_supply_limits_raise import (
+        stop_after_command,
+        with_a_turn_off_waiting,
+    )
+
+    b = bench
+    tool = "supply_output_off" if case == "supply_output_off" else "bench_safe"
+    if "partial" in case:
+        b.panel_cap("CH1", 0.4, False)
+        b._end_step()
+    b._begin("lower and " + tool, safe=tool == "bench_safe")
+
+    def write():
+        return p._call_as(
+            b.a.info,
+            b.a.client,
+            "supply_limits_lower",
+            {"limits": {"CH1": {"volts": 3}}},
+        )
+
+    if "partial" in case:
+        lower, stop, _ = b.portal.call(
+            stop_after_command, b.app, b.sim, b.b.info, tool, "voltage.limit", 1, write
+        )
+    else:
+        lower, stop = b.portal.call(
+            with_a_turn_off_waiting,
+            b.app,
+            b.a.info if tool == "supply_output_off" else b.b.info,
+            tool,
+            write,
+        )
+    assert not stop.is_error and not lower.is_error
+    assert "a turn-off was waiting" in str(lower.structured_content)
+    b._record(tool, {}, stop)
+    b._settle()
+    obs = b._observed()
+    op = lower.structured_content["op_id"]
+    if case == "no queue":
+        obs.step.pauses.clear()
+    elif case == "late partial":
+        _, end = obs.step.pauses[op, "CH1"]
+        install = next(i for i in obs.installs if i.name == "CH1")
+        obs.step.pauses[op, "CH1"] = (install.end, end)
+    elif case == "late":
+        _, end = obs.step.pauses[op, "CH1"]
+        obs.step.pauses[op, "CH1"] = (end + 1, end)
+    elif case == "no result":
+        obs.step.lower_notices.clear()
+    elif case == "other channel":
+        obs.step.lower_notices[op] = [
+            n.replace("CH1", "CH2") for n in obs.step.lower_notices[op]
+        ]
+    elif case == "no store":
+        obs.bench_limits = None
+    errors = b.oracle.check(obs)
+    if case in (
+        "no queue",
+        "late",
+        "late partial",
+        "no result",
+        "other channel",
+        "no store",
+    ):
+        t.fails(errors, "could install CH1")
+        return
+    assert not errors, errors
+    assert "CH1" in b.oracle.lower_found
+    assert b.oracle.bound("CH1", "volts") == 3
+    b._begin("waiting after the stop")
+    if case in ("lost notice", "replaced notice"):
+        obs = b._observed()
+        obs.end.notices.clear()
+        if case == "replaced notice":
+            obs.end.notices.append("CH1's cap at 3 V could not be confirmed")
+        t.fails(b.oracle.check(obs), "no notice says so")
+    elif case == "relight":
+        with b.sim._operation("server"):
+            b.sim._set("CH1", "enabled", True)
+            b.sim._set(None, "master", True)
+        t.fails(p._verdict(b), "energized CH1 without its managed cap")
+    else:
+        b._end_step()
+        b.replug("supply_status")
+        b._end_step()
+        assert "CH1" not in b.oracle.lower_found
+        assert b.oracle.installed("CH1")
+
+
 def test_active_clamp(bench, monkeypatch):
     b = bench
 

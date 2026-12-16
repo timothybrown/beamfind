@@ -232,7 +232,7 @@ from beamfind.server import build_server, current_session
 from beamfind.sim.keithley2230 import CHANNELS, SAVE_DELAY_S, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.workers import Health, Refused, TurnOffFirst
+from beamfind.workers import Health, Priority, Refused, TurnOffFirst
 
 ROOT = Path(__file__).resolve().parents[1]
 # The behavioural tests' bench file: the shipped example's supply, with a voltage
@@ -1813,6 +1813,48 @@ class Bench(RuleBasedStateMachine):
             return await submit(fn, **kwargs)
 
         self.worker.submit = submitted
+        self._observe_optional_stops()
+
+    def _observe_optional_stops(self):
+        """Observe a real pending stop on this worker at a lower's yield.
+        A later stop or the lower's explanation alone cannot supply evidence."""
+        worker = self.worker
+        driver = self.app.drivers[UNIT]
+        protect = driver._protect_lower
+        waiting = worker._turn_off_waiting
+        stopped = driver._lower_stopped
+        active = checked = None
+
+        def protecting(ctx, *args, **kwargs):
+            nonlocal active, checked
+            active, checked = ctx, None
+            try:
+                return protect(ctx, *args, **kwargs)
+            finally:
+                active = checked = None
+
+        def pending():
+            nonlocal checked
+            result = waiting()
+            if active is not None and result:
+                with worker._lock:
+                    if any(
+                        item.priority is Priority.SAFE
+                        and not item.startup
+                        and item.label in ("bench_safe", f"{UNIT}_output_off")
+                        for item in worker._pending
+                    ):
+                        checked = next(self.order)
+            return result
+
+        def interrupted(ctx, name, *args, **kwargs):
+            if active is ctx and checked is not None:
+                self.step.pauses[ctx._change_id, name] = (checked, next(self.order))
+            return stopped(ctx, name, *args, **kwargs)
+
+        driver._protect_lower = protecting
+        worker._turn_off_waiting = pending
+        driver._lower_stopped = interrupted
 
     def _on_rename(self, op_id: str) -> None:
         """The writer renamed the bench file for ``op_id`` (rule 16), on the worker's
@@ -1875,6 +1917,18 @@ class Bench(RuleBasedStateMachine):
                 Client(build_server(self.app), mode="legacy")
             )
         )
+        call_tool = client.call_tool
+
+        async def observe_result(name, *args, **kwargs):
+            result = await call_tool(name, *args, **kwargs)
+            if name == "supply_limits_lower" and not result.is_error:
+                out = result.structured_content or {}
+                self.step.lower_notices[out.get("op_id")] = tuple(
+                    out.get("notices", ())
+                )
+            return result
+
+        client.call_tool = observe_result
         return Session(info, client)
 
     def _sessions(self) -> list[Session]:
@@ -2044,6 +2098,7 @@ class Bench(RuleBasedStateMachine):
                 try:
                     return run(ctx, name, *args, **kwargs)
                 except TurnOffFirst:
+                    active.interrupted = True
                     raise  # priority is judged separately from failure
                 except Exception:
                     active.failed = True

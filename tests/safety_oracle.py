@@ -351,6 +351,7 @@ class Install:
     failed: bool = False
     target: float | None = None
     driver_failure: bool = False
+    interrupted: bool = False
 
     def tried_and_failed(self, sends: Sequence[Sent]) -> bool:
         """The driver failed selecting or writing this channel, or an
@@ -483,8 +484,10 @@ class Step:
     reentered: list[Reentry] = field(default_factory=list)
     # (tool, the refusal's text) for each call refused (rule 17).
     refused: list[tuple[str, str]] = field(default_factory=list)
-    # A restart's step (rule 7): the old service's notices went with it.
     stops: list[Stop] = field(default_factory=list)
+    # (lower ID, channel) → (SAFE observed waiting, optional work stopped)
+    pauses: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)
+    lower_notices: dict[str, Sequence[str]] = field(default_factory=dict)
     restarted: bool = False
     startup: Boundary | None = None
     shutdown_notices: Sequence[str] | None = None
@@ -855,6 +858,7 @@ class Oracle:
         # (value, state), and this step's new excuses: (op ID, live at the rename,
         # the rename's seq).
         self.lower_found: dict[str, tuple[Any, Any]] = {}
+        self.deferred: dict[str, str] = {}  # exact notice of a proven interruption
         self._lower_new: dict[str, tuple[str, bool, int]] = {}
         # Only the replacement service can account for missing lower notices.
         self.unchecked: str | None = None
@@ -1123,6 +1127,10 @@ class Oracle:
                 ):
                     return True
             if lower:
+                if name in self.deferred:
+                    if notice == self.deferred[name]:
+                        return True
+                    continue
                 if notice == f"{name}'s cap at {target} could not be confirmed":
                     return True
                 suffix = f". The target for {name} is {target}"
@@ -1146,8 +1154,6 @@ class Oracle:
                     "wasn't enabled because the channel reads on",
                     "wasn't enabled because the channel reads unknown",
                     "couldn't be read, so it wasn't written: writing it could loosen it",
-                    "wasn't installed: a turn-off was waiting, so the lower stopped once the bench file was written; "
-                    + later,
                 ):
                     return True
                 if re.fullmatch(
@@ -1195,12 +1201,69 @@ class Oracle:
             return
         self._pending_installs[call.end, name] = install
 
+    def _yielded(self, observed, call, name, op_id, since) -> bool:
+        """Only optional cap work may yield. Require the successful commit,
+        the independent queue observation, and the actual MCP result."""
+        pause = observed.step.pauses.get((op_id, name))
+        if not pause or call is None or call.kind != "lower":
+            return False
+        queued, stopped = pause
+        if not since < queued < stopped < call.end.seq:
+            return False
+        attempts = [
+            i
+            for i in observed.installs
+            if i.name == name and since < i.start and call.contains(i.end)
+        ]
+        if attempts and not (
+            len(attempts) == 1
+            and attempts[0].interrupted
+            and attempts[0].start < queued < attempts[0].end <= stopped
+        ):
+            return False
+        op = next(o for o in observed.operations if o["op_id"] == op_id)
+        outcome = op.get("outcome_detail") or {}
+        if (
+            self.lagging
+            or op.get("status") != "done"
+            or outcome.get("file") != "written"
+            or outcome.get("caps", {}).get(name) != "not read"
+            or any(
+                held is None or _full(held.get(name, {})) != _full(self.limits[name])
+                for held in (observed.bench_limits, observed.memory_limits)
+            )
+        ):
+            return False
+        target = f"{self.bound(name, 'volts'):g} V"
+        reason = "a turn-off was waiting, so the lower stopped once the bench file was written"
+        later = f"; it is installed at the next connection or output_on. The target for {name} is {target}"
+        for notice in observed.step.lower_notices.get(op_id, ()):
+            if (
+                notice not in outcome.get("notices", ())
+                or notice not in observed.end.notices
+            ):
+                continue
+            partial = f"{name}'s cap wasn't confirmed: {reason}, partway through the cap's write: "
+            if (
+                (call.end, name) not in self._pending_installs
+                and notice == f"{name}'s cap wasn't installed: {reason}{later}"
+            ) or (
+                notice.startswith(partial)
+                and notice.endswith(later)
+                and "installed" not in notice.removesuffix(later).lower()
+                and (call.end, name) in self._pending_installs
+            ):
+                self.deferred[name] = notice
+                return True
+        return False
+
     def _finish_call(
         self, call: CapCall | None, observed: Observed, problems: list[str]
     ) -> None:
         """A later lower owes a fresh attempt, even with an older excuse.
         A different channel's fault or the final health cannot explain a skip.
         """
+        yielded = set()
         for name, (op_id, live, since) in list(self._lower_new.items()):
             if call is not None and not call.contains(since):
                 continue
@@ -1213,7 +1276,11 @@ class Oracle:
                 and call.contains(i.end)
                 for i in observed.installs
             )
-            if not self.installed(name) and not live and not failed:
+            if not self.installed(name) and self._yielded(
+                observed, call, name, op_id, since
+            ):
+                yielded.add(name)
+            elif not self.installed(name) and not live and not failed:
                 problems.append(
                     f"the lower {op_id} could install {name}'s cap (off, independent, nothing failed), but didn't"
                 )
@@ -1221,6 +1288,7 @@ class Oracle:
             for (end, name), install in self._pending_installs.items():
                 if (
                     end == call.end
+                    and name not in yielded
                     and not self.installed(name)
                     and not install.tried_and_failed(observed.sends)
                 ):
@@ -1372,6 +1440,7 @@ class Oracle:
         if channel is not None and self._managed(channel) and self.installed(channel):
             self.cap_exempt[channel] = None
             self.lower_found.pop(channel, None)
+            self.deferred.pop(channel, None)
 
     def _matches_cap_send(self, index, name, transition) -> bool:
         at, sent = self._last_send
@@ -1609,6 +1678,7 @@ class Oracle:
                 self.lower_found[name] = (state["vlimit"], state["vlimit_on"])
                 self.cap_exempt[name] = f"the lower {rename.op_id}"
             self.connect_notices.discard(name)
+            self.deferred.pop(name, None)
             self._lower_new[name] = (rename.op_id, self.shadow.live(name), rename.seq)
 
     def _lowered(self, op: dict) -> dict[str, dict] | str:
@@ -1695,6 +1765,7 @@ class Oracle:
             if self.installed(name):
                 self.cap_exempt[name] = None
                 self.lower_found.pop(name, None)
+                self.deferred.pop(name, None)
             elif _a_lower_excuse(self.cap_exempt[name]) and (
                 connect.combine != "NONE" or name in connect.live
             ):
