@@ -322,6 +322,11 @@ class Cancelled(Exception):
         super().__init__(message)
 
 
+class TurnOffFirst(Exception):
+    """Inside ``SequenceContext.optional_io``, a turn-off is queued behind the
+    sequence: the command about to go out wasn't sent, so the turn-off goes next."""
+
+
 class _SkippedCleanup(TransportError):
     """Clean-up met a poisoned transport; ``cleanup()`` ends quietly on it."""
 
@@ -477,6 +482,8 @@ class SequenceContext:
         self._recovering = False
         # Inside _as_worker(): connection set-up the worker does for itself.
         self._worker_io = 0
+        # Inside optional_io(): the commands sent there, else None.
+        self._optional: list[tuple[str, dict | None]] | None = None
 
     @property
     def transport(self) -> Transport | None:
@@ -645,8 +652,30 @@ class SequenceContext:
         finally:
             self._framing -= 1
 
+    @contextmanager
+    def optional_io(self, sent: list[tuple[str, dict | None]]) -> Iterator[None]:
+        """Work that is only optional, such as a limits change's cap work once the
+        bench file is written: before each command, a turn-off queued behind this
+        sequence raises TurnOffFirst instead, so it waits for no more I/O. Each
+        command that goes out is appended to ``sent`` as its entry ID (a query's
+        ending in "?") and arguments, so the caller can say what a stopped write
+        left. Memory only."""
+        outer, self._optional = self._optional, sent
+        try:
+            yield
+        finally:
+            self._optional = outer
+
+    def _yield_to_turn_off(self, entry: str, args: dict | None) -> None:
+        if self._optional is None:
+            return
+        if self._worker._turn_off_waiting():
+            raise TurnOffFirst(f"a turn-off was waiting, so {entry} wasn't sent")
+        self._optional.append((entry, args))
+
     def send(self, entry_id: str, args: dict | None = None) -> None:
         """Send the entry's set form."""
+        self._yield_to_turn_off(entry_id, args)
         form = self._form(entry_id, "set")
         self._check_cleanup(form)
         self._check_identity(form, "set")
@@ -654,6 +683,7 @@ class SequenceContext:
 
     def query(self, entry_id: str, args: dict | None = None) -> str:
         """Send the entry's query form and return its reply."""
+        self._yield_to_turn_off(f"{entry_id}?", args)
         form = self._form(entry_id, "query")
         self._check_cleanup(form)
         self._check_identity(form, "query")

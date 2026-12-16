@@ -19,7 +19,13 @@ from beamfind.transports.base import DeadlineExceeded
 from beamfind.workers import Authority, Refused, SequenceContext
 from tests import test_server as server
 from tests.conftest import FakeClock
-from tests.instruments.test_supply_limits_raise import with_a_turn_off_waiting
+from tests.instruments.test_supply_limits_raise import (
+    CAP_STOPS,
+    STOPPED_AS,
+    optional_before_off,
+    stop_after_command,
+    with_a_turn_off_waiting,
+)
 from tests.test_app_swap import EXAMPLE, edit_for, submit_write, write_bench
 from tests.test_command_tools import panel_on
 from tests.test_server import connected, running, settle, text, wait_for
@@ -1161,6 +1167,72 @@ async def test_a_waiting_turn_off_goes_before_a_lowers_cap_work(
         )
         assert not on.is_error, text(on)
         state = sim.channels[channel]
+        assert (state.vlimit, state.vlimit_on) == (3, True)
+
+
+@pytest.mark.parametrize("stop_tool", ["bench_safe", "supply_output_off"])
+@pytest.mark.parametrize("stop", ["reading", *CAP_STOPS])
+async def test_a_waiting_turn_off_stops_a_lower_at_its_next_command(
+    bench, layout, session, stop_tool, stop
+):
+    """A turn-off queued at any point of the lower's cap work once the file is
+    written goes before the next command: no more cap or setpoint command is sent
+    before OUTPUT OFF. The result says what the cap was left as, and output_on
+    installs a cap the lower didn't confirm before turning anything on."""
+    channel, other = ("CH3", "CH1") if layout == "2230" else ("CH1", "CH2")
+    entry = ("voltage.limit.state?", 1) if stop == "reading" else CAP_STOPS[stop]
+    async with bench() as (app, sim, _path, client):
+        panel_on(sim, other)
+        lowered, stopped, mark = await stop_after_command(
+            app,
+            sim,
+            session,
+            stop_tool,
+            *entry,
+            lambda: lower(client, {channel: {"volts": 3.0}}),
+        )
+        assert not stopped.is_error, text(stopped)
+        assert not sim.live()
+        assert optional_before_off(sim, mark) == []
+        assert not lowered.is_error, text(lowered)
+        data = lowered.structured_content
+        [op] = [
+            o for o in app.journal.operations() if o["detail"]["kind"] == "limits_lower"
+        ]
+        assert (op["status"], op["outcome_detail"]["file"]) == ("done", "written")
+        assert op["outcome_detail"]["caps"] == {channel: "not read"}
+        assert data["caps"] == {}
+        notices = " ".join(data["notices"])
+        assert "a turn-off was waiting" in notices, notices
+        conditions = app.drivers["supply"]._conditions
+        state = sim.channels[channel]
+        if stop == "reading":
+            assert (state.vlimit, state.vlimit_on) == (5, True)
+            assert f"{channel}'s cap wasn't installed" in notices, notices
+        else:
+            assert (state.vlimit, state.vlimit_on) == (3, True)
+        if stop in ("state-read", "setpoint-read"):
+            assert f"cap-skipped:{channel}" not in conditions
+        else:
+            [notice] = [n for n in data["notices"] if n.startswith(f"{channel}'s cap")]
+            if stop != "reading":
+                assert STOPPED_AS[stop].format(v=3) in notice, notice
+            assert "installed at the next connection or output_on" in notice, notice
+            assert conditions[f"cap-skipped:{channel}"] == notice
+        if stop == "state-read":
+            assert STOPPED_AS[stop].format(v=3) in notices, notices
+        # The next step: output_on installs the cap before turning it on (the
+        # master switch takes both enabled channels).
+        both = sorted([channel, other])
+        on = await client.call_tool(
+            "supply_output_on",
+            {
+                "channels": both,
+                "expect": {name: {"volts": 1, "amps": 0.1} for name in both},
+                "timer_s": 10,
+            },
+        )
+        assert not on.is_error, text(on)
         assert (state.vlimit, state.vlimit_on) == (3, True)
 
 

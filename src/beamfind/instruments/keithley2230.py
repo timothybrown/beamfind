@@ -183,6 +183,7 @@ from beamfind.workers import (
     Priority,
     Route,
     SequenceContext,
+    TurnOffFirst,
     UnitState,
 )
 
@@ -2313,9 +2314,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
         try:
             self._write_cap(ctx, name, channel, limit, master)
         except ToolError:
-            self._setpoint_after_cap(
-                ctx, name, channel, before, limit, bound, installed=False
-            )
+            try:
+                self._setpoint_after_cap(
+                    ctx, name, channel, before, limit, bound, installed=False
+                )
+            except TurnOffFirst:
+                # The cap's own refusal stands, and its setpoint stays unknown;
+                # the turn-off still waits, so the next optional command yields.
+                pass
             raise
         return self._setpoint_after_cap(ctx, name, channel, before, limit, bound)
 
@@ -2469,7 +2475,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         given ``before`` and ``after`` (the gate and the recheck, before the
         file is written), a setpoint that the new cap would lower, or that
         couldn't be read: a cap installed below the setpoint lowers it (bench
-        2026-12-15). Without them (after the rename) no next step is given: a
+        2026-12-15). Only where the follow would write the cap at the new limit
+        ("moved"): a cap it leaves, keeps or switches off lowers nothing. Without them (after the rename) no next step is given: a
         raise again would change nothing."""
         problems = []
         gate = after is not None
@@ -2490,9 +2497,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     f"{name}'s cap couldn't be read on {self._name(ctx)}, so it"
                     " can't be moved"
                 )
-            if not gate or after[name]["supply_volts_cap"] is not True:
+            if not gate:
                 continue
             assert before is not None
+            # Only a cap the follow would write at the new limit can lower the
+            # setpoint: the follow's own rule decides (_raised_cap_move).
+            move = self._raised_cap_move(
+                reading["vlimit"], reading["on"], before[name], after[name]
+            )
+            if move != "moved":
+                continue
             target = cap_volts(after[name]["volts"])
             setpoint = reading["volts_set"]
             if setpoint is None:
@@ -2520,7 +2534,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         new: ChannelPolicy,
     ) -> str:
         """What moves ``name``'s cap once a raise wrote the file but left the cap
-        as it was: raising again would change nothing, so it is refused."""
+        as it was: raising again would change nothing, so it is refused. The step
+        names the calls and no partial list of what they check (each refusal says
+        what it needs), and no limit it can't stand behind: a cap not read is sent
+        to status for its reading, never given one."""
+        unit = self.unit.name
+        target = cap_volts(new["volts"])
         if new["supply_volts_cap"] is not True:
             return (
                 f"the bench file no longer manages {name}'s cap, so Beamfind leaves"
@@ -2528,18 +2547,41 @@ class Keithley2230(SupplyLimitsTools, Driver):
             )
         if cap_on is False:
             return (
-                f"it is installed at {cap_volts(new['volts']):g} V at the next"
-                " connection or output_on"
+                f"it is installed at {target:g} V at the next connection or output_on"
             )
-        to = (
-            old["volts"]
-            if cap is None or cap_on is not True
-            else min(cap, old["volts"])
+        calls = (
+            f"with {unit}_limits_lower and {unit}_limits_raise; each says what it"
+            " needs first"
         )
-        return (
-            f"to move it, with {name} off and its setpoint at or below {to:g} V,"
-            f" lower its limit to {to:g} V, then raise it again"
-        )
+        if cap is None or cap_on is None:
+            return (
+                f"its cap reading isn't known: {unit}_status reads it; if it reads"
+                f" on below {target:g} V, lower its limit to the value it reads,"
+                f" then raise it again ({calls}); if it reads off, it is installed"
+                f" at {target:g} V at the next connection or output_on"
+            )
+        to = min(cap, old["volts"])
+        return f"to move it, lower its limit to {to:g} V, then raise it again ({calls})"
+
+    @staticmethod
+    def _raised_cap_move(
+        cap: float | None,
+        cap_on: bool | None,
+        old: ChannelPolicy,
+        new: ChannelPolicy,
+    ) -> str | None:
+        """What a raise's follow does with a cap read as ``cap`` (``cap_on``) on a
+        channel that reads off: "left" if it is off (nothing binds), "kept" if it
+        is tighter than ``cap_volts`` of the old limit, else "moved" to the new
+        limit or "switched off" if the new policy drops it; None if it wasn't read.
+        The gate's setpoint check and the follow share it, so they can't drift."""
+        if cap is None or cap_on is None:
+            return None
+        if cap_on is False:
+            return "left"
+        if cap < cap_volts(old["volts"]) - QUANTUM / 2:
+            return "kept"
+        return "moved" if new["supply_volts_cap"] is True else "switched off"
 
     def _follow_raised_cap(
         self,
@@ -2547,26 +2589,27 @@ class Keithley2230(SupplyLimitsTools, Driver):
         name: str,
         old: ChannelPolicy,
         new: ChannelPolicy,
-    ) -> tuple[str, str | None]:
+    ) -> tuple[str, str | None, str | None]:
         """After the raise's rename, move ``name``'s managed cap to the new limit, or
         switch it off if the new policy drops it, only if it reads off now and is
-        on at ``cap_volts`` of the old limit or above; return what happened
-        ("moved", "switched off", "kept", "left" or "unconfirmed") and its notice.
-        A tighter cap is kept; nothing else is written. A cap whose write can't be
-        read back is unconfirmed: it is at the old value or the new, each within
-        the new limit."""
+        on at ``cap_volts`` of the old limit or above (``_raised_cap_move``);
+        return what happened ("moved", "switched off", "kept", "left" or
+        "unconfirmed"), its notice, and, for a cap left because it wasn't read,
+        why, so a later reading can give the notice a step. A tighter cap is
+        kept; nothing else is written. A cap whose write can't be read back is
+        unconfirmed: it is at the old value or the new, each within the new limit."""
         keeps = new["supply_volts_cap"] is True
         target = cap_volts(new["volts"]) if keeps else None
         what = f"at {target:g} V" if keeps else "off"
         unconfirmed = f"{name}'s cap {what} could not be confirmed"
         skipped, kept = f"cap-skipped:{name}", f"cap-kept:{name}"
 
-        def left(why: str, cap: float | None, cap_on: bool | None) -> tuple[str, str]:
-            step = self._raised_cap_step(name, cap, cap_on, old, new)
-            notice = f"{name}'s cap wasn't moved: {why}; {step}"
-            if keeps:
-                self._condition(ctx, skipped, notice)
-            return "left", notice
+        def left(
+            why: str, cap: float | None, cap_on: bool | None
+        ) -> tuple[str, str, str | None]:
+            notice = self._left_cap_notice(ctx, name, why, cap, cap_on, old, new)
+            unread = cap is None or cap_on is None
+            return "left", notice, (why if unread else None)
 
         try:
             # Its state again, just before the write (Design 9.1).
@@ -2576,10 +2619,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         cap, cap_on = reading["vlimit"], reading["on"]
         if problems := self._raise_problems(ctx, {name: reading}):
             return left("; ".join(problems), cap, cap_on)
-        if cap_on is False:
+        move = self._raised_cap_move(cap, cap_on, old, new)
+        if move == "left":
             # Nothing binds; the next connection or output_on installs a kept cap.
-            return "left", None
-        if cap < cap_volts(old["volts"]) - QUANTUM / 2:
+            return "left", None, None
+        if move == "kept":
             step = self._raised_cap_step(name, cap, cap_on, old, new)
             notice = (
                 f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench"
@@ -2589,7 +2633,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 self._condition(ctx, kept, notice)
             else:
                 self._notice(ctx, notice)
-            return "kept", notice
+            return "kept", notice, None
         # The setpoint as read just now: a cap installed below it lowers it, and
         # _write_cap_read_setpoint says so (the gate refused a setpoint above the
         # new cap; the panel can still change it since).
@@ -2624,7 +2668,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 self._condition(ctx, skipped, notice)
             else:
                 self._notice(ctx, notice)
-            return "unconfirmed", notice
+            return "unconfirmed", notice, None
         self._clear(ctx, skipped)
         self._clear(ctx, kept)
         after = _cap_text(target, True) if keeps else _cap_text(cap, False)
@@ -2633,7 +2677,25 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if lowered is not None:
             # The panel changed the setpoint since the recheck: the result says so.
             notice = f"{notice}; {lowered}"
-        return ("moved" if keeps else "switched off"), notice
+        return ("moved" if keeps else "switched off"), notice, None
+
+    def _left_cap_notice(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        why: str,
+        cap: float | None,
+        cap_on: bool | None,
+        old: ChannelPolicy,
+        new: ChannelPolicy,
+    ) -> str:
+        """The notice of a cap a raise's follow left, with the step from the
+        reading given, and the standing condition if the bench file manages it."""
+        step = self._raised_cap_step(name, cap, cap_on, old, new)
+        notice = f"{name}'s cap wasn't moved: {why}; {step}"
+        if new["supply_volts_cap"] is True:
+            self._condition(ctx, f"cap-skipped:{name}", notice)
+        return notice
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The master, combine, POSetup, the selection, and each channel's settings,

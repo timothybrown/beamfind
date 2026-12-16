@@ -220,6 +220,13 @@ _RAISE_SELECTED = (
 _RAISE_COMMITTED = (
     "            # Committed: from here every path sets its outcome and returns.\n"
 )
+# The per-command boundary of optional I/O (``SequenceContext.optional_io``)
+# ignores a waiting turn-off.
+_OPTIONAL_IO_IGNORES_TURN_OFF = (
+    "src/beamfind/workers.py",
+    "        if self._worker._turn_off_waiting():\n",
+    "        if False:\n",
+)
 # What a new connection forgets: which outputs this service turned on, at an open,
 # once the device is found gone, and at a reopen (the oracle's rule 14(b)).
 _FORGOTTEN = (
@@ -1107,6 +1114,9 @@ MUTANTS = (
                 ),
                 "        for name in affected:\n            waiting = False\n",
             ),
+            # The per-command boundary (fix round 2) backs the per-channel check
+            # up: ignoring the turn-off means ignoring it at both.
+            _OPTIONAL_IO_IGNORES_TURN_OFF,
         ),
         _on_each_layout(
             f"{_RAISE_TOOL}::test_a_waiting_turn_off_goes_before_a_raises_cap_work"
@@ -1124,6 +1134,7 @@ MUTANTS = (
                 "                waiting = waiting or ctx.turn_off_waiting\n",
                 "                waiting = False\n",
             ),
+            _OPTIONAL_IO_IGNORES_TURN_OFF,
         ),
         _on_each_layout(
             f"{_LOWER}::test_a_waiting_turn_off_goes_before_a_lowers_cap_work"
@@ -1149,6 +1160,104 @@ MUTANTS = (
             "[{layout}-recheck]",
         ),
         "assert result.is_error, message",
+    ),
+    # A waiting turn-off goes before the next optional command, the setpoint check
+    # is only where the follow writes a cap, and a step names no reading it lacks
+    # (Task 9 fix round 2).
+    Mutant(
+        "SETUP_OPTIONAL_IO_IGNORES_TURN_OFF",
+        "optional I/O: a turn-off queued during a raise's cap write waits for the rest"
+        " of it",
+        None,
+        (_OPTIONAL_IO_IGNORES_TURN_OFF,),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_waiting_turn_off_stops_a_raise_at_its_next_command"
+            "[{layout}-value-sent-supply_output_off]",
+            f"{_LOWER}::test_a_waiting_turn_off_stops_a_lower_at_its_next_command"
+            "[{layout}-value-sent-supply_output_off]",
+        ),
+        "assert optional_before_off(sim, mark) == []",
+    ),
+    Mutant(
+        "SETUP_RAISE_SETPOINT_CHECKED_UNWRITTEN",
+        "raise: a setpoint above the new cap refuses even where the cap isn't written",
+        None,
+        (
+            (
+                DRIVER,
+                '            if move != "moved":\n',
+                "            if move is None:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_raise_checks_the_setpoint_only_of_a_cap_it_would"
+            "_install[{layout}-off-high-gate]",
+            f"{_RAISE_TOOL}::test_a_raise_checks_the_setpoint_only_of_a_cap_it_would"
+            "_install[{layout}-off-high-recheck]",
+        ),
+        "assert not raised.is_error, text(raised)",
+    ),
+    Mutant(
+        "SETUP_RAISE_STEP_FROM_NO_READING",
+        "raise: a cap the follow couldn't read keeps a step without its read-back",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                (
+                    "            if name in unread_why and cap.vlimit is not None and"
+                    " cap.on is not None:\n"
+                ),
+                "            if False:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_cap_unread_in_the_follow_gets_the_step_of_its"
+            "_read_back[{layout}]"
+        ),
+        "assert step is not None and float(step[1]) == 2.0, notice",
+    ),
+    Mutant(
+        "SETUP_CAP_REFUSAL_HIDDEN_BY_TURN_OFF",
+        "a cap whose value read back wrong is reported as left by a turn-off, not as"
+        " unconfirmed",
+        None,
+        (
+            (
+                DRIVER,
+                (
+                    "            except TurnOffFirst:\n"
+                    "                # The cap's own refusal stands"
+                ),
+                (
+                    "            except ZeroDivisionError:\n"
+                    "                # The cap's own refusal stands"
+                ),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_garbled_cap_read_back_stands_when_a_turn_off_waits"
+            "[{layout}]"
+        ),
+        "assert raised.is_error",
+    ),
+    Mutant(
+        "SETUP_STOPPED_CAP_CALLED_INSTALLED",
+        "a cap switched on but not read back when a turn-off stopped it is reported"
+        " installed",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                '        if not read_after(state_at, "voltage.limit.state?"):\n',
+                "        if False:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_waiting_turn_off_stops_a_raise_at_its_next_command"
+            "[{layout}-state-sent-bench_safe]"
+        ),
+        "assert STOPPED_AS[stop].format(v=5) in notice, notice",
     ),
     Mutant(
         "COMMIT_POINT",

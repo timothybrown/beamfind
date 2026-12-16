@@ -6,6 +6,7 @@ in Claude Code's prompt (the route a marked tool's call has)."""
 import asyncio
 import hashlib
 import json
+import re
 import threading
 from contextlib import asynccontextmanager
 from itertools import count
@@ -18,7 +19,7 @@ from beamfind.cli import render_status
 from beamfind.config import load_bench
 from beamfind.effects import Effect
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.workers import Priority
+from beamfind.workers import Priority, SequenceContext
 from tests import test_server as server
 from tests.conftest import FakeClock
 from tests.test_app_swap import write_bench
@@ -889,4 +890,336 @@ async def test_a_cap_left_after_the_rename_gives_a_step_that_moves_it(bench, cap
         assert not lowered.is_error, text(lowered)
         again = await raise_to(app, client, {capped: {"volts": 5.0}})
         assert not again.is_error, text(again)
+        assert cap(sim, capped) == (5.0, True)
+
+
+# The setpoint check is only where the follow writes a cap (fix round 2)
+
+
+@pytest.mark.parametrize("when", ["gate", "recheck"])
+@pytest.mark.parametrize("case", ["off-high", "off-unread", "tighter-unread"])
+async def test_a_raise_checks_the_setpoint_only_of_a_cap_it_would_install(
+    bench, capped, case, when
+):
+    """The follow leaves a cap that is switched off and keeps one tighter than the
+    old limit. The raise writes neither, so neither's setpoint, high or unread,
+    refuses it, whether at the gate or at the recheck (Sol's reproduction, and the
+    recheck as well)."""
+    async with bench() as (app, sim, _path, client):
+        original_cap = (2.0, case == "tighter-unread")
+        sim.panel_set_vlimit(capped, *original_cap)
+        setpoint = 5.5 if case == "off-high" else 1.0
+        sim.panel_set(capped, volts=setpoint)
+        intent = app.journal.intent
+        if case.endswith("unread") and when == "gate":
+            sim.garble_next("VOLTAGE?")
+        elif case.endswith("unread"):
+
+            def then_garble(*args, **kwargs):
+                op_id = intent(*args, **kwargs)
+                sim.garble_next("VOLTAGE?")
+                return op_id
+
+            app.journal.intent = then_garble
+        mark = len(sim.sent)
+        try:
+            raised = await raise_to(app, client, {capped: {"volts": 5.0}})
+        finally:
+            app.journal.intent = intent
+        assert not raised.is_error, text(raised)
+        assert app.drivers["supply"].ceilings(capped).volts == 5.0
+        assert cap_writes(sim, mark) == []
+        assert cap(sim, capped) == original_cap
+        assert sim.channels[capped].volts == setpoint
+
+
+# A waiting turn-off goes before the next optional command (fix round 2)
+
+
+async def stop_after_command(app, sim, session, stop_tool, entry, occurrence, write):
+    """Run ``write()``. Once the bench file is written, hold the sequence just after
+    the ``occurrence``-th command for catalog ``entry`` (a query's ends in "?")
+    until ``stop_tool``'s item is queued behind it. Return ``write``'s result, the
+    stop's, and how many commands the sim had received when it was held."""
+    loop = asyncio.get_running_loop()
+    held, queued = asyncio.Event(), threading.Event()
+    commit, queue = app.commit_bench, app.workers["supply"]._queue
+    put, send, query = queue.put, SequenceContext.send, SequenceContext.query
+    written: list = []
+    seen: list = []
+    marks: list = []
+
+    def commit_and_note(*args):
+        committed = commit(*args)
+        written.append(True)
+        return committed
+
+    def hold(key):
+        if not written or marks:
+            return
+        seen.append(key)
+        if seen.count(entry) == occurrence:
+            marks.append(len(sim.sent))
+            loop.call_soon_threadsafe(held.set)
+            assert queued.wait(server.WAIT_S), "the turn-off was never queued"
+
+    def send_then_hold(self, entry_id, *rest, **kwargs):
+        send(self, entry_id, *rest, **kwargs)
+        hold(entry_id)
+
+    def query_then_hold(self, entry_id, *rest, **kwargs):
+        reply = query(self, entry_id, *rest, **kwargs)
+        hold(f"{entry_id}?")
+        return reply
+
+    def put_and_signal(item, *args, **kwargs):
+        result = put(item, *args, **kwargs)
+        if item[0] is Priority.SAFE and item[2].label == stop_tool:
+            queued.set()
+        return result
+
+    app.commit_bench, queue.put = commit_and_note, put_and_signal
+    SequenceContext.send, SequenceContext.query = send_then_hold, query_then_hold
+    try:
+        async with connected(app, "legacy", session) as stopper:
+            writing = asyncio.create_task(write())
+            await asyncio.wait_for(held.wait(), server.WAIT_S)
+            stopped = await stopper.call_tool(stop_tool, {})
+            done = await writing
+    finally:
+        app.commit_bench, queue.put = commit, put
+        SequenceContext.send, SequenceContext.query = send, query
+    [mark] = marks
+    return done, stopped, mark
+
+
+def optional_before_off(sim, mark) -> list[str]:
+    """The setpoint and cap commands sent from ``mark`` until OUTPUT OFF."""
+    wire = [s.text for s in sim.sent[mark:]]
+    return [c for c in wire[: wire.index("OUTPUT OFF")] if c.startswith("VOLTAGE")]
+
+
+# Where the stop is queued, after the rename: the command just sent, and how many
+# such commands had been sent since. Each cap read reads the setpoint and the cap.
+CAP_STOPS = {
+    "value-sent": ("voltage.limit", 1),
+    "value-read": ("voltage.limit?", 2),
+    "state-sent": ("voltage.limit.state", 1),
+    "state-read": ("voltage.limit.state?", 2),
+    "setpoint-read": ("source.voltage?", 2),
+}
+# What the notice says each stop left the cap as, given the value written.
+STOPPED_AS = {
+    "value-sent": "VOLTAGE:LIMIT {v} was sent but not read back, so it holds its old"
+    " value or {v} V",
+    "value-read": "its value reads back {v} V but it wasn't switched on",
+    "state-sent": "its value reads back {v} V and it was switched on, but its state"
+    " wasn't read back",
+    "state-read": "it is installed at {v} V (read back), but its setpoint wasn't"
+    " read back",
+}
+
+
+@pytest.mark.parametrize("stop_tool", ["bench_safe", "supply_output_off"])
+@pytest.mark.parametrize("stop", ["reading", *CAP_STOPS])
+async def test_a_waiting_turn_off_stops_a_raise_at_its_next_command(
+    bench, capped, session, stop_tool, stop
+):
+    """A turn-off queued at any point of the raise's cap work once the file is
+    written goes before the next command: no more cap or setpoint command is sent
+    before OUTPUT OFF, and the result and the journal say what the cap was left
+    as, with a next step that doesn't assume a reading it lacks."""
+    entry = ("measure.voltage?", 1) if stop == "reading" else CAP_STOPS[stop]
+    async with bench() as (app, sim, _path, client):
+        panel_on(sim, "CH1")
+        raised, stopped, mark = await stop_after_command(
+            app,
+            sim,
+            session,
+            stop_tool,
+            *entry,
+            lambda: raise_to(app, client, {capped: {"volts": 5.0}}),
+        )
+        assert not stopped.is_error, text(stopped)
+        assert not sim.live()
+        assert optional_before_off(sim, mark) == []
+        assert not raised.is_error, text(raised)
+        data = raised.structured_content
+        op = raise_op(app)
+        assert (op["status"], op["outcome_detail"]["file"]) == ("done", "written")
+        assert set(op["outcome_detail"]["caps"].values()) == {"not read"}
+        assert data["caps"] == {}
+        followed = op["outcome_detail"]["followed"][capped]
+        notices = " ".join(data["notices"])
+        assert "a turn-off was waiting" in notices, notices
+        if stop == "reading":
+            assert (followed, cap(sim, capped)) == ("deferred", (3.6, True))
+            assert f"{capped}'s cap wasn't moved" in notices, notices
+            return
+        assert cap(sim, capped) == (5.0, True)  # what each notice allows
+        if stop == "setpoint-read":
+            assert followed == "moved", op
+            return
+        [notice] = [n for n in data["notices"] if n.startswith(f"{capped}'s cap")]
+        assert STOPPED_AS[stop].format(v=5) in notice, notice
+        if stop == "state-read":
+            assert followed == "moved", op
+        else:
+            assert followed == "stopped", op
+            assert "supply_status reads it" in notice, notice
+            assert not re.search(r"lower its limit to [\d.]+ V", notice), notice
+            assert app.drivers["supply"]._conditions[f"cap-skipped:{capped}"] == notice
+
+
+async def test_a_garbled_cap_read_back_stands_when_a_turn_off_waits(
+    bench, capped, session
+):
+    """The cap's value reads back garbled just as a turn-off is queued: the cap's
+    own refusal stands (it could not be confirmed), the setpoint read that would
+    follow it yields to the turn-off instead of hiding that refusal, and no more
+    cap or setpoint command goes before OUTPUT OFF."""
+    async with bench() as (app, sim, _path, client):
+        panel_on(sim, "CH1")
+        driver = app.drivers["supply"]
+        forget = driver._forget_cap_reading
+
+        def forget_then_garble(name):
+            sim.garble_next("VOLTAGE:LIMIT?")  # the write's own read-back
+            return forget(name)
+
+        driver._forget_cap_reading = forget_then_garble
+        try:
+            raised, stopped, mark = await stop_after_command(
+                app,
+                sim,
+                session,
+                "supply_output_off",
+                "voltage.limit?",
+                2,
+                lambda: raise_to(app, client, {capped: {"volts": 5.0}}),
+            )
+        finally:
+            driver._forget_cap_reading = forget
+        assert not stopped.is_error, text(stopped)
+        assert not sim.live()
+        assert optional_before_off(sim, mark) == []
+        assert raised.is_error
+        message = text(raised)
+        assert f"{capped}'s cap at 5 V could not be confirmed" in message, message
+        assert "couldn't be verified" in message, message
+        op = raise_op(app)
+        assert (op["status"], op["outcome_detail"]["file"]) == ("unknown", "written")
+        assert op["outcome_detail"]["followed"][capped] == "unconfirmed"
+        assert set(op["outcome_detail"]["caps"].values()) == {"not read"}
+
+
+# A next step names no target it can't stand behind (fix round 2)
+
+
+def garble_caps_after_the_rename(app, sim, capped, *, read_back: bool):
+    """Garble the follow's cap reading once the file is written, and with
+    ``read_back`` the read-back's too. Returns a function that undoes it."""
+    driver = app.drivers["supply"]
+    commit, read_caps = app.commit_bench, driver._read_caps
+
+    def commit_then_garble(*args):
+        written = commit(*args)
+        sim.garble_next("VOLTAGE:LIMIT?")
+        return written
+
+    def garble_then_read(ctx, channels):
+        if channels == [capped]:
+            sim.garble_next("VOLTAGE:LIMIT?")
+        return read_caps(ctx, channels)
+
+    app.commit_bench = commit_then_garble
+    if read_back:
+        driver._read_caps = garble_then_read
+
+    def undo():
+        app.commit_bench, driver._read_caps = commit, read_caps
+
+    return undo
+
+
+async def follow_the_step(app, client, capped, to: float) -> None:
+    lowered = await client.call_tool(LOWER, {"limits": {capped: {"volts": to}}})
+    assert not lowered.is_error, text(lowered)
+    again = await raise_to(app, client, {capped: {"volts": 5.0}})
+    assert not again.is_error, text(again)
+
+
+async def test_a_cap_unread_in_the_follow_gets_the_step_of_its_read_back(bench, capped):
+    """The follow can't read a 2 V cap, kept tighter than the old 3.6 V limit,
+    but the read-back reads it: the step names 2 V, from that reading, not the old
+    limit, and following it moves the cap (Sol's reproduction)."""
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set_vlimit(capped, 2.0, True)
+        sim.panel_set(capped, volts=1.0, amps=0.1)
+        undo = garble_caps_after_the_rename(app, sim, capped, read_back=False)
+        try:
+            first = await raise_to(app, client, {capped: {"volts": 5.0}})
+        finally:
+            undo()
+        assert not first.is_error, text(first)
+        data = first.structured_content
+        assert data["caps"][capped]["vlimit"] == 2.0
+        [notice] = [n for n in data["notices"] if "wasn't moved" in n]
+        step = re.search(r"lower its limit to ([\d.]+) V, then raise", notice)
+        assert step is not None and float(step[1]) == 2.0, notice
+        assert app.drivers["supply"]._conditions[f"cap-skipped:{capped}"] == notice
+        await follow_the_step(app, client, capped, float(step[1]))
+        assert cap(sim, capped) == (5.0, True), notice
+
+
+async def test_a_cap_never_read_after_the_rename_gets_no_invented_target(bench, capped):
+    """Neither the follow nor the read-back reads the cap: the step names no
+    voltage and points to supply_status. Lowering to what status reads (2 V here),
+    then raising, moves it."""
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set_vlimit(capped, 2.0, True)
+        sim.panel_set(capped, volts=1.0, amps=0.1)
+        undo = garble_caps_after_the_rename(app, sim, capped, read_back=True)
+        try:
+            first = await raise_to(app, client, {capped: {"volts": 5.0}})
+        finally:
+            undo()
+        notices = first.structured_content["notices"] if not first.is_error else []
+        message = " ".join(notices) or text(first)
+        [notice] = [n for n in notices if "wasn't moved" in n] or [message]
+        assert not re.search(r"lower its limit to [\d.]+ V", notice), notice
+        assert "3.6 V, then raise" not in notice, notice
+        assert "supply_status reads it" in notice, notice
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        assert cap(sim, capped) == (2.0, True)  # what status reads
+        await follow_the_step(app, client, capped, 2.0)
+        assert cap(sim, capped) == (5.0, True)
+
+
+async def test_a_kept_caps_step_lists_none_of_the_calls_checks(bench, capped):
+    """A 2 V cap is kept, tighter than the old 3.6 V limit. Its step names the
+    limit and the calls, and no partial list of their checks: here a current
+    setpoint above the 0.3 A limit makes the lower refuse, and that refusal says
+    what to do. Sol's version expects the lower to go through as it stands; it
+    can't without the lower no longer checking every setpoint against the limits
+    it writes, which this round doesn't weaken."""
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set_vlimit(capped, 2.0, True)
+        sim.panel_set(capped, volts=1.0, amps=0.4)
+        raised = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert not raised.is_error, text(raised)
+        [notice] = [n for n in raised.structured_content["notices"] if "was kept" in n]
+        assert "lower its limit to 2 V, then raise it again" in notice, notice
+        assert "each says what it needs first" in notice, notice
+        assert "setpoint" not in notice and " off" not in notice, notice
+        refused = await client.call_tool(LOWER, {"limits": {capped: {"volts": 2.0}}})
+        assert refused.is_error
+        assert "setpoint of 0.4 A exceeds the proposed 0.3 A limit" in text(refused)
+        assert "supply_configure" in text(refused)
+        configured = await client.call_tool(
+            "supply_configure", {"channels": {capped: {"amps": 0.3}}}
+        )
+        assert not configured.is_error, text(configured)
+        await follow_the_step(app, client, capped, 2.0)
         assert cap(sim, capped) == (5.0, True)
