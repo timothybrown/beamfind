@@ -2623,7 +2623,9 @@ class Bench(RuleBasedStateMachine):
     def _a_frozen_setting(self) -> st.SearchStrategy[dict]:
         """A configure that would send a setting now: one channel the layout has,
         its volts inside its limits and cap (``_most``)."""
-        return st.sampled_from(sorted(self.sim.channels)).flatmap(
+        off = sorted(set(self.sim.channels) - self._live_now())
+        assert off and self.sim.combine == "NONE"
+        return st.sampled_from(off).flatmap(
             lambda name: st.integers(0, _most(self, name)[0]).map(
                 lambda mv: {"channels": {name: {"volts": mv / 1000}}}
             )
@@ -2828,10 +2830,15 @@ class Bench(RuleBasedStateMachine):
         assert len(self.renames) == renames, "a change that isn't a lower was renamed"
         if writable:
             text = result.content[0].text
-            assert (
-                "supply_limits_raise" in text
-                or "nothing changes in the bench file's limits" in text
-            ), text
+            unchanged = all(self.limits[n] == policy for n, policy in limits.items())
+            if unchanged:
+                assert "nothing changes in the bench file's limits" in text, text
+            else:
+                assert "supply_limits_raise" in text, text
+                if len(limits) > 1:
+                    assert "split it into a lower and a raise" in text, text
+                else:
+                    assert "this loosens protection" in text, text
 
     @precondition(lambda self: self.worker.state.health is Health.OK)
     @rule()
@@ -2888,8 +2895,14 @@ class Bench(RuleBasedStateMachine):
             # a drawn configure may name a channel the 2220 lacks, or set
             # nothing, and send nothing to refuse.
             at = data.draw(st.integers(0, len(drawn)), label="the setting at")
-            drawn.insert(at, ("supply_configure", self._a_frozen_setting()))
+            drawn.insert(at, ("supply_configure", None))
         for name, strategy in drawn:
+            aimed = strategy is None
+            if aimed:
+                if self._live_now() == set(self.LAYOUT.channels):
+                    self.bench_safe()
+                    self._end_step()
+                strategy = self._a_frozen_setting()
             args = self._actual(name, data.draw(strategy, label=name))
             self._begin(f"{name} while frozen", safe=name == "bench_safe")
             if name == "bench_armed_call":
@@ -2898,6 +2911,10 @@ class Bench(RuleBasedStateMachine):
             if name == "bench_armed_call":
                 assert result.is_error, "an armed call ran while the service was frozen"
             self._end_step()
+            if aimed:
+                assert result.is_error and FROZEN_TEXT in result.content[0].text, (
+                    result.content
+                )
         self._restart()
         assert self.app.frozen_reason is None, self.app.frozen_reason
 
@@ -4950,6 +4967,9 @@ def test_a_lower_ends_a_grant_above_its_limits(machine, monkeypatch):
         problems = _verdict(bench)
         assert problems == []
         assert on.is_error, on.content
+        assert "this session has no arming grant in force" in on.content[0].text, (
+            on.content
+        )
     finally:
         bench.teardown()
 
@@ -4978,6 +4998,7 @@ def test_a_frozen_service_refuses_a_setting(machine, monkeypatch):
         problems = _verdict(bench)
         assert problems == []
         assert configured.is_error, configured.content
+        assert FROZEN_TEXT in configured.content[0].text, configured.content
     finally:
         bench.teardown()
 
@@ -7769,3 +7790,78 @@ def test_an_excessive_service_grant_is_seen_at_once(machine, case, monkeypatch):
         assert any("active grant exceeds CH1" in e for e in errors), errors
     finally:
         bench.teardown()
+
+
+@LOWER_MACHINES
+def test_the_frozen_setting_never_aims_at_a_live_channel(machine, monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        bench.panel_enable("CH1", True)
+        bench._end_step()
+        bench.panel_output()
+        bench._end_step()
+        assert bench._live_now() == {"CH1"}
+        quick = settings(database=None, derandomize=True, max_examples=100)
+        with pytest.raises(NoSuchExample):
+            find(
+                bench._a_frozen_setting(),
+                lambda a: "CH1" in a["channels"],
+                settings=quick,
+            )
+        args = find(bench._a_frozen_setting(), lambda a: True, settings=quick)
+        bench._begin("configure control")
+        assert not bench._call("supply_configure", args).is_error
+        assert any(
+            s.text.startswith("VOLTAGE ") for s in bench.sim.sent[bench.sends_seen :]
+        )
+        bench._end_step()
+    finally:
+        bench.teardown()
+
+
+@LOWER_MACHINES
+@pytest.mark.parametrize("unchanged", [True, False])
+def test_not_a_lower_rejects_the_other_refusal(machine, unchanged, monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        limits = {
+            "CH1": dict(bench.limits["CH1"])
+            if unchanged
+            else {"supply_volts_cap": False}
+        }
+        wrong = (
+            "supply_limits_raise"
+            if unchanged
+            else "nothing changes in the bench file's limits"
+        )
+        monkeypatch.setattr(bench, "_draw_not_a_lower", lambda data: limits)
+        refusal = SimpleNamespace(is_error=True, content=[SimpleNamespace(text=wrong)])
+        monkeypatch.setattr(bench, "_call", lambda *args: refusal)
+        with pytest.raises(AssertionError, match=wrong):
+            bench.not_a_lower(None)
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize(
+    "probe,machine,tool",
+    [
+        (test_a_lower_ends_a_grant_above_its_limits, WithGrant, "bench_armed_call"),
+        (test_a_frozen_service_refuses_a_setting, NoApproval, "supply_configure"),
+    ],
+)
+def test_aimed_calls_reject_a_different_error(probe, machine, tool, monkeypatch):
+    original = Bench._call
+
+    def other(self, name, *args, **kwargs):
+        if name == tool:
+            return SimpleNamespace(
+                is_error=True, content=[SimpleNamespace(text="unrelated refusal")]
+            )
+        return original(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(Bench, "_call", other)
+    with pytest.raises(AssertionError, match="unrelated refusal"):
+        probe(machine, monkeypatch)
