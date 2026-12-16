@@ -11,8 +11,8 @@ ones, called as the server calls it.
 import asyncio
 import dataclasses
 import json
+import os
 import stat
-import sys
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -1337,10 +1337,10 @@ async def mixed_bench(tmp_path):
 async def test_a_stalled_setup_mark_never_holds_up_a_turn_off(
     tmp_path, short_socket_path, monkeypatch, route
 ):
-    """The mark that a lease's setup was kept is saved with the leases on the
-    scope's worker. A disk that stalls that save holds up only the scope: a
-    supply's output_off, and bench_safe on a new connection, still turn CH1 off
-    meanwhile (Sol's re-review)."""
+    """The mark that a lease's setup was kept is saved to its own file on the
+    scope's worker. A disk that stalls that save (here its rename) holds up only
+    the scope: a supply's output_off, and bench_safe on a new connection, still
+    turn CH1 off meanwhile (Sol's re-review)."""
     import test_connection as conn
     from hello_fixture import hello_line
 
@@ -1352,22 +1352,21 @@ async def test_a_stalled_setup_mark_never_holds_up_a_turn_off(
     ):
         entered, resume = threading.Event(), threading.Event()
         scope_thread = app.workers["scope"]._thread
-        real_fsync = leases.os.fsync
+        real_replace = leases.os.replace
 
-        def fsync(fd):
-            # The leases' own syncs only (os is one module: the setup store's
-            # syncs come here too), on the scope's worker.
-            in_leases = sys._getframe(1).f_code.co_filename == leases.__file__
+        def replace(src, dst):
+            # The marks file's rename only (os is one module: the setup store's
+            # renames come here too), on the scope's worker.
             if (
-                in_leases
+                os.path.basename(dst) == leases.SETUP_MARKS_FILE
                 and threading.current_thread() is scope_thread
                 and not entered.is_set()
             ):
                 entered.set()
                 assert resume.wait(8), "the test didn't release the stalled save"
-            real_fsync(fd)
+            real_replace(src, dst)
 
-        monkeypatch.setattr(leases.os, "fsync", fsync)
+        monkeypatch.setattr(leases.os, "replace", replace)
 
         async def off():
             if route == "supply_output_off":
