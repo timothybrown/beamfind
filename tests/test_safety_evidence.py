@@ -410,3 +410,21 @@ def test_paired_individual_stop(b):
     b.bench_safe()
     b._end_step()
     assert not b._live_now()
+
+
+def test_deferred_notice_must_be_observed_at_shutdown():
+    s = t._waiting()
+    notice = t._waiting_notice()["notices"][0]
+    s.oracle.deferred["CH1"] = notice
+    s.step.restarted = True
+    s.step.startup = o.Boundary(next(s.order), len(s.transitions))
+    t.fails(t.check_limits(s, end=t._waiting_notice()), "lost its notice at shutdown")
+
+
+@pytest.mark.parametrize("wire", ["MEASURE:VOLTAGE? CH1", "MEASURE:VOLTAGE? ALL"])
+def test_an_unanswered_measurement_replaces_the_old_one(b, wire):
+    b.bench_safe()
+    assert "CH1" in b._read_off()
+    # A query ignored before execution has a send but no queued reply.
+    b.stop_sends.append(t.Sent(next(b.order), wire, "CH1", remote=True))
+    assert "CH1" not in b._read_off()

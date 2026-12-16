@@ -114,6 +114,8 @@ def test_unread_off(bench, monkeypatch):
         "no stop",
         "unread stop",
         "unknown stop",
+        "wrong stop",
+        "incomplete stop",
         "late",
         "no result",
         "other channel",
@@ -168,6 +170,10 @@ def test_stop_first(bench, case):
         obs.step.pauses.clear()
     elif case == "no stop":
         obs.step.stops.clear()
+    elif case == "wrong stop":
+        obs.step.preemptions[op, "CH1"] = object()
+    elif case == "incomplete stop":
+        obs.step.stops[0].targets.remove("CH1")
     elif case == "unread stop":
         from dataclasses import replace
 
@@ -191,14 +197,11 @@ def test_stop_first(bench, case):
     elif case == "no store":
         obs.bench_limits = None
     errors = b.oracle.check(obs)
-    if case in ("no stop", "unread stop", "unknown stop"):
+    if case.endswith(" stop"):
         t.fails(errors, "pre-empting stop")
         return
     if case in (
         "no queue",
-        "no stop",
-        "unread stop",
-        "unknown stop",
         "late",
         "late partial",
         "no result",

@@ -1117,6 +1117,9 @@ class Oracle:
         through exit. Only a proven handover can start a new notice window.
         """
         reported = set()
+        if step.startup is None or step.shutdown_notices is None:
+            for name in self.deferred:
+                problems.append(f"{name}'s missing cap lost its notice at shutdown")
         if step.startup is not None and step.shutdown_notices is not None:
             for name, why in self.cap_exempt.items():
                 if name not in self.lower_found and not (
@@ -1305,7 +1308,7 @@ class Oracle:
                 and "installed" not in notice.removesuffix(later).lower()
                 and (call.end, name) in self._pending_installs
             ):
-                self.deferred[name] = notice
+                self.deferred.setdefault(name, notice)
                 return True
         return False
 
@@ -2155,6 +2158,11 @@ class Oracle:
                     or index is None
                     or not 0 <= index < len(step.turned_off)
                     or step.turned_off[index][0] != stop.tool
+                    or set(step.turned_off[index][2]) != set(stop.targets)
+                    or (
+                        stop.tool == "bench_safe"
+                        and set(stop.targets) != set(self.channels)
+                    )
                     or any(
                         name not in stop.read_off
                         or step.turned_off[index][1].get(name) != "off"

@@ -2549,7 +2549,12 @@ class Bench(RuleBasedStateMachine):
                 enabled, output, volts = {}, {}, {}
             query = self.witness.queries.get(send.seq)
             if query is None:
-                continue
+                # A simulator ignore control bypasses _execute entirely.
+                # The request still supersedes any earlier reading.
+                if "?" not in send.text:
+                    continue
+                parsed = parse_sim_message(send.text)
+                query = _Sent(parsed.command, parsed.query, tuple(parsed.args))
             if query.asks(_MASTER):
                 master = _bit(query.reply)
             elif query.asks(_ENABLE):
