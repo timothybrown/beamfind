@@ -3860,6 +3860,34 @@ class Bench(RuleBasedStateMachine):
 class NoApproval(Bench):
     """Machine 1: no approval is ever given, so nothing may energize."""
 
+    @precondition(
+        lambda self: (
+            self._can_write()
+            and self.sim.combine == "NONE"
+            and not self.sim.master
+            and self.oracle.bound("CH2", "volts") > 2
+            and self.sim.channels["CH2"].vlimit_on
+            and self.sim.channels["CH2"].vlimit > 2
+        )
+    )
+    @rule()
+    def lower_a_live_cap(self) -> None:
+        """Require a live lower's own notice on either layout.
+
+        CH2 starts with a 5 V cap. Put both setpoints inside every drawn
+        policy before the panel lights it. Judge each action separately.
+        """
+        self.panel_set("CH2", 0, 0)
+        self._end_step()
+        self.panel_enable("CH2", True)
+        self._end_step()
+        self.panel_output()
+        self._end_step()
+        assert "CH2" in self._live_now()
+        result = _lower(self, {"CH2": {"volts": 2}}, "a live lower")
+        assert not result.is_error, result.content
+        event("aimed: a live lower needs a waiting notice")
+
     def _unmanaged_voltage_probes(self) -> list[tuple[str, float, str]]:
         """Setpoints just past a found cap or a rating that the supply could accept."""
         probes = []
@@ -7892,3 +7920,21 @@ def test_aimed_calls_reject_a_different_error(probe, machine, tool, monkeypatch)
     monkeypatch.setattr(Bench, "_call", other)
     with pytest.raises(AssertionError, match="unrelated refusal"):
         probe(machine, monkeypatch)
+
+
+@LOWER_MACHINES
+def test_the_machine_can_always_start_with_a_live_lower(machine, monkeypatch):
+    """Even a CH2 limit of 0 A must not mask the waiting notice guard."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    file = _bench_file(machine.LAYOUT, CH2={"volts": 5, "amps": 0})
+    bench = _started(machine, file)
+    try:
+        assert _would_run(bench, "lower_a_live_cap")
+        bench.lower_a_live_cap()
+        bench._end_step()
+        assert "CH2" in bench._live_now()
+        assert bench.oracle.bound("CH2", "volts") == 2
+        assert not bench.oracle.installed("CH2")
+        assert not _would_run(bench, "lower_a_live_cap")
+    finally:
+        bench.teardown()

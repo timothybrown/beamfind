@@ -264,8 +264,10 @@ _FILE_FIRST = (
     (
         _LIMITS_TOOLS,
         "                except RenamedButUnfinished:\n",
-        "                except RenamedButUnfinished:\n"
-        '                    ctx.record_change("limits_lower", detail, op_id)\n',
+        (
+            "                except RenamedButUnfinished:\n"
+            '                    ctx.record_change("limits_lower", detail, op_id)\n'
+        ),
     ),
     (
         "src/beamfind/workers.py",
