@@ -434,12 +434,12 @@ def parse_events(reply: str) -> list[tuple[int, str]] | None:
             return None
 
 
-# The form of each preamble field the conversion needs (to_waveform), whatever
+# The form of each preamble field the transfer or conversion needs, whatever
 # its value: a word, a quoted string, a whole number or an NR3 number (a
 # sentinel included).
 _PREAMBLE_WORDS = ("ENCDG", "BN_FMT", "BYT_OR", "PT_FMT", "COMPOSITION")
 _PREAMBLE_QUOTED = ("XUNIT", "YUNIT")
-_PREAMBLE_WHOLE = ("BYT_NR", "NR_PT", "PT_OFF")
+_PREAMBLE_WHOLE = ("BYT_NR", "NR_PT", "PT_OFF", "RECORDLENGTH")
 _PREAMBLE_NUMBERS = ("XINCR", "XZERO", "YMULT", "YOFF", "YZERO")
 _PREAMBLE_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _QUOTED = re.compile(r'"(?:[^"]|"")*"')
@@ -459,7 +459,7 @@ def calibration(preamble: Mapping[str, str]) -> dict[str, float]:
 
 
 def malformed_fields(preamble: Mapping[str, str]) -> list[str]:
-    """The preamble fields the conversion needs that aren't in their form: a
+    """The required preamble fields that aren't in their form: a
     reply the driver can't parse, as against a field in its form whose value the
     conversion then refuses."""
     bad = []
@@ -1230,7 +1230,7 @@ class TekMSO2000Family(ScopeDriver):
                 command="WFMOutpre:RECOrdlength?",
             )
         self._still_on(ctx, ch, n, "its filter frequency was read")
-        filter_hz = _positive(_number(ctx.query("wfm.filter")))
+        filter_hz = _positive(_setting_number(ctx.query("wfm.filter")))
         # 5. The whole record, inside the busy marker, SELect the last thing first.
         ctx.send("data.stop", {"point": record})
         estimate = TRANSFER_START_S + record * width / TRANSFER_BPS
@@ -1283,6 +1283,26 @@ class TekMSO2000Family(ScopeDriver):
                 unit=unit,
                 command="WAVFrm?",
             )
+        # NR_PT also follows DATa:STOP. A short record-length reply can
+        # truncate both together. Check the record described by WAVFrm?
+        # itself (Prog 2-352, bench 2026-12-13).
+        if _count(preamble["RECORDLENGTH"]) != record:
+            raise ToolError(
+                f"{ch}'s transfer has RECORDLENGTH {preamble['RECORDLENGTH']!r}"
+                f" after the record length read {record}. Can't confirm a whole record.",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        if _upper(preamble["COMPOSITION"]) != composition:
+            raise ToolError(
+                f"{ch}'s transfer has COMPOSITION {preamble['COMPOSITION']!r}"
+                f" after the scope confirmed {composition}. Nothing was kept.",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        # Filter frequency is optional metadata, independent of the codes.
+        if _setting_number(preamble["FILTERFREQ"]) != filter_hz:
+            filter_hz = None
         return RawWaveform(ch, preamble, codes, width, filter_hz)
 
     def _refuse_ascii(

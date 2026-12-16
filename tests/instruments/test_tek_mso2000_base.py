@@ -605,8 +605,49 @@ def with_field(name: str, value: bytes):
 
 
 @pytest.mark.parametrize(
+    "wire,change,field",
+    [
+        # A short length also shortens DATa:STOP. The block agrees with NR_PT
+        # and the first reply but the transfer isn't the whole record.
+        ("WFMOutpre:RECOrdlength?", lambda _: b"100000\n", "RECORDLENGTH"),
+        ("WAVFrm?", with_field("COMPOSITION", b"SINGULAR_YT"), "COMPOSITION"),
+    ],
+)
+async def test_transfer_must_agree_with_its_readbacks(tmp_path, wire, change, field):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.rewrite = lambda text: change if text == wire else None
+        with pytest.raises(ToolError, match=field):
+            await r.call("waveform_read", "CH1", width=1)
+        assert "WAVFrm?" in r.sent
+        assert r.health is Health.OK
+
+
+@pytest.mark.parametrize(
+    "wire,change",
+    [
+        ("WFMOutpre:FILTERFreq?", lambda _: b"20000000\n"),
+        ("WFMOutpre:FILTERFreq?", lambda _: b"200000000.000000001\n"),
+        ("WAVFrm?", with_field("FILTERFREQ", b"200000000.000000001")),
+    ],
+)
+async def test_conflicting_filter_readings_leave_the_codes_intact(
+    tmp_path, wire, change
+):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        r.tap.rewrite = lambda text: change if text == wire else None
+        raw = await r.call("waveform_read", "CH1", width=1)
+        assert raw.filter_hz is None
+        assert len(raw.codes) == 125_000
+
+
+@pytest.mark.parametrize(
     "malform",
     [
+        with_field("RECORDLENGTH", b"garbled"),
         with_field("ENCDG", b"BIN\x85"),
         with_field("NR_PT", b"9" * 5000),
         with_field("XUNIT", b'"s"\xa0'),
@@ -623,6 +664,7 @@ def with_field(name: str, value: bytes):
         with_field("COMPOSITION", b'"COMPOSITE_YT"'),
     ],
     ids=[
+        "record-length",
         "encoding-byte",
         "overlong-count",
         "unit-byte",
