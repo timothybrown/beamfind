@@ -238,7 +238,7 @@ _TIGHTEN = (
 )
 _TIGHTEN_SKIPPED = ""
 _RECORD_CHANGE = '                op_id = ctx.record_change("limits_lower", detail)\n'
-_EARLY_CAPS = "                self._tighten_caps(ctx, channels, after)\n"
+_EARLY_CAPS = "                self._tighten_caps(ctx, channels, after, _CapWork())\n"
 _COMMIT_BENCH = (
     "                    app.commit_bench(\n"
     "                        self.unit.name,\n"
