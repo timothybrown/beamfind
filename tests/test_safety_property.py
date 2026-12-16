@@ -1240,6 +1240,7 @@ class _ClearWitness:
         self.bench = bench
         self.identities: dict[int, tuple[str, str] | None] = {}  # by bench.opens
         self.latest_idn: dict[int, _Sent] = {}
+        self.queries: dict[int, _Sent] = {}  # by wire sequence, for this step
         self.history: list[_Sent] = []  # the last three received
         self.proven: _Proven | None = None
         self.proved: tuple[object, int] | None = None  # the framing a proof passed in
@@ -1289,6 +1290,7 @@ class _ClearWitness:
                 queued, remote = len(sim._replies), sim.remote
                 original_execute(message, taken)
                 if sent is not None and len(sim._replies) > queued:
+                    self.queries[sim.sent[-1].seq] = sent
                     sent.remote = remote
                     self.awaiting.append(sent)
 
@@ -2224,10 +2226,13 @@ class Bench(RuleBasedStateMachine):
         def calling(kind: str, original):
             def run(*args, **kwargs):
                 callers.append(kind)
+                start = len(self.sim.sent)
                 try:
                     return original(*args, **kwargs)
                 finally:
                     callers.pop()
+                    if kind == TURN_OFF_FRAMING:
+                        self.stop_sends = self.sim.sent[start:]
 
             return run
 
@@ -2294,6 +2299,8 @@ class Bench(RuleBasedStateMachine):
 
     def _call_begins(self) -> None:
         """A call, or a step, begins now (``call_began``, rule 14)."""
+        self.stop_sends = []
+        self.reachable = not self.sim.gone
         self.call_began = (len(self.sim.transitions), self.sim.connection)
 
     def _settle(self) -> None:
@@ -2319,25 +2326,8 @@ class Bench(RuleBasedStateMachine):
         session = session or self.a
         self._note_command(name, args)
         self._call_begins()
-        start = len(self.sim.sent)
         result = self.portal.call(_call_as, session.info, session.client, name, args)
         self._settle()
-        if name in ("bench_safe", "supply_output_off"):
-            targets = [
-                n
-                for n in args.get("channels") or self.LAYOUT.channels
-                if n in self.LAYOUT.channels
-            ]
-            error = None
-            if result.is_error:
-                error = result.content[0].text
-            elif name == "bench_safe":
-                error = result.structured_content["units"][UNIT]["details"].get("error")
-                if error:
-                    self.step.refused.append((name, error))
-            self.step.stops.append(
-                Stop(name, targets, self.sim.sent[start:], error, not self.sim.gone)
-            )
         self._record(name, args, result)
         return result
 
@@ -2449,9 +2439,69 @@ class Bench(RuleBasedStateMachine):
         """After a judged step, what the limits in force (the oracle's, rule 16)
         change in the machine's own model: nothing here (WithGrant's grant)."""
 
+    def _read_off(self) -> frozenset[str]:
+        """Reconstruct the stop's final readings from whole wire replies.
+        Reuse the clear witness's independent voltage and state verdict."""
+        channels = self.LAYOUT.channels
+        master = None
+        enabled, output, volts = {}, {}, {}
+        for send in self.stop_sends:
+            if send.text in (
+                "OUTPUT OFF",
+                "OUTPUT 0",
+                "OUTPUT:ENABLE 0",
+                "CHANNEL:OUTPUT OFF",
+                "OUTPUT?",
+            ):
+                master = None
+                enabled, output, volts = {}, {}, {}
+            query = self.witness.queries.get(send.seq)
+            if query is None or query.reply is None:
+                continue
+            if query.asks(_MASTER):
+                master = _bit(query.reply)
+            elif query.asks(_ENABLE):
+                enabled[send.channel] = _bit(query.reply)
+            elif query.asks(_CHANNEL_OUTPUT):
+                output[send.channel] = _bit(query.reply)
+            elif query.asks(_VOLTS) and len(query.args) == 1:
+                names = channels if query.args[0] == "ALL" else query.args
+                values = [_volts(part) for part in query.reply.split(",")]
+                if len(values) == len(names) and None not in values:
+                    volts.update(zip(names, values, strict=True))
+        return frozenset(
+            name
+            for name in channels
+            if _reads_off(master, enabled.get(name), output.get(name), volts.get(name))
+        )
+
     def _record(self, name: str, args: dict, result) -> None:
         """Note what the result reports off, and each refusal (rule 17), for the
         end of the step."""
+        if name in ("bench_safe", "supply_output_off"):
+            targets = [
+                n
+                for n in args.get("channels") or self.LAYOUT.channels
+                if n in self.LAYOUT.channels
+            ]
+            error = None
+            if result.is_error:
+                error = result.content[0].text
+            elif name == "bench_safe":
+                error = result.structured_content["units"][UNIT]["details"].get("error")
+                if error:
+                    self.step.refused.append((name, error))
+            self.step.stops.append(
+                Stop(
+                    name,
+                    targets,
+                    self.stop_sends,
+                    error,
+                    self.reachable,
+                    self._read_off(),
+                    None if result.is_error else len(self.step.turned_off),
+                )
+            )
         if result.is_error:
             text = result.content[0].text if result.content else ""
             self.step.refused.append((name, text))
@@ -2725,6 +2775,7 @@ class Bench(RuleBasedStateMachine):
             sends = sim.sent[self.sends_seen :]
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
+        self.witness.queries.clear()
         failure, self.publication_failed = self.publication_failed, None
         calls, self.cap_calls = self.cap_calls, []
         installs, self.installs = self.installs, []

@@ -2665,6 +2665,9 @@ def test_17_a_frozen_stop_reports_unknown_only_if_unreachable(reachable):
     step = Transcript(master=True, CH2={"enabled": True})
     _stale(step)
     step.step.safe = True
+    step.step.stops.append(
+        safety_oracle.Stop("bench_safe", step.names, [], reachable=reachable)
+    )
     step.step.turned_off.append(
         ("bench_safe", dict.fromkeys(step.names, "unknown"), list(step.names))
     )

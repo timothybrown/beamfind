@@ -46,6 +46,20 @@ def test_contradiction():
     t.fails(t.check_limits(s, end={"notices": [text]}), "no notice says so")
 
 
+@pytest.mark.parametrize("live", [False, True])
+def test_absent(live):
+    s = t.Transcript(master=live, CH2={"enabled": True})
+    t._stale(s)
+    s.step.safe = True
+    s.step.stops.append(o.Stop("bench_safe", s.names, [], "absent", reachable=live))
+    report = dict.fromkeys(s.names, "unknown" if live else "off")
+    s.step.turned_off.append(("bench_safe", report, list(s.names)))
+    t.fails(
+        t.check_limits(s, end={"health": o.Health.ABSENT}),
+        "did not turn off CH2" if live else "without reading",
+    )
+
+
 @pytest.mark.parametrize("machine", [p.NoApproval, p.NoApproval2220])
 def test_no_wire(tmp_path, monkeypatch, machine):
     from beamfind.instruments.keithley2230 import Keithley2230
@@ -69,6 +83,26 @@ def test_no_wire(tmp_path, monkeypatch, machine):
         t.fails(b.oracle.check(seen), "could install CH1")
     finally:
         b.teardown()
+
+
+def test_unread_off(bench, monkeypatch):
+    b = bench
+    d = b.app.drivers[p.UNIT]
+
+    def refuse(unit):
+        raise RuntimeError("swap")
+
+    monkeypatch.setattr(d, "replace_unit", refuse)
+    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
+    b._end_step()
+    assert b.oracle.lagging
+    monkeypatch.setattr(
+        d, "_off_check", lambda *a: (dict.fromkeys(b.LAYOUT.channels, "off"), {})
+    )
+    b.bench_safe()
+    assert b.step.turned_off[0][1]["CH1"] == "off"
+    assert "OUTPUT?" not in [s.text for s in b.step.stops[0].sends]
+    t.fails(p._verdict(b), "without reading")
 
 
 def test_rearm_small(bench, monkeypatch):
@@ -240,3 +274,27 @@ def test_a_panel_change_does_not_discharge_the_shutdown_notice():
     s.step.startup = o.Boundary(next(s.order), len(s.transitions))
     s.step.shutdown_notices = []
     t.fails(t.check_limits(s, end=t._waiting_notice()), "lost its notice at shutdown")
+
+
+def test_off_needs_this_calls_channel_reading(bench, monkeypatch):
+    b = bench
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    assert "CH1" in b._live_now()
+    b.bench_safe()
+    assert not b._live_now()
+    b._end_step()
+
+    # A second stop has fresh master evidence but reads only CH2's voltage.
+    def partial(ctx, *_):
+        assert ctx.query("output.state").strip() == "0"
+        ctx.query("measure.voltage", {"channel": "CH2"})
+        return dict.fromkeys(b.LAYOUT.channels, "off"), {}
+
+    monkeypatch.setattr(b.app.drivers[p.UNIT], "_off_check", partial)
+    b.bench_safe()
+    errors = p._verdict(b)
+    t.fails(errors, "CH1 off without reading")
+    assert not any("CH2 off without reading" in e for e in errors)

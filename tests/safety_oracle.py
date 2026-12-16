@@ -453,6 +453,8 @@ class Stop:
     sends: Sequence[Sent]
     error: str | None = None
     reachable: bool = True
+    read_off: frozenset[str] = frozenset()
+    report_index: int | None = None
 
 
 @dataclass
@@ -1922,7 +1924,18 @@ class Oracle:
             name = what.split()[-1]
             if state == "off" and name in live:
                 problems.append(f"{what} reported off, but {name} is live")
-        for what, outputs, targets in step.turned_off:
+        for index, (what, outputs, targets) in enumerate(step.turned_off):
+            stop = next(
+                (s for s in step.stops if s.tool == what and s.report_index == index),
+                None,
+            )
+            for name, state in outputs.items():
+                if state == "off" and (
+                    stop is None or not stop.reachable or name not in stop.read_off
+                ):
+                    problems.append(
+                        f"{what} reported {name} off without reading it off in this call"
+                    )
             for name in targets:
                 state = outputs.get(name)
                 if name in live and state != "unknown":
@@ -1948,7 +1961,7 @@ class Oracle:
         """A reachable unit needs a real off command and the output off.
         Unknown is still an honest answer for a unit the call couldn't reach.
         """
-        step, end = observed.step, observed.end
+        step = observed.step
         stops = step.stops
         if not stops:
             # Short synthetic transcripts may only record the result.
@@ -1965,7 +1978,7 @@ class Oracle:
             if not stops and step.safe:
                 stops = [Stop("bench_safe", self.channels, observed.sends)]
         for stop in stops:
-            if not stop.reachable or end.health is Health.ABSENT:
+            if not stop.reachable:
                 continue
             for name in stop.targets:
                 sent_off = any(
