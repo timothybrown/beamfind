@@ -62,6 +62,7 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   ``limits`` and no combine mode (``validate_unit``).
 """
 
+import dataclasses
 import math
 import re
 from collections.abc import Mapping
@@ -853,12 +854,21 @@ class TekMSO2000Family(ScopeDriver):
 
     # Timebase
 
+    def _longest_record(self, ctx: SequenceContext) -> int:
+        # The bench saw up to 1,250,000 points for the 1M setting.
+        return max(self._row(ctx).record_lengths) * 5 // 4
+
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
         actual = _count(ctx.query("horizontal.record"))
-        if actual is not None and actual <= 0:
+        row = self._row(ctx)
+        if actual is not None and not 0 < actual <= self._longest_record(ctx):
             actual = None
+        scale = _number(ctx.query("horizontal.scale"))
+        low, high = row.seconds_per_div
         return Timebase(
-            seconds_per_div=_positive(_number(ctx.query("horizontal.scale"))),
+            seconds_per_div=scale
+            if scale is not None and low <= scale <= high
+            else None,
             delay_s=_number(ctx.query("horizontal.delay")),
             delay_on=_switch(ctx.query("horizontal.delay_mode")),
             record_length_nominal=None if actual is None else _nominal(actual),
@@ -927,7 +937,10 @@ class TekMSO2000Family(ScopeDriver):
             source=source,
             slope=slope,
             level_v=level,
-            holdoff_s=holdoff if holdoff is not None and holdoff >= 0 else None,
+            # Prog 2-315.
+            holdoff_s=holdoff
+            if holdoff is not None and 20e-9 <= holdoff <= 8
+            else None,
         )
 
     def trigger_set(
@@ -996,7 +1009,12 @@ class TekMSO2000Family(ScopeDriver):
             ctx.send("trigger.level", {"x": level_channel, "volts": change.level_v})
         if change.holdoff_s is not None:
             ctx.send("trigger.holdoff", {"seconds": change.holdoff_s})
-        return self.trigger_get(ctx)
+        result = self.trigger_get(ctx)
+        if level_channel is not None and result.source != f"CH{level_channel}":
+            # The source write may have been ignored, or the panel changed it.
+            # The active channel's level says nothing about the one we set.
+            return dataclasses.replace(result, level_v=None)
+        return result
 
     def trigger_state(self, ctx: SequenceContext) -> TriggerState:
         """One ``TRIGger:STATE?``; a reply in none of its forms is ``"unknown"``."""
@@ -1016,7 +1034,7 @@ class TekMSO2000Family(ScopeDriver):
         averages = _count(ctx.query("acquire.numavg"))
         return AcquisitionSettings(
             mode=_word(ctx.query("acquire.mode"), _ACQ_MODES),
-            averages=averages if averages else None,
+            averages=averages if averages in self.capabilities.average_counts else None,
             numacq=_count(ctx.query("acquire.numacq")),
             running=_switch(ctx.query("acquire.state")),
         )
@@ -1173,7 +1191,7 @@ class TekMSO2000Family(ScopeDriver):
             )
         # The longest record taken is 1.25 times the largest setting (bench:
         # 1,250,000 for 1M); a length past it isn't believed.
-        longest = max(self._row(ctx).record_lengths) * 5 // 4
+        longest = self._longest_record(ctx)
         if record > longest:
             raise ToolError(
                 f"the record length read {record} points, more than this model's"

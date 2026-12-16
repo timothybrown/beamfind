@@ -1549,3 +1549,36 @@ async def test_probe_refusal_names_the_detected_probe(tmp_path):
         r.sim.channels["CH1"].probe_type = "TPP0101"
         with pytest.raises(ToolError, match="TPP0101"):
             await r.call("channel_set", "CH1", ChannelChange(probe_ratio=10))
+
+
+async def test_trigger_level_readback_belongs_to_the_target_channel(tmp_path):
+    async with rig(tmp_path) as r:
+        r.sim.trigger_source = "CH1"
+        r.sim.channels["CH1"].trigger_level = 0.5
+        r.tap.drop = lambda wire: wire.startswith("TRIGger:A:EDGE:SOUrce ")
+        result = await r.call(
+            "trigger_set", TriggerChange(type="edge", source="CH2", level_v=1)
+        )
+        assert result.source == "CH1"
+        assert result.level_v is None
+        assert (await r.call("trigger_get")).level_v == 0.5
+
+
+@pytest.mark.parametrize(
+    "wire,bad,hook,field",
+    [
+        ("ACQuire:NUMAVg?", b"3", "acquisition_get", "averages"),
+        ("TRIGger:A:HOLDoff:TIMe?", b"0", "trigger_get", "holdoff_s"),
+        ("HORizontal:SCAle?", b"101", "timebase_get", "seconds_per_div"),
+        (
+            "HORizontal:RECOrdlength?",
+            b"1250001",
+            "timebase_get",
+            "record_length_nominal",
+        ),
+    ],
+)
+async def test_impossible_setting_is_not_a_readback(tmp_path, wire, bad, hook, field):
+    async with rig(tmp_path) as r:
+        r.tap.rewrite = lambda text: (lambda _: bad + b"\n") if text == wire else None
+        assert getattr(await r.call(hook), field) is None
