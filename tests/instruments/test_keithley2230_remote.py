@@ -239,12 +239,12 @@ async def test_lost_reply_while_held_then_menu_is_seen_by_bench_safe(make_rig):
     assert rig.state.remote == "held"
     rig.sim.press_menu()
     report = await rig.bench_safe()
-    await idle(rig)  # bench_safe answers before the worker records the takeover.
-    assert len(rig.takeovers) == 1
     assert report.outputs["CH1"] == "off"
     assert rig.sim.live() == set()
     assert (rig.sim.remote, rig.state.remote) == (False, "local")
     assert rig.state.health is Health.OK
+    await idle(rig)  # bench_safe answers before the worker records the takeover.
+    assert len(rig.takeovers) == 1
 
 
 async def test_recovery_under_a_hold_returns_to_local(make_rig):
