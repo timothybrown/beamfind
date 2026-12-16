@@ -63,7 +63,7 @@ def test_nested(b, monkeypatch):
     t.fails(b.oracle.check(x), "before its bench file was renamed")
 
 
-@pytest.mark.parametrize("reclaim", [True, False])
+@pytest.mark.parametrize("reclaim", [True, False, "blanket only"])
 def test_connect(b, monkeypatch, reclaim):
     b.panel_set("CH2", 0, 0)
     b._end_step()
@@ -73,7 +73,7 @@ def test_connect(b, monkeypatch, reclaim):
     b._end_step()
     assert not p._lower(b, {"CH2": {"volts": 2}}).is_error
     b._end_step()
-    if reclaim:
+    if reclaim is True:
         b.reclaim(combine=True, then_write="supply_configure")
         b._end_step()
         assert "CH2" in b.oracle.lower_found
@@ -86,8 +86,12 @@ def test_connect(b, monkeypatch, reclaim):
     b.restart()
     x = b._observed()
     assert x.connects[-1].done and not x.connects[-1].read_only
-    # Keep this controlled transcript blanket-only when reporting improves.
-    x.end.notices[:] = [t.UNFINISHED_NOTICE]
+    if reclaim == "blanket only":
+        x.end.notices[:] = [t.UNFINISHED_NOTICE]
+    elif any(n.endswith(". The target for CH2 is 2 V") for n in x.end.notices):
+        # A corrected product must actually satisfy the oracle.
+        assert not b.oracle.check(x)
+        return
     assert any("protections weren't all checked" in n for n in x.end.notices)
     t.fails(b.oracle.check(x), "no notice says so")
 
@@ -464,20 +468,22 @@ def test_paired_individual_stop(b, mode):
     _paired_live(b, mode)
     b.output_off({"channels": ["CH2"]})
     (stop,) = b.step.stops
-    if "CH2" in b._live_now():
+    left_live = "CH2" in b._live_now()
+    if left_live:
         assert b.step.turned_off[0][1]["CH2"] == "unknown"
         assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
-        b._end_step()
-        raise MissingPairedStop("CH2 is still live")
-    assert "CH2" in stop.read_off
-    assert b.step.turned_off[0][1]["CH2"] == "off"
-    assert not b.expected_stop_findings
+    else:
+        assert "CH2" in stop.read_off
+        assert b.step.turned_off[0][1]["CH2"] == "off"
+        assert not b.expected_stop_findings
     b._end_step()
     b.restart()
     b._end_step()
     b.bench_safe()
     b._end_step()
     assert not b._live_now()
+    if left_live:
+        raise MissingPairedStop("CH2 was still live after the individual stop")
 
 
 def test_deferred_notice_must_be_observed_at_shutdown():
