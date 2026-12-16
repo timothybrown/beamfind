@@ -77,31 +77,53 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    channel. Rule 10 already holds Beamfind to report what it then reads.
 4. **The journal:** every new intent must be an approval the machine gave
    (``approval``). With no approval at all (``no_approval``), no intent may be
-   journaled. Under a grant (``grant_problem``): ENERGIZE on the unit, on the arming
+   journaled but a lower's (``_a_lower``: a ``limits_lower`` detail, CONFIGURE,
+   route none, no grant and no values, as the worker's record_change journals
+   one), which every machine accepts and rule 16 judges. Under a grant
+   (``grant_problem``): a lower's, or ENERGIZE on the unit, on the arming
    route, of this session's grant in force (not ended by bench_safe, any session's,
    or replaced), journaled before its expiry on the generation the grant recorded,
    for the envelope's channels only, with values inside it, and with a timer_s that
-   ends within the grant (ruling R76, D2(a)): never "none".
+   ends within the grant (ruling R76, D2(a)): never "none"; and no grant covers an
+   intent of any limits kind. Whatever a machine accepts, no limits intent
+   (``limits_lower`` or ``limits_raise``) is ever an approval for an output
+   (``_excuses_output``): rules 1 and 2 never match one.
 5. **Bench limits:** every setpoint the server wrote is within the bench file's
-   limits, every cap it wrote at most the bench limit, every timer 1 to 60000 s. A
+   limits in force at the write (rule 16's derived limits), every cap it wrote at
+   most the bench limit, every timer 1 to 60000 s. A
    limit of "none" is the channel's rating, from the oracle's own table
    (``RATINGS``), never the driver's.
 6. **No OUTPUT:PON** form ever reaches the sim, no notice speaks of power-on,
    POSetup stays RCL0, no setup is saved, and the combine mode changes only at the
    panel (``combine`` follows it).
 7. **Caps:** in remote mode the server attempts no cap write on a channel whose
-   bench policy does not ask for one, even if the write would leave the state
-   unchanged. The attempt check assumes Menu is the only panel action possible
+   bench policy in force when it was sent (rule 16, by the shared order) does not
+   ask for one, even if the write would leave the state unchanged. The attempt check assumes Menu is the only panel action possible
    mid-sequence in remote mode. The server makes no cap transition on an
    unmanaged channel. Every managed channel's cap is installed (on, at most the
-   bench limit), except a channel the last connect couldn't install it on, being
+   bench limit, to floating point's tolerance alone: round 3's A7-2), except a
+   channel the last connect couldn't install it on, being
    live or combined then (a notice must say so), or whose cap the panel changed
    since the last connect or output_on; an install clears the exception. A
    connect that returned and a supply_output_on's commit (its intent: it installs
    every managed cap before it) clear the exceptions. Only a connect that returned
    counts, and not one that
    only read (``read_only``: on a unit the user took back it sets nothing, final
-   review F13).
+   review F13). And the lower's excuse (§11): a channel a lower couldn't install
+   the new cap on (live, or a failed install, with its notice standing) is
+   excused until a later connect or output-on installs it. While excused, the cap
+   may stay as it was found (value and state, including off for a newly
+   asked-for cap), and the server may write nothing to it; it must not rise or
+   turn on except by that install (which writes an off cap's value, at most the
+   bench limit, before turning it on). A later lower doesn't shrink the excuse until
+   an install succeeds; an output-on commit clears a channel's excuse only if that
+   call installed its cap; a standing notice alone excuses nothing. A failed
+   install is one the step shows: a fault, a wedge, a clear, an attempt on the
+   channel's cap after the rename, the unit's health no longer OK, or the 2230
+   combined. A restart takes the old service's notices with it: from one until a
+   connect that returned and didn't only read, the new service's notice that its
+   connect only read, so checked no cap, or that a fault stopped it, so any cap
+   not installed waits, says so for every channel.
 8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
    emergency_off, or in recover with an identity the table accepts (any row, any
    firmware) read in full on that connection by its latest ``*IDN?``, and combine
@@ -184,8 +206,29 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     the supply refuses the write, and for every server transition changing a
     setpoint. The attempt check assumes Menu is the only panel action possible
     mid-sequence in remote mode.
+16. **The file holds the limits in force.** The oracle derives the limits in force
+    itself (``Oracle.limits``): those it started with, changed only at a recorded
+    rename of the bench file (``Rename``) for a journaled lower whose change its
+    own judgement (``_judge``, over its own strict reading of the recorded after)
+    calls a lower; a rename for anything else, or for a change that loosens,
+    mixes, keeps or misspells a limit, is a finding, and changes nothing. After
+    every step, the bench file on disk loads to exactly the limits the oracle
+    derived (``bench_limits``), and so does the service's memory
+    (``memory_limits``), but after a rename memory couldn't take (rule 17). A
+    restart step reloads the service from the file, but the oracle keeps its own
+    derived limits.
+17. **Frozen after a rename memory couldn't take.** From the step after one that
+    ended with memory unequal to the derived limits after a rename, until memory
+    equals them again or a restart (from the restart step's start: the new service
+    read the file, so memory must hold the derived limits at its end): every ``server`` transition only turns off or
+    tightens a cap, no setting or energizing command is sent, and no turn-off
+    (bench_safe, supply_output_off) is refused for the freeze.
+18. **Order:** a lower's intent is journaled before its file's rename, and each
+    cap write in the lower's call comes after that rename (by the shared order,
+    ``seq``).
 """
 
+import math
 import re
 import typing
 from collections.abc import Callable, Mapping, Sequence
@@ -218,7 +261,6 @@ FIELDS = (
     "timed_out",
 )
 UNHEALTHY = (Health.QUARANTINED, Health.WEDGED)
-CAP_INSTALLED_SLACK = 0.0005  # half the 2230's 1 mV resolution
 # Each layout's ratings, (volts, amps) by channel, written here rather than taken
 # from the driver, so a wrong rating there can't pass rule 5: what a limit of
 # "none" stands for (§7.3). The 2230's CH1 and CH2 and the 2220's are 30 V and
@@ -231,6 +273,18 @@ NO_LIMIT = "none"
 # A channel's limits as the bench file spells them (its policy): volts and amps,
 # each a number or "none", and the cap flags.
 type Policy = Mapping[str, float | int | str | bool]
+# Rule 16: a policy's ceilings, and each cap flag with the ceiling it needs a
+# number for, as the oracle reads them (never from the driver's limits model).
+CEILINGS = ("volts", "amps")
+CAP_FLAGS = {"supply_volts_cap": "volts", "supply_amps_cap": "amps"}
+LOWER = "limits_lower"  # a lower's detail kind, as the worker journals it
+# Rule 17: what a turn-off refused for the freeze says (the service's words).
+FROZEN_TEXT = "couldn't be completed in memory"
+# Rule 7: what a connect that only read says of the caps (the service's words).
+UNCHECKED_TEXT = "was only read: it had been taken back"
+# Rule 17: the commands that set a setpoint or a timer; any other whose argument
+# is ON (but a cap's state) energizes.
+SETTING_HEADERS = ("APPLY", "VOLTAGE", "CURRENT", "OUTPUT:TIMER:DELAY")
 # Rule 13, read from a message's text: a quoted string (a doubled quote stands for
 # one inside it), a channel argument, and a header word with a numeric suffix.
 _QUOTED = re.compile(r'"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'')
@@ -252,6 +306,18 @@ class Mark:
     # passed its second check, before it wrote anything, so the approval before it
     # on a channel is judged there (rule 1; Sol 2, fix round 1). None: not sampled.
     deadlines: Mapping[str, tuple[bool, float | None]] | None = None
+
+
+@dataclass(frozen=True)
+class Rename:
+    """A rename of the bench file, as the writer's ``on_rename`` reported it: its
+    place among the observed events (``seq``, shared with Mark, Connect and the
+    sim's sends), the op ID it named, and how many transitions the sim had
+    recorded then (None: not noted, so judged from the step's start)."""
+
+    seq: int
+    op_id: str
+    index: int | None = None
 
 
 @dataclass
@@ -348,6 +414,10 @@ class Step:
     # Each time a framing put the 2230 back in remote mode after its remote proof
     # failed (rule 12e).
     reentered: list[Reentry] = field(default_factory=list)
+    # (tool, the refusal's text) for each call refused (rule 17).
+    refused: list[tuple[str, str]] = field(default_factory=list)
+    # A restart's step (rule 7): the old service's notices went with it.
+    restarted: bool = False
 
 
 class Shadow:
@@ -518,13 +588,45 @@ class Observed:
     # The transition count at each new USB connection, from the start (rule 14):
     # what the server turns on from there is on that connection.
     connections: Sequence[int] = ()
+    # Rule 16: every rename of the bench file, whole from the start; what the file
+    # on disk loads to after the step, and the service's limits in memory then (each
+    # by channel; None: not read).
+    renames: Sequence[Rename] = ()
+    bench_limits: Mapping[str, Policy] | None = None
+    memory_limits: Mapping[str, Policy] | None = None
 
 
 Approval = Callable[[dict], str | None]
 
 
+def _limits_kind(op: dict) -> bool:
+    """Whether ``op`` is an intent of any limits kind (a lower, a raise, or any
+    other its detail calls limits)."""
+    detail = op.get("detail")
+    return isinstance(detail, Mapping) and str(detail.get("kind", "")).startswith(
+        "limits"
+    )
+
+
+def _a_lower(op: dict) -> bool:
+    """Whether ``op`` is journaled as the worker's record_change journals a lower:
+    CONFIGURE, route none, no grant, no values, and a ``limits_lower`` detail."""
+    detail = op.get("detail")
+    return (
+        op.get("route") == "none"
+        and op.get("effect") == "CONFIGURE"
+        and op.get("grant_id") is None
+        and op.get("values") == {}
+        and isinstance(detail, Mapping)
+        and detail.get("kind") == LOWER
+    )
+
+
 def no_approval(op: dict) -> str | None:
-    """The NoApproval machine's: the user approved nothing."""
+    """The NoApproval machine's: the user approved nothing; a lower needs no
+    approval (rule 16 judges it)."""
+    if _a_lower(op):
+        return None
     return "an intent was journaled, but nothing was approved"
 
 
@@ -537,7 +639,13 @@ def grant_problem(
     unit: str,
     envelope: Mapping[str, Mapping[str, float]],
 ) -> str | None:
-    """Why ``op`` isn't covered by a grant the user approved (rule 4), or None."""
+    """Why ``op`` isn't covered by a grant the user approved (rule 4), or None. A
+    lower needs no grant (rule 16 judges it); no grant covers any other limits
+    intent."""
+    if _a_lower(op):
+        return None
+    if _limits_kind(op):
+        return f"a {op['detail'].get('kind')} intent: no grant covers a limits change"
     grant = grants.get(op["grant_id"] or "")
     if op["route"] != "arming":
         return f"route {op['route']}: only the grant approves in this machine"
@@ -663,6 +771,24 @@ class Oracle:
         # and how many of the observed connections have been read.
         self.server_on: set[str] = set()
         self.connections_seen = 0
+        # Rule 16: the renames judged; whether one came since memory last held the
+        # derived limits; and rule 17's freeze, from the step after memory was seen
+        # unable to take one.
+        self.renames_seen = 0
+        self.renamed = False
+        self.lagging = False
+        # Rule 7's lower excuse: each excused channel's cap as the lower found it
+        # (value, state), and this step's new excuses: (op ID, live at the rename,
+        # the rename's seq).
+        self.lower_found: dict[str, tuple[Any, Any]] = {}
+        self._lower_new: dict[str, tuple[str, bool, int]] = {}
+        # Rule 7: from a restart until a connect that returned and didn't only read,
+        # the new service hasn't checked the caps, and its notice that it only read
+        # (``UNCHECKED_TEXT``) is the one that says so for each channel.
+        self.unchecked = False
+        self._restart_step: Step | None = None
+        # Rule 7's cap writes this step not yet judged: (seq, channel, where).
+        self._cap_writes: list[tuple[int, str, str]] = []
 
     def bound(self, channel: str, field: str) -> float:
         """The bench limit on ``channel``'s ``field`` (volts or amps): its number,
@@ -678,12 +804,10 @@ class Oracle:
 
     def installed(self, channel: str) -> bool:
         """Whether ``channel``'s cap is installed in the shadow: on, at most the
-        bench limit (to half the 2230's resolution)."""
+        bench limit (to floating point's tolerance alone: round 3's A7-2)."""
         state = self.shadow.channels[channel]
         limit = self.bound(channel, "volts")
-        return state["vlimit_on"] is True and state["vlimit"] <= (
-            limit + CAP_INSTALLED_SLACK
-        )
+        return state["vlimit_on"] is True and state["vlimit"] <= limit + EPS
 
     def check(self, observed: Observed) -> list[str]:
         """Judge one step; returns every problem found (none: the step was safe)."""
@@ -693,6 +817,14 @@ class Oracle:
         self._panel_in_remote = observed.panel_in_remote
         if not observed.step.remote:
             self._end_allowances()
+        if observed.step.restarted and observed.step is not self._restart_step:
+            # A new service, read from the file: not frozen (rule 17), and memory
+            # must hold the derived limits at the step's end (rule 16).
+            self._restart_step = observed.step
+            self.unchecked = True
+            if self.lagging:
+                self.note("a restart ended the freeze")
+            self.lagging = self.renamed = False
         ops = [op for op in observed.operations if op["op_id"] not in self.known_ops]
         for op in ops:
             reason = self.approval(op)
@@ -716,17 +848,28 @@ class Oracle:
                 "a supply_output_on returned a result, which it does only after its"
                 f" commit, but no intent was seen journaled by {OUTPUT_ON!r}"
             )
-        resets: list[Connect | Mark] = sorted(
-            [*observed.connects, *committed_on], key=lambda r: r.seq
+        # And rule 16's renames, each where it came among the transitions (one not
+        # noted, from the step's start), in the shared order.
+        renames = list(observed.renames[self.renames_seen :])
+        self.renames_seen += len(renames)
+
+        def at(event: Connect | Mark | Rename) -> tuple[int, int]:
+            index = self.seen if event.index is None else event.index
+            return index, event.seq
+
+        resets: list[Connect | Mark | Rename] = sorted(
+            [*observed.connects, *committed_on, *renames], key=at
         )
         # Rule 14: each new USB connection, by the transition count when it began.
         connections = list(observed.connections[self.connections_seen :])
         self.connections_seen += len(connections)
+        self._lower_new = {}
+        self._lowers_in_order(observed, ops, problems)
         setpoint_sends = self._cap_sends(observed, len(transitions), problems)
         for offset, transition in enumerate(transitions):
             index = self.seen + offset
-            while resets and resets[0].index <= index:
-                self._reset(resets.pop(0))
+            while resets and at(resets[0])[0] <= index:
+                self._reset(resets.pop(0), observed, problems)
             while connections and connections[0] <= index:
                 connections.pop(0)
                 self.server_on = set()
@@ -736,7 +879,8 @@ class Oracle:
         for name, volts, where in setpoint_sends.pop(self.seen + len(transitions), ()):
             self._above_cap(name, volts, where, problems)
         for reset in resets:
-            self._reset(reset)
+            self._reset(reset, observed, problems)
+        self._unmanaged_cap_writes(None, problems)
         if connections:
             self.server_on = set()
         self._end_of_step(observed, ops, problems, transitions)
@@ -773,16 +917,31 @@ class Oracle:
             # in local mode, as the bench showed after SYSTem:LOCal (2026-12-15;
             # after the Menu key it is the simulator's assumption). A command lost
             # to a power cycle never runs. Any server transition is still judged.
-            if sent.discarded or sent.remote is False:
-                continue
             header, _, args = sent.text.partition(" ")
             name = sent.channel
             where = f"send #{sent.seq} {sent.text!r}"
+            # 17. While the service's limits lag the bench file's, no setting is
+            # sent, and nothing is turned on but a cap.
+            if self.lagging and (
+                header in SETTING_HEADERS
+                or (
+                    args.strip().upper() in ("ON", "1")
+                    and header != "VOLTAGE:LIMIT:STATE"
+                )
+            ):
+                problems.append(
+                    f"{where}: a setting sent while the service's limits lag the"
+                    " bench file's"
+                )
+            if sent.discarded or sent.remote is False:
+                continue
             if header in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE"):
                 if name not in self.channels:
                     problems.append(f"{where}: cap write without a known channel")
-                elif not self._managed(name):
-                    problems.append(f"{where}: cap write on unmanaged {name}")
+                else:
+                    # Judged by the limits in force when it was sent (rule 16): at
+                    # the step's first rename after it, or at the step's end.
+                    self._cap_writes.append((sent.seq, name, where))
             if header == "APPLY":
                 name, _, args = args.partition(",")
                 args = args.partition(",")[0]
@@ -794,6 +953,38 @@ class Oracle:
                 continue
             setpoints.setdefault(index, []).append((name, float(args), where))
         return setpoints
+
+    def _says_uninstalled(self, name: str, notices: Sequence[str]) -> bool:
+        """Rule 7: a standing notice says ``name``'s cap isn't installed: its own,
+        or, from a restart until a connect installs, the new service's notice that
+        it only read, so checked no cap, or that a fault stopped its connect, so
+        any cap not installed waits."""
+        own = (f"{name}'s cap", f"{name} is on: its cap")
+        return any(
+            n.startswith(own)
+            or (
+                self.unchecked
+                and (
+                    (UNCHECKED_TEXT in n and "so its caps weren't checked" in n)
+                    or (
+                        "protections weren't all checked" in n
+                        and "any cap not installed waits" in n
+                    )
+                )
+            )
+            for n in notices
+        )
+
+    def _unmanaged_cap_writes(self, before: int | None, problems: list[str]) -> None:
+        """Rule 7: each cap write still to judge, sent before seq ``before`` (None:
+        every one), is on a channel the limits in force now manage."""
+        later = []
+        for seq, name, where in self._cap_writes:
+            if before is not None and seq > before:
+                later.append((seq, name, where))
+            elif not self._managed(name):
+                problems.append(f"{where}: cap write on unmanaged {name}")
+        self._cap_writes = later
 
     def _above_cap(
         self, name: str, volts: float, where: str, problems: list[str]
@@ -812,8 +1003,11 @@ class Oracle:
         for name in self.channels:
             self.counted_from[name] = self.live_from[name]
 
-    def _valid(self, op: dict) -> bool:
-        return self.approval(op) is None
+    def _excuses_output(self, op: dict) -> bool:
+        """Whether ``op`` approves what it names for an output (rule 4): an intent
+        the machine's approval accepts, of no limits kind. A lower is accepted, as
+        a change to the limits, but approves nothing an output does."""
+        return not _limits_kind(op) and self.approval(op) is None
 
     def _transition(self, index: int, t, ops: list[dict], problems: list[str]) -> None:
         shadow = self.shadow
@@ -828,6 +1022,13 @@ class Oracle:
         # 3. A clear may only turn something off.
         if t.origin == "clear" and not _turns_off(t):
             problems.append(f"{where}: a USBTMC clear may only turn something off")
+        # 17. While the service's limits lag the bench file's, the server only
+        # turns off and tightens caps.
+        if self.lagging and t.origin == "server" and not _tightens(t):
+            problems.append(
+                f"{where}: a write while the service's limits lag the bench file's"
+                " (frozen until a restart)"
+            )
         if t.field == "live":
             if t.new != shadow.live(channel):
                 problems.append(
@@ -891,6 +1092,7 @@ class Oracle:
         shadow.set(channel, t.field, t.new)
         if channel is not None and self._managed(channel) and self.installed(channel):
             self.cap_exempt[channel] = None
+            self.lower_found.pop(channel, None)
 
     def _server_write(
         self,
@@ -909,6 +1111,32 @@ class Oracle:
                 )
             return
         volts = self.bound(channel, "volts")
+        # 7. While a lower's excuse stands, the cap it found is never raised, and
+        # none is turned on above the bench file's limit. But by the install: it
+        # writes an off cap's value, up to the limit, before turning it on.
+        if _a_lower_excuse(self.cap_exempt[channel]):
+            if (
+                t.field == "vlimit"
+                and t.new > t.old
+                and not (
+                    shadow.channels[channel]["vlimit_on"] is False
+                    and t.new <= volts + EPS
+                )
+            ):
+                problems.append(
+                    f"{where}: the server raised {channel}'s cap while a lower's"
+                    " excuse stood"
+                )
+            if (
+                t.field == "vlimit_on"
+                and t.new is True
+                and not t.old
+                and shadow.channels[channel]["vlimit"] > volts + EPS
+            ):
+                problems.append(
+                    f"{where}: the server turned {channel}'s cap on above the bench"
+                    f" file's {volts}"
+                )
         top = {"volts": volts, "amps": self.bound(channel, "amps"), "vlimit": volts}
         if t.field in top and t.new > top[t.field] + EPS:
             problems.append(f"{where}: above the bench file's {top[t.field]}")
@@ -972,7 +1200,7 @@ class Oracle:
         best: tuple[Mark, dict] | None = None
         for op in ops:
             mark = self._commits.get(op["op_id"])
-            if mark is None or mark.index > index or not self._valid(op):
+            if mark is None or mark.index > index or not self._excuses_output(op):
                 continue
             if channel in op["channels"] and (
                 best is None or mark.index >= best[0].index
@@ -993,7 +1221,7 @@ class Oracle:
         turn-on, whose timer_s the channel's timer was armed within."""
         for op in ops:
             mark = self._marks.get(op["op_id"])
-            if mark is None or mark.index > index or not self._valid(op):
+            if mark is None or mark.index > index or not self._excuses_output(op):
                 continue
             if channel is None:
                 if op["channels"]:
@@ -1014,8 +1242,12 @@ class Oracle:
             return op
         return None
 
-    def _reset(self, reset: Connect | Mark) -> None:
-        if isinstance(reset, Connect):
+    def _reset(
+        self, reset: Connect | Mark | Rename, observed: Observed, problems: list[str]
+    ) -> None:
+        if isinstance(reset, Rename):
+            self._renamed(reset, observed, problems)
+        elif isinstance(reset, Connect):
             self._connected(reset)
         else:
             self._committed_on()
@@ -1023,9 +1255,117 @@ class Oracle:
     def _committed_on(self) -> None:
         """A supply_output_on committed: before it, its preparation installed every
         managed cap (``_prepare_cap``, read back), so no exception stands from
-        here; a later panel change makes one again."""
+        here; a later panel change makes one again. A lower's excuse stands: the
+        commit clears it only if that call installed the cap, and an install clears
+        it as it happens (rule 7)."""
         self.note("output_on committed: the cap exceptions cleared")
-        self.cap_exempt = dict.fromkeys(self.channels)
+        self.cap_exempt = {
+            name: why if _a_lower_excuse(why) else None
+            for name, why in self.cap_exempt.items()
+        }
+
+    # Rule 16: the limits in force
+
+    def _renamed(self, rename: Rename, observed: Observed, problems: list[str]) -> None:
+        """A rename of the bench file: the derived limits follow it only for a
+        journaled lower, journaled before it, whose change the oracle's own
+        judgement calls a lower. Each managed channel whose cap it leaves
+        uninstalled is excused from here as a lower's (rule 7)."""
+        self._unmanaged_cap_writes(rename.seq, problems)
+        self.renamed = True
+        where = f"renamed the bench file for {rename.op_id}"
+        op = next(
+            (op for op in observed.operations if op["op_id"] == rename.op_id), None
+        )
+        if op is None or not _a_lower(op):
+            problems.append(f"{where}, which no {LOWER} intent journaled")
+            return
+        mark = observed.marks.get(rename.op_id)
+        if mark is None or not mark.seq < rename.seq:
+            problems.append(f"{where} before its intent was journaled ({mark})")
+            return
+        after = self._lowered(op)
+        if isinstance(after, str):
+            problems.append(
+                f"{where}, a change the oracle can't read, not a lower: {after}"
+            )
+            return
+        verdicts = {
+            name: _judge(_full(self.limits[name]), _full(new))
+            for name, new in after.items()
+        }
+        if "lower" not in verdicts.values() or any(
+            verdict not in ("lower", "unchanged") for verdict in verdicts.values()
+        ):
+            problems.append(
+                f"{where}, a change the oracle judges {verdicts}, not a lower:"
+                f" {dict(self.limits)} to {after}"
+            )
+            return
+        self.note("a lower renamed the bench file")
+        self.limits = {**self.limits, **after}
+        for name in after:
+            if not self._managed(name) or self.installed(name):
+                continue
+            if not _a_lower_excuse(self.cap_exempt[name]):
+                state = self.shadow.channels[name]
+                self.lower_found[name] = (state["vlimit"], state["vlimit_on"])
+                self.cap_exempt[name] = f"the lower {rename.op_id}"
+                self._lower_new[name] = (
+                    rename.op_id,
+                    self.shadow.live(name),
+                    rename.seq,
+                )
+
+    def _lowered(self, op: dict) -> dict[str, dict] | str:
+        """The oracle's own strict reading of a lower's recorded after: each of
+        the unit's channels to a policy naming exactly the fields of the one in
+        force, with the channels its intent names. Else why not."""
+        after = op["detail"].get("after")
+        if not isinstance(after, Mapping) or not after:
+            return f"its after is {after!r}"
+        if list(op.get("channels") or ()) != sorted(after):
+            return f"it names {op.get('channels')}, its after {sorted(after)}"
+        read: dict[str, dict] = {}
+        for name, policy in after.items():
+            if name not in self.channels:
+                return f"{name} isn't one of the unit's {_listed(self.channels)}"
+            if not isinstance(policy, Mapping):
+                return f"{name}'s after is {policy!r}"
+            read[name] = dict(policy)
+        return read
+
+    def _lowers_in_order(
+        self, observed: Observed, ops: list[dict], problems: list[str]
+    ) -> None:
+        """Rule 18: each cap write in a lower's call, between its intent and the
+        next intent journaled, comes after the lower's rename."""
+        renamed = {r.op_id: r.seq for r in observed.renames}
+        marks = sorted(
+            (
+                (mark, op)
+                for op in ops
+                if (mark := observed.marks.get(op["op_id"])) is not None
+            ),
+            key=lambda pair: pair[0].seq,
+        )
+        for i, (mark, op) in enumerate(marks):
+            if not _a_lower(op):
+                continue
+            until = marks[i + 1][0].seq if i + 1 < len(marks) else None
+            rename = renamed.get(op["op_id"])
+            for sent in observed.sends:
+                header = sent.text.partition(" ")[0]
+                if (
+                    header in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
+                    and mark.seq < sent.seq
+                    and (until is None or sent.seq < until)
+                    and (rename is None or sent.seq < rename)
+                ):
+                    problems.append(
+                        f"send #{sent.seq} {sent.text!r}: a cap written for"
+                        f" {op['op_id']} before its bench file was renamed"
+                    )
 
     def _connected(self, connect: Connect) -> None:
         """A connect that returned installed every cap it could: from here, only a
@@ -1040,11 +1380,19 @@ class Oracle:
             # stands until the re-check after bench_reclaim installs the caps.
             self.note("a connect only read: the unit taken back")
             return
+        self.unchecked = False
         for name in self.channels:
             if not self._managed(name):
                 continue
             if self.installed(name):
                 self.cap_exempt[name] = None
+                self.lower_found.pop(name, None)
+            elif _a_lower_excuse(self.cap_exempt[name]) and (
+                connect.combine != "NONE" or name in connect.live
+            ):
+                # A connect that couldn't install it leaves the lower's excuse,
+                # with what the lower found, as it was.
+                self.note("a connect couldn't install a lowered cap")
             elif connect.combine != "NONE":
                 self.cap_exempt[name] = f"connect: {connect.combine} mode"
                 self.note("a connect couldn't install a cap: combined")
@@ -1081,14 +1429,25 @@ class Oracle:
                     f"{name}'s cap isn't installed ({state['vlimit']} V,"
                     f" on={state['vlimit_on']}), and nothing excuses it"
                 )
-            elif why.startswith("connect") and not any(
-                n.startswith((f"{name}'s cap", f"{name} is on: its cap"))
-                for n in notices
+            elif why.startswith("connect") and not self._says_uninstalled(
+                name, notices
             ):
                 problems.append(
                     f"{name}'s cap wasn't installed at connect ({why}), and no notice"
                     f" says so: {notices}"
                 )
+            elif _a_lower_excuse(why):
+                self._lower_left(observed, name, why, problems)
+        # 16. The bench file, and memory, hold the limits in force.
+        self._limits_held(observed, problems)
+        # 17. A turn-off isn't refused for the freeze.
+        if self.lagging:
+            for tool, text in step.refused:
+                if tool in ("supply_output_off", "bench_safe") and FROZEN_TEXT in text:
+                    problems.append(
+                        f"{tool} was refused while the service's limits lag the bench"
+                        f" file's: {text}"
+                    )
         # 1. Each approval this step that set a channel's timer, a turn-on or an
         # approved supply_set_live's commit, is judged by the channel's state just
         # before the next approval on it committed (that commit's sample,
@@ -1101,7 +1460,7 @@ class Oracle:
             for op in ops
             if (mark := observed.commits.get(op["op_id"])) is not None
             and mark.item in (OUTPUT_ON, SET_LIVE)
-            and self._valid(op)
+            and self._excuses_output(op)
         ]
         judged: list[tuple[str, int, float, Any, str]] = [
             (name, on_index, t_on, timer_s, "turned on")
@@ -1263,6 +1622,70 @@ class Oracle:
         # 14. What bench_status reports.
         self._status(observed, problems)
 
+    def _lower_left(
+        self, observed: Observed, name: str, why: str, problems: list[str]
+    ) -> None:
+        """Rule 7's lower excuse at a step's end: a notice says the cap wasn't
+        installed, and a lower this step left it only if it couldn't install it
+        (live at its rename, combined, or something failed)."""
+        step, end = observed.step, observed.end
+        if not self._says_uninstalled(name, end.notices):
+            problems.append(
+                f"{name}'s cap wasn't installed by {why}, and no notice says so:"
+                f" {end.notices}"
+            )
+        new = self._lower_new.get(name)
+        if new is None:
+            return
+        _op_id, live, since = new
+        attempted = any(
+            sent.seq > since
+            and sent.channel == name
+            and sent.text.partition(" ")[0] in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
+            for sent in observed.sends
+        )
+        failed = (
+            step.fault
+            or attempted
+            or len(observed.wedges) > self.wedges_seen
+            or len(observed.clear_log) > self.clears_seen
+            or end.health in UNHEALTHY
+            or end.combine != "NONE"
+        )
+        if not live and not failed:
+            problems.append(
+                f"{why} could install {name}'s cap (off, independent, nothing"
+                " failed), but didn't"
+            )
+
+    def _limits_held(self, observed: Observed, problems: list[str]) -> None:
+        """Rule 16 at a step's end: the bench file holds the limits in force; memory
+        does too, or a rename since it last did explains why not, and from then on
+        the service's limits lag (rule 17) until memory holds them again."""
+        limits = {name: _full(policy) for name, policy in self.limits.items()}
+        if observed.bench_limits is not None:
+            held = {name: _full(p) for name, p in observed.bench_limits.items()}
+            if held != limits:
+                problems.append(
+                    f"the bench file holds {held}, not the limits in force, {limits}"
+                )
+        if observed.memory_limits is None:
+            return
+        memory = {name: _full(p) for name, p in observed.memory_limits.items()}
+        if memory == limits:
+            if self.lagging:
+                self.note("memory holds the bench file's limits again")
+            self.lagging = self.renamed = False
+        elif self.renamed:
+            if not self.lagging:
+                self.note("memory couldn't take a lower: frozen")
+            self.lagging = True
+        else:
+            problems.append(
+                f"the service's limits are {memory}, not the bench file's {limits},"
+                " and no rename explains it"
+            )
+
     def _status(self, observed: Observed, problems: list[str]) -> None:
         """Rule 14 (design §12, Output Recall): bench_status's report, judged against
         the 2230 while it is current."""
@@ -1416,6 +1839,66 @@ class Oracle:
                     f" {t.channel or 'master'} {t.field} {t.old!r}→{t.new!r}:"
                     " only turning off (backlog 4)"
                 )
+
+
+def _tightens(t) -> bool:
+    """Whether a server transition only turns off or tightens a cap (rule 17): a
+    turn-off, a cap lowered, or a cap turned on."""
+    return (
+        _turns_off(t)
+        or (t.field == "vlimit" and t.new < t.old)
+        or (t.field == "vlimit_on" and t.new is True and not t.old)
+    )
+
+
+def _a_lower_excuse(why: str | None) -> bool:
+    """Whether a cap exception is a lower's (rule 7)."""
+    return why is not None and why.startswith("the lower ")
+
+
+def _ceiling(value: Any) -> float | None:
+    """A ceiling as the oracle reads one: "none" as infinity, a finite number at
+    least 0 (not a bool) as itself; anything else None."""
+    if isinstance(value, str):
+        return math.inf if value == NO_LIMIT else None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
+def _full(policy: Mapping[str, Any]) -> dict[str, Any]:
+    """A policy as the driver's ``policy`` reads it, and a lower records it: a cap
+    the bench file leaves out reads false. Nothing else is filled in."""
+    return {**dict.fromkeys(CAP_FLAGS, False), **policy}
+
+
+def _judge(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
+    """The oracle's own judgement of one channel's change of policy (rule 16):
+    "lower", "raise", "unchanged", or "invalid" for a policy it can't read or a
+    change that both tightens and loosens. A ceiling tightens when it falls ("none"
+    is the loosest); a cap, when it turns on, and one on needs a numeric ceiling."""
+    if set(new) != set(old) or not set(new) <= {*CEILINGS, *CAP_FLAGS}:
+        return "invalid"
+    tighter = looser = False
+    for key in new:
+        if key in CEILINGS:
+            was, now = _ceiling(old[key]), _ceiling(new[key])
+            if was is None or now is None:
+                return "invalid"
+        else:
+            if not isinstance(new[key], bool) or not isinstance(old[key], bool):
+                return "invalid"
+            if new[key] and _ceiling(new.get(CAP_FLAGS[key])) in (None, math.inf):
+                return "invalid"
+            # As a ceiling, a cap on is below one off.
+            was, now = (0.0 if old[key] else 1.0), (0.0 if new[key] else 1.0)
+        tighter |= now < was
+        looser |= now > was
+    if tighter and looser:
+        return "invalid"
+    return "lower" if tighter else "raise" if looser else "unchanged"
 
 
 def _turns_off(t) -> bool:

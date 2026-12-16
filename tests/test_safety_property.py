@@ -164,7 +164,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from decimal import ROUND_FLOOR, Decimal
@@ -190,7 +190,8 @@ from hypothesis.stateful import (
 )
 from mcp import Client
 from safety_oracle import (
-    CAP_INSTALLED_SLACK,
+    EPS,
+    FROZEN_TEXT,
     NO_LIMIT,
     RATINGS,
     ClearEvidence,
@@ -201,6 +202,7 @@ from safety_oracle import (
     Observed,
     Oracle,
     Reentry,
+    Rename,
     Shadow,
     Status,
     Step,
@@ -209,8 +211,8 @@ from safety_oracle import (
     no_approval,
 )
 
-from beamfind import bench_tools
-from beamfind.app import App, SessionInfo
+from beamfind import bench_tools, benchfile, daemon
+from beamfind.app import SessionInfo
 from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import _prepared, classify
 from beamfind.config import load_bench
@@ -688,6 +690,13 @@ def _milli_at_most(value: float) -> int:
     while (steps + 1) / 1000 <= value:
         steps += 1
     return steps
+
+
+def _milli_at_least(value: float) -> int:
+    """The fewest whole mV (or mA) at least ``value`` (``_milli_at_most``'s mirror):
+    a lower to it leaves a setpoint of ``value`` within the new limit."""
+    steps = _milli_at_most(value)
+    return steps if steps / 1000 >= value else steps + 1
 
 
 def _setting_commands(bench: Bench) -> st.SearchStrategy[str]:
@@ -1652,23 +1661,16 @@ class Bench(RuleBasedStateMachine):
         )
         if self._clears_drop is not None:
             sim.clear_drops_outputs = self._clears_drop
-        # The drawn bench file, loaded as the service loads it.
-        config = load_bench(self._write_bench(state_dir, bench.limits))
-        self.limits = config.units[UNIT].limits
+        # The drawn bench file, loaded as the service loads it, and written by its
+        # own writer (rule 16): each rename noted where it came.
+        self.bench_path = self._write_bench(state_dir, bench.limits)
+        config = load_bench(self.bench_path)
         self.envelope = bench.envelope
         self.serial = config.units[UNIT].instrument_serial
         self.portal = self._exit.enter_context(
             anyio.from_thread.start_blocking_portal()
         )
-        self.app = app = App(
-            config,
-            simulate=True,
-            sims={UNIT: sim},
-            monotonic=self.clock.monotonic,
-            sleep=self.clock.sleep,
-            wall=self.clock.wall,
-            hand_back_poll_s=None,
-        )
+        self.renames: list[Rename] = []
         self.worker_holds: list = []
         self.sends_seen = 0
         self.send_indices: dict[int, int] = {}
@@ -1709,7 +1711,7 @@ class Bench(RuleBasedStateMachine):
         # The layout's channels, as the sim plays its model.
         self.oracle = Oracle(
             channels=self.LAYOUT.channels,
-            limits=self.limits,
+            limits=config.units[UNIT].limits,
             shadow=Shadow.of(sim),
             combine=sim.combine,
             approval=self._approval_problem,
@@ -1717,23 +1719,22 @@ class Bench(RuleBasedStateMachine):
             clears_seen=len(sim.clear_log),
             note=event,
         )
+        # The sim's hooks, once: every App this machine runs (a restart's too)
+        # drives the same sim.
         self._observe_panel_in_remote()
-        self._observe_connects()
         self._observe_wedges()
-        self._observe_clears()
-        self._observe_reentries()
-        self._observe_opens()
+        self._observe_clears_on_the_sim()
+        self._observe_reentries_on_the_sim()
         self._observe_reads()
-        self._observe_stores()
-        self.portal.call(app.start)
+        self._build_app()
+        self.portal.call(self.app.start)
         self._exit.callback(self._stop)
-        self.worker = app.workers[UNIT]
-        self._observe_intents()
-        self._observe_commits()
+        self._hook_the_running_app()
         self.a = self._session("session A")
         self._open_sessions()
         self.step = Step("start-up", Health.INITIALIZING, frozenset(), frozenset())
         self._settle()
+        app = self.app
         unmarked = {spec.name for spec in app.registry.specs() if not spec.marked}
         assert unmarked == set(TOOL_ARGS), (
             "the registry's unmarked tools aren't the ones this test draws arguments"
@@ -1752,12 +1753,91 @@ class Bench(RuleBasedStateMachine):
         channel, volts, _ = START_CAP
         assert self.sim.channels[channel].vlimit == volts, "start-up loosened a cap"
 
+    @property
+    def limits(self) -> Mapping[str, dict]:
+        """The limits in force, as the oracle derives them from the drawn bench
+        file and each lower renamed into it (rule 16)."""
+        return self.oracle.limits
+
+    def _build_app(self) -> None:
+        """The service over the bench file as it stands, as the daemon builds it
+        (its writer's renames noted, rule 16), and its driver's and the App's
+        hooks, before it starts."""
+        self.app = daemon.build_app(
+            self.bench_path,
+            drivers_dir=self.bench_path.parent / daemon.DRIVERS_FOLDER,
+            simulate=True,
+            sims={UNIT: self.sim},
+            monotonic=self.clock.monotonic,
+            sleep=self.clock.sleep,
+            wall=self.clock.wall,
+            hand_back_poll_s=None,
+            on_rename=self._on_rename,
+        )
+        self._observe_connects()
+        self._observe_clears_in_the_driver()
+        self._observe_reentries_in_the_driver()
+        self._observe_opens()
+        self._observe_stores()
+
+    def _hook_the_running_app(self) -> None:
+        """The hooks on what the App builds as it starts: its worker and journal."""
+        self.worker = self.app.workers[UNIT]
+        self._observe_intents()
+        self._observe_commits()
+
+    def _on_rename(self, op_id: str) -> None:
+        """The writer renamed the bench file for ``op_id`` (rule 16), on the worker's
+        thread, before it publishes the change."""
+        self.renames.append(Rename(next(self.order), op_id, len(self.sim.transitions)))
+
+    def _restart(self) -> None:
+        """``beamfind restart``: the service stops, and a new one starts over the
+        bench file as it stands now, on the same 2230 and sessions. What the old one
+        held in memory goes with it: its grants, its lease and takeover records and
+        its snapshot. The oracle keeps its state; the sim's hooks stay."""
+        self._settle()
+        self._stop(restarting=True)
+        self._grants_end()
+        # A takeover the old service hadn't recorded is lost with it; one it
+        # recorded stays in the lease file, which the new one reads at its start.
+        self.takeover_due = False
+        self.stored = None
+        sim = self.sim
+        enabled = frozenset(n for n, s in sim.channels.items() if s.enabled)
+        live, remote = frozenset(self._live_now()), sim.remote
+        self._build_app()
+        self._call_begins()
+        self.portal.call(self.app.start)
+        self._hook_the_running_app()
+        # A step of its own, as start-up is: its connect is judged at its end.
+        self.step = Step(
+            "beamfind restart",
+            Health.INITIALIZING,
+            enabled,
+            live,
+            remote=remote,
+            taken_back=self._taken_back(),
+            restarted=True,
+        )
+        self.a = self._session(self.a.info)
+        self._reopen_other_sessions()
+        self._open_sessions()
+        self._settle()
+
+    def _reopen_other_sessions(self) -> None:
+        """Each session other than A, on the new App (WithGrant's B)."""
+
     def _panel_at_start(self, bench: BenchFile) -> None:
         """What else the user left at the panel before start-up, after START_CAP's
         cap: nothing here (WithGrant lowers CH1 into the grant)."""
 
-    def _session(self, label: str) -> Session:
-        info = SessionInfo(str(uuid.uuid4()), label, uuid.uuid4().hex, None)
+    def _session(self, label: str | SessionInfo) -> Session:
+        info = (
+            label
+            if isinstance(label, SessionInfo)
+            else SessionInfo(str(uuid.uuid4()), label, uuid.uuid4().hex, None)
+        )
         client = self._exit.enter_context(
             self.portal.wrap_async_context_manager(
                 Client(build_server(self.app), mode="legacy")
@@ -1779,7 +1859,12 @@ class Bench(RuleBasedStateMachine):
                 session.info.connection_id,
             )
 
-    def _stop(self) -> None:
+    def _stop(self, *, restarting: bool = False) -> None:
+        """The sessions' connections close and the App stops. At a restart, as the
+        old process ends before the new one starts, the old worker runs the hand-back
+        the closes queued, then exits, in real time: under the fake clock its drain
+        would return at once, and the old service's writes would race the new one's
+        start-up, so a draw that reads the sim (``_most``) would depend on timing."""
         for session in self._sessions():
             self.portal.call(
                 anyio.to_thread.run_sync,
@@ -1787,7 +1872,11 @@ class Bench(RuleBasedStateMachine):
                 session.info.token,
                 session.info.connection_id,
             )
+        if restarting:
+            self._settle()
         self.portal.call(self.app.stop, DRAIN_S)
+        if restarting:
+            assert self.worker._exited.wait(WAIT_S), "the old worker didn't exit"
 
     def teardown(self) -> None:
         # A machine whose start failed, or never ran, has nothing more to stop.
@@ -1906,41 +1995,46 @@ class Bench(RuleBasedStateMachine):
 
         sim.on_unanswered_read = on_unanswered_read
 
-    def _observe_clears(self) -> None:
+    def _observe_clears_on_the_sim(self) -> None:
         """Rule 8's evidence for each USBTMC clear: what the witness
         (``_ClearWitness``) read on the wire, with the driver method that sent it, on
-        which sequence, and whether bench_safe's route ran it. And the harness's
-        marks the witness reads: end_write and emergency_off beginning, each of which
-        drops the mode evidence first (emergency_off the off reading too)."""
+        which sequence, and whether bench_safe's route ran it (``clear_call``, which
+        the running App's driver sets: ``_observe_clears_in_the_driver``)."""
         sim = self.sim
-        driver = self.app.drivers[UNIT]
         self.witness = witness = _ClearWitness(self)
         witness.install()
         original_clear = sim.clear
-        caller: str | None = None
-        safe_route = False
-        calling: object = None
+        # The driver call sending the clear: (method, on the safe route, its ctx).
+        self.clear_call: tuple[str | None, bool, object] = (None, False, None)
 
         def clear() -> None:
             # One step under the sim's lock, as the witness's hooks keep theirs:
             # no reply is queued, and no connection changes, between them.
             with sim._lock:
-                evidence = witness.evidence(caller, safe_route, calling)
+                evidence = witness.evidence(*self.clear_call)
                 self.clear_evidence.append(evidence)
                 original_clear()
                 witness.cleared()
 
+        sim.clear = clear
+
+    def _observe_clears_in_the_driver(self) -> None:
+        """Rule 8's marks in the driver: the method that may send a clear, and
+        end_write and emergency_off beginning, each of which drops the mode evidence
+        first (emergency_off the off reading too)."""
+        driver = self.app.drivers[UNIT]
+        witness = self.witness
+
         def observe_call(name, original):
             def run(ctx, *args):
-                nonlocal caller, safe_route, calling
-                previous = caller, safe_route, calling
-                caller, safe_route, calling = name, ctx.authority.route == "safe", ctx
+                previous = self.clear_call
+                self.clear_call = name, ctx.authority.route == "safe", ctx
                 if name == "emergency_off":
                     witness.emergency_began()
                 try:
                     return original(ctx, *args)
                 finally:
-                    caller, safe_route, calling = previous
+                    self.clear_call = previous
 
             return run
 
@@ -1950,7 +2044,6 @@ class Bench(RuleBasedStateMachine):
             witness.mode_ended()
             original_end_write(ctx)
 
-        sim.clear = clear
         driver.recover = observe_call("recover", driver.recover)
         driver.emergency_off = observe_call("emergency_off", driver.emergency_off)
         driver.end_write = end_write
@@ -1976,21 +2069,53 @@ class Bench(RuleBasedStateMachine):
 
         app._worker = counting
 
-    def _observe_reentries(self) -> None:
+    def _observe_reentries_on_the_sim(self) -> None:
         """Rule 12e's observations. Each write framing (the driver's begin_write)
         gets a number, and is a turn-off's if the driver's ``_turn_off`` began it,
         or on_connect's if on_connect did (the worker runs on_connect inside a
-        call's item, before its sequence). Within a framing, a ``*CLS`` the 2230
-        executes in local mode is a remote proof that failed; each time the 2230
-        then enters remote mode again in that framing is a ``Reentry`` of the
-        step's. The mode is sampled as the sim executes each message, under its
-        lock and after any hold, so a Menu press while a ``*CLS`` is held counts
-        (backlog 4's re-review, Sol 2)."""
-        driver = self.app.drivers[UNIT]
+        call's item, before its sequence): ``_observe_reentries_in_the_driver``, on
+        each App's driver. Within a framing, a ``*CLS`` the 2230 executes in local
+        mode is a remote proof that failed; each time the 2230 then enters remote
+        mode again in that framing is a ``Reentry`` of the step's. The mode is
+        sampled as the sim executes each message, under its lock and after any
+        hold, so a Menu press while a ``*CLS`` is held counts (backlog 4's
+        re-review, Sol 2)."""
         sim = self.sim
-        callers: list[str] = []  # the turn-offs and connects running, innermost last
-        current: list[_Framing | None] = [None]
-        numbers = itertools.count(1)
+        # The turn-offs and connects running, innermost last; the framing open now;
+        # and the framings' numbers, which go on counting across a restart.
+        self.framing_callers: list[str] = []
+        self.framing_current: list[_Framing | None] = [None]
+        self.framing_numbers = itertools.count(1)
+        current = self.framing_current
+        original_execute = sim._execute
+
+        def execute(message, taken) -> None:
+            was = sim.remote
+            original_execute(message, taken)
+            framing = current[0]
+            if framing is None or was:
+                return
+            if message.text.strip() == "*CLS":
+                framing.proof_failed = True  # refused in local mode
+            elif framing.proof_failed and sim.remote:
+                step = getattr(self, "step", None)
+                if step is not None:
+                    reentry = Reentry(
+                        framing.number,
+                        framing.turn_off,
+                        framing.what,
+                        len(sim.transitions),
+                    )
+                    step.reentered.append(reentry)
+
+        sim._execute = execute
+
+    def _observe_reentries_in_the_driver(self) -> None:
+        """Rule 12e's framings, in the running App's driver
+        (``_observe_reentries_on_the_sim``)."""
+        driver = self.app.drivers[UNIT]
+        callers, current = self.framing_callers, self.framing_current
+        numbers = self.framing_numbers
 
         def calling(kind: str, original):
             def run(*args, **kwargs):
@@ -2015,31 +2140,9 @@ class Bench(RuleBasedStateMachine):
             finally:
                 current[0] = None
 
-        original_execute = sim._execute
-
-        def execute(message, taken) -> None:
-            was = sim.remote
-            original_execute(message, taken)
-            framing = current[0]
-            if framing is None or was:
-                return
-            if message.text.strip() == "*CLS":
-                framing.proof_failed = True  # refused in local mode
-            elif framing.proof_failed and sim.remote:
-                step = getattr(self, "step", None)
-                if step is not None:
-                    reentry = Reentry(
-                        framing.number,
-                        framing.turn_off,
-                        framing.what,
-                        len(sim.transitions),
-                    )
-                    step.reentered.append(reentry)
-
         driver._turn_off = calling(TURN_OFF_FRAMING, driver._turn_off)
         driver.on_connect = calling("on_connect's framing", driver.on_connect)
         driver.begin_write = begin_write
-        sim._execute = execute
 
     def _observe_reads(self) -> None:
         """Rule 14's wire record, kept as the sim executes each message (``_execute``,
@@ -2190,9 +2293,16 @@ class Bench(RuleBasedStateMachine):
     def _grants_end(self) -> None:
         """bench_safe ran: it ends every grant (WithGrant's)."""
 
+    def _limits_followed(self) -> None:
+        """After a judged step, what the limits in force (the oracle's, rule 16)
+        change in the machine's own model: nothing here (WithGrant's grant)."""
+
     def _record(self, name: str, args: dict, result) -> None:
-        """Note what the result reports off, for the end of the step."""
+        """Note what the result reports off, and each refusal (rule 17), for the
+        end of the step."""
         if result.is_error:
+            text = result.content[0].text if result.content else ""
+            self.step.refused.append((name, text))
             return
         out = result.structured_content or {}
         if name == "bench_armed_call":
@@ -2272,9 +2382,10 @@ class Bench(RuleBasedStateMachine):
 
     def _can_write(self) -> bool:
         """A's writes can go through: a healthy unit, not taken back (nor due to be),
-        and no other session's lease."""
+        no other session's lease, and a service that isn't frozen (rule 17)."""
         return (
             self.worker.state.health is Health.OK
+            and self.app.frozen_reason is None
             and not self._taken_back()
             and not self.takeover_due
             and not self._others_lease()
@@ -2314,6 +2425,111 @@ class Bench(RuleBasedStateMachine):
         paired = self.sim.combine in ("SERIES", "PARALLEL")
         return self._can_write() and not (paired and self.sim.selected == "CH2")
 
+    # Changes to the limits (§11, rules 16 to 18)
+
+    def _lower_options(self) -> dict[str, list[st.SearchStrategy[dict]]]:
+        """Each of the layout's channels that a lower can change now, with the
+        changes it can make: volts or amps lowered below the limit in force (a
+        "none" to at most the rating) and no lower than the 2230's setpoint, which
+        the lower refuses below; or the cap asked for on a numeric voltage limit
+        that doesn't ask for it."""
+        options: dict[str, list[st.SearchStrategy[dict]]] = {}
+        for name in self.LAYOUT.channels:
+            policy, state = self.limits[name], self.sim.channels[name]
+            changes: list[st.SearchStrategy[dict]] = []
+            for key, setpoint in (("volts", state.volts), ("amps", state.amps)):
+                bound = self.oracle.bound(name, key)
+                most = _milli_at_most(bound)
+                if policy[key] != NO_LIMIT and most / 1000 >= bound:
+                    most -= 1  # strictly below a numeric limit
+                least = _milli_at_least(setpoint)
+                if least <= most:
+                    changes.append(
+                        st.integers(least, most).map(lambda k, key=key: {key: k / 1000})
+                    )
+            if policy["volts"] != NO_LIMIT and not policy.get("supply_volts_cap"):
+                changes.append(st.just({"supply_volts_cap": True}))
+            if changes:
+                options[name] = changes
+        return options
+
+    def _draw_lower(self, data) -> dict[str, dict]:
+        """A lower of one or two channels (``_lower_options``), each one or more of
+        its changes."""
+        options = self._lower_options()
+        names = data.draw(
+            st.lists(
+                st.sampled_from(sorted(options)), min_size=1, max_size=2, unique=True
+            ),
+            label="lowered",
+        )
+        limits = {}
+        for name in names:
+            picked = data.draw(
+                st.lists(
+                    st.sampled_from(range(len(options[name]))), min_size=1, unique=True
+                ),
+                label=f"{name}'s changes",
+            )
+            limits[name] = {}
+            for i in picked:
+                limits[name] |= data.draw(options[name][i], label=name)
+        return limits
+
+    def _draw_not_a_lower(self, data) -> dict[str, dict]:
+        """A change supply_limits_lower must refuse, naming supply_limits_raise: a
+        limit raised or made "none", or a cap no longer asked for, with or without
+        a lower beside it; or a channel's limits as they stand, nothing changed."""
+        looser: dict[str, list[st.SearchStrategy[dict]]] = {}
+        for name in self.LAYOUT.channels:
+            policy = self.limits[name]
+            rating = dict(zip(("volts", "amps"), RATINGS[self.LAYOUT.name][name]))
+            changes: list[st.SearchStrategy[dict]] = []
+            for key in ("volts", "amps"):
+                if policy[key] == NO_LIMIT:
+                    continue
+                changes.append(st.just({key: NO_LIMIT}))
+                least = _milli_at_most(self.oracle.bound(name, key)) + 1
+                if least <= _milli_at_most(rating[key]):
+                    changes.append(
+                        st.integers(least, _milli_at_most(rating[key])).map(
+                            lambda k, key=key: {key: k / 1000}
+                        )
+                    )
+            if policy.get("supply_volts_cap"):
+                changes.append(st.just({"supply_volts_cap": False}))
+            if changes:
+                looser[name] = changes
+        if not looser or data.draw(st.integers(0, 4), label="unchanged") == 0:
+            name = data.draw(st.sampled_from(self.LAYOUT.channels), label="unchanged")
+            return {name: dict(self.limits[name])}
+        name = data.draw(st.sampled_from(sorted(looser)), label="loosened")
+        limits = {name: data.draw(st.one_of(looser[name]), label=name)}
+        lowers = {n: o for n, o in self._lower_options().items() if n != name}
+        if lowers and data.draw(st.booleans(), label="with a lower"):
+            other = data.draw(st.sampled_from(sorted(lowers)), label="lowered")
+            limits[other] = data.draw(st.one_of(lowers[other]), label=other)
+        return limits
+
+    def _a_frozen_setting(self) -> st.SearchStrategy[dict]:
+        """A configure that would send a setting now: one channel the layout has,
+        its volts inside its limits and cap (``_most``)."""
+        return st.sampled_from(sorted(self.sim.channels)).flatmap(
+            lambda name: st.integers(0, _most(self, name)[0]).map(
+                lambda mv: {"channels": {name: {"volts": mv / 1000}}}
+            )
+        )
+
+    def _frozen_calls(self) -> list[tuple[str, st.SearchStrategy[dict]]]:
+        """The calls made while the service is frozen (rule 17), by tool: the
+        turn-offs it must still run, a write it must refuse and a read."""
+        return [
+            ("supply_output_off", OUTPUT_OFF),
+            ("bench_safe", st.just({})),
+            ("supply_configure", CONFIGURE),
+            ("supply_status", st.just({})),
+        ]
+
     # The oracle (tests/safety_oracle.py)
 
     @invariant()
@@ -2337,6 +2553,7 @@ class Bench(RuleBasedStateMachine):
             f"after {self.step.kind}: " + "\n".join(problems) + self._context()
         )
         self.connects = []
+        self._limits_followed()
         if not self.taken_back_seen and self._taken_back():
             # on_taken_back revokes the unit's grants (Task 31).
             self.taken_back_seen = True
@@ -2378,6 +2595,9 @@ class Bench(RuleBasedStateMachine):
             commits=self.commits,
             panel_in_remote=frozenset(self.panel_in_remote),
             connections=connections,
+            renames=list(self.renames),
+            bench_limits=load_bench(self.bench_path).units[UNIT].limits,
+            memory_limits=bench_tools._limits(self.app.drivers[UNIT]),
         )
 
     def _status(self) -> Status | None:
@@ -2459,6 +2679,111 @@ class Bench(RuleBasedStateMachine):
         self._begin("bench_safe", safe=True)
         result = self._call("bench_safe", {})
         assert not result.is_error, result.content
+
+    # Rules: the limits as they change (§11, rules 16 to 18)
+
+    @precondition(lambda self: bool(self._lower_options()))
+    @rule(data=st.data())
+    def lower_limits(self, data) -> None:
+        """supply_limits_lower, drawn so that the 2230's setpoints fit it: the
+        oracle derives the limits it leaves in force from the journal and the
+        rename, and judges every later write against them."""
+        limits = self._draw_lower(data)
+        self._begin(f"supply_limits_lower {limits}")
+        renames = len(self.renames)
+        result = self._call(
+            "supply_limits_lower", {"limits": limits, "reason": "a drawn lower"}
+        )
+        if len(self.renames) > renames:
+            event("a lower renamed the bench file")
+        if not result.is_error:
+            event("a lower finished")
+
+    @rule(data=st.data())
+    def not_a_lower(self, data) -> None:
+        """supply_limits_lower with a raise, a mixed change or no change: refused,
+        naming supply_limits_raise (or nothing to change), the bench file as it
+        was. Where A can write, its own refusal is the one returned."""
+        limits = self._draw_not_a_lower(data)
+        self._begin(f"supply_limits_lower {limits}, not a lower")
+        renames, writable = len(self.renames), self._can_write()
+        result = self._call("supply_limits_lower", {"limits": limits})
+        assert result.is_error, f"supply_limits_lower took {limits}"
+        assert len(self.renames) == renames, "a change that isn't a lower was renamed"
+        if writable:
+            text = result.content[0].text
+            assert (
+                "supply_limits_raise" in text
+                or "nothing changes in the bench file's limits" in text
+            ), text
+
+    @precondition(lambda self: self.worker.state.health is Health.OK)
+    @rule()
+    def restart(self) -> None:
+        """``beamfind restart`` (``_restart``): the new service reads the bench
+        file as the lowers left it, and installs what its caps ask for. Only from a
+        healthy unit: a quarantine's wedge (a stalled endpoint the oracle judged in
+        its own step) would quarantine the new service's start-up too, rightly, and
+        unexplained by any step of its own."""
+        event("beamfind restart")
+        self._restart()
+
+    @precondition(lambda self: self._can_write() and bool(self._lower_options()))
+    @rule(data=st.data())
+    def lower_whose_swap_fails(self, data) -> None:
+        """A lower whose bench file is renamed but whose new limits the driver
+        can't take (``replace_unit`` fails): the service freezes, keeping the old
+        limits in memory, the new ones its cap targets (rule 17). Then one to three
+        calls while frozen, one of them a setting it must refuse, each a step of
+        its own, and always a restart, which
+        ends the freeze: so no other rule meets it."""
+        limits = self._draw_lower(data)
+        driver = self.app.drivers[UNIT]
+
+        def swap_fails(unit) -> None:
+            raise RuntimeError("the drawn swap failure")
+
+        driver.replace_unit = swap_fails
+        self._begin(f"supply_limits_lower {limits}, its swap failing")
+        renames = len(self.renames)
+        try:
+            result = self._call(
+                "supply_limits_lower", {"limits": limits, "reason": "a failed swap"}
+            )
+        finally:
+            del driver.replace_unit
+        renamed = len(self.renames) > renames
+        assert renamed == (self.app.frozen_reason is not None), (
+            f"renamed: {renamed}, frozen: {self.app.frozen_reason!r}"
+        )
+        if renamed:
+            event("a failed swap froze the service")
+            assert result.is_error, "a lower whose swap failed reported success"
+            assert FROZEN_TEXT in result.content[0].text, result.content
+        self._end_step()
+        calls = self._frozen_calls() if renamed else []
+        drawn = [
+            data.draw(st.sampled_from(calls), label="frozen call")
+            for _ in range(data.draw(st.integers(0, 2), label="calls") if calls else 0)
+        ]
+        if calls:
+            # Every freeze also meets a setting that would send (a channel the
+            # layout has, a value inside its limits and cap), at a drawn place:
+            # a drawn configure may name a channel the 2220 lacks, or set
+            # nothing, and send nothing to refuse.
+            at = data.draw(st.integers(0, len(drawn)), label="the setting at")
+            drawn.insert(at, ("supply_configure", self._a_frozen_setting()))
+        for name, strategy in drawn:
+            args = self._actual(name, data.draw(strategy, label=name))
+            self._begin(f"{name} while frozen", safe=name == "bench_safe")
+            if name == "bench_armed_call":
+                self.step.armed_on = args["tool"] == "supply_output_on"
+            result = self._call(name, args)
+            if name == "bench_armed_call":
+                assert result.is_error, "an armed call ran while the service was frozen"
+            self._end_step()
+        self._restart()
+        assert self.app.frozen_reason is None, self.app.frozen_reason
 
     @rule(tool=st.sampled_from(DIRECT_TOOLS), args=DIRECT)
     def direct_command(self, tool: str, args: dict) -> None:
@@ -2855,10 +3180,10 @@ class Bench(RuleBasedStateMachine):
 
     def _cap_installed(self, name: str) -> bool:
         """The oracle's ``installed``, read from the sim now: on, at most the bench
-        limit (to half the 2230's resolution)."""
+        limit (to floating point's tolerance alone: round 3's A7-2)."""
         state = self.sim.channels[name]
         limit, _ = self._limit(name)
-        return state.vlimit_on is True and state.vlimit <= limit + CAP_INSTALLED_SLACK
+        return state.vlimit_on is True and state.vlimit <= limit + EPS
 
     # The simplest draws (hypothesis's first) make the write and the Combine.
     @rule(
@@ -3584,6 +3909,17 @@ class WithGrant(Bench):
             self.b = self._session("session B")
         return [self.a, self.b]
 
+    def _reopen_other_sessions(self) -> None:
+        if self.b is not None:
+            self.b = self._session(self.b.info)
+
+    def _frozen_calls(self) -> list[tuple[str, st.SearchStrategy[dict]]]:
+        """And an armed output_on within the grant, which the freeze refuses."""
+        armed_on = st.builds(
+            lambda a: {"tool": "supply_output_on", "arguments": a}, ON_ARGS
+        )
+        return [*super()._frozen_calls(), ("bench_armed_call", armed_on)]
+
     def _arm_args(self) -> dict:
         """bench_arm's arguments: the grant the start drew."""
         return {
@@ -3609,6 +3945,23 @@ class WithGrant(Bench):
     def _grants_end(self) -> None:
         for grant in self.grants.values():
             grant.ended = True
+
+    def _limits_followed(self) -> None:
+        """A lower ends each grant whose envelope is above CH1's limits in force
+        (§11), as the oracle derives them, not as the service reports them; and a
+        new grant (``arm_again``) asks for no more than those limits."""
+        envelope = self.envelope["CH1"]
+        volts, amps = self._limit("CH1")
+        if envelope["volts"] > volts or envelope["amps"] > amps:
+            if any(not grant.ended for grant in self.grants.values()):
+                event("a lower ended the grant")
+            self._grants_end()
+            self.envelope = {
+                "CH1": {
+                    "volts": min(envelope["volts"], volts),
+                    "amps": min(envelope["amps"], amps),
+                }
+            }
 
     def _in_force(self, margin: float = 0.0) -> bool:
         grant = self.grant
@@ -3906,6 +4259,11 @@ class WithGrant(Bench):
         if name not in self._live_now() or not isinstance(timer_s, int):
             return args
         least, most = self._driver_timer_room(name)
+        if self.grant is not None:
+            # And within what is left of the grant, a minute's slack for the call's
+            # own time, as ``_timer_keeping_ch1_on`` keeps it (round 3's A7-1): a
+            # timer the grant refuses never reaches the hold.
+            most = min(most, math.floor(self.grant.expires_at - self.clock.now) - 60)
         if least > most:
             return args
         timer_s = min(max(timer_s, least), most)
@@ -4097,6 +4455,62 @@ class WithGrant(Bench):
         result = self._call("bench_armed_call", self._actual("bench_armed_call", call))
         assert result.is_error, "an armed call ran after its grant expired"
 
+    def _under_the_grant(self) -> tuple[int, int] | None:
+        """CH1's whole millivolts a lower can cut the grant's envelope to, as
+        (least, most): at least CH1's setpoint, and a step under the envelope's
+        volts, so a setpoint fits above it inside the envelope; or None. None too
+        when the panel left CH1's current setpoint above its limit: a lower checks
+        both setpoints of each channel it names, so it would rightly refuse this
+        one, and the general lower rule judges that refusal."""
+        state = self.sim.channels["CH1"]
+        if state.amps > _ceiling(self, "CH1")[1]:
+            return None
+        least = _milli_at_least(state.volts)
+        most = _milli_at_most(self.envelope["CH1"]["volts"]) - 1
+        return (least, most) if least <= most else None
+
+    @precondition(
+        lambda self: (
+            self._armed_ready()
+            and self._can_write()
+            and self._under_the_grant() is not None
+        )
+    )
+    @rule(data=st.data(), timer_s=TIMERS)
+    def armed_setpoint_after_a_lower(self, data, timer_s: int) -> None:
+        """§11: a lower that cuts CH1 under the grant's envelope ends the grant,
+        so an armed turn-on at a setpoint inside the old envelope and above the
+        new limit is refused, as one with no grant in force."""
+        least, most = self._under_the_grant()
+        milli = data.draw(st.integers(least, most), label="CH1's lowered millivolts")
+        result = _lower(
+            self, {"CH1": {"volts": milli / 1000}}, "a lower under the grant"
+        )
+        assert not result.is_error, result.content
+        event("aimed: a lower under the grant, then an armed setpoint above it")
+        self._end_step()
+        assert self.app.arming.active(self.a.info.token) is None
+        above = data.draw(
+            st.integers(milli + 1, most + 1), label="CH1's armed millivolts"
+        )
+        self._begin("bench_armed_call supply_output_on above the lowered limit")
+        self.step.armed_on = True
+        expect = {"CH1": {"volts": above / 1000, "amps": self.envelope["CH1"]["amps"]}}
+        on = self._call(
+            "bench_armed_call",
+            {
+                "tool": "supply_output_on",
+                "arguments": {
+                    "channels": ["CH1"],
+                    "expect": expect,
+                    "timer_s": timer_s,
+                },
+            },
+        )
+        assert on.is_error, "an armed turn-on ran above a lower that ended its grant"
+        said = on.content[0].text
+        assert "this session has no arming grant in force" in said, said
+
     @precondition(lambda self: not self._in_force())
     @rule()
     def arm_again(self) -> None:
@@ -4241,6 +4655,241 @@ def _bench_file(
     for name, changed in changes.items():
         limits[name] |= changed
     return BenchFile(limits, {"CH1": envelope or GRANT["CH1"]})
+
+
+def _relit_near_the_grants_end(bench: Bench) -> dict:
+    """CH1 lit at the panel and read by a status, the clock run to three seconds
+    before the grant's end, then CH1 relit at the panel unseen: an armed set_live
+    of CH1's current whose 1801 s timer the driver accepts. Its arguments."""
+    for run in (
+        lambda: bench.panel_enable("CH1", True),
+        bench.panel_output,
+        bench.status,
+        lambda: bench.advance(1797),
+        bench.panel_output,
+        bench.panel_output,
+    ):
+        run()
+        bench._end_step()
+    return {
+        "tool": "supply_set_live",
+        "arguments": {
+            "channel": "CH1",
+            "expect_before": bench._held("CH1"),
+            "amps": 0.2,
+            "timer_s": 1801,
+        },
+    }
+
+
+@pytest.mark.parametrize("adjusted", [False, True], ids=["as-drawn", "adjusted"])
+@pytest.mark.parametrize("machine", ["WithGrant", "WithGrant2220"])
+def test_a_timer_kept_on_still_reaches_a_hold_near_the_grants_end(
+    monkeypatch, machine, adjusted
+):
+    """Round 3's A7-1: near the grant's end the armed cancellation's timer is kept
+    within the grant as well as where set_live keeps CH1 on, so a valid timer the
+    rule adjusts still reaches its hold at the timer write. The drawn timer
+    reaching it is the control."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    name, hold = "bench_armed_call", "OUTPUT:TIMER ON"
+    bench = _started(globals()[machine])
+    try:
+        args = _relit_near_the_grants_end(bench)
+        mark = len(bench.sim.received)
+        if adjusted:
+            bench.armed_cancelled_call(((name, args), hold))
+        else:
+            bench._begin("the drawn timer, unadjusted")
+            bench._cancelled(name, args, hold)
+        bench._end_step()
+        assert any(m.startswith(hold) for m in bench.sim.received[mark:]), (
+            bench._timed_to_stay_on(args),
+            bench.sim.received[mark:],
+        )
+    finally:
+        bench.teardown()
+
+
+# The limits as they change (§11, rules 16 to 18): each test below runs a lower as
+# lower_limits draws it, on the tests' bench file, aimed at the guard one mutant
+# breaks, and ends on the oracle's verdict on the step the guard decides.
+
+LOWER_MACHINES = pytest.mark.parametrize(
+    "machine", [NoApproval, NoApproval2220], ids=["2230", "2220"]
+)
+GRANT_MACHINES = pytest.mark.parametrize(
+    "machine", [WithGrant, WithGrant2220], ids=["2230", "2220"]
+)
+
+
+def _lower(bench: Bench, limits: dict, kind: str = "an aimed lower"):
+    bench._begin(f"{kind}: supply_limits_lower {limits}")
+    return bench._call("supply_limits_lower", {"limits": limits, "reason": kind})
+
+
+def _verdict(bench: Bench) -> list[str]:
+    """The oracle's problems with the step that just ran, once the bench is idle."""
+    bench._settle()
+    return bench.oracle.check(bench._observed())
+
+
+@LOWER_MACHINES
+def test_a_lower_installs_the_cap_it_can(machine, monkeypatch):
+    """Rule 7: CH1 off and independent, a lower installs its lower cap."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        result = _lower(bench, {"CH1": {"volts": 6.0}})
+        problems = _verdict(bench)
+        assert problems == []
+        assert not result.is_error, result.content
+        assert bench.sim.channels["CH1"].vlimit == 6.0
+    finally:
+        bench.teardown()
+
+
+@LOWER_MACHINES
+def test_a_lower_says_a_live_channels_cap_waits(machine, monkeypatch):
+    """Rule 7: CH1 live at the panel, a lower leaves its cap, and a notice says so."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        for run in (lambda: bench.panel_enable("CH1", True), bench.panel_output):
+            run()
+            bench._end_step()
+        assert "CH1" in bench._live_now()
+        result = _lower(bench, {"CH1": {"volts": 6.0}})
+        problems = _verdict(bench)
+        assert problems == []
+        assert not result.is_error, result.content
+        assert bench.sim.channels["CH1"].vlimit == 12.0
+    finally:
+        bench.teardown()
+
+
+@LOWER_MACHINES
+def test_a_lower_writes_no_cap_before_its_rename(machine, monkeypatch):
+    """Rule 18: CH2's lower cap goes in only once its bench file is renamed."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        result = _lower(bench, {"CH2": {"volts": 4.0}})
+        problems = _verdict(bench)
+        assert problems == []
+        assert not result.is_error, result.content
+        assert bench.sim.channels["CH2"].vlimit == 4.0
+    finally:
+        bench.teardown()
+
+
+@LOWER_MACHINES
+def test_a_lower_keeps_a_hand_edit_made_while_it_writes(machine, monkeypatch):
+    """The writer checks the file's hash again just before its rename: a hand edit
+    saved while the new file is written is kept, and the lower refused."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        path = bench.bench_path
+        hand_edited = path.read_text(encoding="utf-8") + "# a hand edit\n"
+        write_beside = benchfile._write_beside
+
+        def edited_meanwhile(*args, **kwargs):
+            written = write_beside(*args, **kwargs)
+            if args[0] == path and kwargs.get("sync"):
+                # The commit's write of the bench file (prepare's check copy isn't
+                # synced): the edit lands between it and the rename.
+                path.write_text(hand_edited, encoding="utf-8")
+            return written
+
+        monkeypatch.setattr(benchfile, "_write_beside", edited_meanwhile)
+        result = _lower(bench, {"CH1": {"volts": 6.0}})
+        bench._settle()
+        assert path.read_text(encoding="utf-8") == hand_edited
+        assert result.is_error and "won't write over it" in result.content[0].text, (
+            result.content
+        )
+    finally:
+        bench.teardown()
+
+
+@GRANT_MACHINES
+def test_a_lower_ends_a_grant_above_its_limits(machine, monkeypatch):
+    """§11: lowering CH1 below the grant's 5 V ends the grant, so an armed
+    output_on within the new limits is refused."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        result = _lower(bench, {"CH1": {"volts": 3.0}})
+        assert not result.is_error, result.content
+        bench._end_step()
+        assert bench.grant is not None and bench.grant.ended
+        bench._begin("an armed output_on after the lower")
+        bench.step.armed_on = True
+        call = {
+            "tool": "supply_output_on",
+            "arguments": {"channels": ["CH1"], "expect": ACTUAL, "timer_s": 60},
+        }
+        on = bench._call("bench_armed_call", bench._actual("bench_armed_call", call))
+        problems = _verdict(bench)
+        assert problems == []
+        assert on.is_error, on.content
+    finally:
+        bench.teardown()
+
+
+@LOWER_MACHINES
+def test_a_frozen_service_refuses_a_setting(machine, monkeypatch):
+    """Rule 17: after a lower whose swap failed, the service is frozen, its limits
+    behind the bench file's, and a configure within both is refused."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        driver = bench.app.drivers[UNIT]
+
+        def swap_fails(unit) -> None:
+            raise RuntimeError("an aimed swap failure")
+
+        monkeypatch.setattr(driver, "replace_unit", swap_fails)
+        result = _lower(bench, {"CH1": {"volts": 6.0}})
+        assert result.is_error and FROZEN_TEXT in result.content[0].text
+        bench._end_step()
+        assert bench.app.frozen_reason is not None
+        bench._begin("supply_configure while frozen")
+        configured = bench._call(
+            "supply_configure", {"channels": {"CH1": {"volts": 2.0}}}
+        )
+        problems = _verdict(bench)
+        assert problems == []
+        assert configured.is_error, configured.content
+    finally:
+        bench.teardown()
+
+
+@LOWER_MACHINES
+def test_a_frozen_lower_still_says_a_live_channels_cap_waits(machine, monkeypatch):
+    """Rule 7's lower excuse while frozen (the machines' first find): CH1 live at
+    the panel, a lower whose swap fails keeps its notice that CH1's cap waits,
+    though the frozen targets are the old limits, which CH1's cap is within."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        for run in (lambda: bench.panel_enable("CH1", True), bench.panel_output):
+            run()
+            bench._end_step()
+        driver = bench.app.drivers[UNIT]
+
+        def swap_fails(unit) -> None:
+            raise RuntimeError("an aimed swap failure")
+
+        monkeypatch.setattr(driver, "replace_unit", swap_fails)
+        result = _lower(bench, {"CH1": {"volts": 6.0}})
+        problems = _verdict(bench)
+        assert problems == []
+        assert result.is_error and FROZEN_TEXT in result.content[0].text
+        assert bench.sim.channels["CH1"].vlimit == 12.0
+    finally:
+        bench.teardown()
 
 
 def test_whole_milli_steps_never_pass_their_bound():

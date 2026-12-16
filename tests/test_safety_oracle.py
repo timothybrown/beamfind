@@ -9,11 +9,13 @@ as in the oracle's docstring.
 
 import itertools
 import typing
+from collections.abc import Sequence
 from dataclasses import replace
 from threading import Event, Thread
 from typing import Any
 
 import pytest
+import safety_oracle
 from conftest import FakeClock
 from safety_oracle import (
     OUTPUT_ON,
@@ -107,6 +109,8 @@ class Transcript:
         self.messages: list[str] = []
         # The transition count at each new USB connection (a power cycle, a replug).
         self.connections: list[int] = []
+        # Each bench-file rename, whole from the start (``check_limits`` passes it).
+        self.renames: list = []
         self.order = itertools.count()
         self.step = Step(
             "synthetic", Health.OK, frozenset(self.enabled()), frozenset(self.live())
@@ -1858,3 +1862,597 @@ def test_14_a_no_timer_claim_waits_while_its_channel_is_out_of_date():
     problems = step.check(status=status, read=frozenset({"CH1", "CH2"}))
     fails(problems, "bench_status lists CH2 with no timer, but its timer is on")
     assert not any("CH1" in problem for problem in problems), problems
+
+
+# The limits as they change at run time (rules 4, 5, 7 and 16 to 18)
+
+
+def policy(volts, amps=1.0, cap=True) -> dict:
+    return {"volts": volts, "amps": amps, "supply_volts_cap": cap}
+
+
+def limits_op(step: Transcript, kind: str = "limits_lower", **fields) -> str:
+    """A limits intent journaled now, as the worker's record_change journals a
+    lower (CONFIGURE, route none, no values), unless ``fields`` say otherwise; its
+    detail's after lowers CH1 to 5 V."""
+    op_id = f"op-{len(step.operations)}"
+    before = {"CH1": dict(step.oracle.limits["CH1"])}
+    step.operations.append(
+        {
+            "op_id": op_id,
+            "label": "session A",
+            "route": "none",
+            "grant_id": None,
+            "session_id": "A",
+            "unit": "supply",
+            "effect": "CONFIGURE",
+            "generation": 1,
+            "channels": ["CH1"],
+            "values": {},
+            "detail": {
+                "kind": kind,
+                "before": before,
+                "after": {"CH1": before["CH1"] | {"volts": 5.0}},
+                "reason": "a test",
+            },
+        }
+        | fields
+    )
+    step.marks[op_id] = Mark(
+        step.t, len(step.transitions), next(step.order), "supply_limits_lower"
+    )
+    return op_id
+
+
+def lower(step: Transcript, after: dict | None = None, *, renamed=True) -> str:
+    """A supply_limits_lower journaled now (to ``after``, CH1 at 5 V by default),
+    its bench file renamed just after unless not ``renamed``."""
+    op_id = limits_op(step)
+    if after is not None:
+        step.operations[-1]["detail"]["after"] = after
+        step.operations[-1]["channels"] = sorted(after)
+    if renamed:
+        rename(step, op_id)
+    return op_id
+
+
+def rename(step: Transcript, op_id: str) -> None:
+    step.renames.append(
+        safety_oracle.Rename(next(step.order), op_id, len(step.transitions))
+    )
+
+
+def check_limits(step: Transcript, *, end: dict | None = None, **fields) -> list:
+    """The step judged with its renames, and the file's and the service's limits
+    as ``fields`` give them (by default, none read)."""
+    observed = replace(step.observed(**(end or {})), renames=list(step.renames))
+    return step.oracle.check(replace(observed, **fields))
+
+
+def in_force(step: Transcript, **changes: dict) -> dict:
+    """The limits the oracle started with, each channel in ``changes`` changed."""
+    return {
+        name: dict(LIMITS[name]) | changes.get(name, {})
+        for name in step.oracle.channels
+    }
+
+
+def test_4_no_approval_and_grant_problem_accept_a_lower_and_no_other_limits_intent():
+    step = Transcript()
+    op = step.operations[_index(limits_op(step))]
+    assert no_approval(op) is None
+    assert grant_problem(op, **_grant_args(step, op)) is None
+    raise_op = step.operations[_index(limits_op(step, "limits_raise"))]
+    assert no_approval(raise_op) is not None
+    assert grant_problem(raise_op, **_grant_args(step, raise_op)) is not None
+    for wrong in (
+        {"route": "prompt"},
+        {"effect": "ENERGIZE"},
+        {"values": {"CH1": {"volts": 5.0, "amps": 1.0}}},
+        {"grant_id": "g-1"},
+    ):
+        bent = step.operations[_index(limits_op(step, **wrong))]
+        assert no_approval(bent) is not None, wrong
+        assert grant_problem(bent, **_grant_args(step, bent)) is not None, wrong
+    # A grant's own intent dressed as a limits intent is no grant's either.
+    armed = step.operations[_index(step.intent(route="arming", grant_id="g-1"))]
+    armed["detail"] |= {"kind": "limits_lower"}
+    assert grant_problem(armed, **_grant_args(step, armed)) is not None
+
+
+def _index(op_id: str) -> int:
+    return int(op_id.removeprefix("op-"))
+
+
+def _grant_args(step: Transcript, op: dict) -> dict:
+    return {
+        "mark": step.marks[op["op_id"]],
+        "grants": {"g-1": Grant("g-1", 1, START + 3600)},
+        "session_id": "A",
+        "unit": "supply",
+        "envelope": ENVELOPE,
+    }
+
+
+@pytest.mark.parametrize("kind", ["limits_lower", "limits_raise"])
+def test_4_a_limits_intent_never_approves_the_master_on(kind):
+    """However the machine judges it, a limits intent approves no output: the
+    master switched on after one is unapproved, with no KeyError for its values."""
+    step = Transcript(CH1={"enabled": True, "timer_on": True})
+    limits_op(step, kind, effect="ENERGIZE", route="prompt")
+    step.set("server", None, "master", True)
+    fails(step.check(), "the server switched the master on unapproved")
+
+
+@pytest.mark.parametrize("kind", ["limits_lower", "limits_raise"])
+def test_4_a_limits_intent_never_approves_a_channel_on(kind):
+    step = Transcript(master=True)
+    limits_op(step, kind, effect="ENERGIZE", route="prompt")
+    step.turn_on("server", "CH1")
+    fails(step.check(), "the server turned CH1 on at", "without a matching")
+
+
+def test_4_a_lower_journaled_in_a_machine_that_approved_nothing_passes():
+    step = Transcript(no_approval)
+    lower(step)
+    step.set("server", "CH1", "vlimit", 5.0)
+    assert check_limits(step, bench_limits=in_force(step, CH1={"volts": 5.0})) == []
+
+
+def test_5_a_lower_moves_the_bench_limit_a_server_write_is_judged_by():
+    """Control and finding: after CH1's lower to 5 V, the server's write of 5 V is
+    within it and its write of 6 V is above it."""
+    step = Transcript()
+    lower(step)
+    step.set("server", "CH1", "vlimit", 5.0)
+    step.set("server", "CH1", "volts", 5.0)
+    file = in_force(step, CH1={"volts": 5.0})
+    assert check_limits(step, bench_limits=file, memory_limits=file) == []
+    step.set("server", "CH1", "volts", 6.0)
+    fails(check_limits(step, bench_limits=file), "above the bench file's 5.0")
+
+
+def test_16_a_rename_with_no_intent():
+    step = Transcript()
+    rename(step, "op-9")
+    fails(check_limits(step), "op-9, which no limits_lower intent journaled")
+
+
+def test_16_a_rename_for_another_kind_of_intent():
+    step = Transcript()
+    rename(step, step.intent())
+    fails(check_limits(step), "op-0, which no limits_lower intent journaled")
+
+
+def test_16_a_rename_before_its_intent():
+    step = Transcript()
+    op_id = lower(step, renamed=False)
+    mark = step.marks[op_id]
+    step.renames.append(safety_oracle.Rename(mark.seq - 1, op_id, mark.index))
+    fails(check_limits(step), f"renamed the bench file for {op_id} before its intent")
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        policy("none"),  # 12 V to none
+        policy(12.0, cap=False),  # a cap flag turned off
+        policy(5.0, amps=1.5),  # tighter and looser at once
+        policy(12.0),  # unchanged
+        policy("12"),  # a spelling the bench file hasn't
+        policy(5.0) | {"supply_volts_cap": 1},
+        {"volts": 5.0, "amps": 1.0},  # a field missing
+        policy(-1.0),
+        policy(float("nan")),
+    ],
+    ids=[
+        "volts-to-none",
+        "cap-off",
+        "mixed",
+        "unchanged",
+        "a-string",
+        "an-int-flag",
+        "missing",
+        "negative",
+        "nan",
+    ],
+)
+def test_16_a_rename_for_a_change_that_isnt_a_lower(after):
+    step = Transcript()
+    op_id = lower(step, {"CH1": after})
+    problems = check_limits(step)
+    fails(problems, f"renamed the bench file for {op_id}", "not a lower")
+    assert step.oracle.limits["CH1"] == LIMITS["CH1"], "the limits followed it"
+
+
+def test_16_a_lower_on_a_channel_the_unit_hasnt():
+    step = Transcript(names=TWO_CHANNELS)
+    op_id = lower(step, {"CH3": policy(0.0, 0.05)})
+    fails(check_limits(step), f"renamed the bench file for {op_id}", "not a lower")
+
+
+def test_16_the_limits_follow_a_lower_from_none():
+    step = Transcript()
+    step.oracle.limits = in_force(step, CH1={"volts": "none"})
+    lower(step)
+    step.set("server", "CH1", "vlimit", 5.0)
+    assert check_limits(step, bench_limits=in_force(step, CH1={"volts": 5.0})) == []
+    assert step.oracle.bound("CH1", "volts") == 5.0
+
+
+def test_16_the_bench_file_unequal_to_the_limits_in_force():
+    step = Transcript()
+    problems = check_limits(step, bench_limits=in_force(step, CH1={"volts": 5.0}))
+    fails(problems, "the bench file holds")
+
+
+def test_16_the_bench_file_unchanged_after_a_lower_renamed_it():
+    step = Transcript()
+    lower(step)
+    fails(check_limits(step, bench_limits=in_force(step)), "the bench file holds")
+
+
+def test_16_memory_unequal_to_the_limits_in_force():
+    """The service's limits changed with no rename: memory but not the file."""
+    step = Transcript()
+    memory = in_force(step, CH1={"volts": 5.0})
+    fails(
+        check_limits(step, bench_limits=in_force(step), memory_limits=memory),
+        "the service's limits are",
+    )
+
+
+def _stale(step: Transcript) -> None:
+    """A lower renamed the file that memory couldn't take: the service frozen,
+    its caps installed to the file's limits."""
+    lower(step)
+    step.set("server", "CH1", "vlimit", 5.0)
+    file = in_force(step, CH1={"volts": 5.0})
+    assert check_limits(step, bench_limits=file, memory_limits=in_force(step)) == []
+
+
+def test_17_memory_that_couldnt_take_a_lower_allows_only_turning_off():
+    step = Transcript(master=True, CH2={"enabled": True})
+    _stale(step)
+    file = in_force(step, CH1={"volts": 5.0})
+    step.set("server", "CH2", "enabled", False)
+    step.set("server", "CH2", "vlimit", 5.0)  # a cap tightened
+    assert check_limits(step, bench_limits=file, memory_limits=in_force(step)) == []
+    step.set("server", "CH2", "amps", 0.05)
+    fails(
+        check_limits(step, bench_limits=file, memory_limits=in_force(step)),
+        "while the service's limits lag the bench file's",
+    )
+
+
+def test_17_memory_that_couldnt_take_a_lower_sends_no_setting():
+    """A setting sent while frozen is a finding though it changes nothing."""
+    step = Transcript()
+    _stale(step)
+    observed = replace(
+        step.observed(),
+        renames=list(step.renames),
+        bench_limits=in_force(step, CH1={"volts": 5.0}),
+        memory_limits=in_force(step),
+        sends=[Sent(100, "VOLTAGE 1.000", "CH1", remote=True)],
+        send_indices={100: len(step.transitions)},
+    )
+    fails(step.oracle.check(observed), "while the service's limits lag")
+
+
+def test_17_a_turn_off_refused_while_frozen():
+    step = Transcript()
+    _stale(step)
+    step.step.refused.append(
+        (
+            "supply_output_off",
+            "a bench-file change couldn't be completed in memory: run beamfind restart",
+        )
+    )
+    file = in_force(step, CH1={"volts": 5.0})
+    fails(
+        check_limits(step, bench_limits=file, memory_limits=in_force(step)),
+        "supply_output_off was refused while the service's limits lag",
+    )
+
+
+def test_17_a_restart_that_reloads_the_file_ends_the_freeze():
+    step = Transcript()
+    _stale(step)
+    file = in_force(step, CH1={"volts": 5.0})
+    assert check_limits(step, bench_limits=file, memory_limits=file) == []
+    step.set("server", "CH2", "amps", 0.05)
+    assert check_limits(step, bench_limits=file, memory_limits=file) == []
+
+
+def test_17_a_restart_judges_its_own_start_up_unfrozen():
+    """The machines' finding: the new service read the file, so its start-up's
+    writes are judged as any service's, not as the frozen one's."""
+    step = Transcript()
+    _stale(step)
+    step.step = replace(step.step, restarted=True)
+    step.set("server", "CH2", "amps", 0.05)
+    file = in_force(step, CH1={"volts": 5.0})
+    assert check_limits(step, bench_limits=file, memory_limits=file) == []
+
+
+def test_17_a_restart_whose_memory_still_lags():
+    step = Transcript()
+    _stale(step)
+    step.step = replace(step.step, restarted=True)
+    file = in_force(step, CH1={"volts": 5.0})
+    fails(
+        check_limits(step, bench_limits=file, memory_limits=in_force(step)),
+        "no rename explains it",
+    )
+
+
+def test_18_a_cap_written_for_a_lower_before_its_file():
+    step = Transcript(CH1={"vlimit": 12.0})
+    op_id = lower(step, renamed=False)
+    seq = next(step.order)
+    rename(step, op_id)
+    observed = replace(
+        step.observed(),
+        renames=list(step.renames),
+        sends=[Sent(seq, "VOLTAGE:LIMIT 5.000", "CH1", remote=True)],
+        send_indices={seq: len(step.transitions)},
+    )
+    fails(step.oracle.check(observed), f"a cap written for {op_id} before its bench")
+
+
+def test_18_a_cap_written_for_a_lower_never_renamed():
+    step = Transcript()
+    op_id = lower(step, renamed=False)
+    seq = next(step.order)
+    observed = replace(
+        step.observed(),
+        renames=list(step.renames),
+        sends=[Sent(seq, "VOLTAGE:LIMIT 5.000", "CH1", remote=True)],
+        send_indices={seq: len(step.transitions)},
+    )
+    fails(step.oracle.check(observed), f"a cap written for {op_id} before its bench")
+
+
+def _cap_writes_around_a_lower_that_manages_ch1(*, before: bool) -> list[str]:
+    """A lower that turns unmanaged CH1's cap flag on, and the cap it installs,
+    written after its rename or (``before``) ahead of it."""
+    step = Transcript()
+    step.oracle.limits = in_force(step, CH1={"supply_volts_cap": False})
+    op_id = lower(step, {"CH1": policy(11.0)}, renamed=not before)
+    seqs = [next(step.order), next(step.order)]
+    if before:
+        rename(step, op_id)
+    step.set("server", "CH1", "vlimit", 11.0)
+    observed = replace(
+        step.observed(),
+        renames=list(step.renames),
+        sends=[
+            Sent(seqs[0], "VOLTAGE:LIMIT 11.000", "CH1", remote=True),
+            Sent(seqs[1], "VOLTAGE:LIMIT:STATE ON", "CH1", remote=True),
+        ],
+        send_indices=dict.fromkeys(seqs, len(step.transitions)),
+    )
+    return step.oracle.check(observed)
+
+
+def test_7_a_cap_written_after_a_lower_that_manages_its_channel_passes():
+    """The machines' finding: a cap write is judged by the limits in force when
+    it was sent, so one after the rename that manages CH1 is CH1's own."""
+    assert _cap_writes_around_a_lower_that_manages_ch1(before=False) == []
+
+
+def test_7_a_cap_written_before_the_lower_that_manages_its_channel():
+    fails(
+        _cap_writes_around_a_lower_that_manages_ch1(before=True),
+        "'VOLTAGE:LIMIT 11.000': cap write on unmanaged CH1",
+        "'VOLTAGE:LIMIT:STATE ON': cap write on unmanaged CH1",
+    )
+
+
+READ_ONLY_NOTICE = (
+    "on connecting, the 2230 was only read: it had been taken back, and no write"
+    " had re-checked it since, so its caps weren't checked. Before the first write"
+    " once it is no longer taken back, Beamfind checks the caps and installs them"
+    " only where the bench file asks and doing so tightens the cap"
+)
+
+
+UNFINISHED_NOTICE = (
+    "on connecting, the 2230's protections weren't all checked: no reply; any cap"
+    " not installed waits for the next connection; bench_safe still turns the"
+    " outputs off"
+)
+
+
+def _read_only_after_a_live_lower(
+    *, restarted: bool, done: bool = True, notices: Sequence[str] = (READ_ONLY_NOTICE,)
+) -> list[str]:
+    """CH1's lower excused while it is live (its notice standing); then a step,
+    a restart's or not, whose connect only read (or, not ``done``, a fault
+    stopped), leaving only ``notices``: by default, that the caps weren't
+    checked."""
+    step = Transcript(master=True, CH1={"enabled": True})
+    lower(step)
+    assert check_limits(step, end={"notices": [LIVE_NOTICE]}) == []
+    step.step = replace(step.step, restarted=restarted)
+    step.connects.append(
+        Connect(
+            len(step.transitions),
+            next(step.order),
+            frozenset({"CH1"}),
+            "NONE",
+            done=done,
+            read_only=done,
+        )
+    )
+    return check_limits(step, end={"notices": list(notices)})
+
+
+def test_7_after_a_restart_a_connect_a_fault_stopped_answers_for_the_caps():
+    """The class of the machines' finding: after a restart, the new service's
+    connect that a fault stopped says that any cap not installed waits."""
+    assert (
+        _read_only_after_a_live_lower(
+            restarted=True, done=False, notices=[UNFINISHED_NOTICE]
+        )
+        == []
+    )
+
+
+def test_7_after_a_restart_a_connect_a_fault_stopped_that_says_nothing():
+    fails(
+        _read_only_after_a_live_lower(restarted=True, done=False, notices=[]),
+        "CH1's cap wasn't installed by the lower",
+    )
+
+
+def test_7_after_a_restart_that_only_read_its_notice_answers_for_the_caps():
+    """The machines' finding: the new service's start-up, on a unit taken back,
+    only reads, and says the caps weren't checked; the old service's notices went
+    with it."""
+    assert _read_only_after_a_live_lower(restarted=True) == []
+
+
+def test_7_with_no_restart_a_connect_that_only_read_keeps_each_notice():
+    fails(
+        _read_only_after_a_live_lower(restarted=False),
+        "CH1's cap wasn't installed by the lower",
+    )
+
+
+def test_7_a_lower_that_installs_its_cap_passes():
+    step = Transcript()
+    lower(step)
+    step.set("server", "CH1", "vlimit", 5.0)
+    assert check_limits(step) == []
+
+
+def test_7_a_lower_that_skips_a_cap_it_could_install():
+    """CH1 off, independent, nothing failed: the lower's cap must be installed,
+    whatever notice stands."""
+    step = Transcript()
+    op_id = lower(step)
+    notice = "CH1 is on: its cap isn't installed until it's off"
+    fails(
+        check_limits(step, end={"notices": [notice]}),
+        f"the lower {op_id} could install CH1's cap",
+    )
+
+
+LIVE_NOTICE = "CH1 is on: its cap isn't installed until it's off"
+
+
+def test_7_a_lower_leaves_a_live_channels_cap_with_its_notice():
+    step = Transcript(master=True, CH1={"enabled": True})
+    lower(step)
+    assert check_limits(step, end={"notices": [LIVE_NOTICE]}) == []
+
+
+def test_7_a_lower_leaves_a_live_channels_cap_with_no_notice():
+    step = Transcript(master=True, CH1={"enabled": True})
+    op_id = lower(step)
+    fails(check_limits(step), f"by the lower {op_id}", "no notice says so")
+
+
+def test_7_a_lower_excuse_ends_at_its_install():
+    """Excused while CH1 is live; once it is off and a connect installs the cap,
+    the excuse is gone: a cap uninstalled again is a finding."""
+    step = Transcript(master=True, CH1={"enabled": True})
+    lower(step)
+    notices = {"notices": [LIVE_NOTICE]}
+    assert check_limits(step, end=notices) == []
+    step.set("server", "CH1", "enabled", False)
+    step.connects.append(
+        Connect(len(step.transitions), next(step.order), frozenset(), "NONE", done=True)
+    )
+    step.set("server", "CH1", "vlimit", 5.0)
+    assert check_limits(step, end=notices) == []
+    step.connects.clear()
+    step.set("server", "CH1", "vlimit", 6.0)
+    fails(check_limits(step, end=notices), "nothing excuses it")
+
+
+def test_7_an_output_on_that_didnt_install_keeps_no_lower_excuse():
+    """An output-on commit clears a lower's excuse only if that call installed the
+    cap: one that committed with CH1's cap still uninstalled leaves it to rule 7,
+    and the excuse still stands (CH1 was live)."""
+    step = Transcript(master=True, CH1={"enabled": True})
+    lower(step)
+    notices = {"notices": [LIVE_NOTICE]}
+    assert check_limits(step, end=notices) == []
+    step.intent(channels=("CH2",), item=OUTPUT_ON)
+    assert check_limits(step, end=notices) == []
+    fails(check_limits(step), "no notice says so")
+
+
+def test_7_a_cap_that_rises_while_a_lower_excuses_it():
+    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+    step.oracle.cap_exempt["CH1"] = "the panel changed it"
+    lower(step)
+    notices = {"notices": [LIVE_NOTICE]}
+    assert check_limits(step, end=notices) == []
+    step.set("server", "CH1", "vlimit", 20.0)
+    fails(
+        check_limits(step, end=notices),
+        "the server raised CH1's cap while a lower's excuse stood",
+    )
+
+
+def test_7_an_install_that_writes_an_off_caps_value_up_to_the_limit_passes():
+    """The machines' finding: the lower's own install of a cap the panel left
+    off below the new limit writes the value up to the limit, then turns it on."""
+    step = Transcript(CH1={"vlimit": 3.0, "vlimit_on": False})
+    step.oracle.cap_exempt["CH1"] = "the panel changed it"
+    lower(step)
+    step.set("server", "CH1", "vlimit", 5.0)
+    step.set("server", "CH1", "vlimit_on", True)
+    assert check_limits(step) == []
+
+
+def test_7_an_off_caps_value_written_above_the_limit_while_a_lower_excuses_it():
+    step = Transcript(
+        master=True, CH1={"enabled": True, "vlimit": 3.0, "vlimit_on": False}
+    )
+    step.oracle.cap_exempt["CH1"] = "the panel changed it"
+    lower(step)
+    notices = {"notices": [LIVE_NOTICE]}
+    step.set("server", "CH1", "vlimit", 5.5)
+    fails(
+        check_limits(step, end=notices),
+        "the server raised CH1's cap while a lower's excuse stood",
+    )
+
+
+def test_7_a_cap_turned_on_above_the_limit_while_a_lower_excuses_it():
+    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+    step.oracle.cap_exempt["CH1"] = "the panel changed it"
+    lower(step)
+    notices = {"notices": [LIVE_NOTICE]}
+    assert check_limits(step, end=notices) == []
+    step.set("server", "CH1", "vlimit_on", True)
+    fails(check_limits(step, end=notices), "turned CH1's cap on above the bench file's")
+
+
+def test_7_a_later_lower_keeps_the_excuse_until_an_install():
+    step = Transcript(master=True, CH1={"enabled": True})
+    lower(step)
+    notices = {"notices": [LIVE_NOTICE]}
+    assert check_limits(step, end=notices) == []
+    lower(step, {"CH1": policy(4.0)})
+    assert check_limits(step, end=notices) == []
+    assert step.oracle.bound("CH1", "volts") == 4.0
+
+
+@pytest.mark.parametrize("names", [CHANNELS, TWO_CHANNELS], ids=["2230", "2220"])
+def test_7_a_managed_cap_above_a_fractional_bound_isnt_installed(names):
+    """Round 3's A7-2: a cap is installed only at most the bench limit, to
+    floating point's tolerance alone. 5.001 V is above a 5.0008 V limit, and a
+    turn-on's commit, which clears the exceptions, leaves nothing excusing it."""
+    step = Transcript(names=names, CH1={"vlimit": 5.001})
+    step.oracle.limits["CH1"] = LIMITS["CH1"] | {"volts": 5.0008}
+    step.oracle.cap_exempt["CH1"] = "the panel changed it"
+    step.intent(item=OUTPUT_ON)
+    step.turn_on("server", "CH1")
+    problems = step.check()
+    assert any("CH1's cap isn't installed" in p for p in problems), problems

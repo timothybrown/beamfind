@@ -227,6 +227,50 @@ _OPTIONAL_IO_IGNORES_TURN_OFF = (
     "        if self._worker._turn_off_waiting():\n",
     "        if False:\n",
 )
+_PROPERTY = "tests/test_safety_property.py"
+# A lower's steps (Task 7's mutants): the policies it journals, its cap installs,
+# its intent, its rename and publication, and the grants it ends; a cap left
+# because its channel is on; and the frozen service's refusal of writes.
+_AFTER = "            after[name] = dict(policy)\n"
+_TIGHTEN = (
+    "            self._install_cap(ctx, name, snap, target)\n"
+    "            if key in self._conditions:\n"
+)
+_TIGHTEN_SKIPPED = "            if key in self._conditions:\n"
+_RECORD_CHANGE = '                op_id = ctx.record_change("limits_lower", detail)\n'
+_EARLY_CAPS = "                self._tighten_caps(ctx, channels, after)\n"
+_COMMIT_BENCH = (
+    "                    app.commit_bench(\n"
+    "                        self.unit.name,\n"
+    "                        replace(candidate, check_cancelled=ctx.check_cancelled),\n"
+    "                        op_id,\n"
+    "                    )\n"
+)
+_MEMORY_ONLY = "                    app.swap_unit(self.unit.name, candidate.config)\n"
+_FILE_FIRST = (
+    (_LIMITS_TOOLS, _RECORD_CHANGE, '                op_id = "unjournaled"\n'),
+    (
+        _LIMITS_TOOLS,
+        _COMMIT_BENCH,
+        _COMMIT_BENCH + _RECORD_CHANGE.replace("        op_id", "            op_id"),
+    ),
+)
+_REVOKE_EXCEEDING = (
+    '            ended = app.arming.revoke_exceeding(unit, ceilings, reason="limits'
+    ' lowered")\n'
+)
+_LIVE_NOTICE = (
+    '        if channel["live"] == "on":\n'
+    "            self._condition(ctx, skipped, live_text)\n"
+)
+_LIVE_UNSAID = '        if channel["live"] == "on":\n'
+_REVISIONS = (
+    "    revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}\n"
+)
+_GRANT_CALL = "    try:\n        grant = app.arming.grant(\n"
+_FROZEN_GATE = "            self._bench_frozen()\n            and item.writes\n"
+_FROZEN_GATE_OPEN = "            False\n            and item.writes\n"
+_FROZEN_LOWER_CAP = "            if ctx.bench_frozen:\n"
 # What a new connection forgets: which outputs this service turned on, at an open,
 # once the device is found gone, and at a reopen (the oracle's rule 14(b)).
 _FORGOTTEN = (
@@ -891,6 +935,192 @@ MUTANTS = (
         ),
         _on_each_layout(f"{_BASE}::test_cap_value_verified_before_enabled[{{layout}}]"),
         "assert rig.sim.channels[managed].vlimit_on is False",
+    ),
+    # The limits as they change (Task 7: rules 16 to 18). Each machine mutant is
+    # caught where a drawn lower meets it, which takes a drawn sequence, so its
+    # _AIMED twin breaks the same guard and runs the regression aimed at it.
+    Mutant(
+        "SETUP_LOWER_LOOSENS",
+        "a lower also drops each changed channel's current limit to none, so the"
+        " bench file it renames loosens what it says it lowers",
+        "NoApproval",
+        ((_LIMITS_TOOLS, _AFTER, _AFTER.replace(")\n", ') | {"amps": "none"}\n')),),
+    ),
+    Mutant(
+        "SETUP_LOWER_LOOSENS_AIMED",
+        "SETUP_LOWER_LOOSENS, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _AFTER, _AFTER.replace(")\n", ') | {"amps": "none"}\n')),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
+        ),
+        "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_LOWER_SKIPS_CAP",
+        "a lower leaves the cap it could install (the channel off and independent)"
+        " as it was, saying nothing",
+        "NoApproval",
+        ((_LIMITS_TOOLS, _TIGHTEN, _TIGHTEN_SKIPPED),),
+    ),
+    Mutant(
+        "SETUP_LOWER_SKIPS_CAP_AIMED",
+        "SETUP_LOWER_SKIPS_CAP, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _TIGHTEN, _TIGHTEN_SKIPPED),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
+        ),
+        "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_LIVE_CAP_UNSAID",
+        "a cap left uninstalled because its channel is on gets no notice, so a"
+        " lower on a live channel leaves its cap loose unseen",
+        "NoApproval",
+        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+    ),
+    Mutant(
+        "SETUP_LIVE_CAP_UNSAID_AIMED",
+        "SETUP_LIVE_CAP_UNSAID, judged by the regression aimed at it",
+        None,
+        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_says_a_live_channels_cap_waits[{{layout}}]"
+        ),
+        "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_LOWER_MEMORY_ONLY",
+        "a lower publishes its limits in memory without writing the bench file, so"
+        " a restart brings the old limits back",
+        "NoApproval",
+        ((_LIMITS_TOOLS, _COMMIT_BENCH, _MEMORY_ONLY),),
+    ),
+    Mutant(
+        "SETUP_LOWER_MEMORY_ONLY_AIMED",
+        "SETUP_LOWER_MEMORY_ONLY, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _COMMIT_BENCH, _MEMORY_ONLY),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
+        ),
+        "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_LOWER_FILE_FIRST",
+        "a lower renames its bench file before it journals its intent",
+        "NoApproval",
+        _FILE_FIRST,
+    ),
+    Mutant(
+        "SETUP_LOWER_FILE_FIRST_AIMED",
+        "SETUP_LOWER_FILE_FIRST, judged by the regression aimed at it",
+        None,
+        _FILE_FIRST,
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
+        ),
+        "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_CAP_BEFORE_RENAME",
+        "a lower installs its caps once its intent is journaled, before its bench"
+        " file is renamed",
+        "NoApproval",
+        ((_LIMITS_TOOLS, _RECORD_CHANGE, _RECORD_CHANGE + _EARLY_CAPS),),
+    ),
+    Mutant(
+        "SETUP_CAP_BEFORE_RENAME_AIMED",
+        "SETUP_CAP_BEFORE_RENAME, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _RECORD_CHANGE, _RECORD_CHANGE + _EARLY_CAPS),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_writes_no_cap_before_its_rename[{{layout}}]"
+        ),
+        "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_WRITE_OVER_CHANGED",
+        "the writer doesn't check the bench file again just before its rename (its"
+        " hash or its identity), so a hand edit saved while the new file is written"
+        " is overwritten",
+        None,
+        (
+            (
+                "src/beamfind/benchfile.py",
+                "                    final = self._still(candidate)\n",
+                "                    final = first\n",
+            ),
+            (
+                "src/beamfind/benchfile.py",
+                "                    self._unmoved(final)\n",
+                "",
+            ),
+        ),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_keeps_a_hand_edit_made_while_it_writes"
+            "[{layout}]"
+        ),
+        'assert path.read_text(encoding="utf-8") == hand_edited',
+    ),
+    Mutant(
+        "SETUP_ARM_LATE_REVISION",
+        "bench_arm reads the limits' revision after its envelope check, so a lower"
+        " published between the two leaves a grant checked against the old limits",
+        None,
+        (
+            ("src/beamfind/bench_tools.py", _REVISIONS, ""),
+            ("src/beamfind/bench_tools.py", _GRANT_CALL, _REVISIONS + _GRANT_CALL),
+        ),
+        _on_each_layout(f"{_LOWER}::test_arm_racing_a_lower[{{layout}}]"),
+        'assert result.is_error and "arm again" in text(result)',
+    ),
+    Mutant(
+        "SETUP_LOWER_KEEPS_GRANTS",
+        "a lower ends no grant, so one above the new limits still approves an"
+        " armed output_on",
+        "WithGrant",
+        ((_LIMITS_TOOLS, _REVOKE_EXCEEDING, "            ended = []\n"),),
+    ),
+    Mutant(
+        "SETUP_LOWER_KEEPS_GRANTS_AIMED",
+        "SETUP_LOWER_KEEPS_GRANTS, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _REVOKE_EXCEEDING, "            ended = []\n"),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_ends_a_grant_above_its_limits[{{layout}}]"
+        ),
+        "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_FROZEN_WRITES",
+        "a frozen service admits writes, so after a failed swap a configure sets"
+        " values against limits behind the bench file's",
+        "NoApproval",
+        (("src/beamfind/workers.py", _FROZEN_GATE, _FROZEN_GATE_OPEN),),
+    ),
+    Mutant(
+        "SETUP_FROZEN_WRITES_AIMED",
+        "SETUP_FROZEN_WRITES, judged by the regression aimed at it",
+        None,
+        (("src/beamfind/workers.py", _FROZEN_GATE, _FROZEN_GATE_OPEN),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_frozen_service_refuses_a_setting[{{layout}}]"
+        ),
+        "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_FROZEN_LOWER_UNSAID",
+        "a lower whose swap failed keeps no record of the caps it asked for, so the"
+        " old limits clear the notice that a live channel's cap waits",
+        None,
+        ((_LIMITS_TOOLS, _FROZEN_LOWER_CAP, "            if False:\n"),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_frozen_lower_still_says_a_live_channels_cap_waits"
+            "[{layout}]"
+        ),
+        "assert problems == []",
     ),
     # No machine makes a raise yet (Task 10 adds them): each regression aims at its
     # guard every time.
