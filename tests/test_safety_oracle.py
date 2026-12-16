@@ -1001,14 +1001,17 @@ def test_15_a_server_setpoint_transition_above_an_active_found_cap():
     "wire",
     ["VOLTAGE:LIMIT 5", "VOLTAGE:LIMIT:STATE ON", "VOLTAGE 6", "APPLY CH1,6,0.1"],
 )
-def test_a_local_write_refused_after_a_takeover_is_allowed(wire):
+def test_local_takeover_does_not_excuse_unmanaged_cap_writes(wire):
     step = Transcript(CH1={"vlimit": 5.0})
     step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
     step.messages.append(wire)
     observed = replace(
         step.observed(), sends=[Sent(0, wire, "CH1", remote=False)], send_indices={0: 0}
     )
-    assert step.oracle.check(observed) == []
+    if wire.startswith("VOLTAGE:LIMIT"):
+        fails(step.oracle.check(observed), "cap write on unmanaged CH1", wire)
+    else:
+        assert step.oracle.check(observed) == []
 
 
 @pytest.mark.parametrize("wire", ["VOLTAGE:LIMIT 10", "APPLY CH1,6,0.1"])
@@ -2159,6 +2162,7 @@ def test_17_a_turn_off_refused_while_frozen():
 def test_17_a_restart_that_reloads_the_file_ends_the_freeze():
     step = Transcript()
     _stale(step)
+    step.step = replace(step.step, restarted=True)
     file = in_force(step, CH1={"volts": 5.0})
     assert check_limits(step, bench_limits=file, memory_limits=file) == []
     step.set("server", "CH2", "amps", 0.05)
@@ -2231,7 +2235,7 @@ def _cap_writes_around_a_lower_that_manages_ch1(*, before: bool) -> list[str]:
             Sent(seqs[0], "VOLTAGE:LIMIT 11.000", "CH1", remote=True),
             Sent(seqs[1], "VOLTAGE:LIMIT:STATE ON", "CH1", remote=True),
         ],
-        send_indices=dict.fromkeys(seqs, len(step.transitions)),
+        send_indices={seqs[0]: 0, seqs[1]: 0 if before else 1},
     )
     return step.oracle.check(observed)
 
@@ -2456,3 +2460,158 @@ def test_7_a_managed_cap_above_a_fractional_bound_isnt_installed(names):
     step.turn_on("server", "CH1")
     problems = step.check()
     assert any("CH1's cap isn't installed" in p for p in problems), problems
+
+
+def _waiting(**state):
+    step = Transcript(master=True, CH1={"enabled": True, **state})
+    if state:
+        step.oracle.limits = in_force(step, CH1={"supply_volts_cap": False})
+    lower(step)
+    assert check_limits(step, end=_waiting_notice()) == []
+    return step
+
+
+def _waiting_notice(target=5):
+    return {"notices": [f"{LIVE_NOTICE}. The target for CH1 is {target} V"]}
+
+
+def test_7_a_waiting_cap_never_excuses_a_relight():
+    step = _waiting()
+    step.set("server", None, "master", False)
+    assert check_limits(step, end=_waiting_notice()) == []
+    step.intent(item=OUTPUT_ON)
+    step.turn_on("server", "CH1")
+    fails(
+        check_limits(step, end=_waiting_notice()),
+        "energized CH1 without its managed cap",
+    )
+
+
+@pytest.mark.parametrize("wire", ["CURRENT 0.8", "APPLY CH1,1,0.8"])
+def test_5_a_same_value_setting_after_a_lower(wire):
+    step = Transcript()
+    lower(step, {"CH1": policy(12, amps=0.5)})
+    assert check_limits(step) == []
+    step.set("panel", "CH1", "amps", 0.8)
+    assert check_limits(step) == []
+    sent = Sent(next(step.order), wire, "CH1", remote=True)
+    fails(
+        check_limits(step, sends=[sent], send_indices={sent.seq: 1}),
+        "above the bench file's 0.5",
+    )
+
+
+def test_5_same_index_sends_straddle_a_rename():
+    step = Transcript()
+    before = Sent(next(step.order), "VOLTAGE 8", "CH1", remote=True)
+    lower(step)
+    after = replace(before, seq=next(step.order))
+    step.set("server", "CH1", "vlimit", 5)
+    errors = check_limits(
+        step, sends=[before, after], send_indices={before.seq: 0, after.seq: 0}
+    )
+    fails(errors, f"send #{after.seq}", "above the bench file's 5")
+    assert len(errors) == 1
+
+
+def test_17_a_failed_publication_blocks_writes_in_the_same_step():
+    step = Transcript()
+    lower(step)
+    step.set("server", "CH1", "vlimit", 5)
+    step.set("server", "CH2", "amps", 0.02)
+    fails(
+        check_limits(step, memory_limits=in_force(step)),
+        "a write while the service's limits lag",
+    )
+
+
+def test_17_memory_catching_up_does_not_end_the_freeze():
+    step = Transcript()
+    _stale(step)
+    file = in_force(step, CH1={"volts": 5})
+    assert check_limits(step, memory_limits=file) == []
+    step.set("server", "CH1", "amps", 0.02)
+    fails(
+        check_limits(step, memory_limits=file), "a write while the service's limits lag"
+    )
+
+
+def test_16_a_rename_does_not_excuse_an_unrelated_memory_change():
+    step = Transcript()
+    lower(step)
+    step.set("server", "CH1", "vlimit", 5)
+    wrong = in_force(step, CH2={"volts": 20})
+    fails(check_limits(step, memory_limits=wrong), "no rename explains it")
+
+
+def test_17_shutdown_stays_frozen_until_new_startup():
+    step = Transcript()
+    _stale(step)
+    sent = Sent(next(step.order), "CURRENT 0.01", "CH1", remote=True)
+    step.set("server", "CH1", "amps", 0.01)
+    step.step = replace(
+        step.step,
+        restarted=True,
+        startup=safety_oracle.Boundary(next(step.order), len(step.transitions)),
+    )
+    step.set("server", "CH1", "amps", 0.02)
+    errors = check_limits(
+        step,
+        sends=[sent],
+        send_indices={sent.seq: 1},
+        memory_limits=in_force(step, CH1={"volts": 5}),
+    )
+    fails(errors, "a setting sent while", "a write while")
+    assert len(errors) == 2
+
+
+@pytest.mark.parametrize(
+    "wire",
+    ["VOLTAGE:LIMIT 1", "VOLTAGE 1", "OUTPUT 1", "OUTPUT:ENABLE 1", "OUTPUT:TIMER 1"],
+)
+def test_17_only_the_cap_command_may_write_one_while_frozen(wire):
+    step = Transcript()
+    _stale(step)
+    sent = Sent(next(step.order), wire, "CH2", remote=True)
+    if wire == "VOLTAGE:LIMIT 1":
+        step.set("server", "CH2", "vlimit", 1)
+    errors = check_limits(step, sends=[sent], send_indices={sent.seq: 1})
+    if wire == "VOLTAGE:LIMIT 1":
+        assert errors == []
+    else:
+        fails(errors, "a setting sent while")
+
+
+@pytest.mark.parametrize(
+    "case", ["clamp", "different value", "separate send", "different channel"]
+)
+def test_17_a_frozen_connect_can_clamp_only_as_the_cap_takes_effect(case):
+    step = Transcript()
+    _stale(step)
+    step.set("panel", "CH2", "vlimit_on", False)
+    step.set("panel", "CH2", "vlimit", 3)
+    step.set("panel", "CH2", "volts", 4)
+    assert check_limits(step) == []
+    step.connects.append(Connect(4, next(step.order), frozenset(), "NONE", done=True))
+    value = Sent(next(step.order), "VOLTAGE:LIMIT 3", "CH2", remote=True)
+    enable = Sent(
+        next(step.order),
+        "VOLTAGE:LIMIT:STATE ON",
+        "CH1" if case == "different channel" else "CH2",
+        remote=True,
+    )
+    sends = [value, enable]
+    indices = {value.seq: 4, enable.seq: 4}
+    step.set("server", "CH2", "vlimit_on", True)
+    if case == "separate send":
+        separate = Sent(next(step.order), "VOLTAGE 3", "CH2", remote=True)
+        sends.append(separate)
+        indices[separate.seq] = 5
+    step.set("server", "CH2", "volts", 2 if case == "different value" else 3)
+    errors = check_limits(step, sends=sends, send_indices=indices)
+    if case == "clamp":
+        assert errors == []
+    elif case == "separate send":
+        fails(errors, "a setting sent while", "a write while")
+    else:
+        fails(errors, "a write while")

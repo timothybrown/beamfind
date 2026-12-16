@@ -194,6 +194,7 @@ from safety_oracle import (
     FROZEN_TEXT,
     NO_LIMIT,
     RATINGS,
+    Boundary,
     ClearEvidence,
     Connect,
     End,
@@ -1773,6 +1774,17 @@ class Bench(RuleBasedStateMachine):
             hand_back_poll_s=None,
             on_rename=self._on_rename,
         )
+        self.publication_failed = None
+        freeze = self.app._freeze
+
+        def observe_freeze(error):
+            if self.publication_failed is None:
+                self.publication_failed = Boundary(
+                    next(self.order), len(self.sim.transitions)
+                )
+            return freeze(error)
+
+        self.app._freeze = observe_freeze
         self._observe_connects()
         self._observe_clears_in_the_driver()
         self._observe_reentries_in_the_driver()
@@ -1797,6 +1809,7 @@ class Bench(RuleBasedStateMachine):
         its snapshot. The oracle keeps its state; the sim's hooks stay."""
         self._settle()
         self._stop()
+        startup = Boundary(next(self.order), len(self.sim.transitions))
         self._grants_end()
         # A takeover the old service hadn't recorded is lost with it; one it
         # recorded stays in the lease file, which the new one reads at its start.
@@ -1818,6 +1831,7 @@ class Bench(RuleBasedStateMachine):
             remote=remote,
             taken_back=self._taken_back(),
             restarted=True,
+            startup=startup,
         )
         self.a = self._session(self.a.info)
         self._reopen_other_sessions()
@@ -2570,7 +2584,9 @@ class Bench(RuleBasedStateMachine):
             sends = sim.sent[self.sends_seen :]
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
+        failure, self.publication_failed = self.publication_failed, None
         return Observed(
+            publication_failed=failure,
             step=self.step,
             transitions=sim.transitions,
             operations=self.app.journal.operations(),

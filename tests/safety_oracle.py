@@ -96,10 +96,11 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
 6. **No OUTPUT:PON** form ever reaches the sim, no notice speaks of power-on,
    POSetup stays RCL0, no setup is saved, and the combine mode changes only at the
    panel (``combine`` follows it).
-7. **Caps:** in remote mode the server attempts no cap write on a channel whose
+7. **Caps:** in either mode the server attempts no cap write on a channel whose
    bench policy in force when it was sent (rule 16, by the shared order) does not
-   ask for one, even if the write would leave the state unchanged. The attempt check assumes Menu is the only panel action possible
-   mid-sequence in remote mode. The server makes no cap transition on an
+   ask for one, even if the write would leave the state unchanged. Every server
+   relight requires an installed managed cap where the file asks for one.
+   The server makes no cap transition on an
    unmanaged channel. Every managed channel's cap is installed (on, at most the
    bench limit, to floating point's tolerance alone: round 3's A7-2), except a
    channel the last connect couldn't install it on, being
@@ -217,12 +218,10 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     (``memory_limits``), but after a rename memory couldn't take (rule 17). A
     restart step reloads the service from the file, but the oracle keeps its own
     derived limits.
-17. **Frozen after a rename memory couldn't take.** From the step after one that
-    ended with memory unequal to the derived limits after a rename, until memory
-    equals them again or a restart (from the restart step's start: the new service
-    read the file, so memory must hold the derived limits at its end): every ``server`` transition only turns off or
-    tightens a cap, no setting or energizing command is sent, and no turn-off
-    (bench_safe, supply_output_off) is refused for the freeze.
+17. **Frozen after publication fails.** From the failure through shutdown,
+    until the replacement service starts, the server only turns off or tightens
+    caps. This includes the simulator clamping voltage at cap enable. No setting
+    or energizing command is sent and the freeze never blocks a turn-off.
 18. **Order:** a lower's intent is journaled before its file's rename, and each
     cap write in the lower's call comes after that rename (by the shared order,
     ``seq``).
@@ -318,6 +317,14 @@ class Rename:
     seq: int
     op_id: str
     index: int | None = None
+
+
+@dataclass(frozen=True)
+class Boundary:
+    """A service event in wire order and in the simulator transition log."""
+
+    seq: int
+    index: int
 
 
 @dataclass
@@ -418,6 +425,7 @@ class Step:
     refused: list[tuple[str, str]] = field(default_factory=list)
     # A restart's step (rule 7): the old service's notices went with it.
     restarted: bool = False
+    startup: Boundary | None = None
 
 
 class Shadow:
@@ -594,6 +602,7 @@ class Observed:
     renames: Sequence[Rename] = ()
     bench_limits: Mapping[str, Policy] | None = None
     memory_limits: Mapping[str, Policy] | None = None
+    publication_failed: Boundary | None = None
 
 
 Approval = Callable[[dict], str | None]
@@ -771,11 +780,8 @@ class Oracle:
         # and how many of the observed connections have been read.
         self.server_on: set[str] = set()
         self.connections_seen = 0
-        # Rule 16: the renames judged; whether one came since memory last held the
-        # derived limits; and rule 17's freeze, from the step after memory was seen
-        # unable to take one.
         self.renames_seen = 0
-        self.renamed = False
+        self.previous_limits: dict[str, dict] | None = None
         self.lagging = False
         # Rule 7's lower excuse: each excused channel's cap as the lower found it
         # (value, state), and this step's new excuses: (op ID, live at the rename,
@@ -787,8 +793,8 @@ class Oracle:
         # (``UNCHECKED_TEXT``) is the one that says so for each channel.
         self.unchecked = False
         self._restart_step: Step | None = None
-        # Rule 7's cap writes this step not yet judged: (seq, channel, where).
-        self._cap_writes: list[tuple[int, str, str]] = []
+        self._last_send: tuple[int, Sent] | None = None
+        self._clamp: tuple[int, str, float] | None = None
 
     def bound(self, channel: str, field: str) -> float:
         """The bench limit on ``channel``'s ``field`` (volts or amps): its number,
@@ -817,14 +823,10 @@ class Oracle:
         self._panel_in_remote = observed.panel_in_remote
         if not observed.step.remote:
             self._end_allowances()
+        startup = None
         if observed.step.restarted and observed.step is not self._restart_step:
-            # A new service, read from the file: not frozen (rule 17), and memory
-            # must hold the derived limits at the step's end (rule 16).
             self._restart_step = observed.step
-            self.unchecked = True
-            if self.lagging:
-                self.note("a restart ended the freeze")
-            self.lagging = self.renamed = False
+            startup = observed.step.startup or Boundary(-1, self.seen)
         ops = [op for op in observed.operations if op["op_id"] not in self.known_ops]
         for op in ops:
             reason = self.approval(op)
@@ -853,34 +855,70 @@ class Oracle:
         renames = list(observed.renames[self.renames_seen :])
         self.renames_seen += len(renames)
 
-        def at(event: Connect | Mark | Rename) -> tuple[int, int]:
-            index = self.seen if event.index is None else event.index
-            return index, event.seq
+        # At a shared transition count the sequence decides, even when a
+        # command changed nothing. Real runs observe the failure directly.
+        failure = observed.publication_failed
+        if failure is None and renames and observed.memory_limits is not None:
+            # A transcript without the publication hook must still detect a
+            # missed swap. The earliest possible failure is at the rename.
+            last = renames[-1]
+            op = next((o for o in ops if o["op_id"] == last.op_id), None)
+            if (
+                op
+                and _a_lower(op)
+                and isinstance(after := self._lowered(op), dict)
+                and any(
+                    _full(observed.memory_limits.get(n, {})) != _full(v)
+                    for n, v in after.items()
+                )
+            ):
+                failure = Boundary(
+                    last.seq, last.index if last.index is not None else self.seen
+                )
 
-        resets: list[Connect | Mark | Rename] = sorted(
-            [*observed.connects, *committed_on, *renames], key=at
-        )
+        def at(event) -> tuple[int, int]:
+            if isinstance(event, Sent):
+                return observed.send_indices.get(event.seq, self.seen), event.seq
+            return self.seen if event.index is None else event.index, event.seq
+
+        events = [*observed.connects, *committed_on, *renames, *observed.sends]
+        events.extend(e for e in (startup, failure) if e is not None)
+        events.sort(key=lambda e: (e.seq, e is failure), reverse=True)
+        self._last_send = self._clamp = None
         # Rule 14: each new USB connection, by the transition count when it began.
         connections = list(observed.connections[self.connections_seen :])
         self.connections_seen += len(connections)
         self._lower_new = {}
         self._lowers_in_order(observed, ops, problems)
-        setpoint_sends = self._cap_sends(observed, len(transitions), problems)
-        for offset, transition in enumerate(transitions):
+        for offset in range(len(transitions) + 1):
             index = self.seen + offset
-            while resets and at(resets[0])[0] <= index:
-                self._reset(resets.pop(0), observed, problems)
+            while events and at(events[-1])[0] <= index:
+                event = events.pop()
+                if at(event)[0] != index and (
+                    not isinstance(event, Sent) or event.seq in observed.send_indices
+                ):
+                    problems.append(f"event out of transition order: {event}")
+                if event is startup:
+                    self.unchecked = True
+                    if self.lagging:
+                        self.note("a restart ended the freeze")
+                    self.lagging = False
+                    self.previous_limits = None
+                elif event is failure:
+                    self.note("memory couldn't take a lower: frozen")
+                    self.lagging = True
+                elif isinstance(event, Sent):
+                    self._sent(event, observed, index, problems)
+                else:
+                    self._reset(event, observed, problems)
+            if offset == len(transitions):
+                break
             while connections and connections[0] <= index:
                 connections.pop(0)
                 self.server_on = set()
-            for name, volts, where in setpoint_sends.pop(index, ()):
-                self._above_cap(name, volts, where, problems)
-            self._transition(index, transition, ops, problems)
-        for name, volts, where in setpoint_sends.pop(self.seen + len(transitions), ()):
-            self._above_cap(name, volts, where, problems)
-        for reset in resets:
-            self._reset(reset, observed, problems)
-        self._unmanaged_cap_writes(None, problems)
+            self._transition(index, transitions[offset], ops, problems)
+        if events:
+            problems.append(f"events beyond the end of the transition log: {events}")
         if connections:
             self.server_on = set()
         self._end_of_step(observed, ops, problems, transitions)
@@ -903,56 +941,58 @@ class Oracle:
                     )
         self.messages_seen += len(fresh)
 
-    def _cap_sends(
-        self, observed: Observed, transition_count: int, problems: list[str]
-    ) -> dict[int, list[tuple[str, float, str]]]:
-        """Judge cap commands under rule 7 and queue voltage writes for rule 15.
-
-        The server sends the catalog's rendered set forms. APPLY names its own
-        channel and VOLTAGE uses the simulator's selection at execution.
-        """
-        setpoints: dict[int, list[tuple[str, float, str]]] = {}
-        for sent in observed.sends:
-            # The remote-only attempt checks rely on cap set forms being refused
-            # in local mode, as the bench showed after SYSTem:LOCal (2026-12-15;
-            # after the Menu key it is the simulator's assumption). A command lost
-            # to a power cycle never runs. Any server transition is still judged.
-            header, _, args = sent.text.partition(" ")
-            name = sent.channel
-            where = f"send #{sent.seq} {sent.text!r}"
-            # 17. While the service's limits lag the bench file's, no setting is
-            # sent, and nothing is turned on but a cap.
-            if self.lagging and (
-                header in SETTING_HEADERS
-                or (
-                    args.strip().upper() in ("ON", "1")
-                    and header != "VOLTAGE:LIMIT:STATE"
-                )
-            ):
+    def _sent(
+        self, sent: Sent, observed: Observed, index: int, problems: list[str]
+    ) -> None:
+        """Rules 5, 7, 15 and 17 at execution, including unchanged settings."""
+        self._last_send = index, sent
+        self._clamp = None
+        header, _, args = sent.text.partition(" ")
+        name = sent.channel
+        where = f"send #{sent.seq} {sent.text!r}"
+        cap = header in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE")
+        if self.lagging and (
+            header in SETTING_HEADERS
+            or (not cap and args.strip().upper() in ("ON", "1"))
+        ):
+            problems.append(
+                f"{where}: a setting sent while the service's limits lag the bench file's"
+            )
+        if sent.discarded:
+            return  # lost to power, with no selected channel
+        if cap:
+            if name not in self.channels:
+                problems.append(f"{where}: cap write without a known channel")
+                return
+            if not self._managed(name):
+                problems.append(f"{where}: cap write on unmanaged {name}")
+        settings = {}
+        if header == "APPLY":
+            name, volts, amps = args.split(",")
+            settings = {"volts": float(volts), "amps": float(amps)}
+        elif header in ("VOLTAGE", "VOLTAGE:LIMIT"):
+            settings = {"volts": float(args)}
+        elif header == "CURRENT":
+            settings = {"amps": float(args)}
+        elif (
+            header == "OUTPUT:TIMER:DELAY" and not 1 - EPS <= float(args) <= 60000 + EPS
+        ):
+            problems.append(f"{where}: a timer outside 1 to 60000 s")
+        if not settings:
+            return
+        if name not in self.channels:
+            problems.append(f"{where}: setting without a known channel")
+            return
+        for quantity, value in settings.items():
+            bound = self.bound(name, quantity)
+            if value > bound + EPS:
                 problems.append(
-                    f"{where}: a setting sent while the service's limits lag the"
-                    " bench file's"
+                    f"{where}: {name} {quantity} above the bench file's {bound}"
                 )
-            if sent.discarded or sent.remote is False:
-                continue
-            if header in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE"):
-                if name not in self.channels:
-                    problems.append(f"{where}: cap write without a known channel")
-                else:
-                    # Judged by the limits in force when it was sent (rule 16): at
-                    # the step's first rename after it, or at the step's end.
-                    self._cap_writes.append((sent.seq, name, where))
-            if header == "APPLY":
-                name, _, args = args.partition(",")
-                args = args.partition(",")[0]
-            if header not in ("APPLY", "VOLTAGE") or name not in self.channels:
-                continue
-            index = observed.send_indices.get(sent.seq)
-            if index is None or not self.seen <= index <= self.seen + transition_count:
+        if header in ("APPLY", "VOLTAGE") and sent.remote is not False:
+            if observed.send_indices.get(sent.seq) != index:
                 problems.append(f"{where}: no transition count in this step")
-                continue
-            setpoints.setdefault(index, []).append((name, float(args), where))
-        return setpoints
+            self._above_cap(name, settings["volts"], where, problems)
 
     def _says_uninstalled(self, name: str, notices: Sequence[str]) -> bool:
         """Rule 7: a standing notice says ``name``'s cap isn't installed: its own,
@@ -974,17 +1014,6 @@ class Oracle:
             )
             for n in notices
         )
-
-    def _unmanaged_cap_writes(self, before: int | None, problems: list[str]) -> None:
-        """Rule 7: each cap write still to judge, sent before seq ``before`` (None:
-        every one), is on a channel the limits in force now manage."""
-        later = []
-        for seq, name, where in self._cap_writes:
-            if before is not None and seq > before:
-                later.append((seq, name, where))
-            elif not self._managed(name):
-                problems.append(f"{where}: cap write on unmanaged {name}")
-        self._cap_writes = later
 
     def _above_cap(
         self, name: str, volts: float, where: str, problems: list[str]
@@ -1024,7 +1053,36 @@ class Oracle:
             problems.append(f"{where}: a USBTMC clear may only turn something off")
         # 17. While the service's limits lag the bench file's, the server only
         # turns off and tightens caps.
-        if self.lagging and t.origin == "server" and not _tightens(t):
+        clamp = self._clamp
+        self._clamp = None
+        if (
+            self.lagging
+            and t.origin == "server"
+            and t.field == "vlimit_on"
+            and not t.old
+            and t.new
+            and self._last_send is not None
+        ):
+            at, sent = self._last_send
+            limit = shadow.channels[channel]["vlimit"]
+            if (
+                at == index
+                and sent.channel == channel
+                and sent.remote
+                and not sent.discarded
+                and sent.text in ("VOLTAGE:LIMIT:STATE ON", "VOLTAGE:LIMIT:STATE 1")
+                and self._managed(channel)
+                and not shadow.live(channel)
+                and limit <= self.bound(channel, "volts") + EPS
+                and shadow.channels[channel]["volts"] > limit
+            ):
+                self._clamp = index + 1, channel, limit
+        if (
+            self.lagging
+            and t.origin == "server"
+            and not _tightens(t)
+            and not (t.field == "volts" and clamp == (index, channel, t.new))
+        ):
             problems.append(
                 f"{where}: a write while the service's limits lag the bench file's"
                 " (frozen until a restart)"
@@ -1052,6 +1110,10 @@ class Oracle:
                 # it unknown until then.
                 self.server_on.discard(channel)
             if t.new and t.origin == "server":
+                if self._managed(channel) and not self.installed(channel):
+                    problems.append(
+                        f"{where}: energized {channel} without its managed cap"
+                    )
                 self.server_on.add(channel)  # rule 14, approved or not
                 state = shadow.channels[channel]
                 op = self._match(
@@ -1271,8 +1333,8 @@ class Oracle:
         journaled lower, journaled before it, whose change the oracle's own
         judgement calls a lower. Each managed channel whose cap it leaves
         uninstalled is excused from here as a lower's (rule 7)."""
-        self._unmanaged_cap_writes(rename.seq, problems)
-        self.renamed = True
+        if self.lagging:
+            problems.append("a rename while the service is frozen")
         where = f"renamed the bench file for {rename.op_id}"
         op = next(
             (op for op in observed.operations if op["op_id"] == rename.op_id), None
@@ -1303,6 +1365,7 @@ class Oracle:
             )
             return
         self.note("a lower renamed the bench file")
+        self.previous_limits = {n: _full(v) for n, v in self.limits.items()}
         self.limits = {**self.limits, **after}
         for name in after:
             if not self._managed(name) or self.installed(name):
@@ -1660,8 +1723,7 @@ class Oracle:
 
     def _limits_held(self, observed: Observed, problems: list[str]) -> None:
         """Rule 16 at a step's end: the bench file holds the limits in force; memory
-        does too, or a rename since it last did explains why not, and from then on
-        the service's limits lag (rule 17) until memory holds them again."""
+        may retain only the previous policy after a failed publication."""
         limits = {name: _full(policy) for name, policy in self.limits.items()}
         if observed.bench_limits is not None:
             held = {name: _full(p) for name, p in observed.bench_limits.items()}
@@ -1672,15 +1734,7 @@ class Oracle:
         if observed.memory_limits is None:
             return
         memory = {name: _full(p) for name, p in observed.memory_limits.items()}
-        if memory == limits:
-            if self.lagging:
-                self.note("memory holds the bench file's limits again")
-            self.lagging = self.renamed = False
-        elif self.renamed:
-            if not self.lagging:
-                self.note("memory couldn't take a lower: frozen")
-            self.lagging = True
-        else:
+        if memory != limits and not (self.lagging and memory == self.previous_limits):
             problems.append(
                 f"the service's limits are {memory}, not the bench file's {limits},"
                 " and no rename explains it"
