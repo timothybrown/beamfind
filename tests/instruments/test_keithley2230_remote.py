@@ -1263,6 +1263,28 @@ async def test_read_only_reconnect_reports_only_unconfirmed_caps(
     assert await reconnect(3, True, garble="VOLTAGE:LIMIT:STATE?") == [notice]
 
 
+@base.layouts
+@pytest.mark.parametrize("limit,cap", [(3.0007, 3.0006), (3, 3.0004)])
+async def test_local_cap_notice_uses_the_installation_threshold(
+    make_rig, unit_config, layout, limit, cap
+):
+    options = base.rig_options(unit_config, layout)
+    unit = options["unit"]
+    limits = unit.limits | {"CH1": unit.limits["CH1"] | {"volts": limit}}
+    options["unit"] = unit_config(limits=limits, wiring=unit.wiring)
+    rig = make_rig(**options)
+    rig.worker.mark_taken_back(time.time() - 60)
+    rig.hold = "taken_back"
+    rig.sim.panel_select("CH1")
+    rig.sim.setpoint_quantum = 0.0001
+    rig.sim.panel_set_vlimit("CH1", cap, True)
+    await rig.initialize()
+    assert rig.sim.channels["CH1"].vlimit == cap
+    assert not caps_written(rig.sim.received)
+    warned = any("The target for CH1" in n for n in rig.state.notices)
+    assert warned == (not k2230._cap_installed(cap, True, limit))
+
+
 async def test_the_read_only_notice_stays_true_once_reclaimed(make_rig):
     """Backlog 3's review, Minor 3: bench_reclaim withdraws the takeover's notice but
     not the read-only one, as the caps stay unchecked until the first write. So that

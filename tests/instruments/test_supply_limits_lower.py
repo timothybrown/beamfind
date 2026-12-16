@@ -23,6 +23,7 @@ from tests.instruments.test_supply_limits_raise import (
     CAP_STOPS,
     STOPPED_AS,
     optional_before_off,
+    raise_to,
     stop_after_command,
     with_a_turn_off_waiting,
 )
@@ -1210,7 +1211,7 @@ async def test_a_waiting_turn_off_goes_before_a_lowers_cap_work(
 
 
 @asynccontextmanager
-async def restart_with_waiting_cap(bench, session, *, two_caps=False):
+async def restart_with_waiting_cap(bench, session, *, two_caps=False, startup=None):
     """Keep the instrument, the bench file and the takeover across a restart."""
     async with bench(managed=False) as (app, sim, path, client):
         limits = {"CH1": {"supply_volts_cap": True}}
@@ -1246,14 +1247,165 @@ async def restart_with_waiting_cap(bench, session, *, two_caps=False):
         wall=app.wall,
         hand_back_poll_s=None,
     )
+    mark = len(sim.received)
+    if startup == "lost":
+        sim.ignore_next("VOLTAGE:LIMIT?")
+    release = sim.hold_next("VOLTAGE:LIMIT?") if startup == "held" else None
     async with running(again, session), connected(again, "legacy", session) as client:
-        await settle(again)
-        assert again.drivers["supply"].ceilings("CH1").volts == 3
-        assert any("was only read" in n for n in again.workers["supply"].state.notices)
-        state = sim.channels["CH1"]
-        assert (state.vlimit, state.vlimit_on) == (5, True)
-        assert not sim.master
-        yield again, sim, client
+        try:
+            if release:
+                await wait_for(lambda: "VOLTAGE:LIMIT?" in sim.received[mark:])
+            else:
+                await settle(again)
+            assert again.drivers["supply"].ceilings("CH1").volts == 3
+            notices = again.workers["supply"].state.notices
+            if startup is None:
+                assert any("was only read" in n for n in notices)
+            assert "VOLTAGE:LIMIT?" in sim.received[mark:]
+            state = sim.channels["CH1"]
+            assert (state.vlimit, state.vlimit_on) == (5, True)
+            assert not sim.master
+            yield again, sim, client
+        finally:
+            if release:
+                release.set()
+
+
+async def supply_notices(client):
+    status = await client.call_tool("bench_status", {})
+    assert not status.is_error, text(status)
+    [unit] = status.structured_content["units"]
+    return unit["notices"]
+
+
+TARGET = ". The target for CH1 is 3 V"
+ON = {
+    "channels": ["CH1"],
+    "expect": {"CH1": {"volts": 1, "amps": 0.1}},
+    "timer_s": 10,
+}
+
+
+@pytest.mark.parametrize("startup", ["lost", "held"])
+async def test_waiting_caps_stand_during_first_local_read(bench, session, startup):
+    async with restart_with_waiting_cap(
+        bench, session, two_caps=True, startup=startup
+    ) as (_, sim, client):
+        notices = await supply_notices(client)
+        targets = [n for n in notices if "The target for" in n]
+        assert len(targets) == 2, notices
+        assert any(n.endswith(TARGET) for n in targets)
+        assert any(n.endswith(". The target for CH2 is 4.1256 V") for n in targets)
+        assert not any("CH3" in n for n in targets)
+        if startup == "lost":
+            refused = await client.call_tool("supply_output_on", ON)
+            assert refused.is_error and not sim.master
+            assert set(targets) <= set(await supply_notices(client))
+
+
+@pytest.mark.parametrize(
+    "case", ["busy", "combine", "reply", "configure", "replug", "again"]
+)
+async def test_waiting_cap_stands_until_confirmed(bench, session, case):
+    async with restart_with_waiting_cap(bench, session) as (_, sim, client):
+        assert any(n.endswith(TARGET) for n in await supply_notices(client))
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        assert any(n.endswith(TARGET) for n in await supply_notices(client))
+        if case == "combine":
+            sim.panel_combine("SERIES")
+        reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
+        assert reclaimed.structured_content["reclaimed"] == ["supply"]
+        assert any(n.endswith(TARGET) for n in await supply_notices(client))
+        mark = len(sim.received)
+        ch1 = sim.channels["CH1"]
+        if case == "busy":
+            release = sim.hold_next("VOLTAGE:LIMIT?")
+            writing = asyncio.create_task(client.call_tool("supply_output_on", ON))
+            try:
+                await wait_for(lambda: "VOLTAGE:LIMIT?" in sim.received[mark:])
+                assert ch1.vlimit == 5
+                during = await supply_notices(client)
+            finally:
+                release.set()
+                on = await writing
+            assert any(n.endswith(TARGET) for n in during), during
+            assert not on.is_error, text(on)
+            assert (ch1.vlimit, ch1.vlimit_on) == (3, True)
+            assert not any(n.endswith(TARGET) for n in await supply_notices(client))
+            return
+        if case in ("replug", "again"):
+            sim.gone = True
+            try:
+                assert (await client.call_tool("supply_status", {})).is_error
+            finally:
+                sim.gone = False
+            sim.panel_select("CH1")
+            if case == "replug":
+                sim.ignore_next("VOLTAGE:LIMIT?")
+            result = await client.call_tool("supply_status", {})
+            assert "*IDN?" in sim.received[mark:]
+            if case == "again":
+                assert any("was only read" in n for n in await supply_notices(client))
+        elif case == "configure":
+            sim.garble_next("VOLTAGE:LIMIT?")
+            result = await client.call_tool(
+                "supply_configure", {"channels": {"CH1": {"volts": 1}}}
+            )
+        else:
+            if case == "reply":
+                sim.ignore_next("INSTRUMENT:COMBINE?")
+            result = await client.call_tool("supply_output_on", ON)
+        assert result.is_error == (case not in ("configure", "again")), text(result)
+        assert not sim.master and "OUTPUT ON" not in sim.received[mark:]
+        assert ch1.vlimit == 5
+        if case == "reply":
+            assert "VOLTAGE:LIMIT?" not in sim.received[mark:]
+        current = await supply_notices(client)
+        assert any(n.endswith(TARGET) for n in current), current
+        if case in ("configure", "combine", "reply"):
+            [pending] = [n for n in current if n.endswith(TARGET)]
+            assert "next connection" in pending and "output_on" in pending
+
+
+@pytest.mark.parametrize("change", ["raise", "drop", "lower"])
+async def test_waiting_cap_follows_the_new_policy_even_if_a_stop_is_queued(
+    bench, session, change
+):
+    async with restart_with_waiting_cap(bench, session) as (app, sim, client):
+        reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
+        assert reclaimed.structured_content["reclaimed"] == ["supply"]
+        # The first write can't install the cap. The limits tool changes policy
+        # but yields to a turn-off before it can follow or read back the cap.
+        sim.garble_next("VOLTAGE:LIMIT?")
+        configured = await client.call_tool(
+            "supply_configure", {"channels": {"CH1": {"volts": 1}}}
+        )
+        assert not configured.is_error, text(configured)
+        assert any(n.endswith(TARGET) for n in await supply_notices(client))
+
+        async def change_policy():
+            if change == "lower":
+                return await lower(client, {"CH1": {"volts": 2}})
+            fields = {"supply_volts_cap": False} if change == "drop" else {"volts": 4}
+            return await raise_to(app, client, {"CH1": fields})
+
+        changed, stopped = await with_a_turn_off_waiting(
+            app, session, "supply_output_off", change_policy
+        )
+        assert not changed.is_error, text(changed)
+        assert not stopped.is_error and not sim.master
+        assert sim.channels["CH1"].vlimit == 5
+        targets = [n for n in await supply_notices(client) if "The target for" in n]
+        if change == "drop":
+            assert targets == []
+        elif change == "lower":
+            assert targets and all(
+                n.endswith(". The target for CH1 is 2 V") for n in targets
+            )
+        else:
+            assert len(targets) == 1
+            assert targets[0].endswith(". The target for CH1 is 4 V")
 
 
 @pytest.mark.parametrize("two_caps", [False, True], ids=["one-cap", "two-caps"])
@@ -1263,13 +1415,6 @@ async def test_restart_reports_waiting_caps_until_rechecked(bench, session, two_
         sim,
         client,
     ):
-
-        async def notices():
-            status = await client.call_tool("bench_status", {})
-            assert not status.is_error, text(status)
-            [unit] = status.structured_content["units"]
-            return unit["notices"]
-
         # Local mode could only read CH1. Even a good CH2 cap in the later
         # start-up snapshot doesn't mean the connection checked it.
         expected = {"CH1": "3"}
@@ -1277,7 +1422,7 @@ async def test_restart_reports_waiting_caps_until_rechecked(bench, session, two_
             expected["CH2"] = "4.1256"  # the file's value, before flooring
             ch2 = sim.channels["CH2"]
             assert (ch2.vlimit, ch2.vlimit_on) == (4.125, True)
-        before = await notices()
+        before = await supply_notices(client)
         [generic] = [n for n in before if "was only read" in n]
         pending = [n for n in before if "The target for" in n]
         assert len(pending) == len(expected), before
@@ -1293,7 +1438,7 @@ async def test_restart_reports_waiting_caps_until_rechecked(bench, session, two_
         reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
         assert not reclaimed.is_error, text(reclaimed)
         standing = [generic, *pending]
-        assert set(standing) <= set(await notices())
+        assert set(standing) <= set(await supply_notices(client))
         ch1 = sim.channels["CH1"]
         assert (ch1.vlimit, ch1.vlimit_on) == (5, True)
         written = await client.call_tool(
@@ -1301,7 +1446,7 @@ async def test_restart_reports_waiting_caps_until_rechecked(bench, session, two_
         )
         assert not written.is_error, text(written)
         assert (ch1.vlimit, ch1.vlimit_on) == (3, True)
-        after = await notices()
+        after = await supply_notices(client)
         assert not any("was only read" in n or "The target for" in n for n in after)
         assert "CH1 cap 5.0 V (on) → 3.0 V (on)" in after
 
@@ -1310,41 +1455,44 @@ async def test_output_on_refuses_a_waiting_cap_that_stays_too_high(bench, sessio
     async with restart_with_waiting_cap(bench, session) as (app, sim, client):
         state = app.workers["supply"].state
         assert any(n.endswith(". The target for CH1 is 3 V") for n in state.notices)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert any(n.endswith(TARGET) for n in await supply_notices(client))
         reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
         assert not reclaimed.is_error, text(reclaimed)
+        assert reclaimed.structured_content["reclaimed"] == ["supply"]
+        assert any(n.endswith(TARGET) for n in await supply_notices(client))
         # Lose both attempts, the re-check's and output_on's own.
         sim.ignore_next("VOLTAGE:LIMIT 3")
         sim.ignore_next("VOLTAGE:LIMIT 3")
         mark = len(sim.transitions)
-        refused = await client.call_tool(
-            "supply_output_on",
-            {
-                "channels": ["CH1"],
-                "expect": {"CH1": {"volts": 1, "amps": 0.1}},
-                "timer_s": 10,
-            },
-        )
+        start = len(sim.received)
+        refused = await client.call_tool("supply_output_on", ON)
         assert refused.is_error and "couldn't be verified" in text(refused)
         assert not any(t.field == "master" for t in sim.transitions[mark:])
         assert sim.channels["CH1"].vlimit == 5
         assert any("CH1's cap read back 5.0 V" in n for n in state.notices)
+        assert not sim.master and "OUTPUT ON" not in sim.received[start:]
+        assert any(n.endswith(TARGET) for n in await supply_notices(client))
+        retried = await client.call_tool("supply_output_on", ON)
+        assert not retried.is_error, text(retried)
+        ch1 = sim.channels["CH1"]
+        assert (ch1.vlimit, ch1.vlimit_on) == (3, True)
+        assert not any(n.endswith(TARGET) for n in await supply_notices(client))
 
 
 async def test_output_on_after_restart_with_waiting_cap(bench, session):
     async with restart_with_waiting_cap(bench, session) as (_, sim, client):
-        args = {
-            "channels": ["CH1"],
-            "expect": {"CH1": {"volts": 1, "amps": 0.1}},
-            "timer_s": 10,
-        }
         mark = len(sim.transitions)
-        refused = await client.call_tool("supply_output_on", args)
+        start = len(sim.sent)
+        refused = await client.call_tool("supply_output_on", ON)
         assert refused.is_error and "bench_reclaim" in text(refused)
         assert not any(t.field == "master" for t in sim.transitions[mark:])
+        assert len(sim.sent) == start
         reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
         assert not reclaimed.is_error, text(reclaimed)
         assert reclaimed.structured_content["reclaimed"] == ["supply"]
-        on = await client.call_tool("supply_output_on", args)
+        assert sim.channels["CH1"].vlimit == 5 and not sim.master
+        on = await client.call_tool("supply_output_on", ON)
         # Check every master edge, even if the call failed or turned back off.
         volts, active = 5, True
         for change in sim.transitions[mark:]:
@@ -1356,6 +1504,13 @@ async def test_output_on_after_restart_with_waiting_cap(bench, session):
                 assert (volts, active) == (3, True)
         assert not on.is_error, text(on)
         assert sim.live() == {"CH1"}
+        sent = sim.sent[start:]
+        end = next(i for i, s in enumerate(sent) if s.text == "OUTPUT ON")
+        wire = [s.text for s in sent[:end] if s.channel == "CH1"]
+        written = wire.index("VOLTAGE:LIMIT 3")
+        assert wire.index("VOLTAGE:LIMIT?", written) < wire.index(
+            "VOLTAGE:LIMIT:STATE?", written
+        )
         state = sim.channels["CH1"]
         assert (state.vlimit, state.vlimit_on) == (3, True)
 

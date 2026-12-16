@@ -379,6 +379,8 @@ class SupplyLimitsTools:
                     outcome["file"] = "written"
                     source = self.unit
 
+                # A waiting turn-off may pre-empt every subsequent cap reading.
+                self._pending_cap_notices(ctx)
                 policies = {name: self._read_policy(source, name) for name in channels}
                 result = self._protect_lower(
                     ctx, call, op_id, detail, policies, outcome
@@ -652,6 +654,7 @@ class SupplyLimitsTools:
                 return _Raised(None, ToolError(f"{e}; {RAISE_UNCHANGED}"), notes)
             outcome["file"] = "written"
             try:
+                self._pending_cap_notices(ctx)
                 return self._raise_caps(
                     ctx,
                     op_id,
@@ -712,6 +715,7 @@ class SupplyLimitsTools:
     ) -> _Raised:
         """The file was renamed but the service is frozen, perhaps still holding the
         old limits: no cap is moved, so each stays within the old limits."""
+        self._pending_cap_notices(ctx)
         outcome["file"] = "renamed"
         outcome["reason"] = str(e)
         ctx.set_outcome("unknown", outcome)
