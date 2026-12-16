@@ -2162,8 +2162,14 @@ def test_connect_form(case):
     bare = "CH1's cap wasn't read as installed"
     notices = {
         "bare": [bare],
-        "beside": [bare, f"CH1's cap wasn't installed. The target for CH1 is {bound} V"],
-        "wrong target": [bare, "CH1's cap wasn't installed. The target for CH1 is 0.5 V"],
+        "beside": [
+            bare,
+            f"CH1's cap wasn't installed. The target for CH1 is {bound} V",
+        ],
+        "wrong target": [
+            bare,
+            "CH1's cap wasn't installed. The target for CH1 is 0.5 V",
+        ],
         "installed": ["CH1's cap wasn't installed"],
         "targeted": [f"{bare}. The target for CH1 is {bound} V"],
     }[case]
