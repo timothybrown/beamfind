@@ -851,10 +851,6 @@ async def test_end_writes_check_keeps_what_its_drain_found(make_rig, taken_back)
 # Final review F13 (backlog 3): on a unit the user took back, on_connect only reads
 
 
-# How the notice of an on_connect that only read begins.
-CONNECTED_TAKEN_BACK = "on connecting, the 2230 was only read"
-
-
 def caps_written(sent: list[str]) -> list[str]:
     """The cap writes (not reads) among ``sent``."""
     return [m for m in sent if m.startswith(("VOLTAGE:LIMIT ", "VOLTAGE:LIMIT:STATE "))]
@@ -1009,7 +1005,9 @@ async def test_a_voltage_above_the_new_found_cap_is_refused_in_local(
 
 
 def read_only_notice(rig) -> list[str]:
-    return [n for n in rig.state.notices if n.startswith(CONNECTED_TAKEN_BACK)]
+    model = "2230" if "CH3" in rig.unit.limits else "2220"
+    prefix = f"on connecting, the {model} was only read"
+    return [n for n in rig.state.notices if n.startswith(prefix)]
 
 
 async def taken_back_rig(make, **options):
@@ -1172,12 +1170,15 @@ async def test_a_write_refused_after_a_replug_while_taken_back_sends_nothing(
     assert (rig.sim.remote, rig.state.remote) == (False, "local")
 
 
-async def test_start_up_on_a_unit_taken_back_connects_reading_only(make_rig):
+@base.layouts
+async def test_start_up_on_a_unit_taken_back_connects_reading_only(
+    make_rig, unit_config, layout
+):
     """F13: a takeover recorded before this start (or the lease file set aside,
     F14). Start-up's on_connect sets nothing; its snapshot, a read, still enters
     remote and returns to local. Once reclaimed, the first write re-checks the caps
     before its own setting, and the notice goes."""
-    rig = make_rig()
+    rig = make_rig(**base.rig_options(unit_config, layout))
     rig.sim.panel_set_vlimit("CH1", 10.5, False)
     rig.worker.mark_taken_back(time.time() - 60)
     rig.hold = "taken_back"
@@ -1204,6 +1205,16 @@ async def test_start_up_on_a_unit_taken_back_connects_reading_only(make_rig):
         True,
     )
     assert read_only_notice(rig) == []
+
+    # No output_on was approved, from the fresh simulator through reclaim.
+    await idle(rig)
+    rig.sim.tick()
+    turned_on = [
+        t
+        for t in rig.sim.transitions
+        if t.origin == "server" and t.field in ("master", "live") and t.new
+    ]
+    assert turned_on == []
 
 
 async def test_the_read_only_notice_stays_true_once_reclaimed(make_rig):

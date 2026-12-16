@@ -629,15 +629,21 @@ async def test_a_replug_while_taken_back_sets_nothing_until_the_reclaim(bench, s
         assert sim.channels["CH1"].vlimit_on is True
 
 
-async def test_start_up_while_taken_back_installs_no_cap(bench, session):
+@pytest.mark.parametrize(
+    "layout", [remote.LAYOUT_2230, remote.LAYOUT_2220], ids=["2230", "2220"]
+)
+async def test_start_up_while_taken_back_installs_no_cap(
+    example_config, session, layout
+):
     """A restart while taken back: start-up's on_connect only reads, so the caps the
     user turned off stay off until the first write after bench_reclaim."""
-    build, _, sim = bench
+    build, _, sim = remote.bench_on(example_config, layout)
     async with (
         srv.running(build(), session) as app,
         srv.connected(app, "legacy", session) as a,
     ):
         await take_back(app, a, sim)
+    await remote.joined(app)
     caps_turned_off_at_the_panel(sim)
     mark = len(sim.received)
     async with srv.running(build(), session) as app:
@@ -652,6 +658,16 @@ async def test_start_up_while_taken_back_installs_no_cap(bench, session):
         await srv.settle(app)
         reinstalled_before_the_setting(sim.received[mark:])
         assert sim.channels["CH1"].vlimit_on is True
+    await remote.joined(app)
+
+    # Both Apps share this fresh simulator. Neither approved an output_on.
+    sim.tick()
+    turned_on = [
+        t
+        for t in sim.transitions
+        if t.origin == "server" and t.field in ("master", "live") and t.new
+    ]
+    assert turned_on == []
 
 
 async def test_bench_status_shows_each_units_remote_state(bench, session):
