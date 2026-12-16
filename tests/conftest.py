@@ -42,13 +42,15 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
 def pytest_collection_modifyitems(
     session: pytest.Session, items: list[pytest.Item]
 ) -> None:
-    def safety_machine(item: pytest.Item) -> bool:
-        return item.name == "runTest" and item.path.name == "test_safety_property.py"
+    def machine_examples(item: pytest.Item) -> int:
+        if item.name == "runTest" and item.path.name == "test_safety_property.py":
+            return item.cls.settings.max_examples
+        return 0
 
-    # Give the long safety machines the first slots. With loadgroup, each
-    # worker gets one test before any worker gets a second.
+    # With loadgroup each worker gets one test before any gets a second.
+    # Start the four full runs first so only the short one has to wait.
     if xdist.is_xdist_worker(session):
-        items.sort(key=safety_machine, reverse=True)
+        items.sort(key=machine_examples, reverse=True)
 
 
 @pytest.fixture(scope="session")
