@@ -1031,6 +1031,8 @@ async def test_setup_save_tool_marks_not_read_only(tmp_path):
             assert not result.is_error, srv.text(result)
             log = commands(sim)[start:]
             listed = await client.call_tool("scope_setup_list", {})
+            # The list reads the store alone: nothing goes to the scope (R3e).
+            assert commands(sim)[start:] == log
         # It reads the setup and keeps it, "asked for", writing nothing to the
         # scope and taking no lease.
         assert log[:2] == [HEADER_OFF, SAVE]
@@ -1097,14 +1099,16 @@ async def test_read_only_override_refused_for_non_passive():
 
 
 async def test_the_setup_tools_list_newest_first(tmp_path):
-    async with scope_app(tmp_path) as (app, _sim, session, clock):
+    async with scope_app(tmp_path) as (app, sim, session, clock):
         driver = app.drivers["scope"]
         call = call_for(app, session)
         first = await driver.setup_snapshot(call, SetupSnapshotArgs())
         clock.sleep(2.0)
         second = await driver.setup_snapshot(call, SetupSnapshotArgs())
+        sent = len(commands(sim))
         listed = await driver.setup_list(call, SetupListArgs())
         assert [s.id for s in listed.setups] == [second.setup.id, first.setup.id]
+        assert len(commands(sim)) == sent  # R3e: nothing to the scope
 
 
 def _stall_setup_list(monkeypatch, stalled):
