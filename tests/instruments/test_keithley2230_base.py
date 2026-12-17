@@ -2999,6 +2999,26 @@ pair_targets = pytest.mark.parametrize(
 @layouts
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
 @pair_targets
+async def test_named_stop_preserves_paired_mode(
+    make_rig, unit_config, layout, mode, targets
+):
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, *layout.channels)
+    rig.sim.panel_combine(mode)
+    assert (await rig.call("status")).combine == mode
+    mark = len(rig.sim.received)
+    await rig.call("output_off", {"channels": targets})
+    wire = rig.sent_since(mark)
+    after = await rig.call("status")
+    assert after.combine == mode, wire
+    assert not any(m.startswith(("CHANNEL:OUTPUT ", "OUTPUT:ENABLE ")) for m in wire)
+    assert wire.count("OUTPUT OFF") == 1 and not rig.sim.live()
+
+
+@layouts
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pair_targets
 async def test_named_paired_stop_uses_the_master(
     make_rig, unit_config, layout, mode, targets
 ):
