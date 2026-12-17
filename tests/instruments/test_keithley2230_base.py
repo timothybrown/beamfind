@@ -3908,6 +3908,94 @@ async def test_a_deadline_overrun_still_returns_to_local(make_rig):
 # mode, on any unit identified on this connection).
 
 
+@layouts
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize("path", ["named", "whole", "safe"])
+@pytest.mark.parametrize("queued", [True, False])
+async def test_recovery(make_rig, unit_config, layout, mode, path, queued):
+    # Lose a status reply in NONE, then change mode during recovery's identity
+    # check. A malformed mode reply hides why CH2 cannot be selected.
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    sim = rig.sim
+    panel_on(sim, *layout.channels)
+    generation = rig.state.generation
+    sim.ignore_next("OUTPUT?")
+    gate = rig.hold_next("*IDN?")
+    first = asyncio.create_task(rig.call("status"))
+    await wait_until(lambda: sim.received[-1] == "*IDN?")
+    sim.press_menu()
+    sim.panel_combine(mode)
+    sim.garble_next("INSTRUMENT:COMBINE?")
+    mark = len(sim.received)
+
+    async def stop():
+        if path == "safe":
+            return await bench_safe_item(rig)
+        return await rig.call(
+            "output_off", {"channels": ["CH2"]} if path == "named" else {}
+        )
+
+    if queued:
+        second = asyncio.create_task(stop())
+        await wait_until(lambda: rig.state.queued == 1)
+    gate.set()
+    with pytest.raises(AmbiguousIO) as raised:
+        await first
+    if not queued:
+        assert rig.state.health is Health.OK
+        assert sim.live() == set(layout.channels)
+        channels = rig.state.snapshot["channels"]
+        assert channels["CH2"]["live"] == "unknown"
+        assert channels["CH2"]["enabled"] is None
+        assert all(
+            channels[ch]["live"] == "on" for ch in layout.channels if ch != "CH2"
+        )
+    report = await second if queued else await stop()
+    assert "recover returned ok" in raised.value.fault.tried
+    assert any("CH2 remains unknown" in note for note in raised.value.__notes__)
+    wire = rig.sent_since(mark)
+    assert wire.index("INSTRUMENT:COMBINE?") < wire.index("INSTRUMENT:SELECT CH2")
+    assert "*IDN?" not in wire and sim.clears == 1
+    assert rig.state.generation == generation and rig.state.health is Health.OK
+    assert wire.count("OUTPUT OFF") == 1 and "OUTPUT ON" not in wire
+    assert not sim.live() and rig.state.off_verified
+    assert report.outputs == dict.fromkeys(layout.channels, "off")
+
+
+@pytest.mark.parametrize("fault", ["mode", "selection", "lost selection reply"])
+async def test_recovery_still_requires_selection_evidence(make_rig, fault):
+    rig = make_rig()
+    await rig.initialize()
+    sim = rig.sim
+    panel_on(sim, "CH2")
+    sim.ignore_next("OUTPUT?")
+    gate = rig.hold_next("*IDN?")
+    first = asyncio.create_task(rig.call("status"))
+    await wait_until(lambda: sim.received[-1] == "*IDN?")
+    if fault != "selection":
+        sim.garble_next("INSTRUMENT:COMBINE?")
+    if fault == "selection":
+        sim.ignore_next("INSTRUMENT:SELECT CH2")
+    if fault == "lost selection reply":
+        select = rig.hold_next("INSTRUMENT:SELECT CH2")
+    gate.set()
+    if fault == "lost selection reply":
+        await wait_until(lambda: sim.received[-1] == "INSTRUMENT:SELECT CH2")
+        sim.ignore_next("INSTRUMENT:SELECT?")
+        select.set()
+    with pytest.raises(AmbiguousIO):
+        await first
+    if fault == "mode":
+        assert rig.state.health is Health.OK
+        assert rig.state.snapshot["channels"]["CH2"]["live"] == "on"
+    else:
+        assert rig.state.health is Health.WEDGED
+        assert rig.state.snapshot["channels"]["CH2"]["live"] == "unknown"
+        if fault == "lost selection reply":
+            assert sim.received[-1] == "INSTRUMENT:SELECT?"
+
+
 async def test_recover_live_in_independent_mode(make_rig):
     # R67: the clear preserves CH1 and recovers the connection. The failed call
     # itself still raises and is never replayed. On the bench-checked model and

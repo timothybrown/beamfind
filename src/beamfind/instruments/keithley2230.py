@@ -2248,12 +2248,25 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return snap
 
     def _read_channels(
-        self, ctx: SequenceContext, snap: dict[str, Any], master: bool | None
+        self,
+        ctx: SequenceContext,
+        snap: dict[str, Any],
+        master: bool | None,
+        *,
+        recovering: bool = False,
     ) -> None:
         for name in self.layout.channels:
             if name == "CH2" and self._combine in PAIRED_MODES:
                 continue  # it has no independent selection (bench 2026-12-11 16:23Z)
-            self._select(ctx, name)
+            try:
+                self._select(ctx, name)
+            except ToolError as e:
+                if not (recovering and name == "CH2" and self._may_be_paired()):
+                    raise
+                # An unreadable mode can hide the same ignored selection. Keep
+                # the sign of local mode and leave CH2 blank in the fresh snapshot.
+                ctx.note(f"After the clear CH2 remains unknown. {e.what}")
+                continue
             self._read_settings(ctx, master, snap["channels"][name], name)
 
     def _read_state(
@@ -3523,8 +3536,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         answers in local mode). Recovery then clears on the framing's proven NONE,
         in a combined mode. Nothing can be sent before the clear to see it.
         On the verified-off path, the master must still read off. A successful
-        read stores a fresh snapshot. A device lost during recovery is handled
-        by the worker. Other failures wedge the connection.
+        read stores a fresh snapshot, leaving CH2 unknown if the mode was
+        unreadable and CH2 selection didn't confirm. The worker handles a device
+        lost during recovery. Other failures wedge the connection.
 
         It runs on the failed sequence's own context, whose end_write was skipped,
         so that sequence's framing is closed first: recovery's reads frame
@@ -3601,7 +3615,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     )
                 snap["combine"] = self._combine
                 snap["selected"] = self._found_selection
-                self._read_channels(ctx, snap, master)
+                self._read_channels(ctx, snap, master, recovering=True)
         except DeviceGone:
             raise
         except Exception as e:  # noqa: BLE001 - report failed recovery as WEDGED
