@@ -2249,6 +2249,10 @@ class Bench(RuleBasedStateMachine):
                 active = Install(name, next(self.order))
                 if run.__name__ == "_install_cap":
                     active.target = args[1]
+                elif (
+                    run.__name__ == "_follow_raised_cap" and args[1]["supply_volts_cap"]
+                ):
+                    active.target = args[1]["volts"]
                 try:
                     return run(ctx, name, *args, **kwargs)
                 except TurnOffFirst:
@@ -2277,6 +2281,7 @@ class Bench(RuleBasedStateMachine):
 
         driver._install_cap = install(driver._install_cap)
         driver._prepare_cap = install(driver._prepare_cap)
+        driver._follow_raised_cap = install(driver._follow_raised_cap)
         driver._write_cap = check(driver._write_cap)
         driver._select = check(driver._select)
 
@@ -8978,5 +8983,40 @@ def test_approved_raises_under_one_grant(machine, monkeypatch):
         assert bench.sim.channels["CH1"].vlimit_on
         assert bench.sim.channels["CH2"].vlimit == 5.0
         assert bench._in_force()
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [WithRaise, WithRaise2220])
+@pytest.mark.parametrize("new", [10.0, 12.0, 15.0, "none"])
+def test_raise_after_a_live_lower(machine, new, monkeypatch):
+    """The physical cap is still 12 V. A new policy may need an install,
+    already be satisfied, permit a rise, or end management."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        bench.panel_enable("CH1", True)
+        bench._end_step()
+        bench.panel_output()
+        bench._end_step()
+        assert not _lower(bench, {"CH1": {"volts": 6.0}}).is_error
+        bench._end_step()
+        bench.output_off({})
+        bench._end_step()
+        assert bench.oracle.lower_found["CH1"] == (12.0, True)
+        before = bench._raise_before()
+        after = {
+            **before,
+            "CH1": before["CH1"] | {"volts": new, "supply_volts_cap": new != "none"},
+        }
+        result = bench._prompt_raise(before, after)
+        bench._end_step()
+        assert not result.is_error, result.content
+        assert "CH1" not in bench.oracle.lower_found
+        state = bench.sim.channels["CH1"]
+        assert state.vlimit_on is (new != "none")
+        assert state.vlimit == (new if new != "none" else 12)
+        bench.restart()
+        bench._end_step()
     finally:
         bench.teardown()

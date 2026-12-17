@@ -3958,3 +3958,38 @@ def test_raise_with_no_master_reading_does_not_assume_off(names):
     step = raise_wire(names)
     step.master = step.oracle.shadow.master = None
     fails(check_limits(step), "cap while it was on")
+
+
+@LAYOUTS
+@pytest.mark.parametrize(
+    "proof", ["missing", "other channel", "wrong target", "complete"]
+)
+def test_raise_follow_that_tightens_a_waiting_cap_still_needs_an_install(names, proof):
+    step = raise_wire(names, "prompt intent commit rename query write query", cap=18.0)
+    step.oracle.lower_found["CH1"] = (18.0, True)
+    step.oracle.cap_exempt["CH1"] = "the lower op-old"
+    installs = []
+    if proof != "missing":
+        installs.append(
+            safety_oracle.Install(
+                "CH2" if proof == "other channel" else "CH1",
+                step.sends[0].seq,
+                end=step.sends[2].seq,
+                target=12.0 if proof == "wrong target" else 15.0,
+            )
+        )
+    problems = check_limits(step, installs=installs)
+    if proof == "complete":
+        assert problems == []
+    else:
+        fails(problems, "waiting cap outside an install")
+
+
+@LAYOUTS
+def test_raise_does_not_discharge_another_channels_lower(names):
+    step = raise_wire(names)
+    step.oracle.shadow.channels["CH2"]["vlimit"] = step.channels["CH2"]["vlimit"] = 9.0
+    step.oracle.lower_found["CH2"] = (9.0, True)
+    step.oracle.cap_exempt["CH2"] = "the lower op-old"
+    fails(check_limits(step), "CH2's cap wasn't installed", "no notice says so")
+    assert step.oracle.lower_found["CH2"] == (9.0, True)

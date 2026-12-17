@@ -1673,7 +1673,21 @@ class Oracle:
             or install is None
             or not call.contains(install.start)
             or not call.contains(install.end)
-            or call.kind not in ("lower", "connect", "output_on")
+            or (
+                call.kind not in ("lower", "connect", "output_on")
+                and not (
+                    call.kind == "raise"
+                    and name in self._cap_follows
+                    and self._follow_start
+                    < install.start
+                    < install.end
+                    < self._follow_end
+                    and install.target == self.bound(name, "volts")
+                    and self._managed(name)
+                    and self.shadow.channels[name]["vlimit_on"] is True
+                    and self.shadow.channels[name]["vlimit"] > install.target
+                )
+            )
             or (
                 call.kind == "lower"
                 and (
@@ -2563,6 +2577,14 @@ class Oracle:
             if old["supply_volts_cap"] and (
                 not new["supply_volts_cap"] or new["volts"] > old["volts"]
             ):
+                # Re-evaluate the old target at publication. An active cap
+                # already within the new limit is installed. If it is still
+                # too high, the same install proof and notice rules apply.
+                if not self._managed(name) or self.installed(name):
+                    self.cap_exempt[name] = None
+                    self.connect_notices.discard(name)
+                    if name not in self.deferred:
+                        self.lower_found.pop(name, None)
                 self._cap_follows[name] = float(
                     Decimal(str(old["volts"])).quantize(Decimal("0.001"), ROUND_FLOOR)
                 )
