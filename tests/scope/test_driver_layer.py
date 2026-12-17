@@ -37,6 +37,7 @@ from beamfind.scope.driver import (
     ScopeCapabilities,
     ScopeDriver,
     ScopeModelRow,
+    TimedScreenImage,
     Unsupported,
 )
 from beamfind.scope.types import (
@@ -227,8 +228,8 @@ class MiniScope(ScopeDriver):
     def setup_send(self, ctx, body: str) -> None:
         pass
 
-    def screen_image(self, ctx) -> ScreenImage:
-        return ScreenImage(PNG, {}, True)
+    def screen_image(self, ctx) -> TimedScreenImage:
+        return TimedScreenImage(PNG, {}, True, False, "ready", 0.0)
 
 
 def bare_family() -> type[MiniScope]:

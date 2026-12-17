@@ -677,6 +677,15 @@ class _StopObservation:
     target: int | None = None
 
 
+@dataclass(frozen=True)
+class TimedScreenImage(ScreenImage):
+    """A screen image with the state and time read just before its request."""
+
+    running: bool
+    trigger_state: TriggerState
+    taken_wall: float
+
+
 @equipment_class
 class ScopeDriver(Driver, metaclass=ABCMeta):
     """The scope equipment class. See the module docstring."""
@@ -1561,7 +1570,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     # Screen
 
-    def screen_image(self, ctx: SequenceContext) -> ScreenImage:
+    def screen_image(self, ctx: SequenceContext) -> TimedScreenImage:
         """The screen as a PNG, putting back what it changed. Optional: flag
         ``supports_screenshots``."""
         raise Unsupported(self._absent("screen_image"))
@@ -2304,9 +2313,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             raise ToolError(self._absent("screen_image"), unit=self.unit.name)
 
         def take(ctx: SequenceContext) -> ScreenshotOut:
-            running = self.poll_running(ctx)
-            trigger = self.poll_trigger_state(ctx)
-            taken = self.services.wall()
             with ctx.report_writes_on_error():
                 image = self.screen_image(ctx)
                 if not image.put_back_ok:
@@ -2315,9 +2321,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                         unit=self.unit.name,
                     )
             result = ScreenshotOut(
-                taken_wall=taken,
-                running=running,
-                trigger_state=trigger,
+                taken_wall=image.taken_wall,
+                running=image.running,
+                trigger_state=image.trigger_state,
                 bytes=len(image.png),
                 put_back=image.changed,
             )

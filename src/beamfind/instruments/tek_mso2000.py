@@ -87,6 +87,7 @@ from beamfind.scope.driver import (
     ScopeDriver,
     ScopeModelRow,
     StopAfter,
+    TimedScreenImage,
     unchanged,
 )
 from beamfind.scope.types import (
@@ -99,7 +100,6 @@ from beamfind.scope.types import (
     LearnCheck,
     OffsetBasis,
     RawWaveform,
-    ScreenImage,
     Timebase,
     TimebaseChange,
     TriggerChange,
@@ -1572,7 +1572,7 @@ class TekMSO2000Family(ScopeDriver):
         with ctx.framing():
             ctx.send("header", {"state": "OFF"})
 
-    def screen_image(self, ctx: SequenceContext) -> ScreenImage:
+    def screen_image(self, ctx: SequenceContext) -> TimedScreenImage:
         """Select PNG with the screen's dark background (Prog 2-236, 2-165).
         HARDCopy START (Prog 2-164) answered a bare PNG plus LF in 1–1.7 s
         on the bench. The catalog allows 10 s and request removes the LF."""
@@ -1602,6 +1602,10 @@ class TekMSO2000Family(ScopeDriver):
                 raise ToolError(
                     "couldn't confirm PNG with the ink saver off", unit=self.unit.name
                 )
+            # A Single can finish during the first write's automatic SET? save.
+            running = self.poll_running(ctx)
+            trigger = self.poll_trigger_state(ctx)
+            taken = self.services.wall()
             try:
                 png = ctx.request("image.capture", {"value": "START"})
             except ContractViolation as error:
@@ -1615,7 +1619,7 @@ class TekMSO2000Family(ScopeDriver):
                 if "inksaver" in changed:
                     ctx.send("image.inksaver", {"state": "ON"})
                 put_back_ok = settings() == (fmt, ink)
-        return ScreenImage(png, changed, put_back_ok)
+        return TimedScreenImage(png, changed, put_back_ok, running, trigger, taken)
 
     # Direct commands
 

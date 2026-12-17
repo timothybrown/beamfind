@@ -74,6 +74,29 @@ async def test_screenshot_returns_png_image_content(bench):
         assert not r.store.list()
 
 
+async def test_single_ends_during_setup_save(bench):
+    async with bench() as r:
+        r.sim.time_scale = 0.2
+        r.sim.press_single()
+        r.clock.sleep(2)
+        assert r.sim.running
+        seen = []
+        r.after(
+            START,
+            lambda: seen.append((r.sim.running, r.sim.trigger_state, r.clock.wall())),
+        )
+        data = await screenshot(r)
+        start = r.sent.index(START)
+        assert r.sent.index("SET?") < start
+        ((running, trigger, wall),) = seen
+        assert running is False
+        assert data["running"] is running, (data["taken_wall"], wall)
+        assert data["taken_wall"] == wall
+        assert trigger == "SAV" and data["trigger_state"] == "saved"
+        assert r.sent[start - 2 : start] == [STATE, TRIGGER]
+        assert r.sent.count(STATE) == r.sent.count(TRIGGER) == 1
+
+
 @pytest.mark.parametrize("original,wire", [("BMP", "BMP"), ("TIF", "TIFF")])
 async def test_screenshot_sets_and_puts_back_format_and_inksaver(bench, original, wire):
     async with bench() as r:
@@ -195,7 +218,12 @@ async def test_screenshot_timeout_quarantines(bench):
 async def test_unread_screenshot_setting_stops_io(bench, query):
     async with bench() as r:
         connection = r.sim.connection
-        r.sim.image_format = "BMP"
+        if query in (STATE, TRIGGER):
+            # These reads now follow any settings changes. Start at PNG/off
+            # to exercise a garbled state reply with no write or setup save.
+            r.sim.ink_saver = False
+        else:
+            r.sim.image_format = "BMP"
         r.reply(query, b"???", when=lambda: r.sim.connection == connection)
         await screenshot(r, refusal=query)
         quarantined(r, connection, query)
