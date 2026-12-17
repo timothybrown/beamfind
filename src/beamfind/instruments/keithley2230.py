@@ -1330,6 +1330,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if self._turning_off is None:
                 self._publish_explanations(ctx)
 
+    def _failed_direct_read(self, ctx: SequenceContext) -> None:
+        """A sent query still in flight never reached observe_reply. A
+        deadline before the send leaves no command in flight."""
+        entry, self._direct_query = self._direct_query, None
+        if (
+            entry in ("voltage.limit", "voltage.limit.state")
+            and ctx._in_flight is not None
+            and self._selected is not None
+        ):
+            self._cap_value(ctx, self._selected, None)
+
     def _direct_reading(self, ctx: SequenceContext, entry: str, reply: str) -> None:
         """A passive query observes one field. It cannot verify an install
         by combining replies across calls, even with the same selection."""
@@ -1744,6 +1755,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         (a takeover refusal), it sends nothing either; with no selection recorded it
         only returns to local, which is harmless if remote was never entered. The
         combine evidence ends with the framing (R67/R71)."""
+        # Device loss and completed, oversized replies can bypass
+        # recovery. Account for the missing reply before cleanup I/O
+        # can replace the command in flight or the selected channel.
+        self._failed_direct_read(ctx)
         self._framing = None
         self._forget_combine()
         if not self._entered:
@@ -3259,12 +3274,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         themselves, entering remote again (ruling R33)."""
         self._framing = None
         self._forget_live()  # what the 2230 did meanwhile is unknown
-        # A lost passive reply never reaches observe_reply. Recovery may
-        # restore confirmation, but only by reading a fresh pair.
-        if self._direct_query in ("voltage.limit", "voltage.limit.state"):
-            self._direct_query = None
-            if self._selected is not None:
-                self._cap_value(ctx, self._selected, None)
+        # A poisoned transport skipped end_write.
+        self._failed_direct_read(ctx)
         # F5: this framing's off reading, not yet ended by its SYSTEM:LOCAL; and
         # still the item's (the worker drops it with a stale connection).
         off_verified = ctx.unit.off_verified and self._off_read is ctx

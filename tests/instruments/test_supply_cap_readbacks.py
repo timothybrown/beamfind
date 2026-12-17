@@ -15,7 +15,7 @@ from tests.instruments.test_supply_limits_raise import (
     stop_after_command,
     with_a_turn_off_waiting,
 )
-from tests.test_server import wait_for
+from tests.test_server import text, wait_for
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench = lowers.bench
@@ -408,3 +408,78 @@ async def test_only_uncertainty_can_recover_the_same_install(bench, session, rea
             await supply_notices(client),
         ):
             assert (line in lines) == (reading in ("unknown", "disable-sent"))
+
+
+@pytest.mark.parametrize("command", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
+@pytest.mark.parametrize("fault", ["gone", "overlong", "malformed", "lost", "unsent"])
+@pytest.mark.parametrize("stopped", [True, False])
+async def test_failed_direct_cap_read(
+    bench, session, monkeypatch, command, fault, stopped
+):
+    async with bench(audit=True) as (app, sim, _, client):
+        line = None
+        if stopped:
+            _, line = await stopped_install(app, sim, session, client, "lower")
+        else:
+            assert not (await lower(client, VOLTS)).is_error
+        assert not targets(await supply_notices(client))
+        sim.panel_select("CH1")
+        sim.panel_set_vlimit("CH1", 6, False)
+        transfer = sim.next_transfer
+        lost = []
+
+        def interrupt(size):
+            reply = transfer(size)
+            if sim.received[-1] == command:
+                lost.append(float(reply[0]))
+                if fault == "gone":
+                    sim.gone = True
+                else:
+                    return b"x" * size, True
+            return reply
+
+        if fault in ("gone", "overlong"):
+            monkeypatch.setattr(sim, "next_transfer", interrupt)
+        elif fault == "malformed":
+            sim.garble_next(command)
+        elif fault == "lost":
+            sim.panel_combine("SERIES")
+            sim.ignore_next(command)
+        else:
+            deadline = SequenceContext._io_deadline
+
+            def expire(ctx, message):
+                if message == command:
+                    ctx.deadline = ctx.clock()
+                return deadline(ctx, message)
+
+            monkeypatch.setattr(SequenceContext, "_io_deadline", expire)
+        mark = len(sim.received)
+        result = await client.call_tool(
+            "command_query", {"unit": "supply", "command": command}
+        )
+        sim.gone = False
+        lines = await supply_notices(client)
+        if fault == "malformed":
+            assert (
+                not result.is_error
+                and result.structured_content["reply"].strip() == "?#!"
+            )
+        else:
+            assert result.is_error
+        if fault == "unsent":
+            assert command not in sim.received[mark:]
+            assert (line in lines, targets(lines)) == (stopped, [])
+            return
+        if fault in ("gone", "overlong"):
+            assert lost == ([6] if command == "VOLTAGE:LIMIT?" else [0])
+            why = "unplugged" if fault == "gone" else "over its 256-byte cap"
+            assert why in text(result)
+        if fault == "lost":
+            assert not (await client.call_tool("bench_safe", {})).is_error
+        assert (line in lines, targets(lines)) == (False, ["3 V"])
+        assert (
+            "CH1's cap isn't confirmed. Beamfind can retry at the next connection"
+            " or output_on. The target for CH1 is 3 V"
+        ) in lines
+        assert not any("it is installed at" in n for n in lines)
