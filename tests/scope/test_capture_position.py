@@ -104,7 +104,7 @@ async def test_a_single_restarted_after_its_trigger_is_refused(bench, name):
 async def test_a_line_triggered_capture_succeeds_wherever_the_trigger_is(bench, name):
     position, _, _ = PLACES[name]
     options = {} if position is None else {"trigger_position": position}
-    async with bench(fill_s=1.45, **options) as r:
+    async with bench(**options) as r:
         place(r, name)
         data = await r.call(timeout_s=0)
         assert data["trigger"] == "triggered" and r.sim.record.complete

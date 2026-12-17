@@ -84,6 +84,57 @@ async def test_last_edge(bench, timeout):
         assert not out.is_error, out.content[0].text[:90]
 
 
+@pytest.mark.parametrize("fill", [1.5, 1.55])
+@pytest.mark.parametrize("scale", [0.001, 0.04, 0.1, 1])
+async def test_line_trigger_with_no_timeout_is_captured(bench, scale, fill):
+    async with bench(fill_s=fill) as r:  # LINE is the sim's default source
+        r.sim.time_scale = scale
+        data = await r.call(timeout_s=0)
+        assert data["trigger"] == "triggered"
+        r.stopped()
+
+
+@pytest.mark.parametrize(
+    "fill,last",
+    [
+        # A fast fill keeps the deadline of the margin after the pre-trigger
+        # fill: READY at 1.2 s, the wait's last read at 1.7 s.
+        (1.0, 1.7),
+        # A slow one: READY at 1.75 s, first read at 1.8 s, and a poll later.
+        (1.55, 1.9),
+    ],
+)
+async def test_a_trigger_after_the_timeout_from_ready_refuses(bench, fill, last):
+    # 40 ms/div, the delay on at 0 s, timeout 0: the source starts to trigger
+    # just after the wait's last read, and the call still refuses.
+    async with bench(fill_s=fill) as r:
+        r.quiet()
+        reads = []
+
+        def signal(cmd):
+            if cmd != TRIGGER or not r.sim.running:
+                return
+            reads.append(r.clock.now - r.events("run")[0].t)
+            if reads[-1] >= last - 1e-9:
+                r.sim.signals["CH4"] = LINE
+
+        r.tap.after = signal
+        await r.call(timeout_s=0, refusal="no trigger in 0 s")
+        assert reads[-1] == pytest.approx(last)
+        assert not r.sim.record.complete
+        r.stopped()
+
+
+async def test_a_fill_never_shown_done_refuses_by_the_end(bench):
+    # ARMED past the margin waits for READY, but no longer than the margin,
+    # the timeout and one record, and a second: 1.5 + 0 + 0.4 + 1 s.
+    async with bench(fill_s=100) as r:
+        await r.call(timeout_s=0, refusal="no trigger in 0 s")
+        stop = r.sim.record.end_t - r.events("run")[0].t
+        assert stop == pytest.approx(2.9)
+        r.stopped()
+
+
 @pytest.mark.parametrize("position", [0, 50, 100])
 @pytest.mark.parametrize("timeout", [0, 10, 60])
 async def test_from_running_ready(bench, timeout, position):

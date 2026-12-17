@@ -16,7 +16,7 @@ bench = test_capture.bench
 @pytest.mark.parametrize("scale", [0.001, 0.04, 0.1, 1])
 @pytest.mark.parametrize("count", [1, 4, 16])
 async def test_capture_control(bench, channels, source, scale, count):
-    async with bench(fill_s=1.45) as r:
+    async with bench() as r:
         if count != 1:
             r.average(count)
         r.sim.trigger_source = source

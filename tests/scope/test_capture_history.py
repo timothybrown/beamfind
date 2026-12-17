@@ -20,7 +20,7 @@ MODE = "TRIGger:A:MODe?"
 @pytest.mark.parametrize("source", ["LINE", "CH4"])
 @pytest.mark.parametrize("timeout", [0, 10, 60])
 async def test_repeated_signals(bench, channels, average, source, timeout):
-    async with bench(fill_s=1.45) as r:
+    async with bench() as r:
         if average:
             r.average()
         r.sim.time_scale = 0.001

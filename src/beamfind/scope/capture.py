@@ -122,8 +122,12 @@ class CaptureSequence:
     count: int = 0
     forced: bool = False
     possible_trigger: bool = False
-    # When the latest trigger state read went out.
+    # When the latest trigger state read went out, and what it showed.
     state_at: float | None = None
+    state: str | None = None
+    # The worker clock at the first read of the READY that counted: the fill was
+    # shown done from then.
+    ready_shown_at: float | None = None
     # The worker clock at the first READY read once the display had settled
     # and the fill could be done. This Single's fill was done by then, though
     # without a visible change READY doesn't count for some time yet.
@@ -197,7 +201,7 @@ class CaptureSequence:
         self.observe_count(self.driver.poll_acquisition_counter(self.ctx), count_at)
         state_at = self.ctx.clock()
         state = self.driver.poll_trigger_state(self.ctx)
-        self.state_at = state_at
+        self.state_at, self.state = state_at, state
         now = self.ctx.clock()
         self.timeline.append((now, str(int(self.running)), str(self.count), state))
         if state != "ready":
@@ -276,6 +280,7 @@ class CaptureSequence:
         ):
             self.ready_wall = self.driver.services.wall()
             self.ready_at = now
+            self.ready_shown_at = self._ready_since
         if (
             self.possible_trigger
             and self.triggered_at is None
@@ -424,23 +429,43 @@ class _Plan:
         # record, but together make one record.
         return self.spans.before + self.spans.after <= self.spans.longest
 
-    def trigger_deadline(self, started: float, ready_at: float | None) -> float:
+    def trigger_deadline(
+        self,
+        started: float,
+        ready_at: float | None,
+        *,
+        shown_at: float | None = None,
+        armed_at: float | None = None,
+    ) -> float:
         """The latest a trigger is waited for: the margin and the timeout after the
         longest pre-trigger fill. Where the trigger's place isn't read, a READY
-        that counted shows the fill was done, so it's then the margin and the
-        timeout after that READY, if sooner, but never sooner than the latest a
-        trigger anywhere in the record completes by ``end``. A READY counted while
-        the fill went on is followed by ARMED, which refuses, unless the display
-        caught up within the margin. Whatever this allows, the wait ends by
-        ``end``."""
+        that counted (``ready_at``) shows the fill was done, so it's then the
+        margin and the timeout after that READY, if sooner, but never sooner than
+        the latest a trigger anywhere in the record completes by ``end``. A READY
+        counted while the fill went on is followed by ARMED, which refuses, unless
+        the display caught up within the margin.
+
+        The timeout counts after the fill as the scope shows it, however slow: a
+        poll after the timeout from ``shown_at``, the first read of the READY that
+        counted, if later, so a trigger within the timeout after that READY is
+        seen. A fill shown done that early keeps the deadline above. Until a READY
+        counts, ARMED read at ``armed_at``, at or after the margin and the timeout,
+        shows the fill still going on, so the wait goes on for its READY. Whatever
+        this allows, the wait ends by ``end``, which the budget admits."""
         latest = started + self.pretrigger_s + self.timeout_s
-        if self.placed or ready_at is None:
-            return latest
-        fills = self.spans.longest - self.spans.after
-        return min(
-            latest,
-            FILL_MARGIN_S + self.timeout_s + max(started + fills, ready_at),
-        )
+        end = self.end(started)
+        deadline = latest
+        if not self.placed and ready_at is not None:
+            fills = self.spans.longest - self.spans.after
+            deadline = min(
+                latest,
+                FILL_MARGIN_S + self.timeout_s + max(started + fills, ready_at),
+            )
+        if shown_at is not None:
+            return max(deadline, min(shown_at + self.timeout_s + POLL_S, end))
+        if armed_at is not None and armed_at >= latest:
+            return end
+        return deadline
 
     def end(self, started: float) -> float:
         """The latest a record waited for without a force may complete: the margin,
@@ -622,7 +647,14 @@ def _wait(seq: CaptureSequence, plan: _Plan) -> float:
             # so the timeout runs from the first READY that showed the fill
             # was done, even before it counts.
             filled = seq.settled_at if filled is None else min(filled, seq.settled_at)
-        latest = plan.trigger_deadline(seq.started, filled)
+        armed = (
+            seq.state_at
+            if seq.state == "armed" and seq.reset_seen and seq.triggered_at is None
+            else None
+        )
+        latest = plan.trigger_deadline(
+            seq.started, filled, shown_at=seq.ready_shown_at, armed_at=armed
+        )
         if seq.triggered_at is None:
             return latest
         # Allow the rest of a record triggered just before the timeout to fill,
