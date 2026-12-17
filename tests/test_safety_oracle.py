@@ -4299,6 +4299,7 @@ DEFERRED_LOWER_CASES = {
     "complete": None,
     "duplicate notice": None,
     "queue before rename": "could install CH1",
+    "interrupted lower": "could install CH1",
     "notice lost": "could install CH1",
     "missing queue": "could install CH1",
     "wrong notice": "could install CH1",
@@ -4323,7 +4324,7 @@ def deferred_lower_wire(names, variant="complete"):
     op = lower(w, {"CH1": policy(6)})
     file = in_force(w, CH1={"volts": 6})
     w.operations[-1].update(
-        status="done",
+        status="failed" if variant == "interrupted lower" else "done",
         outcome_detail={
             "file": "written",
             "caps": {"CH1": "not read"},
