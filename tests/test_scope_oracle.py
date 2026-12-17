@@ -1005,6 +1005,66 @@ def test_19_on_screen_warning_describes_beamfinds_unfinished_single(catalog, fau
     )
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "running",
+        "stopped",
+        "power_cycle",
+        "other_scope",
+        "no_replug",
+        "register",
+        "queue",
+    ],
+)
+def test_19_single_across_a_usb_replug(catalog, case):
+    t = Transcript(catalog)
+    identity = "TEKTRONIX,MSO2024B,C000000,CF:91.1CT FV:v1.56"
+    connect = t.sequence("connect", "connect")
+    t.command(connect, "*IDN?", identity)
+    t.run(t.sequence("arm", "scope_arm"))
+
+    def stop(connection, at):
+        cancel = t.sequence("cancel", "scope_configure")
+        t.command(cancel, "ACQuire:STATE STOP", connection=connection, t=at)
+        record = t.record(trigger_t=None, end_t=at, complete=False, untriggered=True)
+        t.event("stop", origin="remote", record=record.id)
+
+    if case != "running":
+        stop(1, 1.5)
+    t.event("unplug", 2.0, connection=2)
+    connection = 2
+    if case == "power_cycle":
+        connection = 3
+        t.event("power_cycle", 2.1, connection=connection, was_hung=False)
+    if case != "no_replug":
+        t.event("replug", 2.2, connection=connection)
+    t.observed.links[connection] = (USB_PATH, 8)
+    reconnect = t.sequence("reconnect", "connect")
+    if case == "other_scope":
+        identity = identity.replace("C000000", "OTHER")
+    t.command(reconnect, "*IDN?", identity, t=2.3, connection=connection)
+    if case == "running":
+        stop(connection, 2.5)
+    elif case == "register":
+        t.command(reconnect, "*ESR?", "132", connection=connection)
+    elif case == "queue":
+        t.command(reconnect, "ALLEv?", '401,"Power on"', connection=connection)
+    screen = t.sequence("screen", "scope_capture")
+    t.command(screen, "ACQuire:NUMACq?", "0", t=3.0, connection=connection)
+    expected = case in {"running", "stopped"}
+    for warned in (True, False):
+        t.observed.results.clear()
+        t.outcome(
+            screen,
+            label="reused",
+            on_screen=True,
+            count=0,
+            warnings=(STOPPED_WARNING if warned else COUNT_ZERO_WARNING,),
+        )
+        t.judge(19, warned != expected, "on-screen stopped warning disagrees")
+
+
 def test_rule_2_simulator_hang_proves_the_waveform_source_was_off(catalog):
     t = Transcript(catalog)
     call = t.sequence("capture", "scope_capture")

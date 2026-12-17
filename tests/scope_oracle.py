@@ -2050,12 +2050,47 @@ class _Transcript:
             )
 
     def _stopped_single(self, count_read: _Command) -> bool:
+        # A USB replug changes the connection number. Match the instrument
+        # by maker, model and serial on both sides of the break.
+        identities = {}
+        resets = set()
+        for command in self.commands.values():
+            if command.index >= count_read.index:
+                break
+            if command.lost or command.seq not in self.replies:
+                continue
+            reply = self.replies[command.seq].strip()
+            if command.has("*IDN?"):
+                parts = reply.split(",")
+                if len(parts) == 4 and all(parts[:3]):
+                    identities[command.connection] = parts[:3]
+            # The power-on bit and event 401 both report a reset.
+            elif (command.has("*ESR?") and (_integer(reply) or 0) & 128) or (
+                command.has("ALLEV?") and re.search(r'(?:^|,)401,"', reply)
+            ):
+                resets.add(command.index)
+
         single = stopped_single = False
+        previous = unplugged = None
         for index, connection, event in self.events:
+            if event.kind == "unplug":
+                unplugged = previous
+            elif event.kind == "replug":
+                before = identities.get(unplugged)
+                if before is None or before != identities.get(connection):
+                    single = stopped_single = False
+                unplugged = None
+            elif (
+                connection != previous
+                or (unplugged is not None and event.kind == "command")
+                or event.kind in {"power_cycle", "reset"}
+                or index in resets
+            ):
+                single = stopped_single = False
+                unplugged = None
             if index >= count_read.index:
                 break
-            if connection != count_read.connection:
-                continue
+            previous = connection
             if event.kind == "run":
                 single = event.detail["single"]
             elif event.kind == "stop" and event.detail["origin"] == "remote":

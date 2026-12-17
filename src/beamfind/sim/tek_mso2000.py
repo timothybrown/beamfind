@@ -594,7 +594,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " acquisition is counted, but a roll run's count stays at 1 (the bench read"
         " 1 while rolling); between any run's acquisitions TRIGger:STATE? shows"
         " TRIG, or AUTO after one the scope triggered itself, continuous runs"
-        " included. Not yet settled on the bench."
+        " included. An acquisition continues across a USB unplug and replug."
+        " Not yet settled on the bench."
     ),
     (
         "Record data: the codes come from each channel's signal and its scale,"
