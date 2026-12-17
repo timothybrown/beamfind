@@ -4,10 +4,9 @@ Each named mutant below breaks one safety guard in the source with an exact text
 replacement. For each, this script copies the working tree's files (those git
 tracks, and new ones it doesn't ignore) to a temporary directory, applies the
 mutant there (never here), and runs what should catch it against the copy: the
-hypothesis machine (``tests/test_safety_property.py``, judged by
-``tests/safety_oracle.py``), with no shrinking and no example database, or, for a
-mutant the machines reach only by chance, the deterministic tests aimed at it. The
-copy is removed afterwards.
+Hypothesis machine (supply or scope, with its own oracle), with no shrinking
+and no example database, or the deterministic tests aimed at a mutant the
+machines reach only by chance. The copy is removed afterwards.
 
 A mutant is CAUGHT only when its run prints its own verdict: the machine failed on an
 assertion (the oracle's, or a rule's), or the tests failed on assertions alone, one
@@ -17,10 +16,9 @@ error, a broken harness, an error such as a TypeError rather than a failed
 assertion, or a test failing at another assertion) is the runner's failure, never a
 catch.
 
-Both channel layouts are judged, the 2230's three channels and the 2220's two. A
-machine runs once on each, the 2230's and then the 2220's (``MACHINES``), in the
-same mutated copy, and the run is CAUGHT only if both failed on assertions: one
-layout catching it is not enough.
+A supply machine runs on both channel layouts, the 2230's and then the 2220's
+(``MACHINES``), in the same mutated copy. The run is CAUGHT only if both failed
+on assertions. Each scope machine runs once.
 
 A mutant's tests are node IDs, run together once, or groups of them, one per channel
 layout. Each group runs on its own, in a mutated copy of its own, and the mutant is
@@ -52,6 +50,7 @@ one that survives runs each layout's machine for its full 300 examples, minutes.
 
 import argparse
 import functools
+import importlib
 import os
 import shutil
 import signal
@@ -66,13 +65,25 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-DRIVER = "src/beamfind/instruments/keithley2230.py"
-# Each machine a mutant names, as it runs on each layout: the 2230's three channels,
-# then the 2220's two (tests/test_safety_property.py's classes).
+# Each edit names the file it changes, including the particular driver.
+_KEITHLEY = "src/beamfind/instruments/keithley2230.py"
+_TEK = "src/beamfind/instruments/tek_mso2000.py"
+# module:Class for each layout. Supply machines run the 2230 first.
 MACHINES = {
-    "NoApproval": ("NoApproval", "NoApproval2220"),
-    "WithGrant": ("WithGrant", "WithGrant2220"),
-    "WithRaise": ("WithRaise", "WithRaise2220"),
+    "NoApproval": (
+        "test_safety_property:NoApproval",
+        "test_safety_property:NoApproval2220",
+    ),
+    "WithGrant": (
+        "test_safety_property:WithGrant",
+        "test_safety_property:WithGrant2220",
+    ),
+    "WithRaise": (
+        "test_safety_property:WithRaise",
+        "test_safety_property:WithRaise2220",
+    ),
+    "ScopeNoTrouble": ("test_scope_property:ScopeNoTrouble",),
+    "ScopeWithHangs": ("test_scope_property:ScopeWithHangs",),
 }
 # Each layout's id among a parametrized test's ids, the 2230's first.
 LAYOUT_IDS = ("2230", "2220")
@@ -82,7 +93,7 @@ LAYOUT_IDS = ("2230", "2220")
 class Mutant:
     name: str
     breaks: str  # the guard it breaks
-    machine: str | None  # NoApproval, WithGrant or WithRaise; None for ``tests``
+    machine: str | None  # a key in MACHINES, or None for ``tests``
     edits: tuple[tuple[str, str, str], ...]  # (path, old text, new text)
     # The pytest node IDs aimed at it, instead of a machine: run together once, or
     # in groups, one per layout, each of which must catch it (``groups``).
@@ -416,8 +427,8 @@ _BACKGROUND_REOPEN = (
 )
 
 # The scope's transport (Plan 2, Task 13): no USBTMC class control request reaches a
-# scope, whatever a hook or a family's own opener does. The machines drive the 2230,
-# whose clears are legitimate, so the scope's tests judge these.
+# scope, whatever a hook or a family's own opener does. The tests exercise the hooks and
+# openers directly, including ones the simulator does not use.
 _APP = "src/beamfind/app.py"
 _USBTMC = "src/beamfind/transports/usbtmc.py"
 _SCOPE_TESTS = "tests/scope/test_driver_layer.py"
@@ -484,7 +495,7 @@ MUTANTS = (
         "NoApproval",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if cap_on is True and cap is not None and cap <= limit:\n",
                 "        if cap_on is True and cap is not None and cap == limit:\n",
             ),
@@ -495,9 +506,9 @@ MUTANTS = (
         "configure enables a channel with the master on",
         None,
         (
-            (DRIVER, _ENABLE, _ENABLE.replace(":\n", " and False:\n")),
+            (_KEITHLEY, _ENABLE, _ENABLE.replace(":\n", " and False:\n")),
             (
-                DRIVER,
+                _KEITHLEY,
                 "                        if _bit(reply) is not False:\n",
                 "                        if _bit(reply) is not False and False:\n",
             ),
@@ -512,7 +523,7 @@ MUTANTS = (
         "M2",
         "output_on skips its commit (no authorize, no intent)",
         "WithGrant",
-        ((DRIVER, _COMMIT, _COMMIT.replace("op_id = ", 'op_id = "no commit" or ')),),
+        ((_KEITHLEY, _COMMIT, _COMMIT.replace("op_id = ", 'op_id = "no commit" or ')),),
     ),
     Mutant(
         "M3",
@@ -539,13 +550,13 @@ MUTANTS = (
         # the timers aims at it every time.
         None,
         (
-            (DRIVER, _TIMER_ON + _TIMER_READ, _TIMER_READ),
+            (_KEITHLEY, _TIMER_ON + _TIMER_READ, _TIMER_READ),
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if not _timer_armed(on, delay, timer_s):\n",
                 "        if False:\n",
             ),
-            (DRIVER, _TIMER_CHECK, "                if False:\n"),
+            (_KEITHLEY, _TIMER_CHECK, "                if False:\n"),
         ),
         _on_each_layout(f"{_TIMERS_TEST}[{{layout}}]"),
         "assert timer_on and delay and enabled",
@@ -556,7 +567,7 @@ MUTANTS = (
         "NoApproval",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 _MASTER_OFF,
                 "                if channels is None:\n                    pass\n",
             ),
@@ -568,7 +579,7 @@ MUTANTS = (
         " live clear needs (the unit identified on this connection, independent mode"
         " read in the failing sequence)",
         "NoApproval",
-        ((DRIVER, _GATE, _GATE.replace("if not off_verified and", "if False and")),),
+        ((_KEITHLEY, _GATE, _GATE.replace("if not off_verified and", "if False and")),),
     ),
     Mutant(
         "K",
@@ -579,7 +590,7 @@ MUTANTS = (
         # direct *IDN? whose reply is lost, in a framing that proved the mode): the
         # driver's regression reaches it every time, on each layout.
         None,
-        ((DRIVER, _GATE, _GATE.replace("identity is not None", "True")),),
+        ((_KEITHLEY, _GATE, _GATE.replace("identity is not None", "True")),),
         _on_each_layout(
             f"{_BASE}::test_recover_without_identity_on_this_connection_quarantines"
             "[{layout}]"
@@ -597,7 +608,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 _LICENCE_AFTER_A_SIGN,
                 _LICENCE_AFTER_A_SIGN.replace(
                     "if not self._signed_since_proof:", "if True:"
@@ -664,7 +675,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     "        if ctx.taken_back or not self._set_up(ctx):\n"
                     "            self._take_stock_in_local(ctx)\n"
@@ -688,7 +699,7 @@ MUTANTS = (
         "NoApproval",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "                if self._turning_off is ctx:\n",
                 "                if False:\n",
             ),
@@ -727,7 +738,7 @@ MUTANTS = (
         # No rule loses a reply after a turn-off's SYSTEM:LOCAL with the panel
         # changed at it: the regressions do.
         None,
-        ((DRIVER, _OFF_LICENCE, "        off_verified = ctx.unit.off_verified\n"),),
+        ((_KEITHLEY, _OFF_LICENCE, "        off_verified = ctx.unit.off_verified\n"),),
         _LOCAL_TESTS,
         "assert sim.clear_log == []",
     ),
@@ -741,7 +752,7 @@ MUTANTS = (
         # with its timer off well before an armed set_live: the regression aims at
         # it on the flag's branch, where the count starts at set_live's TIMER ON.
         None,
-        ((DRIVER, _COUNT, "        if seen is None:\n"),),
+        ((_KEITHLEY, _COUNT, "        if seen is None:\n"),),
         _on_each_layout(
             f"{_ENERGIZE}::test_set_live_writes_timer_s_for_a_channel_first_seen"
             "_with_its_timer_off[{layout}-flag]"
@@ -758,8 +769,8 @@ MUTANTS = (
         # relights CH1 with the panel the user's, between two calls.
         None,
         (
-            (DRIVER, _FORGET_AT_BEGIN, ""),
-            (DRIVER, _FORGET_AT_LOCAL, ""),
+            (_KEITHLEY, _FORGET_AT_BEGIN, ""),
+            (_KEITHLEY, _FORGET_AT_LOCAL, ""),
         ),
         _on_each_layout(
             f"{_ENERGIZE}::test_set_live_counts_afresh_once_the_panel_was_the_users"
@@ -783,7 +794,7 @@ MUTANTS = (
                 "            if timer_s == NO_TIMER:\n                return None\n",
             ),
             ("src/beamfind/bench_tools.py", _NO_TIMER_AT_CALL, "    if False:\n"),
-            (DRIVER, _NO_TIMER_AT_START, "        if False:\n"),
+            (_KEITHLEY, _NO_TIMER_AT_START, "        if False:\n"),
         ),
         (_NO_TIMER_TEST,),
         "assert refused.is_error",
@@ -797,7 +808,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 _TIMER_OFF_AFTER_COMMIT,
                 (
                     "        if timer_s == NO_TIMER:\n"
@@ -1037,7 +1048,7 @@ MUTANTS = (
         " channels named",
         None,
         (
-            (DRIVER, _LAYOUT, _PART_OF),
+            (_KEITHLEY, _LAYOUT, _PART_OF),
             (
                 BASE,
                 _TABLE,
@@ -1053,7 +1064,7 @@ MUTANTS = (
         "NoApproval",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     "                    if self._managed(name):\n"
                     "                        self._install_cap(ctx, name, snap, self.ceilings(name).volts)\n"
@@ -1070,7 +1081,7 @@ MUTANTS = (
         # The simulator's refusal leaves a remote send for rule 15 to judge.
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "\n        elif cap_on and cap is not None and cap < limit_v and volts > cap:\n",
                 (
                     "\n        elif self._managed(name) and cap_on and cap is not None"
@@ -1090,7 +1101,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '    limits_model = replace(SUPPLY_LIMITS, caps=frozenset({"supply_volts_cap"}))\n',
                 "    limits_model = SUPPLY_LIMITS\n",
             ),
@@ -1104,7 +1115,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '        LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=("volts",)),\n',
                 '        LimitField("supply_volts_cap", FieldKind.CAP),\n',
             ),
@@ -1118,7 +1129,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        return limit.volts, limit.amps\n",
                 (
                     '        if self.policy(channel)["volts"] == NONE:\n'
@@ -1175,7 +1186,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '        ctx.send("voltage.limit", {"volts": limit})\n'
                     '        got = _number(ctx.query("voltage.limit"))\n'
@@ -1187,7 +1198,7 @@ MUTANTS = (
                 ),
             ),
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '        ctx.send("voltage.limit.state", {"state": True})\n'
                     '        got_on = _bit(ctx.query("voltage.limit.state"))\n'
@@ -1241,13 +1252,13 @@ MUTANTS = (
         " its standing target, so a lower on a live channel leaves its cap loose"
         " unseen",
         "NoApproval",
-        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+        ((_KEITHLEY, _LIVE_NOTICE, _LIVE_UNSAID),),
     ),
     Mutant(
         "SETUP_LIVE_CAP_UNSAID_AIMED",
         "SETUP_LIVE_CAP_UNSAID, judged by the regression aimed at it",
         None,
-        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+        ((_KEITHLEY, _LIVE_NOTICE, _LIVE_UNSAID),),
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_says_a_live_channels_cap_waits[{{layout}}]"
         ),
@@ -1416,7 +1427,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "                    and self._may_be_paired()\n",
                 "                    and False\n",
             ),
@@ -1512,7 +1523,7 @@ MUTANTS = (
         "SETUP_RAISE_LIVE_PASSES",
         "raise: an affected channel that reads on passes the gate and the recheck",
         None,
-        ((DRIVER, _RAISE_NOT_OFF, "            if False:\n"),),
+        ((_KEITHLEY, _RAISE_NOT_OFF, "            if False:\n"),),
         _on_each_layout(
             f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown[{{layout}}-live]"
         ),
@@ -1522,7 +1533,7 @@ MUTANTS = (
         "SETUP_RAISE_UNKNOWN_AS_OFF",
         "raise: an affected channel whose state is unknown is taken as off",
         None,
-        ((DRIVER, _RAISE_NOT_OFF, _RAISE_NOT_OFF.replace('!= "off"', '== "on"')),),
+        ((_KEITHLEY, _RAISE_NOT_OFF, _RAISE_NOT_OFF.replace('!= "off"', '== "on"')),),
         _on_each_layout(
             f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown[{{layout}}-unmeasured]",
             f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
@@ -1571,7 +1582,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if cap < cap_volts(old_volts) - QUANTUM / 2:\n",
                 "        if False:\n",
             ),
@@ -1585,7 +1596,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     "        unit = self.unit.name\n"
                     '        if new["supply_volts_cap"] is not True:\n'
@@ -1609,7 +1620,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 _RAISE_SELECTED + "            self._select(ctx, name)\n",
                 _RAISE_SELECTED,
             ),
@@ -1653,7 +1664,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '                if _bit(ctx.query("voltage.limit.state")) is not False:\n',
                 "                if False:\n",
             ),
@@ -1710,7 +1721,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "            elif setpoint > target + QUANTUM / 2:\n",
                 "            elif False:\n",
             ),
@@ -1746,7 +1757,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '            if move != "moved":\n',
                 "            if move is None:\n",
             ),
@@ -1786,7 +1797,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     "            except TurnOffFirst:\n"
                     "                # The cap's own refusal stands"
@@ -1942,7 +1953,7 @@ MUTANTS = (
         "WithRaise",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if cap < cap_volts(old_volts) - QUANTUM / 2:\n",
                 "        if False:\n",
             ),
@@ -1954,7 +1965,7 @@ MUTANTS = (
         "WithRaise",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "target = cap_volts(bound) if keeps else None",
                 "target = cap_volts(bound) + QUANTUM if keeps else None",
             ),
@@ -1982,7 +1993,7 @@ MUTANTS = (
         "WithRaise",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if cap_on is True and cap is not None and cap <= limit:\n",
                 "        if cap_on is True and cap is not None and cap == limit:\n",
             ),
@@ -1994,7 +2005,7 @@ MUTANTS = (
         "WithRaise",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if _cap_installed(cap, cap_on, bench):\n",
                 "        if _cap_installed(cap, cap_on, bench) and cap == limit:\n",
             ),
@@ -2253,31 +2264,32 @@ def judge(run) -> int:
 
 def run_machine(machine: str, state: Path, max_examples: int | None) -> int:
     """Inside a mutated copy: run the machine on each layout (``MACHINES``), the
-    2230's and then the 2220's, without shrinking or the example database, and print
-    the verdict line: CAUGHT (exit 1) only if both runs failed on assertions alone,
-    NOT CAUGHT (0) naming the layouts' machines that passed, ERROR (3) if either
+    2230's and then the 2220's for a supply, without shrinking or the example
+    database. CAUGHT (exit 1) requires every run to fail on assertions alone.
+    NOT CAUGHT (0) names the machines that passed. ERROR (3) if any run
     failed otherwise. Each run's own line comes first, after its machine's name, and
     the verdict repeats them. The setup (imports, settings) isn't judged: a failure
     there is the runner's (an uncaught exception, no verdict line)."""
-    import test_safety_property as t
     from hypothesis import Phase, settings
     from hypothesis.stateful import run_state_machine_as_test
 
     import beamfind
 
-    _check_copy(beamfind, t)
     extra = {} if max_examples is None else {"max_examples": max_examples}
-    chosen = settings(
-        t.SETTINGS,
-        database=None,
-        phases=[Phase.explicit, Phase.generate],
-        print_blob=False,
-        **extra,
-    )
     start = time.perf_counter()
     outcomes: list[tuple[str, int, str]] = []
-    for name in MACHINES[machine]:
+    for target in MACHINES[machine]:
+        module, name = target.split(":")
+        t = importlib.import_module(module)
+        _check_copy(beamfind, t)
         machine_class = getattr(t, name)
+        chosen = settings(
+            t.SETTINGS,
+            database=None,
+            phases=[Phase.explicit, Phase.generate],
+            print_blob=False,
+            **extra,
+        )
         t.STATE_ROOT = state / name
         t.STATE_ROOT.mkdir(parents=True, exist_ok=True)
         code, line = _outcome(

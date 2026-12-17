@@ -18,6 +18,7 @@ import pytest
 from tools import safety_mutants
 from tools.safety_mutants import RunnerFailure, judge, verdict
 
+SUPPLY_DRIVER = "src/beamfind/instruments/keithley2230.py"
 MCP_TIMER_TEST = (
     "tests/test_bench_tools.py::test_an_armed_timer_longer_than_the_grant_is_refused"
 )
@@ -98,7 +99,7 @@ def test_mutant_c_lets_on_connect_set_up_a_unit_taken_back():
     assert mutant.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
     assert mutant.expect == "assert [m for m in sent if is_write(m)] == []"
     [(path, old, new)] = mutant.edits
-    assert path == safety_mutants.DRIVER
+    assert path == SUPPLY_DRIVER
     assert "ctx.taken_back" in old and "taken_back" not in new
 
 
@@ -109,7 +110,7 @@ def test_mutant_n_removes_a_turn_offs_re_entry():
     mutant = safety_mutants.BY_NAME["N"]
     assert mutant.machine == "NoApproval" and not mutant.tests
     [(path, old, new)] = mutant.edits
-    assert path == safety_mutants.DRIVER
+    assert path == SUPPLY_DRIVER
     assert "_turning_off is ctx" in old and "_turning_off" not in new
 
 
@@ -180,7 +181,7 @@ def test_mutants_i_and_l_are_judged_by_their_regressions():
     assert i.expect == "assert on.is_error"
     assert all("intent" in test for test in i.tests)
     [(path, old, new)] = local.edits
-    assert path == safety_mutants.DRIVER
+    assert path == SUPPLY_DRIVER
     assert "self._off_read is ctx" in old and "_off_read" not in new
     assert local.expect == "assert sim.clear_log == []"
     # The assertion it names is the first test's, in each layout's group.
@@ -196,10 +197,10 @@ def test_mutants_d_and_f_are_judged_by_set_lives_timer_regressions():
     d, f = safety_mutants.BY_NAME["D"], safety_mutants.BY_NAME["F"]
     assert d.machine is None and f.machine is None
     [(path, old, new)] = d.edits
-    assert path == safety_mutants.DRIVER
+    assert path == SUPPLY_DRIVER
     assert "seen.timer_on" in old and "timer_on" not in new
     assert d.expect == "assert deadline <= written_at + timer_s"
-    assert {path for path, _, _ in f.edits} == {safety_mutants.DRIVER}
+    assert {path for path, _, _ in f.edits} == {SUPPLY_DRIVER}
     assert all("self._forget_live(local=True)" in old for _, old, _ in f.edits)
     assert all(new == "" for _, _, new in f.edits)
     assert f.expect == "assert deadline <= written_at + timer_s"
@@ -214,11 +215,11 @@ def test_mutants_m7_and_k_break_recoverys_gate():
     regression judges it on each layout, at its first assertion: no clear."""
     m7, k = safety_mutants.BY_NAME["M7"], safety_mutants.BY_NAME["K"]
     [(path, gate, whole)] = m7.edits
-    assert path == safety_mutants.DRIVER and m7.machine == "NoApproval"
+    assert path == SUPPLY_DRIVER and m7.machine == "NoApproval"
     assert whole == gate.replace("if not off_verified and", "if False and")
     assert "1.15-1.03" not in m7.breaks and "firmware" not in m7.breaks
     [(path, old, new)] = k.edits
-    assert path == safety_mutants.DRIVER and old == gate and k.machine is None
+    assert path == SUPPLY_DRIVER and old == gate and k.machine is None
     assert "identity is not None" in old and "identity" not in new
     assert new == old.replace("identity is not None", "True")
     assert k.expect == "assert rig.sim.clear_log == []"
@@ -238,7 +239,7 @@ def test_mutant_u_lets_a_grant_cover_no_timer():
     assert paths == [
         "src/beamfind/arming.py",
         "src/beamfind/bench_tools.py",
-        safety_mutants.DRIVER,
+        SUPPLY_DRIVER,
     ]
     assert all("NO_TIMER" in old for _, old, _ in mutant.edits)
     assert mutant.expect == "assert refused.is_error"
@@ -251,7 +252,7 @@ def test_mutant_v_turns_a_timer_off_before_the_commit():
     mutant = safety_mutants.BY_NAME["V"]
     assert mutant.machine is None
     [(path, old, new)] = mutant.edits
-    assert path == safety_mutants.DRIVER
+    assert path == SUPPLY_DRIVER
     assert "only after the commit" in old and "_timer_off" in new
     assert mutant.expect == "assert problems == []"
 
@@ -259,7 +260,7 @@ def test_mutant_v_turns_a_timer_off_before_the_commit():
 # Both layouts (Task 7b): the machines, and the tests of guards that work per channel
 
 
-def test_each_machine_runs_on_both_layouts():
+def test_each_supply_machine_runs_on_both_layouts():
     """A mutant judged by a machine runs it on each layout, the 2230's and then the
     2220's, the second a subclass of the first with nothing changed but its layout
     and, its firmware being unchecked, a first step that draws what a clear does
@@ -272,12 +273,18 @@ def test_each_machine_runs_on_both_layouts():
     def names(rules) -> set[str]:
         return {rule.function.__name__ for rule in rules}
 
-    assert set(safety_mutants.MACHINES) == {"NoApproval", "WithGrant", "WithRaise"}
+    supply = {"NoApproval", "WithGrant", "WithRaise"}
+    assert set(safety_mutants.MACHINES) == supply | {"ScopeNoTrouble", "ScopeWithHangs"}
     assert {k for k in vars(t.UncheckedClears) if not k.startswith("_")} == {
         "clears_drop_outputs"
     }
-    for machine, names_ in safety_mutants.MACHINES.items():
-        three, two = (getattr(t, name) for name in names_)
+    for machine in supply:
+        names_ = safety_mutants.MACHINES[machine]
+        assert names_ == (
+            f"test_safety_property:{machine}",
+            f"test_safety_property:{machine}2220",
+        )
+        three, two = (getattr(t, name.split(":")[1]) for name in names_)
         assert three is getattr(t, machine)
         assert (three.LAYOUT, two.LAYOUT) == (LAYOUT_2230, LAYOUT_2220)
         assert two.__bases__ == (t.UncheckedClears, three)
@@ -322,7 +329,7 @@ def test_mutant_supply_sign_licenses_an_off_check_after_a_sign_of_local_mode():
     the layout inside a longer id ("2230 after a hold"), so the groups list them."""
     mutant = safety_mutants.BY_NAME["SUPPLY_SIGN"]
     [(path, old, new)] = mutant.edits
-    assert path == safety_mutants.DRIVER and mutant.machine is None
+    assert path == SUPPLY_DRIVER and mutant.machine is None
     assert old.count("\n") == 2 and "self._off_read = ctx" in old
     assert new == old.replace("if not self._signed_since_proof:", "if True:")
     assert mutant.expect == "assert rig.sim.clear_log == []"
@@ -389,6 +396,7 @@ def layout_runs(monkeypatch):
     error, and passes otherwise; the classes run are recorded."""
     import hypothesis.stateful
     import test_safety_property as t
+    import test_scope_property as scope
 
     caught: set[str] = set()
     broken: dict[str, BaseException] = {}
@@ -406,8 +414,27 @@ def layout_runs(monkeypatch):
         hypothesis.stateful, "run_state_machine_as_test", run_state_machine_as_test
     )
     monkeypatch.setattr(t, "STATE_ROOT", None)
+    monkeypatch.setattr(scope, "STATE_ROOT", None)
     monkeypatch.chdir(safety_mutants.REPO)
     return caught, broken, ran
+
+
+@pytest.mark.parametrize("name", ["ScopeNoTrouble", "ScopeWithHangs"])
+def test_scope_machine_runs_its_own_layout(name, layout_runs, tmp_path, capsys):
+    import test_scope_property as scope
+
+    caught, broken, ran = layout_runs
+    assert safety_mutants.MACHINES[name] == (f"test_scope_property:{name}",)
+    caught.add(name)
+    code = safety_mutants.run_machine(name, tmp_path, None)
+    assert ran == [name]
+    assert scope.STATE_ROOT == tmp_path / name
+    assert verdict(code, capsys.readouterr().out, "")[0]
+    caught.clear()
+    code = safety_mutants.run_machine(name, tmp_path, None)
+    assert not verdict(code, capsys.readouterr().out, "")[0]
+    broken[name] = TypeError("the harness")
+    assert safety_mutants.run_machine(name, tmp_path, None) == 3
 
 
 def test_a_machine_mutant_is_caught_only_when_both_layouts_catch_it(
