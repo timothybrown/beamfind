@@ -1169,15 +1169,7 @@ MUTANTS = (
         "a lower whose swap failed keeps no record of the caps it asked for, so the"
         " old limits clear the notice that a live channel's cap waits",
         None,
-        # Mistake a known candidate for the freeze itself. A refused
-        # swap leaves no candidate for the frozen connect.
-        (
-            (
-                _LIMITS_TOOLS,
-                _FROZEN_LOWER_CAP,
-                "            if ctx.frozen_limit_units is not None:\n",
-            ),
-        ),
+        ((_LIMITS_TOOLS, _FROZEN_LOWER_CAP, "            if False:\n"),),
         # The standing target still answers for the channel in the property
         # machines, which the oracle accepts as its waiting notice; this test
         # asks for the live channel's own notice.
