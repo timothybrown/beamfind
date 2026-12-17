@@ -108,13 +108,25 @@ def idle(report: dict) -> bool:
 
 
 def read(report: dict) -> bool:
-    """All physical channels read, with both inactive rows accounted for."""
-    outputs = supply(report)["outputs"]
+    """Wait until every physical channel has a reading in the start-up
+    snapshot, with both inactive combined rows accounted for."""
+    unit = supply(report)
+    snapshot = unit["snapshot"] or {}
+    channels = snapshot.get("channels", {})
+    outputs = unit["outputs"]
+    physical = ("CH1", "CH2", "CH3")
     pair = "off" if outputs["CH1"] == outputs["CH2"] == "off" else "unknown"
     return (
         idle(report)
-        and all(outputs[name] in ("on", "off") for name in ("CH1", "CH2", "CH3"))
+        and snapshot.get("master") is not None
+        and set(physical) <= channels.keys()
+        and all(outputs[name] in ("on", "off") for name in physical)
         and outputs["V1+V2"] == outputs["I1+I2"] == pair
+        and all(
+            channels[name]["enabled"] is not None
+            and channels[name]["channel_output"] is not None
+            for name in physical
+        )
     )
 
 
@@ -315,6 +327,11 @@ async def test_power_cycle_while_the_daemon_is_down(
             after = await settled(client, read, "the supply read after start-up")
             unit = supply(after)
             assert unit["outputs"] == ALL_OFF
+            assert unit["snapshot"]["master"] is False
+            assert all(
+                c["channel_output"] is False
+                for c in unit["snapshot"]["channels"].values()
+            )
             assert unit["found_on"] == []
             [incomplete] = after["incomplete"]
             assert incomplete["op_id"] == intent["op_id"]

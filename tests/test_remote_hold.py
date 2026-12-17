@@ -9,6 +9,7 @@ wall clock too, so leases expire in fake time) and no idle poll
 would. It settles before each assertion on the sim.
 """
 
+import json
 import threading
 from typing import Self
 from unittest.mock import patch
@@ -219,6 +220,142 @@ async def take_back(app: App, a, sim) -> None:
     assert refused.is_error
     assert srv.text(refused).startswith(TAKEN_BACK), srv.text(refused)
     await srv.settle(app)
+
+
+@pytest.fixture(params=[LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])
+async def panel(request, example_config, session):
+    build, _, sim = bench_on(example_config, request.param)
+    async with (
+        srv.running(build(), session) as app,
+        srv.connected(app, "legacy", session) as client,
+    ):
+        status = await ok(client, "supply_status")
+        await srv.settle(app)
+        assert all(c["live"] == "off" for c in status["channels"].values())
+        assert not sim.remote
+        yield app, client, sim
+
+
+async def test_a_new_hold_does_not_confirm_an_earlier_off(panel, monkeypatch):
+    app, client, sim = panel
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    state = app.workers["supply"].state
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "remote", "held")
+        patch.setattr(state, "remote_since", state.snapshot_at + 1)
+        [unit] = (await ok(client, "bench_status"))["units"]
+        assert unit["outputs"] == dict.fromkeys(sim.channels, "unknown")
+        assert daemon.busy_reasons(app, []) == [
+            f"supply: {name} unknown" for name in sim.channels
+        ]
+
+
+async def test_idle_after_takeover_names_every_unknown_output(panel):
+    app, client, sim = panel
+    await take_back(app, client, sim)
+    for name in sim.channels:
+        sim.panel_enable(name, True)
+    sim.panel_press_output()
+    assert sim.live() == set(sim.channels)
+    mark = len(sim.received)
+    answer = await daemon.idle_answer(app, drain=True)
+    assert not answer["idle"] and not app.draining
+    assert answer["reasons"] == [f"supply: {name} unknown" for name in sim.channels]
+    assert sim.received[mark:] == []
+
+
+async def test_idle_keeps_on_read_after_takeover(panel):
+    app, client, sim = panel
+    await take_back(app, client, sim)
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    await ok(client, "supply_status")
+    mark = len(sim.received)
+    answer = await daemon.idle_answer(app, drain=False)
+    assert not answer["idle"] and "supply: CH1 on" in answer["reasons"]
+    assert sim.received[mark:] == []
+
+
+async def test_idle_sees_a_panel_turn_on_after_status(panel):
+    app, _, sim = panel
+    sim.panel_enable("CH2", True)
+    sim.panel_press_output()
+    assert sim.live() == {"CH2"}
+    answer = await daemon.idle_answer(app, drain=True)
+    assert answer == {"idle": False, "reasons": ["supply: CH2 on"]}
+    assert not app.draining and not sim.remote
+
+
+async def test_idle_reads_each_output_before_draining(panel):
+    app, _, sim = panel
+    mark = len(sim.received)
+    assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+    assert app.draining and not sim.remote
+    assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
+
+
+@pytest.mark.parametrize("fault", ["unreadable", "failed"])
+async def test_idle_cannot_reuse_off_after_a_failed_read(panel, fault):
+    app, _, sim = panel
+    if fault == "unreadable":
+        sim.garble_next("CHANNEL:OUTPUT?")
+    else:
+        sim.error_on_next("*CLS", -200, "Execution error")
+    answer = await daemon.idle_answer(app, drain=True)
+    assert not answer["idle"] and not app.draining
+    assert "supply: CH1 unknown" in answer["reasons"]
+
+
+async def test_bench_status_shows_every_output_unknown_during_takeover(panel):
+    app, client, sim = panel
+    await take_back(app, client, sim)
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    status = await ok(client, "supply_status")
+    assert status["channels"]["CH1"]["live"] == "on"
+    mark = len(sim.received)
+    [unit] = (await ok(client, "bench_status"))["units"]
+    assert sim.received[mark:] == []
+    assert unit["remote"] == "taken_back"
+    assert unit["outputs"] == dict.fromkeys(sim.channels, "unknown")
+    assert all(c["live"] == "unknown" for c in unit["snapshot"]["channels"].values())
+
+
+async def test_bench_status_dates_the_last_reading_after_hand_back(panel):
+    _, client, sim = panel
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    status = await ok(client, "supply_status")
+    sim.panel_enable("CH2", True)
+    assert "CH2" in sim.live()
+    mark = len(sim.received)
+    result = await client.call_tool("bench_status", {})
+    assert not result.is_error, srv.text(result)
+    assert sim.received[mark:] == []
+    for report in (result.structured_content, json.loads(srv.text(result))):
+        [unit] = report["units"]
+        assert unit["remote"] == "local"
+        assert unit["observed_at"] == status["observed_at"]
+        assert unit["panel_handed_back_since_read"] is True
+        assert unit["outputs"] == dict.fromkeys(sim.channels, "off") | {"CH1": "on"}
+        assert unit["found_on"] == unit["no_timer"] == ["CH1"]
+
+
+@pytest.mark.parametrize("takeover", [False, True], ids=["hand-back", "takeover"])
+async def test_supply_status_reads_outputs_after_panel_access(panel, takeover):
+    app, client, sim = panel
+    if takeover:
+        await take_back(app, client, sim)
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    mark = len(sim.received)
+    status = await ok(client, "supply_status")
+    assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
+    assert status["channels"]["CH1"]["live"] == "on"
+    sim.garble_next("CHANNEL:OUTPUT?")
+    status = await ok(client, "supply_status")
+    assert status["channels"]["CH1"]["live"] == "unknown"
 
 
 async def test_takeover_ends_leases_and_grants_and_refuses_reserve(bench, session):
