@@ -61,7 +61,9 @@ def body(layout: str) -> str:
         'instrument_serial = "1234567"\n'
         "wiring_date = 2026-12-09\n\n"
         "[units.supply.limits]\n"
-        f"{LIMITS[layout]}\n"
+        f"{LIMITS[layout]}"
+        '"V1+V2" = { volts = 0, amps = 0 }\n'
+        '"I1+I2" = { volts = 0, amps = 0 }\n\n'
         "[units.supply.wiring]  # what each channel drives\n"
         f"{WIRING[layout]}"
     )
@@ -193,9 +195,9 @@ async def test_raise_moves_a_managed_cap(bench, capped):
         # Every cap command landed on the capped channel, none on another.
         writes = cap_writes(sim, mark)
         assert writes and {s.channel for s in writes} == {capped}, writes
-        assert all(cap(sim, ch) == (30.1, False) for ch in before if ch != capped)
+        assert all(cap(sim, ch) == (30.1, False) for ch in sim.channels if ch != capped)
         assert data["caps"][capped] == {"vlimit": 5.0, "on": True, "managed": True}
-        assert set(data["caps"]) == set(before)
+        assert set(data["caps"]) == set(sim.channels)
         assert data["before"] == before and data["after"] == after
         [op] = app.journal.operations()
         assert (op["effect"], op["route"], op["status"]) == (

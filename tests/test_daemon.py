@@ -436,6 +436,7 @@ def limits_bench(tmp_path: Path, limits: dict[str, dict | None]) -> Path:
     head, _, rest = FIXTURE.read_text().partition("[units.supply.limits]\n")
     _, _, wiring = rest.partition("\n\n")
     lines = [f"{name} = {inline(table)}" for name, table in limits.items() if table]
+    lines.extend(f'"{name}" = {{ volts = 0, amps = 0 }}' for name in ("V1+V2", "I1+I2"))
     if "CH3" not in limits:
         wiring = "\n".join(w for w in wiring.splitlines() if not w.startswith("CH3"))
     path = tmp_path / "bench.toml"

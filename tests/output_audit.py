@@ -253,7 +253,7 @@ class OutputAudit:
 def check_off(sim, outputs, channels=None):
     """A selected stop can leave the master and other channels on."""
     if channels is None:
-        assert outputs == dict.fromkeys(sim.channels, "off")
+        assert outputs == dict.fromkeys((*sim.channels, "V1+V2", "I1+I2"), "off")
         assert sim.live() == set()
         assert not sim.master
     else:

@@ -39,6 +39,9 @@ wiring_date = 2026-12-09        # when the wiring below was declared; required
 CH1 = { volts = 5.5, amps = 0.5 }
 CH2 = { volts = "none", amps = "none" }
 CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }
+# Both combined rows are required. Raise them with supply_limits_raise.
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
 
 # What each output is wired to, in your own words, for the channels the
 # instrument has. Leave CH2 disconnected until you've checked its limits.

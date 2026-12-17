@@ -181,6 +181,8 @@ STYLES = {
     "inline tables": (
         """
 [units.supply.limits]
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
 CH1 = { volts = 12.0, amps = 1.0 }  # the load
 CH2 = { volts = 6.0, amps = 0.1 }
 CH3 = { volts = 0.0, amps = 0.1 }
@@ -190,6 +192,9 @@ CH3 = { volts = 0.0, amps = 0.1 }
     ),
     "sub-tables": (
         """
+[units.supply.limits]
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
 [units.supply.limits.CH1]
 volts = 12.0  # the load
 amps = 1.0
@@ -208,6 +213,8 @@ amps = 0.1
     "dotted keys": (
         """
 [units.supply.limits]
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
 CH1.volts = 12.0  # the load
 CH1.amps = 1.0
 CH2.volts = 6.0
@@ -222,6 +229,8 @@ CH3.amps = 0.1
         """limits.CH1 = { volts = 12.0, amps = 1.0 }
 limits.CH2.volts = 6.0
 limits.CH2.amps = 0.1
+limits."V1+V2" = { volts = 0, amps = 0 }
+limits."I1+I2" = { volts = 0, amps = 0 }
 limits.CH3 = { volts = 0.0, amps = 0.1 }
 """,
         "limits.CH2.volts = 6.0\nlimits.CH2.amps = 0.1\n",
@@ -330,6 +339,8 @@ units.supply.wiring_date = 2026-12-09
 units.supply.limits.CH1.volts = 12.0
 units.supply.limits.CH1.amps = 1.0
 units.supply.limits.CH2.volts = 6.0
+units.supply.limits."V1+V2" = { volts = 0, amps = 0 }
+units.supply.limits."I1+I2" = { volts = 0, amps = 0 }
 units.supply.limits.CH2.amps = 0.1
 """,
         'units.supply.wiring.CH1 = "scope"',
@@ -341,6 +352,8 @@ supply.usb_serial = "1234567"
 supply.instrument_serial = "1234567"
 supply.wiring_date = 2026-12-09
 supply.limits.CH1 = { volts = 12.0, amps = 1.0 }
+supply.limits."V1+V2" = { volts = 0, amps = 0 }
+supply.limits."I1+I2" = { volts = 0, amps = 0 }
 supply.limits.CH2 = { volts = 6.0, amps = 0.1 }
 """,
         'supply.wiring.CH1 = "scope"',
@@ -367,6 +380,8 @@ def test_set_wiring_on_a_unit_of_dotted_keys(tmp_path, where):
 
 SUPPLY_LIMITS = """\
 [units.supply.limits]
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
 CH1 = { volts = 12.0, amps = 1.0 }
 CH2 = { volts = 6.0, amps = 0.1 }
 """
@@ -412,8 +427,8 @@ def test_set_wiring_on_a_unit_split_across_the_file(tmp_path, layout):
 
 INLINE_UNITS = """\
 [units]
-spare = { driver = "keithley2230", usb_serial = "7654321", instrument_serial = "7654321", limits = { CH1 = { volts = 5.0, amps = 0.1 }, CH2 = { volts = 5.0, amps = 0.1 } }, wiring_date = 2026-12-09 }
-supply = { driver = "keithley2230", usb_serial = "1234567", instrument_serial = "1234567", wiring_date = 2026-12-09, limits = { CH1 = { volts = 12.0, amps = 1.0 }, CH2 = { volts = 6.0, amps = 0.1 } } }
+spare = { driver = "keithley2230", usb_serial = "7654321", instrument_serial = "7654321", limits = { CH1 = { volts = 5.0, amps = 0.1 }, CH2 = { volts = 5.0, amps = 0.1 }, "V1+V2" = { volts = 0, amps = 0 }, "I1+I2" = { volts = 0, amps = 0 } }, wiring_date = 2026-12-09 }
+supply = { driver = "keithley2230", usb_serial = "1234567", instrument_serial = "1234567", wiring_date = 2026-12-09, limits = { CH1 = { volts = 12.0, amps = 1.0 }, CH2 = { volts = 6.0, amps = 0.1 }, "V1+V2" = { volts = 0, amps = 0 }, "I1+I2" = { volts = 0, amps = 0 } } }
 """
 
 

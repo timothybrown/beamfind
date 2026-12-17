@@ -1,6 +1,7 @@
 """File-backed limits changes on a supply's worker."""
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from typing import Annotated, Literal
@@ -31,7 +32,7 @@ from beamfind.transports.base import ContractViolation, DeadlineExceeded, Transp
 from beamfind.workers import Cancelled, Refused, SequenceContext, TurnOffFirst
 
 # The schemas name every channel in the family. The driver checks the unit's layout.
-ChannelName = Literal["CH1", "CH2", "CH3"]
+ChannelName = Literal["CH1", "CH2", "CH3", "V1+V2", "I1+I2"]
 
 
 class LowerArgs(ToolInput):
@@ -373,6 +374,19 @@ class SupplyLimitsTools:
         assert app.bench_file is not None
         return app.bench_file.prepare(kind, edit, in_force=app.config, allowed=allowed)
 
+    def _physical_changes(self, before: dict, after: dict) -> list[str]:
+        """Only physical setpoint limits and cap requests need a remote sequence.
+        A combined row or a high-voltage line alone changes just the bench file."""
+        return [
+            name
+            for name in after
+            if name in self.layout.channels
+            and any(
+                before[name][field] != after[name][field]
+                for field in ("volts", "amps", "supply_volts_cap")
+            )
+        ]
+
     def _lower(
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
     ) -> LimitsResult:
@@ -382,15 +396,16 @@ class SupplyLimitsTools:
             before, after = self._lower_policies(args)
         except LimitsError as e:
             raise ToolError(str(e)) from e
-        channels = list(after)
+        channels = self._physical_changes(before, after)
         ceilings = {name: self.resolve(name, after[name]) for name in channels}
         outcome = {"file": "unchanged", "caps": {}}
         op_id = None
         status = "unknown"
         try:
-            with self.write_sequence(ctx) as found:
-                problems = self._check_setpoints(ctx, channels, ceilings)
-                if problems:
+            with self.write_sequence(ctx) if channels else nullcontext([]) as found:
+                if channels and (
+                    problems := self._check_setpoints(ctx, channels, ceilings)
+                ):
                     raise ToolError(". ".join(problems), unit=self.unit.name)
                 candidate = self._prepare_limits(call, "limits_lower", before, after)
                 detail = {
@@ -436,9 +451,9 @@ class SupplyLimitsTools:
                     )
                 ]
                 self._changed_cap_targets(ctx, changed_targets)
-                policies = {name: self._read_policy(source, name) for name in channels}
+                policies = {name: self._read_policy(source, name) for name in after}
                 result = self._protect_lower(
-                    ctx, call, op_id, detail, policies, outcome
+                    ctx, call, op_id, detail, policies, channels, outcome
                 )
                 result.notes.extend(self._found_notes(ctx, found))
             # Even the last remote hand-back can fail after the rename.
@@ -522,13 +537,14 @@ class SupplyLimitsTools:
         op_id: str,
         detail: dict,
         policies: Mapping[str, ChannelPolicy],
+        channels: list[str],
         outcome: dict,
     ) -> LimitsResult:
         app = call.app
         unit = self.unit.name
         notices = []
         outcome["notices"] = notices
-        outcome["caps"] = dict.fromkeys(policies, "unknown")
+        outcome["caps"] = dict.fromkeys(channels, "unknown")
         interrupted_before_install = None
         try:
             ceilings = {
@@ -539,7 +555,8 @@ class SupplyLimitsTools:
             caps = {}
             failed: ToolError | ContractViolation | None = None
             waiting = False
-            for name, policy in policies.items():
+            for name in channels:
+                policy = policies[name]
                 # A turn-off queued for the unit goes first: it makes every channel
                 # safe now, and a cap left looser than the new limit is installed
                 # before any output_on turns the channel on (or at the next
@@ -611,7 +628,8 @@ class SupplyLimitsTools:
                 grants_ended=ended,
             )
         except (Refused, ToolError, TransportError) as e:
-            for name, policy in policies.items():
+            for name in channels:
+                policy = policies[name]
                 if outcome["caps"][name] == "unknown" and policy["supply_volts_cap"]:
                     if f"cap-target:{name}" not in self._conditions:
                         notice = f"{name}'s final cap refresh was incomplete"
@@ -638,12 +656,14 @@ class SupplyLimitsTools:
     @tool(name="limits_lower", title="Lower limits", effect=Effect.CONFIGURE)
     async def limits_lower(self, call: CallContext, args: LowerArgs) -> LimitsResult:
         """Lower Keithley 2220/2230 limits in the bench file and in this service.
-        Give only the changes per channel: smaller volts or amps, or supply_volts_cap
-        true with a numeric voltage. Each changed channel's present setpoints must
-        fit. Ends grants above the new limits. Installs requested voltage caps only
+        Give only the changes per row. Lower volts, amps or high_voltage_v,
+        or request supply_volts_cap with a numeric voltage on a physical channel.
+        V1+V2 and I1+I2 have no cap. Physical channel setpoints must fit when
+        changing volts, amps or caps. Ends grants above the new limits.
+        Installs requested voltage caps only
         if off, keeping tighter caps. A live channel waits until off and the next
         connection or output_on. Clears status events (*CLS)."""
-        self._refuse_lacking("limits_lower", args.limits)
+        self._refuse_lacking("limits_lower", args.limits, limits=True)
         return await self._submit(
             call, "limits_lower", lambda ctx: self._lower(ctx, call, args), writes=True
         )
@@ -700,9 +720,10 @@ class SupplyLimitsTools:
         affected = self._raise_affected(before, after)
         wiring = dict(args.wiring or {})
         cleared = list(app.hand_raised.get(unit, ()))
-        with self.write_sequence(ctx) as found:
+        physical = bool(self._physical_changes(before, after))
+        with self.write_sequence(ctx) if physical else nullcontext([]) as found:
             notes = self._found_notes(ctx, found)
-            readings = self._raise_readings(ctx, affected)
+            readings = self._raise_readings(ctx, affected) if physical else {}
             if problems := self._raise_problems(ctx, readings, before, after):
                 raise ToolError(f"{'; '.join(problems)}; {RAISE_UNCHANGED}", unit=unit)
             caps_read = {
@@ -721,7 +742,7 @@ class SupplyLimitsTools:
             }
 
             def recheck() -> str | None:
-                return self._raise_recheck(ctx, before, after, caps_read)
+                return self._raise_recheck(ctx, before, after, caps_read, physical)
 
             op_id = ctx.commit_limits(before, after, detail, recheck=recheck)
             # Committed: from here every path sets its outcome and returns.
@@ -763,6 +784,7 @@ class SupplyLimitsTools:
                     before,
                     after,
                     affected,
+                    self.layout.channels if physical else (),
                     caps_read,
                     cleared,
                     outcome,
@@ -782,7 +804,12 @@ class SupplyLimitsTools:
                     ctx.note(f"couldn't audit the limits change: {e}")
 
     def _raise_recheck(
-        self, ctx: SequenceContext, before: dict, after: dict, caps_read: dict
+        self,
+        ctx: SequenceContext,
+        before: dict,
+        after: dict,
+        caps_read: dict,
+        physical: bool,
     ) -> str | None:
         """After the intent: identity, the policy in force and each affected
         channel's off verdict, cap and setpoint, read again; why the raise can't
@@ -795,6 +822,8 @@ class SupplyLimitsTools:
                 "the limits in force changed after the intent was written;"
                 f" {not_applied}"
             )
+        if not physical:
+            return None
         readings = self._raise_readings(ctx, list(caps_read))
         if problems := self._raise_problems(ctx, readings, before, after):
             return f"{'; '.join(problems)}; {not_applied}"
@@ -881,6 +910,7 @@ class SupplyLimitsTools:
         before: dict,
         after: dict,
         affected: list[str],
+        refresh: tuple[str, ...],
         caps_read: dict,
         cleared: list[str],
         outcome: dict,
@@ -929,7 +959,7 @@ class SupplyLimitsTools:
             if followed == "unconfirmed":
                 unconfirmed.append(notice or self._unconfirmed_cap(name, after[name]))
         caps: dict[str, CapRead] = {}
-        for name in self.layout.channels:
+        for name in refresh:
             if name not in after:
                 continue
             waiting = waiting or ctx.turn_off_waiting
@@ -1017,16 +1047,17 @@ class SupplyLimitsTools:
     )
     async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
         """Raise Keithley 2220/2230 limits in the bench file and in this service.
-        Give before, the limits in force, and after, each with every channel's
-        volts, amps and supply_volts_cap. Only loosens: a change that lowers
-        anything is refused. Moves or switches off a managed voltage cap only on
+        Give before, the limits in force, and after, each with every row's
+        volts, amps and high_voltage_v (default 30). Include supply_volts_cap
+        on physical channels only. V1+V2 and I1+I2 are required. Refuses a change
+        that lowers anything. Moves or switches off a managed voltage cap only on
         a channel that reads off, keeping a tighter one, and refuses one whose
         setpoint is above the cap it would install; never touches an unmanaged
         cap or an output. Can set wiring text. Never under an arming grant.
         Clears status events (*CLS)."""
-        self._refuse_lacking(
-            "limits_raise", [*args.before, *args.after, *(args.wiring or {})]
-        )
+        self._refuse_lacking("limits_raise", [*args.before, *args.after], limits=True)
+        if args.wiring:
+            self._refuse_lacking("limits_raise", args.wiring)
         raised = await self._submit(
             call, "limits_raise", lambda ctx: self._raise(ctx, call, args), writes=True
         )

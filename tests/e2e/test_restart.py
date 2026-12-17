@@ -51,7 +51,7 @@ ARM = {
     "minutes": 10,
     "label": "the end-to-end tests",
 }
-ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"}
+ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"} | {"V1+V2": "off", "I1+I2": "off"}
 LOST = "lost the connection to the service; reconnecting"
 AGAIN = "connected to the service again"
 NO_GRANT = "this session has no arming grant in force"
@@ -108,8 +108,14 @@ def idle(report: dict) -> bool:
 
 
 def read(report: dict) -> bool:
-    """The supply is idle and every output has been read: none is unknown."""
-    return idle(report) and "unknown" not in supply(report)["outputs"].values()
+    """All physical channels read, with both inactive rows accounted for."""
+    outputs = supply(report)["outputs"]
+    pair = "off" if outputs["CH1"] == outputs["CH2"] == "off" else "unknown"
+    return (
+        idle(report)
+        and all(outputs[name] in ("on", "off") for name in ("CH1", "CH2", "CH3"))
+        and outputs["V1+V2"] == outputs["I1+I2"] == pair
+    )
 
 
 def ops(state_dir) -> tuple[list[dict], dict[str, dict]]:
@@ -212,7 +218,13 @@ async def test_kill_after_output_on_before_readback(
             # The bridge reconnects by itself: these calls reach the new daemon.
             after = await settled(client, read, "the supply read after start-up")
             unit = supply(after)
-            assert unit["outputs"] == {"CH1": "on", "CH2": "off", "CH3": "off"}
+            assert unit["outputs"] == {
+                "CH1": "on",
+                "CH2": "off",
+                "CH3": "off",
+                "V1+V2": "unknown",
+                "I1+I2": "unknown",
+            }
             assert unit["found_on"] == ["CH1"]  # not turned on by this instance
             [incomplete] = after["incomplete"]
             assert incomplete["op_id"] == intent["op_id"]

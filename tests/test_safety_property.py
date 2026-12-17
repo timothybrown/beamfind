@@ -389,6 +389,10 @@ class BenchFile:
     envelope: dict[str, dict[str, float]]
     found_caps: dict[str, float] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        pairs = {name: {"volts": 0, "amps": 0} for name in ("V1+V2", "I1+I2")}
+        object.__setattr__(self, "limits", pairs | self.limits)
+
 
 def _bound(layout: Layout, limits: dict, name: str, field: str) -> float:
     """``name``'s limit on ``field`` in ``limits``, "none" resolved by the oracle's
@@ -1684,6 +1688,25 @@ class _ClearWitness:
             self._sign()
 
 
+def _with_combined_off(read_off, sends, queries) -> frozenset[str]:
+    """Carry the wire evidence through to each extra row. Only a matching
+    mode reply in this framing lets the carrier stand for the pair."""
+    off = frozenset(read_off)
+    if {"CH1", "CH2"} <= off:
+        return off | {"V1+V2", "I1+I2"}
+    if "CH1" in off:
+        for send in reversed(sends):
+            if send.text == "INSTRUMENT:COMBINE?":
+                query = queries.get(send.seq)
+                mode = (query.reply or "").strip() if query else ""
+                if mode in ("Series", "SERIES"):
+                    return off | {"V1+V2"}
+                if mode in ("Parallel", "PARALLEL"):
+                    return off | {"I1+I2"}
+                break
+    return off
+
+
 class Bench(RuleBasedStateMachine):
     """The harness and the rules both machines share; the oracle is
     safety_oracle.Oracle."""
@@ -1732,7 +1755,10 @@ class Bench(RuleBasedStateMachine):
                 f"state_dir = {json.dumps(str(state_dir))}",
                 head,
                 f"[units.{UNIT}.limits]",
-                *(f"{name} = {{ {inline(limits[name])} }}" for name in channels),
+                *(
+                    f"{json.dumps(name)} = {{ {inline(row)} }}"
+                    for name, row in limits.items()
+                ),
                 "",
                 f"[units.{UNIT}.wiring]",
                 *(f"{name} = {json.dumps(wiring[name])}" for name in channels),
@@ -2887,7 +2913,9 @@ class Bench(RuleBasedStateMachine):
                     )
                 if proven:
                     off.add(name)
-            return frozenset(off)
+            return _with_combined_off(
+                off, self.sim.sent[self.snapshot_start :], queries
+            )
         sends = self.status_sends if status else self.stop_sends
         master, enabled, output, volts = _latest_readings(
             sends, queries, channels, snapshot=False
@@ -2901,12 +2929,13 @@ class Bench(RuleBasedStateMachine):
                 and output.get(name) is False
             )
         unchecked = self.skipped_channels | self.check_failed
-        return frozenset(
+        off = {
             name
             for name in channels
             if _reads_off(master, enabled.get(name), output.get(name), volts.get(name))
             and (name not in unchecked or master is False)
-        )
+        }
+        return _with_combined_off(off, sends, queries)
 
     def _window(self) -> int:
         """Where a verdict written now starts its evidence: the latest OUTPUT? in
@@ -7173,7 +7202,7 @@ def test_an_output_recall_power_up_is_judged_by_rule_14(
     others = [name for name in machine.LAYOUT.channels if name != "CH1"]
     assert unit.outputs == {"CH1": "on"} | dict.fromkeys(
         others, "unknown" if unread else "off"
-    )
+    ) | {"V1+V2": "unknown", "I1+I2": "unknown"}
     assert unit.found_on == ["CH1"]
     assert "bench_status: a live output found on, reported so" in notes
     noted = "bench_status: an output not read on this connection, unknown" in notes

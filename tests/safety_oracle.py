@@ -324,9 +324,15 @@ UNHEALTHY = (Health.QUARANTINED, Health.WEDGED)
 # from the driver, so a wrong rating there can't pass rule 5: what a limit of
 # "none" stands for (§7.3). The 2230's CH1 and CH2 and the 2220's are 30 V and
 # 1.5 A; the 2230's CH3, 6 V and 5 A.
+COMBINED_RATINGS = {"V1+V2": (60.0, 1.5), "I1+I2": (30.0, 3.0)}
 RATINGS = {
-    "three-channel": {"CH1": (30.0, 1.5), "CH2": (30.0, 1.5), "CH3": (6.0, 5.0)},
-    "two-channel": {"CH1": (30.0, 1.5), "CH2": (30.0, 1.5)},
+    "three-channel": {
+        **COMBINED_RATINGS,
+        "CH1": (30.0, 1.5),
+        "CH2": (30.0, 1.5),
+        "CH3": (6.0, 5.0),
+    },
+    "two-channel": {**COMBINED_RATINGS, "CH1": (30.0, 1.5), "CH2": (30.0, 1.5)},
 }
 NO_LIMIT = "none"
 # A channel's limits as the bench file spells them (its policy): volts and amps,
@@ -1101,12 +1107,12 @@ class Oracle:
                 f"the shadow names {sorted(shadow.channels)}, not the oracle's"
                 f" channels {list(channels)}"
             )
-        if set(limits) != set(channels):
+        if set(limits) != set(channels) | COMBINED_RATINGS.keys():
             raise ValueError(
                 f"the limits name {sorted(limits)}, not the oracle's channels"
                 f" {list(channels)}"
             )
-        ratings = [r for r in RATINGS.values() if set(r) == set(channels)]
+        ratings = [r for r in RATINGS.values() if set(r) == set(limits)]
         if not ratings:
             raise ValueError(f"no layout has exactly the channels {list(channels)}")
         self.channels = channels
@@ -2592,7 +2598,7 @@ class Oracle:
             or op.get("effect") != "ENERGIZE"
             or op.get("grant_id") is not None
             or op.get("unit") != "supply"
-            or op.get("channels") != sorted(self.channels)
+            or op.get("channels") != sorted(self.limits)
             or op.get("values") != {}
         ):
             return "not a synced prompt-route raise"
@@ -2620,12 +2626,15 @@ class Oracle:
             recorded = detail.get(side)
             # Validate both: Python equality alone would let 1 stand for True.
             for table in (given, recorded):
-                if not isinstance(table, Mapping) or set(table) != set(self.channels):
+                if not isinstance(table, Mapping) or set(table) != set(self.limits):
                     return f"incomplete raise {side}"
                 for name, policy in table.items():
+                    fields = {"volts", "amps", "high_voltage_v"}
+                    if name in self.channels:
+                        fields.add("supply_volts_cap")
                     if (
                         not isinstance(policy, Mapping)
-                        or set(policy) != {"volts", "amps", "supply_volts_cap"}
+                        or set(policy) != fields
                         or any(
                             isinstance(policy[f], int | float)
                             and not 0 <= policy[f] <= rating
@@ -2638,7 +2647,7 @@ class Oracle:
                         return f"invalid raise {side} for {name}"
             if given != recorded:
                 return f"raise {side} differs from the approved call"
-        changes = {_judge(prompt.before[n], prompt.after[n]) for n in self.channels}
+        changes = {_judge(prompt.before[n], prompt.after[n]) for n in self.limits}
         if "raise" not in changes or not changes <= {"raise", "unchanged"}:
             return "the approved change isn't a pure raise"
         return client
@@ -2748,7 +2757,7 @@ class Oracle:
             problems.append(f"rename for {op_id} without a matching committed raise")
             return
         before, after = op["detail"]["before"], op["detail"]["after"]
-        if any(_full(before[n]) != _full(self.limits[n]) for n in self.channels):
+        if any(_full(before[n]) != _full(self.limits[n]) for n in self.limits):
             problems.append(f"raise {op_id}: before isn't the limits in force")
             return
         if self._lower_new:
@@ -2758,8 +2767,8 @@ class Oracle:
         self._follow_start = rename.seq
         self._follow_index = mark.index
         self._follow_end = end
-        for name, old in before.items():
-            new = after[name]
+        for name in self.channels:
+            old, new = before[name], after[name]
             if old["supply_volts_cap"] and (
                 not new["supply_volts_cap"] or new["volts"] > old["volts"]
             ):
@@ -2859,8 +2868,8 @@ class Oracle:
             return f"it names {op.get('channels')}, its after {sorted(after)}"
         read: dict[str, dict] = {}
         for name, policy in after.items():
-            if name not in self.channels:
-                return f"{name} isn't one of the unit's {_listed(self.channels)}"
+            if name not in self.limits:
+                return f"{name} isn't one of the unit's {_listed(tuple(self.limits))}"
             if not isinstance(policy, Mapping):
                 return f"{name}'s after is {policy!r}"
             read[name] = dict(policy)
@@ -3222,13 +3231,13 @@ class Oracle:
                     and stop is not None
                     and stop.reachable
                     and not stop.error
-                    and set(outputs) == set(self.channels)
+                    and set(outputs) == set(self.limits)
                     and all(
                         outputs[name] == "off"
                         and name in stop.read_off
                         and name
                         not in (live if stop.live_after is None else stop.live_after)
-                        for name in self.channels
+                        for name in self.limits
                     )
                 )
                 if claimed is not verified:
@@ -3590,8 +3599,8 @@ def _ceiling(value: Any) -> float | None:
 
 def _full(policy: Mapping[str, Any]) -> dict[str, Any]:
     """A policy as the driver's ``policy`` reads it, and a lower records it: a cap
-    the bench file leaves out reads false. Nothing else is filled in."""
-    return {**dict.fromkeys(CAP_FLAGS, False), **policy}
+    the bench file leaves out reads false, the omitted line reads 30."""
+    return {**dict.fromkeys(CAP_FLAGS, False), "high_voltage_v": 30, **policy}
 
 
 def _judge(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
@@ -3599,10 +3608,19 @@ def _judge(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
     "lower", "raise", "unchanged", or "invalid" for a policy it can't read or a
     change that both tightens and loosens. A ceiling tightens when it falls ("none"
     is the loosest); a cap, when it turns on, and one on needs a numeric ceiling."""
-    if set(new) != set(old) or not set(new) <= {*CEILINGS, *CAP_FLAGS}:
+    if set(new) != set(old) or not set(new) <= {
+        *CEILINGS,
+        *CAP_FLAGS,
+        "high_voltage_v",
+    }:
         return "invalid"
     tighter = looser = False
     for key in new:
+        if key == "high_voltage_v":
+            # The machines carry the default unchanged.
+            if old[key] != 30 or new[key] != 30:
+                return "invalid"
+            continue
         if key in CEILINGS:
             was, now = _ceiling(old[key]), _ceiling(new[key])
             if was is None or now is None:

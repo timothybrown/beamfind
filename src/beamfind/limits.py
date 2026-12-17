@@ -8,6 +8,8 @@ from operator import gt, lt
 from types import MappingProxyType
 from typing import Final, Literal
 
+from beamfind.config import LimitValue
+
 NONE: Final = "none"
 type PolicyValue = float | str | bool
 type ChannelPolicy = Mapping[str, PolicyValue]
@@ -27,6 +29,7 @@ class LimitField:
     minimum: float | None = None
     needs_numeric: tuple[str, ...] = ()
     words: tuple[str, ...] = ()
+    default: LimitValue | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -65,6 +68,7 @@ class LimitsModel:
     fields: tuple[LimitField, ...]
     caps: frozenset[str]
     cross_check: Callable[[ChannelPolicy], str | None] | None = None
+    uncapped: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         fields: dict[str, LimitField] = {}
@@ -84,6 +88,11 @@ class LimitsModel:
                         f"{field.name}: needs_numeric names undeclared field {dependency!r}"
                     )
 
+    def supports(self, channel: str, field: LimitField) -> bool:
+        return field.kind is not FieldKind.CAP or (
+            channel not in self.uncapped and field.name in self.caps
+        )
+
     def parse(self, channel: str, table: Mapping[str, object]) -> ChannelPolicy:
         """Read a bench file table, defaulting omitted supported caps to false."""
         return self._parse_full(channel, table, require_caps=False)
@@ -99,7 +108,7 @@ class LimitsModel:
             field = fields.get(name)
             if field is None:
                 raise LimitsError(f"{path}: unknown limit field")
-            if field.kind is FieldKind.CAP and name not in self.caps:
+            if not self.supports(channel, field):
                 raise LimitsError(f"{path}: this instrument has no such cap")
             partial[name] = _parse_value(path, field, value)
         return partial
@@ -124,11 +133,16 @@ class LimitsModel:
             if field.name in values:
                 continue
             if field.kind is FieldKind.CAP:
-                if field.name not in self.caps:
+                if not self.supports(channel, field):
                     continue
                 if not require_caps:
                     values[field.name] = False
                     continue
+            elif field.default is not None:
+                values[field.name] = _parse_value(
+                    f"{channel}.{field.name}", field, field.default
+                )
+                continue
             raise LimitsError(f"{channel}.{field.name}: field required")
 
         for field in self.fields:
@@ -242,20 +256,18 @@ def classify(
         channels = ", ".join(sorted(before.keys() ^ after.keys()))
         raise LimitsError(f"{channels}: before and after must name the same channels")
 
-    fields = {
-        field.name: field
-        for field in model.fields
-        if field.kind is not FieldKind.CAP or field.name in model.caps
-    }
+    fields = {field.name: field for field in model.fields}
     for channel, policy in before.items():
         new_policy = after[channel]
         if differences := policy.keys() ^ new_policy.keys():
             paths = ", ".join(sorted(f"{channel}.{name}" for name in differences))
             raise LimitsError(f"{paths}: before and after must name the same fields")
-        if differences := policy.keys() ^ fields.keys():
+        expected = {f.name for f in model.fields if model.supports(channel, f)}
+        if differences := policy.keys() ^ expected:
             paths = ", ".join(sorted(f"{channel}.{name}" for name in differences))
             raise LimitsError(f"{paths}: missing or unexpected policy fields")
-        for name, field in fields.items():
+        for name in policy:
+            field = fields[name]
             path = f"{channel}.{name}"
             _validate_policy_value(path, field, policy[name])
             _validate_policy_value(path, field, new_policy[name])

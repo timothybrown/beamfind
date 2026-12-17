@@ -618,7 +618,7 @@ async def test_target_during_publication(bench, session, change, monkeypatch):
             status = await client.call_tool("bench_status", {})
             [unit] = status.structured_content["units"]
             policy = load_bench(path).units["supply"].limits["CH1"]
-            assert policy == unit["limits"]["CH1"]
+            assert {"high_voltage_v": 30, **policy} == unit["limits"]["CH1"]
             current = [n for n in unit["notices"] if "target for CH1" in n]
         finally:
             resume.set()

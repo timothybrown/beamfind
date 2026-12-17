@@ -98,6 +98,7 @@ def _with_limits(bench: str, limits: Mapping[str, str]) -> str:
     start = lines.index(f"{LIMITS_HEADER}\n") + 1
     end = lines.index("\n", start)
     table = [f"{channel} = {table}\n" for channel, table in limits.items()]
+    table.extend(line for line in lines[start:end] if line.startswith('"'))
     return "".join([*lines[:start], *table, *lines[end:]])
 
 

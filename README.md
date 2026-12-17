@@ -399,6 +399,8 @@ wiring_date = 2026-12-09        # when you declared the wiring below (required)
 CH1 = { volts = 5.5, amps = 0.5 }
 CH2 = { volts = "none", amps = "none" }
 CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
 
 [units.supply.wiring]
 CH1 = "10 Ω load through the DMM's A input; DMM V across the load"
@@ -409,6 +411,7 @@ CH3 = "nothing"
 - **Units.** Each instrument is a unit, named by its table key: 2 to 16 lowercase letters and digits, starting with a letter, and not `bench`, `capture`, `command` or `job`. Its tools are named `<unit>_<tool>`, so this unit's are `supply_status`, `supply_output_on` and so on.
 - **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230) cat "$d/serial" ;; esac; done`.
 - **Channels.** List all three channels for a 2230. For a 2220, keep CH1 and CH2 and remove CH3 from both limits and wiring.
+- **Combined outputs.** Both layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits. The optional `high_voltage_v` on any row defaults to 30 V. Its confirmation prompt is still pending.
 - **Limits.** Give both `volts` and `amps` for each channel. Each can be a number from zero through the channel's rating or the exact string `"none"`. Beamfind checks setpoints against these limits. The supply's current setpoint is separate from the bench limit on what you can set.
 - **Wiring** is your description of each channel's connections, in your own words. `fixture_revision` and `wiring_date` are your record of which setup the limits and wiring describe. The service checks their form and acts on none of them. Update all of them, and the limits, whenever you rewire.
 - **`socket_path`** (optional, top level) is used only when the service runs without socket activation, as with the simulator.
@@ -431,9 +434,9 @@ Start with the channel's `limits` in `bench_status` or `supply_status`. The tool
 supply_limits_lower(limits={"CH1": {"volts": 5.0, "amps": 0.2, "supply_volts_cap": true}})
 ```
 
-Beamfind checks the output state and both setpoints on each changed channel. If a setpoint is too high, turn the channel off and lower the setpoint with `supply_configure` first. On an off channel, Beamfind tries to install the requested cap as part of the lower. On a live channel whose setpoints fit, the software limits can take effect immediately. Once the channel reads off, connection setup or a later output-on can install the cap. Check the result's notices and verify the cap in `supply_status`. A call can fail after the file has changed, so check the limits too if you get an error.
+Beamfind checks the output state and both setpoints when you change volts, amps or the cap on a physical channel. Changes to combined rows or `high_voltage_v` alone write nothing to the supply. If a setpoint is too high, turn the channel off and lower the setpoint with `supply_configure` first. On an off channel, Beamfind tries to install the requested cap as part of the lower. On a live channel whose setpoints fit, the software limits can take effect immediately. Once the channel reads off, connection setup or a later output-on can install the cap. Check the result's notices and verify the cap in `supply_status`. A call can fail after the file has changed, so check the limits too if you get an error.
 
-**Raise only with your approval.** Use `supply_limits_raise` to increase a number, change it to `"none"` or drop a managed cap. Claude Code asks every time, even with an arming grant. Compare the complete `before` and `after` values for the same channels, including `volts`, `amps` and `supply_volts_cap`. The old values must match the limits in force. To change `volts` to `"none"` on a managed channel, include `supply_volts_cap` set to `false` in `after`.
+**Raise only with your approval.** Use `supply_limits_raise` to increase a number, change it to `"none"` or drop a managed cap. Claude Code asks every time, even with an arming grant. Compare the complete `before` and `after` values for all rows, including `volts`, `amps`, `high_voltage_v` and, for physical channels, `supply_volts_cap`. The old values must match the limits in force. To change `volts` to `"none"` on a managed channel, include `supply_volts_cap` set to `false` in `after`.
 
 A raise writes nothing to a live channel's cap. On an off channel it may raise or remove a managed cap only if the active cap is at or above the old voltage limit, whoever set it. Beamfind keeps and reports a tighter one. For example, if the old limit is 5 V, a 5 V cap can move up with an approved raise, but a 4 V cap stays.
 

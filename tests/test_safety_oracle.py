@@ -45,7 +45,9 @@ CHANNELS = ("CH1", "CH2", "CH3")
 TWO_CHANNELS = ("CH1", "CH2")
 # tests/fixtures/bench.toml's limits, as the file spells them (the oracle takes
 # each channel's policy).
+COMBINED = {"V1+V2": {"volts": 0, "amps": 0}, "I1+I2": {"volts": 0, "amps": 0}}
 LIMITS = {
+    **COMBINED,
     "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
     "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
     "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
@@ -92,7 +94,7 @@ class Transcript:
         self.deadlines: dict[str, float | None] = dict.fromkeys(names)
         self.oracle = Oracle(
             channels=names,
-            limits={name: LIMITS[name] for name in names},
+            limits=COMBINED | {name: LIMITS[name] for name in names},
             shadow=Shadow(self.master, self.channels),
             combine="NONE",
             approval=approval,
@@ -1953,8 +1955,8 @@ def check_limits(step: Transcript, *, end: dict | None = None, **fields) -> list
 def in_force(step: Transcript, **changes: dict) -> dict:
     """The limits the oracle started with, each channel in ``changes`` changed."""
     return {
-        name: dict(LIMITS[name]) | changes.get(name, {})
-        for name in step.oracle.channels
+        name: {"high_voltage_v": 30, **LIMITS[name]} | changes.get(name, {})
+        for name in (*step.oracle.channels, *COMBINED)
     }
 
 
@@ -3510,7 +3512,7 @@ def test_19_each_piece_of_evidence_decides(names, variant):
 
 def raise_intent(step, before, after, reason="a test raise", wiring=None, **fields):
     op = step.intent(
-        channels=step.names,
+        channels=sorted(before),
         item="supply_limits_raise",
         detail={
             "kind": "limits_raise",
@@ -4586,7 +4588,9 @@ def test_deferred_raise_follow(names, follow):
     cases = DROP_AFTER_STOP if drop else TIGHTEN_AFTER_STOP
     observed = deferred_raise_wire(w, "intent commit rename", follow, drop=drop)
     problems = w.oracle.check(observed)
-    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10))
+    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10)) | {
+        "high_voltage_v": 30
+    }
     if reason := cases[follow]:
         fails(problems, reason)
     else:
@@ -4655,7 +4659,7 @@ def record_worker(w, evidence):
         return
     if source != "call":
         wire = [w.send("OUTPUT OFF"), w.send("OUTPUT?")]
-        outputs = dict.fromkeys(w.names, "off")
+        outputs = dict.fromkeys(w.oracle.limits, "off")
         report = len(w.step.turned_off)
         if source in ("run", "overlap"):
             w.step.stop_runs[object()] = safety_oracle.StopRun(
@@ -4663,7 +4667,7 @@ def record_worker(w, evidence):
                 0 if source == "overlap" else start,
                 next(w.order),
                 tuple(wire),
-                frozenset(w.names),
+                frozenset(outputs),
                 outputs,
                 report,
             )
@@ -4676,7 +4680,7 @@ def record_worker(w, evidence):
                 kind,
                 w.names,
                 wire,
-                read_off=frozenset(w.names),
+                read_off=frozenset(outputs),
                 report_index=report,
                 live_after=frozenset(),
             )
@@ -4750,7 +4754,9 @@ def test_debt(names, drop, worker):
     script = f"{worker} send off" if drop else f"value read {worker} on state"
     observed = deferred_raise_wire(w, "intent commit rename", script, drop=drop)
     problems = w.oracle.check(observed)
-    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10))
+    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10)) | {
+        "high_voltage_v": 30
+    }
     if drop:
         fails(problems, "cap write on unmanaged CH1", "turned CH1's cap off")
         assert "CH1" not in w.oracle.deferred

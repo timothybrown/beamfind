@@ -53,9 +53,16 @@ BENCH_LIMITS = {
 }
 # The same, as status reports them (the spelling a raise's before uses).
 IN_FORCE = {
-    "CH1": {"volts": 5.5, "amps": 0.5, "supply_volts_cap": False},
-    "CH2": {"volts": "none", "amps": "none", "supply_volts_cap": False},
-    "CH3": {"volts": 3.6, "amps": 0.3, "supply_volts_cap": True},
+    "V1+V2": {"volts": 0, "amps": 0, "high_voltage_v": 30},
+    "I1+I2": {"volts": 0, "amps": 0, "high_voltage_v": 30},
+    "CH1": {"high_voltage_v": 30, "volts": 5.5, "amps": 0.5, "supply_volts_cap": False},
+    "CH2": {
+        "high_voltage_v": 30,
+        "volts": "none",
+        "amps": "none",
+        "supply_volts_cap": False,
+    },
+    "CH3": {"high_voltage_v": 30, "volts": 3.6, "amps": 0.3, "supply_volts_cap": True},
 }
 LOWER = {"limits": {"CH1": {"volts": 5.0}, "CH3": {"volts": 3.0}}, "reason": "e2e"}
 LOWERED = {
@@ -205,7 +212,8 @@ def supported_outputs(snapshot: dict | None) -> dict[str, str]:
             expected[name] = "off"
         else:
             expected[name] = "unknown"
-    return expected
+    pair = "off" if expected["CH1"] == expected["CH2"] == "off" else "unknown"
+    return expected | {"V1+V2": pair, "I1+I2": pair}
 
 
 def rendered(content: dict) -> dict[str, dict]:
@@ -229,7 +237,14 @@ def file_limits(path: Path) -> dict:
     """The bench file's limits as it loads, with a missing cap key as false (as
     the service reads it), in the spelling status uses."""
     limits = tomllib.loads(path.read_text())["units"]["supply"]["limits"]
-    return {ch: {"supply_volts_cap": False, **table} for ch, table in limits.items()}
+    return {
+        ch: {
+            "high_voltage_v": 30,
+            **({"supply_volts_cap": False} if ch in CHANNELS else {}),
+            **table,
+        }
+        for ch, table in limits.items()
+    }
 
 
 def cap(sim_dir: Path, channel: str) -> tuple[float, bool]:
@@ -492,7 +507,9 @@ async def test_lower_survives_a_kill(
             assert by_hand(unit["notices"]) == []
             assert after["incomplete"] == []
             channels = (await ok(client, "supply_status", {}))["channels"]
-            assert {ch: c["limits"] for ch, c in channels.items()} == LOWERED
+            assert {ch: c["limits"] for ch, c in channels.items()} == {
+                ch: LOWERED[ch] for ch in CHANNELS
+            }
             assert (channels["CH3"]["vlimit"], channels["CH3"]["cap"]) == (
                 3.0,
                 "managed",
@@ -559,7 +576,9 @@ async def test_kill_before_the_rename_replays_nothing(
             assert incomplete["from_earlier_run"] is True
             assert incomplete["status"] == "pending"
             channels = (await ok(client, "supply_status", {}))["channels"]
-            assert {ch: c["limits"] for ch, c in channels.items()} == IN_FORCE
+            assert {ch: c["limits"] for ch, c in channels.items()} == {
+                ch: IN_FORCE[ch] for ch in CHANNELS
+            }
             assert channels["CH3"]["vlimit"] == 3.6
             # Nothing replayed: the file, and every cap, as the crash left them.
             assert second.bench.read_bytes() == original
@@ -710,7 +729,9 @@ async def test_hand_edits_noticed_at_start(
             loaded = {**IN_FORCE, "CH1": LOWERED["CH1"]}
             assert supply(await status(client))["limits"] == loaded
             channels = (await ok(client, "supply_status", {}))["channels"]
-            assert {ch: c["limits"] for ch, c in channels.items()} == loaded
+            assert {ch: c["limits"] for ch, c in channels.items()} == {
+                ch: loaded[ch] for ch in CHANNELS
+            }
             await refused_above_lowered(client, sim_dir)
             since = mark(sim_dir)
 
@@ -734,7 +755,9 @@ async def test_hand_edits_noticed_at_start(
             assert by_hand(unit["notices"]) == hand
             report = await ok(client, "supply_status", {})
             assert by_hand(report["notices"]) == hand
-            assert {ch: c["limits"] for ch, c in report["channels"].items()} == expected
+            assert {ch: c["limits"] for ch, c in report["channels"].items()} == {
+                ch: expected[ch] for ch in CHANNELS
+            }
             ch3 = report["channels"]["CH3"]
             assert (ch3["vlimit"], ch3["vlimit_on"], ch3["cap"]) == (
                 3.6,
@@ -814,6 +837,8 @@ def status_reply(live: dict | None, structured: dict, shown: dict) -> str:
     verdict with the readings that support it: the master off, each channel
     disabled, and its channel output read off, or unread for an unknown."""
     rest = dict.fromkeys(CHANNELS, "off" if live else "unknown") | (live or {})
+    pair = "off" if rest["CH1"] == rest["CH2"] == "off" else "unknown"
+    rest.update({"V1+V2": pair, "I1+I2": pair})
     snapshot = live and {
         "master": False,
         "channels": {

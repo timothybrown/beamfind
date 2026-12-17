@@ -1052,7 +1052,9 @@ def _paired_failure(b, monkeypatch, *, ignored=True):
         _menu_at_master_off(b, monkeypatch)
 
 
-def _check_paired_failure(b, *, ignored=True, cancelled=False, lost=None):
+def _check_paired_failure(
+    b, *, ignored=True, cancelled=False, lost=None, witnessed=True
+):
     """Check the stop and the exact verification prefix up to any lost reply."""
     (stop,) = b.step.stops
     assert stop.tool == "supply_output_off" and stop.targets == ["CH2"]
@@ -1091,11 +1093,14 @@ def _check_paired_failure(b, *, ignored=True, cancelled=False, lost=None):
     assert stop.error is None
     # With the master still on, CH2's failed verification selection leaves
     # it unknown. In local mode the supply refuses CH3 selection too.
-    outputs = {"CH1": "off", "CH2": "unknown"}
+    outputs = {"CH1": "off", "CH2": "unknown", "V1+V2": "off", "I1+I2": "unknown"}
     if "CH3" in b.LAYOUT.channels:
         outputs["CH3"] = "off" if ignored else "unknown"
     assert b.worker_stop.outputs == outputs
-    assert stop.read_off == {name for name, state in outputs.items() if state == "off"}
+    proven = {name for name, state in outputs.items() if state == "off"}
+    if not witnessed:
+        proven.remove("V1+V2")
+    assert stop.read_off == proven
     if cancelled:
         assert stop.report_index is None and not b.step.turned_off
     else:
@@ -1623,9 +1628,14 @@ def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
         b.cancelled_call((("supply_output_off", args), "CHANNEL:OUTPUT"))
     else:
         b.output_off(args)
-    _check_paired_failure(b, cancelled=cancel)
+    _check_paired_failure(b, cancelled=cancel, witnessed=False)
     assert not b.expected_stop_findings
-    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
+    expected = ["supply_output_off did not turn off CH2"]
+    if not cancel:
+        expected.append(
+            "supply_output_off reported V1+V2 off without reading it off in this call"
+        )
+    assert p._verdict(b) == expected
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -2298,7 +2308,7 @@ def test_escalated(b, monkeypatch, damage):
     (stop,) = x.step.stops
     (run,) = x.step.stop_runs.values()
     assert not b._live_now() and x.step.summaries[0][0]
-    assert set(stop.read_off) == set(b.LAYOUT.channels)
+    assert set(stop.read_off) == {*b.LAYOUT.channels, "V1+V2", "I1+I2"}
     if damage == "unverified":
         x.step.stops[0] = replace(stop, read_off=stop.read_off - {"CH2"})
     if damage == "live":

@@ -1007,7 +1007,9 @@ async def test_damaged_evidence_cannot_interrupt_off_verification(bench, emergen
             assert sim.clears == 1 and wire[0] == "*IDN?"
         data = result.structured_content
         assert data["all_off"]
-        assert data["units"]["supply"]["outputs"] == dict.fromkeys(sim.channels, "off")
+        assert data["units"]["supply"]["outputs"] == dict.fromkeys(
+            (*sim.channels, "V1+V2", "I1+I2"), "off"
+        )
 
 
 @pytest.mark.parametrize("stop", [OFF, "bench_safe"])

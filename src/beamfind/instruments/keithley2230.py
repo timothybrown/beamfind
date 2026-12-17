@@ -175,6 +175,13 @@ from beamfind.limits import (
     LimitsModel,
 )
 from beamfind.sim.keithley2230 import Sim2230
+from beamfind.supply.combine import (
+    PARALLEL_I1I2,
+    SERIES_V1V2,
+    Combination,
+    combination_for,
+    combination_named,
+)
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import (
@@ -213,10 +220,17 @@ class Layout:
     toggle_via: str
     takeover_via: str
     model_prefix: str
+    combinations: tuple[Combination, ...] = ()
+
+    @property
+    def combined_outputs(self) -> tuple[str, ...]:
+        return tuple(c.output for c in self.combinations)
 
     def rating(self, channel: str) -> tuple[float, float]:
         """``channel``'s rating, (volts, amps). The bench file's limits must be
         within it."""
+        if combination := combination_named(self, channel):
+            return combination.rating
         return self.ratings[self.channels.index(channel)]
 
 
@@ -229,6 +243,7 @@ LAYOUT_2230 = Layout(
     toggle_via="CH3",
     takeover_via="CH3",
     model_prefix="2230",
+    combinations=(SERIES_V1V2, PARALLEL_I1I2),
 )
 # The 2220 models: two 30 V / 1.5 A channels. In series or parallel a selection of
 # CH2 is ignored with no error (as on the bench's 2230; assumed for the 2220), so the
@@ -241,8 +256,12 @@ LAYOUT_2220 = Layout(
     toggle_via="CH2",
     takeover_via="CH1",
     model_prefix="2220",
+    combinations=(SERIES_V1V2, PARALLEL_I1I2),
 )
 LAYOUTS = (LAYOUT_2230, LAYOUT_2220)
+COMBINED_OUTPUTS = frozenset(
+    name for layout in LAYOUTS for name in layout.combined_outputs
+)
 
 # A channel's limits (§7.3): volts and amps, each a number or "none" (only the
 # channel's rating bounds it), and the supply's own voltage cap, asked for only
@@ -252,10 +271,12 @@ SUPPLY_LIMITS = LimitsModel(
     (
         LimitField("volts", FieldKind.CEILING, minimum=0),
         LimitField("amps", FieldKind.CEILING, minimum=0),
+        LimitField("high_voltage_v", FieldKind.CEILING, minimum=0, default=30),
         LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=("volts",)),
         LimitField("supply_amps_cap", FieldKind.CAP, needs_numeric=("amps",)),
     ),
     caps=frozenset({"supply_volts_cap", "supply_amps_cap"}),
+    uncapped=COMBINED_OUTPUTS,
 )
 # volts and amps, with their units, as the limits' fields and every refusal name them.
 _QUANTITIES = (("volts", "V"), ("amps", "A"))
@@ -279,7 +300,11 @@ def _supply_policy_problem(
     """Why ``policy`` can't be ``channel``'s on ``layout``: a channel the layout
     lacks, or a limit above the channel's rating (Review Focus 5). Named as
     ``<channel>.<field>``, as the limits model names its own refusals."""
-    if channel not in layout.channels:
+    if channel in layout.combined_outputs:
+        for cap in ("supply_volts_cap", "supply_amps_cap"):
+            if cap in policy:
+                return f"{channel}.{cap}: this output has no such cap"
+    elif channel not in layout.channels:
         return (
             f"{channel}: a {layout.name} supply has no {channel}: use"
             f" {_listed(layout.channels)}"
@@ -298,13 +323,13 @@ def _supply_policy_problem(
 # The refusal of limits that give no layout: the bench file names the layout.
 NO_LAYOUT = (
     "a Keithley 2220/2230's limits must name exactly CH1 and CH2 (a 2220) or CH1,"
-    " CH2 and CH3 (a 2230)"
+    " CH2 and CH3 (a 2230), plus V1+V2 and I1+I2"
 )
 
 
 def layout_for(names: Iterable[str]) -> Layout | None:
-    """The layout whose channels are exactly ``names`` (a unit's limits), or None."""
-    wanted = set(names)
+    """Match physical channels, leaving the required combined rows to validation."""
+    wanted = set(names) - COMBINED_OUTPUTS
     for layout in LAYOUTS:
         if set(layout.channels) == wanted:
             return layout
@@ -319,12 +344,19 @@ def _unit_layout(unit: UnitConfig) -> Layout:
     if layout is None:
         named = ", ".join(sorted(unit.limits)) or "none"
         text = f"units.{unit.name}.limits: {NO_LAYOUT}; they name {named}"
-        within = [one for one in LAYOUTS if set(unit.limits) < set(one.channels)]
+        channels = unit.limits.keys() - COMBINED_OUTPUTS
+        within = [one for one in LAYOUTS if channels < set(one.channels)]
         if within:
             fewest = min(within, key=lambda one: len(one.channels))
             missing = [ch for ch in fewest.channels if ch not in unit.limits]
             text += f", leaving out {_listed(missing)}"
         raise ConfigError(text)
+    missing = [name for name in layout.combined_outputs if name not in unit.limits]
+    if missing:
+        lines = "\n".join(f'"{name}" = {{ volts = 0, amps = 0 }}' for name in missing)
+        raise ConfigError(
+            f"units.{unit.name}.limits: add the missing combined outputs:\n{lines}"
+        )
     return layout
 
 
@@ -1571,14 +1603,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._live_since[name] = LiveSince(clock, False, False, SAW_OFF)
 
     def validate_unit(self, unit: UnitConfig) -> None:
-        """Limits for exactly one layout's channels (design §7), CH1 and CH2 (a
-        2220) or CH1, CH2 and CH3 (a 2230), each table as ``limits_model`` reads it
-        (§7.3: volts and amps each required, a number or "none") and within the
-        channel's rating (Review Focus 5); and wiring only for those channels. Each
+        """Require limits within each physical and combined output's rating.
+        Wiring describes only the layout's physical channels. Each
         refusal names the field as ``units.<unit>.limits.<channel>.<field>``."""
         layout = _unit_layout(unit)
         where = f"units.{unit.name}.limits"
-        for channel in layout.channels:
+        for channel in (*layout.channels, *layout.combined_outputs):
             try:
                 policy = self._read_policy(unit, channel)
             except LimitsError as e:
@@ -1608,8 +1638,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
         limit = self.ceilings(channel)
         return limit.volts, limit.amps
 
+    def high_voltage_v(self, channel: str) -> float:
+        """The line is separate from the volts and amps a grant covers."""
+        value = self.policy(channel)["high_voltage_v"]
+        return self.layout.rating(channel)[0] if value == NONE else float(value)
+
     def _managed(self, channel: str) -> bool:
         """Whether the bench file asks Beamfind to install this channel's cap."""
+        if channel in self.limits_model.uncapped:
+            return False
         return self.policy(channel)["supply_volts_cap"] is True
 
     def row_problem(self, row: ModelRow) -> str | None:
@@ -2281,6 +2318,20 @@ class Keithley2230(SupplyLimitsTools, Driver):
             snap["posetup"] = _word(ctx.query("system.posetup"))
         self._read_channels(ctx, snap, master)
 
+    def _combined_states(self, snap: dict) -> Iterator[tuple[Combination, OutputState]]:
+        """Only the active output has a carrier reading. For any other pair,
+        both members must independently establish off."""
+        active = combination_for(self.layout, snap["combine"])
+        channels = snap["channels"]
+        for pair in self.layout.combinations:
+            if pair == active:
+                state = channels[pair.carrier]["live"]
+            elif all(channels[name]["live"] == "off" for name in pair.members):
+                state = "off"
+            else:
+                state = "unknown"
+            yield pair, state
+
     def _store(self, ctx: SequenceContext, snap: dict[str, Any] | None) -> None:
         """Make ``snap`` the unit's snapshot; drop each channel seen off from
         ``turned_on_by``. Both are replaced, never changed, so a reader on another
@@ -2300,7 +2351,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     self._invalidate_notices(ctx)
             return
         snap["observed_at"] = time.time()
-        ctx.unit.snapshot = snap
+        # Keep the physical readings separate for cap work and tool readbacks.
+        combined = {
+            pair.output: {"live": live} for pair, live in self._combined_states(snap)
+        }
+        ctx.unit.snapshot = snap | {"channels": snap["channels"] | combined}
         ctx.unit.snapshot_at = snap["observed_at"]
         stopped = self._turning_off is ctx
         if not stopped:
@@ -2310,7 +2365,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 if channel["live"] == "unknown":
                     self._readings[name].output("unknown")
             self._publish_explanations(ctx, setup=self._connecting is ctx)
-        off = {ch for ch, c in snap["channels"].items() if c["live"] == "off"}
+        off = {
+            ch for ch, c in ctx.unit.snapshot["channels"].items() if c["live"] == "off"
+        }
         if off & ctx.unit.turned_on_by.keys():
             ctx.unit.turned_on_by = {
                 ch: op for ch, op in ctx.unit.turned_on_by.items() if ch not in off
@@ -2602,7 +2659,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         policy in force: it stands whether or not the 2230 was ever read."""
         return [
             text
-            for name in self.layout.channels
+            for name in self.unit.limits
             if (text := self._no_limit(name)) is not None
         ]
 
@@ -3475,7 +3532,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 self._read_state(ctx, snap, posetup=True)
         finally:
             self._store(ctx, snap)
-        return snap
+        return ctx.unit.snapshot
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         """Drain the error queue: until code 0 or 32 entries, noting a truncation.
@@ -3723,10 +3780,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 next_step=STILL_OFF,
             )
 
-    def _refuse_lacking(self, tool: str, named: Iterable[str]) -> None:
+    def _refuse_lacking(
+        self, tool: str, named: Iterable[str], *, limits: bool = False
+    ) -> None:
         """Refuse a typed tool's call that names a channel the model lacks anywhere
         in its arguments, before it is queued: one refuses the whole call."""
-        lacking = [n for n in dict.fromkeys(named) if n not in self.layout.channels]
+        allowed = self.layout.channels
+        if limits:
+            allowed += self.layout.combined_outputs
+        lacking = [n for n in dict.fromkeys(named) if n not in allowed]
         if lacking:
             raise ToolError(
                 f"{tool} refused: {self._lacking(lacking)}",
@@ -4091,6 +4153,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" {_shown_bit(channel['channel_output'])}; measured"
                 f" {_shown_number(channel['volts'], 'V')},"
                 f" {_shown_number(channel['amps'], 'A')}"
+            )
+        for pair, state in self._combined_states(snap):
+            outputs[pair.output] = state
+            details[pair.output] = f"{state}, " + ", ".join(
+                f"{member} {outputs[member]}" for member in pair.members
             )
         if all(verdict == "off" for verdict in outputs.values()):
             ctx.unit.off_verified = True

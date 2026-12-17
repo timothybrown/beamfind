@@ -879,7 +879,10 @@ async def test_bench_safe_refuses_a_stale_output_on_and_its_enables_go_back(make
     release.set()
     await status
     report = await safe
-    assert report.outputs == {"CH1": "off", "CH2": "off", "CH3": "off"}
+    assert report.outputs == {"CH1": "off", "CH2": "off", "CH3": "off"} | {
+        "V1+V2": "off",
+        "I1+I2": "off",
+    }
     with pytest.raises(Refused, match="bench_safe ran after this call was made"):
         await on
     assert put_back(rig, "CH1")

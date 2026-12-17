@@ -601,7 +601,9 @@ async def test_menu_during_a_turn_offs_framing_doesnt_stop_it(
             notes = result["units"]["supply"]["notes"]
         else:
             outputs, notes = result["outputs"], result["notes"]
-        assert outputs == {"CH1": "off", "CH2": "off", "CH3": "off"}, result
+        assert outputs == dict.fromkeys(
+            ("CH1", "CH2", "CH3", "V1+V2", "I1+I2"), "off"
+        ), result
         assert any("entered remote mode once more" in n for n in notes), notes
         assert sim.live() == set() and not sim.master
         assert sim.measured("CH1")[0] < 0.1  # OFF_VOLTS

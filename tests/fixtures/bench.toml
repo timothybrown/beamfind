@@ -14,6 +14,8 @@ wiring_date = 2026-12-09        # when the wiring below was declared; required
 CH1 = { volts = 12.0, amps = 1.0, supply_volts_cap = true }
 CH2 = { volts = 6.0, amps = 0.1, supply_volts_cap = true }
 CH3 = { volts = 0.0, amps = 0.1, supply_volts_cap = true }
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
 
 [units.supply.wiring]
 CH1 = "10 Ω load through the DMM's A input; DMM V across the load"

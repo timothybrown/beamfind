@@ -632,7 +632,9 @@ async def test_status_prints_bench_status(bench_app, short_socket_path, capsys):
     status = json.loads(out)
     [unit] = status["units"]
     assert unit["name"] == "supply"
-    assert unit["outputs"] == {"CH1": "off", "CH2": "off", "CH3": "off"}
+    assert unit["outputs"] == dict.fromkeys(
+        ("CH1", "CH2", "CH3", "V1+V2", "I1+I2"), "off"
+    )
     assert [lease["label"] for lease in status["leases"]] == [RESERVE["label"]]
 
 
@@ -764,6 +766,8 @@ async def test_safe_json(bench_app, short_socket_path, capsys):
         "CH1": "off",
         "CH2": "off",
         "CH3": "off",
+        "V1+V2": "off",
+        "I1+I2": "off",
     }
 
 
