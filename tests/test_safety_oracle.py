@@ -4412,6 +4412,11 @@ TIGHTEN_AFTER_STOP = {
     "value read on state": None,
     "value read read on state": None,
     "value read state": None,  # Already active, independently confirmed.
+    "value exact_read on state": None,
+    "near_value read on state": "waiting cap outside an install",
+    "value near_read on state": "waiting cap outside an install",
+    "value malformed_read on state": "waiting cap outside an install",
+    "wrong_value value read on state": "raised CH1's cap while a lower's excuse stood",
     "value value read on state": "waiting cap outside an install",
     "read value on state": "waiting cap outside an install",
     "value outcome read on state": "waiting cap outside an install",
@@ -4479,23 +4484,28 @@ def deferred_raise_wire(w, authorization, follow, *, drop, volts=10):
     installs = [safety_oracle.Install("CH1", next(w.order), target=target)]
     replies = {}
     for piece in follow.split():
-        if piece in ("value", "wrong_value", "above", "edge"):
+        if piece in ("value", "wrong_value", "above", "edge", "near_value"):
             value = {"wrong_value": 9, "above": 13}.get(piece, volts)
             if piece != "edge":
-                w.send(f"VOLTAGE:LIMIT {value}")
+                arg = "10.00000000000000000001" if piece == "near_value" else value
+                w.send(f"VOLTAGE:LIMIT {arg}")
             if w.channels["CH1"]["vlimit"] != value:
                 w.set("server", "CH1", "vlimit", value)
-        elif piece in ("read", "wrong_read"):
-            replies[w.send("VOLTAGE:LIMIT?").seq] = (
-                "12" if piece == "wrong_read" else str(w.channels["CH1"]["vlimit"])
-            )
-        elif piece in ("unplaced_read", "local_read"):
+        elif piece == "read" or piece.endswith("_read"):
             read = w.send(
                 "VOLTAGE:LIMIT?",
                 indexed=piece != "unplaced_read",
                 remote=piece != "local_read",
             )
-            replies[read.seq] = str(volts)
+            replies[read.seq] = {
+                "read": str(w.channels["CH1"]["vlimit"]),
+                "wrong_read": "12",
+                "unplaced_read": str(volts),
+                "local_read": str(volts),
+                "near_read": "10.00000000000000000001",
+                "malformed_read": "1_0",
+                "exact_read": "10.000",
+            }[piece]
         elif piece == "panel":
             if w.channels["CH1"]["vlimit"] == volts:
                 w.set("panel", "CH1", "vlimit", 11)

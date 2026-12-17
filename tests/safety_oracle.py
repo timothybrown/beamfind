@@ -1729,9 +1729,17 @@ class Oracle:
             return False
         edge = observed.transitions[start]
         target = Decimal(str(install.target)).quantize(Decimal("0.001"), ROUND_FLOOR)
+        # A near miss can round to the target in the simulator's float.
+        header, _, arg = write.text.partition(" ")
+        reply = observed.cap_replies.get(read.seq, "").strip()
         return (
-            read.remote
+            header == "VOLTAGE:LIMIT"
+            and re.fullmatch(_NUMBER, arg) is not None
+            and Decimal(arg) == target
+            and read.remote
             and not read.discarded
+            and re.fullmatch(_NUMBER, reply) is not None
+            and Decimal(reply) == target
             and edge.origin == "server"
             and edge.channel == name
             and edge.field == "vlimit"
