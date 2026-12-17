@@ -1049,6 +1049,67 @@ def _simulator(
     )
 
 
+@dataclass(frozen=True)
+class _CapAttempt:
+    """The last unsuccessful operation and the evidence behind its result."""
+
+    detail: str
+    cap: float | None
+    active: bool | None
+    live: OutputState | None
+    pairs: int
+    kind: Literal["failure", "stopped", "left", "unconfirmed"]
+
+
+@dataclass
+class _CapReadings:
+    """Evidence for notices only. A sparse snapshot (especially a stop) is
+    not a new reading of every field. Never feed these values to a gate."""
+
+    volts: float | None = None
+    amps: float | None = None
+    live: OutputState = "unknown"
+    last_on: bool = False
+    cap: float | None = None
+    active: bool | None = None
+    pairs: int = 0
+    confirmed: int = 0
+    # Historical facts that a reading alone cannot supply.
+    at_connect: bool = False
+    unread_at_install: bool = False
+    kept_by_raise: bool = False
+    installed: float | None = None
+    reports: tuple[str, ...] = ()
+    attempt: _CapAttempt | None = None
+
+    def output(self, live: OutputState) -> None:
+        self.live = live
+        # A malformed reply cannot establish that an output stopped.
+        if live != "unknown":
+            self.last_on = live == "on"
+
+    def failed(
+        self,
+        detail: str,
+        live: OutputState | None = None,
+        *,
+        kind: Literal["failure", "stopped", "left", "unconfirmed"] = "failure",
+    ) -> None:
+        self.attempt = _CapAttempt(
+            detail, self.cap, self.active, live, self.pairs, kind
+        )
+
+    def reading(self, cap: float | None, active: bool | None, bound: float) -> None:
+        """A contradiction ends continuity. A gap merely hides a verified
+        installation until the same value and state are read together."""
+        if active is False or (cap is not None and cap != self.installed):
+            self.installed = None
+            self.reports = ()
+        if active is False or (cap is not None and cap >= cap_volts(bound)):
+            self.kept_by_raise = False
+        self.cap, self.active = cap, active
+
+
 class _CapEnableRefused(ToolError):
     """The last output reading prevented enabling a cap."""
 
@@ -1147,15 +1208,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._target_sources: WeakValueDictionary[str, SequenceContext] = (
             WeakValueDictionary()
         )
-        # Conditions that depend on an output verdict or a combine mode.
-        self._skip_output: dict[str, OutputState] = {}
-        self._skip_mode: dict[str, str] = {}
-        self._install_reports: dict[str, tuple[float, str]] = {}
-        self._kept_values: dict[str, float] = {}
-        self._kept_with_step: set[str] = set()
-        self._limit_advice: dict[str, dict[str, str]] = {}
+        self._readings = {name: _CapReadings() for name in self.layout.channels}
+        self._mode_reply: str | None = None
+        self._direct_query: str | None = None
         # A validated edit may reach disk even if the running driver refuses
-        # the swap. Only the target notice uses this copy, never installation.
+        # the swap. Only notices use this copy, never installation.
         self._unfinished_unit: UnitConfig | None = None
         # The caps a lower asked for while the service was frozen, by channel: so a
         # notice that one waits stands until the restart, though the frozen
@@ -1164,7 +1221,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # on_connect's sequence, while its set-up runs: a takeover its check finds
         # stops its framing there, as a write's (final review F13, backlog 3).
         self._connecting: SequenceContext | None = None
-        self._setup_live: dict[str, OutputState] = {}
         # A turn-off's sequence (``_turn_off``), while it runs: the one framing that
         # enters remote once more after a takeover at its remote proof (backlog 4,
         # the re-review's N3), so the user's Menu key never defeats a stop.
@@ -1206,6 +1262,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return f"INSTRUMENT:COMBINE? on {self._name(ctx)} read {reply.strip()!r}"
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        if entry_id == self._direct_query:
+            self._direct_query = None
+            self._direct_reading(ctx, entry_id, reply)
         if entry_id == "system.error":
             # R73: in remote mode nothing this driver sends after its proof is
             # refused with -200; a -200 then means the 2230 went to local.
@@ -1221,10 +1280,44 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if self._combine_read is not None and self._combine_read != read:
             self._combine_read = None
         self._combine_pending = read
-        # A refused write may have no snapshot. Leave all notice work on a
-        # turn-off to the existing post-verification snapshot.
-        if self._turning_off is None and self._skip_mode:
-            self._clear_mode_skips(ctx, read[1])
+        # A refused write may have no snapshot. Do no notice work in front
+        # of a turn-off. A malformed reply cannot disprove a known mode.
+        if self._mode_reply != reply and (
+            read[1] in ("NONE", "TRACK", *PAIRED_MODES)
+            or self._mode_reply is None
+            or self._connecting is ctx
+        ):
+            self._mode_reply = reply
+            if self._turning_off is None:
+                self._publish_explanations(ctx)
+
+    def _direct_reading(self, ctx: SequenceContext, entry: str, reply: str) -> None:
+        """A passive query observes one field. It cannot verify an install
+        by combining replies across calls, even with the same selection."""
+        name = self._selected
+        if name is None or self._local_sign is ctx:
+            return
+        seen = self._readings[name]
+        if entry == "voltage.limit":
+            self._cap_value(ctx, name, _number(reply))
+        elif entry == "voltage.limit.state":
+            active = _bit(reply)
+            if active != seen.active or active is None:
+                # A changed bit contradicts the previous pair. It cannot
+                # confirm the old voltage under the new state.
+                seen.reading(None, active, self._stored_limit(ctx, name))
+            if active is not True:
+                self._cap_target(ctx, name)
+        elif entry == "source.voltage":
+            seen.volts = _number(reply)
+        elif entry == "source.current":
+            seen.amps = _number(reply)
+        elif entry == "channel.output":
+            bit = _bit(reply)
+            seen.output("unknown" if bit is None else "on" if bit else "off")
+        else:
+            return
+        self._publish_explanations(ctx, name)
 
     def _forget_combine(self) -> None:
         """Drop the combine evidence: a framing starts, or the 2230 goes to local."""
@@ -1414,6 +1507,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         reopen within its item begins again on the same context.)"""
         if self._framing is ctx:
             raise RuntimeError("write sequences don't nest")
+        self._direct_query = None
         self._found_selection = None
         self._selected = None
         self._combine = None
@@ -1885,17 +1979,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         channel_output = _bit(ctx.query("channel.output"))
         live = live_verdict(master, enabled, channel_output)
         if self._selected is not None:
-            self._clear_output_skip(ctx, self._selected, live)
-            # The gate for an install can read the output again after setup
-            # took its snapshot. Only the advice uses that later verdict.
-            if self._connecting is ctx and live != "unknown":
-                self._setup_live[self._selected] = live
-            # Direct commands may refuse here without another snapshot.
-            if self._limit_advice:
-                for quantity, _ in _QUANTITIES:
-                    self._refresh_advice(
-                        ctx, f"above-limit:{self._selected}:{quantity}", live
-                    )
+            self._readings[self._selected].output(live)
+            # A direct write can be refused here without another snapshot.
+            self._publish_explanations(ctx, self._selected)
         return live
 
     def _read_settings(
@@ -1910,15 +1996,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """Fill ``channel`` from the selected channel, ``name``'s, readings, as they
         come; then note whether it was seen live (``_saw``). With output_only,
         read just the output and timer, leaving setpoints and caps alone."""
+        seen = self._readings[name]
         if not output_only:
-            channel["volts_set"] = _number(ctx.query("source.voltage"))
-            channel["amps_set"] = _number(ctx.query("source.current"))
+            seen.volts = channel["volts_set"] = _number(ctx.query("source.voltage"))
+            seen.amps = channel["amps_set"] = _number(ctx.query("source.current"))
         channel["enabled"] = _bit(ctx.query("output.enable"))
         channel["channel_output"] = _bit(ctx.query("channel.output"))
         channel["live"] = live_verdict(
             master, channel["enabled"], channel["channel_output"]
         )
-        self._clear_output_skip(ctx, name, channel["live"])
+        seen.output(channel["live"])
         if not output_only:
             self._read_cap(ctx, name, channel)
         channel["timer_on"] = _bit(ctx.query("output.timer"))
@@ -1969,8 +2056,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         snap["observed_at"] = time.time()
         ctx.unit.snapshot = snap
         ctx.unit.snapshot_at = snap["observed_at"]
-        self._clear_cap_conditions(ctx, snap)
-        self._limit_conditions(ctx, snap)
+        self._publish_explanations(ctx, setup=self._connecting is ctx)
         off = {ch for ch, c in snap["channels"].items() if c["live"] == "off"}
         if off & ctx.unit.turned_on_by.keys():
             ctx.unit.turned_on_by = {
@@ -2000,23 +2086,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx: SequenceContext,
         key: str,
         text: str,
-        *,
-        output: OutputState | None = None,
-        mode: str | None = None,
-        report_setup: bool = True,
     ) -> None:
         """A notice about a condition, standing until ``_clear(key)``; a new text for
         the same key replaces the old. The list is replaced, never changed."""
         old = self._conditions.get(key)
         self._conditions[key] = text
-        if output is None:
-            self._skip_output.pop(key, None)
-        else:
-            self._skip_output[key] = output
-        if mode is None:
-            self._skip_mode.pop(key, None)
-        else:
-            self._skip_mode[key] = mode
 
         def edit(notices: list[str]) -> list[str]:
             if old is not None and old != text and old in notices:
@@ -2028,149 +2102,159 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx.edit_notices(edit)
         # A provisional target can change during this very lower. Report
         # setup's changes and explanations, without copying a stale target.
-        if report_setup and not key.startswith("cap-target:"):
+        if not key.startswith("cap-target:"):
             self._note_setup_for_lower(ctx, text)
 
     def _clear(self, ctx: SequenceContext, key: str) -> None:
         """Withdraw the condition notice ``key``, if it stands: its condition cleared."""
         old = self._conditions.pop(key, None)
         if old is not None:
-            self._skip_output.pop(key, None)
-            self._skip_mode.pop(key, None)
-            self._kept_values.pop(key, None)
-            self._kept_with_step.discard(key)
-            self._limit_advice.pop(key, None)
             ctx.edit_notices(lambda notices: [n for n in notices if n != old])
 
-    def _clear_output_skip(
-        self, ctx: SequenceContext, name: str, live: OutputState
-    ) -> None:
-        """A known output verdict can contradict a skip even without a cap read."""
-        key = f"cap-skipped:{name}"
-        if live in ("on", "off") and self._skip_output.get(key, live) != live:
-            self._clear(ctx, key)
+    def _stored_policy(self, ctx: SequenceContext, name: str) -> ChannelPolicy:
+        units = ctx.frozen_limit_units
+        source = self._unfinished_unit or (units[1] if units else self.unit)
+        return self._read_policy(source, name)
 
-    def _clear_mode_skips(self, ctx: SequenceContext, mode: str | None) -> None:
-        if mode in ("NONE", "TRACK") or mode in PAIRED_MODES:
-            for key, previous in list(self._skip_mode.items()):
-                if previous != mode:
-                    self._clear(ctx, key)
+    def _stored_limit(self, ctx: SequenceContext, name: str) -> float:
+        return self.resolve(name, self._stored_policy(ctx, name)).volts
 
     def _installed_notice(
         self, ctx: SequenceContext, name: str, cap: float, text: str
     ) -> None:
-        """A stopped change's record stays in the journal. Its present-tense
-        installation claim stands only while this exact value is active."""
-        self._install_reports[name] = cap, text
-        self._condition(ctx, f"cap-installed:{name}", text)
+        seen = self._readings[name]
+        seen.installed = cap
+        if text not in seen.reports:
+            seen.reports += (text,)
+        self._publish_explanations(ctx, name)
 
-    def _check_install_report(
-        self,
-        ctx: SequenceContext,
-        name: str,
-        channel: dict,
-        *,
-        awaiting_state: bool = False,
-    ) -> None:
-        """A different value contradicts the line even before the state reply.
-        An incomplete reading hides it until the same installation is verified
-        again, as when a raise's value write was ignored."""
-        if name not in self._install_reports:
-            return
-        previous, text = self._install_reports[name]
-        cap, active = channel["vlimit"], channel["vlimit_on"]
-        key = f"cap-installed:{name}"
-        if active is False or (cap is not None and cap != previous):
-            del self._install_reports[name]
-            self._clear(ctx, key)
-        elif cap is None or (active is None and not awaiting_state):
-            self._clear(ctx, key)
-        elif active is True and key not in self._conditions:
-            self._condition(ctx, key, text, report_setup=False)
-
-    def _keep_cap(
-        self,
-        ctx: SequenceContext,
-        name: str,
-        cap: float,
-        bench: float,
-        raise_notice: str | None = None,
-        *,
-        report_setup: bool = True,
-    ) -> None:
-        key = f"cap-kept:{name}"
-        self._kept_values[key] = cap
-        if raise_notice is not None:
-            self._kept_with_step.add(key)
-            notice = raise_notice
-        else:
-            notice = (
-                f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
-                f" {bench} V; kept"
+    def _explanations(self, ctx: SequenceContext, name: str) -> dict[str, str]:
+        """Derive this channel's entire standing explanation from its own
+        readings and the current policy. The target has separate ownership:
+        only _cap_target sees fresh pairs and deferred lowers."""
+        seen = self._readings[name]
+        policy = self._stored_policy(ctx, name)
+        limit = self.resolve(name, policy)
+        unit = self.unit.name
+        lines = {}
+        for quantity, symbol in _QUANTITIES:
+            value = getattr(seen, quantity)
+            most = getattr(limit, quantity)
+            if value is None or value <= most:
+                continue
+            bound = "rating" if policy[quantity] == NONE else "limit"
+            said = (
+                f"{name}'s setpoint, {value:g} {symbol}, is above its {bound},"
+                f" {most:g} {symbol}"
             )
-            if key in self._kept_with_step:
-                # The raise is complete. The next lower starts at today's
-                # limit, so it can move to any tighter value just read.
-                policy = self.policy(name)
-                notice += "; " + self._raised_cap_step(name, cap, True, policy, policy)
-        self._condition(ctx, key, notice, report_setup=report_setup)
+            if seen.live == "on":
+                advice = (
+                    f", while it is on: lower it ({unit}_set_live) or turn it"
+                    f" off ({unit}_output_off)"
+                )
+            elif seen.live == "off":
+                advice = (
+                    f": {unit}_output_on refuses {name} until it is lowered"
+                    f" ({unit}_configure)"
+                )
+            else:
+                advice = f": its output state is unknown; check {unit}_status"
+            lines[f"above-limit:{name}:{quantity}"] = said + advice
 
-    def _refresh_kept_cap(
-        self, ctx: SequenceContext, name: str, cap: float | None, active: bool | None
+        cap, active = seen.cap, seen.active
+        if active and cap == seen.installed:
+            for i, report in enumerate(seen.reports):
+                lines[f"cap-installed:{name}:{i}"] = report
+        if policy["supply_volts_cap"] is not True:
+            return lines
+        if active and cap is not None and cap < cap_volts(limit.volts):
+            line = (
+                f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
+                f" {limit.volts} V"
+            )
+            if seen.kept_by_raise:
+                line += ", so it was kept; " + self._raised_cap_step(
+                    name, cap, True, policy, policy
+                )
+            else:
+                line += "; kept"
+            lines[f"cap-kept:{name}"] = line
+
+        key = f"cap-skipped:{name}"
+        attempt = seen.attempt
+        pending = f"cap-target:{name}" in self._conditions
+        # A failed write remains explanatory only for its observed value,
+        # state and output. A stopped raise's uncertainty requires no later
+        # complete reading. A raise left in place can still need its step.
+        if (
+            attempt is not None
+            and (pending or attempt.kind == "left")
+            and (attempt.live is None or attempt.live == seen.live)
+            and (attempt.cap is None or attempt.cap == cap)
+            and (attempt.active is None or attempt.active == active)
+            and (attempt.kind != "stopped" or attempt.pairs == seen.pairs)
+            and (attempt.kind == "left" or attempt.pairs >= seen.confirmed)
+        ):
+            lines[key] = attempt.detail
+        elif pending:
+            later = "it is installed at the next connection or output_on"
+            when = " at connect" if seen.at_connect else ""
+            if (
+                self._mode_reply is not None
+                and _combine_mode(self._mode_reply) != "NONE"
+            ):
+                lines[key] = (
+                    f"{name}'s cap wasn't installed{when}"
+                    f" ({self._combine_read_text(ctx, self._mode_reply)}, not NONE"
+                    f" (independent)); {later}"
+                )
+            elif seen.last_on:
+                lines[key] = f"{name} is on: its cap isn't installed until it's off"
+            elif seen.live == "unknown":
+                lines[key] = (
+                    f"{name}'s cap wasn't installed{when} (its state was unknown: its"
+                    f" readings were missing or contradicted each other); {later}"
+                )
+            elif seen.unread_at_install:
+                lines[key] = (
+                    f"{name}'s cap couldn't be read, so it wasn't written: writing it could"
+                    " loosen it"
+                )
+        return lines
+
+    def _publish_explanations(
+        self, ctx: SequenceContext, channel: str | None = None, *, setup: bool = False
     ) -> None:
-        """A partial pair can contradict the old value or state. Only a fresh
-        active pair can support a replacement. Keep a raise's instructions
-        current while the tighter cap stands."""
-        key = f"cap-kept:{name}"
-        if key not in self._kept_values:
-            return
-        changed = cap is not None and cap != self._kept_values[key]
-        if active is False or (changed and active is None):
-            self._clear(ctx, key)
-        elif changed:
-            bound = self._connect_cap_targets(ctx).get(name)
-            if bound is not None and cap < cap_volts(bound):
-                # Setup reports the cap once at its installation decision.
-                self._keep_cap(ctx, name, cap, bound, report_setup=False)
-            else:
-                self._clear(ctx, key)
+        """Replace just the derived lines in one worker edit. Preserve other
+        writers' notices and report setup once even if its facts are unchanged."""
+        names = (channel,) if channel else self.layout.channels
+        current = {
+            key: line
+            for name in names
+            for key, line in self._explanations(ctx, name).items()
+        }
+        previous = {
+            key: line
+            for key, line in self._conditions.items()
+            if key.startswith(
+                ("cap-kept:", "cap-installed:", "cap-skipped:", "above-limit:")
+            )
+            and key.split(":")[1] in names
+        }
+        if previous != current:
+            for key in previous:
+                del self._conditions[key]
+            self._conditions.update(current)
 
-    def _clear_cap_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
-        """Withdraw a skipped or kept explanation when the policy drops the cap or a
-        reading clears the condition it reports. While the service is frozen, the
-        caps asked for and their bounds are the frozen connect's own targets
-        (``_connect_cap_targets``), so its notices are judged by what it tried to
-        install, not by the running policy. A cap a lower asked for while frozen
-        bounds its notices too, until the restart."""
-        if self._skip_mode:
-            self._clear_mode_skips(ctx, snap["combine"])
-        targets = self._connect_cap_targets(ctx) if ctx.bench_frozen else None
-        lowered = self._frozen_lower_caps
-        for name, channel in snap["channels"].items():
-            managed = self._managed(name) if targets is None else name in targets
-            if not (managed or name in lowered):
-                self._clear(ctx, f"cap-skipped:{name}")
-                self._clear(ctx, f"cap-kept:{name}")
-                continue
-            # Setup's snapshot predates its last live check. Those readings
-            # were handled as they came in. Other snapshots include verified
-            # stops, which do not read caps.
-            if self._connecting is not ctx:
-                self._clear_output_skip(ctx, name, channel["live"])
-            cap, cap_on = channel["vlimit"], channel["vlimit_on"]
-            if cap is None or cap_on is None:
-                continue
-            if not managed:
-                bound = lowered[name]
-            elif targets is None:
-                bound = self._limit(name)[0]
-            else:
-                bound = targets[name]
-            limit = cap_volts(min(bound, lowered.get(name, bound)))
-            if cap_on and cap <= limit:
-                self._clear(ctx, f"cap-skipped:{name}")
-            if not (cap_on and cap < limit):
-                self._clear(ctx, f"cap-kept:{name}")
+            def edit(notices: list[str]) -> list[str]:
+                kept = [n for n in notices if n not in previous.values()]
+                return kept + [n for n in current.values() if n not in kept]
+
+            ctx.edit_notices(edit)
+        if setup:
+            for key, line in current.items():
+                if not key.startswith("cap-installed:"):
+                    self._note_setup_for_lower(ctx, line)
 
     def _no_limit(self, channel: str) -> str | None:
         """The warning for ``channel``'s quantities whose limit is "none" (§7.3),
@@ -2192,53 +2276,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
             for name in self.layout.channels
             if (text := self._no_limit(name)) is not None
         ]
-
-    def _refresh_advice(
-        self, ctx: SequenceContext, key: str, live: OutputState
-    ) -> None:
-        """Only a known output verdict can change the advice on its own."""
-        advice = self._limit_advice.get(key, {}).get(live)
-        if advice is not None and self._conditions.get(key) != advice:
-            self._condition(ctx, key, advice, report_setup=False)
-
-    def _limit_conditions(self, ctx: SequenceContext, snap: dict[str, Any]) -> None:
-        """Each channel's standing line for a setpoint above its limit (§7.3), such
-        as one set at the panel, from ``snap``'s readings, which goes once a reading
-        finds it within. An output-only reading can change the advice in either
-        direction, but cannot clear the warning by itself. A live channel's line
-        names set_live, which changes it (configure refuses one)."""
-        unit = self.unit.name
-        for name, channel in snap["channels"].items():
-            policy = self.policy(name)
-            live = self._setup_live.get(name, channel["live"])
-            for (quantity, symbol), most in zip(
-                _QUANTITIES, self._limit(name), strict=True
-            ):
-                value = channel[f"{quantity}_set"]
-                key = f"above-limit:{name}:{quantity}"
-                if value is None:
-                    self._refresh_advice(ctx, key, live)
-                    continue
-                if value <= most:
-                    self._clear(ctx, key)
-                    continue
-                bound = "rating" if policy[quantity] == NONE else "limit"
-                said = (
-                    f"{name}'s setpoint, {value:g} {symbol}, is above its {bound},"
-                    f" {most:g} {symbol}"
-                )
-                self._limit_advice[key] = {
-                    "on": (
-                        f"{said}, while it is on: lower it ({unit}_set_live) or turn it"
-                        f" off ({unit}_output_off)"
-                    ),
-                    "off": (
-                        f"{said}: {unit}_output_on refuses {name} until it is lowered"
-                        f" ({unit}_configure)"
-                    ),
-                }
-                advice = "on" if live == "on" else "off"
-                self._condition(ctx, key, self._limit_advice[key][advice])
 
     # Hooks the worker calls
 
@@ -2281,7 +2318,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         try:
             self._check_protections(ctx)
         finally:
-            self._setup_live.clear()
             self._connecting = None
 
     def _check_protections(self, ctx: SequenceContext) -> None:
@@ -2374,6 +2410,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """Publish every stored target before this connection's first I/O."""
         for name in self.layout.channels:
             self._cap_target(ctx, name)
+            seen = self._readings[name]
+            seen.cap = seen.active = None
+            seen.live = "unknown"
+            seen.last_on = False
+            seen.volts = seen.amps = None
+            seen.at_connect = seen.unread_at_install = False
+        self._publish_explanations(ctx)
 
     def _cap_target(
         self,
@@ -2388,20 +2431,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
         a snapshot can carry earlier settings or a partial write. Keep the
         original line across connections while the target stays the same."""
         key = f"cap-target:{name}"
-        units = ctx.frozen_limit_units
-        source = self._unfinished_unit or (units[1] if units else self.unit)
-        policy = self._read_policy(source, name)
+        policy = self._stored_policy(ctx, name)
         if policy["supply_volts_cap"] is not True:
             self._clear(ctx, key)
             return
         # Report the file's limit, even when _connect_cap_targets installs
         # the tighter of two limits after an unfinished rename.
         limit = self.resolve(name, policy).volts
-        if policy_changed and name in self._install_reports:
-            previous, _ = self._install_reports[name]
-            if not _cap_installed(previous, True, limit):
-                del self._install_reports[name]
-                self._clear(ctx, f"cap-installed:{name}")
+        seen = self._readings[name]
+        if policy_changed and not _cap_installed(seen.installed, True, limit):
+            seen.installed = None
+            seen.reports = ()
         if _cap_installed(cap, active, limit):
             self._clear(ctx, key)
             return
@@ -2435,15 +2475,34 @@ class Keithley2230(SupplyLimitsTools, Driver):
         before = ctx._sends_returned
         try:
             channel["vlimit"] = _number(ctx.query("voltage.limit"))
-            self._check_install_report(ctx, name, channel, awaiting_state=True)
+            self._cap_value(ctx, name, channel["vlimit"])
             channel["vlimit_on"] = _bit(ctx.query("voltage.limit.state"))
         finally:
             if self._cap_io_started(ctx, before):
-                self._check_install_report(ctx, name, channel)
-                self._cap_target(ctx, name, channel["vlimit"], channel["vlimit_on"])
-                self._refresh_kept_cap(
-                    ctx, name, channel["vlimit"], channel["vlimit_on"]
-                )
+                self._cap_pair(ctx, name, channel)
+
+    def _cap_value(self, ctx: SequenceContext, name: str, cap: float | None) -> None:
+        """A contradictory value counts even while the state reply is pending."""
+        seen = self._readings[name]
+        bound = self._stored_limit(ctx, name)
+        if cap is None or cap != seen.cap:
+            seen.reading(cap, None, bound)
+        if cap is None or cap > bound:
+            self._cap_target(ctx, name)
+        self._publish_explanations(ctx, name)
+
+    def _cap_pair(self, ctx: SequenceContext, name: str, channel: dict) -> None:
+        cap, active = channel["vlimit"], channel["vlimit_on"]
+        seen = self._readings[name]
+        bound = self._stored_limit(ctx, name)
+        seen.reading(cap, active, bound)
+        if cap is not None and active is not None:
+            seen.pairs += 1
+            if _cap_installed(cap, active, bound):
+                seen.confirmed = seen.pairs
+                seen.unread_at_install = False
+        self._cap_target(ctx, name, cap, active)
+        self._publish_explanations(ctx, name)
 
     def _take_stock_in_local(self, ctx: SequenceContext) -> None:
         """on_connect on a unit the user took back (final review F13, backlog 3): it
@@ -2497,68 +2556,36 @@ class Keithley2230(SupplyLimitsTools, Driver):
         cap, cap_on = channel["vlimit"], channel["vlimit_on"]
         if ctx.bench_frozen and cap_on is False and cap is not None:
             limit = min(limit, cap_volts(cap))
-        skipped = f"cap-skipped:{name}"
-        live_text = f"{name} is on: its cap isn't installed until it's off"
-        later = "it is installed at the next connection or output_on"
-        when = " at connect" if self._connecting is ctx else ""
-        unknown_text = (
-            f"{name}'s cap wasn't installed{when} (its state was unknown: its"
-            f" readings were missing or contradicted each other); {later}"
+        seen = self._readings[name]
+        seen.attempt = None
+        seen.unread_at_install = False
+        seen.at_connect = self._connecting is ctx and (
+            self._combine != "NONE" or channel["live"] == "unknown"
         )
         if cap_on is True and cap is not None and cap <= limit:
-            if cap < limit:
-                self._keep_cap(ctx, name, cap, bench)
             return
-        if self._combine != "NONE":
-            self._condition(
-                ctx,
-                skipped,
-                f"{name}'s cap wasn't installed{when}"
-                f" ({self._combine_read_text(ctx, self._combine_reply)}, not NONE"
-                f" (independent)); {later}",
-                mode=self._combine or "",
-            )
-            return
-        if channel["live"] == "on":
-            self._condition(ctx, skipped, live_text, output="on")
-            return
-        if channel["live"] != "off":
-            self._condition(ctx, skipped, unknown_text, output="unknown")
+        if self._combine != "NONE" or channel["live"] != "off":
             return
         if cap is None or cap_on is None:
-            self._condition(
-                ctx,
-                skipped,
-                f"{name}'s cap couldn't be read, so it wasn't written: writing it could"
-                " loosen it",
-            )
+            seen.unread_at_install = True
             return
         # Read the channel's state again just before writing (Design 9.1).
         try:
             self._select(ctx, name)
         except ToolError as e:
-            self._condition(ctx, skipped, f"{name}'s cap isn't installed: {e.what}")
+            seen.failed(f"{name}'s cap isn't installed: {e.what}")
             return
         master = _bit(ctx.query("output.state"))
         live = self._channel_live(ctx, master)
         if live != "off":
-            self._condition(
-                ctx, skipped, live_text if live == "on" else unknown_text, output=live
-            )
             return
         try:
             lowered = self._write_cap_read_setpoint(
                 ctx, name, channel, limit, master, bench
             )
         except ToolError as e:
-            self._condition(
-                ctx,
-                skipped,
-                e.what,
-                output=e.live if isinstance(e, _CapEnableRefused) else None,
-            )
+            seen.failed(e.what, e.live if isinstance(e, _CapEnableRefused) else None)
             return None
-        self._clear(ctx, skipped)
         self._notice(
             ctx,
             f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(channel['vlimit'], True)}",
@@ -2597,7 +2624,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 if not self._cap_io_started(ctx, sent):
                     self._cap_target(ctx, name, cap, active)
                 else:
-                    self._check_install_report(ctx, name, channel)
+                    self._readings[name].volts = None
+                    self._cap_pair(ctx, name, channel)
         except ToolError:
             try:
                 self._setpoint_after_cap(
@@ -2629,6 +2657,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if any, for a caller whose result should say it too."""
         after = _number(ctx.query("source.voltage"))
         channel["volts_set"] = after
+        self._readings[name].volts = after
         if before is None:
             return None
         if after is None:
@@ -2696,7 +2725,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx.send("voltage.limit", {"volts": limit})
         got = _number(ctx.query("voltage.limit"))
         channel["vlimit"] = got
-        self._check_install_report(ctx, name, channel, awaiting_state=True)
+        self._readings[name].reading(got, None, self._stored_limit(ctx, name))
+        self._publish_explanations(ctx, name)
         if got is None or abs(got - limit) > QUANTUM / 2:
             raise ToolError(
                 f"{name}'s cap read back {_cap_text(got, channel['vlimit_on'])} after"
@@ -2726,7 +2756,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 command="VOLTAGE:LIMIT:STATE",
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
-        self._cap_target(ctx, name, got, got_on)
 
     # A raise's caps (supply_limits_raise, Design 7.2)
 
@@ -2746,6 +2775,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             verdict, why = off_verdict(
                 snap["master"], channel["enabled"], channel["channel_output"], volts
             )
+            self._readings[name].output(verdict)
+            self._publish_explanations(ctx, name)
             readings[name] = {
                 "verdict": verdict,
                 "why": why,
@@ -2901,7 +2932,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         target = cap_volts(bound) if keeps else None
         what = f"at {target:g} V" if keeps else "off"
         unconfirmed = f"{name}'s cap {what} could not be confirmed"
-        skipped, kept = f"cap-skipped:{name}", f"cap-kept:{name}"
+        seen = self._readings[name]
 
         def left(
             why: str,
@@ -2910,9 +2941,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
             output: OutputState | None = None,
         ) -> tuple[str, str, str | None]:
             notice = self._left_cap_notice(name, why, cap, cap_on, old, new)
-            if keeps:
-                self._condition(ctx, skipped, notice, output=output)
             unread = cap is None or cap_on is None
+            if keeps:
+                seen.failed(notice, output, kind="stopped" if unread else "left")
             return "left", notice, (why if unread else None)
 
         try:
@@ -2938,7 +2969,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" file's {self._volts_text(name, old)}, so it was kept; {step}"
             )
             if keeps:
-                self._keep_cap(ctx, name, cap, bound, notice)
+                seen.kept_by_raise = True
+                notice = self._explanations(ctx, name)[f"cap-kept:{name}"]
             else:
                 self._notice(ctx, notice)
             return "kept", notice, None
@@ -2972,25 +3004,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
             else:
                 self._forget_cap_reading(name)
                 ctx.send("voltage.limit.state", {"state": False})
-                self._clear(ctx, f"cap-installed:{name}")
+                seen.active = None
+                self._publish_explanations(ctx, name)
                 if _bit(ctx.query("voltage.limit.state")) is not False:
                     raise ToolError(f"{name}'s cap didn't read back off")
                 channel["vlimit_on"] = False
-                self._install_reports.pop(name, None)
+                seen.reading(cap, False, bound)
         except ToolError as e:
             notice = f"{unconfirmed}: {e.what}"
             if keeps:
-                self._condition(
-                    ctx,
-                    skipped,
-                    notice,
-                    output=e.live if isinstance(e, _CapEnableRefused) else None,
+                seen.failed(
+                    notice, e.live if isinstance(e, _CapEnableRefused) else None
                 )
             else:
                 self._notice(ctx, notice)
             return "unconfirmed", notice, None
-        self._clear(ctx, skipped)
-        self._clear(ctx, kept)
         after = _cap_text(target, True) if keeps else _cap_text(cap, False)
         notice = f"{name} cap {_cap_text(cap, cap_on)} → {after}"
         self._notice(ctx, notice)
@@ -3288,6 +3316,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             parsed.args.get(name) == 2 for name in parsed.form.infix_ranges or {}
         )
         if not (argument or infix) or self._independent_proven(ctx):
+            self._direct_query = parsed.entry.id
             return
         read = self._combine_read
         if (
@@ -3605,6 +3634,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 verdict = "unknown"
                 reason = "the combine mode is unreadable and the master didn't read off"
             channel["live"] = outputs[name] = verdict
+            self._readings[name].output(verdict)
             if verdict != "on":
                 self._forget_live([name])
             details[name] = (
@@ -3639,6 +3669,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 marked = copy.deepcopy(snap)
                 for name in plan:
                     marked["channels"][name] = _blank_channel()
+                    self._readings[name].output("unknown")
                 self._store(ctx, marked)
                 snap = marked
                 for name in self.layout.channels:
@@ -3803,6 +3834,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             channel["live"], reasons[name] = off_verdict(
                 master, channel["enabled"], channel["channel_output"], v
             )
+            self._readings[name].output(channel["live"])
             if channel["live"] != "on":
                 self._forget_live([name])
         return reasons
@@ -3816,6 +3848,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         marked = copy.deepcopy(snap)
         for name in names:
             marked["channels"][name] = _blank_channel()
+            self._readings[name].output("unknown")
         self._store(ctx, marked)
         return marked
 
@@ -3950,8 +3983,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 limit, _ = self._limit(name)
                 if None not in (cap, cap_on) and not _cap_installed(cap, cap_on, limit):
                     problems.append(
-                        f"{name}'s cap reads {_cap_text(cap, cap_on)} after the"
-                        f" preparation installed it at {cap_volts(limit)} V (on)"
+                        f"{name}'s cap reads {_cap_text(cap, cap_on)} after preparation;"
+                        f" it must be on at {cap_volts(limit)} V or below"
                     )
             for name in channels:
                 channel = states[name]
@@ -4107,8 +4140,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         limit = cap_volts(bench)
         cap, cap_on = channel["vlimit"], channel["vlimit_on"]
         if _cap_installed(cap, cap_on, bench):
-            if cap is not None and cap < limit:
-                self._keep_cap(ctx, name, cap, bench)
             return
         self._select(ctx, name)
         master = _bit(ctx.query("output.state"))
@@ -4121,7 +4152,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
         self._write_cap_read_setpoint(ctx, name, channel, limit, master, bench)
-        self._clear(ctx, f"cap-skipped:{name}")
         self._notice(
             ctx,
             f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(channel['vlimit'], True)}",

@@ -27,7 +27,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.journal import JournalError
 from beamfind.limits import ChannelPolicy, LimitsError, classify
-from beamfind.transports.base import ContractViolation, TransportError
+from beamfind.transports.base import ContractViolation, DeadlineExceeded, TransportError
 from beamfind.workers import Cancelled, Refused, SequenceContext, TurnOffFirst
 
 # The schemas name every channel in the family. The driver checks the unit's layout.
@@ -252,7 +252,10 @@ class SupplyLimitsTools:
                 "partial",
                 f"its value reads back {volts} V but its state was {state}",
             )
-        if read_after(state_at, "source.voltage?"):
+        if (
+            read_after(state_at, "source.voltage?")
+            and work.channel.get("volts_set") is not None
+        ):
             return "installed", None
         return "installed", (
             f"it is installed at {volts} V (read back), but its setpoint wasn't read"
@@ -281,9 +284,9 @@ class SupplyLimitsTools:
             snap = self._read_selected(ctx, [name])
             work.channel = snap["channels"][name]
             key = f"cap-skipped:{name}"
-            self._clear(ctx, key)
             if (lowered := self._install_cap(ctx, name, snap, target)) is not None:
                 notices.append(lowered)  # the panel moved the setpoint since
+            self._publish_explanations(ctx, name)
             if key in self._conditions:
                 notice = (
                     f"{self._conditions[key]}. The target for {name} is {target:g} V"
@@ -296,8 +299,12 @@ class SupplyLimitsTools:
         before a waiting turn-off can pre-empt the next cap reading."""
         for name in channels:
             self._cap_target(ctx, name, policy_changed=True)
-            self._clear(ctx, f"cap-skipped:{name}")
-            self._clear(ctx, f"cap-kept:{name}")
+            seen = self._readings[name]
+            seen.attempt = None
+            seen.unread_at_install = False
+            seen.at_connect = seen.kept_by_raise = False
+        # Current-only edits can change advice without another full read.
+        self._publish_explanations(ctx)
 
     def _lower_policies(self, args: LowerArgs) -> tuple[dict, dict]:
         """Classify complete field sets before checking dependencies between fields."""
@@ -470,14 +477,12 @@ class SupplyLimitsTools:
         managed = policy["supply_volts_cap"] is True
         if not managed:
             return []
-        key = f"cap-skipped:{name}"
         stopped = (
             "a turn-off was waiting, so the lower stopped once the bench file was"
             " written"
         )
         left, text = self._cap_stopped(work)
         if left == "installed":
-            self._clear(ctx, key)
             if text is None:
                 return []  # installed and its setpoint read: only the read-back waits
             notice = (
@@ -598,7 +603,11 @@ class SupplyLimitsTools:
                     if f"cap-target:{name}" in self._conditions:
                         target = ceilings[name].volts
                         notice = f"{name}'s cap at {target:g} V could not be confirmed"
-                        self._condition(ctx, f"cap-skipped:{name}", notice)
+                        if isinstance(e, DeadlineExceeded) and not work.channel:
+                            notice = f"{name}'s cap check was interrupted before installation"
+                        else:
+                            self._readings[name].failed(notice, kind="unconfirmed")
+                            self._publish_explanations(ctx, name)
                     else:
                         notice = f"{name}'s final cap refresh was incomplete"
                     notices.append(notice)
@@ -812,11 +821,8 @@ class SupplyLimitsTools:
             " written"
         )
         managed = new["supply_volts_cap"] is True
-        key = f"cap-skipped:{name}"
         left, text = self._cap_stopped(work)
         if left == "installed":
-            self._clear(ctx, key)
-            self._clear(ctx, f"cap-kept:{name}")
             moved = "moved" if managed else "switched off"
             notice = f"{name}'s cap was {moved}, then {stopped}"
             if text is not None:
@@ -840,7 +846,8 @@ class SupplyLimitsTools:
                 f" cap's write: {text}; {step}"
             )
         if managed:
-            self._condition(ctx, key, notice)
+            self._readings[name].failed(notice, kind="stopped")
+            self._publish_explanations(ctx, name)
         return followed, notice
 
     def _raise_caps(
@@ -897,7 +904,9 @@ class SupplyLimitsTools:
                 unread_why[name] = (
                     notice,
                     why,
-                    self._skip_output.get(f"cap-skipped:{name}"),
+                    self._readings[name].attempt.live
+                    if after[name]["supply_volts_cap"]
+                    else None,
                 )
             if followed == "unconfirmed":
                 unconfirmed.append(notice)
@@ -932,13 +941,8 @@ class SupplyLimitsTools:
                     after[name],
                 )
                 notices[notices.index(old_notice)] = notice
-                # Refresh the step without reviving a contradicted output
-                # verdict or forgetting which verdict the reason depends on.
-                key = f"cap-skipped:{name}"
-                if after[name]["supply_volts_cap"] is True and (
-                    output is None or key in self._conditions
-                ):
-                    self._condition(ctx, key, notice, output=output)
+                if after[name]["supply_volts_cap"] is True:
+                    self._readings[name].failed(notice, output, kind="left")
             cap.managed = after[name]["supply_volts_cap"] is True
             caps[name] = cap
             outcome["caps"][name] = cap.model_dump()
@@ -955,6 +959,7 @@ class SupplyLimitsTools:
                     " by Beamfind, so it was left, and it still binds below the"
                     f" {limit:g} V limit"
                 )
+        self._publish_explanations(ctx)
         if unread := [n for n, c in outcome["caps"].items() if c == "not read"]:
             notices.append(
                 f"the caps of {', '.join(unread)} weren't read back: a turn-off was"
