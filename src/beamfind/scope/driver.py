@@ -1743,7 +1743,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # current stays, guarded, for a fetch or a cancel to end; one that
             # isn't is ended unsent.
             if made:
-                if self._publish(call, made[0]):
+                if self._publish(call, made[0]) or self._keep(call, made[0]):
                     error.add_note(ARM_KEPT.format(unit=unit))
                 elif self.end_arm("unpublished", expected=made[0]) is made[0]:
                     error.add_note(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}.")
@@ -1769,6 +1769,25 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             if self._pending_arm is not pending:
                 return False
             pending.lease_epoch = self.services.lease_epoch(unit)
+            pending.armed_wall = self.services.wall()
+        return True
+
+    def _keep(self, call: CallContext, pending: PendingArm) -> bool:
+        """For a call that failed or was cancelled after its arm: keep
+        ``pending`` while its connection is current and no other lease or claim
+        has begun since the arm (its epoch unchanged), as while the worker still
+        holds this call's claim. Its lease epoch stays the claim's, which the
+        automatic lease keeps; a claim given up without one leaves the arm to
+        end as lost. Whether it was kept."""
+        unit = self.unit.name
+        if not self._arm_current(call, pending):
+            return False
+        with self._arm_lock:
+            if (
+                self._pending_arm is not pending
+                or self.services.lease_epoch(unit) != pending.lease_epoch
+            ):
+                return False
             pending.armed_wall = self.services.wall()
         return True
 
