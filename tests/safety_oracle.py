@@ -1520,6 +1520,12 @@ class Oracle:
                 self._follow_cap(name, sent, observed, index)
             if not self._managed(name) and self._permitted_cap is None:
                 problems.append(f"{where}: cap write on unmanaged {name}")
+            elif (
+                header == "VOLTAGE:LIMIT:STATE"
+                and args.strip().upper() in ("OFF", "0")
+                and self._permitted_cap is None
+            ):
+                problems.append(f"{where}: cap off outside an approved raise")
             if name in self.lower_found:
                 self._waiting_send(name, sent, observed, problems)
         settings = {}

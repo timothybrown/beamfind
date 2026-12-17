@@ -4215,6 +4215,14 @@ def test_raise_lifetime_command_without_edge(names, drop, boundary):
 
 @LAYOUTS
 @pytest.mark.parametrize("drop", [False, True])
+def test_raise_lifetime_unpublished_command_without_edge(names, drop):
+    step = raise_wire(names, "prompt intent commit send rename", drop=drop)
+    fails(check_limits(step), "send #", "outside an approved raise")
+    assert step.oracle.bound("CH1", "volts") == 15
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
 def test_raise_lifetime_reconnect_before_rename_in_machine(
     names, drop, monkeypatch, tmp_path
 ):
