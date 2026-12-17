@@ -949,10 +949,18 @@ def test_jobs_print_the_finished_prefix_without_waiting_for_the_rest(
     ]
 
 
-@pytest.mark.parametrize("stop", ["interrupt", "exception"])
-def test_jobs_stop_children_and_remove_copies(stop, tmp_path):
+@pytest.mark.parametrize(
+    "stop", ["interrupt", "exception", "interrupt-git", "exception-git"]
+)
+def test_jobs_stop_children_and_remove_copies(stop, tmp_path, monkeypatch):
     # Run the outer CLI in its own process so a real SIGINT can't stop pytest.
-    # The first inner process sleeps. A later worker can fail while it is asleep.
+    # Block either git during the copy or the inner Python process.
+    if stop.endswith("-git"):
+        git = tmp_path / "git"
+        git.write_text('#!/bin/sh\ntouch "$TMPDIR/$$.pid"\nexec sleep 30\n')
+        git.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+        stop = stop.removesuffix("-git")
     # tempfile probes TMPDIR with random names, which can start with digits.
     (tmp_path / "123probe").touch()
     outer = """
@@ -976,7 +984,8 @@ def run(mutant, group, max_examples):
         raise RuntimeError("later worker failed")
     return original(mutant, group, max_examples)
 
-sm.copy_tree = copy
+if not Path(os.environ['TMPDIR'], 'git').exists():
+    sm.copy_tree = copy
 sm.run_group = run
 names = ['first', 'fail' if sys.argv[1] == 'exception' else 'second', 'queued']
 sm.MUTANTS = [sm.Mutant(name, 'guard', 'machine', ()) for name in names]
@@ -1010,13 +1019,16 @@ sys.exit(sm.main(['--jobs', '2']))
                 os.kill(pid, 0)
     finally:
         if process.poll() is None:
-            process.kill()
-            process.wait()
             for path in tmp_path.glob("*.pid"):
                 try:
                     os.kill(int(path.stem), signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+            try:
+                process.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 def test_jobs_worker_exit_cannot_report_success(monkeypatch):

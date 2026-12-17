@@ -651,13 +651,18 @@ def stale(mutant: Mutant, root: Path = REPO) -> str | None:
 
 def copy_tree(destination: Path) -> None:
     """The working tree's files: those git tracks, and new ones it doesn't ignore."""
-    listed = subprocess.run(
+    with subprocess.Popen(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=REPO,
-        check=True,
-        capture_output=True,
-    ).stdout.decode()
-    for name in filter(None, listed.split("\0")):
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as git:
+        listed, stderr = _communicate(git)
+    if git.returncode:
+        raise subprocess.CalledProcessError(git.returncode, git.args, listed, stderr)
+    for name in filter(None, listed.decode().split("\0")):
+        _check_cancelled()
         source = REPO / name
         if source.is_file() and not source.is_symlink():
             target = destination / name
@@ -716,7 +721,7 @@ def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
     return not missed, "\n".join([head, *(line for _, line in verdicts)])
 
 
-def _communicate(run: subprocess.Popen) -> tuple[str, str]:
+def _communicate[T](run: subprocess.Popen[T]) -> tuple[T, T]:
     """Check for cancellation even while a child is silent. Kill its whole
     process group before Popen waits for it and the copy is removed."""
     try:
