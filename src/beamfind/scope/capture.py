@@ -201,8 +201,11 @@ class CaptureSequence:
     ready_shown_at: float | None = None
     ready_held: bool = False
     # The App's wall clock at the request of the latest state read that showed
-    # READY while running: no trigger came before it (an arm's bracket).
+    # READY while running, confirmed by a later run state read still running:
+    # no trigger came before it (an arm's bracket). ``_ready_unconfirmed`` is
+    # the latest such read not yet confirmed.
     ready_request_wall: float | None = None
+    _ready_unconfirmed: float | None = None
     # The worker clock at the first READY read once the display had settled
     # and the fill could be done. This Single's fill was done by then, though
     # without a visible change READY doesn't count for some time yet.
@@ -278,6 +281,12 @@ class CaptureSequence:
     def _poll(self) -> None:
         self.ctx.check_cancelled()
         self.running = self.driver.poll_running(self.ctx)
+        # A READY read is evidence of no trigger only once a later run state
+        # read shows the scope still running: one that stopped meanwhile
+        # leaves READY on its display (Design 5.4).
+        if self.running and self._ready_unconfirmed is not None:
+            self.ready_request_wall = self._ready_unconfirmed
+        self._ready_unconfirmed = None
         # Time each observation at the request. A slow reply later in the
         # poll cannot turn a provisional count or state into new evidence.
         count_at = self.ctx.clock()
@@ -287,7 +296,7 @@ class CaptureSequence:
         state = self.driver.poll_trigger_state(self.ctx)
         self.state_at, self.state = state_at, state
         if self.running and state == "ready":
-            self.ready_request_wall = state_wall
+            self._ready_unconfirmed = state_wall
         now = self.ctx.clock()
         self.timeline.append((now, str(int(self.running)), str(self.count), state))
         if state != "ready":
@@ -1321,6 +1330,15 @@ def fetch_new(
         if polls == 1 and watch.done_wall is not None and seq.running:
             raise ToolError(STARTED_AGAIN, unit=unit)
         watch.polls += 1
+        if (
+            seq.running
+            and not seq.restarted
+            and seq.ready_request_wall is not None
+            and watch.first_triggered_wall is None
+        ):
+            # A READY a later run read confirmed still running: no trigger came
+            # before its request.
+            watch.last_ready_wall = seq.ready_request_wall
         if not seq.running:
             if watch.done_wall is None:
                 # The first poll that read stopped (Design 5.4).
@@ -1328,8 +1346,6 @@ def fetch_new(
         elif seq.triggered_at is not None:
             if watch.first_triggered_wall is None:
                 watch.first_triggered_wall = seq.trigger_wall
-        elif seq.state == "ready" and not seq.restarted:
-            watch.last_ready_wall = seq.ready_request_wall
 
     with store.stage() as stage:
         before_stop = None
