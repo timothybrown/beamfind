@@ -104,6 +104,9 @@ async def test_a6(bench, when):
             r.clock.sleep(0.03)
 
         if when == "done":
+            # The fetch sees the Single done: the watch held still, so no due
+            # poll sees it first.
+            r.worker.cancel_background("arm-watch:scope")
             edge()
             r.clock.sleep(1)
         else:

@@ -488,6 +488,9 @@ async def test_arm_neither_ready_nor_triggered_refuses(bench):
 async def test_panel_single_after_done_before_fetch_refused(bench):
     async with bench() as r:
         await arm(r)
+        # The fetch's own refusal: the watch held still, a due poll would see
+        # the restart first.
+        r.worker.cancel_background("arm-watch:scope")
         r.sim.signals["CH4"] = LINE
         r.clock.sleep(1)
         assert not r.sim.running and r.sim.record.complete
