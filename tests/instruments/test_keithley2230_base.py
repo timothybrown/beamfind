@@ -3158,6 +3158,78 @@ async def test_paired_ch3_only_leaves_the_pair_live(make_rig, mode):
     assert not any("whole unit" in note for note in report.notes)
 
 
+@pytest.mark.parametrize("target", ["CH2", "CH3"])
+async def test_stop_keeps_independent_scope(make_rig, target):
+    # A confirmed NONE permits CH2 by itself. CH3 is independent even when
+    # the mode reply is unreadable.
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH1", "CH2", "CH3")
+    if target == "CH3":
+        rig.sim.garble_next("INSTRUMENT:COMBINE?")
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {"channels": [target]})
+    sent = rig.sent_since(mark)
+    assert "OUTPUT OFF" not in sent
+    assert sent.count("CHANNEL:OUTPUT OFF") == sent.count("OUTPUT:ENABLE 0") == 1
+    assert rig.sim.live() == set(ALL_OFF) - {target}
+    assert report.outputs == {ch: "off" if ch == target else "on" for ch in ALL_OFF}
+    assert not any(
+        "bench_safe" in note or "whole unit" in note for note in report.notes
+    )
+
+
+@layouts
+async def test_lost_mode_ends_stop_io(make_rig, unit_config, layout):
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, *layout.channels)
+    rig.sim.panel_combine("SERIES")
+    rig.sim.ignore_next("INSTRUMENT:COMBINE?")
+    with pytest.raises(AmbiguousIO):
+        await rig.call("output_off", {"channels": ["CH2"]})
+    assert rig.sim.received[-1] == "INSTRUMENT:COMBINE?"
+    assert rig.sim.live() == set(layout.channels)
+    assert rig.state.health is Health.QUARANTINED and not rig.sim.clear_log
+    report = await bench_safe_item(rig)
+    assert not rig.sim.live() and report.outputs == dict.fromkeys(
+        layout.channels, "off"
+    )
+
+
+@layouts
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize("retry", ["output_off", "bench_safe"])
+async def test_second_stop_after_menu_refused_master_off(
+    make_rig, unit_config, layout, mode, retry
+):
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, *layout.channels)
+    rig.sim.panel_combine(mode)
+    args = {"channels": ["CH2"]}
+    mark = len(rig.sim.received)
+    gate = rig.hold_next("INSTRUMENT:SELECT?")  # after the successful remote proof
+    first = asyncio.create_task(rig.call("output_off", args))
+    await wait_until(lambda: rig.sent_since(mark)[-1:] == ["INSTRUMENT:SELECT?"])
+    rig.sim.press_menu()
+    gate.set()
+    refused = await first
+    assert "OUTPUT OFF" in rig.sent_since(mark)
+    assert rig.sim.live() == set(layout.channels)
+    assert all(state != "off" for state in refused.outputs.values())
+    assert not rig.state.off_verified
+
+    mark = len(rig.sim.received)
+    report = await (
+        bench_safe_item(rig) if retry == "bench_safe" else rig.call("output_off", args)
+    )
+    assert "OUTPUT OFF" in rig.sent_since(mark)
+    assert not rig.sim.live()
+    assert report.outputs == dict.fromkeys(layout.channels, "off")
+    assert rig.state.off_verified
+
+
 async def test_output_off_ignored_reports_on(make_rig):
     rig = make_rig()
     await rig.initialize()
