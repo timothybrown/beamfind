@@ -3728,6 +3728,8 @@ def raise_wire(
             step.set("server", "CH1", key, new)
         elif piece == "query":
             step.send("OUTPUT?")
+        elif piece in WORKER_EVIDENCE:
+            record_worker(step, piece)
         elif piece == "hook":
             step.connects.append(
                 Connect(
@@ -4531,6 +4533,14 @@ def deferred_raise_wire(w, authorization, follow, *, drop, volts=10):
         elif piece == "usb":
             w.connection_seqs[len(w.connections)] = next(w.order)
             w.reconnect()
+        elif piece == "hook":
+            w.connects.append(
+                Connect(
+                    len(w.transitions), next(w.order), frozenset(), "NONE", done=True
+                )
+            )
+        elif piece in WORKER_EVIDENCE:
+            record_worker(w, piece)
         elif piece == "split":
             installs[-1].end = next(w.order)
             installs.append(safety_oracle.Install("CH1", next(w.order), target=target))
@@ -4612,3 +4622,126 @@ def test_deferred_raise_cannot_loosen_a_live_cap_even_after_readback(names):
         w, "intent commit rename", "read state live value", drop=False, volts=15
     )
     fails(w.oracle.check(observed), "raised live CH1's cap")
+
+
+# Worker entry can be observed independently of the CapCall instrumentation.
+# The first stop's own sends are sufficient even if nothing changes on the unit.
+WORKER_EVIDENCE = (
+    "stop:bench_safe",
+    "stop:supply_output_off",
+    "both:bench_safe",
+    "both:supply_output_off",
+    "run:bench_safe",
+    "run:supply_output_off",
+    "call:raise",
+    "call:status",
+    "call:output_on",
+    "call:connect",
+    "call:lower",
+    "mark:commit",
+    "mark:outcome",
+)
+
+
+def record_worker(w, evidence):
+    source, kind = evidence.split(":")
+    start, index = next(w.order), len(w.transitions)
+    if source == "mark":
+        records = w.commits if kind == "commit" else w.outcomes
+        records["other"] = Mark(START, index, start, "supply_set_live")
+        return
+    if source != "call":
+        wire = [w.send("OUTPUT OFF"), w.send("OUTPUT?")]
+        outputs = dict.fromkeys(w.names, "off")
+        report = len(w.step.turned_off)
+        if source == "run":
+            w.step.stop_runs[object()] = safety_oracle.StopRun(
+                kind,
+                start,
+                next(w.order),
+                tuple(wire),
+                frozenset(w.names),
+                outputs,
+                report,
+            )
+            return
+        if kind == "bench_safe":
+            w.step.safe = True
+            w.step.summaries[report] = (True, frozenset({"supply"}))
+        w.step.stops.append(
+            safety_oracle.Stop(
+                kind,
+                w.names,
+                wire,
+                read_off=frozenset(w.names),
+                report_index=report,
+                live_after=frozenset(),
+            )
+        )
+        w.step.turned_off.append((kind, outputs, w.names))
+    if source in ("both", "call"):
+        end = safety_oracle.Boundary(next(w.order), index)
+        w.cap_calls.append(safety_oracle.CapCall(kind, start, end, index))
+
+
+# Publication and the subsequent command and edge have separate deadlines.
+WORKER_CASES = {
+    "commit {} rename write": "unpublished",
+    "commit rename {} write": "expired",
+    "commit rename {} {} send": "expired",
+    "commit rename send {} edge": "late edge",
+    "commit rename {} query": "ok",
+    "commit rename query write": "ok",
+}
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
+@pytest.mark.parametrize("worker", WORKER_EVIDENCE)
+@pytest.mark.parametrize("script", WORKER_CASES)
+def test_stop_interrupts(names, drop, worker, script):
+    tail = script.format(worker, worker)
+    w = raise_wire(names, f"prompt intent {tail}", drop=drop)
+    problems = check_limits(w)
+    expected = WORKER_CASES[script]
+    assert w.oracle.bound("CH1", "volts") == (12 if expected == "unpublished" else 15)
+    if expected == "ok":
+        assert problems == []
+        return
+    if expected == "unpublished":
+        fails(problems, "without a matching committed raise")
+    if expected != "late edge":
+        fails(
+            problems,
+            "cap write on unmanaged"
+            if drop and expected == "expired"
+            else "cap off outside"
+            if drop
+            else "cap increase outside",
+        )
+    if "write" in tail or "edge" in tail:
+        fails(
+            problems,
+            "turned CH1's cap off" if drop else "raised CH1's cap while it was on",
+        )
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
+@pytest.mark.parametrize("worker", (*WORKER_EVIDENCE, "hook", "usb"))
+def test_debt(names, drop, worker):
+    w, lower_step = deferred_lower_wire(names)
+    assert w.oracle.check(lower_step) == []
+    script = f"{worker} send off" if drop else f"value read {worker} on state"
+    observed = deferred_raise_wire(w, "intent commit rename", script, drop=drop)
+    problems = w.oracle.check(observed)
+    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10))
+    if drop:
+        fails(problems, "cap write on unmanaged CH1", "turned CH1's cap off")
+        assert "CH1" not in w.oracle.deferred
+    else:
+        assert any(
+            "'VOLTAGE:LIMIT:STATE ON': changed CH1's waiting cap outside an install"
+            in problem
+            for problem in problems
+        ), problems

@@ -2654,6 +2654,29 @@ class Oracle:
         if startup is not None and startup.seq >= call.start:
             ends.append(startup)
         ends.extend(c for c in observed.connects if c.seq >= call.start)
+        # A different worker can leave journal or stop evidence without
+        # a CapCall. A queued request alone doesn't prove it ran.
+        for records in (observed.marks, observed.commits, observed.outcomes):
+            ends.extend(
+                mark
+                for key, mark in records.items()
+                if key != op_id and call.start <= mark.seq < call.end.seq
+            )
+        for stop in observed.step.stops:
+            for send in stop.sends:
+                if call.start <= send.seq < call.end.seq:
+                    ends.append(
+                        Boundary(
+                            send.seq, observed.send_indices.get(send.seq, self.seen)
+                        )
+                    )
+        for run in observed.step.stop_runs.values():
+            if call.start <= run.start < call.end.seq:
+                first = min(
+                    (observed.send_indices.get(s.seq, self.seen) for s in run.wire),
+                    default=self.seen,
+                )
+                ends.append(Boundary(run.start, first))
         for other in observed.cap_calls:
             if other is not call and call.start <= other.start < call.end.seq:
                 first = self.seen if other.start_index is None else other.start_index
