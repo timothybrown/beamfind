@@ -923,19 +923,24 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return LEASE_ENDED
         return None
 
-    def _put_back(self, ctx: SequenceContext, mode: str, *, stop: bool) -> None:
+    def _put_back(
+        self, ctx: SequenceContext, mode: str, *, stop: bool
+    ) -> bool | None:
         """A cancel's clean-up: stop first if ``stop``, then put the arm's trigger
         mode back, both as a clean-up's put-backs, so they go on a call cancelled
-        meanwhile."""
+        meanwhile. The run state read after the stop (None without one, or
+        unread): only False says the scope stopped."""
+        running: bool | None = None
         with ctx.cleanup():
             if stop:
-                self.stop_and_check(ctx)
+                _, running = self.stop_and_check(ctx)
             accepted = self.trigger_set(ctx, TriggerChange(mode=mode))
         if accepted.mode != mode:
             raise ToolError(
                 "couldn't confirm the original trigger mode was restored",
                 unit=self.unit.name,
             )
+        return running
 
     def _cancel(
         self, ctx: SequenceContext, args: ConfigureIn, arm: PendingArm
@@ -1792,13 +1797,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not current:
             raise ToolError(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}", unit=unit)
 
-        def clean(ctx: SequenceContext) -> None:
+        def clean(ctx: SequenceContext) -> bool | None:
             if ctx.unit.generation != pending.generation:
                 raise ToolError(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}", unit=unit)
-            self._put_back(ctx, pending.trigger_mode_to_restore, stop=True)
+            return self._put_back(ctx, pending.trigger_mode_to_restore, stop=True)
 
+        mode = pending.trigger_mode_to_restore
         try:
-            await self.sequence_call(
+            running = await self.sequence_call(
                 call,
                 clean,
                 label="arm clean-up",
@@ -1811,9 +1817,17 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 f" {MAY_BE_ARMED}",
                 unit=unit,
             ) from error
+        if running is False:
+            raise ToolError(
+                f"{ARM_UNPUBLISHED}: the scope was stopped and its trigger mode put"
+                f" back ({mode})",
+                unit=unit,
+            )
+        read = "unreadable" if running is None else "still running"
         raise ToolError(
-            f"{ARM_UNPUBLISHED}: the scope was stopped and its trigger mode put"
-            f" back ({pending.trigger_mode_to_restore})",
+            f"{ARM_UNPUBLISHED}: a STOP was sent but the scope wasn't confirmed"
+            f" stopped (its run state read {read}); its trigger mode was put back"
+            f" ({mode}), and it may still be running",
             unit=unit,
         )
 
