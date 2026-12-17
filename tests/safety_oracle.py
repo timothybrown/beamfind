@@ -370,8 +370,10 @@ def _waiting_forms(name: str, volts: str) -> tuple[str, ...]:
             f" (VOLTAGE:LIMIT:STATE ON wasn't sent), so it is on or off as it was; {_LATER}"
         ),
         (
-            f"{prefix}its value reads back {volts} V and it was switched on, but its"
-            f" state wasn't read back, so it is on at that value, or as it was; {_LATER}"
+            # I8-4: item 1 says the enable was sent, not that it took.
+            f"{prefix}its value reads back {volts} V and VOLTAGE:LIMIT:STATE ON was"
+            " sent, but its state wasn't read back, so it is on at that value, or as"
+            f" it was; {_LATER}"
         ),
     )
 
