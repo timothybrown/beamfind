@@ -371,7 +371,7 @@ async def test_output_on_turns_on_and_reports(make_rig):
     assert op["detail"] == {"channels": ["CH1"], "expect": CH1_5V, "timer_s": TIMER_S}
     assert rig.state.turned_on_by == {"CH1": result.op_id}
     assert rig.state.snapshot["channels"]["CH1"]["live"] == "on"
-    assert rig.busy() == ["CH1 on"]
+    assert rig.busy() == ["CH1 on", *base.PAIR_REASONS]
     status = await call(rig, "status")
     assert status.channels["CH1"].found_on is False  # this service turned it on
     assert_back_in_local(rig, "CH2")
@@ -1143,7 +1143,7 @@ async def test_lost_readback_after_on_recovers_without_replay(make_rig):
     assert rig.sim.clear_log[-1][1] == {"CH1"}
     assert rig.sim.live() == {"CH1"}
     assert rig.sim.received.count("OUTPUT ON") == 1
-    assert rig.busy() == ["CH1 on"]
+    assert rig.busy() == ["CH1 on", *base.PAIR_REASONS]
 
 
 async def test_outcome_failed_when_the_master_stays_off(make_rig):
