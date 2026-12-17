@@ -221,6 +221,76 @@ async def take_back(app: App, a, sim) -> None:
     await srv.settle(app)
 
 
+@pytest.fixture(params=[LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])
+async def panel(request, example_config, session):
+    build, _, sim = bench_on(example_config, request.param)
+    async with (
+        srv.running(build(), session) as app,
+        srv.connected(app, "legacy", session) as client,
+    ):
+        status = await ok(client, "supply_status")
+        await srv.settle(app)
+        assert all(c["live"] == "off" for c in status["channels"].values())
+        assert not sim.remote
+        yield app, client, sim
+
+
+async def test_idle_after_takeover_names_every_unknown_output(panel):
+    app, client, sim = panel
+    await take_back(app, client, sim)
+    for name in sim.channels:
+        sim.panel_enable(name, True)
+    sim.panel_press_output()
+    assert sim.live() == set(sim.channels)
+    mark = len(sim.received)
+    answer = await daemon.idle_answer(app, drain=True)
+    assert not answer["idle"] and not app.draining
+    assert answer["reasons"] == [f"supply: {name} unknown" for name in sim.channels]
+    assert sim.received[mark:] == []
+
+
+async def test_idle_keeps_on_read_after_takeover(panel):
+    app, client, sim = panel
+    await take_back(app, client, sim)
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    await ok(client, "supply_status")
+    mark = len(sim.received)
+    answer = await daemon.idle_answer(app, drain=False)
+    assert not answer["idle"] and "supply: CH1 on" in answer["reasons"]
+    assert sim.received[mark:] == []
+
+
+async def test_idle_sees_a_panel_turn_on_after_status(panel):
+    app, _, sim = panel
+    sim.panel_enable("CH2", True)
+    sim.panel_press_output()
+    assert sim.live() == {"CH2"}
+    answer = await daemon.idle_answer(app, drain=True)
+    assert answer == {"idle": False, "reasons": ["supply: CH2 on"]}
+    assert not app.draining and not sim.remote
+
+
+async def test_idle_reads_each_output_before_draining(panel):
+    app, _, sim = panel
+    mark = len(sim.received)
+    assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+    assert app.draining and not sim.remote
+    assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
+
+
+@pytest.mark.parametrize("fault", ["unreadable", "failed"])
+async def test_idle_cannot_reuse_off_after_a_failed_read(panel, fault):
+    app, _, sim = panel
+    if fault == "unreadable":
+        sim.garble_next("CHANNEL:OUTPUT?")
+    else:
+        sim.error_on_next("*CLS", -200, "Execution error")
+    answer = await daemon.idle_answer(app, drain=True)
+    assert not answer["idle"] and not app.draining
+    assert "supply: CH1 unknown" in answer["reasons"]
+
+
 async def test_takeover_ends_leases_and_grants_and_refuses_reserve(bench, session):
     build, _, sim = bench
     async with srv.running(build(), session) as app:

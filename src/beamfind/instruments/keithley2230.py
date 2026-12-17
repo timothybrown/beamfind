@@ -3516,11 +3516,33 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     seen.amps = None
                     seen.possible_amps = None
 
-    def busy_reasons(self, state: UnitState) -> list[str]:
+    def idle_snapshot(self, ctx: SequenceContext) -> dict | None:
+        """Refresh outputs like status, without the measurements. A state-only
+        read cannot resolve an earlier failed voltage verification. Leave that
+        verdict standing until a separate call replaces it."""
+        if ctx.remote_hold() != "free" or ctx.turn_off_waiting:
+            return None
+        previous = ctx.unit.snapshot or {}
+        for channel in previous.get("channels", {}).values():
+            if channel["live"] == "unknown" and live_verdict(
+                previous["master"], channel["enabled"], channel["channel_output"]
+            ) == "off":
+                return None
+        return self.snapshot(ctx)
+
+    def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
         """Why the unit isn't idle, from its snapshot alone: "CHn on" or "CHn
         unknown" for each channel so recorded (no snapshot is all unknown), and the
-        health when it isn't OK."""
+        health when it isn't OK. With panel access, only an on read after the
+        last change of control still counts. An off needs the idle check's
+        own successful read or a continuous hold."""
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
+        if not trust_off and (
+            state.remote_since is None
+            or state.snapshot_at is None
+            or state.snapshot_at <= state.remote_since
+        ):
+            snapshot = {}
         channels = snapshot.get("channels") or {}
         reasons = []
         for name in self.layout.channels:
@@ -3528,7 +3550,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             live = entry.get("live") if isinstance(entry, dict) else None
             if live == "on":
                 reasons.append(f"{name} on")
-            elif live != "off":
+            elif live != "off" or not trust_off:
                 reasons.append(f"{name} unknown")
         if state.health is not Health.OK:
             reasons.append(f"health {state.health}")
