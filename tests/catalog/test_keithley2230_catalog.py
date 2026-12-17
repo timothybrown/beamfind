@@ -52,10 +52,7 @@ RCL = (
 RST = "resets protections"
 TST = "starts a self-test"
 PROTECTIONS = "the server manages the voltage limits and the dead-man timer"
-COMBINE = (
-    "series, parallel and track are not available in this version;"
-    " set the panel back to independent"
-)
+COMBINE = "use supply_configure(combine=...)"
 FORBIDDEN = "remote key presses and front-panel lockout are forbidden"
 WORKER = "sent or read only by the worker"
 # Ruling R47 (Task 20's review).
@@ -328,9 +325,9 @@ POLICY = [
     ("output.timer", "query", P, None),
     ("output.timer.delay", "query", P, None),
     # Combining channels
-    ("instrument.combine.off", "set", E, ("refused", COMBINE)),
-    ("instrument.combine.parallel", "set", E, ("refused", COMBINE)),
-    ("instrument.combine.series", "set", E, ("refused", COMBINE)),
+    ("instrument.combine.off", "set", E, ("internal", COMBINE)),
+    ("instrument.combine.parallel", "set", E, ("internal", COMBINE)),
+    ("instrument.combine.series", "set", E, ("internal", COMBINE)),
     ("instrument.combine.track", "set", E, ("refused", COMBINE)),
     ("output.series", "set", E, ("refused", COMBINE)),
     ("output.parallel", "set", E, ("refused", COMBINE)),
@@ -443,11 +440,7 @@ def test_live_policy(cat, text, live, refused_naming):
         ("CURR:TRIG 0.1", TRIGGERS),
         ("INST:COUP CH1", TRIGGERS),
         ("SYST:POS RST", POSETUP),
-        ("INST:COM:SER", COMBINE),
-        ("INSTRUMENT:COMBINE:SERIES", COMBINE),
-        ("INST:COM:PARA", COMBINE),
         ("INST:COM:TRAC", COMBINE),
-        ("INST:COM:OFF", COMBINE),
         ("OUTP:SER ON", COMBINE),
         ("OUTP:PAR 1", COMBINE),
         ("*OPC", NOT_CLASSIFIED),
@@ -457,6 +450,20 @@ def test_live_policy(cat, text, live, refused_naming):
 def test_refused(cat, text, reason):
     # The catalog's policy text, never "not recognized" or "ambiguous".
     assert refused(cat, text).reason == reason
+
+
+def test_the_combine_forms_are_internal(cat):
+    for wire in (
+        "INST:COM:SER",
+        "INSTRUMENT:COMBINE:SERIES",
+        "INST:COM:PARA",
+        "INST:COM:OFF",
+    ):
+        form = parse(cat, wire).form
+        assert form.internal == COMBINE and form.effect is E
+    for wire in ("INST:COM:TRAC", "OUTP:SER ON", "OUTP:PAR 1"):
+        assert refused(cat, wire).reason == COMBINE
+    assert parse(cat, "VOLT 60").args == {"volts": 60}
 
 
 def test_display_text_form(cat):
@@ -519,7 +526,7 @@ def test_worker_forms_internal(cat, text):
 @pytest.mark.parametrize(
     "text",
     [
-        "VOLT 30.001",
+        "VOLT 60.001",
         "VOLT -1",
         "VOLT 5V",
         "CURR 5.001",

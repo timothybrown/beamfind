@@ -191,7 +191,7 @@
       "set": {
         "wire": "INSTRUMENT:COMBINE:OFF",
         "effect": "ENERGIZE",
-        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+        "internal": "use supply_configure(combine=...)"
       }
     },
     {
@@ -204,7 +204,7 @@
       "set": {
         "wire": "INSTRUMENT:COMBINE:PARALLEL",
         "effect": "ENERGIZE",
-        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+        "internal": "use supply_configure(combine=...)"
       }
     },
     {
@@ -217,7 +217,7 @@
       "set": {
         "wire": "INSTRUMENT:COMBINE:SERIES",
         "effect": "ENERGIZE",
-        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+        "internal": "use supply_configure(combine=...)"
       }
     },
     {
@@ -230,7 +230,7 @@
       "set": {
         "wire": "INSTRUMENT:COMBINE:TRACK",
         "effect": "ENERGIZE",
-        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+        "refused": "use supply_configure(combine=...)"
       }
     },
     {
@@ -560,7 +560,7 @@
         "wire": "OUTPUT:PARALLEL",
         "effect": "ENERGIZE",
         "args": [{"name": "state", "type": "bool"}],
-        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+        "refused": "use supply_configure(combine=...)"
       },
       "query": {
         "wire": "OUTPUT:PARALLEL?",
@@ -602,7 +602,7 @@
         "wire": "OUTPUT:SERIES",
         "effect": "ENERGIZE",
         "args": [{"name": "state", "type": "bool"}],
-        "refused": "series, parallel and track are not available in this version; set the panel back to independent"
+        "refused": "use supply_configure(combine=...)"
       },
       "query": {
         "wire": "OUTPUT:SERIES?",
@@ -695,12 +695,12 @@
       "header": "[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]",
       "page": "2-32",
       "group": "Source",
-      "description": "Sets or reads the selected channel's voltage setpoint in volts. The manual prints [IMMediate] without its colon; the pattern restores it. The catalog takes plain volts only: no MIN, MAX, UP, DOWN, DEF or unit suffixes.",
+      "description": "Sets or reads the selected channel's voltage setpoint in volts. The family maximum is 60 V on CH1 in series (Prog p. 2-17, session A, 2026-12-17). The driver checks each output against its own limit. The manual prints [IMMediate] without its colon; the pattern restores it. The catalog takes plain volts only: no MIN, MAX, UP, DOWN, DEF or unit suffixes.",
       "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
       "set": {
         "wire": "VOLTAGE",
         "effect": "CONFIGURE",
-        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true}],
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 60, "safety": true}],
         "refuse_when": {"selected_channel_live": "the selected channel is on: use supply_set_live"},
         "verified_on_bench": "2026-12-10 fw 1.15-1.03"
       },

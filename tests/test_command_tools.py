@@ -810,7 +810,7 @@ async def test_parse_errors_are_clear_tool_errors(app):
         ("VOLT 5kV", "isn't a plain decimal number"),
         ("VOLT MAX", "isn't a plain decimal number"),
         ("VOLT 1e1", "isn't a plain decimal number"),
-        ("VOLT 31", "above the maximum"),
+        ("VOLT 61", "above the maximum"),
         ("APPL CH1,5", "takes 3 arguments"),
         ("VOLT 5\r\nOUTP ON", "printable ASCII"),
         ("", "empty"),
@@ -1040,6 +1040,8 @@ async def test_command_set_refuses_above_the_limit_or_the_cap(app):
     """The bench file's limit, or the 2230's own cap where it is tighter, read now;
     a cap that can't be read refuses (ruling R37's carry: never assume it)."""
     sim = app.sims["supply"]
+    independent = await call(app, "command_set", query("supply", "VOLT 31"))
+    assert independent.is_error and "above CH1's limit, 12.0 V" in text(independent)
     above = await call(app, "command_set", query("supply", "VOLT 12.5"))
     assert above.is_error and "above CH1's limit, 12.0 V" in text(above)
     sim.panel_set_vlimit("CH1", 4.0, True)
