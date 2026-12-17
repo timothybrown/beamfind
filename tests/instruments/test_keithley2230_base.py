@@ -4698,8 +4698,8 @@ async def test_stale_off_from_an_earlier_sequence_not_trusted(make_rig):
 
 
 def lose_the_restore_reply(rig: Rig, monkeypatch, then=None) -> None:
-    """Once: lose the reply to end_write's selection restore, the first query after
-    the off check's last reading, then run ``then``. The reply is lost in remote,
+    """Once: lose the reply to end_write's selection restore after the off
+    check and its mode query, then run ``then``. The reply is lost in remote,
     before SYSTEM:LOCAL, while the framing's off reading still stands (F5). The
     panel's selection must be one other than CH3, the off check's last."""
     handle = rig.sim.handle
@@ -4746,9 +4746,9 @@ async def test_recover_clears_when_off_was_verified(make_rig, monkeypatch):
 def lose_a_reply_after_the_off_check(
     rig: Rig, monkeypatch, *, menu_before: str | None = None, then=None
 ) -> list[str]:
-    """Once the turn-off's off check has returned, run ``then`` and lose the reply to
-    the next query the sim receives: one in remote, after the check and before
-    SYSTEM:LOCAL (the selection restore's, or the drain's). With ``menu_before``,
+    """Once the turn-off's off check has returned, run ``then`` and lose the first
+    selection restore or error drain reply before SYSTEM:LOCAL. The intervening
+    mode query is only for a note and catches its own failures. With ``menu_before``,
     the user presses Menu just before the check sends INSTRUMENT:SELECT
     ``menu_before``. Returns the lost query's text, once it is lost."""
     off_check = rig.driver._off_check
@@ -4768,7 +4768,7 @@ def lose_a_reply_after_the_off_check(
         text = message.decode("latin-1").removesuffix("\n")
         if checking[0] and menu_before and text == f"INSTRUMENT:SELECT {menu_before}":
             rig.sim.press_menu()
-        if checked[0] and not lost and "?" in text:
+        if checked[0] and not lost and text in ("INSTRUMENT:SELECT?", "SYSTEM:ERROR?"):
             lost.append(text)
             rig.sim.ignore_next(text)
         handle(message)
@@ -4801,8 +4801,8 @@ async def test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear(
     await rig.initialize()
     if after_a_hold:
         # A session's write left it in remote, and the hold has ended: the turn-off
-        # hands back with the takeover check, whose drain is the first query after
-        # the off check. (On a 2220 in series or parallel, CH1 is the one channel to
+        # hands back with the takeover check after the mode reread.
+        # (On a 2220 in series or parallel, CH1 is the one channel to
         # select, so there is no selection to restore, and with no hold the
         # hand-back's first query comes after SYSTEM:LOCAL.)
         rig.hold = "held"
