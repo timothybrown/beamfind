@@ -1379,6 +1379,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 entry == "voltage.limit.state" and _bit(reply) is None
             ):
                 self._unread_direct_cap(ctx)
+            elif entry in ("voltage.limit", "voltage.limit.state"):
+                # A valid reply from an unknown channel credits none, but it
+                # withdraws each confirmation it contradicts: a disabled cap
+                # contradicts every active one, a value every other value.
+                value, active = _number(reply), _bit(reply)
+                for other in self.layout.channels:
+                    seen = self._readings.get(other)
+                    if not isinstance(seen, _CapReadings):
+                        continue
+                    if entry == "voltage.limit.state":
+                        contradicted = active is False and seen.active is True
+                    else:
+                        contradicted = seen.cap is not None and seen.cap != value
+                    if contradicted:
+                        self._cap_value(ctx, other, None)
             return
         seen = self._readings[name]
         if entry == "voltage.limit":

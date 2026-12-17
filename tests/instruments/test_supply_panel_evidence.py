@@ -233,6 +233,45 @@ async def test_panel_unproven_selection_withdraws_every_channel(
         assert targets(lines, "CH3") == ["5 V"]
 
 
+# EX-35: a valid cap reply with the selection unproven withdraws each
+# confirmation it contradicts, and credits no channel with it.
+
+
+@pytest.mark.parametrize(
+    "command,panel,withdrawn",
+    [
+        # CH2's cap disabled: every active cap is contradicted.
+        (e.STATE, (2, False), {"CH1", "CH2", "CH3"}),
+        # CH2's cap at 3 V: CH1's 3 V agrees; CH2's 2 V and CH3's 5 V don't.
+        (e.VALUE, (3, True), {"CH2", "CH3"}),
+        # Agreeing with every confirmation: nothing is withdrawn.
+        (e.STATE, (2, True), set()),
+    ],
+)
+async def test_unproven_selection_valid_cap_reply(
+    bench, layout, command, panel, withdrawn
+):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, kept = await held_after_takeover(app, sim, client)
+        sim.panel_select("CH2")
+        sim.panel_set_vlimit("CH2", *panel)
+        sim.garble_next("INSTRUMENT:SELECT?")
+        mark = len(sim.sent)
+        result = await direct(client, command)
+        assert not result.is_error, text(result)
+        assert (command, "CH2") in [(m.text, m.channel) for m in sim.sent[mark:]]
+        expected = {e.VALUE: panel[0], e.STATE: int(panel[1])}[command]
+        assert float(result.structured_content["reply"]) == expected
+        lines = await supply_notices(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    expect = {"CH1": ["3 V"], "CH2": ["30 V"], "CH3": ["5 V"]}
+    for name in ["CH1", *others(layout)]:
+        assert targets(lines, name) == (expect[name] if name in withdrawn else [])
+    assert (kept in lines) == ("CH2" not in withdrawn)
+    # No channel is credited with the reply, CH2 (where it came from) included.
+    assert not any(n.startswith("CH2 cap 3.0 V") for n in lines)
+
+
 # B-EX-25: a completed direct set supersedes its setting's warning even when
 # the after-snapshot stops before reading it.
 
