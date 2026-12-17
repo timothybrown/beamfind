@@ -735,3 +735,20 @@ async def test_lease_stop_then_screen(bench):
         data = await screen(r)
         stopped = "Beamfind stopped an unfinished Single at "
         assert [w[: len(stopped)] for w in data["warnings"]][:1] == [stopped], data
+
+
+@pytest.mark.parametrize("scale, wait", [(1, 0.25), (0.1, 0.75)])
+async def test_trigger_reply_time(bench, scale, wait):
+    """The fetch reports the first TRIG the driver saw, the watch's here, so its
+    trigger_wall is its bracket's upper end."""
+    async with bench() as r:
+        r.sim.time_scale = scale
+        await armed(r)
+        r.sim.signals["CH4"] = LINE
+        await poll(r)
+        assert r.sim.running and r.sim.trigger_state == "TRIG"
+        first = r.driver.pending_arm.watch.first_triggered_wall
+        await poll(r, step=wait)
+        d = await tool(r, "scope_fetch")
+        assert d["trigger"] == "triggered" and d["bracket"][1] == first
+        assert d["trigger_wall"] == first

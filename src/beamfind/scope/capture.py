@@ -1656,6 +1656,11 @@ def fetch_new(
             if ctx.transport is not None and not ctx.transport.poisoned:
                 before_stop = _cleanup(driver, ctx, arm.trigger_mode_to_restore, seq)
 
+        # The first trigger the driver saw, the watch's or this fetch's, so it
+        # falls within the bracket (whose upper end is the watch's).
+        seen = [
+            w for w in (watch.first_triggered_wall, seq.trigger_wall) if w is not None
+        ]
         return _publish(
             ctx,
             plan,
@@ -1664,7 +1669,7 @@ def fetch_new(
             waves,
             taken=taken,
             session=arm.session_public_id,
-            trigger_wall=seq.trigger_wall,
+            trigger_wall=min(seen, default=None),
             label=judged.label or "triggered",
             bracket=watch.bracket,
             waited=waited,
