@@ -3962,17 +3962,20 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 if widened:
                     reason = (
                         f"In {self._combine} mode CH1 and CH2 form one output."
-                        " Turning off CH1 alone may leave CH2 on"
                         if self._combine in PAIRED_MODES
                         else "Beamfind couldn't read the combine mode. CH1 and CH2"
-                        " may form one output"
+                        " may form one output."
                     )
                     result = (
                         "turned off the whole unit"
                         if ctx.unit.off_verified
                         else "could not verify the whole unit off"
                     )
-                    ctx.note(f"{reason}, so Beamfind sent OUTPUT OFF and {result}.")
+                    ctx.note(
+                        f"{reason} A per-channel stop of CH1 took a 2230 out of SERIES"
+                        " on the bench. To stop the output, Beamfind sent the master"
+                        f" OUTPUT OFF command and {result}."
+                    )
                 report = SafeReport(
                     unit=self.unit.name, outputs=outputs, details=details, errors=found
                 )

@@ -3022,8 +3022,7 @@ async def test_named_stop_preserves_paired_mode(
 async def test_named_paired_stop_uses_the_master(
     make_rig, unit_config, layout, mode, targets
 ):
-    # The bench hasn't shown that disabling CH1 stops CH2. Start with every
-    # channel live, including the independent CH3 on a 2230.
+    # Start with every channel live, including the independent CH3 on a 2230.
     rig = make_rig(**rig_options(unit_config, layout))
     await rig.initialize()
     panel_on(rig.sim, *layout.channels)
@@ -3049,8 +3048,12 @@ async def test_named_paired_stop_uses_the_master(
         assert channel["live"] == "off" and channel["volts"] == 0
     assert any(
         mode in note
-        and "CH1 and CH2" in note
-        and "OUTPUT OFF" in note
+        and "CH1 and CH2 form one output" in note
+        and "master OUTPUT OFF" in note
+        and "per-channel stop" in note
+        and "out of SERIES" in note
+        and "on the bench" in note
+        and "may leave CH2 on" not in note
         and "turned off the whole unit" in note
         for note in report.notes
     ), report.notes
@@ -3223,6 +3226,8 @@ async def test_bad_mode(make_rig, unit_config, layout, mode, names):
     assert any(
         "couldn't read" in note
         and "mode" in note
+        and "CH1 and CH2 may form one output" in note
+        and "master OUTPUT OFF" in note
         and "turned off the whole unit" in note
         for note in report.notes
     ), report.notes
