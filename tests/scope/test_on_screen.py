@@ -867,3 +867,18 @@ async def test_partial_average_after_stopping_panel_sample_is_refused(bench):
             r, refusal="partial Average: the acquisition count is 1, NUMAVG is 4"
         )
         read_only(r)
+
+
+async def test_late_status_reply_cannot_make_an_unsettled_count_evidence(bench):
+    async with bench() as r:
+        await tool(r, "scope_configure", run=False)
+        r.average()
+        r.sim.press_single()
+        r.clock.sleep(1.55)
+        assert r.sim.record.complete and r.sim.numacq == 0
+        await tool(r, "scope_configure", run=False)
+        r.sim.reply_delay_s["ACQUIRE:NUMACQ"] = 1.1
+        status = await tool(r, "scope_status")
+        assert status["acquisition"]["numacq"] == 0 and r.sim.numacq == 1
+        r.sim.reply_delay_s["ACQUIRE:NUMACQ"] = 0
+        assert stop_warning(r) in (await screen(r))["warnings"]

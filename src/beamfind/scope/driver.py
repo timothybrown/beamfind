@@ -588,7 +588,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self.stopped_single_wall: float | None = None
         self._stop_target: int | None = None
         self._last_count: int | None = None
-        self._count_settled_at = 0.0
+        self._settle_until: float | None = None
         self._stopping: _StopObservation | None = None
         # Channels a restore turned on (True) or may have turned on (False).
         # A restore keeps the record and even a positive count.
@@ -1650,6 +1650,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self.stopped_single_wall = None
         self._stop_target = None
         self._last_count = None
+        self._settle_until = None
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         """Use existing setup and count reads, including configure read-back,
@@ -1664,6 +1665,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
             if match and int(match[2]) in self.capabilities.average_counts:
                 self._stopping.target = 1 if match[1] == "SAM" else int(match[2])
+        if self._settle_until is not None:
+            # A late reply can carry a count sampled just after STOP, before
+            # the reset or the last Average constituent landed. Once a reply
+            # has crossed the settle interval, the *next* query is safe.
+            if ctx.clock() >= self._settle_until:
+                self._settle_until = None
+            return
         if entry_id != "acquire.numacq":
             return
         if not self._restored_channels and not self.stopped_single(ctx.unit.generation):
@@ -1694,12 +1702,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             ):
                 self._restored_channels.clear()
             self._restore_count = count
-        # Just after STOP even a stopped status can show a previous run's
-        # count, or still lack the last constituent of an interrupted Average.
-        if (
-            not self.stopped_single(ctx.unit.generation)
-            or ctx.clock() < self._count_settled_at
-        ):
+        if not self.stopped_single(ctx.unit.generation):
             return
         # An unrelated acquisition could have produced the first reading.
         # It can show a change *between* readings. Only the interrupted
@@ -1747,7 +1750,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             assert before.at is not None
             self.stopped_single_generation = ctx.unit.generation
             self.stopped_single_wall = before.wall
-            self._count_settled_at = before.at + COUNT_SETTLE_S
+            self._settle_until = before.at + COUNT_SETTLE_S
             self._last_count = count
             self._stop_target = before.target
 
