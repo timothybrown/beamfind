@@ -242,6 +242,27 @@ async def test_interrupted_direct_write(bench, monkeypatch):
     assert [any(e.EXCESS in n for n in view) for view in views] == [False, False]
 
 
+async def test_interrupted_direct_voltage_write(bench, monkeypatch):
+    excess = "CH1's setpoint, 6 V, is above its limit, 5 V"
+    async with bench(audit=True) as (_, sim, _, client):
+        # The cap installed at 5 V would hold the setpoint down.
+        sim.panel_set_vlimit(CH, 30, False)
+        sim.panel_set(CH, volts=6)
+        assert sim.channels[CH].volts == 6
+        assert any(n.startswith(excess) for n in await e.status(client))
+        garble_after(sim, monkeypatch, "VOLTAGE 4")
+        result = await client.call_tool(
+            "command_set", {"unit": "supply", "command": "VOLTAGE 4"}
+        )
+        assert not result.is_error, text(result)
+        assert result.structured_content["after"] is None
+        assert sim.channels[CH].volts == 4
+        monkeypatch.undo()
+        views = await views_after_reconnect(client, sim)
+        assert not any(excess in n for n in await e.status(client))
+    assert [any(excess in n for n in view) for view in views] == [False, False]
+
+
 # Controls (B-d, B-e, B-g): no superseding write keeps the last known warning.
 
 
