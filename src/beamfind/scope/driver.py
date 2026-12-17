@@ -485,6 +485,7 @@ _CLASS_LAYER = (
     "poll_acquisition_counter",
     "begin_write",
     "before_write",
+    "_observe_stop",
     "_prepare_write",
     "arm_permit",
     "setups",
@@ -510,10 +511,12 @@ def unchanged(ctx: SequenceContext) -> str:
 
 @dataclass
 class _StopObservation:
-    """Live state immediately before a STOP or a restore that includes one."""
+    """Live state immediately before a STOP or a restore that includes one, and
+    whether it has been read (``read``)."""
 
     running: bool | None = None
     stop_after: StopAfter | None = None
+    read: bool = False
 
 
 @equipment_class
@@ -829,23 +832,34 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         save stored whose folder couldn't be synced refuses it too, naming the
         record; the next write in the lease syncs that record again instead of
         keeping another."""
-        self._prepare_write(ctx)
-        if self._stopping is not None:
-            # SET? and keeping the setup can take seconds. Read the live
-            # state last, even when the STOP is part of a setup restore.
-            self._stopping.stop_after = self.stop_after(ctx)
-            self._stopping.running = self.running(ctx)
-            if self.services.taken_back(self.unit.name):
-                raise self._taken_back(ctx)
-            if not ctx.cleaning:
-                ctx.check_cancelled()
+        saved = self._prepare_write(ctx)
+        if self._stopping is not None and (saved or not self._stopping.read):
+            # SET? and keeping the setup can take seconds. Read the live state
+            # after them. A restore reads it before its busy marker
+            # (_send_stop), and again here only if a save came in between.
+            self._observe_stop(ctx, self._stopping)
         # A direct command, a tool or a clean-up can change what bench_status
         # shows. Drop the old readings before the send, even if it later times out.
         ctx.unit.snapshot = None
         ctx.unit.snapshot_at = None
 
-    def _prepare_write(self, ctx: SequenceContext, text: str | None = None) -> None:
-        """Keep the pre-change setup once per lease."""
+    def _observe_stop(
+        self, ctx: SequenceContext, observation: _StopObservation
+    ) -> None:
+        """Read the live state into ``observation`` just before a STOP, or a
+        restore that includes one, and refuse it on a unit taken back or a call
+        cancelled meanwhile but a clean-up's. A garbled reply reads None; a
+        timeout or ambiguous I/O raises before anything is sent."""
+        observation.stop_after = self.stop_after(ctx)
+        observation.running = self.running(ctx)
+        observation.read = True
+        if self.services.taken_back(self.unit.name):
+            raise self._taken_back(ctx)
+        if not ctx.cleaning:
+            ctx.check_cancelled()
+
+    def _prepare_write(self, ctx: SequenceContext, text: str | None = None) -> bool:
+        """Keep the pre-change setup once per lease; whether it kept one now."""
         unit = self.unit.name
         # No write the caller asked for once the call is known cancelled, ahead
         # of every shortcut: in a lease already kept for, between two settings,
@@ -871,9 +885,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not ctx.cleaning:
             ctx.check_cancelled()
         if session is None or kept == epoch:
-            return
+            return False
         if self._arm_permit == "cleanup" or not self.supports("setup_text"):
-            return
+            return False
         record = self._confirm_uncertain(ctx, epoch)
         if record is None:
             try:
@@ -895,6 +909,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # SET? took seconds: a caller gone meanwhile gets no write.
         if not ctx.cleaning:
             ctx.check_cancelled()
+        return True
 
     def _confirm_uncertain(
         self, ctx: SequenceContext, epoch: int
@@ -1356,6 +1371,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             if setup is None:
                 self.stop(ctx)
             else:
+                # Before setup_send's check of the time left and its busy marker,
+                # which must cover the identity read after the write whole.
+                self._observe_stop(ctx, observation)
                 self.setup_send(ctx, setup)
         finally:
             self._stopping = None
