@@ -3364,6 +3364,8 @@ async def test_second_stop_after_menu_refused_master_off(
     assert rig.sim.live() == set(layout.channels)
     assert all(state != "off" for state in refused.outputs.values())
     assert not rig.state.off_verified
+    # The refused stop says that bench_safe still turns the outputs off.
+    assert any("bench_safe" in n for n in refused.notes), refused.notes
 
     mark = len(rig.sim.received)
     report = await (
