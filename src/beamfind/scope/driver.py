@@ -17,8 +17,7 @@ implements the hooks.
   ``SequenceContext`` first. The required ones are abstract. Each optional one is
   paired with a capability flag (``supports``) and by default raises
   ``Unsupported``: the class checks the flag and never calls an absent hook, and a
-  flag that says a hook is there needs the family's own (``screen_image`` stays
-  staged for its task).
+  flag that says a hook is there needs the family's own.
 - **Read-backs never guess.** A hook returns None (or ``"unknown"``) for a reply in
   none of the family's known forms: "not read". Where a wait loop reads the run
   state, the trigger state or the acquisition counter (``poll_running``,
@@ -83,8 +82,8 @@ implements the hooks.
   I/O; ``<unit>_status`` shows it (``ArmView``), and why it is lost, if it is.
 - **The class's own methods** (``attach``, ``supports``, the polls,
   ``before_write``, the sequence wrapper, status, configure, capture, the arm and
-  fetch, and the setup tools) are the class's policy: a family doesn't override
-  them.
+  fetch, the screenshot and the setup tools) are the class's policy: a family
+  doesn't override them.
 """
 
 import dataclasses
@@ -457,8 +456,7 @@ _OPTIONAL: dict[str, tuple[str, Callable[[ScopeCapabilities], bool]]] = {
     "screen_image": ("supports_screenshots", lambda c: c.supports_screenshots),
 }
 # The optional hooks a family whose flag says so must implement, with why where
-# it isn't plain. (screen_image stays staged: a family may set its flag before its
-# later task implements it.)
+# it isn't plain.
 _NEEDED: dict[str, str] = {
     "read_errors": "",
     "panel_release": "",
@@ -469,6 +467,7 @@ _NEEDED: dict[str, str] = {
     "setup_text": "",
     "learn_check": "",
     "setup_send": "",
+    "screen_image": "",
 }
 # Each hook, with the parameters after self its signature must take: positional,
 # then keyword.
@@ -538,6 +537,7 @@ _CLASS_LAYER = (
     "capture",
     "arm",
     "fetch",
+    "screenshot",
     "_channels_check",
     "_prune",
     "setup_snapshot",
@@ -2291,6 +2291,48 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 f"couldn't prune saved captures ({error})", unit=self.unit.name
             ) from error
 
+    @tool(name="screenshot", title="Read the scope's screen", effect=Effect.CONFIGURE)
+    async def screenshot(
+        self, call: CallContext, args: ScreenshotArgs
+    ) -> ScreenshotOut:
+        """Return the screen as a PNG, even while armed. Read the run and trigger
+        states just before taking it. The trigger state can be stale and means
+        nothing while stopped. Temporarily select PNG and turn off the ink saver
+        if needed. put_back lists each verified change as [original, temporary].
+        The image isn't saved."""
+        if not self.supports("screen_image"):
+            raise ToolError(self._absent("screen_image"), unit=self.unit.name)
+
+        def take(ctx: SequenceContext) -> ScreenshotOut:
+            running = self.poll_running(ctx)
+            trigger = self.poll_trigger_state(ctx)
+            taken = self.services.wall()
+            with ctx.report_writes_on_error():
+                image = self.screen_image(ctx)
+                if not image.put_back_ok:
+                    raise ToolError(
+                        "couldn't confirm the original image settings were restored",
+                        unit=self.unit.name,
+                    )
+            result = ScreenshotOut(
+                taken_wall=taken,
+                running=running,
+                trigger_state=trigger,
+                bytes=len(image.png),
+                put_back=image.changed,
+            )
+            result.attach_image(image.png, "image/png")
+            return result
+
+        return await self.sequence_call(
+            call,
+            take,
+            label="screenshot",
+            deadline_s=SETUP_SEQUENCE_S,
+            writes=True,
+            arm_permit="screenshot",
+        )
+
     # Setup tools
 
     @tool(
@@ -2717,6 +2759,20 @@ class ScopeStatus(ToolResult):
             for name in ("source", "slope", "level_v"):
                 del fields[name]
         return fields
+
+
+class ScreenshotArgs(ToolInput):
+    pass
+
+
+class ScreenshotOut(ToolResult):
+    """The screen, with each setting put back as (original, temporary)."""
+
+    taken_wall: float
+    running: bool
+    trigger_state: TriggerState
+    bytes: int
+    put_back: dict[str, tuple[str, str]]
 
 
 class SetupSnapshotArgs(ToolInput):

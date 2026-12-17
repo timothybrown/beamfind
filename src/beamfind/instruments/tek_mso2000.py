@@ -90,6 +90,7 @@ from beamfind.scope.driver import (
     unchanged,
 )
 from beamfind.scope.types import (
+    PNG_SIGNATURE,
     AcquisitionChange,
     AcquisitionSettings,
     Bounds,
@@ -98,6 +99,7 @@ from beamfind.scope.types import (
     LearnCheck,
     OffsetBasis,
     RawWaveform,
+    ScreenImage,
     Timebase,
     TimebaseChange,
     TriggerChange,
@@ -1569,6 +1571,51 @@ class TekMSO2000Family(ScopeDriver):
             ctx.query("common.idn", deadline_s=RESTORE_IDENTITY_S)
         with ctx.framing():
             ctx.send("header", {"state": "OFF"})
+
+    def screen_image(self, ctx: SequenceContext) -> ScreenImage:
+        """Select PNG with the screen's dark background (Prog 2-236, 2-165).
+        HARDCopy START (Prog 2-164) answered a bare PNG plus LF in 1–1.7 s
+        on the bench. The catalog allows 10 s and request removes the LF."""
+
+        def settings() -> tuple[str, str]:
+            try:
+                fmt = _upper(ctx.query("image.format"))
+                if fmt not in ("PNG", "BMP", "TIF", "TIFF"):
+                    ctx.poison(f"couldn't read the image format ({fmt!r})")
+                ink = ctx.query("image.inksaver").strip(_REPLY_SPACE)
+                if ink not in ("0", "1"):
+                    ctx.poison(f"couldn't read the ink saver ({ink!r})")
+                return ("TIF" if fmt == "TIFF" else fmt), ink
+            except ContractViolation as error:
+                ctx.poison(str(error))
+
+        fmt, ink = settings()
+        changed = {}
+        try:
+            if fmt != "PNG":
+                ctx.send("image.format", {"format": "PNG"})
+                changed["format"] = (fmt, "PNG")
+            if ink != "0":
+                ctx.send("image.inksaver", {"state": "OFF"})
+                changed["inksaver"] = (ink, "0")
+            if changed and settings() != ("PNG", "0"):
+                raise ToolError(
+                    "couldn't confirm PNG with the ink saver off", unit=self.unit.name
+                )
+            try:
+                png = ctx.request("image.capture", {"value": "START"})
+            except ContractViolation as error:
+                ctx.poison(str(error))
+            if not png.startswith(PNG_SIGNATURE):
+                ctx.poison("the screen reply has no PNG signature")
+        finally:
+            with ctx.cleanup():
+                if "format" in changed:
+                    ctx.send("image.format", {"format": fmt})
+                if "inksaver" in changed:
+                    ctx.send("image.inksaver", {"state": "ON"})
+                put_back_ok = settings() == (fmt, ink)
+        return ScreenImage(png, changed, put_back_ok)
 
     # Direct commands
 

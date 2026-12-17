@@ -562,11 +562,12 @@ def test_absent_counter_requires_trigger_status_done_check():
         "setup_text",
         "learn_check",
         "setup_send",
+        "screen_image",
     ],
 )
 def test_a_capability_flag_needs_its_hook(hook):
     """A flag that says a hook is there needs the family's own, not the class's
-    stub that raises Unsupported. (The screen flag stays staged for its task.)"""
+    stub that raises Unsupported."""
     stub = type("Stub", (MiniScope,), {hook: vars(ScopeDriver)[hook]})
     with pytest.raises(TypeError, match=hook):
         check_driver(stub)
@@ -661,6 +662,7 @@ def test_scope_hooks_are_plain_sync_methods_with_their_signatures(hook, body):
         "snapshot",
         "status",
         "configure",
+        "screenshot",
         "setup_snapshot",
         "setup_list",
     ],
