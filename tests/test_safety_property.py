@@ -3267,11 +3267,23 @@ class Bench(RuleBasedStateMachine):
             limits[other] = data.draw(st.one_of(lowers[other]), label=other)
         return limits
 
+    def _frozen_targets(self) -> list[str]:
+        """Off channels that configure can set independently in this mode."""
+        off = set(self.sim.channels) - self._live_now()
+        if self.sim.combine in ("SERIES", "PARALLEL"):
+            off -= {"CH1", "CH2"}
+        elif self.sim.combine != "NONE":
+            return []
+        return sorted(off)
+
     def _a_frozen_setting(self) -> st.SearchStrategy[dict]:
-        """A configure that would send a setting now: one channel the layout has,
-        its volts inside its limits and cap (``_most``)."""
-        off = sorted(set(self.sim.channels) - self._live_now())
-        assert off and self.sim.combine == "NONE"
+        """A configure that would send a voltage setting without the freeze."""
+        off = self._frozen_targets()
+        if not off:
+            # A paired 2220 has no independent channel. Leave the mode
+            # before setting CH1 to a value within any restored cap.
+            assert self.sim.combine != "NONE" and not self.sim.master
+            return st.just({"combine": "off", "channels": {"CH1": {"volts": 0}}})
         return st.sampled_from(off).flatmap(
             lambda name: st.integers(0, _most(self, name)[0]).map(
                 lambda mv: {"channels": {name: {"volts": mv / 1000}}}
@@ -3589,7 +3601,7 @@ class Bench(RuleBasedStateMachine):
         for name, strategy in drawn:
             aimed = strategy is None
             if aimed:
-                if self._live_now() == set(self.LAYOUT.channels):
+                if not self._frozen_targets() and self.sim.master:
                     self.bench_safe()
                     self._end_step()
                 strategy = self._a_frozen_setting()
