@@ -213,9 +213,11 @@ def _preempt(b, monkeypatch, blocked):
             {"limits": {"CH1": {"volts": 3}}},
         )
 
-    result, stop = b.portal.call(
-        with_a_turn_off_waiting, b.app, b.a.info, "bench_safe", lower
-    )
+    from functools import partial
+
+    # The blocked case refuses bench_safe on purpose: it can't turn all off.
+    waiting = partial(with_a_turn_off_waiting, check=not blocked)
+    result, stop = b.portal.call(waiting, b.app, b.a.info, "bench_safe", lower)
     assert not result.is_error and not stop.is_error
     b._record("bench_safe", {}, stop)
     assert ("CH2" in b._live_now()) == blocked

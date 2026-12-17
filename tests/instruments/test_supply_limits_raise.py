@@ -629,10 +629,12 @@ async def test_raise_cap_readback_garbled_is_unknown(bench, capped, change):
 # A waiting turn-off goes before optional cap work (fix round 1, Sol's Important 1)
 
 
-async def with_a_turn_off_waiting(app, session, stop_tool, write):
+async def with_a_turn_off_waiting(app, session, stop_tool, write, *, check=True):
     """Run ``write()`` (a limits tool on the supply), hold its sequence just after
     the bench file is written until ``stop_tool``'s item is queued behind it, and
-    return both results: ``write``'s, then the turn-off's."""
+    return both results: ``write``'s, then the turn-off's. Unless ``check`` is
+    false (a caller that refuses the turn-off on purpose), check that it
+    turned the outputs off."""
     loop = asyncio.get_running_loop()
     written, queued = asyncio.Event(), threading.Event()
     commit, queue = app.commit_bench, app.workers["supply"]._queue
@@ -659,8 +661,9 @@ async def with_a_turn_off_waiting(app, session, stop_tool, write):
             start = len(sim.received)
             stopped = await stopper.call_tool(stop_tool, {})
             done = await writing
-            check_stop(sim, stopped, stop_tool)
-            assert "OUTPUT OFF" in sim.received[start:]
+            if check:
+                check_stop(sim, stopped, stop_tool)
+                assert "OUTPUT OFF" in sim.received[start:]
     finally:
         app.commit_bench, queue.put = commit, put
     return done, stopped
