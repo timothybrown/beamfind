@@ -18,8 +18,10 @@ import difflib
 import math
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
+from beamfind.catalog.index import load_index
 from beamfind.catalog.model import (
     RAW_ARGUMENT,
     WIRE_INFIX,
@@ -32,6 +34,7 @@ from beamfind.catalog.model import (
     pattern_nodes,
     short_form,
 )
+from beamfind.config import ConfigError
 
 Kind = Literal["set", "query"]
 
@@ -114,9 +117,16 @@ def parse(catalog: Catalog, text: str) -> ParsedCommand:
         if infixes is not None:
             matches.append((entry, infixes))
     if not matches:
-        raise CommandRefused(
-            f"not recognized: {_shown(typed)}", _closest(catalog, header)
+        reason = f"not catalogued yet: {_shown(typed)}"
+        # Some indexes have both a numbered heading and one for all numbers.
+        pages = dict.fromkeys(
+            f"p. {page}"
+            for spelling, page in _INDEX_PAGES.get(catalog.model, ())
+            if spelling.fullmatch(header)
         )
+        if pages:
+            reason += f" ({', '.join(pages)})"
+        raise CommandRefused(reason, _closest(catalog, header))
     reasons = [_refused_reason(entry, kind) for entry, _ in matches]
     if all(reason is not None for reason in reasons):
         raise CommandRefused(
@@ -264,6 +274,51 @@ def _refused_reason(entry: Entry, kind: Kind) -> str | None:
     if form is None:
         return f"{entry.pattern} has no {kind} form"
     return form.refused
+
+
+def _index_spelling(header: str) -> re.Pattern[str]:
+    """For page references only. Index headings can include alternatives and
+    optional digits outside the catalog grammar. Lower-case suffixes are optional
+    as a whole, as in POSition."""
+    notation = {
+        "<x>": r"[0-9]+",
+        "<function>": r"[A-Z][A-Z0-9_]*",
+        "[": "(?:",
+        "]": ")?",
+        "{": "(?:",
+        "}": ")",
+        "(": "(?:",
+        ")": ")",
+        "|": "|",
+    }
+    parts = []
+    heading = header.removesuffix("?")
+    for token in re.findall(r"<x>|<function>|[a-z]+|.", heading):
+        if token.isalpha() and token.islower():
+            parts.append(f"(?:{token})?")
+        else:
+            parts.append(notation.get(token, re.escape(token)))
+    # Also recognize a heading pasted verbatim from command_search.
+    return re.compile(
+        re.escape(heading) + "|" + "".join(parts), re.ASCII | re.IGNORECASE
+    )
+
+
+def _index_pages() -> dict[str, list[tuple[re.Pattern[str], str]]]:
+    """Read the release's indexes once, keeping disk reads out of tool calls.
+    A missing or unreadable index can only cost the refusal its page."""
+    pages = {}
+    for path in (Path(__file__).resolve().parents[3] / "catalogs").glob("*.index.json"):
+        try:
+            pages[path.name.removesuffix(".index.json")] = [
+                (_index_spelling(e.header), e.page) for e in load_index(path)
+            ]
+        except ConfigError, re.PatternError:
+            continue
+    return pages
+
+
+_INDEX_PAGES = _index_pages()
 
 
 def _closest(catalog: Catalog, header: str) -> list[str]:

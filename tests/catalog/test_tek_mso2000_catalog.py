@@ -558,7 +558,7 @@ def test_permanent_refusals_have_reasons(cat, header):
     for text in (word, word + "?", word + " ALL"):
         reason = refused(cat, text).reason
         assert entry.refused in reason, text
-        assert not reason.startswith("not recognized"), text
+        assert not reason.startswith(("not recognized", "not catalogued yet")), text
 
 
 @pytest.mark.parametrize("text", ["LOCK ALL", "LOC NON", "lock none"])
@@ -577,8 +577,7 @@ def test_self_test_is_refused_and_not_passive(cat):
 
 
 def test_headers_not_in_the_catalog_are_refused(cat):
-    """Every other command is refused as not catalogued yet (design 10);
-    command_search gives its page from the index."""
+    """The refusal itself gives the uncatalogued header's index page (design 10)."""
     catalogued = {entry.header for entry in cat.entries}
     simple = re.compile(r"\*?[A-Za-z]+(<x>)?(:[A-Za-z]+(<x>)?)*\??")
     checked = 0
@@ -588,9 +587,28 @@ def test_headers_not_in_the_catalog_are_refused(cat):
         word = indexed.header.removesuffix("?").replace("<x>", "1")
         for text in (word, word + "?"):
             reason = refused(cat, text).reason
-            assert reason.startswith("not recognized"), (indexed.header, reason)
+            assert reason.startswith("not catalogued yet"), (indexed.header, reason)
+            assert f"p. {indexed.page}" in reason, (indexed.header, reason)
         checked += 1
     assert checked > 400
+
+
+@pytest.mark.parametrize(
+    "text,page",
+    [
+        (":ch2:pos?", "2-102"),
+        ("CH<x>:POSition", "2-102"),
+        ("DIAG:SEL:TEST?", "2-138"),
+        ("MATH1:DEF?", "2-179"),
+        ("MEASU:IMM:SOU1?", "2-189"),
+        ("TRIG:A:RISEF:SOU?", "2-340"),
+        ("WFMO:BIT_NR?", "2-364"),
+    ],
+)
+def test_index_page_for_uncatalogued_spellings(cat, text, page):
+    reason = refused(cat, text).reason
+    assert reason.startswith("not catalogued yet")
+    assert f"p. {page}" in reason
 
 
 # The bench's records

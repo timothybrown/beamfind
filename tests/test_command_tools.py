@@ -29,6 +29,7 @@ from conftest import (
     make_unit_config,
 )
 from mcp import Client
+from scope.bench import scope_bench  # noqa: F401 - bench fixture
 from test_server import (
     INTERNAL,
     new_session,
@@ -725,7 +726,7 @@ async def test_a_commands_own_text_is_never_renamed(app):
     typed."""
     for command, words in (
         ("VOLT <unit>", "volts: '<unit>' isn't a plain decimal number"),
-        ("<unit>_set_live", "not recognized: <unit>_set_live"),
+        ("<unit>_set_live", "not catalogued yet: <unit>_set_live"),
     ):
         result = await call(app, "command_set", query("supply", command))
         assert result.is_error, command
@@ -1136,7 +1137,7 @@ async def test_parse_errors_are_clear_tool_errors(app):
     mark = len(sim.received)
     for command, reason in (
         ("VOLT 5;CURR 1", "one command per call"),
-        ("VOLTT 5", "not recognized"),
+        ("VOLTT 5", "not catalogued yet"),
         ("VOLT 5kV", "isn't a plain decimal number"),
         ("VOLT MAX", "isn't a plain decimal number"),
         ("VOLT 1e1", "isn't a plain decimal number"),
@@ -1144,7 +1145,7 @@ async def test_parse_errors_are_clear_tool_errors(app):
         ("APPL CH1,5", "takes 3 arguments"),
         ("VOLT 5\r\nOUTP ON", "printable ASCII"),
         ("", "empty"),
-        ("INST:COMB?", "not recognized"),  # the short form that once wedged it
+        ("INST:COMB?", "not catalogued yet"),  # the short form that once wedged it
     ):
         for name in ("command_set", "command_query"):
             result = await call(app, name, query("supply", command))
@@ -1152,9 +1153,29 @@ async def test_parse_errors_are_clear_tool_errors(app):
             assert reason in text(result), (name, command, text(result))
             assert INTERNAL not in text(result), (name, command)
     not_found = await call(app, "command_set", query("supply", "VOLTT 5"))
+    assert "not catalogued yet: VOLTT" in text(not_found)
+    assert "p. " not in text(not_found)
     assert "command_search" in text(not_found)
     assert "[SOURce:]VOLTage" in text(not_found)  # a closest match
+    # The index prints APPly (p. 2-25). The catalog follows the bench's APPLy.
+    indexed = await call(app, "command_set", query("supply", "APP CH1,1,0.1"))
+    assert indexed.is_error
+    assert "not catalogued yet: APP (p. 2-25)" in text(indexed)
     assert sim.received[mark:] == []
+
+
+async def test_direct_scope_refusals_give_the_index_page(bench):
+    async with bench() as (client, _, tap, *_):
+        mark = len(tap.received)
+        for tool, command, page in (
+            ("command_query", "MEASU:IMM:VAL?", "2-194"),
+            ("command_set", "CH1:POS 1", "2-102"),
+        ):
+            result = await client.call_tool(tool, query("scope", command))
+            assert result.is_error
+            assert "not catalogued yet" in text(result)
+            assert f"p. {page}" in text(result)
+        assert tap.received[mark:] == []
 
 
 async def test_a_command_text_is_never_echoed_raw(app):

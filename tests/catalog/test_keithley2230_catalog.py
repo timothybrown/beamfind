@@ -468,7 +468,7 @@ def test_live_policy(cat, text, live, refused_naming):
     ],
 )
 def test_refused(cat, text, reason):
-    # The catalog's policy text, never "not recognized" or "ambiguous".
+    # The catalog's policy text, never "not catalogued yet" or "ambiguous".
     assert refused(cat, text).reason == reason
 
 
@@ -555,7 +555,7 @@ def test_apply(cat):
     # The second syntax line, a channel alone, isn't described (p. 2-25).
     assert "3 arguments" in refused(cat, "APPL CH1").reason
     # The manual's own capitals would make APP the short form; APPL is what worked.
-    assert refused(cat, "APP CH1,1,0.1").reason.startswith("not recognized")
+    assert refused(cat, "APP CH1,1,0.1").reason.startswith("not catalogued yet")
 
 
 def test_operation_instrument_enable(cat):

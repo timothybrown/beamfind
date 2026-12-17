@@ -77,7 +77,7 @@ def test_short_long_and_optional_forms(cat):
     ["VOLTA 5", "SOUR:VOLT:LEVE 5", "VOLT:AMPLI 5", "VOLT1 5", "::VOLT 5", "VOLT: 5"],
 )
 def test_nothing_between_short_and_long_forms(cat, text):
-    assert "not recognized" in refused(cat, text).reason
+    assert "not catalogued yet" in refused(cat, text).reason
 
 
 def test_inst_comb_is_not_a_valid_short_form(cat):
@@ -121,7 +121,7 @@ def test_wrong_number_of_arguments(cat, text, reason):
         ("   ", "empty"),
         (":", "empty"),
         ("  :  ", "empty"),
-        ("?", "not recognized"),
+        ("?", "not catalogued yet"),
     ],
 )
 def test_empty_refused(cat, text, reason):
@@ -363,7 +363,7 @@ def test_common_command(text):
 
 @pytest.mark.parametrize("text", ["*ID?", "*IDNX?", "*IDN:X?", "IDN?", "**IDN?"])
 def test_common_command_refused(text):
-    assert "not recognized" in refused(Catalog.model_validate(KINDS), text).reason
+    assert "not catalogued yet" in refused(Catalog.model_validate(KINDS), text).reason
     assert "no set form" in refused(Catalog.model_validate(KINDS), "*IDN").reason
 
 
@@ -430,9 +430,9 @@ def test_infix(cat):
     [
         ("STAT:OPER:INST:ISUM4:COND?", "<x> is 4; use 1 to 3"),
         ("STAT:OPER:INST:ISUM0:COND?", "<x> is 0; use 1 to 3"),
-        ("STAT:OPER:INST:ISUM:COND?", "not recognized"),
-        ("STAT:OPER:INST:ISUMM2:COND?", "not recognized"),
-        ("STAT:OPER:INST:ISUM" + "9" * 5000 + ":COND?", "not recognized"),
+        ("STAT:OPER:INST:ISUM:COND?", "not catalogued yet"),
+        ("STAT:OPER:INST:ISUMM2:COND?", "not catalogued yet"),
+        ("STAT:OPER:INST:ISUM" + "9" * 5000 + ":COND?", "not catalogued yet"),
     ],
 )
 def test_infix_refused(cat, text, reason):
