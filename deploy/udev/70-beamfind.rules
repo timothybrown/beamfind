@@ -16,8 +16,9 @@
 # events only, so they apply when a scope is plugged in or the machine boots, not
 # on a plain udevadm trigger (which sends "change").
 #
-# Install it as /etc/udev/rules.d/70-beamfind.rules, then reload the rules
-# (udevadm control --reload, then udevadm trigger) or replug the instruments.
+# Install as /etc/udev/rules.d/70-beamfind.rules, then reboot or reload the
+# rules with udevadm control --reload. After a reload, udevadm trigger updates
+# the device nodes. To apply the authorized file permissions, replug the scope.
 # The group testgear must exist (groupadd --system testgear), and the user the
 # service runs as must be in it (usermod -aG testgear <user>). The service runs
 # under that user's systemd manager, which only gets a new group when it restarts:

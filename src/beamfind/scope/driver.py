@@ -1663,10 +1663,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @tool(name="status", title="Scope status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
         """Read the scope's channels, timebase, trigger and acquisition without
-        changing settings or interrupting a pending arm. Null means unread or
-        inapplicable. An unread trigger state is "unknown". See notices for what
-        the trigger reply can establish. Includes fixed outputs,
-        the last capture ID and the live lease's automatic pre-change setup ID."""
+        changing settings or interrupting a pending arm. The trigger fields
+        source, slope and level_v are omitted unless the trigger type reads as edge.
+        A null reading is unavailable or inapplicable. An unread trigger state
+        is "unknown". See notices for what the trigger reply can establish.
+        Includes fixed outputs, the last capture ID and the live lease's
+        automatic pre-change setup ID."""
         result = await self.sequence_call(
             call,
             self._status,

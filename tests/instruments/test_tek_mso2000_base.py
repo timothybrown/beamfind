@@ -410,8 +410,10 @@ async def test_a_panel_that_stays_locked_is_tried_once_a_call(tmp_path):
             running = await r.run(r.driver.running, writes=False)
             assert running is False
             assert r.received.count("UNLock ALL") == tries
-        with pytest.raises(Refused, match="on_connect"):
+        with pytest.raises(Refused, match="on_connect") as refused:
             await r.call("run")
+        assert "bench_safe" not in refused.value.reason
+        assert "outputs" not in refused.value.reason
         assert r.received.count("UNLock ALL") == 5
         assert "ACQuire:STATE RUN" not in r.received
         # The oracle sees the panel left locked (so rule_8 isn't vacuous).

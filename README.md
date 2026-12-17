@@ -402,7 +402,9 @@ beamfind restart
 
 `install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, every output confirmed off and no call running. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output keeps the bench busy. An instrument that's switched off or unplugged is never idle, so `restart` then needs `--force`; check the bench first.
 
-If your installed udev rule has no `05e6:2220` line, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). Then reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger`, to apply it.
+If your installed udev rule lacks the `05e6:2220` line, the Tek scope product IDs (vendor `0699`, including `03a4` for the MSO2024B) or their `authorized` rules, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). The user installer `sh deploy/install.sh` leaves the system rule alone.
+
+Reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger` to update the device nodes, then replug the scope. A plain trigger sends a `change` event. The scope's `authorized` permissions need an `add` event.
 
 ### What lives where on the lab machine
 
@@ -534,6 +536,8 @@ For a steady signal, start it and confirm it's running before calling `scope_cap
 | `scope_screenshot` | CONFIGURE | Return the screen as a PNG, restoring any image settings it changed |
 
 For a transient, call `scope_arm` first, then cause the event, then call `scope_fetch`. Beamfind refuses a record if it saw the trigger before the stimulus. With no trigger, a new capture or fetch fails by default. Request `if_no_trigger="force"` to allow a forced trigger, labelled `forced`. To inspect an existing trace, use `scope_capture(channels=["CH1"], record="on_screen")` with the scope stopped and CH1 already enabled. That record is labelled `reused`.
+
+Beamfind assumes `volts_per_div` and `offset_v` refer to the probe tip and divides both by `probe_ratio` (10 for a 10× probe) to check the scope input (Tektronix programmer manual, p. 2-105). Even after applying a new ratio or scale, `scope_configure` refuses a vertical offset if it can't read either setting or if the requested or rounded offset exceeds the input limit of ±1 V at 2–200 mV/div or ±25 V above 200 mV/div through 5 V/div (pp. 2-102, 2-109).
 
 The panel stays live. The fixed PROBE COMP signal stays on even after `bench_safe` (Tektronix user manual 077-0724-00, p. 38). Beamfind saves the setup before the first change in a lease and restores it only on request.
 

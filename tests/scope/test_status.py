@@ -12,6 +12,14 @@ from beamfind.instruments.tek_mso2000 import PROBE_COMP
 pytestmark = pytest.mark.anyio
 
 
+async def test_status_describes_when_edge_fields_are_absent(bench):
+    async with bench() as (client, *_):
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        description = " ".join(tools["scope_status"].description.split())
+        assert "source, slope and level_v" in description
+        assert "omitted unless the trigger type reads as edge" in description
+
+
 async def test_status_reads_every_section(bench):
     async with bench() as (client, sim, _tap, app, _clock):
         spec = app.registry.get("scope_status")
