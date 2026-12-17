@@ -20,6 +20,11 @@ if TYPE_CHECKING:
     from beamfind.workers import SequenceContext
 
 POLL_S = 0.1
+# A trigger at a READY's read, or the timeout after it, is seen only by a state
+# read after it: the wait's last read goes out this soon after. A line trigger
+# comes within a mains cycle (20 ms at 50 Hz), so one present as the fill ends
+# is seen; a fill that ended between polls admits no trigger a poll later.
+SHOWN_READ_S = 0.025
 STALE_DISPLAY_S = 1.4
 # The readiness rule's settle time (Design 5.2): the display is past its stale
 # interval (ARMED first at 1.249 to 1.416 s after a RUN, bench 2026-12-13).
@@ -174,9 +179,10 @@ class CaptureSequence:
     # When the latest trigger state read went out, and what it showed.
     state_at: float | None = None
     state: str | None = None
-    # The worker clock at the first read of the READY that counted: the fill was
-    # shown done from then.
+    # The worker clock from which this Single's READY showed the fill done: a
+    # fresh READY's first read, or a held READY's (``ready_held``) count.
     ready_shown_at: float | None = None
+    ready_held: bool = False
     # The worker clock at the first READY read once the display had settled
     # and the fill could be done. This Single's fill was done by then, though
     # without a visible change READY doesn't count for some time yet.
@@ -344,7 +350,11 @@ class CaptureSequence:
         ):
             self.ready_wall = self.driver.services.wall()
             self.ready_at = now
-            self.ready_shown_at = self._ready_since
+            # The READY shown for this Single: a fresh one from its first
+            # read. A held one can be the previous acquisition's until it
+            # counts (bench 2026-12-13), so from then.
+            self.ready_held = not self.fresh
+            self.ready_shown_at = now if self.ready_held else self._ready_since
         if (
             self.possible_trigger
             and self.triggered_at is None
@@ -510,9 +520,11 @@ class _Plan:
         the display caught up within the margin.
 
         The timeout counts after the fill as the scope shows it, however slow: a
-        poll after the timeout from ``shown_at``, the first read of the READY that
-        counted, if later, so a trigger within the timeout after that READY is
-        seen. A fill shown done that early keeps the deadline above. Until a READY
+        read just after the timeout from ``shown_at`` (``SHOWN_READ_S``), if later,
+        so a trigger within the timeout after that READY is seen. ``shown_at`` is
+        this Single's READY: a fresh one's first read, or a held one's when it
+        counted. A fill shown done before the deadline above keeps it, so a fast
+        fill accepts no later trigger than before. Until a READY
         counts, ARMED read at ``armed_at``, at or after the margin and the timeout,
         shows the fill still going on, so the wait goes on for its READY. Whatever
         this allows, the wait ends by ``end``, which the budget admits."""
@@ -526,7 +538,7 @@ class _Plan:
                 FILL_MARGIN_S + self.timeout_s + max(started + fills, ready_at),
             )
         if shown_at is not None:
-            return max(deadline, min(shown_at + self.timeout_s + POLL_S, end))
+            return max(deadline, min(shown_at + self.timeout_s + SHOWN_READ_S, end))
         if armed_at is not None and armed_at >= latest:
             return end
         return deadline
@@ -750,8 +762,11 @@ def _wait(
             if seq.state == "armed" and seq.reset_seen and seq.triggered_at is None
             else None
         )
+        # A force's record must fit in the time admitted, so a held READY,
+        # counted late, doesn't move its deadline.
+        shown = None if plan.force and seq.ready_held else seq.ready_shown_at
         latest = plan.trigger_deadline(
-            seq.started, filled, shown_at=seq.ready_shown_at, armed_at=armed
+            seq.started, filled, shown_at=shown, armed_at=armed
         )
         if seq.triggered_at is None:
             return latest

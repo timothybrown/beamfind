@@ -100,8 +100,9 @@ async def test_line_trigger_with_no_timeout_is_captured(bench, scale, fill):
         # A fast fill keeps the deadline of the margin after the pre-trigger
         # fill: READY at 1.2 s, the wait's last read at 1.7 s.
         (1.0, 1.7),
-        # A slow one: READY at 1.75 s, first read at 1.8 s, and a poll later.
-        (1.55, 1.9),
+        # A slow one: READY at 1.75 s, first read at 1.8 s, and a read just
+        # after it (SHOWN_READ_S).
+        (1.55, 1.825),
     ],
 )
 async def test_a_trigger_after_the_timeout_from_ready_refuses(bench, fill, last):
