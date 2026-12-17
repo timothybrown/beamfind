@@ -5,6 +5,8 @@ import safety_oracle as o
 import test_safety_oracle as t
 import test_safety_property as p
 
+from beamfind.instruments._supply_limits import _CapWork
+
 
 @pytest.fixture(params=[p.WithGrant, p.WithGrant2220])
 def bench(tmp_path, monkeypatch, request):
@@ -308,7 +310,7 @@ def test_order(bench, monkeypatch, early):
         def sequence(ctx):
             def install():
                 with d.write_sequence(ctx):
-                    d._tighten_caps(ctx, ["CH1"], {"CH1": t.policy(3)})
+                    d._tighten_caps(ctx, ["CH1"], {"CH1": t.policy(3)}, _CapWork())
 
             if early:
                 install()
