@@ -54,10 +54,11 @@ class PendingArm:
     """One unit's arm, from ``scope_arm`` to its end.
 
     ``session_key`` is the arming session's raw token, as the leases take it;
-    ``run_at`` the worker clock at the RUN; ``armed_wall`` when ``scope_arm``'s
-    sequence ended; ``lease_epoch`` the unit's lease number then (its claim's,
-    which its automatic lease keeps); ``plan`` the record as read at the arm,
-    for the fetch (``capture._Plan``)."""
+    ``run_at`` the worker clock at the RUN; ``armed_wall`` when ``scope_arm``
+    returned; ``generation`` the connection it ran on, and ``lease_epoch`` the
+    unit's lease number as the arm was published, its claim given up and its
+    automatic lease set; ``plan`` the record as read at the arm, for the fetch
+    (``capture._Plan``)."""
 
     session_key: str
     session_public_id: str

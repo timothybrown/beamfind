@@ -59,6 +59,13 @@ LEASE_ENDED = (
     "the arm ended with the lease: its session no longer holds the scope, so its"
     " record wasn't taken; arm again"
 )
+ARM_UNPUBLISHED = (
+    "the arm wasn't recorded: its connection or lease changed as the call ended"
+)
+MAY_BE_ARMED = (
+    "Nothing was sent to stop it, so the scope may still be armed in Normal"
+    " trigger mode"
+)
 STARTED_AGAIN = (
     "the armed Single completed, and the scope was started again at the panel"
     " before the fetch, so its record is gone"

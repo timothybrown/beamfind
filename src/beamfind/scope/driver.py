@@ -123,8 +123,10 @@ from beamfind.instruments.base import (
 from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
 from beamfind.scope.capture import (
+    ARM_UNPUBLISHED,
     LEASE_ENDED,
     MAX_SECONDS,
+    MAY_BE_ARMED,
     RECONNECTED,
     ArmIn,
     ArmOut,
@@ -842,12 +844,22 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         (``arm_permit``) is refused before any I/O too: every scope tool's but the
         fetch's, the screenshot's, the exact cancel's and the lease-end
         clean-up's, and ``command_set``'s, which never has one. A turn-off is
-        never refused, and an arm lost (reconnected, its lease ended) still
-        refuses, so only a fetch or a cancel, which put its trigger mode back,
-        ends it here."""
+        never refused. An arm from an earlier connection (reconnected, or
+        quarantined and recovered) never blocks: the first write but a fetch or
+        a cancel, which clean it up as the owner asked, ends it unsent and goes
+        ahead, its result saying so. An arm whose lease ended still refuses."""
         if not turning_off and ctx.remote_hold() == "taken_back":
             raise self._taken_back(ctx)
         arm = self._pending_arm
+        if (
+            not turning_off
+            and arm is not None
+            and arm.generation != ctx.unit.generation
+            and self._arm_permit not in ("fetch", "cancel")
+        ):
+            if self.end_arm("reconnected", expected=arm) is arm:
+                ctx.note(f"{RECONNECTED}. {MAY_BE_ARMED}.")
+            arm = None
         if not turning_off and arm is not None and self._arm_permit is None:
             raise self._armed(ctx, arm)
         return []
@@ -873,16 +885,22 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """The unit's pending arm, or None (Task 22)."""
         return self._pending_arm
 
-    def end_arm(self, reason: str) -> PendingArm | None:
+    def end_arm(
+        self, reason: str, *, expected: PendingArm | None = None
+    ) -> PendingArm | None:
         """End the unit's pending arm, if any, and return it: a fetch's result or
-        refusal, a cancel, and Task 23's watch poll, ``on_drop`` and lease-end
-        clean-up. It only swaps the record under a lock held for that alone: no
-        I/O, no logging, no wait on the worker or the event loop, so the worker's
-        thread can call it from ``on_drop``. ``reason`` is the caller's, for its
-        own report."""
+        refusal, a cancel, a lost arm's next write, and Task 23's watch poll,
+        ``on_drop`` and lease-end clean-up. With ``expected``, only that arm
+        ends (None returned otherwise). It only swaps the record under a lock
+        held for that alone: no I/O, no logging, no wait on the worker or the
+        event loop, so the worker's thread can call it from ``on_drop``.
+        ``reason`` is the caller's, for its own report."""
         del reason
         with self._arm_lock:
-            arm, self._pending_arm = self._pending_arm, None
+            arm = self._pending_arm
+            if expected is not None and arm is not expected:
+                return None
+            self._pending_arm = None
         return arm
 
     def _set_arm(self, arm: PendingArm) -> None:
@@ -1430,7 +1448,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # Shown, never ended here: only a fetch or a cancel puts its trigger
         # mode back.
         arm = self._pending_arm
-        view = None if arm is None else ArmView.of(arm, self._arm_lost(ctx, arm))
+        lost = None if arm is None else self._arm_lost(ctx, arm)
+        if lost is not None:
+            lost = f"{lost}. {MAY_BE_ARMED}"
+        view = None if arm is None else ArmView.of(arm, lost)
         result = ScopeStatus(
             pending_arm=view,
             model=identity.row.idn_model,
@@ -1676,6 +1697,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if session is None:
             raise ToolError("an arm needs a session to fetch it", unit=unit)
         check_model = self._channels_check(args.channels)
+        made: list[PendingArm] = []
 
         def take(ctx: SequenceContext) -> ArmOut:
             try:
@@ -1691,22 +1713,83 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 raise ToolError(
                     f"capture store failure ({error})", unit=unit
                 ) from error
+            # Set here, so the guard holds from the sequence's end; published
+            # only once the call's lease is known below.
             self._set_arm(pending)
+            made.append(pending)
             return out
 
         await self._prune(call, store)
-        out = await self.sequence_call(
-            call,
-            take,
-            label="arm",
-            deadline_s=MAX_SECONDS,
-            writes=True,
-            before_framing=check_model,
-        )
-        arm = self._pending_arm
-        if arm is not None:
-            self._start_watch(call, arm)
+        try:
+            out = await self.sequence_call(
+                call,
+                take,
+                label="arm",
+                deadline_s=MAX_SECONDS,
+                writes=True,
+                before_framing=check_model,
+            )
+        except BaseException as error:
+            # The sequence's end failed (its error collection, say): no arm.
+            if made and self.end_arm("unpublished", expected=made[0]) is made[0]:
+                error.add_note(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}.")
+            raise
+        pending = made[0]
+        arm = await self._publish_arm(call, pending)
+        out.armed_wall = arm.armed_wall
+        self._start_watch(call, arm)
         return out
+
+    async def _publish_arm(self, call: CallContext, pending: PendingArm) -> PendingArm:
+        """Record the arm as it stands once ``<unit>_arm``'s sequence is over, its
+        claim given up and its automatic lease set: the connection it ran on
+        still current, and its session holding the lease, whose epoch is taken
+        now. Otherwise nothing is recorded: the scope is stopped and its mode
+        put back if the connection still allows, and the call refuses."""
+        unit = self.unit.name
+        state = call.app.workers[unit].state
+        current = (
+            state.connected
+            and state.health is Health.OK
+            and state.generation == pending.generation
+        )
+        if current and self.services.holds_lease(unit, pending.session_key):
+            with self._arm_lock:
+                if self._pending_arm is pending:
+                    pending.lease_epoch = self.services.lease_epoch(unit)
+                    pending.armed_wall = self.services.wall()
+                    return pending
+        if self.end_arm("unpublished", expected=pending) is not pending:
+            raise ToolError(
+                f"{ARM_UNPUBLISHED}: it ended before the call returned", unit=unit
+            )
+        if not current:
+            raise ToolError(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}", unit=unit)
+
+        def clean(ctx: SequenceContext) -> None:
+            if ctx.unit.generation != pending.generation:
+                raise ToolError(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}", unit=unit)
+            self._put_back(ctx, pending.trigger_mode_to_restore, stop=True)
+
+        try:
+            await self.sequence_call(
+                call,
+                clean,
+                label="arm clean-up",
+                deadline_s=SETUP_SEQUENCE_S,
+                writes=True,
+            )
+        except ToolError as error:
+            raise ToolError(
+                f"{ARM_UNPUBLISHED}, and its clean-up failed ({error.what})."
+                f" {MAY_BE_ARMED}",
+                unit=unit,
+            ) from error
+        raise ToolError(
+            f"{ARM_UNPUBLISHED}: the scope was stopped and its trigger mode put"
+            f" back ({pending.trigger_mode_to_restore})",
+            unit=unit,
+        )
 
     @tool(name="fetch", title="Take the armed record", effect=Effect.CONFIGURE)
     async def fetch(self, call: CallContext, args: FetchIn) -> CaptureOut:
