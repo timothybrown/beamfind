@@ -277,11 +277,6 @@ class SupplyLimitsTools:
             if policy["supply_volts_cap"] is not True:
                 continue
             target = self.resolve(name, policy).volts
-            if ctx.bench_frozen:
-                # The frozen targets may be the old limits: this cap's notices
-                # answer to the lower's target until the restart.
-                caps = self._frozen_lower_caps
-                caps[name] = min(target, caps.get(name, target))
             snap = self._read_selected(ctx, [name])
             work.channel = snap["channels"][name]
             if (lowered := self._install_cap(ctx, name, snap, target)) is not None:
@@ -424,6 +419,14 @@ class SupplyLimitsTools:
                     outcome["file"] = "written"
                     source = self.unit
 
+                # Record the renamed requests before publishing any
+                # explanations. A waiting stop can skip all optional I/O.
+                if ctx.bench_frozen:
+                    caps = self._frozen_lower_caps
+                    for name in channels:
+                        if after[name]["supply_volts_cap"] is True:
+                            target = ceilings[name].volts
+                            caps[name] = min(target, caps.get(name, target))
                 changed_targets = [
                     name
                     for name in channels

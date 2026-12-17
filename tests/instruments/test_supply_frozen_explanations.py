@@ -1,5 +1,8 @@
 """Which requested cap a frozen service's explanations answer to."""
 
+import asyncio
+import threading
+
 import pytest
 
 from beamfind import daemon
@@ -8,8 +11,8 @@ from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_targets import targets
 from tests.instruments.test_supply_explanations import CH, LIVE, VALUE, query, status
 from tests.instruments.test_supply_limits_lower import fail_swap, lower, supply_notices
-from tests.instruments.test_supply_limits_raise import raise_to
-from tests.test_server import connected, running, settle, text
+from tests.instruments.test_supply_limits_raise import optional_before_off, raise_to
+from tests.test_server import connected, running, settle, text, wait_for
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench, layout, session = lowers.bench, lowers.layout, lowers.session
@@ -173,3 +176,46 @@ async def test_another_connect_skip_cannot_retire_the_frozen_lower(bench, monkey
         sim.panel_set_vlimit(CH, 5, True)
         lines = await status(client)
         assert LIVE not in lines and targets(lines) == ["3 V"]
+
+
+async def test_frozen_lower_yields_before_any_cap_work(bench, session, monkeypatch):
+    async with bench(audit=True, volts=12) as (app, sim, path, client):
+        sim.panel_set_vlimit(CH, 5, True)
+        [previous] = kept(await reconnect(sim, client))
+        monkeypatch.setattr(app.drivers["supply"], "replace_unit", fail_swap)
+        commit = app.commit_bench
+        release = threading.Event()
+
+        def pause(*args):
+            try:
+                return commit(*args)
+            finally:
+                assert release.wait(10)
+
+        monkeypatch.setattr(app, "commit_bench", pause)
+        async with connected(app, "legacy", session) as other:
+            change = asyncio.create_task(lower(client, {CH: {"volts": 3}}))
+            try:
+                await wait_for(lambda: app.frozen_reason)
+                mark = len(sim.sent)
+                stop = asyncio.create_task(other.call_tool("supply_output_off", {}))
+                await wait_for(app.workers["supply"]._turn_off_waiting)
+            finally:
+                release.set()
+            assert (await change).is_error and not (await stop).is_error
+        assert optional_before_off(sim, mark) == []
+        assert load_bench(path).units["supply"].limits[CH]["volts"] == 3
+        assert not sim.master and sim.channels[CH].vlimit == 5
+        views = (
+            await supply_notices(client),
+            await status(client),
+            await reconnect(sim, client),
+        )
+        expected = (
+            "CH1's cap wasn't installed: a turn-off was waiting, so the lower stopped"
+            " once the bench file was written; it is installed at the next connection"
+            " or output_on. The target for CH1 is 3 V"
+        )
+        for lines in views:
+            assert targets(lines) == ["3 V"] and expected in lines
+            assert previous not in lines and not kept(lines), lines
