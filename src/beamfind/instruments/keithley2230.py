@@ -2238,14 +2238,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
         channel["timer_s"] = _number(ctx.query("output.timer.delay"))
         self._saw(ctx, name, channel["live"], channel["timer_on"])
 
-    def _read_selected(self, ctx: SequenceContext, channels: list[str]) -> dict:
-        """Read only these channels in the open remote write sequence."""
+    @contextmanager
+    def _read_selected(
+        self, ctx: SequenceContext, channels: list[str]
+    ) -> Iterator[dict]:
+        """Publish the new readings even if selection or a later query fails.
+        Keep the snapshot private until the caller finishes filling it."""
         snap = self._framed()
-        snap["master"] = master = _bit(ctx.query("output.state"))
-        for name in channels:
-            self._select(ctx, name)
-            self._read_settings(ctx, master, snap["channels"][name], name)
-        return snap
+        try:
+            snap["master"] = master = _bit(ctx.query("output.state"))
+            for name in channels:
+                self._select(ctx, name)
+                self._read_settings(ctx, master, snap["channels"][name], name)
+            yield snap
+        finally:
+            self._store(ctx, snap)
 
     def _read_channels(
         self,
