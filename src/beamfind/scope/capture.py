@@ -173,10 +173,7 @@ class CaptureSequence:
                 self.restarted = True
                 return
             if mode not in ("NORM", "NORMAL"):
-                raise ToolError(
-                    "couldn't read the trigger mode during the acquisition",
-                    unit=self.ctx.unit.name,
-                )
+                self.ctx.poison("couldn't read the trigger mode during the acquisition")
         self.possible_trigger = (
             self.fresh
             and state == "triggered"

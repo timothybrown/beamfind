@@ -85,14 +85,18 @@ async def test_rearm_with_normal_mode_after_trigger(bench, state):
         r.stopped()
 
 
-async def test_unknown_mode_during_fill_refuses_without_claiming_auto(bench):
+@pytest.mark.parametrize("reply", [b"?", b"\x00"])
+async def test_unknown_mode_during_fill_refuses_without_claiming_auto(bench, reply):
     async with bench(fill_s=1.45) as r:
         r.sim.time_scale = 1
-        r.reply(MODE, b"?", when=lambda: RUN in r.sent and r.sim.running)
+        r.reply(MODE, reply, when=lambda: RUN in r.sent and r.sim.running)
         message = await r.call(refusal="couldn't read the trigger mode")
         assert "panel" not in message and WAVE not in r.sent
-        assert not r.events("reauthorize")
-        r.stopped()
+        wire = [
+            e.detail["text"] for e in r.events("command") if e.detail["connection"] == 0
+        ]
+        assert wire[-1] == MODE
+        assert r.events("reauthorize")
 
 
 async def test_live_before_capture(bench):
