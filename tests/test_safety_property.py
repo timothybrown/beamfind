@@ -5454,6 +5454,7 @@ class WithRaise(WithGrant):
         status = self._call("bench_status", {})
         assert not status.is_error, status.content
         [unit] = [u for u in status.structured_content["units"] if u["name"] == UNIT]
+        self._end_step()
         return unit["limits"]
 
     def _prompt_raise(self, before, after, wiring=None):
@@ -5474,6 +5475,23 @@ class WithRaise(WithGrant):
         finally:
             end = Boundary(next(self.order), len(self.sim.transitions))
             self.step.raises[CapCall("prompt", start, end)] = prompt
+
+    @precondition(
+        lambda self: (
+            self._can_write()
+            and self._can_turn_on()
+            and all(self.limits[n] == LIMITS[n] for n in ("CH1", "CH2"))
+        )
+    )
+    @rule()
+    def approved_raises_under_one_grant(self) -> None:
+        """Exercise the same grant across a managed raise, a drop, an
+        unmanaged raise and a live soft raise, judging each step separately."""
+        self.raise_managed_caps()
+        self._end_step()
+        self.raise_then_unmanaged()
+        self._end_step()
+        self.soft_raise_live()
 
     @rule(data=st.data())
     def raise_limits(self, data) -> None:
@@ -8930,5 +8948,22 @@ def test_raise_machine_pairs_a_stale_and_a_current_proposal(layout, monkeypatch)
         assert bench.sim.channels["CH1"].vlimit == 15.0
         assert bench.sim.channels["CH2"].vlimit == 5.0
         assert bench.oracle.bound("CH2", "volts") == 7.0
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [WithRaise, WithRaise2220])
+def test_approved_raises_under_one_grant(machine, monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        assert _would_run(bench, "approved_raises_under_one_grant")
+        bench.approved_raises_under_one_grant()
+        bench._end_step()
+        assert len(bench.renames) == 4
+        assert bench.sim.channels["CH1"].vlimit == 15.0
+        assert bench.sim.channels["CH1"].vlimit_on
+        assert bench.sim.channels["CH2"].vlimit == 5.0
+        assert bench._in_force()
     finally:
         bench.teardown()

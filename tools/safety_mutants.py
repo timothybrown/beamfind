@@ -221,6 +221,13 @@ _RAISE_SELECTED = (
 _RAISE_COMMITTED = (
     "            # Committed: from here every path sets its outcome and returns.\n"
 )
+_COMMIT_LIMITS = (
+    "            op_id = ctx.commit_limits(before, after, detail, recheck=recheck)\n"
+)
+_LIVE_CH1 = (
+    '            self._select(ctx, "CH1")\n'
+    '            if ctx.query("channel.output").strip() == "1":\n'
+)
 # The per-command boundary of optional I/O (``SequenceContext.optional_io``)
 # ignores a waiting turn-off.
 _OPTIONAL_IO_IGNORES_TURN_OFF = (
@@ -1200,8 +1207,7 @@ MUTANTS = (
         ),
         "assert not rig.sim.master and not rig.sim.live()",
     ),
-    # No machine makes a raise yet (Task 10 adds them): each regression aims at its
-    # guard every time.
+    # These deterministic regressions aim at their guards every time.
     Mutant(
         "SETUP_RAISE_NONE",
         "raise gate: route none passes",
@@ -1661,6 +1667,145 @@ MUTANTS = (
             f"{_RAISE_TESTS}::test_unarmable_tools_are_left_out[{{layout}}]"
         ),
         "assert armed.is_error and NEVER_ARMED in text(armed)",
+    ),
+    Mutant(
+        "RAISE_STALE",
+        "a stale before accepted",
+        "WithRaise",
+        (
+            ("src/beamfind/app.py", _IN_FORCE, "            if False:\n"),
+            (_LIMITS_TOOLS, "        if in_force != before:\n", "        if False:\n"),
+        ),
+    ),
+    Mutant(
+        "RAISE_AS_LOWER",
+        "a raise journaled as a lower",
+        "WithRaise",
+        (
+            (
+                "src/beamfind/workers.py",
+                '"kind": LIMITS_RAISE,',
+                '"kind": "limits_lower",',
+            ),
+        ),
+    ),
+    Mutant(
+        "RAISE_LIVE_SETPOINT",
+        "a raise that also changes a live setpoint",
+        "WithRaise",
+        (
+            (
+                _LIMITS_TOOLS,
+                _RAISE_COMMITTED,
+                _RAISE_COMMITTED
+                + _LIVE_CH1
+                + '                ctx.send("source.current", {"amps": 1.5})\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "RAISE_LIVE_CAP",
+        "a raise that loosens a live channel's cap",
+        "WithRaise",
+        (
+            (
+                _LIMITS_TOOLS,
+                _RAISE_COMMITTED,
+                _RAISE_COMMITTED
+                + _LIVE_CH1
+                + '                ctx.send("voltage.limit.state", {"state": False})\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "RAISE_TIGHTER_CAP",
+        "a raise that loosens a cap tighter than the old limit",
+        "WithRaise",
+        (
+            (
+                DRIVER,
+                "        if cap < cap_volts(old_volts) - QUANTUM / 2:\n",
+                "        if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "RAISE_ABOVE_AFTER",
+        "a raise that sets a cap above after",
+        "WithRaise",
+        (
+            (
+                DRIVER,
+                "target = cap_volts(bound) if keeps else None",
+                "target = cap_volts(bound) + QUANTUM if keeps else None",
+            ),
+        ),
+    ),
+    Mutant(
+        "RAISE_EARLY_OFF",
+        "a cap switched off before the commit",
+        "WithRaise",
+        (
+            (
+                _LIMITS_TOOLS,
+                _COMMIT_LIMITS,
+                "            for name in affected:\n"
+                '                if not after[name]["supply_volts_cap"]:\n'
+                "                    self._select(ctx, name)\n"
+                '                    ctx.send("voltage.limit.state", {"state": False})\n'
+                + _COMMIT_LIMITS,
+            ),
+        ),
+    ),
+    Mutant(
+        "RAISE_AT_CONNECT",
+        "a cap loosened outside a raise at connect",
+        "WithRaise",
+        (
+            (
+                DRIVER,
+                "        if cap_on is True and cap is not None and cap <= limit:\n",
+                "        if cap_on is True and cap is not None and cap == limit:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "RAISE_AT_OUTPUT_ON",
+        "a cap loosened outside a raise at output-on",
+        "WithRaise",
+        (
+            (
+                DRIVER,
+                "        if _cap_installed(cap, cap_on, bench):\n",
+                "        if _cap_installed(cap, cap_on, bench) and cap == limit:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "RAISE_MISSING_FLAG",
+        "a cap flag left out of after taken as false",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                "                for side in (args.before, args.after)\n",
+                '                for side in (args.before, {n: {"supply_volts_cap": False} | p for n, p in args.after.items()})\n',
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_needs_every_field[{{layout}}]"),
+        'assert refused.is_error and "supply_volts_cap: field required" in text(refused)',
+    ),
+    Mutant(
+        "RAISE_UNMANAGED",
+        "a raise that switches off an unmanaged cap",
+        "WithRaise",
+        (
+            (
+                _LIMITS_TOOLS,
+                '            and before[name]["supply_volts_cap"] is True\n',
+                "            and True\n",
+            ),
+        ),
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
