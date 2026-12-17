@@ -1278,6 +1278,21 @@ def arm_new(
     return out, pending
 
 
+_SETTING_LABELS = {
+    "enabled": "on or off state",
+    "volts_per_div": "scale",
+    "offset_v": "offset",
+    "probe_ratio": "probe ratio",
+    "probe_type": "probe type",
+    "bandwidth_limit": "bandwidth limit",
+    "seconds_per_div": "time per division",
+    "delay_s": "delay",
+    "delay_on": "delay mode",
+    "record_length_nominal": "record length",
+    "record_length_actual": "acquired record length",
+}
+
+
 def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
     """Refuse a record taken with other timebase or channel settings than the
     arm's: a change at the panel while armed starts a new acquisition."""
@@ -1286,6 +1301,19 @@ def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
         (ch, settings, read["channels"].get(ch, {}))
         for ch, settings in at_arm.get("channels", {}).items()
     ]
+    for what, before, after in pairs:
+        # A setting read at the arm but not now: no evidence either way.
+        unread = [
+            _SETTING_LABELS.get(k, k.replace("_", " "))
+            for k, v in before.items()
+            if v is not None and after.get(k) is None
+        ]
+        if unread:
+            raise ToolError(
+                f"couldn't read {what}'s {', '.join(unread)}, so can't tell the"
+                " record is the arm's",
+                unit=unit,
+            )
     for what, before, after in pairs:
         changed = [k for k, v in before.items() if v is not None and after.get(k) != v]
         if changed:
