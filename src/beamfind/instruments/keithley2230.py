@@ -5015,6 +5015,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 )
                 problems.append(f"{self._combine_read_text(ctx, combine_reply)}: {why}")
         channels = [name for name in channels if name in outputs]
+        pair = combination_for(self.layout, combine)
+        if pair is not None and pair.output not in channels:
+            # CH2's enable can't be read while paired (entering the mode may leave
+            # it enabled), so the master may turn the pair on with what is asked.
+            problems.append(
+                f"{self._combine_read_text(ctx, combine_reply)}: while the supply is"
+                f" in {pair.mode} the master switch may turn {pair.output} on too, as"
+                f" {' and '.join(pair.members)}'s enables can't all be read; include"
+                f" {pair.output} in channels and expect, or leave {pair.mode} first"
+                f' ({self.unit.name}_configure with combine "off")'
+            )
         for name in outputs:
             channel = states[name]
             if channel["live"] == "unknown":

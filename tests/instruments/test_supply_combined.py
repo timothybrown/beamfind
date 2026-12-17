@@ -449,6 +449,17 @@ async def test_ch1_means_v1v2_while_combined(bench, rows):
         assert "CH1 (V1+V2, series)" in text(result)
 
 
+async def test_a_ch3_only_turn_on_is_refused_while_paired(bench, rows):
+    # Entering series may leave CH2 enabled, which can't be read while paired:
+    # the master would turn it on with CH3.
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series")
+        ch3 = sim.channels["CH3"]
+        result = await turn_on(client, {"CH3": (ch3.volts, ch3.amps)})
+        assert result.is_error and "include V1+V2" in text(result), text(result)
+        assert "OUTPUT ON" not in sim.received and sim.live() == set()
+
+
 async def test_ch2_is_refused_while_combined(bench, rows):
     async with bench(path=rows) as (_, sim, _, client):
         await enter(client, "series")
