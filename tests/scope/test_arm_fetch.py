@@ -237,6 +237,33 @@ async def test_run_false_cancels_the_arm(bench, args):
         await tool(r, "scope_configure", trigger={"mode": "auto"})
 
 
+async def test_a_cancel_sends_an_ignored_stop_again(bench):
+    async with bench() as r:
+        await arm(r)
+        r.tap.drop = lambda c: c == STOP and r.sent.count(STOP) == 1
+        data = await tool(r, "scope_configure", run=False)
+        assert r.sent.count(STOP) == 2
+        assert data["run"] == {"requested": False, "accepted": False}
+        assert r.driver.pending_arm is None
+        assert not r.sim.running and r.sim.trigger_mode == "AUTO"
+
+
+async def test_a_cancel_not_seen_to_stop_keeps_the_arm_and_its_mode(bench):
+    async with bench() as r:
+        await arm(r)
+        r.tap.drop = lambda c: c == STOP
+        text = await tool(r, "scope_configure", run=False, refusal="still running")
+        assert "still pending" in text and "may still be armed in Normal" in text
+        assert r.sent.count(STOP) == 2 and MODE not in r.sent
+        assert r.driver.pending_arm is not None
+        assert r.sim.running and r.sim.trigger_mode == "NORM"
+        # The guard still holds, and a cancel that stops ends the arm.
+        await tool(r, "scope_configure", trigger={"mode": "auto"}, refusal=PENDING)
+        r.tap.drop = None
+        await tool(r, "scope_configure", run=False)
+        disarmed(r)
+
+
 async def test_run_false_without_an_arm_is_unchanged(bench):
     async with bench() as r:
         r.quiet()

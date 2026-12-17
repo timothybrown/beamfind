@@ -139,6 +139,7 @@ from beamfind.scope.captures import CaptureStore
 from beamfind.scope.configure import (
     ConfigureIn,
     ConfigureOut,
+    Setting,
     apply_changes,
     check_request,
 )
@@ -915,6 +916,65 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 unit=self.unit.name,
             )
 
+    def _cancel(
+        self, ctx: SequenceContext, args: ConfigureIn, arm: PendingArm
+    ) -> ConfigureOut:
+        """The exact cancel of a pending arm. It ends the arm, and puts the arm's
+        trigger mode back, only once a run state read says stopped. An ignored or
+        unread stop is sent and checked once more. Still not confirmed, the arm
+        stays pending, its mode not put back: the scope may still be armed in
+        Normal, and the guard keeps other writes off it until a fetch (which
+        stops it and puts the mode back) or another cancel. After ambiguous I/O
+        nothing more is sent, and the arm is left to end as lost."""
+        unit = self.unit.name
+        mode = arm.trigger_mode_to_restore
+        result: ConfigureOut | None = None
+        running: bool | None = None
+        try:
+            result = apply_changes(self, ctx, args)
+            accepted = None if result.run is None else result.run.accepted
+            running = accepted if isinstance(accepted, bool) else None
+        finally:
+            if (
+                running is not False
+                and ctx.transport is not None
+                and not ctx.transport.poisoned
+            ):
+                with ctx.cleanup():
+                    _, running = self.stop_and_check(ctx)
+                if result is not None:
+                    result.run = Setting(
+                        requested=False,
+                        accepted="not read" if running is None else running,
+                    )
+            if running is False:
+                self.end_arm("cancelled")
+                self._put_back(ctx, mode, stop=False)
+            elif result is None:
+                ctx.note(
+                    f"The arm is still pending: {unit} wasn't confirmed stopped, so"
+                    f" its trigger mode ({mode}) wasn't put back."
+                )
+        if running is not False:
+            read = "unreadable" if running is None else "still running"
+            raise ToolError(
+                f"couldn't confirm {unit} stopped: after a second STOP its run"
+                f" state read {read}. The arm is still pending and its trigger"
+                f" mode ({mode}) wasn't put back; the scope may still be armed"
+                " in Normal",
+                unit=unit,
+                next_step=(
+                    f'cancel again with {unit}_configure and {{"run": false}}'
+                    f" alone, or take the record with {unit}_fetch"
+                ),
+            )
+        assert result is not None
+        result.notes.append(
+            "The pending arm was cancelled: the scope was stopped and its"
+            f" trigger mode put back ({mode})."
+        )
+        return result
+
     def _start_watch(self, call: CallContext, arm: PendingArm) -> None:
         """Where the arm's watch starts (Task 23): after ``<unit>_arm``'s
         sequence, its claim given up and its automatic lease set. Nothing yet."""
@@ -1489,25 +1549,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 arm = self._pending_arm if cancel else None
                 if arm is None:
                     return apply_changes(self, ctx, args)
-                stopped = False
-                try:
-                    result = apply_changes(self, ctx, args)
-                    stopped = True
-                finally:
-                    # However the stop went, the arm is over: the scope is
-                    # stopped (again, if the stop failed or a cancel came
-                    # first) and its trigger mode goes back, unless the I/O
-                    # was ambiguous.
-                    self.end_arm("cancelled")
-                    if ctx.transport is not None and not ctx.transport.poisoned:
-                        self._put_back(
-                            ctx, arm.trigger_mode_to_restore, stop=not stopped
-                        )
-                result.notes.append(
-                    "The pending arm was cancelled: the scope was stopped and its"
-                    f" trigger mode put back ({arm.trigger_mode_to_restore})."
-                )
-                return result
+                return self._cancel(ctx, args, arm)
 
         def check_model(ctx: SequenceContext) -> None:
             # Identification may have changed while the request waited.
