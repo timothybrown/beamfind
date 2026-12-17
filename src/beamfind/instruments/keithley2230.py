@@ -4602,6 +4602,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         others are still read. Returns why each that failed did."""
         failed = {}
         for name in self.layout.channels:
+            if name == "CH2" and self._combine in PAIRED_MODES:
+                # Its ignored selection would falsely signal local control
+                # and discard CH3's continuous timer reference.
+                continue
             try:
                 self._select(ctx, name)
             except ToolError as e:

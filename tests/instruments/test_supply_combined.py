@@ -282,6 +282,36 @@ async def test_command_set_on_a_member_is_refused_while_combined(bench):
         assert sim.channels["CH3"].volts == 3
 
 
+async def test_paired_readback_keeps_ch3s_continuous_timer(bench):
+    async with bench() as (app, sim, _, client):
+        sim.panel_combine("SERIES")
+        ch3 = sim.channels["CH3"]
+        ch3.timer_on, ch3.timer_delay = True, 600
+        panel_on(sim, "CH3")
+        held = await client.call_tool(
+            "command_set", {"unit": "supply", "command": "DISP:TEXT:CLE"}
+        )
+        assert not held.is_error, text(held)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error and sim.remote
+        mark = len(sim.received)
+        for elapsed, volts, timer_s in [(100, 2, 300), (1, 3, 60)]:
+            app.sleep(elapsed)
+            change = await client.call_tool(
+                "supply_set_live",
+                {
+                    "channel": "CH3",
+                    "expect_before": {"volts": ch3.volts, "amps": ch3.amps},
+                    "volts": volts,
+                    "timer_s": timer_s,
+                },
+            )
+            assert not change.is_error, text(change)
+            assert ch3.volts == volts and sim.live() == {"CH3"}
+        assert "INSTRUMENT:SELECT CH2" not in sim.received[mark:]
+        assert 0 < ch3.timer_deadline - app.monotonic() <= 60
+
+
 async def test_a_raise_while_combined_skips_the_members_caps(bench, managed):
     async with bench(path=managed) as (app, sim, _, client):
         sim.panel_combine("SERIES")
