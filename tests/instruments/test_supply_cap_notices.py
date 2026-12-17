@@ -15,7 +15,7 @@ from tests.instruments.test_supply_limits_raise import (
     with_a_turn_off_waiting,
 )
 from tests.output_audit import check_off, check_stop
-from tests.test_server import text
+from tests.test_server import settle, text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench = lowers.bench
@@ -693,19 +693,35 @@ async def test_late_live_refusal_updates_advice_without_a_new_snapshot(
         sim.panel_enable("CH1", True)
         driver = app.drivers["supply"]
         check = driver.live_predicates
+        hand_back = driver.hand_back
+        before_release = []
+
+        def observe(ctx):
+            before_release.extend(ctx.unit.notices)
+            hand_back(ctx)
 
         def before_check(ctx, parsed):
             sim.panel_on("CH1")
             return check(ctx, parsed)
 
         monkeypatch.setattr(driver, "live_predicates", before_check)
+        monkeypatch.setattr(driver, "hand_back", observe)
         result = await client.call_tool(
             "command_set", {"unit": "supply", "command": "APPLY CH1,2,0.4"}
         )
         assert result.is_error and sim.live() == {"CH1"}, text(result)
         assert sim.channels["CH1"].amps == 1.2
+        # The refusal leaves no automatic lease. Its live reading stands
+        # until the worker's separate hand-back returns control to the user.
+        await settle(app)
+        [line] = [n for n in before_release if "CH1's setpoint" in n]
+        excess = "CH1's setpoint, 1.2 A, is above its limit, 1 A"
+        assert line == (
+            excess + ", while it is on: lower it (supply_set_live) or turn it off"
+            " (supply_output_off)"
+        )
         [line] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
-        assert "while it is on" in line and "supply_set_live" in line
+        assert line == excess + ": its output state is unknown; check supply_status"
 
 
 async def test_latest_setup_verdict_also_selects_the_limit_advice(bench, monkeypatch):
