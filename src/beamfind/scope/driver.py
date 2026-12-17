@@ -1755,11 +1755,17 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             self._stop_target = before.target
 
     def stop_and_check(
-        self, ctx: SequenceContext, *, count: int | None = None
+        self,
+        ctx: SequenceContext,
+        *,
+        count: int | None = None,
+        target: int | None = None,
     ) -> tuple[bool | None, bool | None]:
         """Return whether the scope was running immediately before and after STOP."""
         before = self._send_stop(ctx)
         running = self.running(ctx)
+        if before.target is None:
+            before.target = target
         arm = self._pending_arm
         if (
             self._arm_permit == "cancel"

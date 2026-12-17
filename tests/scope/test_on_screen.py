@@ -882,3 +882,13 @@ async def test_late_status_reply_cannot_make_an_unsettled_count_evidence(bench):
         assert status["acquisition"]["numacq"] == 0 and r.sim.numacq == 1
         r.sim.reply_delay_s["ACQUIRE:NUMACQ"] = 0
         assert stop_warning(r) in (await screen(r))["warnings"]
+
+
+async def test_completed_average_after_average_timeout_retires_stop(bench):
+    async with bench() as r:
+        r.average()
+        await interrupted(r)
+        r.sim.trigger_source = "LINE"
+        panel_single(r)
+        assert r.sim.numacq == 4
+        assert (await screen(r))["warnings"] == []

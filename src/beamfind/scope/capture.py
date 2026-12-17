@@ -1029,15 +1029,29 @@ def _run_state(driver: ScopeDriver, ctx: SequenceContext) -> str | None:
 
 
 def _stop(
-    driver: ScopeDriver, ctx: SequenceContext, seq: CaptureSequence | None = None
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    seq: CaptureSequence | None = None,
+    *,
+    planned: int | None = None,
 ) -> bool | None:
     """Confirm STOP and return the run state observed at the write."""
     # An unfinished Sample can't have contributed anything after its reset.
-    # An Average's last count can still be on its way at STOP.
-    count = None
-    if seq is not None and not seq.average and seq.reset_seen and seq.count == 0:
-        count = seq.count
-    was_running, running = driver.stop_and_check(ctx, count=count)
+    # An Average's last count can still be on its way at STOP. Retain
+    # the target we armed if the wait still describes this Single.
+    count = target = None
+    if seq is not None and seq.reset_seen:
+        if not seq.average and seq.count == 0:
+            count = seq.count
+        elif (
+            seq.average
+            and seq.running
+            and not seq.restarted
+            and planned is not None
+            and seq.count < planned
+        ):
+            target = planned
+    was_running, running = driver.stop_and_check(ctx, count=count, target=target)
     if running is not False:
         raise ToolError("couldn't confirm that the scope stopped", unit=ctx.unit.name)
     return was_running
@@ -1048,10 +1062,12 @@ def _cleanup(
     ctx: SequenceContext,
     restore: str | None,
     seq: CaptureSequence | None,
+    *,
+    planned: int | None = None,
 ) -> bool | None:
     with ctx.cleanup():
         try:
-            return _stop(driver, ctx, seq)
+            return _stop(driver, ctx, seq, planned=planned)
         finally:
             # A failed confirmation mustn't prevent the put-back. Ambiguous
             # I/O, including during cleanup itself, belongs to recovery.
@@ -1122,7 +1138,7 @@ def capture_new(
             waves = _fetch(driver, ctx, plan, stage, settings)
         finally:
             if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
-                before_stop = _cleanup(driver, ctx, restore, seq)
+                before_stop = _cleanup(driver, ctx, restore, seq, planned=plan.expected)
 
         return _publish(
             ctx,
