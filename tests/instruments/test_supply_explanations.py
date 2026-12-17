@@ -22,6 +22,11 @@ bench, layout, session = lowers.bench, lowers.layout, lowers.session
 CH, STATUS, OFF = "CH1", "supply_status", "supply_output_off"
 VALUE, STATE = "VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"
 LIVE = "CH1 is on: its cap isn't installed until it's off"
+EXCESS = "CH1's setpoint, 1.2 A, is above its limit, 1 A"
+OFF_ADVICE = (
+    EXCESS + ": supply_output_on refuses CH1 until it is lowered (supply_configure)"
+)
+NEUTRAL = EXCESS + ": its output state is unknown; check supply_status"
 
 
 async def query(client, command):
@@ -507,3 +512,62 @@ async def test_paired_channel_has_no_fresh_off_verdict(bench):
         ):
             [line] = [n for n in lines if "CH2's setpoint, 0.3 A" in n]
             assert "unknown" in line and "supply_configure" not in line
+
+
+@pytest.mark.parametrize(
+    "commands", [("OUTPUT?",), ("OUTPUT:ENABLE?",), ("OUTPUT?", "OUTPUT:ENABLE?")]
+)
+async def test_direct_master(bench, commands):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_select(CH)
+        sim.panel_enable(CH, True)
+        await status(client)
+        sim.panel_set(CH, amps=1.2)
+        sim.panel_on(CH)
+        for command in commands:
+            assert await query(client, command) == 1
+        assert await query(client, "CURRENT?") == 1.2
+        lines = await supply_notices(client)
+        assert sim.live() == {CH}
+        args = {"channels": {CH: {"amps": 0.5}}}
+        assert (await client.call_tool("supply_configure", args)).is_error
+        assert not (await client.call_tool(OFF, {})).is_error
+    assert NEUTRAL in lines and not any("supply_configure" in n for n in lines), lines
+
+
+@pytest.mark.parametrize("direct", [False, True])
+async def test_unread_setpoint(bench, direct):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_select(CH)
+        sim.panel_set(CH, amps=1.2)
+        assert OFF_ADVICE in await status(client)
+        sim.garble_next("CURRENT?")
+        if direct:
+            result = await client.call_tool(
+                "command_query", {"unit": "supply", "command": "CURRENT?"}
+            )
+            assert result.structured_content["reply"].strip() == "?#!"
+        else:
+            assert OFF_ADVICE in await status(client)
+        lines = await supply_notices(client)
+        assert OFF_ADVICE in lines
+        sim.panel_set(CH, amps=1)
+        assert OFF_ADVICE not in await status(client)
+
+
+async def test_frozen_advice(bench, monkeypatch):
+    def fail(*args):
+        raise OSError("swap failed")
+
+    async with bench(audit=True) as (app, sim, path, client):
+        sim.panel_set(CH, amps=1.2)
+        assert OFF_ADVICE in await status(client)
+        monkeypatch.setattr(app.drivers["supply"], "replace_unit", fail)
+        result = await raise_to(app, client, {CH: {"amps": 1.4}})
+        assert result.is_error and app.frozen_reason
+        assert load_bench(path).units["supply"].limits[CH]["amps"] == 1.4
+        data = (await client.call_tool(STATUS, {})).structured_content
+        channel = data["channels"][CH]
+        assert (channel["amps_set"], channel["limits"]["amps"]) == (1.2, 1)
+        assert OFF_ADVICE in data["notices"]
+        assert OFF_ADVICE in await supply_notices(client)

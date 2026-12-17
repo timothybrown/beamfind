@@ -1088,12 +1088,14 @@ class _CapReadings:
         if live != "unknown":
             self.last_on = live == "on"
 
-    def disabled(self) -> None:
-        # One control reading can contradict a live verdict, but does not
-        # establish the off verdict of a complete output check.
-        if self.last_on:
+    def control(self, bit: bool | None) -> None:
+        # One master or enable bit can invalidate a verdict but cannot
+        # establish a new one. In particular, a 1 can end off-based advice.
+        if bit is False and self.last_on:
             self.live = "unknown"
             self.last_on = False
+        elif bit is not False and self.live == "off":
+            self.live = "unknown"
 
     def failed(
         self,
@@ -1301,9 +1303,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _direct_reading(self, ctx: SequenceContext, entry: str, reply: str) -> None:
         """A passive query observes one field. It cannot verify an install
         by combining replies across calls, even with the same selection."""
-        if entry == "output.state" and _bit(reply) is False:
+        if entry == "output.state":
+            bit = _bit(reply)
             for seen in self._readings.values():
-                seen.disabled()
+                seen.control(bit)
             self._publish_explanations(ctx)
             return
         name = self._selected
@@ -1322,11 +1325,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if active is not True:
                 self._cap_target(ctx, name)
         elif entry == "source.voltage":
-            seen.volts = _number(reply)
+            if (value := _number(reply)) is not None:
+                seen.volts = value
         elif entry == "source.current":
-            seen.amps = _number(reply)
-        elif entry == "output.enable" and _bit(reply) is False:
-            seen.disabled()
+            if (value := _number(reply)) is not None:
+                seen.amps = value
+        elif entry == "output.enable":
+            seen.control(_bit(reply))
         elif entry == "channel.output":
             bit = _bit(reply)
             seen.output("unknown" if bit is None else "on" if bit else "off")
@@ -2013,8 +2018,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
         read just the output and timer, leaving setpoints and caps alone."""
         seen = self._readings[name]
         if not output_only:
-            seen.volts = channel["volts_set"] = _number(ctx.query("source.voltage"))
-            seen.amps = channel["amps_set"] = _number(ctx.query("source.current"))
+            # The snapshot reports this read, even if malformed. Only a
+            # number can supersede the last known setpoint for a warning.
+            channel["volts_set"] = _number(ctx.query("source.voltage"))
+            if channel["volts_set"] is not None:
+                seen.volts = channel["volts_set"]
+            channel["amps_set"] = _number(ctx.query("source.current"))
+            if channel["amps_set"] is not None:
+                seen.amps = channel["amps_set"]
         channel["enabled"] = _bit(ctx.query("output.enable"))
         channel["channel_output"] = _bit(ctx.query("channel.output"))
         channel["live"] = live_verdict(
@@ -2153,7 +2164,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         readings and the current policy. The target has separate ownership:
         only _cap_target sees fresh pairs and deferred lowers."""
         seen = self._readings[name]
-        policy = self._stored_policy(ctx, name)
+        # Advice follows the running limits shown by status. A frozen
+        # service can have a different stored policy for cap targets.
+        policy = self.policy(name)
         limit = self.resolve(name, policy)
         unit = self.unit.name
         lines = {}
@@ -2185,8 +2198,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if active and cap == seen.installed:
             for i, report in enumerate(seen.reports):
                 lines[f"cap-installed:{name}:{i}"] = report
+        policy = self._stored_policy(ctx, name)
         if policy["supply_volts_cap"] is not True:
             return lines
+        limit = self.resolve(name, policy)
         if active and cap is not None and cap < cap_volts(limit.volts):
             line = (
                 f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
