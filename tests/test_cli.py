@@ -625,14 +625,15 @@ async def test_status_prints_bench_status(bench_app, short_socket_path, capsys):
         assert code == 0, err
         assert "supply" in out
         assert "health ok" in out
-        assert "CH1 unknown" in out
+        assert "CH1 off" in out and "as read at" in out
+        assert "panel was handed back after the last output reading" in out
         assert RESERVE["label"] in out and RESERVE["purpose"] in out
         code, out, err = await run_async(capsys, "status", "--json", "--socket", path)
         assert code == 0, err
     status = json.loads(out)
     [unit] = status["units"]
     assert unit["name"] == "supply"
-    assert unit["outputs"] == dict.fromkeys(("CH1", "CH2", "CH3"), "unknown")
+    assert unit["outputs"] == {"CH1": "off", "CH2": "off", "CH3": "off"}
     assert [lease["label"] for lease in status["leases"]] == [RESERVE["label"]]
 
 

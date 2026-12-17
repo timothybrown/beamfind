@@ -960,7 +960,8 @@ async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatc
         assert cached["CH1"]["live"] == "off"
         assert cached["CH2"]["live"] == "unknown"
         assert unit["remote"] == "local"
-        assert unit["outputs"]["CH1"] == "unknown"
+        assert unit["panel_handed_back_since_read"] is True
+        assert unit["outputs"]["CH1"] == "off"
         assert unit["snapshot"]["channels"]["CH1"]["volts"] == 0
 
 

@@ -9,6 +9,7 @@ wall clock too, so leases expire in fake time) and no idle poll
 would. It settles before each assertion on the sim.
 """
 
+import json
 import threading
 from typing import Self
 from unittest.mock import patch
@@ -306,31 +307,39 @@ async def test_idle_cannot_reuse_off_after_a_failed_read(panel, fault):
     assert "supply: CH1 unknown" in answer["reasons"]
 
 
-@pytest.mark.parametrize("takeover", [False, True], ids=["hand-back", "takeover"])
-async def test_bench_status_distrusts_off_after_panel_access(panel, takeover):
+async def test_bench_status_shows_every_output_unknown_during_takeover(panel):
     app, client, sim = panel
-    if takeover:
-        await take_back(app, client, sim)
+    await take_back(app, client, sim)
     sim.panel_enable("CH1", True)
     sim.panel_press_output()
+    status = await ok(client, "supply_status")
+    assert status["channels"]["CH1"]["live"] == "on"
     mark = len(sim.received)
     [unit] = (await ok(client, "bench_status"))["units"]
     assert sim.received[mark:] == []
-    assert unit["remote"] == ("taken_back" if takeover else "local")
+    assert unit["remote"] == "taken_back"
     assert unit["outputs"] == dict.fromkeys(sim.channels, "unknown")
     assert all(c["live"] == "unknown" for c in unit["snapshot"]["channels"].values())
 
 
-async def test_bench_status_keeps_a_last_read_on_after_hand_back(panel):
+async def test_bench_status_dates_the_last_reading_after_hand_back(panel):
     _, client, sim = panel
     sim.panel_enable("CH1", True)
     sim.panel_press_output()
-    await ok(client, "supply_status")
+    status = await ok(client, "supply_status")
+    sim.panel_enable("CH2", True)
+    assert "CH2" in sim.live()
     mark = len(sim.received)
-    [unit] = (await ok(client, "bench_status"))["units"]
+    result = await client.call_tool("bench_status", {})
+    assert not result.is_error, srv.text(result)
     assert sim.received[mark:] == []
-    assert unit["outputs"]["CH1"] == "on"
-    assert unit["found_on"] == unit["no_timer"] == ["CH1"]
+    for report in (result.structured_content, json.loads(srv.text(result))):
+        [unit] = report["units"]
+        assert unit["remote"] == "local"
+        assert unit["observed_at"] == status["observed_at"]
+        assert unit["panel_handed_back_since_read"] is True
+        assert unit["outputs"] == dict.fromkeys(sim.channels, "off") | {"CH1": "on"}
+        assert unit["found_on"] == unit["no_timer"] == ["CH1"]
 
 
 @pytest.mark.parametrize("takeover", [False, True], ids=["hand-back", "takeover"])

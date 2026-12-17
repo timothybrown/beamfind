@@ -2096,7 +2096,9 @@ async def test_a_first_bench_status_on_two_untested_supplies_keeps_what_matters(
     assert list(summary) == [*COMPACT_ORDER, "unit_identities"]
     assert [u["name"] for u in summary["units"]] == ["psa", "psb"]
     for unit in summary["units"]:
-        assert (unit["health"], unit["outputs"]) == ("ok", ALL_UNKNOWN)
+        assert (unit["health"], unit["outputs"]) == ("ok", ALL_OFF)
+        assert unit["panel_handed_back_since_read"] is True
+        assert unit["observed_at"] is not None
     assert summary["incomplete"] == []
     assert [g["session_id"] for g in summary["grants"]] == [session.public_id]
     assert [lease["unit"] for lease in summary["leases"]] == ["psa"]
