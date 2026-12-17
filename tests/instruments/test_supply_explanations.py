@@ -927,6 +927,88 @@ async def test_lost_before_recovery_pair(bench, session):
         assert line in recovered and not targets(recovered)
 
 
+@pytest.mark.parametrize("stop", [OFF, "bench_safe", "named"])
+@pytest.mark.parametrize("damage", ["missing", "damaged", "intact"])
+async def test_stop_does_not_need_explanations(bench, monkeypatch, stop, damage):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        driver = app.drivers["supply"]
+        records = driver._readings
+        original = records[CH]
+        explain = driver._explanations
+        early = []
+        named = stop == "named"
+        command = "CHANNEL:OUTPUT OFF" if named else "OUTPUT OFF"
+        sim.gone = True
+        sim.gone = False
+        mark = len(sim.received)
+
+        def observe(ctx, name):
+            if not ctx.unit.off_verified or command not in sim.received[mark:]:
+                early.append(name)
+            return explain(ctx, name)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(driver, "_explanations", observe)
+            if damage == "missing":
+                del records[CH]
+            elif damage == "damaged":
+                records[CH] = object()
+            try:
+                result = await client.call_tool(
+                    OFF if named else stop, {"channels": [CH]} if named else {}
+                )
+                wire = sim.received[mark:]
+                actual = "*IDN?" in wire, command in wire, sim.live()
+                if stop == "bench_safe" and sim.live():
+                    data = result.structured_content
+                    assert not data["all_off"]
+                    assert data["units"]["supply"]["outputs"][CH] == "unknown"
+            finally:
+                records[CH] = original
+                if sim.master:
+                    assert not (await client.call_tool("bench_safe", {})).is_error
+        assert actual == (True, True, set())
+        assert wire.index("*IDN?") < wire.index(command)
+        assert not early
+        assert not result.is_error, text(result)
+        data = result.structured_content
+        if stop == "bench_safe":
+            assert data["all_off"]
+            data = data["units"]["supply"]
+        assert data["outputs"][CH] == "off"
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+async def test_damaged_evidence_cannot_interrupt_off_verification(bench, emergency):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        if emergency:
+            sim.garble_next("INSTRUMENT:COMBINE?")
+            sim.ignore_next("OUTPUT?")
+            assert (await client.call_tool(STATUS, {})).is_error
+        records = app.drivers["supply"]._readings
+        original = records[CH]
+        mark = len(sim.received)
+        try:
+            # Even a record of the right type can fail on use.
+            records[CH].attempt = object()
+            result = await client.call_tool("bench_safe", {})
+        finally:
+            original.attempt = None
+            records[CH] = original
+        assert not result.is_error and not sim.live()
+        wire = sim.received[mark:]
+        assert "OUTPUT OFF" in wire
+        if emergency:
+            assert sim.clears == 1 and wire[0] == "*IDN?"
+        data = result.structured_content
+        assert data["all_off"]
+        assert data["units"]["supply"]["outputs"] == dict.fromkeys(sim.channels, "off")
+
+
 @pytest.mark.parametrize("stop", [OFF, "bench_safe"])
 async def test_stop_first_keeps_the_excessive_setting(bench, stop):
     async with bench(audit=True) as (app, sim, _, client):
@@ -954,3 +1036,24 @@ async def test_stop_first_keeps_the_excessive_setting(bench, stop):
         assert OFF_ADVICE in await status(client)
         sim.panel_set(CH, amps=1)
         assert OFF_ADVICE not in await status(client)
+
+
+async def test_missing_record_cannot_leave_off_advice_after_an_unverified_stop(bench):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        assert OFF_ADVICE in await status(client)
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        sim.garble_next("MEASURE:VOLTAGE?")
+        records = app.drivers["supply"]._readings
+        original = records.pop(CH)
+        try:
+            result = await client.call_tool("bench_safe", {})
+            lines = await supply_notices(client)
+        finally:
+            records[CH] = original
+        assert not sim.live()
+        data = result.structured_content
+        assert not data["all_off"]
+        assert data["units"]["supply"]["outputs"][CH] == "unknown"
+        assert NEUTRAL in lines and OFF_ADVICE not in lines

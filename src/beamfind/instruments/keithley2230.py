@@ -1246,6 +1246,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
             WeakValueDictionary()
         )
         self._readings = {name: _CapReadings() for name in self.layout.channels}
+        # The only explanations that can survive a connection change,
+        # already worded for an unknown output while identity is pending.
+        self._neutral_advice: dict[str, str] = {}
         # Settings whose next reading in this framing is a write readback.
         self._setting_readbacks: set[tuple[str, str]] = set()
         self._notice_generation: int | None = None
@@ -2123,7 +2126,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
             snap["posetup"] = _word(ctx.query("system.posetup"))
         self._read_channels(ctx, snap, master)
 
-    def _store(self, ctx: SequenceContext, snap: dict[str, Any] | None) -> None:
+    def _store(
+        self,
+        ctx: SequenceContext,
+        snap: dict[str, Any] | None,
+        *,
+        stopped: bool = False,
+    ) -> None:
         """Make ``snap`` the unit's snapshot; drop each channel seen off from
         ``turned_on_by``. Both are replaced, never changed, so a reader on another
         thread never sees one change.
@@ -2137,17 +2146,30 @@ class Keithley2230(SupplyLimitsTools, Driver):
         snap["observed_at"] = time.time()
         ctx.unit.snapshot = snap
         ctx.unit.snapshot_at = snap["observed_at"]
-        # A blank channel (e.g. CH2 in series) has no off verdict. A
-        # populated one can predate a later live check during installation.
-        for name, channel in snap["channels"].items():
-            if channel["live"] == "unknown":
-                self._readings[name].output("unknown")
-        self._publish_explanations(ctx, setup=self._connecting is ctx)
+        if not stopped:
+            # A blank channel (e.g. CH2 in series) has no off verdict. A
+            # populated one can predate a later live check during installation.
+            for name, channel in snap["channels"].items():
+                if channel["live"] == "unknown":
+                    self._readings[name].output("unknown")
+            self._publish_explanations(ctx, setup=self._connecting is ctx)
         off = {ch for ch, c in snap["channels"].items() if c["live"] == "off"}
         if off & ctx.unit.turned_on_by.keys():
             ctx.unit.turned_on_by = {
                 ch: op for ch, op in ctx.unit.turned_on_by.items() if ch not in off
             }
+        if stopped:
+            # Keep even a broken notice record out of the verification
+            # loop and out of the stop's result.
+            try:
+                if ctx.unit.generation != self._notice_generation:
+                    self._reset_cap_readings(ctx)
+                for name, channel in snap["channels"].items():
+                    self._readings[name].output(channel["live"])
+                self._publish_explanations(ctx)
+            except Exception:  # noqa: BLE001 - only notice bookkeeping
+                self._invalidate_notices(ctx)
+                ctx.note("could not update supply notices after the stop")
 
     def _note_setup_for_lower(self, ctx: SequenceContext, text: str) -> None:
         """Report setup on the lower that ran it, even on a refusal or if the
@@ -2258,15 +2280,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
         unit = self.unit.name
         lines = {}
         for quantity, symbol in _QUANTITIES:
+            key = f"above-limit:{name}:{quantity}"
             value = getattr(seen, quantity)
             most = getattr(limit, quantity)
             if value is None or value <= most:
+                self._neutral_advice.pop(key, None)
                 continue
             bound = "rating" if policy[quantity] == NONE else "limit"
             said = (
                 f"{name}'s setpoint, {value:g} {symbol}, is above its {bound},"
                 f" {most:g} {symbol}"
             )
+            advice = f": its output state is unknown; check {unit}_status"
+            self._neutral_advice[key] = said + advice
             if seen.live == "on":
                 advice = (
                     f", while it is on: lower it ({unit}_set_live) or turn it"
@@ -2277,9 +2303,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     f": {unit}_output_on refuses {name} until it is lowered"
                     f" ({unit}_configure)"
                 )
-            else:
-                advice = f": its output state is unknown; check {unit}_status"
-            lines[f"above-limit:{name}:{quantity}"] = said + advice
+            lines[key] = said + advice
 
         cap, active = seen.cap, seen.active
         if active and cap == seen.installed:
@@ -2363,6 +2387,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
             for name in names
             for key, line in self._explanations(ctx, name).items()
         }
+        self._replace_explanations(ctx, names, current)
+        if setup:
+            for key, line in current.items():
+                if not key.startswith("cap-installed:"):
+                    self._note_setup_for_lower(ctx, line)
+
+    def _replace_explanations(
+        self, ctx: SequenceContext, names: tuple[str, ...], current: dict[str, str]
+    ) -> None:
         previous = {
             key: line
             for key, line in self._conditions.items()
@@ -2381,10 +2414,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 return kept + [n for n in current.values() if n not in kept]
 
             ctx.edit_notices(edit)
-        if setup:
-            for key, line in current.items():
-                if not key.startswith("cap-installed:"):
-                    self._note_setup_for_lower(ctx, line)
 
     def _no_limit(self, channel: str) -> str | None:
         """The warning for ``channel``'s quantities whose limit is "none" (§7.3),
@@ -2409,12 +2438,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     # Hooks the worker calls
 
+    def _invalidate_notices(self, ctx: SequenceContext) -> None:
+        """Drop cached claims without consulting any channel evidence.
+        Even a damaged cache must never prevent identity or mask a stop."""
+        try:
+            self._replace_explanations(ctx, self.layout.channels, self._neutral_advice)
+            for name in self.layout.channels:
+                policy = self._stored_policy(ctx, name)
+                if policy["supply_volts_cap"] is True:
+                    self._pending_target(ctx, name, self.resolve(name, policy).volts)
+        except Exception:  # noqa: BLE001 - only notice bookkeeping
+            ctx.note("could not invalidate cached supply notices")
+
     def identify(self, ctx: SequenceContext) -> Identity:
         """A stop can be the first call and bypass setup. Withdraw the
         previous connection's evidence even while identification waits."""
         if ctx.unit.generation != self._notice_generation:
-            self._notice_generation = ctx.unit.generation
-            self._pending_cap_notices(ctx)
+            # Invalidate only the public cache. Do not consult the channel
+            # records or derive explanations in front of a possible stop.
+            self._mode_reply = self._direct_query = None
+            self._invalidate_notices(ctx)
         return super().identify(ctx)
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -2545,12 +2588,20 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return targets
 
     def _pending_cap_notices(self, ctx: SequenceContext) -> None:
-        """Publish every stored target before this connection's first I/O."""
+        """Publish every stored target before setup's first I/O."""
         self._mode_reply = None
         self._direct_query = None
+        self._reset_cap_readings(ctx)
         for name in self.layout.channels:
             self._cap_target(ctx, name)
-            seen = self._readings[name]
+        self._publish_explanations(ctx)
+
+    def _reset_cap_readings(self, ctx: SequenceContext) -> None:
+        for name in self.layout.channels:
+            seen = self._readings.get(name)
+            if not isinstance(seen, _CapReadings):
+                self._readings[name] = _CapReadings()
+                continue
             seen.cap = seen.active = None
             seen.live = "unknown"
             seen.last_on = False
@@ -2558,7 +2609,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             # setting. Its warning survives, with no output verdict.
             seen.skip = None
             seen.attempt = None
-        self._publish_explanations(ctx)
+        self._notice_generation = ctx.unit.generation
 
     def _cap_target(
         self,
@@ -2590,7 +2641,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if _cap_installed(cap, active, limit):
             self._clear(ctx, key)
             return
-        if not policy_changed and key in self._conditions:
+        self._pending_target(ctx, name, limit, replace=policy_changed)
+
+    def _pending_target(
+        self, ctx: SequenceContext, name: str, limit: float, *, replace: bool = False
+    ) -> None:
+        key = f"cap-target:{name}"
+        if not replace and key in self._conditions:
             return  # preserve the lower's exact deferred explanation
         when = "Beamfind can retry at the next connection or output_on"
         if ctx.taken_back:
@@ -3288,6 +3345,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             and self._combine_read == (ctx, "NONE")
             and self._local_sign is not ctx
         ):
+            if ctx.unit.generation != self._notice_generation:
+                self._reset_cap_readings(ctx)
             for name in self.layout.channels:
                 self._cap_value(ctx, name, None)
             self._condition(
@@ -3720,7 +3779,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 )
         finally:
             self._turning_off = None
-            self._store(ctx, snap)
+            self._store(ctx, snap, stopped=True)
         if advise_bench_safe:
             # Use the scope of the actual stop, including any widening above.
             targets = self.layout.channels if channels is None else channels
@@ -3806,7 +3865,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 verdict = "unknown"
                 reason = "the combine mode is unreadable and the master didn't read off"
             channel["live"] = outputs[name] = verdict
-            self._readings[name].output(verdict)
             if verdict != "on":
                 self._forget_live([name])
             details[name] = (
