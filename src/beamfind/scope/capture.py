@@ -18,7 +18,7 @@ from beamfind.scope.types import (
     Timebase,
     TriggerChange,
 )
-from beamfind.scope.watch import PendingArm, WatchRecord
+from beamfind.scope.watch import PendingArm, WatchRecord, verdict
 from beamfind.transports.base import ContractViolation
 
 if TYPE_CHECKING:
@@ -111,7 +111,8 @@ RUNSTOP = (
 ARM_NOTE = (
     "The Single waits for its trigger. Take its record with {unit}_fetch; until then"
     " the unit's other writes are refused, but {unit}_configure with"
-    ' {{"run": false}} alone, which cancels the arm.'
+    ' {{"run": false}} alone, which cancels the arm. The arm lasts only as long as'
+    " the session's lease on the unit."
 )
 
 
@@ -1268,8 +1269,11 @@ def _publish(
     turn_on: list[str],
     settings: dict,
     warning: str | None = None,
+    stimulus: tuple[str, float, str] | None = None,
+    note: str | None = None,
 ) -> CaptureOut:
-    """Keep a verified record. A new Single must also pass the clean-up's STOP."""
+    """Keep a verified record. A new Single must also pass the clean-up's STOP.
+    A fetch's ``stimulus`` and its verdict's ``note`` go with it."""
     identity = ctx.unit.identity
     assert identity is not None
     if label != "reused" and before_stop is not False:
@@ -1283,6 +1287,8 @@ def _publish(
     notes = [] if label == "forced" else [PANEL_NOTE]
     if label == "reused":
         notes.insert(0, REUSED_NOTE)
+    if note is not None:
+        notes.append(note)
     warnings = [] if warning is None else [warning]
     for ch, stats in summaries.items():
         if stats.clipped:
@@ -1298,7 +1304,7 @@ def _publish(
         session_public_id=session,
         label=label,
         bracket=bracket,
-        stimulus=None,
+        stimulus=stimulus,
         numacq=plan.expected,
         averages=settings["acquisition"]["averages"] if plan.width == 2 else None,
         settings=settings,
@@ -1315,6 +1321,7 @@ def _publish(
         previews=previews,
         settings=settings,
         bracket=bracket,
+        stimulus=stimulus,
         notes=record.notes,
         warnings=warnings,
     )
@@ -1548,13 +1555,6 @@ def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
             )
 
 
-def _fetch_label(seq: CaptureSequence) -> Literal["triggered", "forced"]:
-    """The fetched record's label, from the fetch's own observations: forced
-    whenever Beamfind sent a force, triggered only with none. The one place
-    Task 23's verdict replaces."""
-    return "forced" if seq.forced else "triggered"
-
-
 def fetch_new(
     driver: ScopeDriver,
     ctx: SequenceContext,
@@ -1564,12 +1564,14 @@ def fetch_new(
     *,
     refusal: str | None = None,
     arrived: float | None = None,
+    stimulus: tuple[str, float, str] | None = None,
 ) -> CaptureOut:
     """Take the pending arm's record: the capture's steps 5 to 11, the timeout
     counted from the call's arrival at the driver (``arrived``, on the worker
     clock; this sequence's start without it). Whatever the outcome, the scope
     is stopped and its trigger mode put back; a ``refusal`` (the arm lost) does
-    only that."""
+    only that. The record's label is the watch's ``verdict`` against
+    ``stimulus``, the session's last write elsewhere since the arm."""
     unit = ctx.unit.name
     started = ctx.clock()
     if arrived is None:
@@ -1641,6 +1643,9 @@ def fetch_new(
                 seq._previous = arm.ready.timeline[-1][3]
             latest = arrived + plan.timeout_s
             _wait(seq, plan, window=(latest, latest + plan.fill_s + 1 + POLL_S))
+            judged = verdict(arm, stimulus, seq.forced)
+            if judged.refusal is not None:
+                raise ToolError(judged.refusal, unit=unit)
             waited = ctx.clock() - started
             driver.completed_acquisition()
             taken = driver.services.wall()
@@ -1660,9 +1665,11 @@ def fetch_new(
             taken=taken,
             session=arm.session_public_id,
             trigger_wall=seq.trigger_wall,
-            label=_fetch_label(seq),
+            label=judged.label or "triggered",
             bracket=watch.bracket,
             waited=waited,
             turn_on=[],
             settings=settings,
+            stimulus=stimulus,
+            note=judged.note,
         )

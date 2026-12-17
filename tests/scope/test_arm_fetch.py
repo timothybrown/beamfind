@@ -142,6 +142,8 @@ async def test_fetch_waits_for_a_running_single(bench):
 async def test_replug_while_armed_loses_the_arm(bench):
     async with bench() as r:
         await arm(r)
+        # Task 23's watch would end the arm at the replug: held still here.
+        r.worker.cancel_background("arm-watch:scope")
         generation = r.worker.state.generation
         r.sim.gone = True
         assert (await r.client.call_tool("scope_status", {})).is_error
@@ -176,6 +178,8 @@ async def test_an_arm_whose_lease_is_gone_as_it_returns_is_cleaned_up(bench):
 async def test_a_write_after_a_replug_ends_the_lost_arm_and_goes_ahead(bench):
     async with bench() as r:
         await arm(r)
+        # Task 23's watch would end the arm at the replug: held still here.
+        r.worker.cancel_background("arm-watch:scope")
         r.sim.gone = True
         assert (await r.client.call_tool("scope_status", {})).is_error
         r.sim.gone = False
@@ -394,6 +398,8 @@ async def test_status_shows_the_pending_arm(bench):
     async with bench() as r:
         assert (await tool(r, "scope_status"))["pending_arm"] is None
         armed = await arm(r)
+        # Task 23's watch would poll in the half second: held still here.
+        r.worker.cancel_background("arm-watch:scope")
         r.clock.sleep(0.5)
         status = await tool(r, "scope_status")
         view = status["pending_arm"]
@@ -521,6 +527,8 @@ async def test_turn_offs_go_through_while_armed(bench):
 async def test_fetch_after_the_lease_ended_disarms(bench):
     async with bench() as r:
         await arm(r)
+        # Task 23's watch would clean up at the lease's end: held still here.
+        r.worker.cancel_background("arm-watch:scope")
         r.clock.sleep(200)
         assert not r.app.leases.holds_lease("scope", r.session.token)
         lost = (await tool(r, "scope_status"))["pending_arm"]["lost"]

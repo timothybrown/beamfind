@@ -1,0 +1,696 @@
+"""The arm watch (Task 23): between scope_arm and scope_fetch the worker polls the
+scope's two state queries, with the lease check, and the fetch compares the
+trigger's window with the stimulus."""
+
+import asyncio
+import math
+import threading
+import time
+
+import pytest
+import test_server as srv
+from scope import test_capture
+from scope.test_arm_fetch import LEASE_ENDED, MAY_BE_ARMED, MODE, arm, disarmed, tool
+from scope.test_capture import RUN, STATE, STOP, TRIGGER, WAVE
+from scope_oracle import ScopeSequence
+from test_app_writes import CH1, finish
+from test_app_writes import Rig as WritesRig
+
+from beamfind.effects import Effect
+from beamfind.instruments.base import CallContext
+from beamfind.scope.watch import start_watch
+from beamfind.sim.tek_mso2000 import LINE, Signal
+from beamfind.workers import Authority, Health
+
+pytestmark = pytest.mark.anyio
+bench = test_capture.bench
+KEY = "arm-watch:scope"
+ERROR_READS = ("*ESR?", "EVMsg?", "ALLEv?", "*STB?", "EVENT?")
+NO_STIMULUS = "no Beamfind stimulus to compare"
+STOPPED_NOTICE = "the scope was sent a STOP and its trigger mode"
+
+
+def hms(wall):
+    """A wall time as the verdict shows it: local, to the hundredth, cut short."""
+    hundredths = math.floor(wall * 100) % 100
+    return f"{time.strftime('%H:%M:%S', time.localtime(wall))}.{hundredths:02d}"
+
+
+def attribute(r, kind, **fields):
+    """Give the commands no sequence has yet to one background sequence, as the
+    observer does a tool's."""
+    r.observer.events()
+    h = r.observer.history
+    used = {seq for s in h.sequences.values() for seq in s.commands}
+    fresh = [
+        e for e in h.sim_log if e.kind == "command" and e.detail["seq"] not in used
+    ]
+    seqs = tuple(e.detail["seq"] for e in fresh)
+    if kind == "lease_end":
+        # The clean-up's sequence opens with the framing HEADer OFF.
+        fields.setdefault(
+            "framing",
+            frozenset(
+                e.detail["seq"] for e in fresh if e.detail["text"] == "HEADer OFF"
+            ),
+        )
+    if seqs:
+        h.sequences[f"{kind}-{len(h.sequences)}"] = ScopeSequence(kind, seqs, **fields)
+
+
+async def poll(r, n=1, *, step=0.25, kind="watch", **fields):
+    """Let ``n`` watch polls run, each ``step`` of the fake clock after the last:
+    each is done once the arm's poll count moved or the arm ended, and the worker
+    is idle again."""
+    for _ in range(n):
+        watched = r.driver.pending_arm
+        before = None if watched is None else watched.watch.polls
+        r.clock.sleep(step)
+        with r.worker._lock:
+            r.worker._wake()
+        if watched is not None:
+            await srv.wait_for(
+                lambda watched=watched, before=before: (
+                    (
+                        r.driver.pending_arm is not watched
+                        or watched.watch.polls != before
+                    )
+                    and srv.idle(r.app)
+                )
+            )
+        else:
+            await srv.wait_for(lambda: srv.idle(r.app))
+    attribute(r, kind, **fields)
+
+
+async def caught_up(r, kind="watch"):
+    """Wake the worker and wait until no watch poll is due on the fake clock (its
+    schedule gone, or next due later) and the worker is idle: the polls the clock
+    moved past (a second unit's sends move it) have run."""
+
+    def done():
+        with r.worker._lock:
+            schedule = r.worker._background.get(KEY)
+            due = schedule is None or schedule.next_due > r.clock.monotonic()
+        return due and srv.idle(r.app)
+
+    with r.worker._lock:
+        r.worker._wake()
+    await srv.wait_for(done)
+    attribute(r, kind)
+
+
+async def armed(r):
+    data = await arm(r)
+    assert r.worker.background_scheduled(KEY)
+    r.mark = len(r.tap.received)
+    return data
+
+
+async def triggered(r):
+    """A trigger now, and the polls that see the Single done."""
+    r.sim.signals["CH4"] = LINE
+    await poll(r)
+    if r.driver.pending_arm.watch.done_wall is None:
+        await poll(r)
+    assert r.driver.pending_arm.watch.done_wall is not None
+
+
+def stamp(r, wall, label="psu_output_on"):
+    """A dated stimulus: an admitted call of this session that wrote the psu."""
+    finish(r.app, r.session.token, "psu", wall, label)
+
+
+# The watch's polls
+
+
+async def test_watch_polls_only_two_queries_and_no_error_reads(bench):
+    async with bench() as r:
+        await armed(r)
+        await poll(r, 3)
+        assert r.sent == [TRIGGER, STATE] * 3
+        assert not any(cmd.startswith(ERROR_READS) for cmd in r.sent)
+        assert r.driver.pending_arm.watch.polls == 3
+        assert r.sim.running and r.sim.trigger_state == "READY"
+        await triggered(r)
+        r.mark = len(r.tap.received)
+        await poll(r, 2)
+        # Once done, the acquisition state alone.
+        assert r.sent == [STATE, STATE]
+        data = await tool(r, "scope_fetch")
+        assert data["trigger"] == "triggered"
+
+
+async def test_watch_records_the_bracket(bench):
+    async with bench() as r:
+        data = await armed(r)
+        await poll(r, 12)
+        watch = r.driver.pending_arm.watch
+        assert watch.first_triggered_wall is None and watch.done_wall is None
+        assert watch.last_ready_wall > data["armed_wall"] + 2.5
+        await triggered(r)
+        lower, upper = watch.bracket
+        assert lower == watch.last_ready_wall
+        assert 0 < upper - lower <= 0.25 + 0.1
+        data = await tool(r, "scope_fetch")
+        assert data["bracket"] == [lower, upper]
+
+
+async def test_first_poll_already_triggered_brackets_from_ready(bench):
+    async with bench() as r:
+        data = await armed(r)
+        at_arm = r.driver.pending_arm.watch.last_ready_wall
+        assert at_arm is not None and at_arm <= data["armed_wall"]
+        r.sim.signals["CH4"] = LINE
+        await poll(r)
+        watch = r.driver.pending_arm.watch
+        lower, upper = watch.bracket
+        assert lower == at_arm
+        assert upper > data["armed_wall"]
+        assert (await tool(r, "scope_fetch"))["trigger"] == "triggered"
+
+
+async def test_headed_reply_parses(bench):
+    async with bench() as r:
+        await armed(r)
+        r.sim.header = True
+        await poll(r, 2)
+        watch = r.driver.pending_arm.watch
+        assert watch.unexplained == [] and watch.polls == 2
+        assert r.worker.state.health is Health.OK
+        await triggered(r)
+        assert watch.bracket is not None and watch.unexplained == []
+        assert (await tool(r, "scope_fetch"))["trigger"] == "triggered"
+
+
+async def test_rearm_while_armed_is_unexplained_and_fetch_refuses(bench):
+    async with bench(fill_s=3) as r:
+        await armed(r)
+        await poll(r, 2)
+        r.sim.press_single()
+        await poll(r, 16)
+        watch = r.driver.pending_arm.watch
+        assert any("restart" in what for what in watch.unexplained), watch.unexplained
+        await tool(r, "scope_fetch", refusal="the arm's watch saw")
+        disarmed(r)
+
+
+async def test_acquisition_restart_after_done_is_unexplained(bench):
+    async with bench() as r:
+        await armed(r)
+        await triggered(r)
+        r.sim.signals["CH4"] = Signal()
+        r.sim.press_single()
+        await poll(r, 2)
+        watch = r.driver.pending_arm.watch
+        assert watch.unexplained == [
+            (
+                "the scope started acquiring again after the arm's record"
+                " completed: a Single or Run at the panel"
+            )
+        ]
+        await tool(r, "scope_fetch", refusal="started acquiring again")
+        disarmed(r)
+
+
+async def test_polled_auto_is_unexplained(bench):
+    async with bench(stale_s=0.1) as r:
+        await armed(r)
+        await poll(r)
+        r.sim.turn("TRIGger:A:MODe", "AUTO")
+        await poll(r)
+        watch = r.driver.pending_arm.watch
+        assert any("trigger mode changed" in what for what in watch.unexplained), (
+            watch.unexplained
+        )
+        await tool(r, "scope_fetch", refusal="the arm's watch saw")
+        assert r.driver.pending_arm is None and not r.sim.running
+
+
+@pytest.mark.parametrize("query", [TRIGGER, STATE])
+async def test_garbled_reply_quarantines_before_any_send(bench, query):
+    async with bench() as r:
+        await armed(r)
+        await poll(r)
+        old = r.sim.connection
+        previous = r.worker.state.generation
+        r.reply(query, b"?", when=lambda: r.sim.connection == old)
+        mark = len(r.tap.received)
+        r.clock.sleep(0.25)
+        with r.worker._lock:
+            r.worker._wake()
+        await srv.wait_for(
+            lambda: r.worker.state.generation > previous and srv.idle(r.app)
+        )
+        r.tap.rewrite = None
+        on_old = [
+            e.detail["text"]
+            for e in r.events("command")
+            if e.detail["connection"] == old and e.detail["seq"] > 0
+        ]
+        assert r.tap.received[mark] == TRIGGER
+        # Nothing went on the quarantined connection after the unknown reply.
+        assert on_old[-1] == query
+        assert r.driver.pending_arm is None
+        status = await tool(r, "scope_status")
+        notes = " ".join(status["notes"])
+        assert MAY_BE_ARMED in notes and "nothing more was sent" in notes
+
+
+async def test_watch_timeout_quarantines(bench):
+    async with bench() as r:
+        await armed(r)
+        previous = r.worker.state.generation
+        r.sim.reply_delay_s["TRIGGER:STATE"] = 100
+        r.clock.sleep(0.25)
+        with r.worker._lock:
+            r.worker._wake()
+        await srv.wait_for(
+            lambda: r.worker.state.generation > previous and srv.idle(r.app)
+        )
+        r.sim.reply_delay_s["TRIGGER:STATE"] = 0
+        assert r.driver.pending_arm is None
+        assert STOP not in r.tap.received[r.mark :]
+        status = await tool(r, "scope_status")
+        assert MAY_BE_ARMED in " ".join(status["notes"])
+
+
+async def test_fetch_quarantine_says_the_scope_may_still_be_armed(bench):
+    async with bench() as r:
+        await armed(r)
+        previous = r.worker.state.generation
+        old = r.sim.connection
+        r.reply(TRIGGER, b"?", when=lambda: r.sim.connection == old)
+        text = await tool(r, "scope_fetch", refusal="while waiting")
+        r.tap.rewrite = None
+        assert r.worker.state.generation > previous
+        assert MAY_BE_ARMED in text and "nothing more was sent" in text, text
+        assert r.driver.pending_arm is None
+
+
+async def test_replug_while_armed_ends_the_arm_with_notice(bench):
+    async with bench() as r:
+        await armed(r)
+        r.sim.gone = True
+        assert (await r.client.call_tool("scope_status", {})).is_error
+        r.sim.gone = False
+        first = await r.client.call_tool("scope_status", {})
+        assert not first.is_error, srv.text(first)
+        await srv.wait_for(lambda: r.driver.pending_arm is None)
+        assert not r.worker.background_scheduled(KEY)
+        status = await tool(r, "scope_status")
+        notes = " ".join(first.structured_content["notes"] + status["notes"])
+        assert MAY_BE_ARMED in notes and "nothing more was sent" in notes, notes
+        assert status["pending_arm"] is None
+        # Nothing was sent for the arm: the scope is left as it is.
+        assert STOP not in r.sent and MODE not in r.sent
+
+
+async def test_nothing_sent_after_quarantine(bench):
+    async with bench() as r:
+        await armed(r)
+        previous = r.worker.state.generation
+        old = r.sim.connection
+        r.reply(TRIGGER, b"WHAT", when=lambda: r.sim.connection == old)
+        r.clock.sleep(0.25)
+        with r.worker._lock:
+            r.worker._wake()
+        await srv.wait_for(
+            lambda: r.worker.state.generation > previous and srv.idle(r.app)
+        )
+        r.tap.rewrite = None
+        assert not r.worker.background_scheduled(KEY)
+        mark = len(r.tap.received)
+        for _ in range(4):
+            r.clock.sleep(0.25)
+            with r.worker._lock:
+                r.worker._wake()
+            await asyncio.sleep(0.05)
+            await srv.wait_for(lambda: srv.idle(r.app))
+        assert r.tap.received[mark:] == []
+
+
+# The verdict
+
+
+async def test_trigger_before_stimulus_refused_with_timeline_text(bench):
+    async with bench() as r:
+        await armed(r)
+        await poll(r, 2)
+        await triggered(r)
+        lower, upper = r.driver.pending_arm.watch.bracket
+        await poll(r, 16)
+        s = r.clock.wall()
+        stamp(r, s)
+        text = await tool(r, "scope_fetch", refusal="this record doesn't show it")
+        assert (
+            f"triggered between {hms(lower)} and {hms(upper)},"
+            f" {s - upper:.1f} s before psu_output_on at {hms(s)}; this record"
+            " doesn't show it; the scope is stopped; arm again"
+        ) in text
+        assert r.driver.pending_arm is None and not r.sim.running
+        assert r.sim.trigger_mode == "AUTO" and WAVE not in r.sent
+
+
+async def test_trigger_after_stimulus_triggered(bench):
+    async with bench() as r:
+        await armed(r)
+        await poll(r, 2)
+        s = r.clock.wall()
+        stamp(r, s)
+        await poll(r)
+        await triggered(r)
+        lower, upper = r.driver.pending_arm.watch.bracket
+        assert lower >= s
+        data = await tool(r, "scope_fetch")
+        assert data["trigger"] == "triggered"
+        assert data["stimulus"] == ["psu", s, "psu_output_on"]
+        notes = " ".join(data["notes"])
+        assert hms(lower) in notes and hms(upper) in notes and hms(s) in notes
+
+
+async def test_straddle_triggered_with_window_note(bench):
+    async with bench() as r:
+        await armed(r)
+        await poll(r, 2)
+        lower = r.driver.pending_arm.watch.last_ready_wall
+        s = lower + 0.05
+        stamp(r, s)
+        await triggered(r)
+        assert r.driver.pending_arm.watch.last_ready_wall == lower
+        upper = r.driver.pending_arm.watch.bracket[1]
+        assert lower < s <= upper
+        data = await tool(r, "scope_fetch")
+        assert data["trigger"] == "triggered"
+        assert (
+            f"the trigger came between {hms(lower)} and {hms(upper)}, and the"
+            f" stimulus at {hms(s)} falls inside that window"
+        ) in data["notes"]
+
+
+async def test_no_stimulus_triggered_with_note(bench):
+    async with bench() as r:
+        await armed(r)
+        await triggered(r)
+        data = await tool(r, "scope_fetch")
+        assert data["trigger"] == "triggered" and data["stimulus"] is None
+        notes = " ".join(data["notes"])
+        assert NO_STIMULUS in notes and "not yet admitted" in notes
+
+
+async def test_stray_trigger_between_configure_and_output_on_refused(bench):
+    async with bench() as r:
+        await armed(r)
+        await poll(r)
+        stamp(r, r.clock.wall(), "psu_configure")
+        await poll(r)
+        await triggered(r)
+        await poll(r, 4)
+        s = r.clock.wall()
+        stamp(r, s, "psu_output_on")
+        text = await tool(r, "scope_fetch", refusal="this record doesn't show it")
+        assert f"before psu_output_on at {hms(s)}" in text
+        disarmed(r)
+
+
+class Psu:
+    """A second unit whose writes and commits are dated: test_app_writes' worker
+    on a StampedTransport, wired to the App's admit and finished."""
+
+    def __init__(self, r, unit_config):
+        self.rig = WritesRig(r.app, r.clock, None, r.session, unit_config)
+        self.worker, self.transport = self.rig.worker()
+
+    async def run(self, fn, label="psu_output_on"):
+        return await self.rig.run(self.worker, fn, label=label)
+
+    async def close(self):
+        await self.rig.close()
+
+
+async def test_trigger_between_supply_preparation_and_master_write_refused(
+    bench, unit_config
+):
+    async with bench() as r:
+        psu = Psu(r, unit_config)
+        try:
+            await armed(r)
+            await poll(r)
+            prepared, release = threading.Event(), threading.Event()
+
+            def output_on(ctx):
+                ctx.send("source.voltage", {"volts": 1})
+                ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+                prepared.set()
+                assert release.wait(10)
+                ctx.send("output.state", {"state": True})
+
+            call = asyncio.create_task(psu.run(output_on))
+            assert await asyncio.to_thread(prepared.wait, 10)
+            await caught_up(r)
+            # The fetch now waits for the call's end rather than guess.
+            text = await tool(
+                r, "scope_fetch", refusal="psu_output_on is still running"
+            )
+            assert "fetch again once it returns" in text
+            assert r.driver.pending_arm is not None and r.sim.running
+            await triggered(r)
+            upper = r.driver.pending_arm.watch.bracket[1]
+            r.clock.sleep(1)
+            release.set()
+            await call
+            await caught_up(r)
+            s = psu.transport.reached["OUTPUT ON"] - 0.5
+            assert psu.transport.reached["VOLTAGE 1"] < upper < s
+            text = await tool(r, "scope_fetch", refusal="this record doesn't show it")
+            assert f"before psu_output_on at {hms(s)}" in text
+            disarmed(r)
+        finally:
+            await psu.close()
+
+
+async def test_fetch_while_the_stimulus_call_is_running_refused_and_arm_kept(
+    bench, unit_config
+):
+    async with bench() as r:
+        psu = Psu(r, unit_config)
+        try:
+            await armed(r)
+            started, release = threading.Event(), threading.Event()
+
+            def output_on(ctx):
+                started.set()
+                assert release.wait(10)
+                ctx.send("output.state", {"state": True})
+
+            call = asyncio.create_task(psu.run(output_on))
+            assert await asyncio.to_thread(started.wait, 10)
+            await caught_up(r)
+            r.sim.signals["CH4"] = LINE
+            await tool(r, "scope_fetch", refusal="psu_output_on is still running")
+            # No data, nothing sent: the arm kept, the scope as it was.
+            assert r.sent == [] and r.driver.pending_arm is not None
+            release.set()
+            await call
+            await caught_up(r)
+            data = await tool(r, "scope_fetch")
+            assert data["trigger"] == "triggered"
+            assert data["stimulus"][0] == "psu"
+        finally:
+            await psu.close()
+
+
+# Both directions, through the tools
+
+
+async def test_arm_then_output_on_elsewhere_then_fetch_triggered(bench, unit_config):
+    async with bench() as r:
+        psu = Psu(r, unit_config)
+        try:
+            await armed(r)
+            await poll(r, 2)
+
+            def output_on(ctx):
+                ctx.send("source.voltage", {"volts": 1})
+                ctx.commit(Effect.ENERGIZE, {"why": "test"}, CH1)
+                ctx.send("output.state", {"state": True})
+
+            await psu.run(output_on)
+            await caught_up(r)
+            s = psu.transport.reached["OUTPUT ON"] - 0.5
+            await poll(r)
+            await triggered(r)
+            data = await tool(r, "scope_fetch")
+            assert data["trigger"] == "triggered"
+            assert data["stimulus"] == ["psu", s, "psu_output_on"]
+            assert r.store.get(data["capture_id"]).label == "triggered"
+            assert not r.sim.running and r.sim.trigger_mode == "AUTO"
+        finally:
+            await psu.close()
+
+
+async def test_screenshot_and_status_while_armed_then_fetch(bench):
+    async with bench() as r:
+        await armed(r)
+        await poll(r, 2)
+        call = CallContext(
+            r.session,
+            r.app,
+            Authority(r.session.token, r.session.label, "none"),
+            None,
+        )
+        result = await r.driver.sequence_call(
+            call,
+            r.driver.trigger_state,
+            label="screenshot",
+            deadline_s=10,
+            writes=True,
+            arm_permit="screenshot",
+        )
+        assert result == "ready"
+        attribute(r, "scope_screenshot", lease=r.observer.lease())
+        await poll(r)
+        status = await tool(r, "scope_status")
+        assert status["pending_arm"]["polls"] >= 3
+        await poll(r)
+        await triggered(r)
+        assert r.worker.state.health is Health.OK
+        assert (await tool(r, "scope_fetch"))["trigger"] == "triggered"
+
+
+async def test_two_arm_and_fetch_cycles_in_one_lease(bench):
+    async with bench() as r:
+        epochs = set()
+        for _ in range(2):
+            await armed(r)
+            epochs.add(r.driver.pending_arm.lease_epoch)
+            await poll(r, 2)
+            await triggered(r)
+            assert (await tool(r, "scope_fetch"))["trigger"] == "triggered"
+            mark = len(r.tap.received)
+            r.clock.sleep(0.25)
+            await caught_up(r)
+            # The ended arm's next poll sends nothing and stops.
+            assert r.tap.received[mark:] == []
+            assert not r.worker.background_scheduled(KEY)
+            r.sim.signals["CH4"] = Signal()
+        assert len(epochs) == 1
+        assert r.app.leases.holds_lease("scope", r.session.token)
+
+
+async def test_exact_cancel_while_the_watch_runs(bench):
+    async with bench() as r:
+        await armed(r)
+        await poll(r, 3)
+        data = await tool(r, "scope_configure", run=False)
+        assert any("cancelled" in note for note in data["notes"])
+        disarmed(r)
+        mark = len(r.tap.received)
+        for _ in range(2):
+            r.clock.sleep(0.25)
+            await caught_up(r)
+        assert r.tap.received[mark:] == []
+        assert not r.worker.background_scheduled(KEY)
+
+
+async def test_turn_offs_go_through_while_the_watch_polls(bench):
+    async with bench(supply=True) as r:
+        await armed(r)
+        supply = r.app.sims["supply"]
+        for name in ("supply_output_off", "bench_safe"):
+            await poll(r, 2)
+            supply.channels["CH1"].enabled = supply.master = True
+            result = await r.client.call_tool(name, {})
+            assert not result.is_error, srv.text(result)
+            assert supply.live() == set()
+            attribute(r, "watch")
+        await poll(r)
+        assert r.driver.pending_arm is not None and r.sim.running
+        assert r.worker.background_scheduled(KEY)
+
+
+# The lease's end (moved from Task 22)
+
+
+async def test_lease_end_disarms_with_notice(bench):
+    async with bench() as r:
+        await armed(r)
+        await poll(r)
+        r.clock.sleep(200)
+        assert not r.app.leases.holds_lease("scope", r.session.token)
+        await poll(r, kind="lease_end", restore_trigger_mode="auto")
+        assert r.driver.pending_arm is None
+        assert not r.sim.running and r.sim.trigger_mode == "AUTO"
+        assert [c for c in r.sent if "?" not in c][-2:] == [STOP, MODE]
+        assert not r.worker.background_scheduled(KEY)
+        status = await tool(r, "scope_status")
+        notes = " ".join(status["notes"])
+        assert LEASE_ENDED in notes and STOPPED_NOTICE in notes
+        # Told once.
+        status = await tool(r, "scope_status")
+        assert LEASE_ENDED not in " ".join(status["notes"])
+        assert r.store.list() == []
+
+
+async def test_completed_arm_never_fetched_is_cleaned_up_at_lease_end(bench):
+    async with bench() as r:
+        await armed(r)
+        await triggered(r)
+        record = r.sim.record
+        assert record.complete
+        r.clock.sleep(200)
+        r.mark = len(r.tap.received)
+        await poll(r, kind="lease_end", restore_trigger_mode="auto")
+        # Seen stopped: the mode alone is put back.
+        assert [c for c in r.sent if "?" not in c and c != "HEADer OFF"] == [MODE]
+        assert r.driver.pending_arm is None and r.sim.trigger_mode == "AUTO"
+        assert r.sim.record is record and r.store.list() == []
+        status = await tool(r, "scope_status")
+        assert LEASE_ENDED in " ".join(status["notes"])
+
+
+async def test_lease_epoch_change_disarms(bench):
+    async with bench() as r:
+        await armed(r)
+        arm_record = r.driver.pending_arm
+        # Held still while the session's lease lapses and a new one begins.
+        r.worker.cancel_background(KEY)
+        r.clock.sleep(200)
+        reserved = await r.client.call_tool(
+            "bench_reserve",
+            {
+                "units": ["scope"],
+                "minutes": 10.0,
+                "purpose": "a new lease",
+                "label": "session A",
+            },
+        )
+        assert not reserved.is_error, srv.text(reserved)
+        assert r.app.leases.holds_lease("scope", r.session.token)
+        assert r.app.leases.lease_epoch("scope") != arm_record.lease_epoch
+        start_watch(r.driver, "scope", arm_record)
+        await poll(r, kind="lease_end", restore_trigger_mode="auto")
+        assert r.driver.pending_arm is None
+        assert not r.sim.running and r.sim.trigger_mode == "AUTO"
+        status = await tool(r, "scope_status")
+        assert LEASE_ENDED in " ".join(status["notes"])
+
+
+async def test_bench_release_while_armed_ends_the_arm(bench):
+    async with bench() as r:
+        await armed(r)
+        await poll(r, 2)
+        released = await r.client.call_tool("bench_release", {"units": ["scope"]})
+        assert not released.is_error, srv.text(released)
+        attribute(r, "watch")
+        await poll(r, kind="lease_end", restore_trigger_mode="auto")
+        assert r.driver.pending_arm is None
+        assert not r.sim.running and r.sim.trigger_mode == "AUTO"
+        assert RUN not in r.sent
+        other = srv.new_session("session B")
+        await srv.open_connection(r.app, other)
+        async with srv.connected(r.app, "2026-07-28", other) as client:
+            out = await client.call_tool("scope_configure", {"run": False})
+            attribute(r, "scope_configure", lease=r.observer.lease())
+            assert not out.is_error, srv.text(out)
+            assert LEASE_ENDED in srv.text(out)

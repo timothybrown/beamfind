@@ -12,13 +12,39 @@ waits on nothing but a lock held only to swap the record, so the worker's thread
 can call it from ``on_drop`` ahead of its next item.
 """
 
+import math
+import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from beamfind.scope.capture import ReadyResult, _Plan
+    from beamfind.scope.driver import ScopeDriver
+    from beamfind.workers import SequenceContext
+
+# The watch's schedule (Task 23): a poll every quarter second, each pair of state
+# queries well inside its deadline (28 ms median per pair on the bench).
+WATCH_INTERVAL_S = 0.25
+WATCH_DEADLINE_S = 2.0
+STARTED_ACQUIRING = (
+    "the scope started acquiring again after the arm's record completed: a Single"
+    " or Run at the panel"
+)
+REARMED = (
+    "a restart while armed (the trigger state read {state} after the arm's READY):"
+    " a Single pressed at the panel or a setting changed there re-arms the scope"
+)
+MODE_AUTO = "the trigger mode changed at the panel (the trigger state read AUTO)"
+SAVED_RUNNING = "the trigger state read SAVE while the scope was acquiring"
+# ACQuire:STATE?'s reply with headers on: the short form or the long, with or
+# without the leading colon.
+_ACQ_HEADERS = (":ACQ:STATE ", "ACQ:STATE ", ":ACQUIRE:STATE ", "ACQUIRE:STATE ")
+_REPLY_SPACE = " \t\r\n"
+# The catalog's trigger.mode values for the arm's trigger mode put back: the
+# lease-end clean-up sends the write alone, with no read-back (Design 5.4).
+_MODE_WIRE = {"auto": "AUTO", "normal": "NORMal"}
 
 
 @dataclass
@@ -102,3 +128,205 @@ class ArmView(BaseModel):
             bracket=watch.bracket,
             lost=lost,
         )
+
+
+def start_watch(driver: ScopeDriver, unit: str, arm: PendingArm) -> None:
+    """Watch ``arm`` from the worker's queue (``schedule_background``, key
+    ``arm-watch:<unit>``): every ``WATCH_INTERVAL_S`` the lease check, with no
+    I/O, then the two state queries (``_poll``). A schedule the worker drops
+    (unknown reply, missed deadline, quarantine, replug, drain) ends the arm
+    there with no I/O and leaves the notice the next call reports."""
+
+    def on_drop(why: str) -> None:
+        # The worker's thread, ahead of its next item: a swap and a notice only.
+        if driver.end_arm(why, expected=arm) is arm:
+            driver.leave_arm_notice(
+                f"The pending arm on {unit} ended ({why}): nothing more was sent"
+                " to it, so the scope may still be armed in Normal trigger mode."
+            )
+
+    driver.services.schedule_background(
+        f"arm-watch:{unit}",
+        lambda ctx: _poll(driver, ctx, arm),
+        interval_s=WATCH_INTERVAL_S,
+        deadline_s=WATCH_DEADLINE_S,
+        on_drop=on_drop,
+    )
+
+
+def _poll(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> bool:
+    """One watch poll; False ends the schedule. An arm already ended sends
+    nothing. Then the lease check: an arm whose session no longer holds the
+    lease, or whose lease epoch changed, ends here and is cleaned up. Otherwise
+    ``TRIGger:STATE?`` then ``ACQuire:STATE?``; once done, the latter alone."""
+    if driver.pending_arm is not arm:
+        return False
+    unit = driver.unit.name
+    services = driver.services
+    if (
+        not services.holds_lease(unit, arm.session_key)
+        or services.lease_epoch(unit) != arm.lease_epoch
+    ):
+        if driver.end_arm("the lease ended", expected=arm) is arm:
+            _lease_end(driver, ctx, arm)
+        return False
+    watch = arm.watch
+    if watch.done_wall is not None:
+        # The trigger state means nothing once stopped.
+        running = _acquiring(driver, ctx)
+        watch.polls += 1
+        if running:
+            _unexplained(watch, STARTED_ACQUIRING)
+        return True
+    asked = services.wall()
+    state = driver.poll_trigger_state(ctx)
+    answered = services.wall()
+    running = _acquiring(driver, ctx)
+    read = services.wall()
+    watch.polls += 1
+    if not running:
+        # Done: the trigger came before this reply, or before the trigger
+        # state's if that read it.
+        if watch.first_triggered_wall is None:
+            watch.first_triggered_wall = answered if state == "triggered" else read
+        watch.done_wall = read
+    elif state == "ready":
+        if watch.first_triggered_wall is None:
+            watch.last_ready_wall = asked
+        else:
+            _unexplained(watch, REARMED.format(state="READY"))
+    elif state == "triggered":
+        if watch.first_triggered_wall is None:
+            watch.first_triggered_wall = answered
+    elif state == "armed":
+        _unexplained(watch, REARMED.format(state="ARMED"))
+    elif state == "auto":
+        _unexplained(watch, MODE_AUTO)
+    else:
+        _unexplained(watch, SAVED_RUNNING)
+    return True
+
+
+def _unexplained(watch: WatchRecord, what: str) -> None:
+    if what not in watch.unexplained:
+        watch.unexplained.append(what)
+
+
+def _acquiring(driver: ScopeDriver, ctx: SequenceContext) -> bool:
+    """One ``ACQuire:STATE?``, its header tolerated: a reply in neither form is
+    ambiguous I/O (``ctx.poison``), so nothing more is sent before recovery."""
+    reply = driver._poll_read(ctx, lambda: ctx.query("acquire.state"), "run state")
+    text = reply.strip(_REPLY_SPACE).upper()
+    for header in _ACQ_HEADERS:
+        if text.startswith(header):
+            text = text.removeprefix(header).strip(_REPLY_SPACE)
+            break
+    if text not in ("0", "1"):
+        ctx.poison(
+            f"{driver.unit.name}'s run state read as none of its known forms while"
+            " the arm was watched"
+        )
+    return text == "1"
+
+
+def _lease_end(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> None:
+    """The lease-end clean-up, under the ``cleanup`` permit: STOP unless the
+    watch saw the Single done and not started again, then the arm's trigger
+    mode put back, each sent once with nothing read (Design 5.4's exact
+    clean-up). A stop not read back records no interrupted Single (the
+    evidence table above ``_Since``). The notice says what was sent."""
+    from beamfind.scope.capture import LEASE_ENDED
+
+    unit = driver.unit.name
+    mode = arm.trigger_mode_to_restore
+    ended = f"The pending arm on {unit} ended: {LEASE_ENDED}."
+    driver.leave_arm_notice(
+        f"{ended} Its clean-up didn't finish, so the scope may still be armed in"
+        " Normal trigger mode."
+    )
+    watch = arm.watch
+    stop = watch.done_wall is None or STARTED_ACQUIRING in watch.unexplained
+
+    def clean(ctx: SequenceContext) -> None:
+        with ctx.cleanup():
+            if stop:
+                driver.stop(ctx)
+            ctx.send("trigger.mode", {"mode": _MODE_WIRE[mode]})
+
+    driver.in_sequence(ctx, clean, writes=True, arm_permit="cleanup")
+    sent = (
+        "the scope was sent a STOP and its trigger mode"
+        if stop
+        else "the scope was seen stopped, and its trigger mode"
+    )
+    driver.leave_arm_notice(
+        f"{ended} Beamfind cleaned up: {sent} ({mode}) was put back, neither read back."
+    )
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """The fetch's label for its record, or its refusal, and a note to add."""
+
+    label: Literal["triggered", "forced"] | None
+    refusal: str | None
+    note: str | None
+
+
+def verdict(
+    arm: PendingArm, stimulus: tuple[str, float, str] | None, forced: bool
+) -> Verdict:
+    """The fetched record's label from the watch's bracket and the session's
+    last stimulus elsewhere since the arm (``stimulus_snapshot``'s ``last``):
+    forced whenever Beamfind forced it; refused when the bracket ends before
+    the stimulus; triggered otherwise, with a note giving the times."""
+    bracket = arm.watch.bracket
+    if forced:
+        note = None
+        if bracket is not None:
+            note = f"The watch saw READY until {_hms(bracket[0])}."
+        return Verdict("forced", None, note)
+    if stimulus is None:
+        return Verdict(
+            "triggered",
+            None,
+            "There was no Beamfind stimulus to compare the trigger against: no"
+            " write to another unit since the arm. A call made in parallel and"
+            " not yet admitted isn't counted.",
+        )
+    _, at, label = stimulus
+    if bracket is None:
+        return Verdict(
+            None,
+            f"couldn't place the trigger against {label} at {_hms(at)}: the"
+            " watch has no window for it; the scope is stopped; arm again",
+            None,
+        )
+    lower, upper = bracket
+    if upper < at:
+        return Verdict(
+            None,
+            f"triggered between {_hms(lower)} and {_hms(upper)},"
+            f" {at - upper:.1f} s before {label} at {_hms(at)}; this record"
+            " doesn't show it; the scope is stopped; arm again",
+            None,
+        )
+    if lower >= at:
+        return Verdict(
+            "triggered",
+            None,
+            f"The trigger came between {_hms(lower)} and {_hms(upper)}, after"
+            f" {label} at {_hms(at)}.",
+        )
+    return Verdict(
+        "triggered",
+        None,
+        f"the trigger came between {_hms(lower)} and {_hms(upper)}, and the"
+        f" stimulus at {_hms(at)} falls inside that window",
+    )
+
+
+def _hms(wall: float) -> str:
+    """A wall time as local time to the hundredth of a second, cut short."""
+    hundredths = math.floor(wall * 100) % 100
+    return f"{time.strftime('%H:%M:%S', time.localtime(wall))}.{hundredths:02d}"

@@ -170,7 +170,7 @@ from beamfind.scope.types import (
     TriggerSettings,
     TriggerState,
 )
-from beamfind.scope.watch import ArmView, PendingArm
+from beamfind.scope.watch import ArmView, PendingArm, start_watch
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
 from beamfind.transports.base import ContractViolation
@@ -523,6 +523,8 @@ _CLASS_LAYER = (
     "pending_arm",
     "end_arm",
     "_set_arm",
+    "leave_arm_notice",
+    "_take_arm_notice",
     "_arm_lost",
     "_put_back",
     "_start_watch",
@@ -704,6 +706,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # ending it waits on nothing else.
         self._pending_arm: PendingArm | None = None
         self._arm_lock = threading.Lock()
+        # How an arm ended away from its owner's calls (Task 23's watch), for
+        # the next call on the unit to report, once.
+        self._arm_notice: str | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -904,6 +909,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         worker = call.app.workers[self.unit.name]
 
         def sequence(ctx: SequenceContext) -> T:
+            notice = self._take_arm_notice()
+            if notice is not None:
+                ctx.note(notice)
             if before_framing is not None:
                 # A local validation failure sends nothing, including error reads.
                 ctx.skip_error_collection()
@@ -1030,6 +1038,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         with self._arm_lock:
             self._pending_arm = arm
 
+    def leave_arm_notice(self, text: str) -> None:
+        """Leave ``text`` for the next call on the unit to report (Task 23's
+        watch, its ``on_drop`` and the lease-end clean-up): it replaces any
+        notice not yet reported. No I/O; any thread."""
+        with self._arm_lock:
+            self._arm_notice = text
+
+    def _take_arm_notice(self) -> str | None:
+        with self._arm_lock:
+            notice, self._arm_notice = self._arm_notice, None
+        return notice
+
     def _arm_lost(self, ctx: SequenceContext, arm: PendingArm) -> str | None:
         """Why the pending arm can no longer be fetched, or None: a new
         connection generation since the arm, or the arm's lease ended."""
@@ -1134,7 +1154,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     def _start_watch(self, call: CallContext, arm: PendingArm) -> None:
         """Where the arm's watch starts (Task 23): after ``<unit>_arm``'s
-        sequence, its claim given up and its automatic lease set. Nothing yet."""
+        sequence, its claim given up and its automatic lease set."""
+        del call
+        start_watch(self, self.unit.name, arm)
 
     def _taken_back(self, ctx: SequenceContext) -> ToolError:
         """A write's refusal on a unit taken back: nothing further is changed
@@ -1961,7 +1983,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         triggering more than about twice a second is refused. Take the record
         with <unit>_fetch. Until then every
         other write to the unit is refused; <unit>_configure with {"run": false}
-        alone cancels the arm."""
+        alone cancels the arm. The arm lasts only as long as the session's lease
+        on the unit."""
         unit = self.unit.name
         store = call.app.capture_store
         if store is None:
@@ -2130,6 +2153,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if store is None:
             raise ToolError("the capture store is unavailable", unit=unit)
         session = call.authority.session
+        # The session's last stimulus elsewhere since the arm (Task 23).
+        stimulus: list[tuple[str, float, str] | None] = []
 
         def check_arm(ctx: SequenceContext) -> None:
             arm = self._pending_arm
@@ -2139,6 +2164,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     unit=unit,
                     next_step=f"arm with {unit}_arm first",
                 )
+            # First, from one look: a call of the session's still running on
+            # another unit may have sent its stimulus, unstamped yet.
+            running, last = self.services.stimulus_snapshot(
+                arm.session_key, unit, arm.armed_wall
+            )
+            if running:
+                raise ToolError(
+                    f"{running[0][1]} is still running; fetch again once it returns."
+                    " The arm is still pending",
+                    unit=unit,
+                )
+            stimulus.append(last)
             plan = dataclasses.replace(arm.plan, timeout_s=args.timeout_s)
             try:
                 seconds = plan.check_fetch(unit, len(arm.channels))
@@ -2162,7 +2199,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             lost = self._arm_lost(ctx, arm)
             try:
                 return fetch_new(
-                    self, ctx, arm, args, store, refusal=lost, arrived=arrived
+                    self,
+                    ctx,
+                    arm,
+                    args,
+                    store,
+                    refusal=lost,
+                    arrived=arrived,
+                    stimulus=stimulus[-1],
                 )
             except (OSError, StoreRefused) as error:
                 raise ToolError(
@@ -2170,6 +2214,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 ) from error
             finally:
                 self.end_arm(lost or "fetched")
+                if ctx.transport is not None and ctx.transport.poisoned:
+                    ctx.note(
+                        f"The pending arm ended ({unit} was quarantined): nothing"
+                        " more was sent to it, so the scope may still be armed in"
+                        " Normal trigger mode."
+                    )
 
         await self._prune(call, store)
         return await self.sequence_call(
