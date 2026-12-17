@@ -288,18 +288,13 @@ _REVOKE_EXCEEDING = (
     '            ended = app.arming.revoke_exceeding(unit, ceilings, reason="limits'
     ' lowered")\n'
 )
-_LIVE_NOTICE = "            if key in self._conditions:\n                notice = (\n"
+# Mistake a live deferral for confirmation on the lower's final read.
+# This retires both the standing target and its live explanation.
+_LIVE_NOTICE = "        if _cap_installed(cap, active, limit):\n"
 _LIVE_UNSAID = (
-    '            if snap["channels"][name]["live"] == "on":\n'
-    "                self._clear(ctx, key)\n"
-    "                continue\n" + _LIVE_NOTICE
-)
-# The lower's read republishes the standing target: drop that too, so no
-# notice at all says the live channel's cap waits.
-_LIVE_READ = "                        cap = self._read_caps(ctx, [name])[name]\n"
-_LIVE_READ_UNSAID = _LIVE_READ + (
-    '                        if work.channel.get("live") == "on":\n'
-    '                            self._clear(ctx, f"cap-target:{name}")\n'
+    "        if _cap_installed(cap, active, limit) or (\n"
+    '            seen.skip and not seen.skip.at_connect and seen.skip.reason == "on"\n'
+    "        ):\n"
 )
 _REVISIONS = (
     "    revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}\n"
@@ -1016,19 +1011,13 @@ MUTANTS = (
         " its standing target, so a lower on a live channel leaves its cap loose"
         " unseen",
         "NoApproval",
-        (
-            (_LIMITS_TOOLS, _LIVE_NOTICE, _LIVE_UNSAID),
-            (_LIMITS_TOOLS, _LIVE_READ, _LIVE_READ_UNSAID),
-        ),
+        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
     ),
     Mutant(
         "SETUP_LIVE_CAP_UNSAID_AIMED",
         "SETUP_LIVE_CAP_UNSAID, judged by the regression aimed at it",
         None,
-        (
-            (_LIMITS_TOOLS, _LIVE_NOTICE, _LIVE_UNSAID),
-            (_LIMITS_TOOLS, _LIVE_READ, _LIVE_READ_UNSAID),
-        ),
+        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_says_a_live_channels_cap_waits[{{layout}}]"
         ),
@@ -1180,7 +1169,15 @@ MUTANTS = (
         "a lower whose swap failed keeps no record of the caps it asked for, so the"
         " old limits clear the notice that a live channel's cap waits",
         None,
-        ((_LIMITS_TOOLS, _FROZEN_LOWER_CAP, "            if False:\n"),),
+        # Mistake a known candidate for the freeze itself. A refused
+        # swap leaves no candidate for the frozen connect.
+        (
+            (
+                _LIMITS_TOOLS,
+                _FROZEN_LOWER_CAP,
+                "            if ctx.frozen_limit_units is not None:\n",
+            ),
+        ),
         # The standing target still answers for the channel in the property
         # machines, which the oracle accepts as its waiting notice; this test
         # asks for the live channel's own notice.
