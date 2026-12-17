@@ -508,6 +508,14 @@ def unchanged(ctx: SequenceContext) -> str:
     return "no setting was changed"
 
 
+@dataclass
+class _StopObservation:
+    """Live state immediately before a STOP or a restore that includes one."""
+
+    running: bool | None = None
+    stop_after: StopAfter | None = None
+
+
 @equipment_class
 class ScopeDriver(Driver, metaclass=ABCMeta):
     """The scope equipment class. See the module docstring."""
@@ -529,6 +537,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._arm_permit: ArmPermit | None = None
         self._setups: SetupStore | None = None
         self.stopped_single_generation: int | None = None
+        self._stopping: _StopObservation | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -821,16 +830,22 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         record; the next write in the lease syncs that record again instead of
         keeping another."""
         self._prepare_write(ctx)
+        if self._stopping is not None:
+            # SET? and keeping the setup can take seconds. Read the live
+            # state last, even when the STOP is part of a setup restore.
+            self._stopping.stop_after = self.stop_after(ctx)
+            self._stopping.running = self.running(ctx)
+            if self.services.taken_back(self.unit.name):
+                raise self._taken_back(ctx)
+            if not ctx.cleaning:
+                ctx.check_cancelled()
         # A direct command, a tool or a clean-up can change what bench_status
         # shows. Drop the old readings before the send, even if it later times out.
         ctx.unit.snapshot = None
         ctx.unit.snapshot_at = None
 
-    def _prepare_write(
-        self, ctx: SequenceContext, text: str | None = None
-    ) -> str | None:
-        """Keep the pre-change setup once per lease. Return its text only
-        for a fresh read, never a setup kept or recovered from an earlier call."""
+    def _prepare_write(self, ctx: SequenceContext, text: str | None = None) -> None:
+        """Keep the pre-change setup once per lease."""
         unit = self.unit.name
         # No write the caller asked for once the call is known cancelled, ahead
         # of every shortcut: in a lease already kept for, between two settings,
@@ -880,7 +895,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # SET? took seconds: a caller gone meanwhile gets no write.
         if not ctx.cleaning:
             ctx.check_cancelled()
-        return text
 
     def _confirm_uncertain(
         self, ctx: SequenceContext, epoch: int
@@ -1331,33 +1345,39 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         no complete acquisition since."""
         return self.stopped_single_generation == generation
 
-    def record_stop(
-        self, ctx: SequenceContext, *, single: bool, running: bool | None
+    def _send_stop(
+        self, ctx: SequenceContext, *, setup: str | None = None
+    ) -> _StopObservation:
+        # One worker per unit. Scope the observation to the single write
+        # sent by the family hook, including when its preparation fails.
+        observation = _StopObservation()
+        self._stopping = observation
+        try:
+            if setup is None:
+                self.stop(ctx)
+            else:
+                self.setup_send(ctx, setup)
+        finally:
+            self._stopping = None
+        return observation
+
+    def _record_stop(
+        self, ctx: SequenceContext, before: _StopObservation, running: bool | None
     ) -> None:
         """Keep earlier evidence until a capture verifies a complete record."""
-        if single and running is False:
+        if (
+            before.running is True
+            and before.stop_after == "sequence"
+            and running is False
+        ):
             self.stopped_single_generation = ctx.unit.generation
 
-    def configure_stop(self, ctx: SequenceContext) -> bool | None:
-        """Stop and return the same read-back that establishes the interruption."""
-        # A first-write SET? already reads both facts. The bench's Tek
-        # short-form prefix (2026-12-13) keeps STOP immediately after SET?.
-        # The worker still checks the lease and cancellation at the write.
-        text = self._prepare_write(ctx)
-        prefix = text.upper().split(";", 3)[:3] if text else []
-        if (
-            len(prefix) == 3
-            and prefix[0] == "*RST"
-            and prefix[1] in (":ACQ:STOPA SEQ", ":ACQ:STOPA RUNST")
-            and prefix[2] in ("STATE 0", "STATE 1")
-        ):
-            single = prefix[1] == ":ACQ:STOPA SEQ" and prefix[2] == "STATE 1"
-        else:
-            single = self.running(ctx) is True and self.stop_after(ctx) == "sequence"
-        self.stop(ctx)
+    def stop_and_check(self, ctx: SequenceContext) -> tuple[bool | None, bool | None]:
+        """Return whether the scope was running immediately before and after STOP."""
+        before = self._send_stop(ctx)
         running = self.running(ctx)
-        self.record_stop(ctx, single=single, running=running)
-        return running
+        self._record_stop(ctx, before, running)
+        return before.running, running
 
     @tool(
         name="capture",
@@ -1597,7 +1617,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> SetupRestoreOut:
         unit = self.unit.name
         before = self._status(ctx)
-        single = before.running is True and self.stop_after(ctx) == "sequence"
         # One SET? for both saves: what this restore replaces, to undo it with;
         # then, on the lease's first write, its automatic save, last before the
         # send as for every write (so a refused save keeps no automatic one).
@@ -1626,9 +1645,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             f" replaced: restore it to undo."
         )
         try:
-            self.setup_send(ctx, body)
+            at_stop = self._send_stop(ctx, setup=body)
             after = self._status(ctx)
-            self.record_stop(ctx, single=single, running=after.running)
+            self._record_stop(ctx, at_stop, after.running)
         except BaseException as e:
             if ctx.wrote:
                 e.add_note(undo)

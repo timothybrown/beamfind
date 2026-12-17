@@ -262,7 +262,13 @@ async def test_configure_saves_setup_first_in_lease(bench):
         assert not tap.received and not app.leases.is_held("scope")
         await configure(client, run=False)
         await configure(client, run=True)
-        assert tap.received[:3] == ["HEADer OFF", "SET?", "ACQuire:STATE STOP"]
+        assert tap.received[:5] == [
+            "HEADer OFF",
+            "SET?",
+            "ACQuire:STOPAfter?",
+            "ACQuire:STATE?",
+            "ACQuire:STATE STOP",
+        ]
         assert tap.received.count("SET?") == 1
         assert len(app.drivers["scope"].setups.list("scope")) == 1
 

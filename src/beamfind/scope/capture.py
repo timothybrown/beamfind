@@ -525,22 +525,20 @@ def _run_state(driver: ScopeDriver, ctx: SequenceContext) -> str | None:
     return driver.stop_after(ctx) if running else "stopped"
 
 
-def _stop(driver: ScopeDriver, ctx: SequenceContext, previous: str | None) -> None:
-    """Remember a cut-short Single, including one started at the panel."""
-    driver.stop(ctx)
-    running = driver.running(ctx)
-    driver.record_stop(ctx, single=previous == "sequence", running=running)
+def _stop(driver: ScopeDriver, ctx: SequenceContext) -> bool | None:
+    """Confirm STOP and return the run state observed at the write."""
+    was_running, running = driver.stop_and_check(ctx)
     if running is not False:
         raise ToolError("couldn't confirm that the scope stopped", unit=ctx.unit.name)
+    return was_running
 
 
 def _cleanup(
     driver: ScopeDriver, ctx: SequenceContext, restore: str | None
-) -> str | None:
+) -> bool | None:
     with ctx.cleanup():
         try:
-            previous = _run_state(driver, ctx)
-            _stop(driver, ctx, previous)
+            return _stop(driver, ctx)
         finally:
             # A failed confirmation mustn't prevent the put-back. Ambiguous
             # I/O, including during cleanup itself, belongs to recovery.
@@ -551,7 +549,6 @@ def _cleanup(
                         "couldn't confirm the original trigger mode was restored",
                         unit=ctx.unit.name,
                     )
-        return previous
 
 
 def capture_new(
@@ -573,8 +570,7 @@ def capture_new(
             "couldn't read the trigger mode before arming", unit=ctx.unit.name
         )
 
-    initial = _run_state(driver, ctx)
-    if initial is None:
+    if _run_state(driver, ctx) is None:
         raise ToolError("couldn't read the run state before arming", unit=ctx.unit.name)
     with store.stage() as stage:
         restore = None
@@ -586,7 +582,7 @@ def capture_new(
                     is not True
                 ):
                     raise ToolError(f"couldn't confirm {ch} is on", unit=ctx.unit.name)
-            _stop(driver, ctx, initial)
+            _stop(driver, ctx)
             restore = original
             if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
                 raise ToolError(
@@ -605,7 +601,7 @@ def capture_new(
             if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
                 before_stop = _cleanup(driver, ctx, restore)
 
-        if before_stop != "stopped":
+        if before_stop is not False:
             raise ToolError(
                 PANEL if before_stop else "couldn't verify the final run state",
                 unit=ctx.unit.name,

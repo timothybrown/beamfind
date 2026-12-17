@@ -386,6 +386,6 @@ def apply_changes(
                 result.notes.append("The scope didn't confirm continuous mode.")
             running = driver.running(ctx)
         else:
-            running = driver.configure_stop(ctx)
+            _, running = driver.stop_and_check(ctx)
         result.run = _setting(args.run, running)
     return result
