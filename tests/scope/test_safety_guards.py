@@ -117,6 +117,7 @@ async def test_off_channel_stays_off(bench):
         panel_single(r)
         out = await r.client.call_tool("scope_capture", dict(SCREEN, channels=["CH1"]))
         assert out.is_error and "CH1 is off" in srv.text(out)
+        assert "CH1 is off, so its record can't be read" in srv.text(out)
         assert not r.sim.channels["CH1"].on
 
 
