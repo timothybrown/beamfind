@@ -725,6 +725,40 @@ async def test_cancelled_arm_expires(bench):
         assert ended == (True, False, "AUTO")
 
 
+async def test_cancel_last_ready(bench):
+    """An arm whose call is cancelled while its sequence still runs (at the hold's
+    last READY) is set after the call has gone: it is watched all the same, so
+    the lease's end cleans it up."""
+    async with bench() as r:
+        r.quiet()
+        entered, resume = threading.Event(), threading.Event()
+        ready = []
+
+        def pause(cmd):
+            if cmd == TRIGGER and r.sim.trigger_state == "READY":
+                ready.append(r.clock.now)
+                if ready[-1] - ready[0] >= 0.5:
+                    entered.set()
+                    assert resume.wait(5)
+
+        r.tap.after = pause
+        task = start(r, "scope_arm", channels=["CH4"])
+        try:
+            await srv.wait_for(entered.is_set)
+            assert r.sim.running and r.driver.pending_arm is None
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            resume.set()
+        await srv.settle(r.app)
+        r.clock.sleep(200)
+        await caught_up(r, "lease_end")
+        assert not r.app.leases.holds_lease("scope", r.session.token)
+        ended = (r.driver.pending_arm is None, r.sim.running, r.sim.trigger_mode)
+        assert ended == (True, False, "AUTO")
+
+
 async def test_lease_stop_then_screen(bench):
     """The lease-end STOP of a waiting Single is recorded: the on-screen record
     after it carries the stopped warning, not the count-zero one."""

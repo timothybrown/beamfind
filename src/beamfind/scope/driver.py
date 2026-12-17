@@ -1162,8 +1162,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         return result
 
     def _start_watch(self, call: CallContext, arm: PendingArm) -> None:
-        """Where the arm's watch starts (Task 23): after ``<unit>_arm``'s
-        sequence, its claim given up and its automatic lease set."""
+        """Where the arm's watch starts (Task 23): as ``<unit>_arm``'s sequence
+        sets the arm. Its first poll, the worker's own item, comes only after
+        that sequence's item has ended, its claim given up and its automatic
+        lease set. Scheduling sends nothing."""
         del call
         start_watch(self, self.unit.name, arm)
 
@@ -2035,9 +2037,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     f"capture store failure ({error})", unit=unit
                 ) from error
             # Set here, so the guard holds from the sequence's end; published
-            # only once the call's lease is known below.
+            # only once the call's lease is known below. Watched from here too,
+            # whatever then becomes of the call (cancelled even before this
+            # returns): its first poll, this worker's own item, can only follow
+            # this item's end, which gives up the claim and sets its lease.
             self._set_arm(pending)
             made.append(pending)
+            self._start_watch(call, pending)
             return out
 
         await self._prune(call, store)
@@ -2053,12 +2059,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         except BaseException as error:
             # The sequence's end failed after the arm (its error collection, or
             # the call cancelled): nothing can be awaited here. An arm still
-            # current stays, guarded, for a fetch or a cancel to end; one that
-            # isn't is ended unsent. A kept arm is watched as a returned one is,
-            # so its lease's end cleans it up (scheduling sends nothing).
+            # current stays, guarded and watched (from take), for a fetch, a
+            # cancel or its lease's end to end; one that isn't is ended unsent.
             if made:
                 if self._publish(call, made[0]) or self._keep(call, made[0]):
-                    self._start_watch(call, made[0])
                     error.add_note(ARM_KEPT.format(unit=unit))
                 elif self.end_arm("unpublished", expected=made[0]) is made[0]:
                     error.add_note(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}.")
@@ -2066,7 +2070,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         pending = made[0]
         await self._publish_arm(call, pending)
         out.armed_wall = pending.armed_wall
-        self._start_watch(call, pending)
         return out
 
     def _publish(self, call: CallContext, pending: PendingArm) -> bool:
