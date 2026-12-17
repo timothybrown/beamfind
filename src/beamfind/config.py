@@ -4,7 +4,7 @@ import re
 import tomllib
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
 from pydantic import (
     AfterValidator,
@@ -84,7 +84,6 @@ class UnitConfig(_Model):
     # When the wiring was declared (Design 6: declared wiring is dated); TOML's date
     # literal, such as 2026-12-09, loads as a date.
     wiring_date: date
-    combine_allowed: Literal["none"] = "none"
     # Proposed as timer_s by the preview, so it must be a value output_on accepts.
     timer_default_s: int = Field(3600, ge=1, le=60000, strict=True)
 

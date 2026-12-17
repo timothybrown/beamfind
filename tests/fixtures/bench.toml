@@ -7,7 +7,6 @@ driver = "keithley2230"
 usb_serial = "1234567"          # the USB device's serial number
 instrument_serial = "1234567"   # the third field of *IDN?
 fixture_revision = 1            # your fixture's revision; optional, default 1
-combine_allowed = "none"        # series, parallel and track are refused
 timer_default_s = 3600          # the output timer the preview proposes
 wiring_date = 2026-12-09        # when the wiring below was declared; required
 

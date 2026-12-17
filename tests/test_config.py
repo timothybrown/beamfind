@@ -60,7 +60,6 @@ def test_load_the_tests_bench_file():
         "CH3": "nothing",
     }
     assert supply.wiring_date == date(2026, 12, 9)
-    assert supply.combine_allowed == "none"
     assert cfg.state_dir == Path.home() / ".local" / "state" / "beamfind"
     assert cfg.socket_path is None
 
@@ -91,6 +90,14 @@ def test_missing_field_named(tmp_path):
     path = write_bench(tmp_path, '[units.supply]\ndriver="keithley2230"\n')
     with pytest.raises(
         ConfigError, match=r"bench\.toml: .*units\.supply\.usb_serial: Field required"
+    ):
+        load_bench(path)
+
+
+def test_combine_allowed_is_no_longer_a_key(tmp_path):
+    path = write_bench(tmp_path, f'{SUPPLY}combine_allowed = "none"\n')
+    with pytest.raises(
+        ConfigError, match=r"units\.supply\.combine_allowed: Extra inputs"
     ):
         load_bench(path)
 
