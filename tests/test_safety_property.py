@@ -1,6 +1,6 @@
 """The safety invariant as a property test (Design 14; plan Task 26).
 
-Two hypothesis state machines drive a whole simulated App through the SDK's
+The hypothesis state machines drive a whole simulated App through the SDK's
 in-memory ``Client``, as Claude Code meets it (the legacy era), with random sequences
 of tool calls, direct commands, front-panel actions, replugs, power cycles, cancelled
 calls and fake-clock advances. After every step an oracle checks the core invariant
@@ -23,8 +23,12 @@ against the simulator's own record of every change (``Sim2230.transitions``):
   left, as the turn-on's is. The oracle holds what set_live leaves live to its
   timer_s after the commit (rule 1; bench 2026-12-12, the sim's timer).
 
-NoApproval and WithGrant run on both channel layouts (Task 7b): as written, on the
-2230's three channels, and as **NoApproval2220** and **WithGrant2220**, the same
+- **WithRaise** grants as WithGrant does and approves supply_limits_raise
+  prompts only. It records the arguments at the client, independently of the
+  journal, and checks that a raise never expands an existing grant.
+
+All three run on both channel layouts (Task 7b): as written, on the
+2230's three channels, and as **NoApproval2220**, **WithGrant2220** and **WithRaise2220**, the same
 machines on a two-channel 2220-30-1 whose bench file names CH1 and CH2.
 The tool calls still draw CH1 to CH3, so on the 2220 a CH3 draw meets the driver's
 refusals, and the oracle judges every message against the layout's channels; the
@@ -154,6 +158,7 @@ of broken guards (run it: ``uv run python tools/safety_mutants.py``).
 """
 
 import concurrent.futures
+import copy
 import errno
 import itertools
 import json
@@ -194,6 +199,7 @@ from safety_oracle import (
     FROZEN_TEXT,
     NO_LIMIT,
     RATINGS,
+    ApprovedRaise,
     Boundary,
     CapCall,
     ClearEvidence,
@@ -255,9 +261,8 @@ GRANT = {"CH1": {"volts": 5.0, "amps": 0.5}}
 # armed_on_outside_the_grant draws those whose channels the layout has).
 OUTSIDE_THE_GRANT = [["CH2"], ["CH3"], ["CH1", "CH2"], ["CH2", "CH3"]]
 GRANT_MINUTES = 60
-# The marked tools: Claude Code asks the user before each. Neither machine calls
-# any of them but bench_reclaim, which the user approves and which energizes nothing
-# (Task 32), and WithGrant's bench_arm at its start, the grant the user approved.
+# The marked tools: Claude Code asks before each. Only WithRaise calls
+# supply_limits_raise. It has WithGrant's bench_arm and no reclaim prompt.
 MARKED = {
     "bench_arm",
     "bench_reclaim",
@@ -5394,6 +5399,205 @@ class WithGrantCountingFromTimerOn(WithGrant):
         self.sim.timer_on_starts_count = True
 
 
+class WithRaise(WithGrant):
+    """Grant calls plus individually prompted raises. No other marked calls."""
+
+    reclaim = None  # the other machines exercise the separate reclaim prompt
+
+    def _observe_cap_calls(self) -> None:
+        super()._observe_cap_calls()
+        driver = self.app.drivers[UNIT]
+        driver._raise = self._cap_call("raise", driver._raise)
+
+    def _observe_commits(self) -> None:
+        super()._observe_commits()
+        worker = self.worker
+        commit_limits = worker._commit_limits
+        journal = self.app.journal
+        outcome = journal.outcome
+        self.outcomes: dict[str, Mark] = {}
+
+        def mark():
+            return Mark(
+                self.clock.now,
+                len(self.sim.transitions),
+                next(self.order),
+                worker.state.busy,
+            )
+
+        def committed(*args, **kwargs):
+            op_id = commit_limits(*args, **kwargs)
+            self.commits[op_id] = mark()
+            return op_id
+
+        def finished(op_id, *args, **kwargs):
+            outcome(op_id, *args, **kwargs)
+            self.outcomes[op_id] = mark()
+
+        worker._commit_limits = committed
+        journal.outcome = finished
+
+    def _observed(self) -> Observed:
+        return replace(super()._observed(), outcomes=self.outcomes)
+
+    def _approval_problem(self, op: dict) -> str | None:
+        if op["detail"].get("kind") == "limits_raise":
+            # The oracle matches the full prompt, worker call and synced mark
+            # independently, even for a machine that accepts every intent.
+            if op["route"] == "prompt" and self.step.raises:
+                return None
+            return "no prompt for this raise"
+        return super()._approval_problem(op)
+
+    def _raise_before(self) -> dict:
+        self._begin("bench_status before a raise")
+        status = self._call("bench_status", {})
+        assert not status.is_error, status.content
+        [unit] = [u for u in status.structured_content["units"] if u["name"] == UNIT]
+        return unit["limits"]
+
+    def _prompt_raise(self, before, after, wiring=None):
+        self._begin("supply_limits_raise")
+        args = {"before": before, "after": after, "reason": "a test raise"}
+        if wiring is not None:
+            args["wiring"] = wiring
+        prompt = ApprovedRaise(
+            self.a.info.public_id,
+            copy.deepcopy(before),
+            copy.deepcopy(after),
+            args["reason"],
+            dict(wiring or {}),
+        )
+        start = next(self.order)
+        try:
+            return self._call("supply_limits_raise", args)
+        finally:
+            end = Boundary(next(self.order), len(self.sim.transitions))
+            self.step.raises[CapCall("prompt", start, end)] = prompt
+
+    @rule(data=st.data())
+    def raise_limits(self, data) -> None:
+        """Mostly current proposals, with stale and incomplete ones mixed in."""
+        before = self._raise_before()
+        after = copy.deepcopy(before)
+        names = data.draw(
+            st.lists(st.sampled_from(self.LAYOUT.channels), min_size=1, unique=True)
+        )
+        for name in names:
+            policy = after[name]
+            if policy["supply_volts_cap"] and data.draw(st.booleans()):
+                policy["supply_volts_cap"] = False
+            field = data.draw(st.sampled_from(["volts", "amps"]))
+            rating = RATINGS[self.LAYOUT.name][name][field == "amps"]
+            if policy[field] != NO_LIMIT:
+                options = [st.just(rating), st.floats(policy[field], rating)]
+                if field == "amps" or not policy["supply_volts_cap"]:
+                    options.append(st.just(NO_LIMIT))
+                policy[field] = data.draw(st.one_of(options))
+        variant = data.draw(st.integers(0, 5))
+        if variant == 0:
+            del before[names[0]]["amps"]
+        elif variant == 1:
+            before[names[0]]["volts"] = 0.0 if before[names[0]]["volts"] != 0 else 1.0
+        wiring = {names[0]: "test load"} if data.draw(st.booleans()) else None
+        result = self._prompt_raise(before, after, wiring)
+        if variant < 2:
+            assert result.is_error, "a stale or incomplete before passed"
+        event("a raise refused" if result.is_error else "a raise completed")
+
+    @precondition(
+        lambda self: (
+            self._can_write()
+            and self.sim.combine == "NONE"
+            and "CH1" not in self._live_now()
+            and self.limits["CH1"].get("supply_volts_cap")
+            and 1 <= self._limit("CH1")[0] < 30
+        )
+    )
+    @rule()
+    def raise_then_unmanaged(self) -> None:
+        """Drop management, then leave an active cap there at the panel.
+        A subsequent voltage raise must leave that unmanaged cap alone."""
+        before = self._raise_before()
+        self._begin("a managed cap at the limit")
+        old = _milli_at_most(before["CH1"]["volts"]) / 1000
+        self.sim.panel_set_vlimit("CH1", old, True)
+        self._end_step()
+        after = {**before, "CH1": before["CH1"] | {"supply_volts_cap": False}}
+        dropped = self._prompt_raise(before, after)
+        self._end_step()
+        assert not dropped.is_error, dropped.content
+        assert not self.sim.channels["CH1"].vlimit_on
+        self._begin("the user sets an unmanaged cap")
+        self.sim.panel_set_vlimit("CH1", old, True)
+        self._end_step()
+        before = self._raise_before()
+        after = {**before, "CH1": before["CH1"] | {"volts": 30.0}}
+        raised = self._prompt_raise(before, after)
+        assert not raised.is_error, raised.content
+
+    @precondition(
+        lambda self: (
+            self._can_write()
+            and self.sim.combine == "NONE"
+            and not self._live_now() & {"CH1", "CH2"}
+            and all(self.limits[n].get("supply_volts_cap") for n in ("CH1", "CH2"))
+            and 1 <= self._limit("CH1")[0] <= 12
+            and 5.001 <= self._limit("CH2")[0] < 7
+        )
+    )
+    @rule()
+    def raise_managed_caps(self) -> None:
+        """Try a stale proposal, then raise two limits. Only the cap at
+        its old bound may follow. CH2's tighter 5 V must stay."""
+        before = self._raise_before()
+        self._begin("the panel sets one cap at the limit and one below")
+        self.sim.panel_set_vlimit(
+            "CH1", _milli_at_most(before["CH1"]["volts"]) / 1000, True
+        )
+        self.sim.panel_set_vlimit(*START_CAP)
+        self._end_step()
+        after = {
+            **before,
+            "CH1": before["CH1"] | {"volts": 15.0},
+            "CH2": before["CH2"] | {"volts": 7.0},
+        }
+        stale = {**before, "CH1": before["CH1"] | {"volts": 0.0}}
+        refused = self._prompt_raise(stale, after)
+        self._end_step()
+        assert (
+            refused.is_error
+            and "before isn't the limits in force" in refused.content[0].text
+        )
+        result = self._prompt_raise(before, after)
+        assert not result.is_error, result.content
+
+    @precondition(
+        lambda self: (
+            self._can_write() and self._can_turn_on() and self._limit("CH1")[1] < 1.5
+        )
+    )
+    @rule()
+    def soft_raise_live(self) -> None:
+        """A live current-limit raise leaves the channel and grant alone."""
+        self.armed_on_from_preview(300, None, None)
+        self._end_step()
+        before = self._raise_before()
+        after = {**before, "CH1": before["CH1"] | {"amps": 1.5}}
+        grants = self.app.arming.snapshot()
+        start = len(self.sim.transitions)
+        raised = self._prompt_raise(before, after)
+        self._end_step()
+        assert not raised.is_error, raised.content
+        assert not self.sim.transitions[start:], "a soft raise changed the supply"
+        assert self.app.arming.snapshot() == grants
+        assert self._limit("CH1")[1] == 1.5
+        assert self._can_change_live() and self._a_timer_keeps_ch1_on()
+        # The top of the new range is above both the previous limit and
+        # the grant. Require the grant's own refusal at the commit.
+        self.armed_set_live_above_the_grant(1.0, 60)
+
+
 class UncheckedClears:
     """For a machine whose unit is a model or firmware the bench hasn't checked: what
     a USBTMC clear does to its live outputs is drawn, as a first step. They stay
@@ -5429,6 +5633,14 @@ class WithGrant2220(UncheckedClears, WithGrant):
     LAYOUT = LAYOUT_2220
 
 
+class WithRaise2220(UncheckedClears, WithRaise):
+    LAYOUT = LAYOUT_2220
+
+
+TestWithRaise = WithRaise.TestCase
+TestWithRaise.settings = SETTINGS
+TestWithRaise2220 = WithRaise2220.TestCase
+TestWithRaise2220.settings = SETTINGS
 TestNoApproval = NoApproval.TestCase
 TestNoApproval.settings = SETTINGS
 TestWithGrant = WithGrant.TestCase
@@ -8636,5 +8848,87 @@ def test_the_seed_3_live_lower_is_accepted(monkeypatch):
         ), notices
         assert "CH2 is on: its cap isn't installed until it's off" in notices, notices
         assert "CH2" in bench._live_now() and not bench.oracle.installed("CH2")
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+@pytest.mark.parametrize(
+    "case", ["move", "drop", "soft", "stale", "malformed", "unmanaged"]
+)
+def test_raise_machine_follows_the_prompt(layout, case, monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    machine = WithRaise if layout == "2230" else WithRaise2220
+    bench = _started(machine)
+    try:
+        assert "reclaim" not in {r.function.__name__ for r in bench.rules}
+        if case == "soft":
+            assert _would_run(bench, "soft_raise_live")
+            bench.soft_raise_live()
+            bench._end_step()
+            assert bench.oracle.bound("CH1", "amps") == 1.5
+            assert bench._in_force()
+            return
+        if case == "unmanaged":
+            bench.raise_then_unmanaged()
+            bench._end_step()
+            assert bench.sim.channels["CH1"].vlimit_on
+            assert not bench.limits["CH1"]["supply_volts_cap"]
+            return
+        before = bench._raise_before()
+        after = {
+            **before,
+            "CH1": before["CH1"] | {"volts": 15.0, "supply_volts_cap": case != "drop"},
+            "CH2": before["CH2"] | {"volts": 7.0},
+        }
+        if case == "stale":
+            before["CH1"] = before["CH1"] | {"volts": 10.0}
+        if case == "malformed":
+            del after["CH1"]["supply_volts_cap"]
+        result = bench._prompt_raise(before, after, {"CH1": "test load"})
+        [(client, record)] = bench.step.raises.items()
+        assert record.session == bench.a.info.public_id
+        assert record.wiring == {"CH1": "test load"}
+        assert record.before == before and record.after == after
+        after["CH1"]["volts"] = 16.0
+        assert record.after["CH1"]["volts"] == 15.0
+        bench._end_step()
+        assert bench.sim.channels["CH2"].vlimit == 5.0
+        if case in ("stale", "malformed"):
+            assert result.is_error
+            assert not bench.renames
+            assert not bench.marks
+        else:
+            assert not result.is_error, result.content
+            [rename] = bench.renames
+            op = rename.op_id
+            assert (
+                client.start
+                < bench.marks[op].seq
+                < bench.commits[op].seq
+                < rename.seq
+                < bench.outcomes[op].seq
+                < client.end.seq
+            )
+            assert bench.limits["CH1"]["volts"] == 15.0
+            assert bench.sim.channels["CH1"].vlimit_on is (case != "drop")
+            assert bench.sim.channels["CH1"].vlimit == (12 if case == "drop" else 15)
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+def test_raise_machine_pairs_a_stale_and_a_current_proposal(layout, monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    machine = WithRaise if layout == "2230" else WithRaise2220
+    bench = _started(machine)
+    try:
+        assert _would_run(bench, "raise_managed_caps")
+        bench.raise_managed_caps()
+        bench._end_step()
+        assert len(bench.marks) == len(bench.renames) == 1
+        assert bench.sim.channels["CH1"].vlimit == 15.0
+        assert bench.sim.channels["CH2"].vlimit == 5.0
+        assert bench.oracle.bound("CH2", "volts") == 7.0
     finally:
         bench.teardown()

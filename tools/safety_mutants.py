@@ -64,6 +64,7 @@ DRIVER = "src/beamfind/instruments/keithley2230.py"
 MACHINES = {
     "NoApproval": ("NoApproval", "NoApproval2220"),
     "WithGrant": ("WithGrant", "WithGrant2220"),
+    "WithRaise": ("WithRaise", "WithRaise2220"),
 }
 # Each layout's id among a parametrized test's ids, the 2230's first.
 LAYOUT_IDS = ("2230", "2220")
@@ -73,7 +74,7 @@ LAYOUT_IDS = ("2230", "2220")
 class Mutant:
     name: str
     breaks: str  # the guard it breaks
-    machine: str | None  # NoApproval or WithGrant (``MACHINES``); None for ``tests``
+    machine: str | None  # NoApproval, WithGrant or WithRaise; None for ``tests``
     edits: tuple[tuple[str, str, str], ...]  # (path, old text, new text)
     # The pytest node IDs aimed at it, instead of a machine: run together once, or
     # in groups, one per layout, each of which must catch it (``groups``).

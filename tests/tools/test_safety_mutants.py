@@ -256,7 +256,7 @@ def test_each_machine_runs_on_both_layouts():
     def names(rules) -> set[str]:
         return {rule.function.__name__ for rule in rules}
 
-    assert set(safety_mutants.MACHINES) == {"NoApproval", "WithGrant"}
+    assert set(safety_mutants.MACHINES) == {"NoApproval", "WithGrant", "WithRaise"}
     assert {k for k in vars(t.UncheckedClears) if not k.startswith("_")} == {
         "clears_drop_outputs"
     }
