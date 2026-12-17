@@ -8,6 +8,7 @@ import pytest
 
 from beamfind import daemon
 from beamfind.config import load_bench
+from beamfind.transports.base import DeviceGone
 from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
 from tests.instruments.test_supply_limits_raise import (
@@ -552,6 +553,38 @@ async def test_raise_interrupted_after_rename(bench, monkeypatch, where):
         assert not (await client.call_tool("supply_status", {})).is_error
         assert sim.channels["CH1"].vlimit == 3
         assert not targets(await supply_notices(client))
+
+
+@pytest.mark.parametrize("after", [False, True])
+async def test_cap_write_loses_device(bench, monkeypatch, after):
+    async with bench(audit=True, volts=3) as (app, sim, _, client):
+        transport = app.workers["supply"]._transport
+        port, send = transport._port, transport.send
+        seen = []
+
+        def fail(*args):
+            seen.append(True)
+            raise DeviceGone("unplugged")
+
+        def attempt(command, deadline):
+            if command != "VOLTAGE:LIMIT 4":
+                return send(command, deadline)
+            if after:
+                send(command, deadline)
+                fail()
+            with monkeypatch.context() as patch:
+                patch.setattr(port, "set_timeout", fail)
+                send(command, deadline)
+
+        monkeypatch.setattr(transport, "send", attempt)
+        result = await raise_to(app, client, {"CH1": {"volts": 4}})
+        assert result.is_error and seen == [True]
+        assert (b"VOLTAGE:LIMIT 4\n" in port.writes) == after
+        assert sim.channels["CH1"].vlimit == (4 if after else 3)
+        lines = await supply_notices(client)
+        assert [n for n in lines if "target for CH1" in n] == (
+            [target_text(4)] if after else []
+        )
 
 
 @pytest.mark.parametrize("change", ["lower", "raise", "drop"])

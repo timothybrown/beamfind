@@ -176,7 +176,7 @@ from beamfind.limits import (
 )
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
-from beamfind.transports.usbtmc import StbMode
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import (
     HAND_BACK,
     TAKEN_BACK,
@@ -2771,7 +2771,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """The worker counts completed sends and retains an interrupted
         transfer in flight. Its optional command list is populated earlier,
         before validation and the deadline check, so cannot prove a send."""
-        return ctx._sends_returned != before or ctx._in_flight is not None
+        if ctx._sends_returned != before:
+            return True
+        if ctx._in_flight is None:
+            return False
+        # USBTMC records the command after setting the timeout and before
+        # calling port.write. A different command proves this send did not
+        # reach the port. A match (even a repeat) remains ambiguous.
+        transport = ctx.transport
+        return (
+            type(transport) is not UsbtmcTransport
+            or transport._command == ctx._in_flight
+        )
 
     def _read_cap(self, ctx: SequenceContext, name: str, channel: dict) -> None:
         """Read the selected channel's pair, including partial results on failure."""
