@@ -1452,15 +1452,20 @@ class Oracle:
             if name in self.lower_found:
                 self._waiting_send(name, sent, observed, problems)
         settings = {}
-        if header == "APPLY":
-            name, volts, amps = args.split(",")
-            settings = {"volts": float(volts), "amps": float(amps)}
-        elif header in ("VOLTAGE", "VOLTAGE:LIMIT"):
-            settings = {"volts": float(args)}
-        elif header == "CURRENT":
-            settings = {"amps": float(args)}
-        elif header == "OUTPUT:TIMER:DELAY" and not 1 <= float(args) <= 60000:
-            problems.append(f"{where}: a timer outside 1 to 60000 s")
+        try:
+            if header == "APPLY":
+                name, volts, amps = args.split(",")
+                settings = {"volts": float(volts), "amps": float(amps)}
+            elif header in ("VOLTAGE", "VOLTAGE:LIMIT"):
+                settings = {"volts": float(args)}
+            elif header == "CURRENT":
+                settings = {"amps": float(args)}
+            elif header == "OUTPUT:TIMER:DELAY" and not 1 <= float(args) <= 60000:
+                problems.append(f"{where}: a timer outside 1 to 60000 s")
+        except ValueError:
+            # Rule 19 also judges non-numeric forms such as VOLTAGE UP.
+            problems.append(f"{where}: no readable numeric setting to check")
+            return
         if not settings:
             return
         if name not in self.channels:
@@ -2148,6 +2153,10 @@ class Oracle:
         ``_output_on`` call the commit was in, else to the step's end."""
         windows = []
         for op in ops:
+            # Limits commits have their own effect. They never open an
+            # output window, even for the master or an unplaced message.
+            if _limits_kind(op):
+                continue
             intent = observed.marks.get(op["op_id"])
             commit = observed.commits.get(op["op_id"])
             if intent is None or commit is None or commit.seq < intent.seq:

@@ -3503,3 +3503,78 @@ def test_19_each_piece_of_evidence_decides(names, variant):
             assert named and named <= {s.seq for s in sends}, problems
             if variant == "duplicate the send after the outcome":
                 assert named == {sends[-1].seq}, problems
+
+
+def raise_intent(step, before, after, reason="a test raise", wiring=None, **fields):
+    op = step.intent(
+        channels=step.names,
+        item="supply_limits_raise",
+        detail={
+            "kind": "limits_raise",
+            "before": before,
+            "after": after,
+            "reason": reason,
+            "wiring": wiring or {},
+        },
+        **fields,
+    )
+    step.operations[-1]["values"] = {}
+    return op
+
+
+@LAYOUTS
+def test_raise_never_approves_an_output(names):
+    """Even if the machine accepts the entire intent, it covers no output."""
+    step = Wire(names=names, master=True, CH1={"enabled": True, "timer_on": True})
+    raise_intent(step, in_force(step), in_force(step, CH1={"amps": 1.5}))
+    sends = [
+        step.send(text)
+        for text in (
+            "OUTPUT ON",
+            "OUTPUT:ENABLE 1",
+            "CHANNEL:OUTPUT ON",
+            "VOLTAGE 2",
+            "CURRENT 0.2",
+            "APPLY CH1,2,0.1",
+            "VOLTAGE UP",
+            "*TRG",
+            "OUTPUT:ENABLE ON",  # unreadable
+        )
+    ]
+    sends.append(step.send("CURRENT 0.2", indexed=False))
+    step.set("server", "CH1", "amps", 0.2)
+    step.set("server", "CH1", "timer_delay", 70)
+    step.set("server", "CH1", "timer_on", False)
+    observed = step.observed()
+    problems = step.oracle.check(observed)
+    for sent in sends:
+        raised(problems, sent)
+    fails(problems, "changed live CH1's amps without a matching approval")
+    fails(problems, "lengthened live CH1's timer unapproved")
+    fails(problems, "turned live CH1's timer off")
+    assert step.oracle._raise_windows(observed, step.operations) == []
+
+
+@LAYOUTS
+def test_raise_preserves_ordinary_output_windows(names):
+    step = Wire(names=names)
+    step.intent(item=OUTPUT_ON)
+    step.send("OUTPUT ON", None)
+    step.outcome("op-0")
+    late = step.send("OUTPUT ON", None)
+    problems = step.check()
+    assert len(problems) == 1
+    raised(problems, late)
+
+
+@LAYOUTS
+def test_raise_preserves_install_and_unmanaged_attempt_rules(names):
+    step = Wire(no_approval, names=names, CH1={"vlimit_on": False})
+    step.oracle.limits = in_force(step, CH2={"supply_volts_cap": False})
+    step.send("VOLTAGE:LIMIT 11")
+    step.set("server", "CH1", "vlimit", 11.0)
+    step.send("VOLTAGE:LIMIT:STATE ON")
+    step.set("server", "CH1", "vlimit_on", True)
+    assert step.check() == []
+    step.send("VOLTAGE:LIMIT:STATE OFF", "CH2", remote=False)
+    fails(step.check(), "cap write on unmanaged CH2")
