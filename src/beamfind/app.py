@@ -98,6 +98,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Final
 
 import anyio
 import anyio.to_thread
@@ -748,6 +749,30 @@ class App:
                 self._recorded += 1
                 units[unit] = (stimulus_wall, self._recorded, label)
 
+    def sessionless_started(self, unit: str, *, label: str) -> None:
+        """An item no session sent (a hand-back, a dead-man turn-off) is about to
+        write what changes the circuit: it counts as running for every session,
+        under ``EVERY_SESSION``, until ``record_stimulus``. Any thread may call it;
+        it does no I/O and never touches the leases."""
+        with self._writes_lock:
+            self._running[(EVERY_SESSION, unit)] = label
+
+    def record_stimulus(
+        self, unit: str, *, label: str, stimulus_wall: float | None
+    ) -> None:
+        """The sessionless item ends: as ``_ended``, in one lock step, it stops
+        running and its stamp (on ``wall``; None if it wrote nothing) is kept if it
+        is the newest under ``EVERY_SESSION`` on ``unit``. No I/O, no lease."""
+        with self._writes_lock:
+            self._running.pop((EVERY_SESSION, unit), None)
+            if stimulus_wall is None:
+                return
+            units = self._writes.setdefault(EVERY_SESSION, {})
+            kept = units.get(unit)
+            if kept is None or stimulus_wall >= kept[0]:
+                self._recorded += 1
+                units[unit] = (stimulus_wall, self._recorded, label)
+
     def stimulus_snapshot(
         self, session: str, unit: str, since_wall: float
     ) -> tuple[list[tuple[str, str]], tuple[str, float, str] | None]:
@@ -782,21 +807,24 @@ class App:
             return self._running_on_others(key, unit)
 
     def _running_on_others(self, key: str, unit: str) -> list[tuple[str, str]]:
-        """With the lock held: ``running_elsewhere`` for the session hashed ``key``."""
+        """With the lock held: ``running_elsewhere`` for the session hashed ``key``,
+        a sessionless item's (``EVERY_SESSION``) counted as its own."""
         return sorted(
             (other, label)
             for (session, other), label in self._running.items()
-            if session == key and other != unit
+            if session in (key, EVERY_SESSION) and other != unit
         )
 
     def _newest_on_others(
         self, key: str, unit: str, since_wall: float
     ) -> tuple[str, float, str] | None:
         """With the lock held: ``last_write_elsewhere`` for the session hashed
-        ``key``."""
+        ``key``, the sessionless stamps (``EVERY_SESSION``) counted as its own. The
+        ``recorded`` counter is shared, so a tie goes to the stamp recorded later."""
         found = [
             (at, recorded, other, label)
-            for other, (at, recorded, label) in self._writes.get(key, {}).items()
+            for owner in (key, EVERY_SESSION)
+            for other, (at, recorded, label) in self._writes.get(owner, {}).items()
             if other != unit and at >= since_wall
         ]
         if not found:
@@ -819,6 +847,11 @@ class App:
             return await anyio.to_thread.run_sync(method, *args)
         except ValueError as e:
             raise Refused(str(e)) from e
+
+
+# The key a sessionless item's stamp and running entry are kept under, counted as
+# every session's own. Its "*" and "-" aren't hex, so no ``_session_hash`` is it.
+EVERY_SESSION: Final[str] = "*every-session"
 
 
 def _session_hash(token: str) -> str:
