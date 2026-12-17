@@ -478,6 +478,25 @@ async def test_ch2_is_refused_while_combined(bench, rows):
         assert written == []
 
 
+async def test_direct_sets_reaching_a_member_are_refused_while_combined(bench, rows):
+    # A selection of CH2 is ignored in series, so the selection can't show which
+    # channel a bare VOLT reaches: refused, as is one naming a member.
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series")
+        sim.panel_select("CH3")
+        mark = len(sim.received)
+        for command, why in (
+            ("VOLT 0.5", "sets the selected channel"),
+            ("APPL CH2,0.5,0.1", "Direct sets on CH2 are refused"),
+        ):
+            result = await client.call_tool(
+                "command_set", {"unit": "supply", "command": command}
+            )
+            assert result.is_error and why in text(result), text(result)
+        sent = sim.received[mark:]
+        assert not [m for m in sent if m.startswith(("VOLT", "APPL")) and "?" not in m]
+
+
 async def test_turning_off_ch2_while_combined_turns_the_pair_off(bench, rows):
     async with bench(path=rows) as (_, sim, _, client):
         await live_series(client)

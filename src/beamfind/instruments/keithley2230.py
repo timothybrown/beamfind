@@ -3982,6 +3982,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         found: dict[str, bool] = {}
         if not wanted:
             return found
+        if "selected_channel_live" in wanted:
+            self._check_selected_target(ctx, parsed)
         master = _bit(ctx.query("output.state"))
         if "selected_channel_live" in wanted:
             selected = ctx.query("instrument.select").strip()
@@ -4019,15 +4021,50 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _check_direct_target(
         self, ctx: SequenceContext, parsed: ParsedCommand, target: str
     ) -> None:
+        if self._combine == "NONE" or target not in COMBINED_CHANNELS:
+            return
         pair = combination_for(self.layout, self._combine)
-        if pair and target in pair.members:
+        read = self._combine_read_text(ctx, self._combine_reply)
+        if pair is None:
             raise ToolError(
-                f"{self._combine_read_text(ctx, self._combine_reply)}. Direct sets on {target}"
-                f" are refused while it is part of {pair.output}",
+                f"{read}, not NONE (independent). Direct sets on {target} are refused"
+                " until the supply reads NONE",
                 unit=self.unit.name,
                 command=parsed.text,
-                next_step=f"use supply_configure or supply_set_live with {pair.output}; {STILL_OFF}",
+                next_step=STILL_OFF,
             )
+        raise ToolError(
+            f"{read}. Direct sets on {target} are refused while it is part of"
+            f" {pair.output}",
+            unit=self.unit.name,
+            command=parsed.text,
+            next_step=f"use supply_configure or supply_set_live with {pair.output}; {STILL_OFF}",
+        )
+
+    def _check_selected_target(
+        self, ctx: SequenceContext, parsed: ParsedCommand
+    ) -> None:
+        """While the mode read isn't NONE, refuse a direct set aimed at the
+        selection, before anything is sent: a selection of CH2 is then ignored
+        with no error (design §8), so the panel's selection may not be the
+        channel the user chose, nor one a framing could put back."""
+        if self._combine == "NONE":
+            return
+        pair = combination_for(self.layout, self._combine)
+        output = "" if pair is None else f" with {pair.output}"
+        member = "" if pair is None else f", which may be part of {pair.output}"
+        raise ToolError(
+            f"{self._combine_read_text(ctx, self._combine_reply)}, not NONE"
+            f" (independent): {parsed.text!r} sets the selected channel{member},"
+            " and while a selection of CH2 is ignored the selection can't show which"
+            " channel it would reach",
+            unit=self.unit.name,
+            command=parsed.text,
+            next_step=(
+                "name the channel (APPLY), or use supply_configure or"
+                f" supply_set_live{output}; {STILL_OFF}"
+            ),
+        )
 
     def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """Refuse a value above the lower of the bench file's limit and the 2230's
@@ -4044,8 +4081,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if self._combine != "NONE":
             for key in parsed.form.infix_ranges or {}:
                 self._check_direct_target(ctx, parsed, f"CH{parsed.args[key]}")
-            if parsed.entry.id in ("source.voltage.step", "source.current.step"):
-                channel = self._current_selection(ctx)
+            if parsed.entry.id in ("source.voltage.step", "source.current.step") or (
+                channel is None and safety
+            ):
+                self._check_selected_target(ctx, parsed)
         if channel is None and safety:
             channel = self._current_selection(ctx)
         if channel is not None:
