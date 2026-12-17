@@ -9,7 +9,7 @@ from beamfind.instruments.base import ToolError, ToolInput, ToolResult
 from beamfind.scope.captures import CaptureStaging, CaptureStore
 from beamfind.scope.configure import Channel, Number
 from beamfind.scope.summary import ChannelSummary, Preview, channel_summary, preview
-from beamfind.scope.types import ChannelChange, TriggerChange
+from beamfind.scope.types import ChannelChange, Timebase, TriggerChange
 
 if TYPE_CHECKING:
     from beamfind.scope.driver import ScopeDriver
@@ -90,6 +90,11 @@ class CaptureSequence:
     ctx: SequenceContext
     started: float
     pretrigger_s: float = 0.0
+    # The least pre-trigger fill and the least whole record the timebase as read
+    # allows (_spans). Without them, the fill is taken to be exactly pretrigger_s
+    # less the margin, as for a trigger whose place in the record is known.
+    earliest_s: float | None = None
+    shortest_record_s: float | None = None
     timeline: Timeline = field(default_factory=list)
     reset_seen: bool = False
     fresh: bool = False
@@ -106,10 +111,19 @@ class CaptureSequence:
     _ready_since: float | None = None
 
     @property
-    def half_span(self) -> float:
-        # The wait budget includes a margin. Only the physical five divisions
-        # bound when this Single could first trigger (Prog 2-347).
+    def earliest(self) -> float:
+        # The wait budget includes a margin. Only the shortest pre-trigger fill
+        # bounds when this Single could first show READY or TRIG (Prog 2-347).
+        if self.earliest_s is not None:
+            return self.earliest_s
         return max(0.0, self.pretrigger_s - FILL_MARGIN_S)
+
+    @property
+    def shortest_record(self) -> float:
+        # A count can't be this Single's before a whole record could be made.
+        if self.shortest_record_s is not None:
+            return self.shortest_record_s
+        return 2 * max(0.0, self.pretrigger_s - FILL_MARGIN_S)
 
     def _current(self, at: float, minimum: float) -> bool:
         # A change alone can be old (ARMED, TRIG, ARMED on 2026-12-12).
@@ -129,11 +143,11 @@ class CaptureSequence:
                 self.restarted = True
             self.reset_seen = True
         elif self.reset_seen and (
-            not self.running or self._current(at, 2 * self.half_span)
+            not self.running or self._current(at, self.shortest_record)
         ):
             # The old count can arrive even after a zero (2026-12-13,
             # 0, 1 at 0.179 s, 0 at 0.458 s). A running scope needs time
-            # to acquire both halves of its first record.
+            # to acquire the whole of its first record.
             self._count_rose = True
         self.count = count
 
@@ -176,7 +190,7 @@ class CaptureSequence:
                 self.ctx.poison("couldn't read the trigger mode during the acquisition")
         # Neither READY nor TRIG can belong to this Single before the
         # pre-trigger data could have filled (Prog 2-347).
-        filled = state_at >= self.started + self.half_span
+        filled = state_at >= self.started + self.earliest
         self.possible_trigger = filled and self.fresh and state == "triggered"
         if (
             filled
@@ -188,7 +202,7 @@ class CaptureSequence:
         if (
             self.possible_trigger
             and self.triggered_at is None
-            and self._current(state_at, self.half_span)
+            and self._current(state_at, self.earliest)
         ):
             self.triggered_at = now
             self.trigger_wall = self.driver.services.wall()
@@ -263,18 +277,66 @@ def settle_count(
 
 
 @dataclass(frozen=True)
+class _Spans:
+    """Seconds of a record before and after its trigger, the bounds the timebase
+    as read allows: ``earliest`` the least before it, ``before`` and ``after`` the
+    most before and after it, ``shortest`` and ``longest`` the least and most a
+    whole record takes."""
+
+    earliest: float
+    before: float
+    after: float
+    shortest: float
+    longest: float
+
+
+def _spans(base: Timebase, unit: str) -> _Spans:
+    """With the delay on, the record's centre is the delay after the trigger (Prog
+    2-167, 2-168). With it off, HORizontal:POSition (Prog 2-169), which isn't read,
+    can put the trigger anywhere in the record. Unread, the delay mode can be
+    either. A record takes 10 divisions however it lies."""
+    assert base.seconds_per_div is not None
+    record = 10 * base.seconds_per_div
+    cases = []
+    if base.delay_on is not False:
+        if base.delay_s is None:
+            raise ToolError(
+                "couldn't read the horizontal delay, so where the trigger is in the "
+                "record isn't known",
+                unit=unit,
+            )
+        before = max(0.0, record / 2 - base.delay_s)
+        after = max(0.0, record / 2 + base.delay_s)
+        # A trigger beyond the record's end needs no more than position 100.
+        cases.append(_Spans(min(before, record), before, after, record, before + after))
+    if base.delay_on is not True:
+        cases.append(_Spans(0.0, record, record, record, record))
+    return _Spans(
+        min(c.earliest for c in cases),
+        max(c.before for c in cases),
+        max(c.after for c in cases),
+        record,
+        max(c.longest for c in cases),
+    )
+
+
+@dataclass(frozen=True)
 class _Plan:
     points: int
     width: Literal[1, 2]
     expected: int
     timeout_s: float
     force: bool
-    half_span: float
+    spans: _Spans
     ceiling: float
 
     @property
     def pretrigger_s(self) -> float:
-        return self.half_span + FILL_MARGIN_S
+        return self.spans.before + FILL_MARGIN_S
+
+    @property
+    def fill_s(self) -> float:
+        return self.spans.after
 
     @property
     def transfer_s(self) -> float:
@@ -284,9 +346,9 @@ class _Plan:
     @property
     def force_gap_s(self) -> float:
         # The bench's 0.4 s cadence works at 1 ms/div. For slower averages
-        # allow both halves of a record between triggers, plus the model's
-        # force and rearm delays (0.27 + 0.06 s rounded up to 0.35 s).
-        return max(FORCE_S, 2 * self.half_span + 0.35)
+        # allow a whole record between triggers, plus the model's force and
+        # rearm delays (0.27 + 0.06 s rounded up to 0.35 s).
+        return max(FORCE_S, self.spans.longest + 0.35)
 
     def budget(self, ctx: SequenceContext, channels: int) -> None:
         extra = self.force_gap_s * (self.expected - 1) if self.force else 0
@@ -295,7 +357,7 @@ class _Plan:
             5
             + self.timeout_s
             + self.pretrigger_s
-            + self.half_span
+            + self.fill_s
             + 3 * transfer
             + 10
             + extra
@@ -309,7 +371,7 @@ class _Plan:
                 f"capture needs {duration} s, over the 120 s limit "
                 f"({self.points} points × {self.width} bytes × {channels} channels, "
                 f"5 s preparation + {self.timeout_s:g} s timeout + {self.pretrigger_s:g} s "
-                f"pre-trigger + {self.half_span:g} s fill + 3 × {transfer:.3f} s transfer "
+                f"pre-trigger + {self.fill_s:g} s fill + 3 × {transfer:.3f} s transfer "
                 f"+ 10 s margin + {extra:g} s for forces, {self.expected} acquisitions)",
                 unit=ctx.unit.name,
             )
@@ -352,7 +414,7 @@ def _preflight(
         count,
         10 if args.timeout_s is None else args.timeout_s,
         args.if_no_trigger == "force",
-        5 * scale,
+        _spans(base, unit),
         ctx.deadline,
     )
     store.check_space((points * plan.width + 64 * 1024) * len(args.channels))
@@ -377,7 +439,7 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
     if plan.width == 1 and seq.triggered_at is not None:
         # A signal can arrive during the extra wait for a trustworthy READY.
         # It still gets its post-trigger fill, without a force from us.
-        wait_done(seq, deadline=seq.triggered_at + plan.half_span + 1, ready=ready)
+        wait_done(seq, deadline=seq.triggered_at + plan.fill_s + 1, ready=ready)
         return
     # NUMACq can lag by more than one fast force interval. Pace this many
     # attempts by the fill time, then ask how many are still missing. Only
@@ -406,7 +468,7 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
         last = ctx.clock()
         wait_done(
             seq,
-            deadline=min(ctx.deadline - 2, last + plan.half_span + 1),
+            deadline=min(ctx.deadline - 2, last + plan.fill_s + 1),
             ready=ready,
         )
         if plan.width == 1 or seq.count >= plan.expected:
@@ -427,7 +489,7 @@ def _wait(seq: CaptureSequence, plan: _Plan) -> float:
     result = wait_done(seq, deadline=deadline, ready=None)
     if not result.done and not result.restarted and seq.triggered_at is not None:
         # Allow the rest of a record triggered just before the timeout to fill.
-        end = seq.triggered_at + plan.half_span + 1
+        end = seq.triggered_at + plan.fill_s + 1
         if end > deadline:
             result = wait_done(seq, deadline=end, ready=None)
     if not result.restarted and result.reset_seen and not result.done:
@@ -603,7 +665,14 @@ def capture_new(
                     "couldn't confirm Normal trigger mode", unit=ctx.unit.name
                 )
             driver.arm_single(ctx)
-            seq = CaptureSequence(driver, ctx, ctx.clock(), plan.pretrigger_s)
+            seq = CaptureSequence(
+                driver,
+                ctx,
+                ctx.clock(),
+                plan.pretrigger_s,
+                earliest_s=plan.spans.earliest,
+                shortest_record_s=plan.spans.shortest,
+            )
             if driver.stop_after(ctx) != "sequence":
                 raise ToolError(NOT_NEW, unit=ctx.unit.name)
             waited = _wait(seq, plan)

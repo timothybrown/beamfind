@@ -138,7 +138,8 @@ ROLL_S = 0.66  # a roll run's first screen takes ROLL_DIVS divisions and this
 REARM_S = 0.06  # a run's next acquisition re-arms in this and PRE_DIVS divisions
 LINGER_S = 0.3  # after any stop, TRIGger:STATE? shows the last state this long
 AUTO_WAIT_S = 0.1  # running in Auto, READY waits this long before triggering itself
-PRE_DIVS = POST_DIVS = 5  # the trigger point is mid-record (HORizontal:POSition 50)
+PRE_DIVS = POST_DIVS = 5  # half a record: the centre's place from either end
+TRIGGER_POSITION = 50.0  # % of the record before the trigger, the delay off (p. 2-169)
 ROLL_DIVS = 10  # a roll Single takes a screen
 ROLL_FROM_S = 40e-3  # in Auto, from this time/div up the scope rolls (bench 12:55Z)
 NO_DATA = 0x80  # each code of a record cut short: -128 (bench 2026-12-13 13:06Z)
@@ -533,15 +534,22 @@ SIM_ASSUMPTIONS: list[str] = [
         " 1.416 s, 13:30Z), and the last for 0.3 s after any stop, a Single's end,"
         " a STOP or a panel press alike (the bench's longest, 0.27 s, followed an"
         " end; its stops showed less), so a stale READY at the next RUN"
-        " shows only if the RUN comes within those 0.3 s. The pre-trigger fill"
-        " takes 5 divisions and 1.5 s (READY at 2.399 and 2.508 s at 0.2 s a"
-        " division and up to 1.899 s at 0.1 s, 13:30Z; the line-triggered Singles"
-        " at 1 ms a division ended sooner, in 0.6 to 0.95 s), the post-trigger fill"
-        " 5 divisions. A force in READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
+        " shows only if the RUN comes within those 0.3 s. With the delay on at"
+        " 0 s, the only setting the bench has shown (its stored position 50),"
+        " the pre-trigger fill takes 5 divisions and 1.5 s (READY at 2.399 and"
+        " 2.508 s at 0.2 s a division and up to 1.899 s at 0.1 s, 13:30Z; the"
+        " line-triggered Singles at 1 ms a division ended sooner, in 0.6 to"
+        " 0.95 s), the post-trigger fill 5 divisions. Other settings follow the"
+        " manual's description, a guess (pp. 2-167 to 2-169): with the delay on,"
+        " the record's centre is the delay after the trigger, so the pre-trigger"
+        " fill takes the part of the record before the trigger and 1.5 s, and the"
+        " post-trigger fill the rest; with the delay off, the trigger_position"
+        " parameter (default 50) is the percentage of the record before the"
+        " trigger. A force in READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
         " at 1 ms a division a forced Single ended within 0.15 s). A roll Single"
         " takes 10 divisions and 0.66 s (1.06 s at 40 ms a division; the bench's"
-        " 1.055 s, 12:55Z). A run's further acquisitions re-arm in 0.06 s and 5"
-        " divisions (Average 16 at 1 ms a division took about 75 ms each)."
+        " 1.055 s, 12:55Z). A run's further acquisitions re-arm in 0.06 s and the"
+        " pre-trigger part of the record (Average 16 at 1 ms a division took about 75 ms each)."
         " Each is a constructor parameter. Assume the scope ignores further"
         " forces while a trigger is pending or during the post-trigger fill."
         " To check the spacing, force Average 4 at 40 ms and 1 s a division,"
@@ -934,6 +942,9 @@ class SimMSO2000(SimDevice):
       ``zero_lag_s``, ``stale_s``, ``fill_s``, ``count_lag_s``, ``late_count_s``,
       ``force_lag_s``, ``roll_s``, ``rearm_s``, ``linger_s`` and ``auto_wait_s``;
       they stay attributes a test may change.
+    - ``trigger_position``: the percentage of the record before the trigger while
+      the delay is off, 0 to 100 (HORizontal:POSition, p. 2-169; the sim takes no
+      command for it). The bench has shown only 50, with the delay on at 0 s.
     - ``seed``: the codes' noise comes from it, so the same seed and the same steps
       give the same codes.
     - ``signals``: what is on the inputs to begin with (nothing but the line).
@@ -980,12 +991,17 @@ class SimMSO2000(SimDevice):
         rearm_s: float = REARM_S,
         linger_s: float = LINGER_S,
         auto_wait_s: float = AUTO_WAIT_S,
+        trigger_position: float = TRIGGER_POSITION,
         seed: int = 0,
         signals: Mapping[str, Signal] | None = None,
     ) -> None:
         if channels not in (2, 4):
             raise ValueError(
                 f"the family's scopes have 2 or 4 channels, not {channels}"
+            )
+        if not 0 <= trigger_position <= 100:
+            raise ValueError(
+                f"the trigger position is 0 to 100 %, not {trigger_position}"
             )
         self._mutex = threading.RLock()
         self.model = model
@@ -1010,6 +1026,7 @@ class SimMSO2000(SimDevice):
         self.rearm_s = rearm_s
         self.linger_s = linger_s
         self.auto_wait_s = auto_wait_s
+        self.trigger_position = trigger_position
         self.seed = seed
 
         self._default_settings()
@@ -1402,8 +1419,25 @@ class SimMSO2000(SimDevice):
             due = (trigger, "trigger")
         return due
 
+    def _spans(self) -> tuple[float, float]:
+        """The parts of a record made now before and after its trigger, in seconds
+        (SIM_ASSUMPTIONS, Acquisition timing): with the delay on, the record's
+        centre is the delay after the trigger; with it off, ``trigger_position`` %
+        of the record is before the trigger."""
+        half = PRE_DIVS * self.time_scale
+        if self.delay_mode:
+            return max(0.0, half - self.delay_time), max(0.0, half + self.delay_time)
+        pre = 2 * half * self.trigger_position / 100
+        return pre, 2 * half - pre
+
+    def _centre(self) -> float:
+        """Where a record made now has its centre, in seconds from its trigger."""
+        if self.delay_mode:
+            return self.delay_time
+        return PRE_DIVS * self.time_scale - self._spans()[0]
+
     def _step(self, run: _Acquiring, t: float, what: str) -> None:
-        post = POST_DIVS * self.time_scale
+        post = self._spans()[1]
         if what == "filled" and run.latched is not None:
             self._trigger(run, t, run.latched)
             run.latched = None
@@ -1423,7 +1457,7 @@ class SimMSO2000(SimDevice):
     def _trigger(self, run: _Acquiring, t: float, forced_by: str | None) -> None:
         run.phase, run.trigger_t, run.force_origin = "TRIG", t, forced_by
         run.force_at = None
-        run.phase_end = t + POST_DIVS * self.time_scale
+        run.phase_end = t + self._spans()[1]
 
     def _next_trigger(self, after: float) -> float | None:
         """The trigger source's first crossing of its level with the slope after
@@ -1465,7 +1499,7 @@ class SimMSO2000(SimDevice):
             run.phase, run.phase_end = "AUTO", t + ROLL_DIVS * self.time_scale
         else:
             run.phase = "ARMED"
-            run.phase_end = t + self.rearm_s + PRE_DIVS * self.time_scale
+            run.phase_end = t + self.rearm_s + self._spans()[0]
 
     def _begin_run(self, origin: str, lag: float | None = None) -> None:
         """A RUN, a panel press or a restart: a new run from now, showing the
@@ -1481,7 +1515,7 @@ class SimMSO2000(SimDevice):
         if roll:
             phase, end = "AUTO", now + ROLL_DIVS * self.time_scale + self.roll_s
         else:
-            phase, end = "ARMED", now + PRE_DIVS * self.time_scale + self.fill_s
+            phase, end = "ARMED", now + self._spans()[0] + self.fill_s
         self._acquiring = _Acquiring(
             origin, now, self._shown(now), phase, end, acq_start=now, roll=roll
         )
@@ -1586,7 +1620,7 @@ class SimMSO2000(SimDevice):
             mode=self.acq_mode,
             time_scale=self.time_scale,
             length=self._actual_record(),
-            delay=self.delay_time if self.delay_mode else 0.0,
+            delay=self._centre(),
             settings={n: replace(s) for n, s in self.channels.items()},
             signals=dict(self.signals),
             **facts,
@@ -1813,7 +1847,7 @@ class SimMSO2000(SimDevice):
                 self._actual_record(),
             )
             acq_mode = self.acq_mode
-            delay = self.delay_time if self.delay_mode else 0.0
+            delay = self._centre()
         width = self.data_width
         points = max(0, min(self.data_stop, length) - self.data_start + 1)
         mode = "Sample" if acq_mode == "SAM" else "Average"
@@ -1904,7 +1938,10 @@ class SimMSO2000(SimDevice):
         if record.trigger_t is not None:
             t_ref = record.trigger_t
         else:
-            t_ref = record.end_t - POST_DIVS * record.time_scale
+            # untriggered: where the trigger would be, ending the post-trigger fill
+            t_ref = record.end_t - max(
+                0.0, POST_DIVS * record.time_scale + record.delay
+            )
         draw = random.Random(zlib.crc32(f"{self.seed}:{record.id}:{ch}".encode()))
         return _waveform_codes(
             record.signals.get(ch, Signal()),
