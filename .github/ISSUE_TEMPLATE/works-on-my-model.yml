@@ -1,11 +1,13 @@
 name: Works on my model
-description: Report a supply you tried with Beamfind.
+description: Report a supply or scope you tried with Beamfind.
 body:
-  - type: input
+  - type: textarea
     id: identity
     attributes:
-      label: Supply identity
-      description: Paste the *IDN? reply with the model and firmware exactly as the supply gives them. Blank the serial number in the third field.
+      label: Instrument identity
+      description: >-
+        For a scope, paste the model and firmware lines from `scope_status`. Blank any serial numbers.
+        For a supply, paste the *IDN? reply with the model and firmware exactly as the supply gives them. Blank the serial number in the third field.
     validations:
       required: true
   - type: textarea
@@ -18,7 +20,7 @@ body:
   - type: textarea
     id: probe
     attributes:
-      label: Probe report
-      description: Attach or paste the JSON from tools/probe_2230.py. The probe blanks serial numbers by default. Check that instrument and USB serials are blanked before sharing.
+      label: Supply probe report
+      description: For a scope, enter N/A. For a supply, attach or paste the JSON from tools/probe_2230.py. The probe blanks serial numbers by default. Check that instrument and USB serials are blanked before sharing.
     validations:
       required: true
