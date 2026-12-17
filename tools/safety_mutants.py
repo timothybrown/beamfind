@@ -1182,6 +1182,23 @@ MUTANTS = (
         ),
         "assert any(n.startswith(waits) for n in notices), notices",
     ),
+    Mutant(
+        "PAIRED_STOP_PER_CHANNEL",
+        "a stop naming CH1 or CH2 in SERIES or PARALLEL stops only the channels"
+        " named, so the paired output stays live",
+        None,
+        (
+            (
+                DRIVER,
+                "                    and self._may_be_paired()\n",
+                "                    and False\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_BASE}::test_named_paired_stop_uses_the_master[CH2-SERIES-{{layout}}]"
+        ),
+        "assert not rig.sim.master and not rig.sim.live()",
+    ),
     # No machine makes a raise yet (Task 10 adds them): each regression aims at its
     # guard every time.
     Mutant(
