@@ -226,6 +226,22 @@ def bench_config(tmp_path):
     return config
 
 
+def test_example_bench_loads(bench_config):
+    bench = load_bench(bench_config)
+    assert set(bench.units) == {"supply", "scope"}
+    scope = bench.units["scope"]
+    assert scope.driver == "tek_mso2000"
+    assert scope.usb_serial == scope.instrument_serial == "C000000"
+    assert scope.fixture_revision == 1 and scope.wiring_date
+    assert not scope.limits
+    assert scope.wiring == {
+        "CH1": "AFG output",
+        "CH2": "supply CH2",
+        "CH3": "AFG trigger output",
+        "CH4": "mains transformer",
+    }
+
+
 class FakeInstall:
     def __init__(self, home, bench_config):
         self.home = home
@@ -364,10 +380,22 @@ def test_permissions_allow_no_marked_tool(bench_config):
 
 
 def test_permissions_file_matches_print_permissions(bench_config, capsys):
+    # The checked-in permission set is for the supply alone.
+    supply, _, _ = bench_config.read_text().partition("[units.scope]")
+    bench_config.write_text(supply)
     assert daemon.main(["--print-permissions", "--config", str(bench_config)]) == 0
     captured = capsys.readouterr()
     assert captured.err == ""
     assert PERMISSIONS.read_bytes() == captured.out.encode("utf-8")
+
+
+def test_example_permissions_match_the_unmarked_list(bench_config, capsys):
+    assert daemon.main(["--print-permissions", "--config", str(bench_config)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    names = (DEPLOY / "unmarked-tools.txt").read_text().splitlines()
+    expected = {"permissions": {"allow": [f"mcp__beamfind__{n}" for n in names]}}
+    assert captured.out == json.dumps(expected, indent=2) + "\n"
 
 
 def test_unit_files_pair():

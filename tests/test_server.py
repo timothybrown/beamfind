@@ -822,15 +822,19 @@ async def test_server_identifies_itself(app, session):
         assert c.instructions == server.instructions
 
 
-async def test_unmarked_tools_list_is_complete_and_never_marked(app):
+def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     """Global Constraints: a name that has ever shipped unmarked never becomes
     marked. The file is sorted, one name per line, each once."""
     lines = UNMARKED.read_text().splitlines()
     assert lines == sorted(set(lines))
     assert all(line and line == line.strip() for line in lines)
     listed = set(lines)
+    config = load_bench(ROOT / "deploy" / "bench.example.toml")
+    app = App(config.model_copy(update={"state_dir": tmp_path}))
     specs = {spec.name: spec for spec in app.registry.specs()}
     unmarked = {name for name, spec in specs.items() if not spec.marked}
+    assert len([name for name in unmarked if name.startswith("scope_")]) == 9
+    assert len([name for name in unmarked if name.startswith("capture_")]) == 3
     assert unmarked <= listed, sorted(unmarked - listed)
     marked_now = {name for name in listed if name in specs and specs[name].marked}
     assert not marked_now
