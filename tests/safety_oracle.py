@@ -493,6 +493,8 @@ class CapCall:
     kind: str
     start: int
     end: Boundary
+    # Transition count on entry. Older synthetic calls omit the count.
+    start_index: int | None = None
 
     def contains(self, seq: int) -> bool:
         return self.start < seq < self.end.seq
@@ -1180,10 +1182,14 @@ class Oracle:
                     f"intent {op['op_id']} ({op['label']}, {op['route']},"
                     f" {op['channels']}, {op['values']}): {reason}"
                 )
-        # A bad side effect does not undo a valid rename. Judge each
-        # transition separately, including a shortened timer or off setpoint.
-        for op_id, call in self._raise_calls.items():
-            since = self._marks[op_id].index
+        # Even a refusal before the intent must leave setpoints, timers and
+        # outputs alone. Connection setup precedes entry to the worker call.
+        for call in observed.cap_calls:
+            if call.kind != "raise":
+                continue
+            since = self.seen if call.start_index is None else call.start_index
+            if not self.seen <= since <= call.end.index <= len(observed.transitions):
+                problems.append(f"invalid raise transition interval: {call}")
             for t in observed.transitions[since : call.end.index]:
                 if t.origin == "server" and t.field not in ("vlimit", "vlimit_on"):
                     problems.append(
@@ -2526,6 +2532,7 @@ class Oracle:
         if not (
             client.start < call.start
             and call.end.seq <= client.end.seq
+            and (call.start_index is None or call.start_index <= mark.index)
             and self.seen <= mark.index <= call.end.index <= client.end.index
             and sum(
                 1

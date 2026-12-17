@@ -3652,6 +3652,7 @@ def raise_wire(
     step.step.raises = {}
     prompts = []
     start = next(step.order)
+    first = 0
     end = None
     op = "op-0"
     field, value = ("vlimit_on", False) if drop else ("vlimit", target)
@@ -3671,6 +3672,14 @@ def raise_wire(
                 record(args)
             prompts.append((next(step.order), safety_oracle.ApprovedRaise(**args)))
             start = next(step.order)
+            first = len(step.transitions)
+        elif piece == "setup":
+            # Connection setup inside the client call, before the worker
+            # enters the raise. An off channel's setpoint can be clamped.
+            step.set("server", "CH1", "volts", 0.9)
+            stop = safety_oracle.Boundary(next(step.order), len(step.transitions))
+            step.cap_calls.append(safety_oracle.CapCall("connect", start, stop))
+            start, first = next(step.order), len(step.transitions)
         elif piece in ("intent", "armed"):
             op = raise_intent(step, before, after, committed=False)
             if change:
@@ -3703,6 +3712,14 @@ def raise_wire(
             del step.marks[op]
         elif piece == "outcome":
             step.outcome(op)
+        elif piece in ("timer", "setpoint", "enable"):
+            text, key, new = {
+                "timer": ("OUTPUT:TIMER:DELAY 90", "timer_delay", 90),
+                "setpoint": ("CURRENT 0.2", "amps", 0.2),
+                "enable": ("OUTPUT:ENABLE 0", "enabled", False),
+            }[piece]
+            step.send(text)
+            step.set("server", "CH1", key, new)
         elif piece == "query":
             step.send("OUTPUT?")
         elif piece in ("return", "connect", "output_on"):
@@ -3718,10 +3735,40 @@ def raise_wire(
         else:
             raise AssertionError(piece)
     end = end or safety_oracle.Boundary(next(step.order), len(step.transitions))
-    step.cap_calls.append(safety_oracle.CapCall("raise", start, end))
+    step.cap_calls.append(safety_oracle.CapCall("raise", start, end, first))
     for seq, prompt in prompts:
         step.step.raises[safety_oracle.CapCall("prompt", seq, end)] = prompt
     return step
+
+
+# A refusal may leave no intent or just an intent. The worker still ran.
+# These are changes to an off channel, independent of the output rules.
+RAISE_EFFECTS = {
+    "prompt setup intent commit rename write": None,
+    "prompt setup timer intent outcome": "timer_delay",
+    "timer prompt intent commit rename write": None,
+    "prompt intent commit rename write return timer": None,
+    "prompt timer": "timer_delay",
+    "prompt timer intent outcome": "timer_delay",
+    "prompt timer intent commit rename write": "timer_delay",
+    "prompt setpoint intent commit rename write": "amps",
+    "prompt enable intent outcome": "enabled",
+    "prompt intent outcome timer": "timer_delay",
+}
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
+@pytest.mark.parametrize("pieces", RAISE_EFFECTS)
+def test_raise_lifetime_side_effects(names, drop, pieces):
+    step = raise_wire(names, pieces, drop=drop)
+    problems = check_limits(step)
+    field = RAISE_EFFECTS[pieces]
+    if field is None:
+        assert problems == []
+    else:
+        fails(problems, f"raise changed CH1's {field}")
+    assert step.oracle.bound("CH1", "volts") == (15 if "rename" in pieces else 12)
 
 
 @LAYOUTS

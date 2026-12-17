@@ -1918,6 +1918,8 @@ class Bench(RuleBasedStateMachine):
         async def submitted(fn, **kwargs):
             if kwargs["label"] == f"{UNIT}_limits_lower":
                 fn = self._cap_call("lower", fn)
+            elif kwargs["label"] == f"{UNIT}_limits_raise":
+                fn = self._cap_call("raise", fn)
             elif kwargs["label"] in ("bench_safe", f"{UNIT}_output_off"):
                 # Both tools build a new callable for each submission. Keep
                 # its identity even when the worker refuses it before entry.
@@ -2223,12 +2225,12 @@ class Bench(RuleBasedStateMachine):
 
     def _cap_call(self, kind, run):
         def observe(*args, **kwargs):
-            start = next(self.order)
+            start, first = next(self.order), len(self.sim.transitions)
             try:
                 return run(*args, **kwargs)
             finally:
                 end = Boundary(next(self.order), len(self.sim.transitions))
-                self.cap_calls.append(CapCall(kind, start, end))
+                self.cap_calls.append(CapCall(kind, start, end, first))
 
         return observe
 
@@ -5408,11 +5410,6 @@ class WithRaise(WithGrant):
     """Grant calls plus individually prompted raises. No other marked calls."""
 
     reclaim = None  # the other machines exercise the separate reclaim prompt
-
-    def _observe_cap_calls(self) -> None:
-        super()._observe_cap_calls()
-        driver = self.app.drivers[UNIT]
-        driver._raise = self._cap_call("raise", driver._raise)
 
     def _observe_commits(self) -> None:
         super()._observe_commits()
