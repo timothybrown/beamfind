@@ -307,7 +307,9 @@ def _spans(base: Timebase, unit: str) -> _Spans:
             )
         before = max(0.0, record / 2 - base.delay_s)
         after = max(0.0, record / 2 + base.delay_s)
-        # A trigger beyond the record's end needs no more than position 100.
+        # Attribution relies on no more than a whole record before the trigger,
+        # however far past the record's end the delay puts it: the manual's
+        # account of such a delay hasn't been checked on the bench.
         cases.append(_Spans(min(before, record), before, after, record, before + after))
     if base.delay_on is not True:
         cases.append(_Spans(0.0, record, record, record, record))
