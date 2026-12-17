@@ -3524,9 +3524,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return None
         previous = ctx.unit.snapshot or {}
         for channel in previous.get("channels", {}).values():
-            if channel["live"] == "unknown" and live_verdict(
-                previous["master"], channel["enabled"], channel["channel_output"]
-            ) == "off":
+            if (
+                channel["live"] == "unknown"
+                and live_verdict(
+                    previous["master"], channel["enabled"], channel["channel_output"]
+                )
+                == "off"
+            ):
                 return None
         return self.snapshot(ctx)
 
