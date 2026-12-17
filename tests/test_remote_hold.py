@@ -299,6 +299,42 @@ async def test_idle_reads_each_output_before_draining(panel):
     assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
 
 
+async def test_idle_refreshes_unknown_combinations_after_a_panel_turn_off(panel):
+    app, client, sim = panel
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    await ok(client, "supply_status")
+    state = app.workers["supply"].state
+    channels = state.snapshot["channels"]
+    assert channels["CH1"]["live"] == "on"
+    assert channels["V1+V2"]["live"] == channels["I1+I2"]["live"] == "unknown"
+    sim.panel_press_output()
+    mark = len(sim.received)
+    assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+    assert app.draining and not sim.remote
+    assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
+    channels = state.snapshot["channels"]
+    assert {name: row["live"] for name, row in channels.items()} == dict.fromkeys(
+        (*sim.channels, *PAIR_UNKNOWN), "off"
+    )
+
+
+async def test_idle_preserves_a_failed_voltage_check_on_a_member(panel):
+    app, client, sim = panel
+    sim.garble_next("MEASURE:VOLTAGE?")
+    result = await ok(client, "bench_safe")
+    outputs = result["units"]["supply"]["outputs"]
+    assert outputs["CH1"] == outputs["V1+V2"] == outputs["I1+I2"] == "unknown"
+    state = app.workers["supply"].state
+    previous = state.snapshot
+    mark = len(sim.received)
+    answer = await daemon.idle_answer(app, drain=True)
+    assert not answer["idle"] and not app.draining
+    assert "supply: CH1 unknown" in answer["reasons"]
+    assert state.snapshot is previous
+    assert sim.received[mark:] == ["SYSTEM:ERROR?"]  # worker error collection only
+
+
 @pytest.mark.parametrize("fault", ["unreadable", "failed"])
 async def test_idle_cannot_reuse_off_after_a_failed_read(panel, fault):
     app, _, sim = panel

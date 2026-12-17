@@ -3579,7 +3579,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if ctx.remote_hold() != "free" or ctx.turn_off_waiting:
             return None
         previous = ctx.unit.snapshot or {}
-        for channel in previous.get("channels", {}).values():
+        for name, channel in previous.get("channels", {}).items():
+            if name in self.layout.combined_outputs:
+                # Only the members have state bits and voltage readings.
+                # The fresh snapshot derives both combinations from them.
+                continue
             if (
                 channel["live"] == "unknown"
                 and live_verdict(
