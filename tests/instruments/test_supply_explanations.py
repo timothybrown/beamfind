@@ -522,11 +522,17 @@ async def test_direct_master(bench, commands):
     async with bench(audit=True) as (_, sim, _, client):
         sim.panel_select(CH)
         sim.panel_enable(CH, True)
-        await status(client)
-        sim.panel_set(CH, amps=1.2)
+        if len(commands) == 1:
+            sim.panel_set(CH, amps=1.2)
+            assert OFF_ADVICE in await status(client)
+        else:
+            await status(client)
+            sim.panel_set(CH, amps=1.2)
         sim.panel_on(CH)
         for command in commands:
             assert await query(client, command) == 1
+        if len(commands) == 1:
+            assert NEUTRAL in await supply_notices(client)
         assert await query(client, "CURRENT?") == 1.2
         lines = await supply_notices(client)
         assert sim.live() == {CH}
@@ -858,3 +864,64 @@ async def test_missing_follow_message(bench, monkeypatch, followed):
         else:
             assert result.is_error and op["status"] == "unknown"
             assert "CH1's cap at 6 V could not be confirmed" in text(result)
+
+
+@pytest.mark.parametrize("tool", ["supply_configure", "command_set", "supply_set_live"])
+async def test_unread_after_setting_written(bench, monkeypatch, tool):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_select(CH)
+        sim.panel_set(CH, amps=1.2)
+        assert OFF_ADVICE in await status(client)
+        transact = SequenceContext._transact
+        replies = []
+
+        def garble_after_write(ctx, command, query):
+            reply = transact(ctx, command, query)
+            if command == "CURRENT 0.5":
+                sim.garble_next("CURRENT?")
+            elif command == "CURRENT?" and sim.sent[-1].channel == CH:
+                replies.append(reply.strip())
+            return reply
+
+        monkeypatch.setattr(SequenceContext, "_transact", garble_after_write)
+        if tool == "supply_set_live":
+            sim.panel_enable(CH, True)
+            sim.panel_on(CH)
+            args = {
+                "channel": CH,
+                "amps": 0.5,
+                "expect_before": {"volts": 1, "amps": 1.2},
+                "timer_s": 60,
+            }
+        elif tool == "supply_configure":
+            args = {"channels": {CH: {"amps": 0.5}}}
+        else:
+            args = {"unit": "supply", "command": "CURRENT 0.5"}
+        result = await client.call_tool(tool, args)
+        assert not result.is_error, text(result)
+        assert sim.channels[CH].amps == 0.5
+        assert replies[-1] == b"?#!"
+        lines = await supply_notices(client)
+        assert not (await client.call_tool(OFF, {})).is_error
+        assert not any(EXCESS in n for n in lines)
+
+
+async def test_lost_before_recovery_pair(bench, session):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+        mark = len(sim.received)
+        sim.ignore_next(VALUE)
+        release = sim.hold_next("*IDN?")
+        task = asyncio.create_task(
+            client.call_tool("command_query", {"unit": "supply", "command": VALUE})
+        )
+        try:
+            await wait_for(lambda: "*IDN?" in sim.received[mark:])
+            lines = await supply_notices(client)
+        finally:
+            release.set()
+            result = await task
+        assert result.is_error
+        assert (line in lines, targets(lines)) == (False, ["3 V"])
+        recovered = await supply_notices(client)
+        assert line in recovered and not targets(recovered)

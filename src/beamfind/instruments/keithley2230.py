@@ -1239,6 +1239,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             WeakValueDictionary()
         )
         self._readings = {name: _CapReadings() for name in self.layout.channels}
+        # Settings whose next reading in this framing is a write readback.
+        self._setting_readbacks: set[tuple[str, str]] = set()
         self._notice_generation: int | None = None
         self._mode_reply: str | None = None
         self._direct_query: str | None = None
@@ -1549,6 +1551,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         reopen within its item begins again on the same context.)"""
         if self._framing is ctx:
             raise RuntimeError("write sequences don't nest")
+        self._setting_readbacks.clear()
         self._direct_query = None
         self._found_selection = None
         self._selected = None
@@ -2040,14 +2043,23 @@ class Keithley2230(SupplyLimitsTools, Driver):
         read just the output and timer, leaving setpoints and caps alone."""
         seen = self._readings[name]
         if not output_only:
-            # The snapshot reports this read, even if malformed. Only a
-            # number can supersede the last known setpoint for a warning.
+            # A missing reading cannot supersede a warning. A write to
+            # that setting makes its old number obsolete even if the new
+            # one is unreadable. The snapshot always reports this read.
             channel["volts_set"] = _number(ctx.query("source.voltage"))
-            if channel["volts_set"] is not None:
+            if (
+                channel["volts_set"] is not None
+                or (name, "volts") in self._setting_readbacks
+            ):
                 seen.volts = channel["volts_set"]
+            self._setting_readbacks.discard((name, "volts"))
             channel["amps_set"] = _number(ctx.query("source.current"))
-            if channel["amps_set"] is not None:
+            if (
+                channel["amps_set"] is not None
+                or (name, "amps") in self._setting_readbacks
+            ):
                 seen.amps = channel["amps_set"]
+            self._setting_readbacks.discard((name, "amps"))
         channel["enabled"] = _bit(ctx.query("output.enable"))
         channel["channel_output"] = _bit(ctx.query("channel.output"))
         channel["live"] = live_verdict(
@@ -3510,6 +3522,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         forgotten before a direct set form goes out. The after-snapshot confirms it
         again and puts the panel's back; if the sequence fails before that, end_write
         still puts it back (Task 20's review)."""
+        # Only the after-snapshot in this same framing consumes these.
+        # A refusal before the send has no such snapshot.
+        name = parsed.args.get("channel", self._selected)
+        if name in self._readings:
+            for field in ("volts", "amps"):
+                if field in parsed.args:
+                    self._setting_readbacks.add((name, field))
         self._selected = None
 
     def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
@@ -3795,8 +3814,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         ctx.send("output.enable", {"enable": 0})
                     if volts is not None:
                         ctx.send("source.voltage", {"volts": volts})
+                        self._setting_readbacks.add((name, "volts"))
                     if amps is not None:
                         ctx.send("source.current", {"amps": amps})
+                        self._setting_readbacks.add((name, "amps"))
                     if enabled is True:  # last, and only with the master read off now
                         reply = ctx.query("output.state")
                         if _bit(reply) is not False:
@@ -5086,6 +5107,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         writes, key=lambda w: not w[0]
                     ):
                         ctx.send(entry, {field: value})
+                        self._setting_readbacks.add((channel, field))
                 # 8. Read back every channel, the one changed included.
                 self.sleep(SETTLE_S)
                 snap = self._framed()
