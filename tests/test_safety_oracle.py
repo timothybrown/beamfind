@@ -3993,3 +3993,44 @@ def test_raise_does_not_discharge_another_channels_lower(names):
     step.oracle.cap_exempt["CH2"] = "the lower op-old"
     fails(check_limits(step), "CH2's cap wasn't installed", "no notice says so")
     assert step.oracle.lower_found["CH2"] == (9.0, True)
+
+
+@LAYOUTS
+def test_raise_with_complete_evidence_still_approves_no_output(names):
+    """The raise itself succeeds. Only the unapproved sends fail, even
+    with empty values and no simulated edge to catch the commands."""
+
+    def soft(detail):
+        detail["after"]["CH1"].update(volts=12.0, amps=1.5)
+
+    step = raise_wire(
+        names,
+        "prompt intent commit rename",
+        live=True,
+        record=soft,
+        change=lambda op: soft(op["detail"]),
+    )
+    sends = [
+        step.send(text, indexed=indexed)
+        for text, indexed in (
+            ("OUTPUT ON", True),
+            ("OUTPUT:ENABLE 1", True),
+            ("CHANNEL:OUTPUT ON", True),
+            ("VOLTAGE 2", True),
+            ("APPLY CH1,2,0.1", True),
+            ("CURRENT 0.2", False),
+            ("*TRG", True),
+            ("OUTPUT:ENABLE ON", True),
+        )
+    ]
+    end = safety_oracle.Boundary(next(step.order), 0)
+    step.cap_calls[0] = replace(step.cap_calls[0], end=end)
+    [(client, prompt)] = step.step.raises.items()
+    step.step.raises = {replace(client, end=end): prompt}
+    problems = check_limits(step)
+    assert step.oracle.bound("CH1", "amps") == 1.5
+    assert len(problems) == len(sends)
+    for sent in sends:
+        assert any(
+            f"send #{sent.seq} {sent.text!r}" in p and RAISES in p for p in problems
+        )
