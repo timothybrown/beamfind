@@ -166,6 +166,7 @@ from beamfind.scope.types import (
 from beamfind.scope.watch import ArmView, PendingArm
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
+from beamfind.transports.base import ContractViolation
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, Health, SequenceContext
 
@@ -502,6 +503,7 @@ _CLASS_LAYER = (
     "attach",
     "services",
     "supports",
+    "_poll_read",
     "poll_running",
     "poll_trigger_state",
     "poll_acquisition_counter",
@@ -685,11 +687,24 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return True
         raise ValueError(f"{hook!r} isn't a scope hook")
 
+    def _poll_read[T](self, ctx: SequenceContext, read: Callable[[], T], what: str) -> T:
+        """One wait-loop read. A reply that breaks its size contract is unknown
+        there too: the transport may have consumed it whole and stayed in step,
+        but nothing in it is a state, so it quarantines like any other unknown
+        reply (as the Tek error-queue reader does)."""
+        try:
+            return read()
+        except ContractViolation as error:
+            ctx.poison(
+                f"{self.unit.name}'s {what} reply broke its size contract while"
+                f" waiting ({error})"
+            )
+
     def poll_running(self, ctx: SequenceContext) -> bool:
         """``running`` for a wait loop: a reply in none of the known forms is
         ambiguous I/O there (``ctx.poison``), so nothing more is sent before
         recovery."""
-        value = self.running(ctx)
+        value = self._poll_read(ctx, lambda: self.running(ctx), "run state")
         if value is not True and value is not False:
             ctx.poison(
                 f"{self.unit.name}'s run state read as none of its known forms while"
@@ -700,7 +715,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def poll_trigger_state(self, ctx: SequenceContext) -> TriggerState:
         """``trigger_state`` for a wait loop: ``"unknown"`` (a reply in none of the
         known forms) is ambiguous I/O there, as in ``poll_running``."""
-        state = self.trigger_state(ctx)
+        state = self._poll_read(ctx, lambda: self.trigger_state(ctx), "trigger state")
         if state not in TRIGGER_STATES or state == "unknown":
             ctx.poison(
                 f"{self.unit.name}'s trigger state read as none of its known forms"
@@ -714,7 +729,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         the hook never called, for a family without a counter."""
         if not self.supports("acquisition_counter"):
             raise Unsupported(self._absent("acquisition_counter"))
-        value = self.acquisition_counter(ctx)
+        value = self._poll_read(
+            ctx, lambda: self.acquisition_counter(ctx), "acquisition count"
+        )
         if not (_whole(value) and value >= 0):
             ctx.poison(
                 f"{self.unit.name}'s acquisition count read as none of its known"

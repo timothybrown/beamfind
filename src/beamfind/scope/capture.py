@@ -12,6 +12,7 @@ from beamfind.scope.configure import Channel, Number
 from beamfind.scope.summary import ChannelSummary, Preview, channel_summary, preview
 from beamfind.scope.types import ChannelChange, Timebase, TriggerChange
 from beamfind.scope.watch import PendingArm, WatchRecord
+from beamfind.transports.base import ContractViolation
 
 if TYPE_CHECKING:
     from beamfind.scope.driver import ScopeDriver
@@ -273,7 +274,14 @@ class CaptureSequence:
             # state shows: a mode change can hide a rearm behind the previous
             # state and leave no count yet. Once stopped, the settings read
             # after the wait check it.
-            mode = self.ctx.query("trigger.mode").strip(" \t\r\n").upper()
+            try:
+                mode = self.ctx.query("trigger.mode").strip(" \t\r\n").upper()
+            except ContractViolation as error:
+                # Consumed whole or not, a reply over its size is unknown.
+                self.ctx.poison(
+                    f"the trigger mode reply broke its size contract during the"
+                    f" acquisition ({error})"
+                )
             if mode == "AUTO":
                 self.restarted = self.mode_changed = True
                 return
