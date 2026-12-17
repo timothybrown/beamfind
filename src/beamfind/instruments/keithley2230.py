@@ -1226,6 +1226,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             WeakValueDictionary()
         )
         self._readings = {name: _CapReadings() for name in self.layout.channels}
+        self._notice_generation: int | None = None
         self._mode_reply: str | None = None
         self._direct_query: str | None = None
         # A validated edit may reach disk even if the running driver refuses
@@ -2319,6 +2320,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     # Hooks the worker calls
 
+    def identify(self, ctx: SequenceContext) -> Identity:
+        """A stop can be the first call and bypass setup. Withdraw the
+        previous connection's evidence even while identification waits."""
+        if ctx.unit.generation != self._notice_generation:
+            self._notice_generation = ctx.unit.generation
+            self._pending_cap_notices(ctx)
+        return super().identify(ctx)
+
     def on_connect(self, ctx: SequenceContext) -> None:
         """A connection generation's protective set-up (brief: on_connect).
 
@@ -2448,6 +2457,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     def _pending_cap_notices(self, ctx: SequenceContext) -> None:
         """Publish every stored target before this connection's first I/O."""
+        self._mode_reply = None
+        self._direct_query = None
         for name in self.layout.channels:
             self._cap_target(ctx, name)
             seen = self._readings[name]
@@ -2456,6 +2467,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen.last_on = False
             seen.volts = seen.amps = None
             seen.skip = None
+            seen.attempt = None
         self._publish_explanations(ctx)
 
     def _cap_target(
@@ -3163,6 +3175,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         themselves, entering remote again (ruling R33)."""
         self._framing = None
         self._forget_live()  # what the 2230 did meanwhile is unknown
+        # A lost passive reply never reaches observe_reply. Recovery may
+        # restore confirmation, but only by reading a fresh pair.
+        if self._direct_query in ("voltage.limit", "voltage.limit.state"):
+            self._direct_query = None
+            if self._selected is not None:
+                self._cap_value(ctx, self._selected, None)
         # F5: this framing's off reading, not yet ended by its SYSTEM:LOCAL; and
         # still the item's (the worker drops it with a stale connection).
         off_verified = ctx.unit.off_verified and self._off_read is ctx
@@ -3174,6 +3192,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             and self._combine_read == (ctx, "NONE")
             and self._local_sign is not ctx
         ):
+            for name in self.layout.channels:
+                self._cap_value(ctx, name, None)
             self._condition(
                 ctx,
                 "quarantine",

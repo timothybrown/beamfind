@@ -658,3 +658,53 @@ async def test_connect_wording(bench, monkeypatch):
         " connection or output_on"
     )
     assert expected in lines, [n for n in lines if "wasn't installed" in n]
+
+
+@pytest.mark.parametrize("tool", [OFF, "bench_safe"])
+async def test_replug_stop(bench, session, tool):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+        generation = app.workers["supply"].state.generation
+        sim.gone = True
+        sim.gone = False
+        sim.panel_set_vlimit(CH, 6, False)
+        mark = len(sim.sent)
+        assert not (await client.call_tool(tool, {})).is_error
+        assert app.workers["supply"].state.generation > generation
+        assert not any(m.text.startswith("VOLTAGE:LIMIT") for m in sim.sent[mark:])
+        lines = await supply_notices(client)
+    assert (line in lines, targets(lines)) == (False, ["3 V"])
+
+
+async def test_replug_awaiting_identity(bench, session):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+        sim.gone = True
+        sim.gone = False
+        mark = len(sim.received)
+        release = sim.hold_next("*IDN?")
+        task = asyncio.create_task(client.call_tool(OFF, {}))
+        try:
+            await wait_for(lambda: "*IDN?" in sim.received[mark:])
+            lines = await supply_notices(client)
+        finally:
+            release.set()
+            result = await task
+        assert not result.is_error
+        assert (line in lines, targets(lines)) == (False, ["3 V"])
+
+
+@pytest.mark.parametrize("command", [VALUE, STATE])
+async def test_lost(bench, session, command):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+        sim.panel_combine("SERIES")
+        sim.panel_set_vlimit(CH, 6, False)
+        sim.ignore_next(command)
+        result = await client.call_tool(
+            "command_query", {"unit": "supply", "command": command}
+        )
+        assert result.is_error
+        lines = await supply_notices(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    assert (line in lines, targets(lines)) == (False, ["3 V"])
