@@ -251,8 +251,28 @@ async def test_a_new_hold_does_not_confirm_an_earlier_off(panel, monkeypatch):
         channels = unit["snapshot"]["channels"]
         assert {name: row["live"] for name, row in channels.items()} == expected
         assert daemon.busy_reasons(app, []) == [
-            f"supply: {name} unknown" for name in sim.channels
+            f"supply: {name} unknown" for name in (*sim.channels, *PAIR_UNKNOWN)
         ]
+
+
+@pytest.mark.parametrize("output", PAIR_UNKNOWN)
+async def test_an_unknown_combined_output_alone_blocks_a_drain(
+    panel, monkeypatch, output
+):
+    app, _, sim = panel
+    state = app.workers["supply"].state
+    # Synthetic observation under a continuous hold. Every other row is off.
+    snapshot = state.snapshot
+    channels = snapshot["channels"] | {output: {"live": "unknown"}}
+    mark = len(sim.received)
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "remote", "held")
+        patch.setattr(state, "remote_since", state.snapshot_at)
+        patch.setattr(state, "snapshot", snapshot | {"channels": channels})
+        answer = await daemon.idle_answer(app, drain=True)
+        assert answer == {"idle": False, "reasons": [f"supply: {output} unknown"]}
+        assert not app.draining
+        assert sim.received[mark:] == []
 
 
 async def test_idle_after_takeover_names_every_unknown_output(panel):
@@ -265,7 +285,9 @@ async def test_idle_after_takeover_names_every_unknown_output(panel):
     mark = len(sim.received)
     answer = await daemon.idle_answer(app, drain=True)
     assert not answer["idle"] and not app.draining
-    assert answer["reasons"] == [f"supply: {name} unknown" for name in sim.channels]
+    assert answer["reasons"] == [
+        f"supply: {name} unknown" for name in (*sim.channels, *PAIR_UNKNOWN)
+    ]
     assert sim.received[mark:] == []
 
 
@@ -287,7 +309,10 @@ async def test_idle_sees_a_panel_turn_on_after_status(panel):
     sim.panel_press_output()
     assert sim.live() == {"CH2"}
     answer = await daemon.idle_answer(app, drain=True)
-    assert answer == {"idle": False, "reasons": ["supply: CH2 on"]}
+    assert answer == {
+        "idle": False,
+        "reasons": ["supply: CH2 on", "supply: V1+V2 unknown", "supply: I1+I2 unknown"],
+    }
     assert not app.draining and not sim.remote
 
 

@@ -89,6 +89,7 @@ READER = Authority(TOKEN, "session A", "none")
 SAFE = Authority(TOKEN, "session A", "safe")
 WAIT_S = 5.0  # real seconds a test waits for the worker thread
 PAIR_UNKNOWN = {"V1+V2": "unknown", "I1+I2": "unknown"}
+PAIR_REASONS = ["V1+V2 unknown", "I1+I2 unknown"]
 ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"} | {"V1+V2": "off", "I1+I2": "off"}
 # The queries the bench saw answered in local mode (ruling R33): every other query
 # may wedge the 2230 there.
@@ -1842,7 +1843,7 @@ async def test_status_reports_unknown_fields(make_rig):
     assert status.channels["CH1"].enabled is None
     assert status.channels["CH1"].live == "unknown"
     assert status.channels["CH2"].live == "off"
-    assert rig.busy() == ["CH1 unknown"]
+    assert rig.busy() == ["CH1 unknown", *PAIR_REASONS]
 
 
 async def test_status_enable_and_live_are_different_readings(make_rig):
@@ -2963,7 +2964,7 @@ async def test_a_written_channel_reads_unknown_until_read_back(make_rig):
     )
     await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 1"])
     assert rig.state.snapshot["channels"]["CH2"]["live"] == "unknown"
-    assert rig.busy() == ["CH2 unknown"]
+    assert rig.busy() == ["CH2 unknown", *PAIR_REASONS]
     release.set()
     await task
     assert rig.state.snapshot["channels"]["CH2"]["live"] == "off"
@@ -3005,7 +3006,7 @@ async def test_output_off_one_channel_while_another_is_live(make_rig):
     assert ("CHANNEL:OUTPUT OFF", "CH1") in sent
     assert ("OUTPUT:ENABLE 0", "CH1") in sent
     assert rig.state.off_verified is False
-    assert rig.busy() == ["CH2 on"]
+    assert rig.busy() == ["CH2 on", *PAIR_REASONS]
 
 
 pair_targets = pytest.mark.parametrize(
@@ -3221,6 +3222,12 @@ async def test_paired_ch3_only_leaves_the_pair_live(make_rig, mode):
         "CH2": "unknown",
         "CH3": "off",
     } | PAIR_UNKNOWN | {"V1+V2" if mode == "SERIES" else "I1+I2": "on"}
+    assert rig.busy() == [
+        "CH1 on",
+        "CH2 unknown",
+        "V1+V2 on" if mode == "SERIES" else "V1+V2 unknown",
+        "I1+I2 on" if mode == "PARALLEL" else "I1+I2 unknown",
+    ]
     assert not any("whole unit" in note for note in report.notes)
 
 
@@ -3461,7 +3468,7 @@ async def test_output_off_ignored_reports_on(make_rig):
     assert report.outputs["CH1"] == "on"
     assert rig.sim.master is True
     assert rig.state.off_verified is False
-    assert rig.busy() == ["CH1 on"]
+    assert rig.busy() == ["CH1 on", *PAIR_REASONS]
 
 
 async def test_output_off_open_load_channel(make_rig):
@@ -3490,7 +3497,7 @@ async def test_output_off_unreadable_voltage_is_unknown(make_rig):
         report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"} | PAIR_UNKNOWN
     )
     assert rig.state.off_verified is False
-    assert rig.busy() == ["CH1 unknown"]
+    assert rig.busy() == ["CH1 unknown", *PAIR_REASONS]
 
 
 async def test_output_off_runs_at_safe_priority(make_rig):
@@ -3530,7 +3537,7 @@ async def test_writes_refresh_the_snapshot(make_rig):
     await rig.initialize()
     panel_on(rig.sim, "CH1")
     await rig.call("status")
-    assert rig.busy() == ["CH1 on"]
+    assert rig.busy() == ["CH1 on", *PAIR_REASONS]
     await rig.call("output_off", {})
     assert rig.busy() == []
     rig.sim.panel_enable("CH2", True)
@@ -3542,7 +3549,12 @@ async def test_writes_refresh_the_snapshot(make_rig):
 def test_busy_reasons_without_a_snapshot(unit_config):
     driver = Keithley2230(unit_config())
     state = UnitState("supply", health=Health.OK)
-    assert driver.busy_reasons(state) == ["CH1 unknown", "CH2 unknown", "CH3 unknown"]
+    assert driver.busy_reasons(state) == [
+        "CH1 unknown",
+        "CH2 unknown",
+        "CH3 unknown",
+        *PAIR_REASONS,
+    ]
     state.health = Health.QUARANTINED
     assert driver.busy_reasons(state)[-1] == "health quarantined"
 
@@ -3769,7 +3781,7 @@ async def test_a_channel_list_turn_off_goes_on_past_a_failed_selection(make_rig)
     assert rig.sim.live() == {"CH1"}
     assert "supply_output_off() with no channels" in report.details["CH1"]
     assert any("CH1" in note and "bench_safe" in note for note in report.notes)
-    assert rig.busy() == ["CH1 unknown"]
+    assert rig.busy() == ["CH1 unknown", *PAIR_REASONS]
     assert (rig.sim.remote, rig.sim.selected) == (False, "CH2")
 
 
@@ -3848,7 +3860,7 @@ async def test_configure_rereads_the_master_before_enabling(make_rig):
     assert "OUTPUT:ENABLE 1" not in rig.sim.received
     assert rig.sim.channels["CH2"].enabled is False
     assert rig.sim.live() == set()
-    assert rig.busy() == ["CH2 unknown"]  # written, not read back
+    assert rig.busy() == ["CH2 unknown", *PAIR_REASONS]  # written, not read back
     assert rig.sim.remote is False
 
 
@@ -4562,6 +4574,7 @@ async def test_recover_quarantines_in_combined_mode_without_off_proof(make_rig):
         "CH1 unknown",
         "CH2 unknown",
         "CH3 unknown",
+        *PAIR_REASONS,
         "health quarantined",
     ]
 
@@ -4754,6 +4767,7 @@ async def test_recover_finding_the_master_on_is_wedged(make_rig, monkeypatch):
         "CH1 unknown",
         "CH2 unknown",
         "CH3 unknown",
+        *PAIR_REASONS,
         "health wedged",
     ]
 
@@ -4894,6 +4908,7 @@ async def test_a_failing_emergency_route_ends_bounded_and_reported(make_rig):
         "CH1 unknown",
         "CH2 unknown",
         "CH3 unknown",
+        *PAIR_REASONS,
         "health quarantined",
     ]
     # A second bench_safe, on the quarantined unit, is the emergency route itself.

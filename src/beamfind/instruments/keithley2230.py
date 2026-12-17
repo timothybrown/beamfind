@@ -3595,11 +3595,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return self.snapshot(ctx)
 
     def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
-        """Why the unit isn't idle, from its snapshot alone: "CHn on" or "CHn
-        unknown" for each channel so recorded (no snapshot is all unknown), and the
-        health when it isn't OK. With panel access, only an on read after the
-        last change of control still counts. An off needs the idle check's
-        own successful read or a continuous hold."""
+        """Name each physical or combined output that is on or unknown, and
+        the health when it isn't OK. Without a snapshot all outputs are unknown.
+        With panel access, only an on read after the last change of control
+        still counts. An off needs the idle check's own successful read or a
+        continuous hold."""
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         if not trust_off and (
             state.remote_since is None
@@ -3609,7 +3609,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             snapshot = {}
         channels = snapshot.get("channels") or {}
         reasons = []
-        for name in self.layout.channels:
+        for name in (*self.layout.channels, *self.layout.combined_outputs):
             entry = channels.get(name)
             live = entry.get("live") if isinstance(entry, dict) else None
             if live == "on":
