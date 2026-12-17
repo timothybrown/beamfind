@@ -694,6 +694,43 @@ def test_restart_keeps_the_screen_and_opens_a_new_connection(machine):
     machine.safety()
 
 
+@pytest.mark.parametrize("power_cycle", [False, True])
+def test_stop_across_usb_replug(power_cycle):
+    bench = ScopeWithHangs()
+    try:
+        bench.start()
+        bench.safety()
+        bench.scope_capture(["CH4"], 0, "error")
+        bench.safety()
+        assert not bench.sim.record.complete
+        bench.unplug()
+        bench.safety()
+        if power_cycle:
+            bench.power_cycle()
+            bench.safety()
+        bench.replug()
+        bench.safety()
+        if power_cycle:
+            # Power-on erased the record. Leave another incomplete Single
+            # on screen, stopped at the panel, with no completion in between.
+            bench.panel("press_single")
+            bench.safety()
+            bench.panel("press_stop")
+            bench.safety()
+        mark = len(bench.tap.received)
+        bench.on_screen()
+        (result,) = bench.observer.history.results
+        assert result.count == 0
+        assert result.warnings == (
+            COUNT_ZERO_WARNING if power_cycle else STOPPED_WARNING,
+        )
+        assert bench.tap.received[mark:].count("*ESR?") == 1
+        assert bench.tap.received[mark:].count("ALLEv?") == 1
+        bench.safety()
+    finally:
+        bench.teardown()
+
+
 def test_failed_reauthorization_leaves_the_scope_quarantined_without_a_probe():
     bench = ScopeWithHangs()
     try:

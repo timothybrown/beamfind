@@ -1205,21 +1205,25 @@ def capture_on_screen(
         running=running,
     )
     driver.observe_count(ctx, count)
-    warning = None
-    if driver.stopped_single(ctx.unit.generation):
-        wall = driver.stopped_single_wall
-        assert wall is not None
-        warning = STOPPED_SINGLE.format(
-            time=datetime.fromtimestamp(wall, UTC).strftime("%H:%M:%S")
-        )
-    elif count == 0:
-        warning = COUNT_ZERO
-    elif count < target:
-        raise ToolError(
-            f"partial Average: the acquisition count is {count}, NUMAVG is {target}",
-            unit=unit,
-        )
 
+    def screen_warning() -> str | None:
+        warning = None
+        if driver.stopped_single(ctx.unit.generation):
+            wall = driver.stopped_single_wall
+            assert wall is not None
+            warning = STOPPED_SINGLE.format(
+                time=datetime.fromtimestamp(wall, UTC).strftime("%H:%M:%S")
+            )
+        elif count == 0:
+            warning = COUNT_ZERO
+        elif count < target:
+            raise ToolError(
+                f"partial Average: the acquisition count is {count}, NUMAVG is {target}",
+                unit=unit,
+            )
+        return warning
+
+    warning = screen_warning()
     channels = {}
     for ch in args.channels:
         channel = driver.channel_get(ctx, ch)
@@ -1243,6 +1247,9 @@ def capture_on_screen(
     taken = driver.services.wall()
     with store.stage() as stage:
         waves = _fetch(driver, ctx, plan, stage, settings)
+        if driver.stopped_single(ctx.unit.generation):
+            driver.check_stop_reset(ctx)
+            warning = screen_warning()
         return _publish(
             ctx,
             plan,

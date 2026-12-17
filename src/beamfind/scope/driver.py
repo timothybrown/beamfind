@@ -174,7 +174,14 @@ from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
 from beamfind.transports.base import ContractViolation
 from beamfind.transports.usbtmc import StbMode
-from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, Health, SequenceContext
+from beamfind.workers import (
+    IDN_ENTRY,
+    PROBE,
+    TAKEN_BACK,
+    TREATED_AS_TAKEN_BACK,
+    Health,
+    SequenceContext,
+)
 
 log = logging.getLogger(__name__)
 
@@ -607,9 +614,11 @@ def unchanged(ctx: SequenceContext) -> str:
 #   settled read: channels it turned on (or may have) and, if it found the
 #   scope running or couldn't read its run state, every channel. A Single it
 #   stopped is a stop record as above.
-# - A reconnect. Establishes: the stop record no longer applies (it belongs to
-#   its connection, as the stopped warning's history does). The restore watch
-#   stands.
+# - A reconnect. The same maker, model and serial can still have the stopped
+#   record. A different scope, a recovery probe or a power-on report ends it.
+#   The first error read can report a power-on from before a new stop on this
+#   connection. It only retires a stop carried over from before the reconnect.
+#   The restore watch stands.
 # - A verified fresh capture or fetch (completed_acquisition): ends both.
 # Where the evidence can't tell, a watch stands: the stopped warning stays, and
 # a partial Average the stop doesn't cover is refused.
@@ -710,6 +719,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # evidence table above _Since).
         self.stopped_single_generation: int | None = None
         self.stopped_single_wall: float | None = None
+        self._stop_identity: Identity | None = None
+        self._stop_reconnected = False
+        self._errors_generation: int | None = None
         self._stop_since: _Since | None = None
         # Counts read before this clock time may not have settled; the reply
         # that crosses it is dropped too, then a pending put-back zero applies.
@@ -1803,7 +1815,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         return result
 
     def stopped_single(self, generation: int) -> bool:
-        """Whether we cut short a Single on this connection and have seen
+        """Whether we cut short a Single on this scope and have seen
         no complete acquisition since."""
         return self.stopped_single_generation == generation
 
@@ -1816,11 +1828,49 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def _forget_stop(self) -> None:
         self.stopped_single_generation = None
         self.stopped_single_wall = None
+        self._stop_identity = None
+        self._stop_reconnected = False
         self._stop_since = None
+
+    def check_stop_reset(self, ctx: SequenceContext) -> None:
+        """On the first fetch after reconnecting, collect the usual final
+        errors after the last transfer but before saving the warning."""
+        if self._stop_reconnected:
+            try:
+                with ctx.cleanup():
+                    for note in self.collect_errors(ctx):
+                        ctx.note(note)
+            finally:
+                ctx.skip_error_collection()
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         """Use existing setup and count reads, including configure read-back,
         both sides of a restore and counts during a refused transfer."""
+        if entry_id == IDN_ENTRY and self._stop_identity is not None:
+            # The worker has already validated this identity against the bench.
+            old, new = self._stop_identity, ctx.unit.identity
+            if (
+                ctx.authority is PROBE
+                or new is None
+                or (old.row, old.serial) != (new.row, new.serial)
+            ):
+                self._forget_stop()
+            elif not self.stopped_single(ctx.unit.generation):
+                self.stopped_single_generation = ctx.unit.generation
+                self._stop_reconnected = True
+        if entry_id in {"common.esr", "events.all"}:
+            # The register's power-on bit and event 401 describe the same
+            # reset, which may predate a stop made on the new connection.
+            if self._stop_reconnected or self._errors_generation == ctx.unit.generation:
+                word = reply.strip()
+                if entry_id == "common.esr":
+                    if re.fullmatch(r"\+?[0-9]{1,3}", word) and 128 <= int(word) <= 255:
+                        self._forget_stop()
+                elif re.search(r'(?:^|,)401,"', word):
+                    self._forget_stop()
+            if entry_id == "events.all":
+                self._errors_generation = ctx.unit.generation
+                self._stop_reconnected = False
         if entry_id == "setup.read" and self._stopping is not None:
             # The automatic save immediately before this STOP names the
             # running Single's target. Never a previous save or a later NUMAVG.
@@ -1926,6 +1976,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 sources.append((0, count))
             self.stopped_single_generation = ctx.unit.generation
             self.stopped_single_wall = before.wall
+            self._stop_identity = ctx.unit.identity
+            self._stop_reconnected = False
             self._stop_since = _Since(*sources)
             settled = before.at + COUNT_SETTLE_S
             self._settle_until = max(self._settle_until or settled, settled)
@@ -1943,6 +1995,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return
         self.stopped_single_generation = ctx.unit.generation
         self.stopped_single_wall = wall
+        self._stop_identity = ctx.unit.identity
+        self._stop_reconnected = False
         self._stop_since = _Since((0,))
         settled = at + COUNT_SETTLE_S
         self._settle_until = max(self._settle_until or settled, settled)

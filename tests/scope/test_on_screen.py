@@ -613,16 +613,38 @@ async def test_positive_count_on_a_stop_by_restore_can_belong_to_that_stop(bench
         assert r.driver.stopped_single(r.worker.state.generation)
 
 
-async def test_stopped_warning_ends_at_reconnection(bench):
+@pytest.mark.parametrize("same_scope", [True, False])
+async def test_stopped_warning_at_reconnection(bench, same_scope):
     async with bench() as r:
+        # The observer starts after startup. Give it the first identity too.
+        await tool(r, "command_query", unit="scope", command="*IDN?")
         await interrupted(r)
+        warning = stop_warning(r)
         generation = r.worker.state.generation
         r.sim.gone = True
         assert (await r.client.call_tool("scope_status", {})).is_error
+        if not same_scope:
+            r.sim.model = "DPO2024B"
         r.sim.gone = False
         await tool(r, "scope_status")
         assert r.worker.state.generation > generation
         assert not r.sim.record.complete
+        warnings = (await screen(r))["warnings"]
+        if same_scope:
+            assert warning in warnings and ZERO not in warnings
+        else:
+            assert ZERO in warnings and warning not in warnings
+
+
+@pytest.mark.parametrize(
+    "query,reply", [("*ESR?", b"132"), ("ALLEv?", b'401,"Power on"')]
+)
+async def test_reported_reset_ends_the_stopped_warning(bench, query, reply):
+    async with bench() as r:
+        await interrupted(r)
+        r.reply(query, reply)
+        await tool(r, "scope_status")
+        assert not r.driver.stopped_single(r.worker.state.generation)
         assert ZERO in (await screen(r))["warnings"]
 
 
