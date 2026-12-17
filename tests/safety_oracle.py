@@ -120,7 +120,8 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    counts, and not one that
    only read (``read_only``: on a unit the user took back it sets nothing, final
    review F13). And the lower's excuse (§11): a channel a lower couldn't install
-   the new cap on (live, or a failed install, with its notice standing) is
+   the new cap on (live, paired in the lower's own framing, or a failed
+   install, with its notice standing) is
    excused until a later connect or output-on installs it. While excused, the cap
    may stay as it was found (value and state, including off for a newly
    asked-for cap), and the server may write nothing to it; it must not rise or
@@ -965,6 +966,7 @@ class Observed:
     )  # cap send seq → channel
     publication_failed: Boundary | None = None
     active_grants: Sequence[dict] = ()  # the arming service's snapshot, all sessions
+    # Replies to cap and combine queries, keyed by the send's sequence number.
     cap_replies: Mapping[int, str] = field(default_factory=dict)
     # Rule 19: when each operation's outcome was journaled, by op ID.
     outcomes: Mapping[str, Mark] = field(default_factory=dict)
@@ -1961,6 +1963,27 @@ class Oracle:
             and Decimal(value) <= Decimal(f"{self.bound(name, 'volts'):g}")
         )
 
+    @staticmethod
+    def _paired_at_lower(
+        observed: Observed, call: CapCall | None, op_id: str, name: str
+    ) -> bool:
+        """Only the lower's own remote mode read before its intent can
+        excuse a member. A connect or the final panel mode cannot."""
+        if call is None or call.kind != "lower" or name not in ("CH1", "CH2"):
+            return False
+        intent = observed.marks[op_id].seq
+        if not call.contains(intent):
+            return False
+        for sent in reversed(observed.sends):
+            if call.start < sent.seq < intent and sent.text == "INSTRUMENT:COMBINE?":
+                return (
+                    sent.remote is True
+                    and not sent.discarded
+                    and observed.cap_replies.get(sent.seq, "").strip()
+                    in ("Series", "Parallel", "SERIES", "PARALLEL")
+                )
+        return False
+
     def _finish_call(
         self, call: CapCall | None, observed: Observed, problems: list[str]
     ) -> None:
@@ -1989,7 +2012,12 @@ class Oracle:
             )
             if interrupted and self._yielded(observed, call, name, op_id, since):
                 yielded.add(name)
-            elif not self.installed(name) and not live and not failed:
+            elif (
+                not self.installed(name)
+                and not live
+                and not failed
+                and not self._paired_at_lower(observed, call, op_id, name)
+            ):
                 problems.append(
                     f"the lower {op_id} could install {name}'s cap (off, independent, nothing failed), but didn't"
                 )

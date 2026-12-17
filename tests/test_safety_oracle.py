@@ -2408,6 +2408,50 @@ def test_7_a_lower_that_skips_a_cap_it_could_install():
     )
 
 
+def _lower_without_install(step: Wire, volts: float) -> tuple[str, int]:
+    start = next(step.order)
+    query = step.send("INSTRUMENT:COMBINE?")
+    op_id = lower(step, {"CH1": policy(volts)})
+    end = safety_oracle.Boundary(next(step.order), len(step.transitions))
+    step.cap_calls.append(safety_oracle.CapCall("lower", start, end))
+    return op_id, query.seq
+
+
+def test_7_a_paired_lower_still_owes_the_cap_on_leaving():
+    step = Wire()
+    step.oracle.combine = "SERIES"
+    op_id, query = _lower_without_install(step, 5)
+    assert (
+        check_limits(
+            step,
+            cap_replies={query: "Series"},
+            end={"combine": "SERIES", "notices": [standing()]},
+        )
+        == []
+    )
+    step.oracle.combine = "NONE"
+    read = step.send("INSTRUMENT:COMBINE?")
+    fails(
+        check_limits(step, cap_replies={read.seq: "NONE"}),
+        f"by the lower {op_id}",
+        "no notice says so",
+    )
+
+
+def test_7_a_later_paired_lower_cannot_excuse_an_independent_skip():
+    step = Wire()
+    independent, first = _lower_without_install(step, 8)
+    step.oracle.combine = "PARALLEL"
+    _, second = _lower_without_install(step, 5)
+    problems = check_limits(
+        step,
+        cap_replies={first: "NONE", second: "Parallel"},
+        end={"combine": "PARALLEL", "notices": [standing()]},
+    )
+    fails(problems, f"the lower {independent} could install CH1's cap")
+    assert len(problems) == 1, problems
+
+
 LIVE_NOTICE = "CH1 is on: its cap isn't installed until it's off"
 
 

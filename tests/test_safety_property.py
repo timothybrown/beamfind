@@ -3362,7 +3362,8 @@ class Bench(RuleBasedStateMachine):
         cap_replies = {
             send.seq: query.reply
             for send in sends
-            if send.text in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
+            if send.text
+            in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?", "INSTRUMENT:COMBINE?")
             and (query := self.witness.queries.get(send.seq)) is not None
             and query.reply is not None
         }
