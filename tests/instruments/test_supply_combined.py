@@ -611,9 +611,7 @@ async def test_set_live_moves_v1v2_and_keeps_series(bench, rows):
         assert "INSTRUMENT:SELECT CH2" not in sim.received[mark:]
 
 
-async def test_a_panel_uncombine_during_set_live_refuses_before_the_commit(
-    bench, rows
-):
+async def test_a_panel_uncombine_during_set_live_refuses_before_the_commit(bench, rows):
     # V1+V2's 25 V would otherwise go to an independent CH1, whose row is 5.5 V.
     async with bench(path=rows) as (app, sim, _, client):
         await live_series(client, volts=5)
