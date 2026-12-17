@@ -3131,6 +3131,7 @@ class Wire(Transcript):
         self.send_indices: dict[int, int] = {}
         self.outcomes: dict[str, Mark] = {}
         self.cap_calls: list[safety_oracle.CapCall] = []
+        self.connection_seqs: dict[int, int] = {}
 
     def send(
         self, text: str, channel: str | None = "CH1", *, indexed=True, remote=True
@@ -3162,6 +3163,7 @@ class Wire(Transcript):
         self.sends.clear()
         self.send_indices.clear()
         self.cap_calls.clear()
+        observed.connection_seqs = dict(self.connection_seqs)
         return observed
 
 
@@ -3651,6 +3653,7 @@ def raise_wire(
     step.oracle.limits = {n: dict(p) for n, p in before.items()}
     step.step.raises = {}
     prompts = []
+    nested = []
     start = next(step.order)
     first = 0
     end = None
@@ -3692,6 +3695,8 @@ def raise_wire(
             )
         elif piece in ("rename", "other_rename"):
             rename(step, op if piece == "rename" else "op-9")
+        elif piece == "send":
+            step.send(command)
         elif piece in ("write", "unplaced", "edge", "wrong_wire"):
             if piece != "edge":
                 step.send(
@@ -3722,6 +3727,33 @@ def raise_wire(
             step.set("server", "CH1", key, new)
         elif piece == "query":
             step.send("OUTPUT?")
+        elif piece == "hook":
+            step.connects.append(
+                Connect(
+                    len(step.transitions),
+                    next(step.order),
+                    frozenset(),
+                    "NONE",
+                    done=True,
+                )
+            )
+        elif piece == "startup":
+            step.step.restarted = True
+            step.step.startup = safety_oracle.Boundary(
+                next(step.order), len(step.transitions)
+            )
+        elif piece in ("usb", "raw"):
+            if piece == "usb":
+                step.connection_seqs[len(step.connections)] = next(step.order)
+            step.reconnect()
+        elif piece.startswith("other:"):
+            nested.append(
+                (piece.split(":")[1], next(step.order), len(step.transitions))
+            )
+        elif piece == "finish":
+            kind, seq, index = nested.pop()
+            stop = safety_oracle.Boundary(next(step.order), len(step.transitions))
+            step.cap_calls.append(safety_oracle.CapCall(kind, seq, stop, index))
         elif piece in ("return", "connect", "output_on"):
             end = safety_oracle.Boundary(next(step.order), len(step.transitions))
             if piece != "return":
@@ -3734,6 +3766,9 @@ def raise_wire(
                 )
         else:
             raise AssertionError(piece)
+    for kind, seq, index in nested:
+        stop = safety_oracle.Boundary(next(step.order), len(step.transitions))
+        step.cap_calls.append(safety_oracle.CapCall(kind, seq, stop, index))
     end = end or safety_oracle.Boundary(next(step.order), len(step.transitions))
     step.cap_calls.append(safety_oracle.CapCall("raise", start, end, first))
     for seq, prompt in prompts:
@@ -4081,3 +4116,140 @@ def test_raise_with_complete_evidence_still_approves_no_output(names):
         assert any(
             f"send #{sent.seq} {sent.text!r}" in p and RAISES in p for p in problems
         )
+
+
+# The two decisions are independent. "unmatched" leaves the original
+# policy in force. "expired" rejects the cap effect but keeps the rename.
+# "ok" allows the publication and every observed effect. The USB cases
+# with a panel edge need only a transition count to place the reconnect.
+RAISE_LIFETIME = {
+    "prompt intent commit rename send edge": "ok",
+    "prompt intent commit rename send edge outcome return": "ok",
+    "prompt intent commit rename send edge return outcome": "ok",
+    "prompt intent commit rename send outcome return": "ok",
+    "prompt intent commit rename send query edge": "expired",
+    "prompt intent commit rename query query send edge": "ok",
+    "hook hook prompt intent commit rename write": "ok",
+    "startup prompt intent commit rename write": "ok",
+    "usb prompt intent commit rename write": "ok",
+    "usb panel prompt intent commit rename write": "ok",
+    "raw panel prompt intent commit rename write": "ok",
+    "other:raise finish prompt intent commit rename write": "ok",
+    "prompt intent commit rename write hook startup usb": "ok",
+    "prompt intent commit hook rename": "unmatched",
+    "prompt intent commit startup rename": "unmatched",
+    "prompt intent commit panel usb rename": "unmatched",
+    "prompt intent commit panel raw rename": "unmatched",
+    "prompt intent commit rename panel raw write": "expired",
+    "prompt intent commit rename raw write": "unmatched",
+    "prompt intent commit rename panel usb write": "expired",
+    "prompt intent commit rename panel usb usb write": "expired",
+    "prompt intent commit rename panel query write": "ok",
+    "prompt intent commit rename other:raise finish write": "expired",
+    "prompt intent commit rename other:raise other:raise write": "expired",
+    "prompt intent commit rename send outcome send edge": "expired",
+    "prompt intent commit rename send return send edge": "expired",
+    "prompt intent commit rename send return outcome edge": "expired",
+    "prompt intent commit rename send outcome return edge": "expired",
+    "prompt intent commit rename hook hook write": "expired",
+    "prompt intent commit rename send startup send edge": "expired",
+    "prompt intent commit rename hook query write": "expired",
+    "prompt intent commit rename startup query write": "expired",
+    "prompt intent commit rename other:lower write": "expired",
+    "prompt intent commit rename send other:lower edge": "expired",
+    **{
+        script.replace("BOUNDARY", boundary): verdict
+        for boundary in (
+            "hook",
+            "usb",
+            "startup",
+            "other:raise",
+            "other:output_on",
+            "other:connect",
+            "other:status",
+            "outcome",
+            "return",
+        )
+        for script, verdict in (
+            ("prompt intent BOUNDARY commit rename write", "unmatched"),
+            ("prompt intent commit BOUNDARY rename write", "unmatched"),
+            ("prompt intent commit rename BOUNDARY write", "expired"),
+            ("prompt intent commit rename send BOUNDARY edge", "expired"),
+            ("prompt intent commit rename send edge BOUNDARY", "ok"),
+        )
+    },
+}
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True], ids=["move", "drop"])
+@pytest.mark.parametrize("pieces", RAISE_LIFETIME)
+def test_raise_lifetime(names, drop, pieces):
+    step = raise_wire(names, pieces, drop=drop)
+    problems = check_limits(step)
+    expected = RAISE_LIFETIME[pieces]
+    published = expected != "unmatched"
+    assert step.oracle.bound("CH1", "volts") == (15 if published else 12)
+    assert step.oracle.limits["CH1"]["supply_volts_cap"] is not (drop and published)
+    if expected == "ok":
+        assert problems == []
+    elif not published:
+        fails(problems, "without a matching committed raise")
+    else:
+        fails(problems, "cap off" if drop else "cap while it was on")
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
+@pytest.mark.parametrize(
+    "boundary", ["hook", "startup", "other:raise", "outcome", "return"]
+)
+def test_raise_lifetime_command_without_edge(names, drop, boundary):
+    step = raise_wire(names, f"prompt intent commit rename {boundary} send", drop=drop)
+    fails(
+        check_limits(step),
+        "send #",
+        "cap write on unmanaged" if drop else "cap increase",
+    )
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
+def test_raise_lifetime_reconnect_before_rename_in_machine(
+    names, drop, monkeypatch, tmp_path
+):
+    import test_safety_property as p
+
+    monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
+    monkeypatch.setattr(p, "event", lambda *a: None)
+    bench = p._started(p.WithRaise if names == CHANNELS else p.WithRaise2220)
+    try:
+        before = bench._raise_before()
+        after = before | {
+            "CH1": before["CH1"] | {"volts": 15, "supply_volts_cap": not drop}
+        }
+        assert not bench._prompt_raise(before, after).is_error
+        bench._settle()
+        observed = bench._observed()
+        [rename] = observed.renames
+        # Replace a query during the post-intent recheck with on_connect.
+        query = next(
+            s
+            for s in observed.sends
+            if observed.marks[rename.op_id].seq < s.seq < rename.seq and "?" in s.text
+        )
+        index = observed.send_indices.pop(query.seq)
+        observed.messages = observed.messages[: -len(observed.sends)]
+        observed.sends.remove(query)
+        observed.messages += [s.text for s in observed.sends]
+        observed.connects.append(
+            Connect(index, query.seq, frozenset(), "NONE", done=True)
+        )
+        fails(
+            bench.oracle.check(observed),
+            "without a matching committed raise",
+            "cap off" if drop else "cap while it was on",
+        )
+        assert bench.oracle.bound("CH1", "volts") == 12
+    finally:
+        bench.teardown()

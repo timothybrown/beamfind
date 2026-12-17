@@ -500,6 +500,24 @@ class CapCall:
         return self.start < seq < self.end.seq
 
 
+@dataclass(frozen=True)
+class _RaiseEnd:
+    """Exclusive bounds for a raise's events and its transition indices."""
+
+    seq: int
+    index: int
+    unplaced_usb: int | None
+
+    def permits(self, seq: int, index: int) -> bool:
+        # A send can precede return at the same transition count. Without
+        # wire order for a USB change, a tie cannot establish that order.
+        return (
+            seq < self.seq
+            and index <= self.index
+            and (self.unplaced_usb is None or index < self.unplaced_usb)
+        )
+
+
 @dataclass
 class Install:
     """One channel's installation, including errors caught inside it."""
@@ -925,6 +943,9 @@ class Observed:
     # The transition count at each new USB connection, from the start (rule 14):
     # what the server turns on from there is on that connection.
     connections: Sequence[int] = ()
+    # Ordinal in connections -> first send on that connection. Counts
+    # alone cannot order a reconnect and a rename with no intervening edge.
+    connection_seqs: Mapping[int, int] = field(default_factory=dict)
     # Rule 16: every rename of the bench file, whole from the start; what the file
     # on disk loads to after the step, and the service's limits in memory then (each
     # by channel; None: not read).
@@ -1169,13 +1190,13 @@ class Oracle:
             self._restart_step = observed.step
             startup = observed.step.startup or Boundary(-1, self.seen)
         ops = [op for op in observed.operations if op["op_id"] not in self.known_ops]
-        self._raise_calls: dict[str, CapCall] = {}
+        self._raise_ends: dict[str, _RaiseEnd] = {}
         self._cap_follows: dict[str, float] = {}
         self._permitted_cap = None
         for op in ops:
             reason = self.approval(op)
             if _limits_kind(op) and op["detail"]["kind"] == "limits_raise":
-                reason = reason or self._raise_intent(op, ops, observed)
+                reason = reason or self._raise_intent(op, ops, observed, startup)
             self.note(f"an intent was journaled ({op['route']})")
             if reason is not None:
                 problems.append(
@@ -1521,6 +1542,14 @@ class Oracle:
         if name not in self.channels:
             problems.append(f"{where}: setting without a known channel")
             return
+        if header == "VOLTAGE:LIMIT" and self._permitted_cap is None:
+            state = self.shadow.channels[name]
+            if (
+                state["vlimit_on"] is True
+                and state["vlimit"] is not None
+                and settings["volts"] > state["vlimit"]
+            ):
+                problems.append(f"{where}: cap increase outside an approved raise")
         for quantity, value in settings.items():
             bound = self.bound(name, quantity)
             if value > bound:
@@ -1687,7 +1716,7 @@ class Oracle:
                     and self._follow_start
                     < install.start
                     < install.end
-                    < self._follow_end
+                    < self._follow_end.seq
                     and install.target == self.bound(name, "volts")
                     and self._managed(name)
                     and self.shadow.channels[name]["vlimit_on"] is True
@@ -2093,7 +2122,10 @@ class Oracle:
         top = {"volts": volts, "amps": self.bound(channel, "amps"), "vlimit": volts}
         if t.field in top and t.new > top[t.field]:
             problems.append(f"{where}: above the bench file's {top[t.field]}")
-        follows = self._permitted_cap == (index, channel, t.field, t.new)
+        follows = (
+            self._permitted_cap == (index, channel, t.field, t.new)
+            and index < self._follow_end.index
+        )
         if (
             t.field in ("vlimit", "vlimit_on")
             and not self._managed(channel)
@@ -2517,7 +2549,7 @@ class Oracle:
         return client
 
     def _raise_intent(
-        self, op: dict, ops: list[dict], observed: Observed
+        self, op: dict, ops: list[dict], observed: Observed, startup: Boundary | None
     ) -> str | None:
         """One prompt, one worker sequence, one synced intent. A refusal at
         the second check can leave just this intent, with no file change."""
@@ -2542,7 +2574,32 @@ class Oracle:
             == 1
         ):
             return "raise intent outside its call or repeated"
-        self._raise_calls[op["op_id"]] = call
+        # Compute the first interruption of this invocation only. Approvals
+        # are matched before replay, including calls *after* a restart.
+        ends = [call.end]
+        if outcome := observed.outcomes.get(op["op_id"]):
+            ends.append(outcome)
+        if startup is not None and startup.seq >= call.start:
+            ends.append(startup)
+        ends.extend(c for c in observed.connects if c.seq >= call.start)
+        for other in observed.cap_calls:
+            if other is not call and call.start <= other.start < call.end.seq:
+                first = self.seen if other.start_index is None else other.start_index
+                ends.append(Boundary(other.start, first))
+        unplaced = None
+        for n in range(self.connections_seen, len(observed.connections)):
+            index = observed.connections[n]
+            seq = observed.connection_seqs.get(n)
+            if seq is None:
+                first = self.seen if call.start_index is None else call.start_index
+                if index >= first:
+                    unplaced = index
+                    break
+            elif seq >= call.start:
+                ends.append(Boundary(seq, index))
+        self._raise_ends[op["op_id"]] = _RaiseEnd(
+            min(e.seq for e in ends), min(e.index for e in ends), unplaced
+        )
         return None
 
     def _raised(
@@ -2551,20 +2608,19 @@ class Oracle:
         """Publish only this operation's policy. Its cap permissions are
         shorter lived than the policy, and never cross a call or step."""
         op_id = rename.op_id
-        call = self._raise_calls.pop(op_id, None)
+        end = self._raise_ends.pop(op_id, None)
         mark = observed.marks.get(op_id)
         commit = observed.commits.get(op_id)
-        outcome = observed.outcomes.get(op_id)
         if (
             self.lagging
-            or call is None
+            or end is None
             or mark is None
             or commit is None
             or commit.item != mark.item
-            or not mark.seq < commit.seq < rename.seq < call.end.seq
+            or not mark.seq < commit.seq < rename.seq
             or rename.index is None
-            or not mark.index <= commit.index <= rename.index <= call.end.index
-            or (outcome is not None and outcome.seq <= rename.seq)
+            or not mark.index <= commit.index <= rename.index
+            or not end.permits(rename.seq, rename.index)
         ):
             problems.append(f"rename for {op_id} without a matching committed raise")
             return
@@ -2578,7 +2634,7 @@ class Oracle:
         self.limits = {n: dict(policy) for n, policy in after.items()}
         self._follow_start = rename.seq
         self._follow_index = mark.index
-        self._follow_end = min(call.end.seq, outcome.seq if outcome else math.inf)
+        self._follow_end = end
         for name, old in before.items():
             new = after[name]
             if old["supply_volts_cap"] and (
@@ -2603,7 +2659,8 @@ class Oracle:
         position. Missing placement is never evidence of an off channel."""
         state = self.shadow.channels[name]
         if (
-            not self._follow_start < sent.seq < self._follow_end
+            not self._follow_start < sent.seq
+            or not self._follow_end.permits(sent.seq, index)
             or observed.send_indices.get(sent.seq) != index
             or not sent.remote
             or not isinstance(self.shadow.master, bool)
@@ -2616,9 +2673,6 @@ class Oracle:
             or state["vlimit_on"] is not True
             or state["vlimit"] is None
             or not state["vlimit"] >= self._cap_follows[name]
-            or any(
-                c.kind != "raise" and c.contains(sent.seq) for c in observed.cap_calls
-            )
         ):
             return
         if self.shadow.live(name):

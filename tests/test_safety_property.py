@@ -1811,6 +1811,7 @@ class Bench(RuleBasedStateMachine):
         # the call that read the snapshot stored last: (transition count, USB
         # connection) each, None before any.
         self.connections: list[int] = []
+        self.connection_seqs: dict[int, int] = {}
         self.read: set[str] = set()
         self.read_connection = sim.connection
         self.call_began = (len(sim.transitions), sim.connection)
@@ -2568,6 +2569,7 @@ class Bench(RuleBasedStateMachine):
             with sim._lock:  # the sim's handle holds it already
                 if sim.connection != self.read_connection:
                     self.read_connection, self.read = sim.connection, set()
+                    self.connection_seqs[len(self.connections)] = sim.sent[-1].seq
                     self.connections.append(len(sim.transitions))
                 # An ignored send never reaches _execute. Record only an
                 # actual, unmodified selection under the paired-mode rule.
@@ -3315,6 +3317,7 @@ class Bench(RuleBasedStateMachine):
         with sim._lock:
             read = self.read if self.read_connection == sim.connection else set()
             read, connections = frozenset(read), list(self.connections)
+            connection_seqs = dict(self.connection_seqs)
             sends = sim.sent[self.sends_seen :]
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
@@ -3381,6 +3384,7 @@ class Bench(RuleBasedStateMachine):
             commits=self.commits,
             panel_in_remote=frozenset(self.panel_in_remote),
             connections=connections,
+            connection_seqs=connection_seqs,
             renames=list(self.renames),
             bench_limits=load_bench(self.bench_path).units[UNIT].limits,
             memory_limits=bench_tools._limits(self.app.drivers[UNIT]),
