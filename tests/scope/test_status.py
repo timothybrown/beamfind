@@ -3,6 +3,7 @@
 import pytest
 import test_server as srv
 from scope.bench import read, scope_bench  # noqa: F401 - bench fixture
+from scope.test_setups import mixed_bench
 
 from beamfind.catalog.scpi import parse, render
 from beamfind.effects import Effect
@@ -60,6 +61,14 @@ async def test_status_reads_every_section(bench):
         }
         assert status["outputs"] == [PROBE_COMP]
         assert status["last_capture_id"] is status["saved_setup_id"] is None
+
+
+async def test_scope_freeze_notice(tmp_path):
+    async with mixed_bench(tmp_path) as (app, _, _, client):
+        app._freeze(OSError("failed after rename"))
+        result = await client.call_tool("scope_status", {})
+    assert not result.is_error
+    assert app.frozen_notice() in result.structured_content["notices"]
 
 
 async def test_two_channel_model_lists_two(bench):

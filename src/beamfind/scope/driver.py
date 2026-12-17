@@ -1628,6 +1628,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if lost is not None:
             lost = f"{lost}. {MAY_BE_ARMED}"
         view = None if arm is None else ArmView.of(arm, lost)
+        notices = list(ctx.unit.notices)
+        frozen = ctx.frozen_notice
+        if frozen is not None:
+            notices.append(frozen)
         result = ScopeStatus(
             pending_arm=view,
             model=identity.row.idn_model,
@@ -1642,7 +1646,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             last_capture_id=None,
             saved_setup_id=None,
             outputs=self.outputs_inventory(),
-            notices=list(ctx.unit.notices),
+            notices=notices,
         )
         result._generation = ctx.unit.generation
         return result
