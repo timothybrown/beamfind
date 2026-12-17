@@ -4197,10 +4197,15 @@ def test_raise_lifetime(names, drop, pieces):
     assert step.oracle.limits["CH1"]["supply_volts_cap"] is not (drop and published)
     if expected == "ok":
         assert problems == []
-    elif not published:
+        return
+    if not published:
         fails(problems, "without a matching committed raise")
-    else:
-        fails(problems, "cap off" if drop else "cap while it was on")
+    if "write" in pieces or "edge" in pieces:
+        # An invalid send or rename must not mask a missed transition.
+        fails(
+            problems,
+            "turned CH1's cap off" if drop else "raised CH1's cap while it was on",
+        )
 
 
 @LAYOUTS
@@ -4267,7 +4272,7 @@ def test_raise_lifetime_reconnect_before_rename_in_machine(
         fails(
             bench.oracle.check(observed),
             "without a matching committed raise",
-            "cap off" if drop else "cap while it was on",
+            "turned CH1's cap off" if drop else "raised CH1's cap while it was on",
         )
         assert bench.oracle.bound("CH1", "volts") == 12
     finally:
