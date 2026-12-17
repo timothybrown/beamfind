@@ -125,6 +125,7 @@ from beamfind.numbers import Sentinel
 from beamfind.scope.capture import (
     ARM_KEPT,
     ARM_UNPUBLISHED,
+    COUNT_SETTLE_S,
     LEASE_ENDED,
     MAX_SECONDS,
     MAY_BE_ARMED,
@@ -136,6 +137,7 @@ from beamfind.scope.capture import (
     FetchIn,
     arm_new,
     capture_new,
+    capture_on_screen,
     fetch_new,
 )
 from beamfind.scope.captures import CaptureStore
@@ -556,6 +558,8 @@ class _StopObservation:
     running: bool | None = None
     stop_after: StopAfter | None = None
     read: bool = False
+    wall: float | None = None
+    at: float | None = None
 
 
 @equipment_class
@@ -579,6 +583,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._arm_permit: ArmPermit | None = None
         self._setups: SetupStore | None = None
         self.stopped_single_generation: int | None = None
+        self.stopped_single_wall: float | None = None
+        self._stopped_count: int | None = None
+        self._count_settled_at = 0.0
+        self._read_target: int | None = None
         self._stopping: _StopObservation | None = None
         # The unit's pending arm (Task 22), and the lock held only to swap it, so
         # ending it waits on nothing else.
@@ -828,6 +836,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return fn(ctx)
         finally:
             self._arm_permit = None
+            self._read_target = None
 
     def _header_off(self, ctx: SequenceContext) -> None:
         if self.capabilities.header_mode == "off_command":
@@ -1061,6 +1070,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 # the leases' lock: a takeover or cancel known meanwhile still
                 # stops the write.
                 self._check_held(ctx)
+            # Date the send, after any setup save and before a restore's
+            # long silence. Only a confirmed stop keeps this observation.
+            self._stopping.wall = self.services.wall()
+            self._stopping.at = ctx.clock()
         # A direct command, a tool or a clean-up can change what bench_status
         # shows. Drop the old readings before the send, even if it later times out.
         ctx.unit.snapshot = None
@@ -1622,6 +1635,72 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         no complete acquisition since."""
         return self.stopped_single_generation == generation
 
+    def completed_acquisition(self) -> None:
+        self.stopped_single_generation = None
+        self.stopped_single_wall = None
+        self._stopped_count = None
+
+    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        """Observe acquisition_get's consecutive NUMAVG, mode and count
+        replies, including configure's read-back (only requested fields are
+        returned) and both sides of a restore. A count alone can also show a
+        change during a refused transfer. No extra traffic on any path."""
+        if not self.stopped_single(ctx.unit.generation):
+            return
+        previous, self._read_target = self._read_target, None
+        word = reply.strip(" \t\r\n").upper()
+        if entry_id == "acquire.mode":
+            if word in ("SAM", "SAMPLE"):
+                self._read_target = 1
+            elif (
+                word in ("AVE", "AVERAGE")
+                and previous in self.capabilities.average_counts
+            ):
+                self._read_target = previous
+        elif entry_id in ("acquire.numavg", "acquire.numacq"):
+            # As in the family's count hook (Prog 2-60), no sentinel,
+            # negative number, or trailing garbage is a reading.
+            digits = word.removeprefix("+")
+            if (
+                not digits.isascii()
+                or not digits.isdecimal()
+                or float(digits) in self.capabilities.sentinels
+            ):
+                return
+            count = int(digits)
+            if entry_id == "acquire.numavg":
+                if count in self.capabilities.average_counts:
+                    self._read_target = count
+            else:
+                self.observe_count(ctx, count, previous)
+
+    def observe_count(
+        self, ctx: SequenceContext, count: int | None, target: int | None = None
+    ) -> None:
+        """Use the counts already read by status (including both sides of a
+        restore) and the on-screen fetch. A partial Average can be the very
+        Single we interrupted. A changed, positive count after a known count,
+        or a full record when we have no baseline, shows a later acquisition.
+        A stopped setting change can zero the count without acquiring."""
+        # Just after STOP even a stopped status can show a previous run's
+        # count, or still lack the last constituent of an interrupted Average.
+        if (
+            count is None
+            or not self.stopped_single(ctx.unit.generation)
+            or ctx.clock() < self._count_settled_at
+        ):
+            return
+        if count == 0:
+            self._stopped_count = 0
+        elif self._stopped_count is not None:
+            if count != self._stopped_count:
+                self.completed_acquisition()
+        elif target is not None:
+            if count >= target:
+                self.completed_acquisition()
+            else:
+                self._stopped_count = count
+
     def _send_stop(
         self, ctx: SequenceContext, *, setup: str | None = None
     ) -> _StopObservation:
@@ -1642,21 +1721,32 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         return observation
 
     def _record_stop(
-        self, ctx: SequenceContext, before: _StopObservation, running: bool | None
+        self,
+        ctx: SequenceContext,
+        before: _StopObservation,
+        running: bool | None,
+        *,
+        count: int | None = None,
     ) -> None:
-        """Keep earlier evidence until a capture verifies a complete record."""
+        """A restore also reads the count kept by its STOP."""
         if (
             before.running is True
             and before.stop_after == "sequence"
             and running is False
         ):
+            assert before.at is not None
             self.stopped_single_generation = ctx.unit.generation
+            self.stopped_single_wall = before.wall
+            self._count_settled_at = before.at + COUNT_SETTLE_S
+            self._stopped_count = count
 
-    def stop_and_check(self, ctx: SequenceContext) -> tuple[bool | None, bool | None]:
+    def stop_and_check(
+        self, ctx: SequenceContext, *, count: int | None = None
+    ) -> tuple[bool | None, bool | None]:
         """Return whether the scope was running immediately before and after STOP."""
         before = self._send_stop(ctx)
         running = self.running(ctx)
-        self._record_stop(ctx, before, running)
+        self._record_stop(ctx, before, running, count=count)
         return before.running, running
 
     @tool(
@@ -1670,10 +1760,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         Turns on requested channels as needed and leaves the scope stopped. Wait
         up to timeout_s (default 10 s) after the pre-trigger fill. With no trigger,
         fail unless if_no_trigger is force. Use timeout_s=0 with force to sample
-        now. Returns summaries and previews. Use capture_window for samples."""
+        now. Returns summaries and previews. Use capture_window for samples.
+        With record="on_screen", read already enabled channels on a stopped scope."""
         unit = self.unit.name
-        if args.record == "on_screen":
-            raise ToolError("on-screen capture is not built yet", unit=unit)
+        on_screen = args.record == "on_screen"
+        if on_screen and (args.timeout_s is not None or args.if_no_trigger is not None):
+            raise ToolError(
+                'omit timeout_s and if_no_trigger with record="on_screen"', unit=unit
+            )
         store = call.app.capture_store
         if store is None:
             raise ToolError("the capture store is unavailable", unit=unit)
@@ -1681,7 +1775,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
         def take(ctx: SequenceContext) -> CaptureOut:
             try:
-                return capture_new(self, ctx, args, store, call.session.public_id)
+                capture = capture_on_screen if on_screen else capture_new
+                return capture(self, ctx, args, store, call.session.public_id)
             except (OSError, StoreRefused) as error:
                 raise ToolError(
                     f"capture store failure ({error})", unit=unit
@@ -2167,7 +2262,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         try:
             at_stop = self._send_stop(ctx, setup=body)
             after = self._status(ctx)
-            self._record_stop(ctx, at_stop, after.running)
+            self._record_stop(
+                ctx, at_stop, after.running, count=after.acquisition.numacq
+            )
         except BaseException as e:
             if ctx.wrote:
                 e.add_note(undo)

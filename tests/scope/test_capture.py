@@ -167,7 +167,7 @@ async def test_capture_triggered_on_line(bench):
         {"timeout_s": 61},
         {"timeout_s": -1},
         {"timeout_s": True},
-        {"record": "on_screen"},
+        {"record": "on_screen", "timeout_s": 10},
     ],
 )
 async def test_local_refusal_sends_nothing(bench, args):
@@ -175,7 +175,7 @@ async def test_local_refusal_sends_nothing(bench, args):
         message = await r.call(**({"channels": ["CH1"]} | args), refusal="")
         assert "unknown tool" not in message.lower()
         if "record" in args:
-            assert "not built" in message
+            assert "timeout_s" in message and "on_screen" in message
         assert r.sent == []
 
 

@@ -1,7 +1,9 @@
-"""One stopped record from a new Single. All poll times use the worker clock."""
+"""One stopped record, new or on screen. All poll times use the worker clock."""
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, field_validator
@@ -10,7 +12,12 @@ from beamfind.instruments.base import ToolError, ToolInput, ToolResult
 from beamfind.scope.captures import CaptureStaging, CaptureStore
 from beamfind.scope.configure import Channel, Number
 from beamfind.scope.summary import ChannelSummary, Preview, channel_summary, preview
-from beamfind.scope.types import ChannelChange, Timebase, TriggerChange
+from beamfind.scope.types import (
+    AcquisitionSettings,
+    ChannelChange,
+    Timebase,
+    TriggerChange,
+)
 from beamfind.scope.watch import PendingArm, WatchRecord
 from beamfind.transports.base import ContractViolation
 
@@ -20,6 +27,9 @@ if TYPE_CHECKING:
     from beamfind.workers import SequenceContext
 
 POLL_S = 0.1
+# Allow a stopped change's delayed zero and a completion's delayed count
+# (up to 1 s and about 0.6 s respectively on the bench, 2026-12-13).
+COUNT_SETTLE_S = 1.0
 # A trigger at a READY's read, or the timeout after it, is seen only by a state
 # read after it: the wait's last read goes out this soon after. A line trigger
 # comes within a mains cycle (20 ms at 50 Hz), so one present as the fill ends
@@ -50,6 +60,22 @@ PANEL_NOTE = (
     "The scope's panel stays live: a Force Trig pressed there during the capture, "
     "or a Single that completed while a channel was being transferred, would look "
     "the same as this trigger."
+)
+REUSED_NOTE = (
+    "Beamfind didn't take this acquisition, so how it was triggered (a real "
+    "trigger, Auto or a force) is unknown. The stored settings were read now "
+    "and may differ from the record's; the record's own scaling describes it "
+    "as acquired."
+)
+COUNT_ZERO = (
+    "The scope's acquisition count reads 0: settings changed after this record "
+    "was taken, or nothing has been acquired since power-on. A channel turned "
+    "on since then returns data that isn't from this record, and the scope "
+    "gives no sign of it."
+)
+STOPPED_SINGLE = (
+    "Beamfind stopped an unfinished Single at {time}, and nothing has completed "
+    "since, so the data on screen may be partial or not a record at all."
 )
 TRIGGERING = (
     "the trigger source is already triggering, so a transient can't be caught this way"
@@ -518,10 +544,27 @@ def _spans(base: Timebase, unit: str) -> _Spans:
 
 
 @dataclass(frozen=True)
-class _Plan:
+class _Transfer:
+    """The point budget, bytes per point and count that must hold throughout."""
+
     points: int
     width: Literal[1, 2]
     expected: int
+    # Only for an on-screen transfer. Its count and current NUMAVG need
+    # not coincide, and points is an upper bound, not a length we armed.
+    screen_target: int | None = field(default=None, kw_only=True)
+
+    @property
+    def transfer_s(self) -> float:
+        # Per-channel rates measured on the bench, 2026-12-13.
+        return self.points * self.width / (454000 if self.width == 1 else 505000)
+
+    def check_space(self, store: CaptureStore, channels: int) -> None:
+        store.check_space((self.points * self.width + 64 * 1024) * channels)
+
+
+@dataclass(frozen=True)
+class _Plan(_Transfer):
     timeout_s: float
     force: bool
     spans: _Spans
@@ -586,11 +629,6 @@ class _Plan:
         """The latest a record waited for without a force may complete: the margin,
         the timeout and one record after the RUN, as the budget admits."""
         return started + FILL_MARGIN_S + self.timeout_s + self.spans.longest + 1
-
-    @property
-    def transfer_s(self) -> float:
-        # Per-channel rates measured on the bench, 2026-12-13.
-        return self.points * self.width / (454000 if self.width == 1 else 505000)
 
     @property
     def force_gap_s(self) -> float:
@@ -664,9 +702,7 @@ class _Plan:
         return seconds
 
 
-def _preflight(
-    driver: ScopeDriver, ctx: SequenceContext, args: CaptureIn, store: CaptureStore
-) -> _Plan:
+def _acquisitions_per_record(driver: ScopeDriver, ctx: SequenceContext) -> int:
     unit = driver.unit.name
     # Unlike acquisition_get, these two queries don't read a pre-RUN count.
     # Preserve the actual mode word in a refusal, including panel-only modes.
@@ -686,6 +722,14 @@ def _preflight(
             f"capture requires Sample or Average, acquisition mode read {mode!r}",
             unit=unit,
         )
+    return count
+
+
+def _preflight(
+    driver: ScopeDriver, ctx: SequenceContext, args: CaptureIn, store: CaptureStore
+) -> _Plan:
+    unit = driver.unit.name
+    count = _acquisitions_per_record(driver, ctx)
     base = driver.timebase_get(ctx)
     points, scale = base.record_length_actual, base.seconds_per_div
     if points is None or scale is None:
@@ -701,7 +745,7 @@ def _preflight(
         _spans(base, unit),
         ctx.deadline,
     )
-    store.check_space((points * plan.width + 64 * 1024) * len(args.channels))
+    plan.check_space(store, len(args.channels))
     plan.budget(ctx, len(args.channels))
     return plan
 
@@ -854,11 +898,10 @@ def _wait(
     return waited
 
 
-def _check_record(seq: CaptureSequence, expected: int) -> None:
-    ctx = seq.ctx
+def _check_record(driver: ScopeDriver, ctx: SequenceContext, expected: int) -> None:
     ctx.check_cancelled()
-    running = seq.driver.poll_running(ctx)
-    count = seq.driver.poll_acquisition_counter(ctx)
+    running = driver.poll_running(ctx)
+    count = driver.poll_acquisition_counter(ctx)
     if running or count != expected:
         raise ToolError(PANEL, unit=ctx.unit.name)
 
@@ -890,21 +933,70 @@ def _settings(seq: CaptureSequence, plan: _Plan, channels: list[Channel]) -> dic
     }
 
 
+class _ScreenRead:
+    """Keep an on-screen waveform's read deadline inside its busy marker.
+
+    waveform_read chooses the marker duration from the record length it
+    discovers, which can differ from today's timebase. Delegate all I/O to
+    the same worker context, shortening its deadline only inside that marker.
+    """
+
+    def __init__(self, ctx: SequenceContext):
+        self.ctx = ctx
+
+    def __getattr__(self, name):
+        return getattr(self.ctx, name)
+
+    @contextmanager
+    def busy(self, seconds: float, reason: str):
+        ctx = self.ctx
+        deadline = ctx.deadline
+        # Leave room for the kernel's minimum 100 ms read timeout.
+        limit = ctx.clock() + seconds - 0.2
+        with ctx.busy(seconds, reason):
+            ctx.deadline = min(deadline, limit)
+            try:
+                yield
+            finally:
+                ctx.deadline = deadline
+
+
 def _fetch(
-    seq: CaptureSequence, plan: _Plan, stage: CaptureStaging, settings: dict
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    plan: _Transfer,
+    stage: CaptureStaging,
+    settings: dict,
 ) -> dict[str, Waveform]:
-    driver, ctx = seq.driver, seq.ctx
     waves = {}
+    transfer = ctx if plan.screen_target is None else _ScreenRead(ctx)
     for ch, channel in settings["channels"].items():
-        _check_record(seq, plan.expected)
+        _check_record(driver, ctx, plan.expected)
         if ctx.remaining_s() < 3 * plan.transfer_s + 2:
             raise ToolError(
                 f"not enough time left to fetch {ch} safely", unit=ctx.unit.name
             )
-        raw = driver.waveform_read(ctx, ch, width=plan.width)
-        _check_record(seq, plan.expected)
+        raw = driver.waveform_read(transfer, ch, width=plan.width)
+        _check_record(driver, ctx, plan.expected)
         wf = driver.to_waveform(raw)
-        if wf.codes.size != plan.points:
+        # A new acquisition must match the timebase we armed. For an older
+        # record waveform_read verifies its own full length against WAVFrm?.
+        if plan.screen_target is not None:
+            # The composition follows the live mode (Prog 2-126, B-2).
+            # WFID can still describe a record from before a restore. Do
+            # not keep a narrow transfer of an Average, or the converse.
+            composition = "COMPOSITE_YT" if plan.width == 1 else "SINGULAR_YT"
+            if wf.provenance["composition"] != composition:
+                raise ToolError(PANEL, unit=ctx.unit.name)
+            description = wf.provenance["wfid"].rsplit(",", 1)[-1].strip()
+            other = "Average" if plan.width == 1 else "Sample"
+            if description.lower() == f"{other.lower()} mode":
+                raise ToolError(
+                    f"{ch}'s record says {other} but the current acquisition mode"
+                    " differs, so the transfer can't be verified",
+                    unit=ctx.unit.name,
+                )
+        elif wf.codes.size != plan.points:
             raise ToolError(PANEL, unit=ctx.unit.name)
         channel["rails"] = list(wf.provenance["rails"])
         channel["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
@@ -913,14 +1005,19 @@ def _fetch(
             raw.codes,
             dtype="int8" if plan.width == 1 else ">i2",
             preamble=raw.preamble,
-            points=plan.points,
+            points=wf.codes.size,
             filter_hz=raw.filter_hz,
             settings=channel,
         )
         waves[ch] = replace(wf, provenance=wf.provenance | {"settings": channel})
     # A RUN can leave the previous count visible for 0.46 s (bench 2026-12-13).
     driver.sleep(0.5)
-    _check_record(seq, plan.expected)
+    if (
+        plan.screen_target is not None
+        and _acquisitions_per_record(driver, ctx) != plan.screen_target
+    ):
+        raise ToolError(PANEL, unit=ctx.unit.name)
+    _check_record(driver, ctx, plan.expected)
     return waves
 
 
@@ -931,20 +1028,30 @@ def _run_state(driver: ScopeDriver, ctx: SequenceContext) -> str | None:
     return driver.stop_after(ctx) if running else "stopped"
 
 
-def _stop(driver: ScopeDriver, ctx: SequenceContext) -> bool | None:
+def _stop(
+    driver: ScopeDriver, ctx: SequenceContext, seq: CaptureSequence | None = None
+) -> bool | None:
     """Confirm STOP and return the run state observed at the write."""
-    was_running, running = driver.stop_and_check(ctx)
+    # An unfinished Sample can't have contributed anything after its reset.
+    # An Average's last count can still be on its way at STOP.
+    count = None
+    if seq is not None and not seq.average and seq.reset_seen and seq.count == 0:
+        count = seq.count
+    was_running, running = driver.stop_and_check(ctx, count=count)
     if running is not False:
         raise ToolError("couldn't confirm that the scope stopped", unit=ctx.unit.name)
     return was_running
 
 
 def _cleanup(
-    driver: ScopeDriver, ctx: SequenceContext, restore: str | None
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    restore: str | None,
+    seq: CaptureSequence | None,
 ) -> bool | None:
     with ctx.cleanup():
         try:
-            return _stop(driver, ctx)
+            return _stop(driver, ctx, seq)
         finally:
             # A failed confirmation mustn't prevent the put-back. Ambiguous
             # I/O, including during cleanup itself, belongs to recovery.
@@ -981,6 +1088,7 @@ def capture_new(
     with store.stage() as stage:
         restore = None
         before_stop = None
+        seq = None
         try:
             for ch in turn_on:
                 if (
@@ -1008,22 +1116,23 @@ def capture_new(
             if driver.stop_after(ctx) != "sequence":
                 raise ToolError(NOT_NEW, unit=ctx.unit.name)
             waited = _wait(seq, plan)
-            driver.stopped_single_generation = None
+            driver.completed_acquisition()
             taken = driver.services.wall()
             settings = _settings(seq, plan, args.channels)
-            waves = _fetch(seq, plan, stage, settings)
+            waves = _fetch(driver, ctx, plan, stage, settings)
         finally:
             if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
-                before_stop = _cleanup(driver, ctx, restore)
+                before_stop = _cleanup(driver, ctx, restore, seq)
 
         return _publish(
-            seq,
+            ctx,
             plan,
             stage,
             before_stop,
             waves,
             taken=taken,
             session=session,
+            trigger_wall=seq.trigger_wall,
             label="forced" if seq.forced else "triggered",
             bracket=None,
             waited=waited,
@@ -1032,27 +1141,115 @@ def capture_new(
         )
 
 
+def capture_on_screen(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    args: CaptureIn,
+    store: CaptureStore,
+    session: str,
+) -> CaptureOut:
+    """Read a stopped record. There is no arm, STOP or trigger to put back."""
+    unit = ctx.unit.name
+    if driver.poll_running(ctx):
+        raise ToolError(
+            "the scope is running",
+            unit=unit,
+            next_step="press Single or Stop, or take a new capture",
+        )
+    # NUMACq can lag both a completion and a stopped change (up to 1 s on
+    # the bench, 2026-12-13), including our own trigger-mode put-back. Let
+    # it settle before the first count. All counts read must then agree.
+    driver.sleep(COUNT_SETTLE_S)
+    ctx.check_cancelled()
+    target = _acquisitions_per_record(driver, ctx)
+    average = target != 1
+    running = driver.poll_running(ctx)
+    if running:
+        raise ToolError(PANEL, unit=unit)
+    count = driver.poll_acquisition_counter(ctx)
+    acq = AcquisitionSettings(
+        mode="average" if average else "sample",
+        averages=target if average else None,
+        numacq=count,
+        running=running,
+    )
+    driver.observe_count(ctx, count, target)
+    warning = None
+    if driver.stopped_single(ctx.unit.generation):
+        wall = driver.stopped_single_wall
+        assert wall is not None
+        warning = STOPPED_SINGLE.format(
+            time=datetime.fromtimestamp(wall, UTC).strftime("%H:%M:%S")
+        )
+    elif count == 0:
+        warning = COUNT_ZERO
+    elif count < target:
+        raise ToolError(
+            f"partial Average: the acquisition count is {count}, NUMAVG is {target}",
+            unit=unit,
+        )
+
+    channels = {}
+    for ch in args.channels:
+        channel = driver.channel_get(ctx, ch)
+        if channel.enabled is None:
+            raise ToolError(f"couldn't read whether {ch} is on", unit=unit)
+        if not channel.enabled:
+            raise ToolError(f"{ch} is off, so its record can't be read", unit=unit)
+        channels[ch] = asdict(channel)
+    settings = {
+        "trigger": asdict(driver.trigger_get(ctx)),
+        "acquisition": asdict(acq),
+        "timebase": asdict(driver.timebase_get(ctx)),
+        "channels": channels,
+    }
+    # A restore can change the live length without changing the record.
+    # Allow for the family's longest actual record (Prog 2-129, B-1).
+    plan = _Transfer(1_250_000, 2 if average else 1, count, screen_target=target)
+    plan.check_space(store, len(channels))
+    ctx.deadline -= MAX_SECONDS - (5 + 3 * len(channels) * plan.transfer_s + 10)
+    taken = driver.services.wall()
+    with store.stage() as stage:
+        waves = _fetch(driver, ctx, plan, stage, settings)
+        return _publish(
+            ctx,
+            plan,
+            stage,
+            None,
+            waves,
+            taken=taken,
+            session=session,
+            label="reused",
+            trigger_wall=None,
+            bracket=None,
+            waited=0,
+            turn_on=[],
+            settings=settings,
+            warning=warning,
+        )
+
+
 def _publish(
-    seq: CaptureSequence,
-    plan: _Plan,
+    ctx: SequenceContext,
+    plan: _Transfer,
     stage: CaptureStaging,
     before_stop: bool | None,
     waves: dict[str, Waveform],
     *,
     taken: float,
     session: str,
-    label: Literal["triggered", "forced"],
+    trigger_wall: float | None,
+    label: Literal["triggered", "forced", "reused"],
     bracket: tuple[float, float] | None,
     waited: float,
     turn_on: list[str],
     settings: dict,
+    warning: str | None = None,
 ) -> CaptureOut:
-    """Keep a verified record, once the scope was confirmed stopped at the
-    clean-up's STOP, and report it."""
-    ctx = seq.ctx
+    """Keep a verified record. A new Single must also pass the clean-up's STOP."""
     identity = ctx.unit.identity
     assert identity is not None
-    if before_stop is not False:
+    if label != "reused" and before_stop is not False:
         raise ToolError(
             PANEL if before_stop else "couldn't verify the final run state",
             unit=ctx.unit.name,
@@ -1060,7 +1257,10 @@ def _publish(
     ctx.check_cancelled()
     summaries = {ch: channel_summary(wf) for ch, wf in waves.items()}
     previews = {ch: preview(wf) for ch, wf in waves.items()}
-    warnings = []
+    notes = [] if label == "forced" else [PANEL_NOTE]
+    if label == "reused":
+        notes.insert(0, REUSED_NOTE)
+    warnings = [] if warning is None else [warning]
     for ch, stats in summaries.items():
         if stats.clipped:
             warnings.append(f"{ch} has {stats.clipped} clipped samples")
@@ -1077,15 +1277,15 @@ def _publish(
         bracket=bracket,
         stimulus=None,
         numacq=plan.expected,
-        averages=plan.expected if plan.width == 2 else None,
+        averages=settings["acquisition"]["averages"] if plan.width == 2 else None,
         settings=settings,
-        notes=[] if label == "forced" else [PANEL_NOTE],
+        notes=notes,
         warnings=warnings,
     )
     return CaptureOut(
         capture_id=record.id,
         trigger=record.label,
-        trigger_wall=seq.trigger_wall,
+        trigger_wall=trigger_wall,
         waited_s=waited,
         channels_turned_on=turn_on,
         summaries=summaries,
@@ -1197,6 +1397,7 @@ def arm_new(
         raise ToolError("couldn't read the run state before arming", unit=unit)
     restore = None
     armed = False
+    seq = None
     try:
         for ch in turn_on:
             if (
@@ -1247,7 +1448,7 @@ def arm_new(
             and ctx.transport is not None
             and not ctx.transport.poisoned
         ):
-            _cleanup(driver, ctx, restore)
+            _cleanup(driver, ctx, restore, seq)
     assert seq.ready_at is not None and ready.ready_wall is not None
     armed_wall = driver.services.wall()
     pending = PendingArm(
@@ -1383,6 +1584,7 @@ def fetch_new(
 
     with store.stage() as stage:
         before_stop = None
+        seq = None
         try:
             if refusal is not None:
                 raise ToolError(refusal, unit=unit)
@@ -1417,23 +1619,24 @@ def fetch_new(
             latest = arrived + plan.timeout_s
             _wait(seq, plan, window=(latest, latest + plan.fill_s + 1 + POLL_S))
             waited = ctx.clock() - started
-            driver.stopped_single_generation = None
+            driver.completed_acquisition()
             taken = driver.services.wall()
             settings = _settings(seq, plan, arm.channels)
             _check_unchanged(arm.settings_at_arm, settings, unit)
-            waves = _fetch(seq, plan, stage, settings)
+            waves = _fetch(driver, ctx, plan, stage, settings)
         finally:
             if ctx.transport is not None and not ctx.transport.poisoned:
-                before_stop = _cleanup(driver, ctx, arm.trigger_mode_to_restore)
+                before_stop = _cleanup(driver, ctx, arm.trigger_mode_to_restore, seq)
 
         return _publish(
-            seq,
+            ctx,
             plan,
             stage,
             before_stop,
             waves,
             taken=taken,
             session=arm.session_public_id,
+            trigger_wall=seq.trigger_wall,
             label=_fetch_label(seq),
             bracket=watch.bracket,
             waited=waited,
