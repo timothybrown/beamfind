@@ -1191,7 +1191,7 @@ MUTANTS = (
         "assert any(n.startswith(waits) for n in notices), notices",
     ),
     Mutant(
-        "PAIRED_STOP_PER_CHANNEL",
+        "SETUP_PAIRED_STOP_PER_CHANNEL",
         "a stop naming CH1 or CH2 in SERIES or PARALLEL stops only the channels"
         " named, so the paired output stays live",
         None,
