@@ -452,7 +452,7 @@ With the example bench file there are 21 tools.
 
 | Tool | Effect | What it does |
 |---|---|---|
-| `bench_status` | PASSIVE | Units, limits, notices, cached outputs, leases, grants and unfinished operations, even while a unit is busy |
+| `bench_status` | PASSIVE | Units, limits, notices, cached outputs, leases, grants and unfinished operations, even while a unit is busy. After panel access, a cached off becomes unknown and a last reading of on stays visible. Use `supply_status` for fresh readings. |
 | `bench_log` | PASSIVE | The newest audit records |
 | `bench_reserve` | CONFIGURE | Hold units for this session, 1 to 240 minutes |
 | `bench_release` | CONFIGURE | Give them back, and hand the panel back |

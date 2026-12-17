@@ -956,7 +956,11 @@ async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatc
         status = await client.call_tool("bench_status", {})
         [unit] = status.structured_content["units"]
         assert unit["outputs"]["CH2"] == "unknown"
-        assert unit["outputs"]["CH1"] == "off"
+        cached = app.workers["supply"].state.snapshot["channels"]
+        assert cached["CH1"]["live"] == "off"
+        assert cached["CH2"]["live"] == "unknown"
+        assert unit["remote"] == "local"
+        assert unit["outputs"]["CH1"] == "unknown"
         assert unit["snapshot"]["channels"]["CH1"]["volts"] == 0
 
 

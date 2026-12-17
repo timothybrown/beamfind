@@ -8,8 +8,8 @@ offers, beside each unit's own tools.
   label, never by token. A unit's outputs come from its last snapshot, whose
   ``channels`` map gives each output's ``live`` state (the Keithley supply's shape,
   Task 15, with the channels of its layout):
-  ``on`` or ``off`` only as last read, ``unknown`` otherwise, so an output is never
-  shown off without a reading that says so. "Found on" is each output on with no
+  a last reading of ``on`` stays visible. After panel access a cached ``off``
+  becomes ``unknown`` in the report. "Found on" is each output on with no
   entry in the unit's ``turned_on_by``. Intents with no outcome are reported,
   including those an earlier run left (read at start); nothing is replayed. Each
   unit's ``remote`` is ``taken_back`` while the lease manager records a takeover
@@ -310,11 +310,11 @@ class UnitStatus(BaseModel):
     busy_since: float | None = Field(description="Unix time")
     queued: int
     snapshot: dict[str, Any] | None = Field(
-        description="The state its driver last read, as it read it"
+        description="Last readings with the same live verdicts as outputs"
     )
     observed_at: float | None = Field(description="When the snapshot was read")
     outputs: dict[str, OutputState] = Field(
-        description="Each output as last read: on, off, or unknown"
+        description="Last read on, confirmed off under a hold, or unknown"
     )
     found_on: list[str] = Field(
         description="Outputs on that this service didn't turn on since it started"
@@ -684,7 +684,6 @@ def _unit_status(
     after it either. If it moved, the unit is read again, up to STATUS_READS times;
     if it never settles, the unit is shown as reconnecting, its outputs unknown."""
     state = app.workers[name].state
-    remote, remote_since = _remote(app, name, taken_back)
     driver = app.drivers[name]
     # The driver's lines from the unit's limits stand whether or not it connected.
     notices = [*state.notices, *driver.limit_notices()]
@@ -711,6 +710,7 @@ def _unit_status(
             f" {STATUS_READS} reads, so its outputs are unknown here; call again"
         )
     model, firmware = status_identity(identity)
+    remote, remote_since = _remote(app, name, taken_back)
     outputs = _outputs(app, name, snapshot) if driver.output_bearing else {}
     observed = None if snapshot is None else snapshot.get("observed_at")
     if not isinstance(observed, (int, float)) or isinstance(observed, bool):
@@ -783,6 +783,23 @@ def _read_journal(journal: Journal) -> tuple[list[dict], list[str]]:
     return journal.operations(), journal.diagnostics
 
 
+def _panel_outputs(unit: UnitStatus) -> None:
+    """Show a cached off only if the panel has stayed under the same hold
+    since the reading. Change only the report's copy, keeping the raw bits
+    and any warnings about outputs last read on."""
+    if (
+        unit.remote == "held"
+        and unit.remote_since is not None
+        and unit.observed_at is not None
+        and unit.remote_since <= unit.observed_at
+    ):
+        return
+    for name, live in unit.outputs.items():
+        if live == "off":
+            unit.outputs[name] = "unknown"
+            unit.snapshot["channels"][name]["live"] = "unknown"
+
+
 async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
     app = call.app
     assert app.leases is not None and app.journal is not None
@@ -800,6 +817,9 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
     units = [
         _unit_status(app, name, by_unit, taken_back) for name in sorted(app.workers)
     ]
+    for unit in units:
+        if app.drivers[unit.name].local_key is not None:
+            _panel_outputs(unit)
     grants = [GrantInfo.model_validate(grant) for grant in app.arming.snapshot()]
     diagnostics: list[str] = []
     journal = app.journal
@@ -1554,7 +1574,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " instrument, so it answers while a unit is busy. Each unit: connected,"
             " health (ok, absent, initializing, quarantined, wedged) and why, the call"
             " running and how many are queued, its last snapshot and when it was read,"
-            " each output on, off or unknown as last read, outputs found on that this"
+            " each output on, off or unknown. A last reading of on stays visible."
+            " After panel access a cached off is unknown. Use the unit's status"
+            " tool for fresh readings. Also shows outputs found on that this"
             " service didn't turn on, its notices and lease, and its remote mode as"
             " last left or found: local; held (left in remote while a session holds"
             " it); taken_back (the user took the panel back: writes are refused until"

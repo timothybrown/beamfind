@@ -291,6 +291,49 @@ async def test_idle_cannot_reuse_off_after_a_failed_read(panel, fault):
     assert "supply: CH1 unknown" in answer["reasons"]
 
 
+@pytest.mark.parametrize("takeover", [False, True], ids=["hand-back", "takeover"])
+async def test_bench_status_distrusts_off_after_panel_access(panel, takeover):
+    app, client, sim = panel
+    if takeover:
+        await take_back(app, client, sim)
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    mark = len(sim.received)
+    [unit] = (await ok(client, "bench_status"))["units"]
+    assert sim.received[mark:] == []
+    assert unit["remote"] == ("taken_back" if takeover else "local")
+    assert unit["outputs"] == dict.fromkeys(sim.channels, "unknown")
+    assert all(c["live"] == "unknown" for c in unit["snapshot"]["channels"].values())
+
+
+async def test_bench_status_keeps_a_last_read_on_after_hand_back(panel):
+    _, client, sim = panel
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    await ok(client, "supply_status")
+    mark = len(sim.received)
+    [unit] = (await ok(client, "bench_status"))["units"]
+    assert sim.received[mark:] == []
+    assert unit["outputs"]["CH1"] == "on"
+    assert unit["found_on"] == unit["no_timer"] == ["CH1"]
+
+
+@pytest.mark.parametrize("takeover", [False, True], ids=["hand-back", "takeover"])
+async def test_supply_status_reads_outputs_after_panel_access(panel, takeover):
+    app, client, sim = panel
+    if takeover:
+        await take_back(app, client, sim)
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    mark = len(sim.received)
+    status = await ok(client, "supply_status")
+    assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
+    assert status["channels"]["CH1"]["live"] == "on"
+    sim.garble_next("CHANNEL:OUTPUT?")
+    status = await ok(client, "supply_status")
+    assert status["channels"]["CH1"]["live"] == "unknown"
+
+
 async def test_takeover_ends_leases_and_grants_and_refuses_reserve(bench, session):
     build, _, sim = bench
     async with srv.running(build(), session) as app:
