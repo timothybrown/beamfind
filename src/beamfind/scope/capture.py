@@ -601,8 +601,10 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
         if plan.width == 1 or seq.count >= plan.expected:
             return
         # A slow Average can need longer to rearm than to finish its last
-        # record. Only a retry incurs this extra wait. Allow it within the
-        # original worker ceiling, keeping the transfer and cleanup reserves.
+        # record. Only a retry incurs this extra wait. It can run past the
+        # time admitted, up to the worker's 120 s ceiling, so it can take
+        # the transfer reserve: the fetch then refuses if too little is left
+        # to transfer each channel safely.
         retry_at = last + plan.force_gap_s
         extra = retry_at - ctx.clock()
         if seq.running and not seq.restarted and extra > 0:
