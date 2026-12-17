@@ -1,6 +1,7 @@
 """Standing voltage targets through the real server, worker and supply simulator."""
 
 import asyncio
+import threading
 from contextlib import asynccontextmanager
 
 import pytest
@@ -551,6 +552,44 @@ async def test_raise_interrupted_after_rename(bench, monkeypatch, where):
         assert not (await client.call_tool("supply_status", {})).is_error
         assert sim.channels["CH1"].vlimit == 3
         assert not targets(await supply_notices(client))
+
+
+@pytest.mark.parametrize("change", ["lower", "raise", "drop"])
+async def test_target_during_publication(bench, session, change, monkeypatch):
+    async with pending(bench, session) as (app, sim, path, client):
+        sim.panel_enable("CH1", True)
+        sim.panel_on("CH1")
+        await reclaim(client)
+        assert not (await lower(client, {"CH2": {"volts": 5}})).is_error
+        assert not (await client.call_tool("supply_output_off", {})).is_error
+        assert targets(await supply_notices(client)) == ["3 V"]
+        ready, resume = threading.Event(), threading.Event()
+        original = app._write_limits_record
+
+        def paused(*args):
+            ready.set()
+            assert resume.wait(10)
+            original(*args)
+
+        monkeypatch.setattr(app, "_write_limits_record", paused)
+        if change == "lower":
+            write = lower(client, {"CH1": {"volts": 2}})
+        else:
+            fields = {"supply_volts_cap": False} if change == "drop" else {"volts": 3.6}
+            write = raise_to(app, client, {"CH1": fields})
+        task = asyncio.create_task(write)
+        try:
+            await wait_for(ready.is_set)
+            status = await client.call_tool("bench_status", {})
+            [unit] = status.structured_content["units"]
+            policy = load_bench(path).units["supply"].limits["CH1"]
+            assert policy == unit["limits"]["CH1"]
+            current = [n for n in unit["notices"] if "target for CH1" in n]
+        finally:
+            resume.set()
+            result = await task
+        assert not result.is_error and not targets(await supply_notices(client))
+        assert current == ([] if change == "drop" else [target_text(policy["volts"])])
 
 
 async def test_local_selection_moves_during_cap_query(bench, session):

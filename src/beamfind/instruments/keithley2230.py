@@ -2522,6 +2522,24 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     # Hooks the worker calls
 
+    def replace_unit(self, unit: UnitConfig) -> None:
+        """Keep standing targets current while the limits record is written."""
+        previous = self.unit
+        super().replace_unit(unit)
+        ctx = self._framing
+        if ctx is None:
+            return
+        # The policy is visible to bench_status now. The normal refresh
+        # after commit will also handle a freeze or a refused swap.
+        try:
+            for name in self.layout.channels:
+                old = self._read_policy(previous, name)
+                new = self.policy(name)
+                if any(old[k] != new[k] for k in ("volts", "supply_volts_cap")):
+                    self._cap_target(ctx, name, policy_changed=True)
+        except Exception:  # noqa: BLE001 - notices must not interrupt publication
+            ctx.note("could not refresh cap targets during publication")
+
     def _invalidate_notices(self, ctx: SequenceContext) -> None:
         """Drop cached claims without consulting any channel evidence.
         Even a damaged cache must never prevent identity or mask a stop."""
