@@ -1150,11 +1150,11 @@ async def test_configure_deadline(bench, monkeypatch, field, command, value, sen
         def warnings(lines):
             return sorted(n for n in lines if "'s setpoint," in n)
 
-        def advice(template):
+        def advice(template, *, other_off=False):
             return sorted(
-                template.replace(EXCESS, line).replace(
-                    "refuses CH1", f"refuses {line[:3]}"
-                )
+                (OFF_ADVICE if other_off and line == other else template)
+                .replace(EXCESS, line)
+                .replace("refuses CH1", f"refuses {line[:3]}")
                 for line in expected
             )
 
@@ -1184,7 +1184,7 @@ async def test_configure_deadline(bench, monkeypatch, field, command, value, sen
         sim.gone = True
         sim.gone = False
         assert not (await client.call_tool(OFF, {})).is_error
-        assert warnings(immediate) == advice(NEUTRAL)
+        assert warnings(immediate) == advice(NEUTRAL, other_off=not sent)
         assert warnings(await supply_notices(client)) == advice(OFF_ADVICE)
 
 

@@ -494,6 +494,29 @@ async def test_unrelated_read_after_hand_back(bench, was_on, query):
         assert not (await client.call_tool("bench_safe", {})).is_error
 
 
+@pytest.mark.parametrize("live", [False, True])
+async def test_refused_write_returns_its_own_advice(bench, live):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        sim.panel_enable(CH, True)
+        if live:
+            sim.panel_on(CH)
+        assert excess(await e.status(client)) == [LIVE_ADVICE if live else e.OFF_ADVICE]
+        mark = len(sim.received)
+        result = await client.call_tool("supply_output_on", e.ON)
+        assert result.is_error
+        await settle(app)
+        wire = sim.received[mark:]
+        assert ("CHANNEL:OUTPUT?" in wire) != live
+        assert "OUTPUT ON" not in wire and "SYSTEM:LOCAL" in wire
+        assert excess(await supply_notices(client)) == [
+            e.NEUTRAL if live else e.OFF_ADVICE
+        ]
+        assert not (await direct(client, "*IDN?")).is_error
+        assert excess(await supply_notices(client)) == [e.NEUTRAL]
+        assert not (await client.call_tool("bench_safe", {})).is_error
+
+
 @pytest.mark.parametrize("route", ["release", "refusal", "unproven", "proof"])
 async def test_standing_advice_after_a_hold(bench, route):
     async with bench(audit=True) as (app, sim, _, client):

@@ -1934,7 +1934,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._forget_combine()
         self._off_read = None
         if self._turning_off is None:
-            self._distrust_output(ctx, handing_back=ctx.authority is not HAND_BACK)
+            # A session write can enter remote on its provisional claim,
+            # then be refused without writing. The worker finishes that
+            # call's return to local after dropping the claim. Preserve
+            # its own readings, never ones from a pre-existing hold.
+            last = self._proven
+            returning = ctx.authority is not HAND_BACK or (
+                ctx.unit.remote == "held"
+                and last is not None
+                and last._remote_at_start != "held"
+                and not last._wrote
+            )
+            self._distrust_output(ctx, handing_back=returning)
         self._forget_live(local=True)  # there the panel can relight one unseen
         ctx.record_remote("unknown")
         ctx.send("system.local")

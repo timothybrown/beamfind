@@ -711,8 +711,8 @@ async def test_late_live_refusal_updates_advice_without_a_new_snapshot(
         )
         assert result.is_error and sim.live() == {"CH1"}, text(result)
         assert sim.channels["CH1"].amps == 1.2
-        # The refusal leaves no automatic lease. Its live reading stands
-        # until the worker's separate hand-back returns control to the user.
+        # The refusal leaves no automatic lease. Check its fresh reading
+        # on both sides of the worker's automatic return to local.
         await settle(app)
         [line] = [n for n in before_release if "CH1's setpoint" in n]
         excess = "CH1's setpoint, 1.2 A, is above its limit, 1 A"
@@ -720,8 +720,9 @@ async def test_late_live_refusal_updates_advice_without_a_new_snapshot(
             excess + ", while it is on: lower it (supply_set_live) or turn it off"
             " (supply_output_off)"
         )
-        [line] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
-        assert line == excess + ": its output state is unknown; check supply_status"
+        assert [n for n in await supply_notices(client) if "CH1's setpoint" in n] == [
+            line
+        ]
 
 
 async def test_latest_setup_verdict_also_selects_the_limit_advice(bench, monkeypatch):
