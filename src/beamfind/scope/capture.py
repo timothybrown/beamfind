@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 
 POLL_S = 0.1
 STALE_DISPLAY_S = 1.4
+# The readiness rule's settle time (Design 5.2): the display is past its stale
+# interval (ARMED first at 1.249 to 1.416 s after a RUN, bench 2026-12-13).
+SETTLED_S = 2.0
 FILL_MARGIN_S = 1.5
 FORCE_S = 0.4
 MAX_SECONDS = 120.0
@@ -119,6 +122,12 @@ class CaptureSequence:
     count: int = 0
     forced: bool = False
     possible_trigger: bool = False
+    # When the latest trigger state read went out.
+    state_at: float | None = None
+    # The worker clock at the first READY read once the display had settled
+    # and the fill could be done. This Single's fill was done by then, though
+    # without a visible change READY doesn't count for some time yet.
+    settled_at: float | None = None
     _count_rose: bool = False
     _previous: str | None = None
     _ready_since: float | None = None
@@ -173,6 +182,7 @@ class CaptureSequence:
         self.observe_count(self.driver.poll_acquisition_counter(self.ctx), count_at)
         state_at = self.ctx.clock()
         state = self.driver.poll_trigger_state(self.ctx)
+        self.state_at = state_at
         now = self.ctx.clock()
         self.timeline.append((now, str(int(self.running)), str(self.count), state))
         if state != "ready":
@@ -200,8 +210,11 @@ class CaptureSequence:
         # A poll isn't atomic. A rearm can show between the acquisition
         # state read and the trigger read, even on the completion poll. Once
         # stopped, READY and AUTO can be left over (bench 2026-12-12).
+        armed_once = (
+            self.ready_wall is not None or self.settled_at is not None or established
+        )
         if (
-            (state == "armed" and (self.ready_wall is not None or established))
+            (state == "armed" and armed_once)
             or (state == "auto" and established)
             # Only Auto mode shows AUTO. Inside the display window it can be
             # the previous Single's.
@@ -216,6 +229,16 @@ class CaptureSequence:
         # Neither READY nor TRIG can belong to this Single before the
         # pre-trigger data could have filled (Prog 2-347).
         filled = state_at >= self.started + self.earliest
+        # Without a visible change, a READY read once the display has settled
+        # is still this Single's (bench 2026-12-13), and ARMED after it is a
+        # rearm.
+        if (
+            state == "ready"
+            and filled
+            and self.settled_at is None
+            and state_at >= self.started + SETTLED_S
+        ):
+            self.settled_at = now
         self.possible_trigger = filled and self.fresh and state == "triggered"
         if (
             filled
@@ -485,16 +508,19 @@ def _preflight(
 def _force(seq: CaptureSequence, plan: _Plan) -> None:
     ctx = seq.ctx
     # Keep the first wait's history. READY can be stale for the entire fill.
-    ready = wait_ready(
-        seq,
-        pretrigger_s=plan.pretrigger_s,
-        deadline=min(ctx.deadline - 5, ctx.clock() + 2 + plan.pretrigger_s),
-    )
+    # Once READY was read on a settled display the fill was done, and a force
+    # sent while ARMED acts when the fill ends (bench 2026-12-13), so one
+    # more poll is enough; a held READY wouldn't count until the fill and the
+    # settle time had passed again, too late for the record's fill after it.
+    until = min(ctx.deadline - 5, ctx.clock() + 2 + plan.pretrigger_s)
+    if seq.settled_at is not None:
+        until = ctx.clock()
+    ready = wait_ready(seq, pretrigger_s=plan.pretrigger_s, deadline=until)
     if seq.restarted or not seq.running or not ready.reset_seen:
         return
     # Average reads TRIG between acquisitions (bench 2026-12-13). Even
     # the first natural trigger may have preceded the first READY poll.
-    if not ready.ready and not ready.triggered_first:
+    if not ready.ready and not ready.triggered_first and seq.settled_at is None:
         return
     if plan.width == 1 and seq.triggered_at is not None:
         # A signal can arrive during the extra wait for a trustworthy READY.
@@ -551,7 +577,13 @@ def _wait(seq: CaptureSequence, plan: _Plan) -> float:
     ctx = seq.ctx
 
     def deadline() -> float:
-        latest = plan.trigger_deadline(seq.started, seq.ready_at)
+        filled = seq.ready_at
+        if plan.force and seq.settled_at is not None:
+            # A force follows, and its record must fit in the time admitted,
+            # so the timeout runs from the first READY that showed the fill
+            # was done, even before it counts.
+            filled = seq.settled_at if filled is None else min(filled, seq.settled_at)
+        latest = plan.trigger_deadline(seq.started, filled)
         if seq.triggered_at is None:
             return latest
         # Allow the rest of a record triggered just before the timeout to fill,
@@ -559,10 +591,16 @@ def _wait(seq: CaptureSequence, plan: _Plan) -> float:
         end = min(seq.triggered_at + plan.fill_s + 1, plan.end(seq.started))
         return max(latest, end)
 
+    # The last state read goes out at or after the deadline, so a trigger just
+    # before it is seen, and then given its fill.
     while True:
         seq.poll()
-        if seq.restarted or not seq.running or not seq.pause(deadline()):
+        if seq.restarted or not seq.running:
             break
+        assert seq.state_at is not None
+        if seq.state_at >= deadline():
+            break
+        seq.pause(deadline())
     if seq.running and not seq.restarted and seq.reset_seen:
         if plan.force:
             _force(seq, plan)
