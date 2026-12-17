@@ -143,6 +143,8 @@ TABLE = [
     _c("ACQuire:MODe", "_set_acq_mode", "_acq_mode"),
     _c("ACQuire:NUMACq", None, "_numacq"),
     _c("ACQuire:NUMAVg", "_set_numavg", "_numavg"),
+    # Only as the learn string carries it (SIM_ASSUMPTIONS, SET?).
+    _c("ACQuire:NUMEnv", "_set_numenv", None),
     _c("ACQuire:STATE", "_set_acq_state", "_acq_state"),
     _c("ACQuire:STOPAfter", "_set_stop_after", "_stop_after"),
     _c("ALIas[:STATE]", "_set_alias", "_alias"),

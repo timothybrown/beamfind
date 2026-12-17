@@ -289,7 +289,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " :HEAD, :LOC and :ALI, with the same headers read stopped or running, in"
         " 2.9 to 3.21 s (the sim takes 3.22 s). The sim's string holds only the"
         " settings it models, in the bench's order and spellings. Settled on the"
-        " bench (2026-12-13 13:06Z)."
+        " bench (2026-12-13 13:06Z). Its :ACQ group carries NUME INFI between"
+        " MOD and NUMAV, as every bench record does (settled, 2026-12-12 and"
+        " 2026-12-13). The sim always sends INFI, accepts only that value back"
+        " in a restore (anything else refuses with 141) and has no NUMEnv"
+        " query: the stricter guess, as the bench hasn't shown other values."
     ),
     (
         "Restore: a learn string sent back with a leading :SET is refused whole"
@@ -1968,6 +1972,7 @@ class SimMSO2000(SimDevice):
             f":ACQ:STOPA {self.stop_after}",
             f"STATE {int(self._acquiring is not None)}",
             f"MOD {self.acq_mode}",
+            "NUME INFI",
             f"NUMAV {self.num_avg}",
             f":HEAD {int(self.header)}",
             f":LOC {self.lock}",
@@ -2106,6 +2111,10 @@ class SimMSO2000(SimDevice):
     def _numavg(self, call: Call) -> str:
         call.none()
         return str(self.num_avg)
+
+    def _set_numenv(self, call: Call) -> None:
+        # Only the value the learn string carries (SIM_ASSUMPTIONS, SET?).
+        call.keyword("INFInite")
 
     def _numacq(self, call: Call) -> str:
         call.none()

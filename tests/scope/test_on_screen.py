@@ -10,7 +10,7 @@ from conftest import WALL_START
 from scope import test_capture
 from scope.capture_observer import NOTE
 from scope.test_arm_fetch import arm, tool
-from scope.test_capture import COUNT, PANEL, STATE, WAVE
+from scope.test_capture import COUNT, PANEL, STATE, STOP, WAVE
 from scope_oracle import COUNT_ZERO_WARNING, STOPPED_WARNING
 
 pytestmark = pytest.mark.anyio
@@ -263,7 +263,9 @@ async def interrupted(r):
     assert not r.sim.running and not r.sim.record.complete
 
 
-@pytest.mark.parametrize("path", ["capture", "configure", "restore", "cancel"])
+# A restore that stops a Single keeps its record too, but refuses every
+# channel (test_restore_that_finds_the_scope_running_refuses_every_channel).
+@pytest.mark.parametrize("path", ["capture", "configure", "cancel"])
 async def test_after_beamfind_stopped_an_unfinished_single_the_warning_says_so(
     bench, path
 ):
@@ -572,7 +574,10 @@ async def test_positive_count_on_a_stop_by_restore_can_belong_to_that_stop(bench
         r.after("SET?", late_single)
         await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
         assert not r.sim.record.complete and r.sim.numacq == 1
-        assert stop_warning(r) in (await screen(r))["warnings"]
+        # The restore found the scope running, so every channel waits for an
+        # observed acquisition; the count (1) read meanwhile retires nothing.
+        await screen(r, refusal=restore_refusal("CH4"))
+        assert r.driver.stopped_single(r.worker.state.generation)
 
 
 async def test_stopped_warning_ends_at_reconnection(bench):
@@ -892,3 +897,202 @@ async def test_completed_average_after_average_timeout_retires_stop(bench):
         panel_single(r)
         assert r.sim.numacq == 4
         assert (await screen(r))["warnings"] == []
+
+
+# The stop record's evidence, row by row (the table beside ScopeDriver's
+# tracker in driver.py). Each row is an event; each case says what a later
+# settled count read must, or mustn't, establish after it.
+
+MODE = "TRIGger:A:MODe"
+
+
+async def one_constituent_of_four(r):
+    """A later panel Average stopped after one constituent: a count (1) the
+    stopped Sample couldn't leave, so only a completion explains it."""
+    r.average()
+    r.sim.trigger_source = "LINE"
+    r.sim.press_single()
+    r.clock.sleep(1.55)
+    r.sim.press_stop()
+    r.clock.sleep(2)
+    assert r.sim.numacq == 1
+    await screen(r, refusal="partial Average: the acquisition count is 1, NUMAVG is 4")
+    read_only(r)
+
+
+def completed_single(r, *, mode="SAMple", averages=None):
+    """A later panel Single that completes, its count read settled."""
+    r.sim.turn("ACQuire:MODe", mode)
+    if averages is not None:
+        r.sim.turn("ACQuire:NUMAVg", str(averages))
+    r.sim.trigger_source = "LINE"
+    panel_single(r)
+    return r.sim.numacq
+
+
+@pytest.mark.parametrize("average", [False, True])
+async def test_setup_save_at_a_stop_gives_the_target_in_the_bench_field_order(
+    bench, average
+):
+    async with bench() as r:
+        await tool(r, "scope_status")
+        if average:
+            r.average()
+            partial(r, 2)
+        else:
+            r.quiet()
+            r.sim.trigger_mode = "NORM"
+            r.sim.press_single()
+        mode = "AVE" if average else "SAM"
+        saved = []
+
+        def save(cmd):
+            if cmd == "SET?":
+                saved.append(r.sim._learn_string())
+
+        r.tap.after = save
+        await tool(r, "scope_configure", run=False)
+        r.tap.after = None
+        # The bench's SET? has NUMEnv between MODe and NUMAVg.
+        (learn,) = saved
+        assert f";MOD {mode};NUME INFI;NUMAV " in learn
+        assert r.sent.count("SET?") == 1 and not r.sim.record.complete
+        r.clock.sleep(2)
+        if average:
+            assert completed_single(r, mode="AVErage") == 4
+            assert (await screen(r))["warnings"] == []
+        else:
+            await one_constituent_of_four(r)
+
+
+@pytest.mark.parametrize("average", [False, True])
+async def test_readback_in_the_same_call_gives_the_target(bench, average):
+    async with bench() as r:
+        # Keep the lease, so the stop has no setup save to read.
+        await tool(r, "scope_configure", run=False)
+        if average:
+            r.average()
+            r.sim.press_single()
+            r.clock.sleep(1.55)
+            assert r.sim.running and 0 < len(r.sim.acquisitions) < 4
+            change = {"mode": "average", "averages": 4}
+        else:
+            r.quiet()
+            r.sim.trigger_mode = "NORM"
+            r.sim.press_single()
+            r.clock.sleep(3)
+            change = {"mode": "sample"}
+        out = await tool(r, "scope_configure", acquisition=change, run=False)
+        assert out["acquisition"]["mode"]["accepted"] == change["mode"]
+        assert "SET?" not in r.sent and r.sent.index(COUNT) < r.sent.index(STOP)
+        assert not r.sim.record.complete
+        r.clock.sleep(2)
+        if average:
+            assert completed_single(r, mode="AVErage") == 4
+        else:
+            assert completed_single(r) == 1
+        for _ in range(2):
+            status = await tool(r, "scope_status")
+            assert status["acquisition"]["numacq"] == (4 if average else 1)
+        assert (await screen(r))["warnings"] == []
+
+
+@pytest.mark.parametrize("later", ["partial", "fewer_averages", "sample"])
+async def test_confirmed_trigger_put_back_zeroes_the_count_after_an_average_timeout(
+    bench, later
+):
+    async with bench() as r:
+        r.average()
+        await interrupted(r)
+        assert r.sim.trigger_mode == "AUTO" and f"{MODE} AUTO" in r.sent
+        r.clock.sleep(2)
+        assert r.sim.numacq == 0
+        if later == "partial":
+            await one_constituent_of_four(r)
+        elif later == "fewer_averages":
+            assert completed_single(r, mode="AVErage", averages=2) == 2
+            assert (await screen(r))["warnings"] == []
+        else:
+            assert completed_single(r) == 1
+            assert (await screen(r))["warnings"] == []
+
+
+@pytest.mark.parametrize("put_back", ["unconfirmed", "no_change"])
+async def test_put_back_that_changes_nothing_known_establishes_nothing(bench, put_back):
+    async with bench() as r:
+        r.average()
+        if put_back == "no_change":
+            r.quiet()
+            r.sim.trigger_mode = "NORM"
+            await r.call(timeout_s=0, refusal="no trigger")
+            assert f"{MODE} AUTO" not in r.sent
+        else:
+            r.quiet()
+            r.reply(f"{MODE}?", b"NORMAL", when=lambda: f"{MODE} AUTO" in r.sent)
+            await r.call(timeout_s=0, refusal="original trigger mode")
+            r.tap.rewrite = None
+            assert r.sim.trigger_mode == "AUTO"
+        assert not r.sim.running and not r.sim.record.complete
+        generation = r.worker.state.generation
+        r.clock.sleep(2)
+        # Two of four: a count the interrupted Average could have left. The
+        # scope oracle's history knows it completed, so no on-screen fetch:
+        # the stop record itself must outlive it (the stricter guess).
+        assert completed_single(r, mode="AVErage", averages=2) == 2
+        for _ in range(2):
+            assert (await tool(r, "scope_status"))["acquisition"]["numacq"] == 2
+        assert r.driver.stopped_single(generation)
+
+
+def restore_refusal(ch, *, read=True):
+    stopped = "stopped" if read else "may have stopped"
+    return (
+        f"a setup restore {stopped} a running acquisition, so {ch} may hold an"
+        " earlier record's data, and no later acquisition has been observed"
+    )
+
+
+@pytest.mark.parametrize("running", ["single", "continuous", "unread"])
+async def test_restore_that_finds_the_scope_running_refuses_every_channel(
+    bench, running
+):
+    async with bench() as r:
+        r.sim.turn("SELect:CH1", "ON")
+        panel_single(r)
+        snap = await tool(r, "scope_setup_snapshot")
+        if running == "single":
+            r.quiet()
+            r.sim.turn("TRIGger:A:MODe", "NORMal")
+            r.sim.press_single()
+        elif running == "continuous":
+            r.sim.press_run()
+        r.clock.sleep(5)
+        assert r.sim.running == (running != "unread") and r.sim.channels["CH1"].on
+        mark = len(r.tap.received)
+        r.reply(
+            STATE,
+            b"?",
+            when=lambda: running == "unread" and "SET?" in r.tap.received[mark:],
+        )
+        await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+        r.tap.rewrite = None
+        if running != "unread":
+            assert "CH1" not in r.sim.record.channels
+            assert r.sim._source_record("CH1").id != r.sim.record.id
+        for ch in ("CH4", "CH1"):
+            refusal = restore_refusal(ch, read=running != "unread")
+            assert "take a new capture" in await screen(r, ch, refusal=refusal)
+            read_only(r)
+        generation = r.worker.state.generation
+        assert r.driver.stopped_single(generation) == (running == "single")
+        # A completion seen after the restore is a record of every channel on.
+        if running == "single":
+            r.sim.trigger_source = "LINE"
+            r.sim.turn("TRIGger:A:MODe", "AUTO")
+            panel_single(r)
+        else:
+            # Its put-back of Auto zeroes the count.
+            await r.call(channels=["CH4", "CH1"])
+        assert {"CH1", "CH4"} <= set(r.sim.record.channels)
+        warnings = [] if running == "single" else [ZERO]
+        assert (await screen(r, "CH4", "CH1"))["warnings"] == warnings

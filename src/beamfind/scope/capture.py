@@ -1065,9 +1065,12 @@ def _cleanup(
     *,
     planned: int | None = None,
 ) -> bool | None:
+    stopped = False
     with ctx.cleanup():
         try:
-            return _stop(driver, ctx, seq, planned=planned)
+            before = _stop(driver, ctx, seq, planned=planned)
+            stopped = True
+            return before
         finally:
             # A failed confirmation mustn't prevent the put-back. Ambiguous
             # I/O, including during cleanup itself, belongs to recovery.
@@ -1078,6 +1081,9 @@ def _cleanup(
                         "couldn't confirm the original trigger mode was restored",
                         unit=ctx.unit.name,
                     )
+                # A sequence exists only once Normal was confirmed and armed.
+                if stopped and seq is not None:
+                    driver.trigger_put_back(ctx, restore)
 
 
 def capture_new(

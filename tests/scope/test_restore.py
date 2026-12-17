@@ -40,7 +40,8 @@ IDN = "*IDN?"
 HEADER_OFF = "HEADer OFF"
 # A setup saved while running, in the bench's spellings (Instruments.md 46, 65).
 RUNNING = (
-    "*RST;:ACQ:STOPA RUNST;STATE 1;MOD SAM;NUMAV 16;:HEAD 0;:LOC NON;:ALI 0"
+    "*RST;:ACQ:STOPA RUNST;STATE 1;MOD SAM;NUME INFI;NUMAV 16;:HEAD 0;:LOC NON"
+    ";:ALI 0"
     ';:CH1:SCA 5.0000E-1;POS 0.0E+0;:CH1:LAB "";:HOR:SCA 4.0000E-3'
 )
 

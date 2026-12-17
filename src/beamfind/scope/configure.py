@@ -18,6 +18,7 @@ from beamfind.catalog.scpi import quantize_nr3, render_nr3
 from beamfind.instruments.base import ToolError, ToolInput, ToolResult
 from beamfind.scope.types import (
     AcquisitionChange,
+    AcquisitionSettings,
     ChannelChange,
     ChannelSettings,
     TimebaseChange,
@@ -327,6 +328,18 @@ def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) ->
         driver.level_channel(ctx)
 
 
+def _per_record(driver: ScopeDriver, read: AcquisitionSettings | None) -> int | None:
+    """Acquisitions per record from an acquisition read-back: 1 in Sample, the
+    average count in Average; None for another mode or a value not read."""
+    if read is None:
+        return None
+    if read.mode == "sample":
+        return 1
+    if read.mode == "average" and read.averages in driver.capabilities.average_counts:
+        return read.averages
+    return None
+
+
 def apply_changes(
     driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn
 ) -> ConfigureOut:
@@ -372,10 +385,10 @@ def apply_changes(
             trigger, driver.trigger_set(ctx, TriggerChange(**trigger))
         )
 
+    read_back = None
     if acquisition := args.acquisition.model_dump(exclude_none=True):
-        result.acquisition = _settings(
-            acquisition, driver.acquisition_set(ctx, AcquisitionChange(**acquisition))
-        )
+        read_back = driver.acquisition_set(ctx, AcquisitionChange(**acquisition))
+        result.acquisition = _settings(acquisition, read_back)
 
     if args.run is not None:
         if args.run:
@@ -386,6 +399,9 @@ def apply_changes(
                 result.notes.append("The scope didn't confirm continuous mode.")
             running = driver.running(ctx)
         else:
-            _, running = driver.stop_and_check(ctx)
+            # The read-back is the last thing before the STOP, with no write
+            # between: the running Single's acquisitions per record.
+            target = _per_record(driver, read_back)
+            _, running = driver.stop_and_check(ctx, target=target)
         result.run = _setting(args.run, running)
     return result

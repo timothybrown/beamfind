@@ -415,7 +415,7 @@ def test_set_is_a_short_form_learn_string(scope):
     start = scope.clock.monotonic()
     learn = scope.ask("SET?")
     assert scope.clock.monotonic() - start >= 3.22
-    assert learn.startswith("*RST;:ACQ:STOPA RUNST;STATE 0;MOD SAM;NUMAV 16;")
+    assert learn.startswith("*RST;:ACQ:STOPA RUNST;STATE 0;MOD SAM;NUME INFI;NUMAV 16;")
     paths = resolve(learn)
     assert {":HEAD", ":LOC", ":ALI", ":ACQ:STATE"} <= set(paths)
     assert ";:HEAD 0;:LOC NON;" in learn and ";:ALI 0;" in learn
