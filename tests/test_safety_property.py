@@ -3029,45 +3029,6 @@ class Bench(RuleBasedStateMachine):
     def expected_stop_findings(self) -> list[str]:
         return self.step.expected_stop_findings
 
-    def _failed_paired_selection(self, stop: Stop, name: str) -> bool:
-        sends = self.failed_selections.get(name, ())
-        if name not in self.skipped_channels or len(sends) != 2:
-            return False
-        select, query = sends
-        reply = self.witness.queries.get(query.seq)
-        before = [s for s in stop.sends if s.seq < select.seq]
-        modes = [i for i, s in enumerate(before) if s.text == "INSTRUMENT:COMBINE?"]
-        if not modes:
-            return False
-        proof = before[modes[-1] :][:3]
-        mode = self.witness.queries.get(proof[0].seq)
-        return (
-            [s.text for s in proof[1:]] == ["*CLS", "SYSTEM:ERROR?"]
-            and all(s.remote and not s.discarded for s in proof)
-            and mode is not None
-            and mode.remote
-            and mode.reply is not None
-            and mode.reply.strip().upper()
-            == self.paired_attempts.get(select.seq)
-            == self.sim.combine
-            and (error := self.witness.queries.get(proof[-1].seq)) is not None
-            and error.remote
-            and error.code() == 0
-            and select.remote
-            and query.remote
-            and select.seq < query.seq
-            and select in stop.sends
-            and query in stop.sends
-            and not select.discarded
-            and not query.discarded
-            and select.text == f"INSTRUMENT:SELECT {name}"
-            and query.text == "INSTRUMENT:SELECT?"
-            and query.channel != name
-            and reply is not None
-            and reply.reply is not None
-            and reply.reply.strip() == query.channel
-        )
-
     def _check_known_stop_limits(self, stop: Stop, args: dict, result) -> None:
         """Require the oracle to identify live targets even in documented
         limits of individual stops. None can explain a blocked bench_safe,
@@ -3082,14 +3043,10 @@ class Bench(RuleBasedStateMachine):
             )
         ):
             return
-        # Cancellation has no client report. Only a completed driver
-        # verification can supply the paired-mode evidence in that case.
+        # Cancellation has no client report; the worker's stop must still
+        # have completed.
         refused = result is not None and result.is_error
-        if result is None:
-            outputs, details = self.worker_stop.outputs, self.worker_stop.details
-        elif not refused:
-            outputs = result.structured_content["outputs"]
-            details = result.structured_content["details"]
+        assert result is not None or self.worker_stop is not None
         for name in stop.targets:
             if name not in self._live_now():
                 continue
@@ -3097,33 +3054,6 @@ class Bench(RuleBasedStateMachine):
                 reason := stop.independent_refusal(self.step.health, self.wedges)
             ):
                 event(reason)
-            # Delete this expectation when the combined-output stop lands.
-            # R36(d), R37: CH2 cannot be selected separately in paired
-            # modes. Require the failed selection, unknown and explanation.
-            # A deliberate wedge inside verification itself can prevent a
-            # report. It never explains a live target or a failed selection.
-            elif (
-                name == "CH2"
-                and self.sim.combine in _PAIRED
-                and name in (args.get("channels") or ())
-                and self._failed_paired_selection(stop, name)
-                and (
-                    (
-                        not refused
-                        and outputs[name] == "unknown"
-                        and "wasn't turned off by itself" in details[name]
-                    )
-                    or (
-                        refused
-                        and self.step.fault
-                        and self.worker_stop is None
-                        and self.verification_fault is not None
-                        and stop.recovery_fault is self.verification_fault
-                        and self.wedges[-1] is self.verification_fault
-                    )
-                )
-            ):
-                event("paired CH2 could not be turned off individually")
             else:
                 continue
             self.expected_stop_findings.append(f"{stop.tool} did not turn off {name}")
