@@ -1511,20 +1511,34 @@ class TekMSO2000Family(ScopeDriver):
         its line ending (bench, v1.56: about 9.1 kB, starting ``*RST``, short-form
         headers, no ``:SET`` prefix; about 3.2 s). Every scope sequence turns
         headers off first, as the reply would otherwise carry them."""
-        text = ctx.query("setup.read").removesuffix("\n")
+        try:
+            text = ctx.query("setup.read").removesuffix("\n")
+        except ContractViolation as error:
+            ctx.poison(str(error))
         if not _clean_text(text):
             where = _unclean_header(text)
+            problem = f"SET? included a character that isn't printable text, in {where}"
+        elif not text.strip():
+            problem = "the reply to SET? was empty"
+        elif not _setup_syntax(text):
+            problem = "SET? didn't return a learn string"
+        else:
+            return text
+
+        # Stop cleanup and error reads too, while keeping the setup refusal's
+        # account of any earlier writes in this call.
+        try:
+            ctx.poison(problem)
+        except AmbiguousIO as error:
             raise ToolError(
-                f"SET? included a character that isn't printable text, in {where},"
-                f" so its setup couldn't be kept; {unchanged(ctx)}",
+                f"{problem}, so the setup couldn't be kept and {unchanged(ctx)}",
                 unit=self.unit.name,
                 command="SET?",
                 next_step=(
-                    "call again; if SET? still carries it, check that setting on the"
-                    " scope and set it again, then call again"
+                    "call again after recovery. If SET? still fails, check the"
+                    " settings on the scope"
                 ),
-            )
-        return text
+            ) from error
 
     def learn_check(self, text: str) -> LearnCheck:
         """Check a kept learn string before it is sent back (design 8), with no
@@ -1783,6 +1797,23 @@ def _learn_units(text: str) -> list[str] | None:
         return None
     units.append(text[start:])
     return units
+
+
+def _setup_syntax(text: str) -> bool:
+    """Check SET? syntax without imposing the restore's firmware allowlist."""
+    units = _learn_units(_LEADING_SET.sub("", text, count=1))
+    if units is None:
+        return False
+    units = [unit.strip(" ") for unit in units if unit.strip(" ")]
+    if units and units[0].upper() == "*RST":
+        units.pop(0)
+    if not units or not units[0].startswith(":"):
+        return False
+    for unit in units:
+        header, _, value = unit.partition(" ")
+        if not _HEADER.fullmatch(header) or not _VALUE.fullmatch(value.lstrip(" ")):
+            return False
+    return True
 
 
 def _outside_double_quotes(value: str) -> str:

@@ -214,6 +214,27 @@ async def test_screenshot_timeout_quarantines(bench):
         assert f"{INK} OFF" in r.sent and f"{INK} ON" not in r.sent
 
 
+@pytest.mark.parametrize(
+    "name,args", [("scope_screenshot", {}), ("scope_configure", {"run": False})]
+)
+@pytest.mark.parametrize("reply", [b"\x00", b"", b"???"])
+async def test_unparseable_setup_reply(bench, name, args, reply):
+    async with bench() as r:
+        old = r.sim.connection
+        r.reply("SET?", reply)
+        out = await r.client.call_tool(name, args)
+        r.observer.check(args, out, name)
+        assert out.is_error and START not in r.sent
+        sent = [
+            e.detail["text"]
+            for e in r.events("command")
+            if e.detail["connection"] == old
+        ]
+        assert sent[sent.index("SET?") + 1 :] == []
+        assert len(r.events("reauthorize")) == 1
+        assert not r.driver.setups.list("scope")
+
+
 @pytest.mark.parametrize("query", [STATE, TRIGGER, f"{FORMAT}?", f"{INK}?"])
 async def test_unread_screenshot_setting_stops_io(bench, query):
     async with bench() as r:
