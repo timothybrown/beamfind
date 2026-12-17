@@ -4478,7 +4478,29 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         ctx.send("output.enable", {"enable": 1})
                 if plan:
                     snap = _blank(self.layout.channels)
-                    self.read_mode(ctx)
+                    snap["combine"] = self.read_mode(ctx)
+                if target is not None and snap["combine"] != target:
+                    # Do not select channels on the basis of a mode that
+                    # no longer agrees with the request.
+                    self._forget_combine()
+                    self._forget_written_settings()
+                    writes = []
+                    if changed:
+                        writes.append(f"the mode change initially read as {target}")
+                        if target == "NONE":
+                            writes.append("any cap installations")
+                    if plan:
+                        writes.append(f"settings sent to {', '.join(plan)}")
+                    raise ToolError(
+                        f"requested {target} but the final {self._combine_read_text(ctx, self._combine_reply)}",
+                        unit=self.unit.name,
+                        command="INSTRUMENT:COMBINE?",
+                        next_step=(
+                            f"Earlier writes stand ({', '.join(writes)})."
+                            f" Check supply_status before continuing. {STILL_OFF}"
+                        ),
+                    )
+                if plan:
                     self._read_state(ctx, snap)
                 after = {name: _settings(snap["channels"][name]) for name in names}
         except DeadlineExceeded:

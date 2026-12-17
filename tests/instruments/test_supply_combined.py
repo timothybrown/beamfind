@@ -212,6 +212,31 @@ async def test_configure_keeps_an_unverified_voltage_unknown(bench, monkeypatch)
         assert all(c["live"] == "off" for c in state.snapshot["channels"].values())
 
 
+@pytest.mark.parametrize("reply", ["?#!", "Parallel"])
+async def test_configure_rejects_a_final_mode_mismatch(
+    bench, managed, monkeypatch, reply
+):
+    async with bench(path=managed) as (_, sim, _, client):
+        sim.panel_combine("SERIES")
+        mode = sim._combine
+
+        def final_mode(call):
+            actual = mode(call)
+            return reply if sim.channels["CH3"].volts == 2 else actual
+
+        monkeypatch.setattr(sim, "_combine", final_mode)
+        result = await client.call_tool(
+            "supply_configure", {"combine": "off", "channels": {"CH3": {"volts": 2}}}
+        )
+        assert result.is_error, text(result)
+        error = text(result)
+        assert "requested NONE" in error and f"read {reply!r}" in error
+        assert "CH3" in error and "cap" in error and "stand" in error
+        assert sim.combine == "NONE" and sim.channels["CH3"].volts == 2
+        assert raises.cap(sim, "CH1") == (5.5, True)
+        assert raises.cap(sim, "CH2") == (4.5, True)
+
+
 async def test_series_from_parallel_is_refused(bench):
     async with bench() as (_, sim, _, client):
         sim.panel_combine("PARALLEL")
