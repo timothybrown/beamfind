@@ -913,6 +913,53 @@ async def test_interrupted_cap_read_keeps_the_new_output(bench, monkeypatch, ste
         }
 
 
+@pytest.mark.parametrize("volts", [None, 0.1])
+async def test_raise_caches_the_measured_verdict(bench, monkeypatch, volts):
+    async with bench() as (app, sim, path, client):
+        before = path.read_bytes()
+        if volts is None:
+            sim.garble_next("MEASURE:VOLTAGE?")
+        else:
+            query = SequenceContext.query
+
+            def unsettled(ctx, entry_id, args=None):
+                reply = query(ctx, entry_id, args)
+                return str(volts) if entry_id == "measure.voltage" else reply
+
+            monkeypatch.setattr(SequenceContext, "query", unsettled)
+        result = await raise_to(app, client, {"CH1": {"volts": 6}})
+        assert result.is_error and "CH1 reads unknown" in text(result)
+        no_change(app, path, before)
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert unit["outputs"]["CH1"] == "unknown"
+        assert unit["snapshot"]["channels"]["CH1"]["volts"] == volts
+        assert not (await daemon.idle_answer(app, drain=False))["idle"]
+
+
+async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatch):
+    async with bench() as (app, _, path, client):
+        before = path.read_bytes()
+        query = SequenceContext.query
+
+        def interrupt(ctx, entry_id, args=None):
+            if entry_id == "measure.voltage" and args["channel"] == "CH2":
+                raise ToolError("interrupted before measuring CH2")
+            return query(ctx, entry_id, args)
+
+        monkeypatch.setattr(SequenceContext, "query", interrupt)
+        result = await raise_to(
+            app, client, {"CH1": {"volts": 6}, "CH2": {"supply_volts_cap": False}}
+        )
+        assert result.is_error and "interrupted before measuring CH2" in text(result)
+        no_change(app, path, before)
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert unit["outputs"]["CH2"] == "unknown"
+        assert unit["outputs"]["CH1"] == "off"
+        assert unit["snapshot"]["channels"]["CH1"]["volts"] == 0
+
+
 async def test_lower_reports_the_latest_state_to_bench_status(bench):
     async with bench() as (_app, sim, _path, client):
         panel_on(sim, "CH1")
