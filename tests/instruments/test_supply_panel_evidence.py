@@ -23,6 +23,14 @@ LIVE_ADVICE = (
     e.EXCESS + ", while it is on: lower it (supply_set_live) or turn it off"
     " (supply_output_off)"
 )
+POSSIBLE = (
+    "CURRENT? read 1.2 A after a panel takeover. If CH1 was still selected,"
+    " this exceeds its limit of 1 A. Check supply_status for the channel and output state"
+)
+
+
+def current_warnings(lines):
+    return [n for n in lines if "'s setpoint," in n or n.startswith("CURRENT? read")]
 
 
 def others(layout):
@@ -86,10 +94,9 @@ async def test_panel_reading_updates_the_channel(bench, query, reply):
         assert not (await client.call_tool("bench_safe", {})).is_error
     assert kept in lines and not targets(lines, "CH2")
     if query == "CURRENT?":
-        # CH1 was read off before the takeover: the panel may have turned it
-        # on since, so only a typed status's fresh reading restores off advice.
-        assert [n for n in lines if e.EXCESS in n] == [e.NEUTRAL]
-        assert [n for n in fresh if e.EXCESS in n] == [e.OFF_ADVICE]
+        # After a takeover both the selection and the output may have changed.
+        assert current_warnings(lines) == [POSSIBLE]
+        assert current_warnings(fresh) == [e.OFF_ADVICE]
         assert not targets(lines)
     else:
         assert TARGET in lines and TARGET in fresh
@@ -138,10 +145,8 @@ async def test_setting_reading_after_takeover_has_neutral_advice(bench, live):
         lines = await supply_notices(client)
         fresh = await e.status(client)
         assert not (await client.call_tool("bench_safe", {})).is_error
-    assert [n for n in lines if e.EXCESS in n] == [e.NEUTRAL]
-    assert [n for n in fresh if e.EXCESS in n] == [
-        LIVE_ADVICE if live else e.OFF_ADVICE
-    ]
+    assert current_warnings(lines) == [POSSIBLE]
+    assert current_warnings(fresh) == [LIVE_ADVICE if live else e.OFF_ADVICE]
 
 
 # A-EX-23: a failed direct cap read after re-entry and a verified selection.
@@ -522,3 +527,39 @@ async def test_standing_advice_after_a_hold(bench, route):
         assert excess(await e.status(client)) == [LIVE_ADVICE]
         assert not (await client.call_tool(e.OFF, {})).is_error
         assert excess(await supply_notices(client)) == [e.OFF_ADVICE]
+
+
+@pytest.mark.parametrize("move", [False, True])
+async def test_selection_after_last_readback(bench, monkeypatch, move):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH2", 2, True)
+        assert not (await lower(client, {CH: {"volts": 3}})).is_error
+        await e.status(client)
+        assert await e.query(client, "CURRENT?") == 0.1
+        assert app.workers["supply"].state.remote == "held"
+        sim.press_menu()
+        sim.panel_select(CH)
+        sim.panel_set("CH2" if move else CH, amps=1.2)
+        handle = sim.handle
+
+        def select(message):
+            if move and message.strip() == b"CURRENT?":
+                sim.press_menu()
+                sim.panel_select("CH2")
+            handle(message)
+
+        mark = len(sim.sent)
+        with monkeypatch.context() as patch:
+            patch.setattr(sim, "handle", select)
+            assert await e.query(client, "CURRENT?") == 1.2
+        wire = [(m.text, m.channel) for m in sim.sent[mark:]]
+        at = wire.index(("CURRENT?", "CH2" if move else CH))
+        assert wire[at - 1] == ("INSTRUMENT:SELECT?", CH)
+        lines = await supply_notices(client)
+        fresh = await e.status(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+        assert current_warnings(lines) == [POSSIBLE]
+        confirmed = e.OFF_ADVICE.replace(CH, "CH2").replace(
+            "limit, 1 A", "limit, 0.1 A"
+        )
+        assert current_warnings(fresh) == [confirmed if move else e.OFF_ADVICE]

@@ -1078,6 +1078,9 @@ class _CapReadings:
 
     volts: float | None = None
     amps: float | None = None
+    # A direct current reply on re-entry after a takeover. The selection
+    # could have moved again between the last check and the query.
+    possible_amps: float | None = None
     live: OutputState = "unknown"
     last_on: bool = False
     cap: float | None = None
@@ -1417,7 +1420,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 seen.volts = value
         elif entry == "source.current":
             if (value := _number(reply)) is not None:
-                seen.amps = value
+                if self._local_sign is ctx:
+                    # The query gives no channel name. Neither attribute this
+                    # number nor let it retire a previously known warning.
+                    seen.possible_amps = value
+                else:
+                    seen.amps = value
+                    seen.possible_amps = None
         elif entry == "output.enable":
             seen.control(_bit(reply))
         elif entry == "channel.output":
@@ -2159,6 +2168,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 or (name, "amps") in self._setting_readbacks
             ):
                 seen.amps = channel["amps_set"]
+                seen.possible_amps = None
             self._setting_readbacks.discard((name, "amps"))
         channel["enabled"] = _bit(ctx.query("output.enable"))
         channel["channel_output"] = _bit(ctx.query("channel.output"))
@@ -2383,6 +2393,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     f" ({unit}_configure)"
                 )
             lines[key] = said + advice
+
+        possible = seen.possible_amps
+        key = f"above-limit:{name}:possible-amps"
+        if possible is not None and possible != seen.amps and possible > limit.amps:
+            bound = "rating" if policy["amps"] == NONE else "limit"
+            lines[key] = self._neutral_advice[key] = (
+                f"CURRENT? read {possible:g} A after a panel takeover. If {name} was"
+                f" still selected, this exceeds its {bound} of {limit.amps:g} A."
+                f" Check {unit}_status for the channel and output state"
+            )
+        else:
+            self._neutral_advice.pop(key, None)
 
         cap, active = seen.cap, seen.active
         if active and cap == seen.installed:
@@ -3413,6 +3435,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     seen.volts = None
                 else:
                     seen.amps = None
+                    seen.possible_amps = None
 
     def busy_reasons(self, state: UnitState) -> list[str]:
         """Why the unit isn't idle, from its snapshot alone: "CHn on" or "CHn
