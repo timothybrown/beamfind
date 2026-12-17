@@ -517,9 +517,11 @@ def target_text(volts, channel="CH1", *, taken_back=False):
     )
 
 
-@pytest.mark.parametrize("where", ["rename", "replace", "record"])
+@pytest.mark.parametrize("where", ["rename", "replace", "record", "damaged"])
 async def test_raise_interrupted_after_rename(bench, monkeypatch, where):
     def interrupt(*args):
+        if where == "damaged":
+            monkeypatch.delitem(driver._readings, "CH1")
         raise SystemExit("interrupted publication")
 
     options = {"on_rename": interrupt} if where == "rename" else {}
@@ -527,7 +529,7 @@ async def test_raise_interrupted_after_rename(bench, monkeypatch, where):
         driver = app.drivers["supply"]
         if where == "replace":
             monkeypatch.setattr(driver, "replace_unit", interrupt)
-        if where == "record":
+        if where in ("record", "damaged"):
             monkeypatch.setattr(app, "_write_limits_record", interrupt)
         # Catch the exit at the worker boundary so it cannot kill pytest.
         original = driver._raise
