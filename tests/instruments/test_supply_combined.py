@@ -809,6 +809,19 @@ async def test_a_summed_carrier_cap_binds_v1v2(bench, tmp_path):
         )
         assert refused.is_error and "above its cap" in text(refused)
         assert "11" in text(refused) and sim.channels["CH1"].volts < 12
+        sim.panel_set("CH1", volts=11)
+        mark = len(sim.received)
+        refused = await turn_on(client, {"V1+V2": (12, sim.channels["CH1"].amps)})
+        assert refused.is_error
+        assert "CH1 (V1+V2, series): 12 V is above its cap on the 2230, 11.0 V" in text(
+            refused
+        )
+        assert not [
+            m
+            for m in sim.received[mark:]
+            if "?" not in m
+            and not m.startswith(("*CLS", "SYSTEM:", "INSTRUMENT:SELECT "))
+        ]
 
 
 async def test_i1i2_turns_on_in_parallel(bench, rows):
