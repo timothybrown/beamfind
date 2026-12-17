@@ -764,6 +764,30 @@ async def test_independent_ch1_keeps_its_own_limit(bench, rows):
         assert "OUTPUT ON" not in sim.received
 
 
+async def test_preview_warns_only_when_the_carrier_cap_reads_off(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series")
+
+        async def preview():
+            result = await client.call_tool(
+                "supply_preview_output_on", {"channels": ["CH1"]}
+            )
+            assert not result.is_error, text(result)
+            return result.structured_content
+
+        warning = (
+            "CH1 (V1+V2, series) has no cap in the supply: only Beamfind's 45 V"
+            " limit and your approval bound it"
+        )
+        assert warning in (await preview())["notes"]
+        sim.panel_set_vlimit("CH1", 11, True)
+        assert warning not in (await preview())["notes"]
+        sim.garble_next("VOLTAGE:LIMIT:STATE?")
+        unread = await preview()
+        assert warning not in unread["notes"]
+        assert "V1+V2's cap couldn't be read" in unread["blocked"]
+
+
 async def test_a_summed_carrier_cap_binds_v1v2(bench, tmp_path):
     body = (
         raises.body("2230")

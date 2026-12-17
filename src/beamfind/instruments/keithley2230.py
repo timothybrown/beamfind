@@ -5818,6 +5818,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
         notes += [text for name in live if (text := self._no_limit(name)) is not None]
         if (carried := self._carried_note(live)) is not None:
             notes.insert(0, carried)
+        pair = combination_for(self.layout, snap["combine"])
+        if pair and pair.output in live:
+            carrier = snap["channels"][pair.carrier]
+            if carrier["vlimit_on"] is False and carrier["vlimit"] is not None:
+                limit = self.ceilings(pair.output).volts
+                notes.append(
+                    f"{pair.label} has no cap in the supply: only Beamfind's"
+                    f" {limit:g} V limit and your approval bound it"
+                )
         return PreviewOnResult(
             expect={
                 name: Expect(volts=volts, amps=amps)
