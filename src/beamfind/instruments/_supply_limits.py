@@ -286,7 +286,10 @@ class SupplyLimitsTools:
             work.channel = snap["channels"][name]
             if (lowered := self._install_cap(ctx, name, snap, target)) is not None:
                 notices.append(lowered)  # the panel moved the setpoint since
-            attempt = self._readings[name].attempt
+            seen = self._readings[name]
+            if name in self._frozen_lower_caps and seen.skip is not None:
+                seen.frozen_lower_waits = seen.skip.reason in ("on", "unknown")
+            attempt = seen.attempt
             reason = attempt.detail if attempt else self._skip_reason(ctx, name)
             if reason:
                 notices.append(f"{reason}. The target for {name} is {target:g} V")

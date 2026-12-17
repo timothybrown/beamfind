@@ -145,3 +145,31 @@ async def test_frozen_connect_equality_ends_the_raise_step(bench, layout, monkey
         assert kept(await status(client)) == [
             f"CH1 cap 2.0 V on the {layout} is tighter than the bench file's 4.0 V; kept"
         ]
+
+
+async def test_another_connect_skip_cannot_retire_the_frozen_lower(bench, monkeypatch):
+    async with bench(audit=True, volts=12) as (app, sim, _, client):
+        monkeypatch.setattr(app.drivers["supply"], "replace_unit", fail_swap)
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        result = await lower(client, {CH: {"volts": 3}})
+        assert result.is_error and app.frozen_reason and LIVE in text(result)
+
+        # The connect's 12 V install is skipped for an unknown output.
+        # Status then reads it live again. The next connect accepts 5 V.
+        sim.panel_set_vlimit(CH, 13, True)
+        sim.garble_next("CHANNEL:OUTPUT?")
+        assert LIVE in await reconnect(sim, client)
+        sim.panel_set_vlimit(CH, 5, True)
+        lines = await reconnect(sim, client)
+        assert LIVE in lines and targets(lines) == ["3 V"] and not kept(lines)
+
+        # Only a pair confirming the lower retires its reason for good.
+        sim.panel_select(CH)
+        sim.panel_set_vlimit(CH, 3, True)
+        assert await query(client, VALUE) == 3
+        assert LIVE in await supply_notices(client)
+        assert LIVE not in await status(client)
+        sim.panel_set_vlimit(CH, 5, True)
+        lines = await status(client)
+        assert LIVE not in lines and targets(lines) == ["3 V"]

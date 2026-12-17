@@ -1085,6 +1085,7 @@ class _CapReadings:
     confirmed: int = 0
     # Historical facts that a reading alone cannot supply.
     skip: _CapSkip | None = None
+    frozen_lower_waits: bool = False
     kept_by_raise: bool = False
     installed: float | None = None
     reports: tuple[str, ...] = ()
@@ -2308,6 +2309,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """Describe an actual skip for either a result or a standing line."""
         seen = self._readings[name]
         skip = seen.skip
+        # A later connect can skip its own, looser cap for a different
+        # reason. Only a fresh live verdict can speak for the lower again.
+        if seen.last_on and (
+            seen.frozen_lower_waits or (skip and skip.reason in ("on", "unknown"))
+        ):
+            return f"{name} is on: its cap isn't installed until it's off"
         if skip is None:
             return None
         later = "it is installed at the next connection or output_on"
@@ -2318,8 +2325,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" ({self._combine_read_text(ctx, skip.mode)}, not NONE"
                 f" (independent)); {later}"
             )
-        elif skip.reason in ("on", "unknown") and seen.last_on:
-            return f"{name} is on: its cap isn't installed until it's off"
         elif skip.reason == "unknown" and seen.live == "unknown":
             return (
                 f"{name}'s cap wasn't installed{when} (its state was unknown: its"
@@ -2535,14 +2540,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen.live = "unknown"
             seen.last_on = False
             seen.volts = seen.amps = None
-            # The lower really did defer installation. A fresh live
-            # reading can explain that request again after a replug.
-            if not (
-                name in self._frozen_lower_caps
-                and seen.skip
-                and seen.skip.reason == "on"
-            ):
-                seen.skip = None
+            seen.skip = None
             seen.attempt = None
         self._publish_explanations(ctx)
 
@@ -2633,6 +2631,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if bound is not None and _cap_installed(cap, active, bound):
                 seen.confirmed = seen.pairs
                 seen.skip = None
+                seen.frozen_lower_waits = False
         self._cap_target(ctx, name, cap, active)
         self._publish_explanations(ctx, name)
 
@@ -2690,12 +2689,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             limit = min(limit, cap_volts(cap))
         seen = self._readings[name]
         seen.attempt = None
+        seen.skip = None
         at_connect = self._connecting is ctx
         if cap_on is True and cap is not None and cap <= limit:
-            # The pair already retired any skip it satisfied. A tighter
-            # frozen lower can still be waiting.
             return
-        seen.skip = None
         if self._combine != "NONE":
             seen.skip = _CapSkip("mode", at_connect, self._combine_reply)
             return
