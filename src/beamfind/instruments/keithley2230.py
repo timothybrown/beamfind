@@ -2135,13 +2135,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             snap["posetup"] = _word(ctx.query("system.posetup"))
         self._read_channels(ctx, snap, master)
 
-    def _store(
-        self,
-        ctx: SequenceContext,
-        snap: dict[str, Any] | None,
-        *,
-        stopped: bool = False,
-    ) -> None:
+    def _store(self, ctx: SequenceContext, snap: dict[str, Any] | None) -> None:
         """Make ``snap`` the unit's snapshot; drop each channel seen off from
         ``turned_on_by``. Both are replaced, never changed, so a reader on another
         thread never sees one change.
@@ -2155,6 +2149,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         snap["observed_at"] = time.time()
         ctx.unit.snapshot = snap
         ctx.unit.snapshot_at = snap["observed_at"]
+        stopped = self._turning_off is ctx
         if not stopped:
             # A blank channel (e.g. CH2 in series) has no off verdict. A
             # populated one can predate a later live check during installation.
@@ -3787,8 +3782,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     unit=self.unit.name, outputs=outputs, details=details, errors=found
                 )
         finally:
-            self._turning_off = None
-            self._store(ctx, snap, stopped=True)
+            try:
+                self._store(ctx, snap)
+            finally:
+                self._turning_off = None
         if advise_bench_safe:
             # Use the scope of the actual stop, including any widening above.
             targets = self.layout.channels if channels is None else channels
