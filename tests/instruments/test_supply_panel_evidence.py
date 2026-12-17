@@ -456,3 +456,69 @@ async def test_output_reading_after_a_release_restores_advice(bench, reader):
     assert live == reads_only
     assert excess(lines) == [LIVE_ADVICE if reads_only else e.OFF_ADVICE]
     assert excess(fresh) == excess(lines)
+
+
+@pytest.mark.parametrize("was_on", [False, True])
+@pytest.mark.parametrize("query", [e.VALUE, "*IDN?", "CURRENT?", "CHANNEL:OUTPUT?"])
+async def test_unrelated_read_after_hand_back(bench, was_on, query):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        sim.panel_enable(CH, True)
+        if was_on:
+            sim.panel_on(CH)
+        assert excess(await e.status(client)) == [
+            LIVE_ADVICE if was_on else e.OFF_ADVICE
+        ]
+        assert not sim.remote
+        if was_on:
+            sim.panel_press_output()
+        else:
+            sim.panel_on(CH)
+        if query in ("CURRENT?", "CHANNEL:OUTPUT?"):
+            sim.panel_select("CH2")
+        for _ in range(2):
+            mark = len(sim.sent)
+            result = await direct(client, query)
+            assert not result.is_error, text(result)
+            wire = [(m.text, m.channel) for m in sim.sent[mark:]]
+            assert (query, sim.selected) in wire and ("CHANNEL:OUTPUT?", CH) not in wire
+            assert excess(await supply_notices(client)) == [e.NEUTRAL]
+        assert excess(await e.status(client)) == [
+            e.OFF_ADVICE if was_on else LIVE_ADVICE
+        ]
+        assert not (await client.call_tool("bench_safe", {})).is_error
+
+
+@pytest.mark.parametrize("route", ["release", "refusal", "unproven", "proof"])
+async def test_standing_advice_after_a_hold(bench, route):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        args = {"channels": {CH: {"enabled": True}}}
+        assert not (await client.call_tool("supply_configure", args)).is_error
+        assert excess(await e.status(client)) == [e.OFF_ADVICE]
+        state = app.workers["supply"].state
+        assert state.remote == "held"
+        mark = len(sim.received)
+        if route == "release":
+            result = await client.call_tool("bench_release", {"units": ["supply"]})
+            assert not result.is_error
+            await settle(app)
+            assert state.remote == "local"
+        else:
+            if route == "proof":
+                sim.error_on_next("*CLS", -200, "Execution error")
+            else:
+                sim.press_menu()
+            if route == "unproven":
+                state.remote = "unknown"
+                assert not (await direct(client, "*IDN?")).is_error
+            else:
+                result = await client.call_tool("supply_output_on", e.ON)
+                assert result.is_error and state.remote != "held"
+        assert "CHANNEL:OUTPUT?" not in sim.received[mark:]
+        assert "OUTPUT ON" not in sim.received[mark:]
+        assert excess(await supply_notices(client)) == [e.NEUTRAL]
+        sim.panel_on(CH)
+        assert excess(await e.status(client)) == [LIVE_ADVICE]
+        assert not (await client.call_tool(e.OFF, {})).is_error
+        assert excess(await supply_notices(client)) == [e.OFF_ADVICE]

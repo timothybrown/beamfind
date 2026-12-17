@@ -178,6 +178,7 @@ from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
+    HAND_BACK,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     UNTESTED,
@@ -1447,21 +1448,29 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._signed_since_proof = True
         self._forget_live(local=True)
         if self._turning_off is None:
-            self._distrust_output()
+            self._distrust_output(ctx)
 
-    def _distrust_output(self, handing_back: SequenceContext | None = None) -> None:
+    def _distrust_output(
+        self, ctx: SequenceContext, *, handing_back: bool = False
+    ) -> None:
         """Advice stops trusting each channel's output reading, as the panel was
         or may have been the user's since: at once for a sign of local mode or an
         unproven entry (``live_before_local``), or from the next call for this
-        call's own hand-back (``handing_back``, kept as ``handed_back``). The
+        call's own hand-back (recorded in ``handed_back``). The
         next output reading restores it."""
         for seen in self._readings.values():
             if not isinstance(seen, _CapReadings):
                 continue
-            if handing_back is None:
+            if not handing_back:
                 seen.live_before_local = True
             elif seen.handed_back is None:
-                seen.handed_back = handing_back
+                seen.handed_back = ctx
+        # A refusal or an unrelated query may never rebuild these lines.
+        # A separate hand-back has no fresh reading of its own to preserve.
+        if not handing_back and self._neutral_advice:
+            self._replace_explanations(
+                ctx, self.layout.channels, self._neutral_advice, advice_only=True
+            )
 
     def _forget_live(
         self, names: Iterable[str] | None = None, *, local: bool = False
@@ -1662,7 +1671,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             # A stop replaces every verdict in the guarded _store after
             # verification. Never consult notice records ahead of it.
             if self._turning_off is None:
-                self._distrust_output()
+                self._distrust_output(ctx)
         self._entered = True  # from here the 2230 is, or may be, in remote
         # Backlog 4 (N3): the reply of a proof that failed on the user's Menu key,
         # once a turn-off has entered remote again after it.
@@ -1693,6 +1702,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if still and code is not None:
                 # The takeover check passed moments ago and nothing since leaves
                 # remote mode, so only the Menu key can have put it in local.
+                if self._turning_off is None:
+                    self._distrust_output(ctx)
                 ctx.report_takeover(
                     f"{self._name(ctx)} left remote mode during the framing: *CLS was refused"
                     f" after the takeover check passed (SYSTEM:ERROR? read {reply!r})"
@@ -1869,7 +1880,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._forget_combine()
         self._off_read = None
         if self._turning_off is None:
-            self._distrust_output(ctx)
+            self._distrust_output(ctx, handing_back=ctx.authority is not HAND_BACK)
         self._forget_live(local=True)  # there the panel can relight one unseen
         ctx.record_remote("unknown")
         ctx.send("system.local")
@@ -2457,15 +2468,20 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     self._note_setup_for_lower(ctx, line)
 
     def _replace_explanations(
-        self, ctx: SequenceContext, names: tuple[str, ...], current: dict[str, str]
+        self,
+        ctx: SequenceContext,
+        names: tuple[str, ...],
+        current: dict[str, str],
+        *,
+        advice_only: bool = False,
     ) -> None:
+        prefixes = ("above-limit:",)
+        if not advice_only:
+            prefixes += ("cap-kept:", "cap-installed:", "cap-skipped:")
         previous = {
             key: line
             for key, line in self._conditions.items()
-            if key.startswith(
-                ("cap-kept:", "cap-installed:", "cap-skipped:", "above-limit:")
-            )
-            and key.split(":")[1] in names
+            if key.startswith(prefixes) and key.split(":")[1] in names
         }
         if previous != current:
             for key in previous:
