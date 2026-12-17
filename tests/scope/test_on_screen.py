@@ -9,9 +9,11 @@ import test_server as srv
 from conftest import WALL_START
 from scope import test_capture
 from scope.capture_observer import NOTE
-from scope.test_arm_fetch import arm, tool
-from scope.test_capture import COUNT, PANEL, STATE, STOP, WAVE
+from scope.test_arm_fetch import TRIGGERING, arm, tool
+from scope.test_capture import COUNT, PANEL, RUN, STATE, STOP, WAVE
 from scope_oracle import COUNT_ZERO_WARNING, STOPPED_WARNING
+
+from beamfind.sim.tek_mso2000 import LINE
 
 pytestmark = pytest.mark.anyio
 bench = test_capture.bench
@@ -290,6 +292,37 @@ async def test_after_beamfind_stopped_an_unfinished_single_the_warning_says_so(
             r.clock.sleep(5)
             data = await screen(r)
             assert warning in data["warnings"] and ZERO not in data["warnings"]
+
+
+@pytest.mark.parametrize("completed", [True, False], ids=["completed", "panel-stop"])
+async def test_failed_arm_after_two_timeouts(bench, completed):
+    async with bench() as r:
+        await tool(r, "scope_configure", trigger={"source": "CH4"})
+        await interrupted(r)
+        await interrupted(r)
+        warning = stop_warning(r)
+        await tool(
+            r,
+            "scope_configure",
+            timebase={"seconds_per_div": 0.001},
+            trigger={"mode": "auto"},
+            run=True,
+        )
+        r.sim.signals["CH4"] = LINE
+        if not completed:
+            r.after(RUN, r.sim.press_stop)
+        await tool(r, "scope_arm", channels=["CH4"], refusal=TRIGGERING)
+        assert r.sim.record.complete is completed
+        assert not any(record.complete for record in r.sim.acquisitions[:-1])
+        assert r.driver.stopped_single(r.worker.state.generation) is not completed
+        data = await screen(r)
+        if completed:
+            assert data["warnings"] == [ZERO]
+        else:
+            assert data["warnings"] == [
+                warning,
+                f"CH4 has {r.sim.record.length} clipped samples",
+            ]
 
 
 @pytest.mark.parametrize("seen", ["fetch", "status", "before_restore", "during_save"])

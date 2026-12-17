@@ -209,6 +209,7 @@ class CaptureSequence:
     # Normal trigger mode was confirmed before the RUN, so every running poll
     # reads the setting. Otherwise only once a trigger may have been seen.
     normal_set: bool = False
+    settle_on_stop: bool = False
     timeline: Timeline = field(default_factory=list)
     reset_seen: bool = False
     fresh: bool = False
@@ -317,6 +318,13 @@ class CaptureSequence:
         if self.running and self._ready_unconfirmed is not None:
             self.ready_request_wall = self._ready_unconfirmed
         self._ready_unconfirmed = None
+        # A stopped arm refuses before the usual count settle. Give its
+        # existing count read time to show a completion before the trigger
+        # mode put-back can zero it. Only the driver's count evidence can
+        # retire a previous stop, since the panel can stop a Single too.
+        if not self.running and self.settle_on_stop:
+            self.driver.sleep(COUNT_SETTLE_S)
+            self.ctx.check_cancelled()
         # Time each observation at the request. A slow reply later in the
         # poll cannot turn a provisional count or state into new evidence.
         count_at = self.ctx.clock()
@@ -1451,6 +1459,7 @@ def arm_new(
             shortest_record_s=plan.spans.shortest,
             average=False,
             normal_set=True,
+            settle_on_stop=driver.stopped_single(ctx.unit.generation),
         )
         if driver.stop_after(ctx) != "sequence":
             raise ToolError(
