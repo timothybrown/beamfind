@@ -524,6 +524,12 @@ class StatusArgs(ToolInput):
     pass
 
 
+_OUTPUT_NAMES = (
+    "While combined, name the combined output (V1+V2 in series or I1+I2 in"
+    " parallel). CH1 means that output and CH2 accepts only a turn-off."
+)
+
+
 class Setpoints(ToolInput):
     """What to change on one channel: at least one field."""
 
@@ -536,8 +542,8 @@ class Setpoints(ToolInput):
     enabled: StrictBool | None = Field(
         None,
         description=(
-            "An independent channel's enable (OUTPut:ENABle). Set true only"
-            " while the master output is off"
+            "Set true only while the master output is off. Set false only"
+            " for an independent channel. Use output_off to stop a pair."
         ),
     )
 
@@ -551,7 +557,7 @@ class Setpoints(ToolInput):
 class ConfigureArgs(ToolInput):
     channels: dict[ChannelName, Setpoints] = Field(
         default_factory=dict,
-        description="Independent channels to change after any combine",
+        description=f"Outputs to change after any mode change. {_OUTPUT_NAMES}",
     )
     combine: Literal["series", "parallel", "off"] | None = None
 
@@ -566,8 +572,9 @@ class OutputOffArgs(ToolInput):
     channels: list[ChannelName] | None = Field(
         None,
         description=(
-            "The channels to turn off; leave it out to turn the master output off,"
-            " which turns every channel off"
+            "Outputs to stop. Omit to turn every output off. A combined name"
+            " always reaches both members. While paired, naming either member"
+            f" or the pair turns the whole supply off. {_OUTPUT_NAMES}"
         ),
     )
 
@@ -707,7 +714,9 @@ class Expect(ToolInput):
 
 
 class PreviewOnArgs(ToolInput):
-    channels: list[ChannelName] = Field(description="The channels to turn on")
+    channels: list[ChannelName] = Field(
+        description=f"Outputs to turn on. {_OUTPUT_NAMES}"
+    )
 
     @field_validator("channels")
     @classmethod
@@ -717,7 +726,7 @@ class PreviewOnArgs(ToolInput):
 
 class PreviewOnResult(ToolResult):
     expect: dict[ChannelName, Expect] = Field(
-        description="The setpoints of every channel that would go live, for output_on"
+        description=f"The setpoints of every output that would go live, for output_on. {_OUTPUT_NAMES}"
     )
     timer_s: int = Field(
         description=(
@@ -734,10 +743,10 @@ class PreviewOnResult(ToolResult):
 
 class OutputOnArgs(ToolInput):
     channels: list[ChannelName] = Field(
-        description="Every channel that will go live: each enabled channel too"
+        description=f"Every output that will go live, including each enabled output. {_OUTPUT_NAMES}"
     )
     expect: dict[ChannelName, Expect] = Field(
-        description="Each of those channels' setpoints, as the supply holds them now"
+        description=f"Each output's setpoints as the supply holds them now. {_OUTPUT_NAMES}"
     )
     timer_s: Timer
 
@@ -769,7 +778,9 @@ class OutputOnResult(ToolResult):
 
 
 class SetLiveArgs(ToolInput):
-    channel: ChannelName
+    channel: ChannelName = Field(
+        description=f"The live output to change. {_OUTPUT_NAMES}"
+    )
     volts: Setting | None = Field(
         None, description="The new voltage setpoint, in volts; leave out to keep it"
     )
@@ -6548,8 +6559,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         changes those, with the user's approval), for enabling a channel while the
         master output is on, and for values above the bench file's limits or the
         supply's cap. With the master and every output off, combine CH1 and CH2
-        in series or parallel, or leave a mode with combine="off". Any independent
-        channel changes follow the mode change. Reports settings before and after."""
+        in series or parallel, or leave a mode with combine="off". Output settings
+        follow the mode change. Reports settings before and after."""
         wanted = dict(args.channels)
         self._refuse_lacking("configure", wanted, limits=True)
         return await self._submit(
@@ -6696,8 +6707,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     @tool(name="set_live", title="Change a live supply channel", effect=Effect.ENERGIZE)
     async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
-        """Change the voltage setpoint, the current limit or both of a supply channel
-        that is on; the user approves each call. expect_before gives the channel's
+        """Change the voltage setpoint, the current limit or both of a live output.
+        While combined, name the combined output (V1+V2 in series or I1+I2 in
+        parallel). CH1 means that output and CH2 accepts only a turn-off.
+        The user approves each call. expect_before gives the output's
         setpoints as they are now (status gives them), and the call is refused if
         they differ; the new values must be within the bench limits and the supply's
         cap. timer_s is how long the channel may stay on after the change, at most:

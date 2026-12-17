@@ -20,6 +20,30 @@ def layout():
     return "2230"
 
 
+async def test_tool_descriptions_ask_for_the_combined_output_name(bench):
+    async with bench() as (_, _, _, client):
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        descriptions = [tools["supply_set_live"].description]
+        for tool, field in (
+            ("configure", "channels"),
+            ("preview_output_on", "channels"),
+            ("output_on", "channels"),
+            ("output_on", "expect"),
+            ("output_off", "channels"),
+            ("set_live", "channel"),
+        ):
+            schema = tools[f"supply_{tool}"].input_schema
+            descriptions.append(schema["properties"][field].get("description", ""))
+        for description in descriptions:
+            assert "name the combined output" in description.lower()
+            assert "V1+V2" in description and "I1+I2" in description
+            assert (
+                "CH1 means" in description
+                and "CH2" in description
+                and "only" in description
+            )
+
+
 def test_a_bench_file_without_the_combined_rows_is_refused(unit_config):
     unit = unit_config()
     unit.limits = {k: v for k, v in unit.limits.items() if k.startswith("CH")}
