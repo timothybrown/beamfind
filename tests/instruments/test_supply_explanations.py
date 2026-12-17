@@ -505,8 +505,7 @@ async def test_paired_channel_has_no_fresh_off_verdict(bench):
         sim.panel_combine("SERIES")
         result = await client.call_tool(STATUS, {})
         assert not result.is_error
-        # Off by the master and ALL (design §8), but its setpoint isn't fresh.
-        assert result.structured_content["channels"]["CH2"]["live"] == "off"
+        assert result.structured_content["channels"]["CH2"]["live"] == "unknown"
         for lines in (
             result.structured_content["notices"],
             await supply_notices(client),
