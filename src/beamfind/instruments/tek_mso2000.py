@@ -1758,7 +1758,7 @@ _ITEM = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|[A-Za-z0-9_.+\-]+")
 _VALUE = re.compile(rf"(?:{_ITEM.pattern})(?: *, *(?:{_ITEM.pattern}))*")
 # A quoted string of either kind, the single-quoted one captured.
 _QUOTED = re.compile(r"\"(?:[^\"]|\"\")*\"|('(?:[^']|'')*')")
-_LEADING_SET = re.compile(r":?SET +", re.IGNORECASE)
+_LEADING_SET = re.compile(r"\A:?SET +", re.IGNORECASE)
 
 
 @functools.cache

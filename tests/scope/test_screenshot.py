@@ -235,6 +235,47 @@ async def test_unparseable_setup_reply(bench, name, args, reply):
         assert not r.driver.setups.list("scope")
 
 
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("scope_screenshot", {}),
+        ("scope_configure", {"run": False}),
+        ("scope_capture", {"channels": ["CH4"]}),
+        ("scope_setup_restore", None),
+    ],
+)
+async def test_misplaced_setup_prefix(bench, name, args):
+    async with bench() as r:
+        if args is None:
+            saved = await tool(r, "scope_setup_snapshot")
+            args = {"setup_id": saved["setup"]["id"]}
+        old, start = r.sim.connection, len(r.sim.log)
+        r.tap.rewrite = lambda cmd: (
+            (lambda raw: raw.replace(b"*RST;", b"*RST;:SET ", 1))
+            if cmd == "SET?"
+            else None
+        )
+        out = await r.client.call_tool(name, args)
+        r.observer.check(args, out, name)
+        sent = [
+            e.detail["text"]
+            for e in r.sim.log[start:]
+            if e.kind == "command" and e.detail["connection"] == old
+        ]
+        assert sent[sent.index("SET?") + 1 :] == []
+        assert out.is_error and len(r.events("reauthorize")) == 1
+
+
+@pytest.mark.parametrize("prefix", [b"", b":SET "])
+async def test_valid_setup_prefix(bench, prefix):
+    async with bench() as r:
+        r.tap.rewrite = lambda cmd: (
+            (lambda raw: prefix + raw) if cmd == "SET?" else None
+        )
+        await screenshot(r)
+        assert r.sent.index("SET?") < r.sent.index(START)
+
+
 @pytest.mark.parametrize("query", [STATE, TRIGGER, f"{FORMAT}?", f"{INK}?"])
 async def test_unread_screenshot_setting_stops_io(bench, query):
     async with bench() as r:
