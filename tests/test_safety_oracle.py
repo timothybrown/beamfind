@@ -3737,14 +3737,16 @@ def raise_wire(
                     done=True,
                 )
             )
-        elif piece == "startup":
-            step.step.restarted = True
+        elif piece in ("startup", "startup_only"):
+            step.step.restarted = piece == "startup"
             step.step.startup = safety_oracle.Boundary(
                 next(step.order), len(step.transitions)
             )
-        elif piece in ("usb", "raw"):
+        elif piece in ("usb", "raw", "stale_usb"):
             if piece == "usb":
                 step.connection_seqs[len(step.connections)] = next(step.order)
+            elif piece == "stale_usb":
+                step.connection_seqs[len(step.connections)] = 0
             step.reconnect()
         elif piece.startswith("other:"):
             nested.append(
@@ -4138,9 +4140,11 @@ RAISE_LIFETIME = {
     "prompt intent commit rename write hook startup usb": "ok",
     "prompt intent commit hook rename": "unmatched",
     "prompt intent commit startup rename": "unmatched",
+    "prompt intent commit startup_only rename": "unmatched",
     "prompt intent commit panel usb rename": "unmatched",
     "prompt intent commit panel raw rename": "unmatched",
     "prompt intent commit rename panel raw write": "expired",
+    "prompt intent commit rename panel stale_usb write": "expired",
     "prompt intent commit rename raw write": "unmatched",
     "prompt intent commit rename panel usb write": "expired",
     "prompt intent commit rename panel usb usb write": "expired",
@@ -4268,3 +4272,16 @@ def test_raise_lifetime_reconnect_before_rename_in_machine(
         assert bench.oracle.bound("CH1", "volts") == 12
     finally:
         bench.teardown()
+
+
+@LAYOUTS
+def test_raise_lifetime_reconnect_ends_a_waiting_caps_install(names):
+    step = raise_wire(
+        names, "prompt intent commit rename panel raw query write query", cap=18.0
+    )
+    step.oracle.lower_found["CH1"] = (18.0, True)
+    step.oracle.cap_exempt["CH1"] = "the lower op-old"
+    install = safety_oracle.Install(
+        "CH1", step.sends[0].seq, end=step.sends[2].seq, target=15.0
+    )
+    fails(check_limits(step, installs=[install]), "waiting cap outside an install")

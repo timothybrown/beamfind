@@ -1196,7 +1196,7 @@ class Oracle:
         for op in ops:
             reason = self.approval(op)
             if _limits_kind(op) and op["detail"]["kind"] == "limits_raise":
-                reason = reason or self._raise_intent(op, ops, observed, startup)
+                reason = reason or self._raise_intent(op, ops, observed)
             self.note(f"an intent was journaled ({op['route']})")
             if reason is not None:
                 problems.append(
@@ -1724,10 +1724,11 @@ class Oracle:
                 and not (
                     call.kind == "raise"
                     and name in self._cap_follows
-                    and self._follow_start
-                    < install.start
-                    < install.end
-                    < self._follow_end.seq
+                    and self._follow_start < install.start < install.end
+                    and sent.seq in observed.send_indices
+                    and self._follow_end.permits(
+                        install.end, observed.send_indices[sent.seq]
+                    )
                     and install.target == self.bound(name, "volts")
                     and self._managed(name)
                     and self.shadow.channels[name]["vlimit_on"] is True
@@ -2560,7 +2561,7 @@ class Oracle:
         return client
 
     def _raise_intent(
-        self, op: dict, ops: list[dict], observed: Observed, startup: Boundary | None
+        self, op: dict, ops: list[dict], observed: Observed
     ) -> str | None:
         """One prompt, one worker sequence, one synced intent. A refusal at
         the second check can leave just this intent, with no file change."""
@@ -2585,11 +2586,16 @@ class Oracle:
             == 1
         ):
             return "raise intent outside its call or repeated"
-        # Compute the first interruption of this invocation only. Approvals
-        # are matched before replay, including calls *after* a restart.
+        self._raise_ends[op["op_id"]] = self._raise_end(call, op["op_id"], observed)
+        return None
+
+    def _raise_end(self, call: CapCall, op_id: str, observed: Observed) -> _RaiseEnd:
+        """The first interruption of this invocation only. Approvals are
+        matched before replay, including calls after a restart."""
         ends = [call.end]
-        if outcome := observed.outcomes.get(op["op_id"]):
+        if outcome := observed.outcomes.get(op_id):
             ends.append(outcome)
+        startup = observed.step.startup
         if startup is not None and startup.seq >= call.start:
             ends.append(startup)
         ends.extend(c for c in observed.connects if c.seq >= call.start)
@@ -2597,21 +2603,21 @@ class Oracle:
             if other is not call and call.start <= other.start < call.end.seq:
                 first = self.seen if other.start_index is None else other.start_index
                 ends.append(Boundary(other.start, first))
-        unplaced = None
+        first = self.seen if call.start_index is None else call.start_index
+        unplaced = []
         for n in range(self.connections_seen, len(observed.connections)):
             index = observed.connections[n]
             seq = observed.connection_seqs.get(n)
-            if seq is None:
-                first = self.seen if call.start_index is None else call.start_index
-                if index >= first:
-                    unplaced = index
-                    break
-            elif seq >= call.start:
+            if seq is not None and seq >= call.start:
                 ends.append(Boundary(seq, index))
-        self._raise_ends[op["op_id"]] = _RaiseEnd(
-            min(e.seq for e in ends), min(e.index for e in ends), unplaced
+            elif index > first or (index == first and seq is None):
+                # A missing or stale sequence cannot override the simulator.
+                unplaced.append(index)
+        return _RaiseEnd(
+            min(e.seq for e in ends),
+            min(e.index for e in ends),
+            min(unplaced, default=None),
         )
-        return None
 
     def _raised(
         self, op: dict, rename: Rename, observed: Observed, problems: list[str]
