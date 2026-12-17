@@ -36,6 +36,11 @@ Run it from the repository root:
     uv run python tools/safety_mutants.py            # every mutant
     uv run python tools/safety_mutants.py A M6       # some of them
     uv run python tools/safety_mutants.py --list     # what each one breaks
+    uv run python tools/safety_mutants.py --jobs 2   # two mutants at a time
+
+``--jobs N`` (at least 1) limits concurrent mutants. The default is
+``min(4, os.cpu_count() or 1)``. Use ``--jobs 1`` for a serial run. Each mutant's
+groups and layouts run serially. Results print in the order requested.
 
 It exits 0 when every mutant run was caught, 1 if one survived, and 2 on a runner
 failure, a usage error or a mutant that no longer applies to the source (its text
@@ -49,11 +54,14 @@ import argparse
 import functools
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -683,13 +691,19 @@ def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
         return run_group(mutant, mutant.tests, max_examples)
     groups = mutant.groups
     verdicts: list[tuple[bool, str]] = []
+    failure = None
     for number, group in enumerate(groups, 1):
         named = f"group {number} ({', '.join(group)})"
         try:
             caught, line = run_group(mutant, group, max_examples)
         except RunnerFailure as e:
-            raise RunnerFailure(f"{named}: {e}") from None
+            # Still run every group, reporting the first missing verdict as before.
+            if failure is None:
+                failure = RunnerFailure(f"{named}: {e}")
+            continue
         verdicts.append((caught, f"{named}: {line}"))
+    if failure is not None:
+        raise failure
     missed = [str(n) for n, (caught, _) in enumerate(verdicts, 1) if not caught]
     if missed:
         head = f"NOT CAUGHT in group {', '.join(missed)} of {len(groups)}"
@@ -698,12 +712,31 @@ def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
     return not missed, "\n".join([head, *(line for _, line in verdicts)])
 
 
+def _communicate(run: subprocess.Popen) -> tuple[str, str]:
+    """Check for cancellation even while a child is silent. Kill its whole
+    process group before Popen waits for it and the copy is removed."""
+    try:
+        while True:
+            _check_cancelled()
+            try:
+                return run.communicate(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
+    except BaseException:
+        try:
+            os.killpg(run.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        raise
+
+
 def run_group(
     mutant: Mutant, group: tuple[str, ...], max_examples: int | None
 ) -> tuple[bool, str]:
     """One run in a mutated copy of its own: ``group``'s tests, or the machine when
     ``group`` is empty. Returns (caught, its verdict line); RunnerFailure if the run
     reached none."""
+    _check_cancelled()
     with tempfile.TemporaryDirectory(prefix=f"beamfind-mutant-{mutant.name}-") as d:
         root = Path(d) / "repo"
         copy_tree(root)
@@ -722,10 +755,18 @@ def run_group(
             argv += ["--machine", mutant.machine]
             if max_examples is not None:
                 argv += ["--max-examples", str(max_examples)]
-        run = subprocess.run(
-            argv, cwd=root, env=env, capture_output=True, text=True, check=False
-        )
-    return verdict(run.returncode, run.stdout, run.stderr)
+        _check_cancelled()
+        with subprocess.Popen(
+            argv,
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        ) as run:
+            stdout, stderr = _communicate(run)
+    return verdict(run.returncode, stdout, stderr)
 
 
 def _check_copy(*modules) -> None:
@@ -924,12 +965,53 @@ def _positive(text: str) -> int:
     return value
 
 
+class _Batch:
+    """Workers share cancellation only within one invocation of the check."""
+
+    def __init__(self, max_examples: int | None):
+        self.max_examples = max_examples
+        self.error: BaseException | None = None
+
+    def run(self, mutant: Mutant) -> tuple[bool | None, str, float]:
+        started = time.perf_counter()
+        try:
+            with _batch.set(self):
+                _check_cancelled()
+                caught, summary = run_mutant(mutant, self.max_examples)
+        except RunnerFailure as e:
+            caught, summary = None, str(e)
+        except SystemExit as e:
+            self.error = e
+            raise RuntimeError(f"{mutant.name} exited without a verdict") from e
+        except BaseException as e:
+            # A later worker can fail while the caller waits for an earlier one.
+            if self.error is None:
+                self.error = e
+            raise
+        return caught, summary, time.perf_counter() - started
+
+
+_batch = ContextVar[_Batch | None]("batch", default=None)
+
+
+def _check_cancelled() -> None:
+    batch = _batch.get()
+    if batch is not None and batch.error is not None:
+        raise RuntimeError("mutation check cancelled") from batch.error
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("names", nargs="*", help="mutants to run (all by default)")
     parser.add_argument("--list", action="store_true", help="list the mutants")
     parser.add_argument(
         "--max-examples", type=_positive, help="fewer examples (at least 1), quicker"
+    )
+    parser.add_argument(
+        "--jobs",
+        type=_positive,
+        default=min(4, os.cpu_count() or 1),
+        help="concurrent mutants (default: %(default)s, 1 for serial)",
     )
     parser.add_argument("--machine", help=argparse.SUPPRESS)
     parser.add_argument("--tests", nargs="+", help=argparse.SUPPRESS)
@@ -955,30 +1037,43 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
+    started = time.perf_counter()
     survived, failed = [], []
-    for mutant in chosen:
-        started = time.perf_counter()
+    batch = _Batch(args.max_examples)
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         try:
-            caught, summary = run_mutant(mutant, args.max_examples)
-            outcome = "CAUGHT" if caught else "SURVIVED"
-        except RunnerFailure as e:
-            caught, summary, outcome = False, str(e), "RUNNER FAILURE"
-            failed.append(mutant.name)
-        took = time.perf_counter() - started
-        print(f"{mutant.name} ({mutant.machine or 'tests'}): {outcome} in {took:.0f} s")
-        print(f"  breaks: {mutant.breaks}")
-        print("  " + summary.replace("\n", "\n  "), flush=True)
-        if not caught and mutant.name not in failed:
-            survived.append(mutant.name)
+            # map yields in selection order, including repeated names.
+            for mutant, (caught, summary, took) in zip(
+                chosen, pool.map(batch.run, chosen), strict=True
+            ):
+                if caught is None:
+                    outcome = "RUNNER FAILURE"
+                    failed.append(mutant.name)
+                else:
+                    outcome = "CAUGHT" if caught else "SURVIVED"
+                print(
+                    f"{mutant.name} ({mutant.machine or 'tests'}): {outcome} in {took:.0f} s"
+                )
+                print(f"  breaks: {mutant.breaks}")
+                print("  " + summary.replace("\n", "\n  "), flush=True)
+                if not caught and mutant.name not in failed:
+                    survived.append(mutant.name)
+        except BaseException as e:
+            # Signal workers before the executor waits for them to clean up.
+            batch.error = e
+            raise
     if failed:
         print(f"runner failures (no verdict): {', '.join(failed)}")
     if survived:
         print(f"survived: {', '.join(survived)}")
+    if not failed and not survived:
+        print(f"every mutant was caught ({len(chosen)})")
+    jobs = "job" if args.jobs == 1 else "jobs"
+    print(f"total: {time.perf_counter() - started:.1f} s ({args.jobs} {jobs})")
     if failed:
         return 2
     if survived:
         return 1
-    print(f"every mutant was caught ({len(chosen)})")
     return 0
 
 

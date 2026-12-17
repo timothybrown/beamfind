@@ -39,6 +39,11 @@ a time per checkout because each session clears the base directory. Keep the
 Hypothesis database across runs. Each safety machine has its own example files
 and can replay them on any worker.
 
+The mutation check runs up to `min(4, os.cpu_count() or 1)` mutants at once by
+default. Use `uv run python tools/safety_mutants.py --jobs N` to set the limit
+to any positive integer. Use `--jobs 1` for a serial run. Results print in
+selection order. Each mutant's groups and layouts run serially.
+
 The mutation check passes a plugin to `pytest.main` to inspect exceptions in
 the same process. The automatic worker count is zero for those calls. Leave
 explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
