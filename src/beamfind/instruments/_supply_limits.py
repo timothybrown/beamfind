@@ -735,6 +735,13 @@ class SupplyLimitsTools:
                 self._unfinished_unit = candidate.config.units[unit]
                 self._changed_cap_targets(ctx, affected)
                 return self._raise_unfinished(ctx, app, outcome, e, notes)
+            except (SystemExit, KeyboardInterrupt):
+                # After rename the writer freezes but propagates an interrupt
+                # unchanged, even if the running driver refused the swap.
+                if app.frozen_reason != frozen:
+                    self._unfinished_unit = candidate.config.units[unit]
+                    self._changed_cap_targets(ctx, affected)
+                raise
             except (BenchFileChanged, BenchFileRefused, OSError, ToolError) as e:
                 if app.frozen_reason != frozen:
                     # A freeze alone need not be this unit's rename.

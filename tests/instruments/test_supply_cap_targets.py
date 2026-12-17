@@ -515,6 +515,44 @@ def target_text(volts, channel="CH1", *, taken_back=False):
     )
 
 
+@pytest.mark.parametrize("where", ["rename", "replace", "record"])
+async def test_raise_interrupted_after_rename(bench, monkeypatch, where):
+    def interrupt(*args):
+        raise SystemExit("interrupted publication")
+
+    options = {"on_rename": interrupt} if where == "rename" else {}
+    async with bench(audit=True, volts=3, **options) as (app, sim, path, client):
+        driver = app.drivers["supply"]
+        if where == "replace":
+            monkeypatch.setattr(driver, "replace_unit", interrupt)
+        if where == "record":
+            monkeypatch.setattr(app, "_write_limits_record", interrupt)
+        # Catch the exit at the worker boundary so it cannot kill pytest.
+        original = driver._raise
+        exits = []
+
+        def run(*args):
+            try:
+                return original(*args)
+            except SystemExit as exc:
+                exits.append(str(exc))
+                raise lowers.ToolError("interrupted publication") from exc
+
+        monkeypatch.setattr(driver, "_raise", run)
+        sim.panel_set_vlimit("CH1", 6, True)
+        result = await raise_to(app, client, {"CH1": {"volts": 5}})
+        assert result.is_error and exits == ["interrupted publication"]
+        assert app.frozen_reason and sim.channels["CH1"].vlimit == 6
+        assert load_bench(path).units["supply"].limits["CH1"]["volts"] == 5
+        lines = await supply_notices(client)
+        assert [n for n in lines if "target for CH1" in n] == [target_text(5)]
+        sim.gone = True
+        sim.gone = False
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert sim.channels["CH1"].vlimit == 3
+        assert not targets(await supply_notices(client))
+
+
 async def test_local_selection_moves_during_cap_query(bench, session):
     async with pending(bench, session) as (_, sim, _, client):
         sim.panel_set_vlimit("CH2", 2, True)
