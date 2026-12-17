@@ -174,13 +174,13 @@ class CaptureSequence:
                 return
             if mode not in ("NORM", "NORMAL"):
                 self.ctx.poison("couldn't read the trigger mode during the acquisition")
-        self.possible_trigger = (
-            self.fresh
-            and state == "triggered"
-            and state_at >= self.started + self.half_span
-        )
+        # Neither READY nor TRIG can belong to this Single before the
+        # pre-trigger data could have filled (Prog 2-347).
+        filled = state_at >= self.started + self.half_span
+        self.possible_trigger = filled and self.fresh and state == "triggered"
         if (
-            self._ready_since is not None
+            filled
+            and self._ready_since is not None
             and self.ready_wall is None
             and (self.fresh or now >= self._ready_since + 2.0 + self.pretrigger_s)
         ):

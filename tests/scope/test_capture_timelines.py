@@ -96,6 +96,8 @@ HISTORIES = [
     history("forced-sample-1", 0.001, True, [(0.058, "READY", 0), (0.145, "READY", 0)], 1, 1, ready=True),
     history("forced-sample-2", 0.001, True, [(0.06, "READY", 0), (0.14, "READY", 0)], 1, 1, ready=True),
     history("forced-average4", 0.001, True, [(0.415, "TRIG", 1), (0.88, "TRIG", 2), (1.346, "TRIG", 3), (1.802, "TRIG", 4)], 4, 4, ready=True),
+    # screenshot, armed. The pre-force reading had READY/0. No later counts.
+    history("armed-screen-force", 0.001, True, [(0.043, "READY", 0), (0.128, "TRIG", 0)], ready=True),
 ]
 # fmt: on
 
@@ -164,3 +166,22 @@ def test_count_time_is_independent_of_trigger_reply():
     seq.driver.poll_acquisition_counter = lambda ctx: 0
     seq.poll()
     assert not seq.restarted
+
+
+def test_ready_before_the_pretrigger_fill_is_still_the_old_display():
+    seq = replay(0.1, False, [(0, "ARMED", 0), (0.2, "READY", 0), (0.3, "ARMED", 0)])
+    assert not seq.restarted and seq.ready_wall is None
+
+
+def test_rearm_after_counted_ready_refuses_inside_the_display_window():
+    seq = replay(0.1, False, [(0, "ARMED", 0), (0.6, "READY", 0), (0.7, "ARMED", 0)])
+    assert seq.ready_wall is not None and seq.restarted
+
+
+def test_rearm_after_trigger_following_ready_refuses_inside_the_display_window():
+    seq = replay(
+        0.1,
+        False,
+        [(0, "ARMED", 0), (0.6, "READY", 0), (0.7, "TRIG", 0), (0.8, "AUTO", 0)],
+    )
+    assert seq.triggered_at == 0.7 and seq.restarted
