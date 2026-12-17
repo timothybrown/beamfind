@@ -205,3 +205,41 @@ async def test_rearm_evidence_on_completion_poll(bench, state):
         await r.call(refusal="panel")
         assert WAVE not in r.sent
         r.stopped()
+
+
+@pytest.mark.parametrize("early", [True, False])
+async def test_old_count(bench, early):
+    from scope.test_stopped_single import tool
+
+    async with bench(stale_s=0.3 if early else 1.4) as r:
+        await tool(r, "scope_configure", run=True)
+        r.clock.sleep(1.2)
+        assert r.sim.record.complete and r.sim.numacq == 0
+        seen = []
+
+        def watch(cmd):
+            if cmd == TRIGGER and RUN in r.sent:
+                t = r.clock.now - r.events("run")[-1].t
+                seen.append((round(t, 2), r.sim.numacq, r.sim.trigger_state))
+                if not early and 0.39 < t < 0.41:
+                    r.clock.sleep(0.11)
+
+        r.tap.after = watch
+        args = {"channels": ["CH4"]}
+        out = await r.client.call_tool("scope_capture", args)
+        r.observer.check(args, out)
+        assert not out.is_error, seen
+
+
+async def test_ordinary_line_history(bench):
+    async with bench() as r:
+        r.sim.time_scale = 0.1
+
+        def replay(cmd):
+            if cmd == TRIGGER and RUN in r.sent:
+                t = r.clock.now - r.events("run")[-1].t
+                if t < 1.753:
+                    return lambda _: b"TRIG\n" if 0.452 <= t < 0.776 else b"ARMED\n"
+
+        r.tap.rewrite = replay
+        assert (await r.call())["trigger"] == "triggered"

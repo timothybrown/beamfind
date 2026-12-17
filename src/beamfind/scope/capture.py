@@ -17,6 +17,8 @@ if TYPE_CHECKING:
     from beamfind.workers import SequenceContext
 
 POLL_S = 0.1
+STALE_DISPLAY_S = 1.4
+FILL_MARGIN_S = 1.5
 FORCE_S = 0.4
 MAX_SECONDS = 120.0
 NOT_NEW = "can't tell this record is new"
@@ -98,44 +100,60 @@ class CaptureSequence:
     running: bool = True
     count: int = 0
     forced: bool = False
+    possible_trigger: bool = False
     _count_rose: bool = False
     _previous: str | None = None
     _ready_since: float | None = None
 
-    def observe_count(self, count: int) -> None:
+    @property
+    def half_span(self) -> float:
+        # The wait budget includes a margin. Only the physical five divisions
+        # bound when this Single could first trigger (Prog 2-347).
+        return max(0.0, self.pretrigger_s - FILL_MARGIN_S)
+
+    def _current(self, at: float, minimum: float) -> bool:
+        # A change alone can be old (ARMED, TRIG, ARMED on 2026-12-12).
+        # A fresh READY establishes this arm independently. Without one,
+        # allow for the previous display throughout its settling interval.
+        # A sequence with no pre-trigger budget models no settling delay.
+        settling = (
+            0
+            if self.ready_wall is not None
+            else min(STALE_DISPLAY_S, self.pretrigger_s)
+        )
+        return at >= self.started + max(minimum, settling)
+
+    def observe_count(self, count: int, at: float) -> None:
         if count == 0:
             if self._count_rose:
                 self.restarted = True
             self.reset_seen = True
         elif self.reset_seen and (
-            self.fresh
-            or self.ready_wall is not None
-            or not self.running
-            or self.ctx.clock() - self.started >= 0.5
+            not self.running or self._current(at, 2 * self.half_span)
         ):
-            # A pending count from the last run can arrive after an initial
-            # zero, before RUN resets the counter (bench 2026-12-13 13:30Z,
-            # 0, 1 at 0.179 s, 0 at 0.458 s). Require acquisition progress
-            # or the end of the bench's half-second reset interval.
+            # The old count can arrive even after a zero (2026-12-13,
+            # 0, 1 at 0.179 s, 0 at 0.458 s). A running scope needs time
+            # to acquire both halves of its first record.
             self._count_rose = True
         self.count = count
 
     def poll(self) -> None:
         self.ctx.check_cancelled()
         self.running = self.driver.poll_running(self.ctx)
-        count = self.driver.poll_acquisition_counter(self.ctx)
+        # Time each observation at the request. A slow reply later in the
+        # poll cannot turn a provisional count or state into new evidence.
+        count_at = self.ctx.clock()
+        self.observe_count(self.driver.poll_acquisition_counter(self.ctx), count_at)
+        state_at = self.ctx.clock()
         state = self.driver.poll_trigger_state(self.ctx)
         now = self.ctx.clock()
-        self.timeline.append((now, str(int(self.running)), str(count), state))
+        self.timeline.append((now, str(int(self.running)), str(self.count), state))
         if state != "ready":
             self._ready_since = None
         elif self._ready_since is None:
             self._ready_since = now
-        # Count and trigger state belong to the same poll. The first
-        # fresh state can arrive alongside the first positive count.
         if self._previous is not None and self._previous != state:
             self.fresh = True
-        self.observe_count(count)
         if not self.reset_seen:
             return
         self._previous = state
@@ -147,7 +165,7 @@ class CaptureSequence:
             self.restarted = True
         if not self.running or self.restarted:
             return
-        if self.triggered_at is not None:
+        if self.possible_trigger or self.triggered_at is not None:
             # Changing mode can hide a rearm behind the previous TRIG and
             # leave no count yet. Check the setting while the record fills.
             mode = self.ctx.query("trigger.mode").strip(" \t\r\n").upper()
@@ -159,13 +177,22 @@ class CaptureSequence:
                     "couldn't read the trigger mode during the acquisition",
                     unit=self.ctx.unit.name,
                 )
+        self.possible_trigger = (
+            self.fresh
+            and state == "triggered"
+            and state_at >= self.started + self.half_span
+        )
         if (
             self._ready_since is not None
             and self.ready_wall is None
             and (self.fresh or now >= self._ready_since + 2.0 + self.pretrigger_s)
         ):
             self.ready_wall = self.driver.services.wall()
-        if self.fresh and state == "triggered" and self.triggered_at is None:
+        if (
+            self.possible_trigger
+            and self.triggered_at is None
+            and self._current(state_at, self.half_span)
+        ):
             self.triggered_at = now
             self.trigger_wall = self.driver.services.wall()
 
@@ -184,7 +211,11 @@ def wait_ready(
     seq.pretrigger_s = pretrigger_s
     while True:
         seq.poll()
-        triggered = seq.reset_seen and (not seq.running or seq.triggered_at is not None)
+        # An arm cannot promise to catch a transient once it might already
+        # have triggered. This alone does not prove a later panel restart.
+        triggered = seq.reset_seen and (
+            not seq.running or seq.possible_trigger or seq.triggered_at is not None
+        )
         if seq.restarted or triggered or seq.ready_wall is not None or not seq.running:
             break
         if not seq.pause(deadline):
@@ -223,8 +254,9 @@ def settle_count(
     deadline = seq.ctx.clock() + limit_s
     while True:
         seq.ctx.check_cancelled()
+        at = seq.ctx.clock()
         count = seq.driver.poll_acquisition_counter(seq.ctx)
-        seq.observe_count(count)
+        seq.observe_count(count, at)
         if seq.restarted or count > expected:
             return None
         if count == expected:
@@ -244,7 +276,7 @@ class _Plan:
 
     @property
     def pretrigger_s(self) -> float:
-        return self.half_span + 1.5
+        return self.half_span + FILL_MARGIN_S
 
     @property
     def transfer_s(self) -> float:
