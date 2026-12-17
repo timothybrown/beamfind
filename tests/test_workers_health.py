@@ -1649,6 +1649,8 @@ async def test_bench_safe_queued_during_stop_runs_before_the_worker_ends(make_ri
     await safe
     assert await stopping is True
     assert order == ["safe"]
+    # With no commit outstanding, stop() can return before exit and a turn-off can still run (backlog).
+    await wait_until(rig.worker._exited.is_set)
     # Once the worker has stopped, nothing runs, bench_safe's items included.
     with pytest.raises(UnitUnavailable, match="restarting"):
         await rig.safe(lambda ctx: order.append("too late"))
