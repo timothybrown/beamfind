@@ -269,9 +269,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " 0 to 1.5 A, 1.5 A and 5 A (the nameplate), and a timer delay of"
         " 0.01 to 60000 s (p. 2-31), kept as sent."
         " Setpoints are quantized first. Outside these ranges the sim queues -222."
-        " The sim allows no margin above the combined setpoint ratings and"
-        " takes cap writes up to the observed 60.2 V in SERIES or 30.1 V"
-        " in PARALLEL."
+        " The sim assumes CH1 accepts setpoints up to the ratings in the"
+        " programming reference (p. 2-17), 60 V / 1.5 A in SERIES and 30 V / 3 A"
+        " in PARALLEL, and queues 120 above them. It takes cap writes up to"
+        " the observed 60.2 V in SERIES or 30.1 V in PARALLEL."
         " Each channel has its own STEP values. Not yet settled on the bench."
     ),
     (
@@ -371,22 +372,24 @@ SIM_ASSUMPTIONS: list[str] = [
         "Remote combine commands: INSTRUMENT:COMBINE:SERIES, :PARALLEL and :OFF"
         " gave no errors. INSTRUMENT:COMBINE? read Series, Parallel and NONE,"
         " with matching OUTPUT:SERIES? and OUTPUT:PARALLEL? replies. CH3 stayed"
-        " selectable. Its settings and both members' timer settings stayed unchanged."
+        " selectable. Its settings and CH1's timer settings read back unchanged."
+        " CH2 was skipped while paired. Its timer read off with a 0.1 s delay"
+        " before and after each round trip."
         " Settled on the bench (2026-12-17 14:01Z)."
     ),
     (
-        "Combined setpoints: CH1 took VOLTAGE 40 in SERIES (60 V / 1.5 A)"
-        " and CURRENT 2.5 in PARALLEL (30 V / 3 A). CURRENT 1.6 in SERIES,"
-        " VOLTAGE 50 above an active 45 V SERIES cap and VOLTAGE 31 in"
-        " PARALLEL left the setpoints unchanged"
+        "Combined setpoints: CH1 took VOLTAGE 40 in SERIES and CURRENT 2.5 in"
+        " PARALLEL. CURRENT 1.6 in SERIES, VOLTAGE 50 above an active 45 V"
+        " SERIES cap and VOLTAGE 31 in PARALLEL left CH1's setpoints unchanged"
         ' and each queued 120, "Parameter overflowed".'
         " Settled on the bench (2026-12-17 14:01Z)."
     ),
     (
-        "Cap values across a remote combine: with both caps off, SERIES summed"
-        " them on CH1 (30.1 V each gave 60.2 V, 22.5 V each gave 45 V)."
-        " INSTRUMENT:COMBINE:OFF split the value equally between the members."
-        " Entering and leaving PARALLEL kept both values at 22.5 V."
+        "Cap values across a remote combine: starting with both caps off at"
+        " 30.1 V each, CH1 read 60.2 V in SERIES and both read 30.1 V after"
+        " :OFF. Leaving SERIES with CH1 at 45 V gave 22.5 V on each member."
+        " CH1 read 22.5 V in PARALLEL and both read 22.5 V after :OFF."
+        " Entering SERIES again gave 45 V on CH1."
         " Settled on the bench (2026-12-17 14:01Z)."
     ),
     (
@@ -399,7 +402,8 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Remote combine assumptions: every combine switches both member caps"
         " off and enables CH2, so a driver cannot count on protection or on"
-        " CH2 staying off with the master on. On entry CH1 takes the sum of"
+        " CH2 staying off with the master on. The sim keeps CH2's timer"
+        " settings and cap value unchanged while paired. On entry CH1 takes the sum of"
         " the voltages in SERIES or currents in PARALLEL and the larger of the"
         " other settings. On :OFF each member takes both CH1 settings, up to"
         " 30 V / 1.5 A. These guesses expose missed readbacks by leaving higher"
