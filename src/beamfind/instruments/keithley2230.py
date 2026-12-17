@@ -1337,11 +1337,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """A sent query still in flight never reached observe_reply. A
         deadline before the send leaves no command in flight."""
         entry, self._direct_query = self._direct_query, None
-        if (
-            entry in ("voltage.limit", "voltage.limit.state")
-            and ctx._in_flight is not None
-            and self._selected is not None
-        ):
+        if entry in ("voltage.limit", "voltage.limit.state") and ctx._in_flight:
+            self._unread_direct_cap(ctx)
+
+    def _unread_direct_cap(self, ctx: SequenceContext) -> None:
+        # Reads can proceed without a proven selection. In that case
+        # the lost reply could have contradicted any channel's proof.
+        if self._selected is None or self._local_sign is ctx:
+            for name in self.layout.channels:
+                self._cap_value(ctx, name, None)
+        else:
             self._cap_value(ctx, self._selected, None)
 
     def _direct_reading(self, ctx: SequenceContext, entry: str, reply: str) -> None:
@@ -1355,6 +1360,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return
         name = self._selected
         if name is None or self._local_sign is ctx:
+            if (entry == "voltage.limit" and _number(reply) is None) or (
+                entry == "voltage.limit.state" and _bit(reply) is None
+            ):
+                self._unread_direct_cap(ctx)
             return
         seen = self._readings[name]
         if entry == "voltage.limit":

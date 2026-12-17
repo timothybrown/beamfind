@@ -483,3 +483,37 @@ async def test_failed_direct_cap_read(
             " or output_on. The target for CH1 is 3 V"
         ) in lines
         assert not any("it is installed at" in n for n in lines)
+
+
+@pytest.mark.parametrize("selection_known", [True, False])
+@pytest.mark.parametrize("command", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
+@pytest.mark.parametrize("fault", ["malformed", "overlong"])
+async def test_failed_cap_read_with_uncertain_selection(
+    bench, session, monkeypatch, selection_known, command, fault
+):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+        sim.panel_select("CH1")
+        sim.panel_set_vlimit("CH1", 6, False)
+        if not selection_known:
+            sim.garble_next("INSTRUMENT:SELECT?")
+        if fault == "malformed":
+            sim.garble_next(command)
+        else:
+            transfer = sim.next_transfer
+
+            def overlong(size):
+                reply = transfer(size)
+                return (b"x" * size, True) if sim.received[-1] == command else reply
+
+            monkeypatch.setattr(sim, "next_transfer", overlong)
+        result = await client.call_tool(
+            "command_query", {"unit": "supply", "command": command}
+        )
+        if fault == "overlong":
+            assert result.is_error and "over its 256-byte cap" in text(result)
+        else:
+            assert result.structured_content["reply"].strip() == "?#!"
+        lines = await supply_notices(client)
+        assert (line in lines, targets(lines)) == (False, ["3 V"])
+        assert targets(lines, "CH2") == ([] if selection_known else ["30 V"])
