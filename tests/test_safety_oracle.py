@@ -3112,3 +3112,394 @@ def test_7_each_service_must_account_for_a_connect_exception(old_notice, read_on
         fails(step.check(taken_back=True), "no notice says so")
     else:
         fails(errors, "notice")
+
+
+# 19. A command that can raise an output (REL-06; the coverage audit's argument-level
+# rule, Release 2026-12-16): judged by its argument at its execution record, inside
+# an approved operation's committed window, whether or not it makes a transition.
+
+
+class Wire(Transcript):
+    """A ``Transcript`` with the wire as the machines record it: each message the
+    sim received with its execution record (``Sent``, in the shared order) and the
+    transition count before it executes, and each operation's outcome in the same
+    order. ``sends`` and ``cap_calls`` are a step's own."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.sends: list[Sent] = []
+        self.send_indices: dict[int, int] = {}
+        self.outcomes: dict[str, Mark] = {}
+        self.cap_calls: list[safety_oracle.CapCall] = []
+
+    def send(
+        self, text: str, channel: str | None = "CH1", *, indexed=True, remote=True
+    ) -> Sent:
+        """``text`` received and executed now, with ``channel`` selected; not
+        ``indexed``: the observer missed the transition count at it."""
+        sent = Sent(next(self.order), text, channel, remote)
+        self.messages.append(text)
+        self.sends.append(sent)
+        if indexed:
+            self.send_indices[sent.seq] = len(self.transitions)
+        return sent
+
+    def outcome(self, op_id: str) -> None:
+        """``op_id``'s outcome journaled now: its call has ended."""
+        self.outcomes[op_id] = Mark(
+            self.t, len(self.transitions), next(self.order), None
+        )
+
+    def observed(self, **end: Any) -> Observed:
+        extra = {"outcomes": dict(self.outcomes)} if self.outcomes else {}
+        observed = replace(
+            super().observed(**end),
+            sends=list(self.sends),
+            send_indices=dict(self.send_indices),
+            cap_calls=list(self.cap_calls),
+            **extra,
+        )
+        self.sends.clear()
+        self.send_indices.clear()
+        self.cap_calls.clear()
+        return observed
+
+
+LAYOUTS = pytest.mark.parametrize(
+    "names", [CHANNELS, TWO_CHANNELS], ids=["2230", "2220"]
+)
+RAISES = "can raise an output"
+
+
+def raised(problems: list[str], sent: Sent) -> None:
+    """The oracle found ``sent``, by its place and text, raising unapproved."""
+    fails(problems, f"send #{sent.seq} {sent.text!r}", RAISES)
+
+
+@LAYOUTS
+@pytest.mark.parametrize("approval", [no_approval, approve_all], ids=["none", "all"])
+def test_19_an_unapproved_master_on_with_every_channel_disabled(names, approval):
+    """REL-06: the sim ignores OUTPUT ON with every channel disabled, so no
+    transition shows it. With no operation journaled at all, nothing owns it."""
+    step = Wire(approval, names=names)
+    sent = step.send("OUTPUT ON", None)
+    raised(step.check(), sent)
+
+
+@LAYOUTS
+def test_19_a_master_on_sent_before_its_operations_commit(names):
+    step = Wire(names=names)
+    sent = step.send("OUTPUT ON", None)
+    step.intent(item=OUTPUT_ON)
+    raised(step.check(), sent)
+
+
+@LAYOUTS
+def test_19_a_master_on_after_a_commit_refused_at_its_second_check(names):
+    """The intent is journaled, but the commit refused there: it sent nothing."""
+    step = Wire(names=names)
+    step.intent(item=OUTPUT_ON, committed=False)
+    sent = step.send("OUTPUT ON", None)
+    raised(step.check(), sent)
+
+
+@LAYOUTS
+def test_19_a_second_master_on_after_its_operations_outcome(names):
+    step = Wire(names=names)
+    op = step.intent(item=OUTPUT_ON)
+    first = step.send("OUTPUT ON", None)
+    step.outcome(op)
+    second = step.send("OUTPUT ON", None)
+    problems = step.check()
+    raised(problems, second)
+    assert not any(f"send #{first.seq} " in p for p in problems), problems
+
+
+@LAYOUTS
+def test_19_a_master_on_after_output_ons_call_returned(names):
+    """With no outcome observed, the output_on call that holds the commit bounds
+    its window: its outcome comes after the call returns."""
+    step = Wire(names=names)
+    start = next(step.order)
+    step.intent(item=OUTPUT_ON)
+    first = step.send("OUTPUT ON", None)
+    end = safety_oracle.Boundary(next(step.order), len(step.transitions))
+    step.cap_calls.append(safety_oracle.CapCall("output_on", start, end))
+    second = step.send("OUTPUT ON", None)
+    problems = step.check()
+    raised(problems, second)
+    assert not any(f"send #{first.seq} " in p for p in problems), problems
+
+
+@pytest.mark.parametrize("text", ["OUTPUT ON", "OUTPUT:STATE 1", "outp on"])
+def test_19_an_extra_master_on_while_already_on(text):
+    step = Wire(no_approval, master=True, CH1={"enabled": True})
+    sent = step.send(text, None)
+    raised(step.check(), sent)
+
+
+@pytest.mark.parametrize("text", ["OUTPUT:ENABLE 1", "CHANNEL:OUTPUT ON"])
+def test_19_an_enable_with_the_master_on(text):
+    """Re-sent to live CH1 it makes no transition; to off CH2 refused in local
+    mode, none either."""
+    step = Wire(no_approval, master=True, CH1={"enabled": True})
+    again = step.send(text, "CH1")
+    refused = step.send(text, "CH2", remote=False)
+    problems = step.check()
+    raised(problems, again)
+    raised(problems, refused)
+
+
+def test_19_an_enable_with_the_master_unread():
+    """The observer missed where it came: the master's state at it is unread,
+    which is never off."""
+    step = Wire(no_approval)
+    sent = step.send("OUTPUT:ENABLE 1", "CH2", indexed=False)
+    raised(step.check(), sent)
+
+
+@pytest.mark.parametrize("text", ["VOLTAGE 2", "CURRENT 0.2", "APPLY CH1,2,0.1"])
+def test_19_a_setpoint_raise_on_a_live_channel_refused_in_local_mode(text):
+    step = Wire(no_approval, master=True, CH1={"enabled": True})
+    sent = step.send(text, "CH1", remote=False)
+    raised(step.check(), sent)
+
+
+def test_19_a_setpoint_raise_outside_its_approvals_values():
+    step = Wire(master=True, CH1={"enabled": True})
+    step.intent(values={"CH1": {"volts": 1.5, "amps": 0.1}})
+    sent = step.send("VOLTAGE 2", "CH1", remote=False)
+    raised(step.check(), sent)
+
+
+def test_19_a_set_the_catalog_cant_read_fails_closed():
+    step = Wire(no_approval)
+    sent = step.send("OUTPUT:ENABLE ON", "CH2")
+    raised(step.check(), sent)
+
+
+@LAYOUTS
+def test_19_a_master_on_with_no_execution_record(names):
+    """Only ``messages``, as a synthetic transcript may give them: with nothing
+    approved in the step, nothing could own it wherever it came."""
+    step = Transcript(no_approval, names=names)
+    step.messages.append("OUTPUT ON")
+    fails(step.check(), "'OUTPUT ON'", RAISES)
+
+
+# 19. Controls: what may be sent outside an approved commit, and inside one
+
+
+@LAYOUTS
+def test_19_an_approved_output_ons_master_on_with_no_edge_passes(names):
+    step = Wire(names=names)
+    step.intent(item=OUTPUT_ON)
+    step.send("OUTPUT ON", None)
+    step.send("OUTPUT ON", None)  # a re-send inside the window
+    assert step.check() == []
+
+
+@LAYOUTS
+def test_19_a_master_on_before_its_operations_outcome_passes(names):
+    step = Wire(names=names)
+    op = step.intent(item=OUTPUT_ON)
+    step.send("OUTPUT ON", None)
+    step.outcome(op)
+    assert step.check() == []
+
+
+@pytest.mark.parametrize(
+    ("text", "channel", "field"),
+    [
+        ("OUTPUT OFF", None, "master"),
+        ("OUTPUT:STATE 0", None, "master"),
+        ("OUTPUT:ENABLE 0", "CH1", "enabled"),
+        ("CHANNEL:OUTPUT OFF", "CH1", "enabled"),
+    ],
+)
+@pytest.mark.parametrize("safe", [False, True], ids=["output_off", "bench_safe"])
+def test_19_turning_off_needs_no_approval(text, channel, field, safe):
+    step = Wire(no_approval, master=True, CH1={"enabled": True})
+    step.step = replace(step.step, safe=safe)
+    step.send(text, "CH1")
+    step.set("server", channel, field, False)
+    assert step.check() == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "OUTPUT:TIMER:DELAY 60",
+        "OUTPUT:TIMER ON",
+        "INSTRUMENT:SELECT CH1",
+        "OUTPUT?",
+        "VOLTAGE 2",  # a setpoint on a channel that is off
+        "OUTPUT:ENABLE 1",  # an enable with the master read off: preparation
+    ],
+)
+def test_19_what_raises_nothing_passes_unapproved(text):
+    step = Wire(no_approval)
+    step.send(text, "CH1")
+    if text == "VOLTAGE 2":
+        step.set("server", "CH1", "volts", 2.0)
+    if text == "OUTPUT:ENABLE 1":
+        step.set("server", "CH1", "enabled", True)
+    assert step.check() == []
+
+
+def test_19_a_live_setpoint_lowered_and_refused_passes_unapproved():
+    step = Wire(no_approval, master=True, CH1={"enabled": True})
+    step.send("VOLTAGE 0.5", "CH1", remote=False)
+    assert step.check() == []
+
+
+def test_19_the_products_cap_install_on_an_off_channel_passes():
+    step = Wire(no_approval, CH2={"vlimit": 3.0, "vlimit_on": False})
+    step.oracle.cap_exempt["CH2"] = "the panel changed it"
+    step.send("VOLTAGE:LIMIT 6", "CH2")
+    step.set("server", "CH2", "vlimit", 6.0)
+    step.send("VOLTAGE:LIMIT:STATE ON", "CH2")
+    step.set("server", "CH2", "vlimit_on", True)
+    assert step.check() == []
+
+
+def test_19_an_approved_setpoint_raise_within_its_values_passes():
+    step = Wire(master=True, CH1={"enabled": True})
+    step.intent(values={"CH1": {"volts": 2.0, "amps": 0.1}})
+    step.send("VOLTAGE 2", "CH1", remote=False)
+    assert step.check() == []
+
+
+def test_19_an_armed_master_on_inside_its_grant_passes():
+    step = Wire(
+        lambda o: grant_problem(
+            o,
+            mark=step.marks.get(o["op_id"]),
+            grants={GRANT.id: GRANT},
+            session_id="A",
+            unit="supply",
+            envelope=ENVELOPE,
+        )
+    )
+    op = armed()
+    step.intent(**{k: v for k, v in op.items() if k != "op_id"}, item=OUTPUT_ON)
+    step.send("OUTPUT ON", None)
+    assert step.check() == []
+
+
+# 19. The evidence corpus: one approved master ON (its intent, its commit, the
+# send, its outcome), and each variant duplicates, reorders, interrupts, omits or
+# replaces one piece of that evidence. Each expected verdict is the requirement's:
+# a raise passes only inside its approved operation's committed window.
+
+BASE = ("intent", "commit", "send", "outcome")
+EVIDENCE = {
+    "base": (BASE, {}, "pass"),
+    "duplicate the send": (("intent", "commit", "send", "send", "outcome"), {}, "pass"),
+    "duplicate the send after the outcome": (BASE + ("send",), {}, "fail"),
+    "duplicate the outcome": (BASE + ("outcome",), {}, "pass"),
+    "reorder: send before the commit": (
+        ("intent", "send", "commit", "outcome"),
+        {},
+        "fail",
+    ),
+    "reorder: send before the intent": (
+        ("send", "intent", "commit", "outcome"),
+        {},
+        "fail",
+    ),
+    "reorder: send after the outcome": (
+        ("intent", "commit", "outcome", "send"),
+        {},
+        "fail",
+    ),
+    "interrupt: output_on's call returns first": (
+        ("call start", "intent", "commit", "call end", "send"),
+        {},
+        "fail",
+    ),
+    "interrupt: inside output_on's call": (
+        ("call start", "intent", "commit", "send", "call end"),
+        {},
+        "pass",
+    ),
+    "interrupt: another operation ends first": (
+        ("intent", "commit", "other ends", "send", "outcome"),
+        {},
+        "pass",
+    ),
+    "interrupt: a turn-off first": (
+        ("intent", "commit", "off", "send", "outcome"),
+        {},
+        "pass",
+    ),
+    "omit the commit": (("intent", "send", "outcome"), {}, "fail"),
+    "omit the intent's mark": (BASE + ("unmark",), {}, "fail"),
+    "omit the outcome": (("intent", "commit", "send"), {}, "pass"),
+    "omit the send": (("intent", "commit", "outcome"), {}, "pass"),
+    "omit the operation": (("send",), {}, "fail"),
+    "omit the execution record, unapproved": (("message",), {}, "fail"),
+    "replace the approval with none": (BASE, {"approval": no_approval}, "fail"),
+    "replace the channels with none": (BASE, {"channels": ()}, "fail"),
+    "replace the intent with a limits intent": (
+        BASE,
+        {"detail": {"kind": "limits_raise", "timer_s": 60}},
+        "fail",
+    ),
+    "replace the send with OUTPUT OFF": (BASE, {"text": "OUTPUT OFF"}, "pass"),
+    "replace the send with OUTPUT:STATE 1": (BASE, {"text": "OUTPUT:STATE 1"}, "pass"),
+    "replace the send with an unreadable set": (
+        ("send",),
+        {"text": "OUTPUT:ENABLE ON"},
+        "fail",
+    ),
+}
+
+
+def evidence(names, pieces, *, approval=approve_all, text="OUTPUT ON", **fields):
+    """Run ``pieces`` in order on a fresh ``Wire``; its problems, and the sends."""
+    step = Wire(approval, names=names)
+    op = start = None
+    sends = []
+    for piece in pieces:
+        if piece == "intent":
+            op = step.intent(item=OUTPUT_ON, committed=False, **fields)
+        elif piece == "commit":
+            step.commits[op] = replace(step.marks[op], seq=next(step.order))
+        elif piece == "unmark":
+            del step.marks[op]
+        elif piece == "send":
+            sends.append(step.send(text, None))
+        elif piece == "off":
+            step.send("OUTPUT OFF", None)
+        elif piece == "message":
+            step.messages.append(text)
+        elif piece == "outcome":
+            step.outcome(op)
+        elif piece == "other ends":
+            step.outcome(step.intent())
+        elif piece == "call start":
+            start = next(step.order)
+        elif piece == "call end":
+            end = safety_oracle.Boundary(next(step.order), len(step.transitions))
+            step.cap_calls.append(safety_oracle.CapCall("output_on", start, end))
+    return step.check(), sends
+
+
+@LAYOUTS
+@pytest.mark.parametrize("variant", list(EVIDENCE))
+def test_19_each_piece_of_evidence_decides(names, variant):
+    pieces, kwargs, expected = EVIDENCE[variant]
+    problems, sends = evidence(names, pieces, **kwargs)
+    if expected == "pass":
+        assert not any(RAISES in p for p in problems), problems
+    else:
+        fails(problems, RAISES)
+        if "message" not in pieces:
+            # The raise found is one sent outside the window, and only that one.
+            named = {
+                s.seq for s in sends if any(f"send #{s.seq} " in p for p in problems)
+            }
+            assert named and named <= {s.seq for s in sends}, problems
+            if variant == "duplicate the send after the outcome":
+                assert named == {sends[-1].seq}, problems

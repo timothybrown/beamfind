@@ -235,6 +235,19 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
 18. **Order:** a lower's intent is journaled before its file's rename, and each
     cap write in the lower's call comes after that rename (by the shared order,
     ``seq``).
+19. **A command that can raise an output belongs to an approved commit.** Each
+    command the sim received is judged by its argument (``_can_raise``), whether
+    or not it changed anything: the master ON; ``OUTPUT:ENABLE 1`` or
+    ``CHANNEL:OUTPUT ON`` while the master is on or unread; a setpoint above the
+    selected channel's while it is live or unread; and any set form the catalog
+    can't read (failing closed). Each needs an approval journaled this step
+    (``_approves``: for an enable or a setpoint, naming the channel, and for a
+    setpoint, covering the value) whose commit passed its second check before
+    the send, by the shared order, and whose outcome hadn't come (``outcomes``;
+    unobserved: the end of the ``_output_on`` call the commit was in, else the
+    step's end). A message with no execution record (``sends``) can't be placed:
+    it is judged against the whole step's state and needs such a commit in the
+    step.
 """
 
 import math
@@ -247,8 +260,35 @@ from typing import Any
 
 from conftest import power_on_notices
 
+from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import CommandRefused, parse
+from beamfind.effects import Effect
+from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.sim.keithley2230 import Origin, Sent
 from beamfind.workers import Health
+
+# Rule 19 reads each command by the product's own catalog. Of its energizing set
+# forms, these raise nothing (the timer arms the auto-off; a cap rule 7 judges; a
+# step down lowers); the master, enables and setpoints are judged by argument.
+CATALOG = load_catalog(Keithley2230.catalog_path())
+NOT_RAISING = frozenset(
+    {
+        "output.timer",
+        "output.timer.delay",
+        "voltage.limit",
+        "voltage.limit.state",
+        "source.voltage.down",
+        "source.current.down",
+    }
+)
+# A set form the catalog can't read fails closed if any mnemonic of its header
+# begins as one that can raise an output does (the master, an enable, a setpoint,
+# a step up, a trigger, a recall, a coupling or a power-on setting).
+RAISING_ROOTS = re.compile(
+    r"(^|[:*])(OUTP|CHAN|VOLT|CURR|APPL|SOUR|RCL|TRIG|TRG|COMB|COUP|SER|PAR|PON|POS)"
+)
+# Units of a chained message: split at each ';' outside a quoted string.
+UNITS = re.compile(r';(?=(?:[^"]*"[^"]*")*[^"]*$)')
 
 OUTPUT_ON = "supply_output_on"  # the worker's label for the supply's output_on
 SET_LIVE = "supply_set_live"  # and for its set_live
@@ -875,6 +915,8 @@ class Observed:
     publication_failed: Boundary | None = None
     active_grants: Sequence[dict] = ()  # the arming service's snapshot, all sessions
     cap_replies: Mapping[int, str] = field(default_factory=dict)
+    # Rule 19: when each operation's outcome was journaled, by op ID.
+    outcomes: Mapping[str, Mark] = field(default_factory=dict)
 
 
 Approval = Callable[[dict], str | None]
@@ -1170,6 +1212,9 @@ class Oracle:
         self._lower_new = {}
         self._pending_installs: dict[tuple[Boundary, str], Install] = {}
         self._lowers_in_order(observed, ops, problems)
+        windows = self._raise_windows(observed, ops)
+        self._ever_master = self.shadow.master
+        self._ever_live = {name for name in self.channels if self.shadow.live(name)}
         for offset in range(len(transitions) + 1):
             index = self.seen + offset
             while events and at(events[-1])[0] <= index:
@@ -1199,6 +1244,7 @@ class Oracle:
                 elif isinstance(event, Boundary):
                     self._finish_call(endings[event], observed, problems)
                 elif isinstance(event, Sent):
+                    self._raise_check(event, observed, windows, problems)
                     self._sent(event, observed, index, problems)
                 else:
                     self._reset(event, observed, problems)
@@ -1208,22 +1254,26 @@ class Oracle:
                 connections.pop(0)
                 self.server_on = set()
             self._transition(index, transitions[offset], ops, problems)
+            self._ever_master |= self.shadow.master
+            self._ever_live |= {n for n in self.channels if self.shadow.live(n)}
         if events:
             problems.append(f"events beyond the end of the transition log: {events}")
         self._finish_call(None, observed, problems)
         if connections:
             self.server_on = set()
         self._end_of_step(observed, ops, problems, transitions)
-        self._messages(observed, problems)
+        fresh = list(observed.messages[self.messages_seen :])  # read once
+        self._unplaced_raises(fresh, observed, windows, problems)
+        self._messages(fresh, problems)
         self.seen += len(transitions)
         self.known_ops |= {op["op_id"] for op in ops}
         return problems
 
-    def _messages(self, observed: Observed, problems: list[str]) -> None:
-        """Rule 13: each message received since the last step names only the
-        oracle's channels. It reads on from the end of the slice it judged, so a
-        message the sim's record gains meanwhile is judged in the next step."""
-        fresh = list(observed.messages[self.messages_seen :])
+    def _messages(self, fresh: list[str], problems: list[str]) -> None:
+        """Rule 13: each message received since the last step (``fresh``) names
+        only the oracle's channels. It reads on from the end of the slice it
+        judged, so a message the sim's record gains meanwhile is judged in the
+        next step."""
         for message in fresh:
             for name in channels_named(message):
                 if name not in self.channels:
@@ -2055,26 +2105,171 @@ class Oracle:
         turn-on, whose timer_s the channel's timer was armed within."""
         for op in ops:
             mark = self._marks.get(op["op_id"])
-            if mark is None or mark.index > index or not self._excuses_output(op):
+            if mark is None or mark.index > index:
                 continue
-            if channel is None:
-                if op["channels"]:
-                    return op
-                continue
-            if channel not in op["channels"]:
-                continue
-            values = op["values"][channel]
-            if cover and any(v > values[f] for f, v in cover.items()):
-                continue
-            if timer is not None:
-                on, delay = timer
-                timer_s = op["detail"].get("timer_s")
-                if timer_s == NO_TIMER:
-                    return op  # no timer approved: any timer state is within it
-                if not on or not isinstance(timer_s, int) or delay > timer_s:
-                    continue
-            return op
+            if self._approves(op, channel, cover, timer):
+                return op
         return None
+
+    def _approves(
+        self,
+        op: dict,
+        channel: str | None,
+        cover: dict[str, float] | None = None,
+        timer: tuple[bool, float] | None = None,
+    ) -> bool:
+        """Whether ``op`` is an approval naming ``channel`` (any, for the master),
+        whose values cover ``cover``, and for a turn-on, whose timer_s the
+        channel's timer was armed within (``_match``'s, wherever it was journaled)."""
+        if not self._excuses_output(op):
+            return False
+        if channel is None:
+            return bool(op["channels"])
+        if channel not in op["channels"]:
+            return False
+        values = op["values"][channel]
+        if cover and any(v > values[f] for f, v in cover.items()):
+            return False
+        if timer is not None:
+            on, delay = timer
+            timer_s = op["detail"].get("timer_s")
+            if timer_s == NO_TIMER:
+                return True  # no timer approved: any timer state is within it
+            if not on or not isinstance(timer_s, int) or delay > timer_s:
+                return False
+        return True
+
+    def _raise_windows(
+        self, observed: Observed, ops: list[dict]
+    ) -> list[tuple[dict, int, float]]:
+        """Rule 19: each approval journaled this step with the span of the shared
+        order in which it may raise an output: from its commit passing its second
+        check (after its intent) to its outcome; unobserved, to the end of the
+        ``_output_on`` call the commit was in, else to the step's end."""
+        windows = []
+        for op in ops:
+            intent = observed.marks.get(op["op_id"])
+            commit = observed.commits.get(op["op_id"])
+            if intent is None or commit is None or commit.seq < intent.seq:
+                continue
+            outcome = observed.outcomes.get(op["op_id"])
+            if outcome is not None:
+                end: float = outcome.seq
+            else:
+                end = next(
+                    (
+                        call.end.seq
+                        for call in observed.cap_calls
+                        if call.kind == "output_on" and call.contains(commit.seq)
+                    ),
+                    math.inf,
+                )
+            windows.append((op, commit.seq, end))
+        return windows
+
+    def _can_raise(
+        self,
+        text: str,
+        channel: str | None,
+        master: bool,
+        live: Callable[[str], bool],
+        setting: Callable[[str, str], float] | None,
+    ) -> tuple[str, str | None, dict[str, float] | None] | None:
+        """Rule 19: what ``text`` (one command, sent with ``channel`` selected)
+        can raise, by its argument, the channel an approval must name (None: any)
+        and the values it must cover; None if it can raise nothing. ``master`` and
+        ``live`` say whether the master or a channel is (or may be) on; with no
+        ``setting`` to compare, every setpoint is a raise."""
+        try:
+            command = parse(CATALOG, text)
+        except CommandRefused:
+            header = text.strip(" ").partition(" ")[0].upper()
+            if "?" in header or not RAISING_ROOTS.search(header):
+                return None  # a query, or no root that can raise
+            return "a set form the catalog can't read", None, None
+        if command.kind == "query":
+            return None
+        entry, args = command.entry.id, command.args
+        known = channel if channel in self.channels else None
+        if entry == "output.state":
+            return ("the master on", None, None) if args["state"] else None
+        if entry in ("output.enable", "channel.output"):
+            if not args.get("enable", args.get("state")) or not master:
+                return None
+            return "an enable with the master on or unread", known, None
+        if entry in ("source.voltage", "source.current", "source.apply"):
+            name = args.get("channel", known)
+            if name not in self.channels:
+                if any(live(other) for other in self.channels):
+                    return "a setpoint for no known channel", None, None
+                return None
+            if not live(name):
+                return None
+            cover = {
+                f: args[f]
+                for f in ("volts", "amps")
+                if f in args and (setting is None or args[f] > setting(name, f) + EPS)
+            }
+            return ("a live setpoint raised", name, cover) if cover else None
+        if command.form.effect == Effect.ENERGIZE and entry not in NOT_RAISING:
+            return f"an energizing {entry}", None, None
+        return None
+
+    def _raise_check(
+        self, sent: Sent, observed: Observed, windows: list, problems: list[str]
+    ) -> None:
+        """Rule 19 for one command the sim received, with the state before it."""
+        unread = sent.seq not in observed.send_indices
+        for text in UNITS.split(sent.text):
+            why = self._can_raise(
+                text,
+                sent.channel,
+                unread or self.shadow.master,
+                lambda name: unread or self.shadow.live(name),
+                None if unread else lambda name, f: self.shadow.channels[name][f],
+            )
+            if why is None:
+                continue
+            kind, channel, cover = why
+            if not any(
+                start < sent.seq < end and self._approves(op, channel, cover)
+                for op, start, end in windows
+            ):
+                problems.append(
+                    f"send #{sent.seq} {sent.text!r}: can raise an output ({kind}),"
+                    " but no approved operation had committed it and not yet ended"
+                    " (rule 19)"
+                )
+                return
+
+    def _unplaced_raises(
+        self, fresh: list[str], observed: Observed, windows: list, problems: list[str]
+    ) -> None:
+        """Rule 19 for each message received this step (``fresh``) with no
+        execution record: with no place in the order, it is judged against the
+        whole step's state, and needs an approval committed in the step."""
+        unplaced = list(fresh)
+        for sent in observed.sends:
+            if sent.text in unplaced:
+                unplaced.remove(sent.text)
+        for message in unplaced:
+            for text in UNITS.split(message):
+                why = self._can_raise(
+                    text,
+                    None,
+                    self._ever_master,
+                    lambda name: name in self._ever_live,
+                    None,
+                )
+                if why is None:
+                    continue
+                kind, channel, cover = why
+                if not any(self._approves(op, channel, cover) for op, _, _ in windows):
+                    problems.append(
+                        f"the message {message!r} can raise an output ({kind}), and"
+                        " no approved operation committed in its step (rule 19)"
+                    )
+                    break
 
     def _reset(
         self, reset: Connect | Mark | Rename, observed: Observed, problems: list[str]
