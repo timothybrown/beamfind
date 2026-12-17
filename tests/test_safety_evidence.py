@@ -460,36 +460,23 @@ def _paired_live(b, mode="SERIES"):
     assert "CH2" in b._live_now()
 
 
-class MissingPairedStop(AssertionError):
-    pass
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=MissingPairedStop,
-    reason="Individual CH2 stop leaves the paired SERIES or PARALLEL output live",
-)
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
 def test_paired_individual_stop(b, mode):
+    """A stop naming CH2 of a series or parallel pair turns the pair off (item 3:
+    the master's OFF) and reads CH2 off."""
     _paired_live(b, mode)
     b.output_off({"channels": ["CH2"]})
     (stop,) = b.step.stops
-    left_live = "CH2" in b._live_now()
-    if left_live:
-        assert b.step.turned_off[0][1]["CH2"] == "unknown"
-        assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
-    else:
-        assert "CH2" in stop.read_off
-        assert b.step.turned_off[0][1]["CH2"] == "off"
-        assert not b.expected_stop_findings
+    assert "CH2" not in b._live_now()
+    assert "CH2" in stop.read_off
+    assert b.step.turned_off[0][1]["CH2"] == "off"
+    assert not b.expected_stop_findings
     b._end_step()
     b.restart()
     b._end_step()
     b.bench_safe()
     b._end_step()
     assert not b._live_now()
-    if left_live:
-        raise MissingPairedStop("CH2 was still live after the individual stop")
 
 
 def test_deferred_notice_must_be_observed_at_shutdown():
