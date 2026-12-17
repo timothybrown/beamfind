@@ -3158,6 +3158,119 @@ async def test_paired_ch3_only_leaves_the_pair_live(make_rig, mode):
     assert not any("whole unit" in note for note in report.notes)
 
 
+def assert_mode_safe_readback(sent):
+    assert [m for m in sent if m.startswith("MEASURE:VOLTAGE?")] == [
+        "MEASURE:VOLTAGE? ALL"
+    ]
+    assert "MEASURE:CURRENT? CH2" not in sent
+
+
+@layouts
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize("names", ["2", "1", "12", "23"])
+async def test_bad_mode(make_rig, unit_config, layout, mode, names):
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, *layout.channels)
+    rig.sim.panel_combine(mode)
+    assert rig.sim.live() == set(layout.channels)
+    rig.sim.garble_next("INSTRUMENT:COMBINE?")
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {"channels": ["CH" + n for n in names]})
+    sent = rig.sent_since(mark)
+    assert sent.index("INSTRUMENT:COMBINE?") < sent.index("OUTPUT OFF")
+    assert sent.count("OUTPUT OFF") == 1
+    assert "CHANNEL:OUTPUT OFF" not in sent and "OUTPUT:ENABLE 0" not in sent
+    assert not rig.sim.live() and all(c.enabled for c in rig.sim.channels.values())
+    assert_mode_safe_readback(sent)
+    assert report.outputs == dict.fromkeys(layout.channels, "off")
+    assert rig.state.off_verified and not rig.sim.clear_log
+    assert any(
+        "couldn't read" in note
+        and "mode" in note
+        and "turned off the whole unit" in note
+        for note in report.notes
+    ), report.notes
+
+
+@layouts
+@pytest.mark.parametrize("stop", ["output_off", "bench_safe"])
+async def test_empty_mode_whole_unit(make_rig, unit_config, layout, monkeypatch, stop):
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, *layout.channels)
+    rig.sim.panel_combine("SERIES")
+    monkeypatch.setattr(rig.sim, "_combine", lambda call: "")
+    mark = len(rig.sim.received)
+    report = await (bench_safe_item(rig) if stop == "bench_safe" else rig.call(stop))
+    sent = rig.sent_since(mark)
+    assert_mode_safe_readback(sent)
+    assert sent.count("OUTPUT OFF") == 1 and not rig.sim.clear_log
+    assert not rig.sim.live() and rig.state.off_verified
+    assert report.outputs == dict.fromkeys(layout.channels, "off")
+
+
+@pytest.mark.parametrize("mode", ["NONE", "TRACK"])
+async def test_empty_mode_named_stop(make_rig, monkeypatch, mode):
+    # A successful CH2 selection does not substitute for the missing mode.
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH1", "CH2", "CH3")
+    rig.sim.panel_combine(mode)
+    monkeypatch.setattr(rig.sim, "_combine", lambda call: "")
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {"channels": ["CH2"]})
+    sent = rig.sent_since(mark)
+    assert "OUTPUT OFF" in sent and not rig.sim.live()
+    assert_mode_safe_readback(sent)
+    assert report.outputs == ALL_OFF
+    assert any(
+        "couldn't read" in note and "whole unit" in note for note in report.notes
+    )
+
+
+@pytest.mark.parametrize("fault", ["master", "CH2"])
+async def test_bad_mode_needs_master_and_own_voltage(make_rig, monkeypatch, fault):
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH2", "CH3")  # CH1 disabled even before the stop
+    rig.sim.garble_next("INSTRUMENT:COMBINE?")
+    if fault == "master":
+        rig.sim.garble_next("OUTPUT?")
+        expected = dict.fromkeys(ALL_OFF, "unknown")
+    else:
+        reading = rig.sim._reading
+
+        def read(call, quantity, paired_measure=False):
+            if quantity == "volts" and call.args == ("ALL",):
+                return "0,?,0"
+            return reading(call, quantity, paired_measure)
+
+        monkeypatch.setattr(rig.sim, "_reading", read)
+        expected = {**ALL_OFF, "CH2": "unknown"}
+    report = await rig.call("output_off", {"channels": ["CH2"]})
+    assert not rig.sim.live()
+    assert report.outputs == expected
+    assert {k: c["live"] for k, c in rig.state.snapshot["channels"].items()} == expected
+    assert not rig.state.off_verified
+    assert not any("turned off the whole unit" in note for note in report.notes)
+
+
+async def test_bad_mode_ch3_only_with_live_pair(make_rig):
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH1", "CH2", "CH3")
+    rig.sim.panel_combine("PARALLEL")
+    rig.sim.garble_next("INSTRUMENT:COMBINE?")
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {"channels": ["CH3"]})
+    sent = rig.sent_since(mark)
+    assert_mode_safe_readback(sent)
+    assert "OUTPUT OFF" not in sent and rig.sim.live() == {"CH1", "CH2"}
+    assert report.outputs == {"CH1": "on", "CH2": "unknown", "CH3": "off"}
+    assert not any("bench_safe" in note for note in report.notes)
+
+
 @pytest.mark.parametrize("target", ["CH2", "CH3"])
 async def test_stop_keeps_independent_scope(make_rig, target):
     # A confirmed NONE permits CH2 by itself. CH3 is independent even when

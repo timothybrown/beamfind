@@ -3435,8 +3435,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     # Turning off
 
+    def _may_be_paired(self) -> bool:
+        """Only a recognized NONE or TRACK reply rules out a paired output."""
+        return self._combine not in ("NONE", "TRACK")
+
     def _turn_off(self, ctx: SequenceContext, channels: list[str] | None) -> SafeReport:
-        """Turn the master off for a whole-unit or paired stop. Otherwise turn
+        """Turn the master off for a whole-unit or possibly paired stop. Otherwise turn
         both controls off on each named channel. Verify after SETTLE_S.
         Framed as a turn-off (``_turning_off``): a takeover at its remote proof
         doesn't stop it (backlog 4)."""
@@ -3448,12 +3452,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 snap["selected"] = self._found_selection
                 snap["combine"] = self._combine
                 not_turned_off: dict[str, str] = {}
-                paired_stop = (
+                widened = (
                     channels is not None
-                    and self._combine in PAIRED_MODES
+                    and self._may_be_paired()
                     and not COMBINED_CHANNELS.isdisjoint(channels)
                 )
-                if paired_stop:
+                if widened:
                     channels = None
                 self._forget_live(
                     self.layout.channels if channels is None else channels
@@ -3477,17 +3481,20 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         ctx.send("output.enable", {"enable": 0})
                 self.sleep(SETTLE_S)
                 outputs, details = self._off_check(ctx, snap, not_turned_off)
-                if paired_stop:
+                if widened:
+                    reason = (
+                        f"In {self._combine} mode CH1 and CH2 form one output."
+                        " Turning off CH1 alone may leave CH2 on"
+                        if self._combine in PAIRED_MODES
+                        else "Beamfind couldn't read the combine mode. CH1 and CH2"
+                        " may form one output"
+                    )
                     result = (
                         "turned off the whole unit"
                         if ctx.unit.off_verified
                         else "could not verify the whole unit off"
                     )
-                    ctx.note(
-                        f"In {self._combine} mode CH1 and CH2 form one output."
-                        " Turning off CH1 alone may leave CH2 on, so Beamfind"
-                        f" sent OUTPUT OFF and {result}."
-                    )
+                    ctx.note(f"{reason}, so Beamfind sent OUTPUT OFF and {result}.")
                 report = SafeReport(
                     unit=self.unit.name, outputs=outputs, details=details, errors=found
                 )
@@ -3512,13 +3519,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
         A channel whose selection failed, here or when turning it off
         (``not_turned_off``), is judged by the master and its voltage alone (ruling
         R37; the brief's step 4): off if the master reads 0 and it measures below
-        OFF_VOLTS, else unknown. The voltage measurement uses ALL in Series or
-        Parallel (R37, bench 2026-12-11 16:23:51Z), since a standalone CH2 voltage
-        query is unanswered there. CH2's current is unknown in those modes (R71).
+        OFF_VOLTS, else unknown. Whenever Series or Parallel is possible, read
+        voltage with ALL and omit CH2 current. A standalone CH2 voltage query
+        gets no reply in those modes (R37, bench 2026-12-11 16:23:51Z). If the
+        mode is unreadable, require master off for either member of a possible pair.
         A failed selection does not stop the other checks (ruling R36(d))."""
         snap["master"] = master = _bit(ctx.query("output.state"))
         combined_volts = None
-        if self._combine in PAIRED_MODES:
+        mode_unreadable = self._may_be_paired() and self._combine not in PAIRED_MODES
+        if self._may_be_paired():
             combined_volts = _numbers(
                 ctx.query("measure.voltage", {"channel": "ALL"}),
                 len(self.layout.channels),
@@ -3561,6 +3570,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         f"{failed}; not off by the master and its voltage ({reason});"
                         f" {MASTER_OFF}"
                     )
+            elif (
+                verdict == "off"
+                and master is not False
+                and name in COMBINED_CHANNELS
+                and mode_unreadable
+            ):
+                verdict = "unknown"
+                reason = "the combine mode is unreadable and the master didn't read off"
             channel["live"] = outputs[name] = verdict
             if verdict != "on":
                 self._forget_live([name])
@@ -5180,9 +5197,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
     @tool(name="output_off", title="Turn supply outputs off", effect=Effect.CONFIGURE)
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
         """Turn off the named channels, or every channel if no list is given.
-        In series or parallel, naming CH1 or CH2 turns off the whole unit,
-        including CH3 if present. Never asks and jumps the queue. Reports each
-        channel as off, on or unknown, with its readings."""
+        In series, parallel or an unreadable mode, naming CH1 or CH2 turns off
+        the whole unit, including CH3 if present. Never asks and jumps the queue.
+        Reports each channel as off, on or unknown, with its readings."""
         channels = None if args.channels is None else list(args.channels)
         skipped: list[str] = []
         if channels is not None:
