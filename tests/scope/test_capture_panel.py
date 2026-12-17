@@ -97,15 +97,21 @@ async def test_an_unknown_mode_while_ready_quarantines(bench):
 TRIGGERED_THEN_READY = [(0, "ARMED", 0), (0.6, "READY", 0), (0.7, "TRIG", 0)]
 
 
-@pytest.mark.parametrize("average", [False, True])
-def test_ready_after_the_trigger_is_a_restart_only_in_sample(monkeypatch, average):
-    # Average rearms between its acquisitions. Its count tells a restart there.
+@pytest.mark.parametrize(
+    ("average", "t", "restarted"),
+    [(False, 0.9, True), (True, 0.9, True), (True, 1.7, False)],
+)
+def test_ready_after_the_trigger_is_a_restart_unless_an_average_could_have_ended(
+    monkeypatch, average, t, restarted
+):
+    # An Average shows TRIG from its first trigger to its end. Triggered after
+    # 0.6 s, two 1 s records can't end before 1.6 s (recheck-4).
     monkeypatch.setattr(
         timelines, "CaptureSequence", partial(CaptureSequence, average=average)
     )
-    seq = timelines.replay(0.1, False, [*TRIGGERED_THEN_READY, (0.9, "READY", 0)])
+    seq = timelines.replay(0.1, False, [*TRIGGERED_THEN_READY, (t, "READY", 0)])
     assert seq.triggered_at == 0.7
-    assert seq.restarted is not average
+    assert seq.restarted is restarted
 
 
 def test_ready_once_stopped_is_not_a_restart():

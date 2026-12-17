@@ -1,11 +1,15 @@
-"""A capture's waits against ordinary timing: an edge just inside the timeout and
-a running READY carried into the new Single (recheck-4)."""
+"""A capture's waits against ordinary timing: a replacement Average seen in its
+fill, an edge just inside the timeout and a running READY carried into the new
+Single (recheck-4)."""
+
+from functools import partial
 
 import pytest
-from scope import test_capture
-from scope.test_capture import RUN, WAVE
+from scope import test_capture, test_capture_timelines
+from scope.test_capture import RUN, TRIGGER, WAVE
 
-from beamfind.sim.tek_mso2000 import Signal
+from beamfind.scope.capture import CaptureSequence
+from beamfind.sim.tek_mso2000 import LINE, Signal
 
 pytestmark = pytest.mark.anyio
 bench = test_capture.bench
@@ -16,6 +20,46 @@ async def capture(r, timeout, channels=("CH4",), **options):
     out = await r.client.call_tool("scope_capture", args)
     r.observer.check(args, out)
     return out
+
+
+async def test_average_replacement(bench):
+    # Average 4 at 1 s/div, position 0: triggered at 7.1 s, a panel Single at
+    # 8 s before the count rises, READY again at 9.4 s. The first record's
+    # post-trigger fill alone is 10 s, so that READY is the replacement's.
+    async with bench(trigger_position=0, fill_s=1.25) as r:
+        r.average(4)
+        r.sim.delay_mode = False
+        r.sim.time_scale = 1
+        r.sim.trigger_source = "CH1"
+
+        def panel(cmd):
+            if cmd != TRIGGER:
+                return
+            t = r.clock.now - r.events("run")[0].t
+            if t >= 8 and len(r.events("run")) == 1:
+                assert r.sim.trigger_state == "TRIG"
+                r.sim.press_single()
+            r.sim.signals["CH1"] = LINE if 7 <= t < 7.5 or t >= 11 else Signal()
+
+        r.tap.after = panel
+        out = await capture(r, 60, ["CH1"])
+        assert out.is_error and not r.store.list() and WAVE not in r.sent
+        assert "panel restart" in out.content[0].text, out.content[0].text
+
+
+@pytest.mark.parametrize(
+    "scale,stopped,rows,later,expected,ready", test_capture_timelines.HISTORIES
+)
+def test_bench_timeline_in_average(
+    monkeypatch, scale, stopped, rows, later, expected, ready
+):
+    # The bench histories, Average ones among them, still pass when read as an
+    # Average's, with the READY rule that applies there.
+    average = partial(CaptureSequence, average=True)
+    monkeypatch.setattr(test_capture_timelines, "CaptureSequence", average)
+    test_capture_timelines.test_bench_timeline(
+        scale, stopped, rows, later, expected, ready
+    )
 
 
 @pytest.mark.parametrize("timeout", [10, 60])

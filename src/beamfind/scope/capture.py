@@ -131,6 +131,9 @@ class CaptureSequence:
     _count_rose: bool = False
     _previous: str | None = None
     _ready_since: float | None = None
+    # When the last poll that showed no trigger on a current display read the
+    # state, before the trigger was established. The trigger came after it.
+    _untriggered_at: float | None = None
 
     @property
     def earliest(self) -> float:
@@ -146,6 +149,18 @@ class CaptureSequence:
         if self.shortest_record_s is not None:
             return self.shortest_record_s
         return 2 * max(0.0, self.pretrigger_s - FILL_MARGIN_S)
+
+    @property
+    def _average_ends_by(self) -> float:
+        # An Average Single acquires at least twice, so it can't end before
+        # the rest of its first record and the next one's pre-trigger part,
+        # together at least a whole record, have filled after its trigger. The
+        # trigger came after the fill and after the last poll that didn't
+        # show it.
+        after = self.started + self.earliest
+        if self._untriggered_at is not None:
+            after = max(after, self._untriggered_at)
+        return after + self.shortest_record
 
     def _current(self, at: float, minimum: float) -> bool:
         # A change alone can be old (ARMED, TRIG, ARMED on 2026-12-12).
@@ -220,8 +235,15 @@ class CaptureSequence:
             # the previous Single's.
             or (self.running and state == "auto" and self._current(state_at, 0.0))
             # Once a Sample Single has triggered it fills and stops, so READY
-            # again is a rearm.
-            or (self.running and state == "ready" and established and not self.average)
+            # again is a rearm. An Average Single shows TRIG from its first
+            # trigger to its end (bench 2026-12-13), so READY before it could
+            # have ended is another Single's. The reply came by now.
+            or (
+                self.running
+                and state == "ready"
+                and established
+                and (not self.average or now < self._average_ends_by)
+            )
         ):
             self.restarted = True
         if not self.running or self.restarted:
@@ -229,6 +251,12 @@ class CaptureSequence:
         # Neither READY nor TRIG can belong to this Single before the
         # pre-trigger data could have filled (Prog 2-347).
         filled = state_at >= self.started + self.earliest
+        if (
+            state != "triggered"
+            and self.triggered_at is None
+            and self._current(state_at, 0.0)
+        ):
+            self._untriggered_at = state_at
         # Without a visible change, a READY read once the display has settled
         # is still this Single's (bench 2026-12-13), and ARMED after it is a
         # rearm.
