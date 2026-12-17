@@ -1472,8 +1472,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         call's own hand-back (recorded in ``handed_back``). The next output
         reading restores it."""
         stale = []
-        for name, seen in self._readings.items():
+        records = getattr(self, "_readings", None)
+        for name in self.layout.channels:
+            seen = records.get(name) if isinstance(records, dict) else None
             if not isinstance(seen, _CapReadings):
+                stale.append(name)
                 continue
             if handing_back:
                 if seen.handed_back is None:
@@ -2236,6 +2239,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         before (None) has read and written nothing on a channel, so the unit's last
         snapshot stands."""
         if snap is None:
+            if self._turning_off is ctx:
+                # Entry failed before verification could replace old advice.
+                # The stop has already failed on its own terms.
+                try:
+                    self._distrust_output(ctx)
+                except Exception:  # noqa: BLE001 - preserve the stop failure
+                    self._invalidate_notices(ctx)
             return
         snap["observed_at"] = time.time()
         ctx.unit.snapshot = snap

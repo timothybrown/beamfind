@@ -1186,3 +1186,24 @@ async def test_configure_deadline(bench, monkeypatch, field, command, value, sen
         assert not (await client.call_tool(OFF, {})).is_error
         assert warnings(immediate) == advice(NEUTRAL)
         assert warnings(await supply_notices(client)) == advice(OFF_ADVICE)
+
+
+@pytest.mark.parametrize("stop", [OFF, "bench_safe"])
+async def test_failed_stop_entry_retires_off_advice(bench, stop):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        assert OFF_ADVICE in await status(client)
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        for _ in range(2):
+            sim.error_on_next("*CLS", -200, "Execution error")
+        mark = len(sim.received)
+        result = await client.call_tool(stop, {})
+        assert "OUTPUT OFF" not in sim.received[mark:] and sim.live() == {CH}
+        if stop == "bench_safe":
+            assert not result.structured_content["all_off"]
+        else:
+            assert result.is_error
+        lines = await supply_notices(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+        assert [line for line in lines if EXCESS in line] == [NEUTRAL]
