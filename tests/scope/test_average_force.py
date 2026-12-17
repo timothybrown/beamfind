@@ -59,3 +59,92 @@ async def test_force_without_progress_stops_with_deadline_in_reserve(bench):
         assert r.sent.count(FORCE) > 4 and WAVE not in r.sent
         assert r.store.list() == []
         r.stopped()
+
+
+async def test_last_attempt_spacing(bench):
+    async with bench() as r:
+        r.average(4)
+        r.quiet()
+        r.sim.time_scale = 1
+        attempts = []
+
+        def ignore_last(cmd):
+            if cmd == FORCE:
+                attempts.append(r.clock.now)
+                return len(attempts) == 4
+
+        r.tap.drop = ignore_last
+        data = await r.call(**FORCING)
+        assert data["trigger"] == "forced" and len(r.sim.acquisitions) == 4
+        assert attempts[-1] - attempts[-2] >= 10.35 - 1e-6, attempts
+
+
+async def test_last_count_across_poll(bench):
+    from scope.test_capture import RUN, STATE
+
+    async with bench(count_lag_s=0) as r:
+        r.average(16)
+        end_polls = []
+
+        def latency(cmd):
+            if cmd != STATE or RUN not in r.sent:
+                return
+            elapsed = r.clock.now - r.events("run")[0].t
+            if 2.754 < elapsed < 2.756:
+                end_polls.append((r.sim.running, r.sim.numacq))
+                if len(end_polls) == 2:
+                    r.clock.sleep(0.03)
+                    end_polls.append((r.sim.running, r.sim.numacq))
+
+        r.tap.after = latency
+        args = dict(channels=["CH4"], timeout_s=1.25, if_no_trigger="force")
+        out = await r.client.call_tool("scope_capture", args)
+        r.observer.check(args, out)
+        assert end_polls == [(True, 15), (True, 15), (False, 16)]
+        assert r.sim.record.complete and FORCE not in r.sent
+        assert not out.is_error, out.content
+
+
+@pytest.mark.parametrize("offset", [-0.001, 0, 0.001])
+async def test_force_budget_boundary(bench, offset):
+    # Four channels, 125000 two-byte points at 505000 bytes/s each.
+    async with bench() as r:
+        r.average()
+        r.sim.time_scale = 1
+        r.quiet()
+        options = dict(
+            channels=["CH1", "CH2", "CH3", "CH4"],
+            timeout_s=56.50940594059406 + offset,
+            if_no_trigger="force",
+        )
+        if offset > 0:
+            message = await r.call(**options, refusal="120 s limit")
+            r.unchanged()
+            quoted = float(message.split("capture needs ")[1].split()[0])
+            assert quoted > 120
+            assert quoted == pytest.approx(120.001)
+        else:
+            assert (await r.call(**options))["trigger"] == "forced"
+
+
+async def test_slow_retry_keeps_worker_ceiling_and_transfer_reserve(bench):
+    async with bench() as r:
+        r.average(4)
+        r.quiet()
+        r.sim.time_scale = 1
+        attempts = []
+        start = r.clock.now
+
+        def drop_fourth(cmd):
+            if cmd == FORCE:
+                attempts.append(r.clock.now)
+                return len(attempts) == 4
+
+        r.tap.drop = drop_fourth
+        # 60 s waiting plus five attempts leaves less than the transfer
+        # reserve in the two-minute ceiling, even with a complete record.
+        await r.call(timeout_s=60, if_no_trigger="force", refusal="time left to fetch")
+        assert len(attempts) == 5 and attempts[-1] - attempts[-2] >= 10.35 - 1e-6
+        assert r.clock.now - start <= 120
+        assert r.sim.record.complete and WAVE not in r.sent
+        r.stopped()

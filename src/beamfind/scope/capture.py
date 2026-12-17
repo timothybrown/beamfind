@@ -270,6 +270,7 @@ class _Plan:
     timeout_s: float
     force: bool
     half_span: float
+    ceiling: float
 
     @property
     def pretrigger_s(self) -> float:
@@ -300,8 +301,12 @@ class _Plan:
             + extra
         )
         if seconds > MAX_SECONDS:
+            # Keep enough precision to show why a near-limit call was refused.
+            duration = (
+                f"{seconds:.2f}" if round(seconds, 2) > MAX_SECONDS else str(seconds)
+            )
             raise ToolError(
-                f"capture needs {seconds:.2f} s, over the 120 s limit "
+                f"capture needs {duration} s, over the 120 s limit "
                 f"({self.points} points × {self.width} bytes × {channels} channels, "
                 f"5 s preparation + {self.timeout_s:g} s timeout + {self.pretrigger_s:g} s "
                 f"pre-trigger + {self.half_span:g} s fill + 3 × {transfer:.3f} s transfer "
@@ -348,6 +353,7 @@ def _preflight(
         10 if args.timeout_s is None else args.timeout_s,
         args.if_no_trigger == "force",
         5 * scale,
+        ctx.deadline,
     )
     store.check_space((points * plan.width + 64 * 1024) * len(args.channels))
     plan.budget(ctx, len(args.channels))
@@ -376,7 +382,9 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
     # NUMACq can lag by more than one fast force interval. Pace this many
     # attempts by the fill time, then ask how many are still missing. Only
     # the scope's stopped state and settled count establish completion.
-    while seq.running and not seq.restarted and seq.count < plan.expected:
+    while seq.running and not seq.restarted:
+        # The last acquisition can finish between STATE? and NUMACq?.
+        # Even a batch of zero forces needs the completion poll below.
         missing = plan.expected - seq.count
         for remaining in range(missing, 0, -1):
             if ctx.remaining_s() < 5 + plan.force_gap_s * (remaining - 1):
@@ -391,17 +399,26 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
                     seq.poll()
                     if not seq.running or seq.restarted:
                         return
-        if ctx.remaining_s() < 5:
+        if missing > 0 and ctx.remaining_s() < 5:
             raise ToolError(
                 "can't finish the forces with 5 s left", unit=seq.driver.unit.name
             )
+        last = ctx.clock()
         wait_done(
             seq,
-            deadline=min(ctx.deadline - 2, ctx.clock() + plan.half_span + 1),
+            deadline=min(ctx.deadline - 2, last + plan.half_span + 1),
             ready=ready,
         )
-        if plan.width == 1:
+        if plan.width == 1 or seq.count >= plan.expected:
             return
+        # A slow Average can need longer to rearm than to finish its last
+        # record. Only a retry incurs this extra wait. Allow it within the
+        # original worker ceiling, keeping the transfer and cleanup reserves.
+        retry_at = last + plan.force_gap_s
+        extra = retry_at - ctx.clock()
+        if seq.running and not seq.restarted and extra > 0:
+            ctx.deadline = min(plan.ceiling, ctx.deadline + extra)
+            wait_done(seq, deadline=min(ctx.deadline - 2, retry_at), ready=ready)
 
 
 def _wait(seq: CaptureSequence, plan: _Plan) -> float:
