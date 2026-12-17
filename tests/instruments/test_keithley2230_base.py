@@ -3187,7 +3187,7 @@ async def test_unpaired_stop_keeps_the_wire_and_result(
             f"MEASURE:VOLTAGE? {name}",
             f"MEASURE:CURRENT? {name}",
         ]
-    expected += [*select("CH1"), "SYSTEM:LOCAL", "SYSTEM:ERROR?"]
+    expected += ["INSTRUMENT:COMBINE?", *select("CH1"), "SYSTEM:LOCAL", "SYSTEM:ERROR?"]
     assert rig.sent_since(mark) == expected
     assert rig.sim.master and rig.sim.live() == set(layout.channels) - set(targets)
     assert report.outputs == {

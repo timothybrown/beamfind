@@ -4240,10 +4240,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         Framed as a turn-off (``_turning_off``): a takeover at its remote proof
         doesn't stop it (backlog 4).
 
-        With ``read_mode`` (a combined output named), unless the supply last read
-        TRACK, the mode is read again after the check, and a change is said:
-        a later turn-on must not assume the pair still stands (design §8). The
-        reading never blocks the stop."""
+        With ``read_mode``, report any change of mode after verifying the stop
+        (design §7). The reading never blocks the stop."""
         snap = None
         self._turning_off = ctx
         try:
@@ -4281,7 +4279,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         ctx.send("output.enable", {"enable": 0})
                 self.sleep(SETTLE_S)
                 outputs, details = self._off_check(ctx, snap, not_turned_off)
-                again = read_mode and self._combine != "TRACK"
                 if widened:
                     reason = (
                         f"In {self._combine} mode CH1 and CH2 form one output."
@@ -4299,7 +4296,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         " on the bench. To stop the output, Beamfind sent the master"
                         f" OUTPUT OFF command and {result}."
                     )
-                if again:
+                if read_mode:
                     self._mode_after_off(ctx, snap)
                 report = SafeReport(
                     unit=self.unit.name, outputs=outputs, details=details, errors=found
@@ -6570,11 +6567,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         Reports each channel as off, on or unknown, with its readings."""
         channels = None if args.channels is None else list(args.channels)
         skipped: list[str] = []
-        named_combined = False
         if channels is not None:
             # A combined output names its members, in any mode (design §8): CH1
             # and CH2 then widen to the master off whenever the supply may be paired.
-            named_combined = any(n in self.layout.combined_outputs for n in channels)
             channels = list(
                 dict.fromkeys(m for n in channels for m in members_of(self.layout, n))
             )
@@ -6601,7 +6596,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     " nothing to turn off there"
                 )
             return self._turn_off(
-                ctx, channels, advise_bench_safe=True, read_mode=named_combined
+                ctx,
+                channels,
+                advise_bench_safe=True,
+                read_mode=channels is None
+                or not COMBINED_CHANNELS.isdisjoint(channels),
             )
 
         return await self._submit(

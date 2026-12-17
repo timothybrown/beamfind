@@ -823,18 +823,20 @@ async def test_i1i2_turns_on_in_parallel(bench, rows):
         assert sim.combine == "PARALLEL" and sim.channels["CH1"].amps == 2
 
 
-async def test_the_mode_read_after_a_turn_off_is_reported(bench, rows):
+@pytest.mark.parametrize("channels", [["V1+V2"], ["CH1"], ["CH2"], None])
+async def test_the_mode_read_after_a_turn_off_is_reported(bench, rows, channels):
     async with bench(path=rows) as (_, sim, _, client):
         await live_series(client)
         release = sim.hold_next("OUTPUT OFF")
         task = asyncio.create_task(
-            client.call_tool("supply_output_off", {"channels": ["V1+V2"]})
+            client.call_tool("supply_output_off", {"channels": channels})
         )
         await wait_until(lambda: sim.received[-1:] == ["OUTPUT OFF"])
         sim.panel_combine("NONE")
         release.set()
         result = await task
         assert not result.is_error, text(result)
+        assert not sim.master and not enable_0(sim)
         assert "the supply now reads NONE (independent), not SERIES" in text(result)
 
 
