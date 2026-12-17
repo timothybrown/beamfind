@@ -3592,16 +3592,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
         step = self._raised_cap_step(name, cap, cap_on, old, new)
         return f"{name}'s cap wasn't moved: {why}; {step}"
 
-    def snapshot(self, ctx: SequenceContext) -> dict:
+    def snapshot(self, ctx: SequenceContext, *, paired_off: bool = False) -> dict:
         """The master, combine, POSetup, the selection, and each channel's settings,
         read in remote, with the selection restored; also stored as the unit's. On
         its own it frames itself; inside an open write sequence it reads within it
-        (``_reading``)."""
+        (``_reading``). With ``paired_off``, a paired CH2 is judged as design §8
+        says (``_judge_paired_member``), measuring ALL."""
         snap = None
         try:
             with self._reading(ctx):
                 snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap, posetup=True)
+                if paired_off:
+                    self._judge_paired_member(ctx, snap, measure=True)
         finally:
             self._store(ctx, snap)
         return ctx.unit.snapshot
@@ -3628,9 +3631,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     seen.possible_amps = None
 
     def idle_snapshot(self, ctx: SequenceContext) -> dict | None:
-        """Refresh outputs like status, without the measurements. A state-only
-        read cannot resolve an earlier failed voltage verification. Leave that
-        verdict standing until a separate call replaces it."""
+        """Refresh outputs like status, without the measurements, but for a paired
+        CH2's: with no state bits it is judged by the master and MEASURE:VOLTAGE?
+        ALL (design §8), optional I/O that a waiting turn-off goes before. A
+        state-only read cannot resolve an earlier failed voltage verification.
+        Leave that verdict standing until a separate call replaces it."""
         if ctx.remote_hold() != "free" or ctx.turn_off_waiting:
             return None
         # A paired CH2 had no independent state bits to inspect, even if
@@ -3651,7 +3656,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 == "off"
             ):
                 return None
-        return self.snapshot(ctx)
+        return self.snapshot(ctx, paired_off=True)
 
     def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
         """Name each physical or combined output that is on or unknown, and
@@ -4896,6 +4901,32 @@ class Keithley2230(SupplyLimitsTools, Driver):
             )
             self._record_voltage(name, channel, v)
             self._readings[name].output(channel["live"])
+
+    def _judge_paired_member(
+        self, ctx: SequenceContext, snap: dict[str, Any], *, measure: bool
+    ) -> None:
+        """Design §8's paired-mode verdict on CH2, which has no state bits while
+        paired: off only with the master reading 0 and its slot in MEASURE:VOLTAGE?
+        ALL below OFF_VOLTS, as ``_off_check`` gives it; else it stays unknown.
+        With ``measure`` the reading is taken here, as optional I/O: a turn-off
+        waiting goes first, and CH2 stays unknown."""
+        channel = snap["channels"].get("CH2")
+        if (
+            channel is None
+            or self._combine not in PAIRED_MODES
+            or snap["master"] is not False
+            or channel["live"] != "unknown"
+        ):
+            return
+        if measure:
+            try:
+                with ctx.optional_io([]):
+                    reply = ctx.query("measure.voltage", {"channel": "ALL"})
+            except TurnOffFirst:
+                return
+            volts = _numbers(reply, len(self.layout.channels))
+            channel["volts"] = volts[self.layout.channels.index("CH2")]
+        channel["live"], _ = off_verdict(False, None, None, channel["volts"])
 
     def _read_measured(
         self, ctx: SequenceContext, snap: dict[str, Any], master: bool | None
@@ -6429,6 +6460,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 count = len(self.layout.channels)
                 all_channels = {"channel": "ALL"}
                 self._refresh_voltages(ctx, snap)
+                self._judge_paired_member(ctx, snap, measure=False)
                 if self._combine in PAIRED_MODES:
                     # CH2's own current isn't readable here: ALL's CH2 slot repeats
                     # CH1's (bench 2026-12-12 13:14:40Z), and CH2's own query was
