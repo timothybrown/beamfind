@@ -802,8 +802,12 @@ async def test_sessions_are_labelled_cli_say_goodbye_and_never_show_the_token(
             code, out, err = await run_async(capsys, *command, "--socket", path)
             assert code == 0, err
             assert token not in out + err
+        # The CLI drains its last line before returning. The server logs each
+        # goodbye only after it has ended the session.
+        session = public_id(token)
+        goodbye = f"session {session} said goodbye"
+        await srv.wait_for(lambda: sum(goodbye in m for m in caplog.messages) >= 4)
         assert not bench_app.leases.has_open_connection(token)
-    session = public_id(token)
     messages = [record.getMessage() for record in caplog.records]
     assert sum(f"session {session}, 'cli'" in m for m in messages) == 4
     assert sum(f"session {session} said goodbye" in m for m in messages) == 4
