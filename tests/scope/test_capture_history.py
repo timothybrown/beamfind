@@ -1,5 +1,6 @@
 """Acquisition evidence across polls, repeated captures and panel actions."""
 
+from contextlib import asynccontextmanager
 from itertools import groupby
 
 import pytest
@@ -85,11 +86,24 @@ async def test_rearm_with_normal_mode_after_trigger(bench, state):
         r.stopped()
 
 
+@pytest.mark.parametrize("phase", ["running", "triggered"])
 @pytest.mark.parametrize("reply", [b"?", b"\x00"])
-async def test_unknown_mode_during_fill_refuses_without_claiming_auto(bench, reply):
+async def test_unknown_mode_during_fill_refuses_without_claiming_auto(
+    bench, reply, phase
+):
+    # Garbled at the first running mode read, or only once TRIG shows while
+    # the record fills.
     async with bench(fill_s=1.45) as r:
         r.sim.time_scale = 1
-        r.reply(MODE, reply, when=lambda: RUN in r.sent and r.sim.running)
+        r.reply(
+            MODE,
+            reply,
+            when=lambda: (
+                RUN in r.sent
+                and r.sim.running
+                and (phase == "running" or r.sim.trigger_state == "TRIG")
+            ),
+        )
         message = await r.call(refusal="couldn't read the trigger mode")
         assert "panel" not in message and WAVE not in r.sent
         wire = [
@@ -97,6 +111,31 @@ async def test_unknown_mode_during_fill_refuses_without_claiming_auto(bench, rep
         ]
         assert wire[-1] == MODE
         assert r.events("reauthorize")
+
+
+@pytest.mark.parametrize("phase, at", [("running", "SAV"), ("triggered", "TRIG")])
+async def test_post_trigger_guard(bench, phase, at):
+    # Each phase garbles the mode read it means to: the running one at the
+    # first poll, the triggered one only once TRIG shows (recheck-4 T21-F6).
+    seen = []
+
+    @asynccontextmanager
+    async def witness(**kw):
+        async with bench(**kw) as r:
+
+            def watch(cmd):
+                if cmd == MODE and r.sim.running:
+                    seen.append(r.sim.trigger_state)
+
+            r.tap.after = watch
+            yield r
+
+    await test_unknown_mode_during_fill_refuses_without_claiming_auto(
+        witness, b"?", phase
+    )
+    assert seen[-1] == at, seen
+    if phase == "triggered":
+        assert "TRIG" in seen and seen[0] != "TRIG", seen
 
 
 async def test_live_before_capture(bench):
