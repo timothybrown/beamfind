@@ -824,3 +824,37 @@ async def test_partial_cap_check(bench, monkeypatch):
     failure = "CH1's cap at 3 V could not be confirmed"
     assert failure in lines and failure in recorded, (lines, recorded)
     assert targets(lines) == ["3 V"]
+
+
+@pytest.mark.parametrize("followed", ["left", "unconfirmed"])
+async def test_missing_follow_message(bench, monkeypatch, followed):
+    async with bench(audit=True) as (app, sim, _, client):
+        driver = app.drivers["supply"]
+        follow = driver._follow_raised_cap
+        removed = []
+
+        def omit(*args):
+            action, notice, reason = follow(*args)
+            removed.append((action, notice))
+            return action, None, reason
+
+        monkeypatch.setattr(driver, "_follow_raised_cap", omit)
+        if followed == "left":
+            undo = garble_caps_after_the_rename(app, sim, CH, read_back=False)
+        else:
+            sim.ignore_next("VOLTAGE:LIMIT 6")
+        try:
+            result = await raise_to(app, client, {CH: {"volts": 6}})
+        finally:
+            if followed == "left":
+                undo()
+        [(action, notice)] = removed
+        assert action == followed and notice
+        [op] = app.journal.operations()
+        assert op["outcome_detail"]["caps"][CH]["vlimit"] == 5
+        if followed == "left":
+            assert not result.is_error and op["status"] == "done"
+            assert "read afterwards" in text(result)
+        else:
+            assert result.is_error and op["status"] == "unknown"
+            assert "CH1's cap at 6 V could not be confirmed" in text(result)

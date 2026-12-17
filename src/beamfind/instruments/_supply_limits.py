@@ -880,7 +880,7 @@ class SupplyLimitsTools:
         outcome["notices"] = notices
         unconfirmed = []
         # A cap the follow left unread: its notice, and why it was left.
-        unread_why: dict[str, tuple[str, str, OutputState | None]] = {}
+        unread_why: dict[str, tuple[str | None, str, OutputState | None]] = {}
         waiting = False
         for name in affected:
             waiting = waiting or ctx.turn_off_waiting
@@ -911,7 +911,7 @@ class SupplyLimitsTools:
             if why is not None:
                 unread_why[name] = (notice, why, work.output)
             if followed == "unconfirmed":
-                unconfirmed.append(notice)
+                unconfirmed.append(notice or self._unconfirmed_cap(name, after[name]))
         caps: dict[str, CapRead] = {}
         for name in self.layout.channels:
             if name not in after:
@@ -942,7 +942,10 @@ class SupplyLimitsTools:
                     before[name],
                     after[name],
                 )
-                notices[notices.index(old_notice)] = notice
+                if old_notice in notices:
+                    notices[notices.index(old_notice)] = notice
+                else:
+                    notices.append(notice)
                 if after[name]["supply_volts_cap"] is True:
                     self._readings[name].failed(notice, output, kind="left")
             cap.managed = after[name]["supply_volts_cap"] is True

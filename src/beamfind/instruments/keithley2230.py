@@ -3011,6 +3011,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return "kept"
         return "moved" if new["supply_volts_cap"] is True else "switched off"
 
+    def _unconfirmed_cap(self, name: str, policy: ChannelPolicy) -> str:
+        what = "off"
+        if policy["supply_volts_cap"] is True:
+            what = f"at {cap_volts(self.resolve(name, policy).volts):g} V"
+        return f"{name}'s cap {what} could not be confirmed"
+
     def _follow_raised_cap(
         self,
         ctx: SequenceContext,
@@ -3031,8 +3037,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # Numbers only from the resolver: a limit may be "none" (the rating).
         bound = self.resolve(name, new).volts
         target = cap_volts(bound) if keeps else None
-        what = f"at {target:g} V" if keeps else "off"
-        unconfirmed = f"{name}'s cap {what} could not be confirmed"
         seen = self._readings[name]
 
         def left(
@@ -3113,7 +3117,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 channel["vlimit_on"] = False
                 seen.reading(cap, False, bound)
         except ToolError as e:
-            notice = f"{unconfirmed}: {e.what}"
+            notice = f"{self._unconfirmed_cap(name, new)}: {e.what}"
             if keeps:
                 seen.failed(
                     notice, e.live if isinstance(e, _CapEnableRefused) else None
