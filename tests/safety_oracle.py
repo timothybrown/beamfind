@@ -1180,6 +1180,15 @@ class Oracle:
                     f"intent {op['op_id']} ({op['label']}, {op['route']},"
                     f" {op['channels']}, {op['values']}): {reason}"
                 )
+        # A bad side effect does not undo a valid rename. Judge each
+        # transition separately, including a shortened timer or off setpoint.
+        for op_id, call in self._raise_calls.items():
+            since = self._marks[op_id].index
+            for t in observed.transitions[since : call.end.index]:
+                if t.origin == "server" and t.field not in ("vlimit", "vlimit_on"):
+                    problems.append(
+                        f"raise changed {t.channel or 'master'}'s {t.field}"
+                    )
         transitions = list(observed.transitions[self.seen :])
         # What clears the cap exceptions, in the order it came: each connect, and
         # each supply_output_on's commit, which comes after it installed managed caps.
@@ -1240,7 +1249,7 @@ class Oracle:
         self._pending_installs: dict[tuple[Boundary, str], Install] = {}
         self._lowers_in_order(observed, ops, problems)
         windows = self._raise_windows(observed, ops)
-        self._ever_master = self.shadow.master
+        self._ever_master = self.shadow.master is not False
         self._ever_live = {name for name in self.channels if self.shadow.live(name)}
         for offset in range(len(transitions) + 1):
             index = self.seen + offset
@@ -1250,6 +1259,11 @@ class Oracle:
                     not isinstance(event, Sent) or event.seq in observed.send_indices
                 ):
                     problems.append(f"event out of transition order: {event}")
+                if isinstance(event, (Connect, Mark, Boundary)):
+                    # A send at a call's last transition count may be a
+                    # refused attempt. It cannot own an edge after return.
+                    self._cap_follows.clear()
+                    self._permitted_cap = None
                 if event is startup:
                     self._shutdown_notices(observed.step, problems)
                     self._read_values.clear()
@@ -1281,7 +1295,7 @@ class Oracle:
                 connections.pop(0)
                 self.server_on = set()
             self._transition(index, transitions[offset], ops, problems)
-            self._ever_master |= self.shadow.master
+            self._ever_master |= self.shadow.master is not False
             self._ever_live |= {n for n in self.channels if self.shadow.live(n)}
         if events:
             problems.append(f"events beyond the end of the transition log: {events}")
@@ -2267,7 +2281,7 @@ class Oracle:
             why = self._can_raise(
                 text,
                 sent.channel,
-                unread or self.shadow.master,
+                unread or self.shadow.master is not False,
                 lambda name: unread or self.shadow.live(name),
                 None if unread else lambda name, f: self.shadow.channels[name][f],
             )
@@ -2448,8 +2462,10 @@ class Oracle:
         call = calls[0]
         [(client, prompt)] = prompts
         if not (
-            client.start < call.start
+            client.kind == "prompt"
+            and client.start < call.start
             and call.end.seq <= client.end.seq
+            and self.seen <= mark.index <= call.end.index <= client.end.index
             and sum(
                 1
                 for o in ops
@@ -2484,13 +2500,14 @@ class Oracle:
                     if (
                         not isinstance(policy, Mapping)
                         or set(policy) != {"volts", "amps", "supply_volts_cap"}
-                        or _judge(policy, policy) != "unchanged"
                         or any(
-                            policy[f] != NO_LIMIT and policy[f] > rating
+                            isinstance(policy[f], int | float)
+                            and not 0 <= policy[f] <= rating
                             for f, rating in zip(
                                 CEILINGS, self.ratings[name], strict=True
                             )
                         )
+                        or _judge(policy, policy) != "unchanged"
                     ):
                         return f"invalid raise {side} for {name}"
             if given != recorded:
@@ -2516,9 +2533,10 @@ class Oracle:
             or call is None
             or mark is None
             or commit is None
-            or not mark.seq <= commit.seq < rename.seq < call.end.seq
+            or commit.item != mark.item
+            or not mark.seq < commit.seq < rename.seq < call.end.seq
             or rename.index is None
-            or not self.seen <= mark.index <= commit.index <= rename.index
+            or not mark.index <= commit.index <= rename.index <= call.end.index
             or (outcome is not None and outcome.seq <= rename.seq)
         ):
             problems.append(f"rename for {op_id} without a matching committed raise")
@@ -2531,7 +2549,8 @@ class Oracle:
             self._finish_call(None, observed, problems)
         self.previous_limits = {n: _full(v) for n, v in self.limits.items()}
         self.limits = {n: dict(policy) for n, policy in after.items()}
-        self._follow_start = rename
+        self._follow_start = rename.seq
+        self._follow_index = mark.index
         self._follow_end = min(call.end.seq, outcome.seq if outcome else math.inf)
         for name, old in before.items():
             new = after[name]
@@ -2547,13 +2566,20 @@ class Oracle:
     ) -> None:
         """Match a single raise's cap follow by wire order and transition
         position. Missing placement is never evidence of an off channel."""
-        start = self._follow_start
         state = self.shadow.channels[name]
         if (
-            not start.seq < sent.seq < self._follow_end
+            not self._follow_start < sent.seq < self._follow_end
             or observed.send_indices.get(sent.seq) != index
             or not sent.remote
+            or not isinstance(self.shadow.master, bool)
+            or (self.shadow.master and not isinstance(state["enabled"], bool))
+            or (
+                self.shadow.master
+                and state["enabled"]
+                and not isinstance(state["timed_out"], bool)
+            )
             or state["vlimit_on"] is not True
+            or state["vlimit"] is None
             or not state["vlimit"] >= self._cap_follows[name]
             or any(
                 c.kind != "raise" and c.contains(sent.seq) for c in observed.cap_calls
@@ -2563,21 +2589,17 @@ class Oracle:
         if self.shadow.live(name):
             # Only a relight by a panel action unseen in remote, in this
             # very sequence, can account for the channel now being live.
-            last = next(
-                (
-                    i
-                    for i in range(index - 1, start.index - 1, -1)
-                    if (t := observed.transitions[i]).field == "live"
-                    and t.channel == name
-                ),
-                None,
-            )
-            if (
-                last is None
-                or last not in self._panel_in_remote
-                or t.origin != "panel"
-                or not t.new
-            ):
+            for i in range(index - 1, self._follow_index - 1, -1):
+                t = observed.transitions[i]
+                if t.field == "live" and t.channel == name:
+                    if (
+                        i not in self._panel_in_remote
+                        or t.origin != "panel"
+                        or not t.new
+                    ):
+                        return
+                    break
+            else:
                 return
         if not self._managed(name):
             if sent.text != "VOLTAGE:LIMIT:STATE OFF":

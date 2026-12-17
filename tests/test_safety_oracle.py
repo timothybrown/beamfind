@@ -3872,3 +3872,89 @@ def test_raise_one_channel_can_keep_management_and_another_drop_it(names):
     assert check_limits(step) == []
     step.send("VOLTAGE:LIMIT:STATE OFF", "CH2")
     fails(check_limits(step), "cap write on unmanaged CH2")
+
+
+@LAYOUTS
+@pytest.mark.parametrize(
+    "problem", ["client", "commit", "commit order", "edge", "restart", "connection"]
+)
+def test_raise_cannot_cross_a_boundary(names, problem):
+    step = raise_wire(names, "prompt intent commit rename query write")
+    [(client, prompt)] = step.step.raises.items()
+    commit = step.commits["op-0"]
+    if problem == "client":
+        step.step.raises = {replace(client, kind="other"): prompt}
+    elif problem == "commit":
+        step.commits["op-0"] = replace(commit, item=OUTPUT_ON)
+    elif problem == "commit order":
+        step.commits["op-0"] = replace(commit, seq=step.marks["op-0"].seq)
+    elif problem == "edge":
+        call = step.cap_calls[0]
+        step.cap_calls[0] = replace(call, end=replace(call.end, index=0))
+    elif problem == "restart":
+        step.step.restarted = True
+        step.step.startup = safety_oracle.Boundary(step.sends[0].seq, 0)
+    else:
+        step.connects.append(Connect(0, step.sends[0].seq, frozenset(), "NONE"))
+    fails(check_limits(step), "cap while it was on")
+    expected = 12 if problem in ("client", "commit", "commit order") else 15
+    assert step.oracle.bound("CH1", "volts") == expected
+
+
+@LAYOUTS
+@pytest.mark.parametrize("name", ["CH1", "CH2"])
+def test_raise_needs_only_its_own_channels_off_evidence(names, name):
+    step = raise_wire(names)
+    step.oracle.shadow.master = step.master = True
+    step.oracle.shadow.channels[name]["enabled"] = step.channels[name]["enabled"] = None
+    if name == "CH2":
+        step.oracle.shadow.channels["CH1"]["enabled"] = step.channels["CH1"][
+            "enabled"
+        ] = False
+        assert check_limits(step) == []
+    else:
+        fails(check_limits(step), "cap while it was on")
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
+def test_raise_remote_relight_in_the_committed_sequence(names, drop):
+    step = raise_wire(names, "prompt intent commit remote rename write", drop=drop)
+    assert check_limits(step) == []
+
+
+@LAYOUTS
+def test_raise_ignores_no_earlier_live_channel(names):
+    step = raise_wire(names, "prompt intent commit rename write", live=True)
+    # An unrelated change in the other channel's output can't excuse this one.
+    step.panel_in_remote.add(0)
+    fails(check_limits(step), "live CH1's cap")
+
+
+@LAYOUTS
+def test_raise_is_still_accountable_for_an_off_setpoint_and_a_timer(names):
+    step = raise_wire(names, "prompt intent commit rename")
+    step.set("server", "CH1", "amps", 0.2)
+    step.set("server", "CH1", "timer_on", True)
+    call = step.cap_calls[0]
+    step.cap_calls[0] = replace(call, end=replace(call.end, index=2))
+    [(client, prompt)] = step.step.raises.items()
+    step.step.raises = {replace(client, end=step.cap_calls[0].end): prompt}
+    fails(
+        check_limits(step), "raise changed CH1's amps", "raise changed CH1's timer_on"
+    )
+
+
+@LAYOUTS
+def test_raise_with_an_unrepresentable_limit_fails_closed(names):
+    step = raise_wire(
+        names, change=lambda op: op["detail"]["after"]["CH1"].update(volts=10**400)
+    )
+    fails(check_limits(step), "invalid raise", "above the bench file's 12.0")
+
+
+@LAYOUTS
+def test_raise_with_no_master_reading_does_not_assume_off(names):
+    step = raise_wire(names)
+    step.master = step.oracle.shadow.master = None
+    fails(check_limits(step), "cap while it was on")
