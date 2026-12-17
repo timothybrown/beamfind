@@ -5200,6 +5200,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             else set()
         )
         parts = []
+        stopped: tuple[str, str, str] | None = None  # the whole unit's stop was sent
         if paired:
             # A member's OUTPUT:ENABLE 0 takes the supply out of the pair (design
             # §8; a panel combine found at the recheck too, session A): never sent.
@@ -5217,9 +5218,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     master = _bit(ctx.query("output.state"))
                 except Exception:  # noqa: BLE001 - unread: turned off below
                     master = None
+            # Enabled is known only where it read back so, or was read so before.
+            if all(enabled_here.get(name, True) for name in paired):
+                state = "is left enabled"
+            else:
+                state = "may be left enabled (OUTPUT:ENABLE 1 wasn't confirmed)"
             if master is False:
                 parts.append(
-                    f"{what} is left enabled with the master off: {why};"
+                    f"{what} {state} with the master off: {why};"
                     f" {unit}_output_off turns it off"
                 )
             elif transport is None or transport.poisoned:
@@ -5231,7 +5237,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
             else:
                 try:
                     ctx.send("output.state", {"state": False})
-                    master = _bit(ctx.query("output.state"))
                 except Exception as e:  # noqa: BLE001 - keep the original failure
                     master = None
                     parts.append(
@@ -5239,17 +5244,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         f" {what} may be live: {why}; {unit}_output_off turns it off"
                     )
                 else:
-                    if master is False:
-                        parts.append(
-                            f"{what} is left enabled, and Beamfind turned the whole"
-                            f" unit off instead (OUTPUT? reads 0): {why}"
-                        )
-                    else:
-                        parts.append(
-                            f"Beamfind sent OUTPUT OFF to the whole unit, and OUTPUT?"
-                            f" read {_shown_bit(master)}: {what} may be live: {why};"
-                            f" {unit}_output_off turns it off"
-                        )
+                    stopped = (what, state, why)
         for name, confirmed in enabled_here.items():
             if name in paired:
                 continue
@@ -5299,6 +5294,36 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" {name} {state}, with its output timer {_timer_setting(timer_s)};"
                 f" {unit}_configure disables it"
             )
+        if stopped is not None:
+            # The stop sent is verified as a turn-off's is, after the put-back's own
+            # disables; its readings go into the snapshot output_on stores.
+            what, state, why = stopped
+            try:
+                self.sleep(SETTLE_S)
+                outputs, _ = self._off_check(ctx, snap, {})
+            except Exception as e:  # noqa: BLE001 - keep the original failure
+                master = None
+                unverified = _described(e)
+            else:
+                master = snap["master"]
+                unverified = ", ".join(
+                    f"{name} reads {verdict}"
+                    for name, verdict in outputs.items()
+                    if verdict != "off"
+                )
+            if unverified:
+                parts.insert(
+                    0,
+                    f"Beamfind sent OUTPUT OFF to the whole unit but couldn't verify it"
+                    f" off ({unverified}): {what} may be live: {why};"
+                    f" {unit}_output_off turns it off",
+                )
+            else:
+                parts.insert(
+                    0,
+                    f"{what} {state}, and Beamfind turned the whole unit off, verified"
+                    f" off: {why}",
+                )
         parts.append(self._master_text(master))
         return "; ".join(parts)
 

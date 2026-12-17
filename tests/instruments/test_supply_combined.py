@@ -559,9 +559,35 @@ async def test_a_stopped_turn_on_never_clears_the_carriers_enable(bench, rows, c
             assert "V1+V2 is left enabled with the master off" in said, said
             assert sim.channels["CH1"].enabled and not sim.master
         else:
-            assert "whole unit" in said, said
+            assert "whole unit off, verified off" in said, said
             assert not sim.master and sim.live() == set()
         assert sim.combine == "SERIES" and not enable_0(sim)
+
+
+async def test_a_paired_put_back_stop_is_verified_before_it_is_claimed(
+    bench, rows, monkeypatch
+):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
+        sim.panel_enable("CH1", True)
+        release = sim.hold_next("OUTPUT:ENABLE 1")
+        task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
+        await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE 1"])
+        sim.panel_press_output()
+        reading = sim._reading
+
+        def read(call, quantity, paired_measure=False):
+            if quantity == "volts" and call.args == ("ALL",):
+                return "0,?,0"
+            return reading(call, quantity, paired_measure)
+
+        monkeypatch.setattr(sim, "_reading", read)
+        release.set()
+        said = text(await task)
+        assert "couldn't verify it off (CH2 reads unknown" in said, said
+        assert "verified off" not in said and not sim.master
+        snapshot = app.workers["supply"].state.snapshot
+        assert snapshot["channels"]["V1+V2"]["live"] == "unknown"
 
 
 async def test_set_live_moves_v1v2_and_keeps_series(bench, rows):
