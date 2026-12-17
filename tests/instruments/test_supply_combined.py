@@ -581,6 +581,34 @@ async def test_set_live_moves_v1v2_and_keeps_series(bench, rows):
         assert "INSTRUMENT:SELECT CH2" not in sim.received[mark:]
 
 
+async def test_a_panel_uncombine_during_set_live_refuses_before_the_commit(
+    bench, rows
+):
+    # V1+V2's 25 V would otherwise go to an independent CH1, whose row is 5.5 V.
+    async with bench(path=rows) as (app, sim, _, client):
+        await live_series(client, volts=5)
+        done = len(app.journal.operations())
+        release = sim.hold_next("OUTPUT:TIMER?")
+        task = asyncio.create_task(
+            client.call_tool(
+                "supply_set_live",
+                {
+                    "channel": "V1+V2",
+                    "volts": 25,
+                    "expect_before": {"volts": 5, "amps": 0.5},
+                    "timer_s": 300,
+                },
+            )
+        )
+        await wait_until(lambda: sim.received[-1:] == ["OUTPUT:TIMER?"])
+        sim.panel_combine("NONE")
+        release.set()
+        result = await task
+        assert result.is_error and "V1+V2 needs the supply in series" in text(result)
+        assert sim.channels["CH1"].volts == 5
+        assert len(app.journal.operations()) == done
+
+
 async def test_status_shows_the_combined_output(bench, rows):
     async with bench(path=rows) as (_, _sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})

@@ -6112,6 +6112,22 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     timer = LiveTimer(None, "none", None, None)
                 else:
                     timer = self._live_timer(ctx, channel, now, timer_s)
+                # 5b. The mode again, as output_on's recheck: a combine or uncombine
+                # from the panel since begin_write would send what was approved for
+                # one output to another.
+                mode = self.read_mode(ctx)
+                if output not in usable_outputs(self.layout, mode):
+                    why = refusal(output, self.layout, mode) or (
+                        f"{output} means {output_for(self.layout, output, mode)} there"
+                    )
+                    raise ToolError(
+                        f"{self._combine_read_text(ctx, self._combine_reply)}: {why}",
+                        unit=unit,
+                        command="INSTRUMENT:COMBINE?",
+                        next_step=(
+                            f"nothing was changed; {self._retry(ctx)}; {STILL_OFF}"
+                        ),
+                    )
                 # 6. The point of no return.
                 snap = self._mark_unknown(ctx, snap, [channel])
                 op_id = ctx.commit(
