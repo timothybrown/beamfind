@@ -1,5 +1,6 @@
 """The live reads a setup restore takes just before its write: their place, ahead
-of the busy marker and its check of the time left."""
+of the busy marker and its check of the time left, and what the record note may
+say from them."""
 
 import pytest
 from scope import test_capture
@@ -57,3 +58,55 @@ async def test_the_marker_covers_40_s_from_the_write_however_slow_the_reads(
         assert marker(r)["until_wall"] - write_wall == pytest.approx(40.0, abs=0.01)
         i = next(i for i, c in enumerate(r.sent) if c.startswith("*RST;"))
         assert r.sent[i - 2 : i] == ["ACQuire:STOPAfter?", STATE]
+
+
+async def test_a_single_started_during_the_save_is_not_said_kept(bench):
+    # Stopped before the restore; a panel Single pressed while SET? is read is
+    # waiting when the setup goes. The restore stops it: its record isn't kept.
+    async with bench() as r:
+        snap = await tool(r, "scope_setup_snapshot")
+        old = r.sim.acquire()
+        r.sim.trigger_mode = "NORM"
+        r.quiet()
+
+        def during_save():
+            r.clock.sleep(1.5)
+            r.sim.press_single()
+
+        r.after("SET?", during_save)
+        out = await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+        assert r.sim.record is not old and not r.sim.record.complete
+        assert r.driver.stopped_single(r.worker.state.generation)
+        assert out["notes"] == [
+            (
+                "scope read stopped before the restore, but running just before the"
+                " setup was sent (a Single waiting for its trigger reads running"
+                " too), so whether the record on screen is the one from before"
+                " isn't known."
+            )
+        ]
+
+
+async def test_a_garbled_run_state_at_the_write_is_not_said_kept(bench):
+    # Stopped before and after, but the read just before the write garbled.
+    async with bench() as r:
+        snap = await tool(r, "scope_setup_snapshot")
+        r.sim.acquire()
+        saves = r.sent.count("SET?")
+
+        def at_the_write():  # after the restore's SET?, before its write
+            return r.sent.count("SET?") > saves and not any(
+                c.startswith("*RST;") for c in r.sent
+            )
+
+        r.reply(STATE, b"??", when=at_the_write)
+        out = await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+        assert not r.sim.running
+        assert not r.driver.stopped_single(r.worker.state.generation)
+        assert out["notes"] == [
+            (
+                "scope read stopped before the restore, but its run state wasn't"
+                " read just before the setup was sent, so whether the record on"
+                " screen is the one from before isn't known."
+            )
+        ]

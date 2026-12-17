@@ -1676,21 +1676,25 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             changed=_changes(before, after),
             running=after.running,
             trigger_state=after.trigger_state,
-            notes=[_record_note(unit, before, after)],
+            notes=[_record_note(unit, before, at_stop, after)],
         )
         result._generation = after._generation
         return result
 
 
-def _record_note(unit: str, before: ScopeStatus, after: ScopeStatus) -> str:
+def _record_note(
+    unit: str, before: ScopeStatus, at_stop: _StopObservation, after: ScopeStatus
+) -> str:
     """Whether the record on screen is the one from before the restore. The bench
     showed it kept only for a scope stopped before a restore that sent its run
     state stopped (2026-12-13), so it is said kept only when the scope read
-    stopped before and after, and then only if there is one: a scope that has
-    acquired nothing since power-on reads stopped too. A scope acquiring before
-    it, a Single waiting for its trigger included, may have had its acquisition
-    cut short."""
-    if before.running is False and after.running is False:
+    stopped before, just before the setup was sent (``at_stop``) and after, and
+    then only if there is one: a scope that has acquired nothing since power-on
+    reads stopped too. A scope acquiring before it, a Single waiting for its
+    trigger included, may have had its acquisition cut short; one started at the
+    panel while the setup was read and kept, too."""
+    stopped = before.running is False and at_stop.running is False
+    if stopped and after.running is False:
         return (
             "If a record was on screen, it was kept: the scope read stopped before"
             " the restore and after it, and the setup's run state was sent stopped"
@@ -1703,6 +1707,16 @@ def _record_note(unit: str, before: ScopeStatus, after: ScopeStatus) -> str:
         said.append(
             f"{unit} read running before the restore (a Single waiting for its"
             " trigger reads running too)"
+        )
+    elif at_stop.running is None:
+        said.append(
+            f"{unit} read stopped before the restore, but its run state wasn't read"
+            " just before the setup was sent"
+        )
+    elif at_stop.running:
+        said.append(
+            f"{unit} read stopped before the restore, but running just before the"
+            " setup was sent (a Single waiting for its trigger reads running too)"
         )
     its = "its" if said else f"{unit}'s"
     if after.running is None:
