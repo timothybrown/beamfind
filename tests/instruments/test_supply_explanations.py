@@ -1130,3 +1130,59 @@ async def test_unresolved_stop_after_master_off(bench, stop):
         assert [
             n for n in lines if n.startswith("CH1 is on") or "target for CH1" in n
         ] == [target_text(3)]
+
+
+@pytest.mark.parametrize(
+    "field,command,value", [("amps", "CURRENT 0.5", 0.5), ("volts", "VOLTAGE 4", 4)]
+)
+@pytest.mark.parametrize("sent", [True, False])
+async def test_configure_deadline(bench, monkeypatch, field, command, value, sent):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit(CH, 30, False)
+        sim.panel_set(CH, volts=6, amps=1.2)
+        sim.panel_set("CH2", amps=0.4)
+        volts = EXCESS.replace("1.2 A", "6 V").replace("1 A", "5 V")
+        other = (
+            EXCESS.replace(CH, "CH2").replace("1.2 A", "0.4 A").replace("1 A", "0.1 A")
+        )
+        expected = {EXCESS, volts, other}
+
+        def warnings(lines):
+            return sorted(n for n in lines if "'s setpoint," in n)
+
+        def advice(template):
+            return sorted(
+                template.replace(EXCESS, line).replace(
+                    "refuses CH1", f"refuses {line[:3]}"
+                )
+                for line in expected
+            )
+
+        assert warnings(await status(client)) == advice(OFF_ADVICE)
+        mark = len(sim.received)
+        original = SequenceContext._io_deadline
+
+        def expire(ctx, text):
+            if (text == command and not sent) or sim.received[-1] == command:
+                ctx.deadline = ctx.clock()
+            return original(ctx, text)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(SequenceContext, "_io_deadline", expire)
+            result = await client.call_tool(
+                "supply_configure", {"channels": {CH: {field: value}}}
+            )
+        assert result.is_error, text(result)
+        assert (command in sim.received[mark:]) == sent
+        assert (getattr(sim.channels[CH], field) == value) == sent
+        if sent:
+            expected.remove(EXCESS if field == "amps" else volts)
+        if not sent:
+            # No automatic lease. The worker hands back the panel separately.
+            await wait_for(lambda: app.workers["supply"].state.remote == "local")
+        immediate = await supply_notices(client)
+        sim.gone = True
+        sim.gone = False
+        assert not (await client.call_tool(OFF, {})).is_error
+        assert warnings(immediate) == advice(NEUTRAL)
+        assert warnings(await supply_notices(client)) == advice(OFF_ADVICE)

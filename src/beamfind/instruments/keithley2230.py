@@ -175,7 +175,7 @@ from beamfind.limits import (
     LimitsModel,
 )
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.transports.base import AmbiguousIO, DeviceGone
+from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
     HAND_BACK,
@@ -3373,13 +3373,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
             # A direct set the 2230 took without an error makes the old number
             # of each setting it wrote obsolete, even if the snapshot after it
             # stops before reading the new one.
-            for name, field in self._setting_readbacks:
-                if isinstance(seen := self._readings.get(name), _CapReadings):
-                    if field == "volts":
-                        seen.volts = None
-                    else:
-                        seen.amps = None
+            self._forget_written_settings()
         return found
+
+    def _forget_written_settings(self) -> None:
+        """Retire only settings written and still awaiting readback."""
+        for name, field in self._setting_readbacks:
+            if isinstance(seen := self._readings.get(name), _CapReadings):
+                if field == "volts":
+                    seen.volts = None
+                else:
+                    seen.amps = None
 
     def busy_reasons(self, state: UnitState) -> list[str]:
         """Why the unit isn't idle, from its snapshot alone: "CHn on" or "CHn
@@ -4031,6 +4035,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap)
                 after = {name: _settings(snap["channels"][name]) for name in wanted}
+        except DeadlineExceeded:
+            # Configure marks each setting after its send returns. A deadline
+            # before the readback leaves its new value unknown.
+            self._forget_written_settings()
+            raise
         finally:
             self._store(ctx, snap)
         notes = self._found_notes(ctx, found)
