@@ -868,9 +868,9 @@ async def test_partial_limits_read_replaces_the_old_off_snapshot(
         status = await client.call_tool("bench_status", {})
         [unit] = status.structured_content["units"]
         assert all(c["live"] == "off" for c in old["channels"].values())
-        assert unit["outputs"] == dict.fromkeys(sim.channel_names, "unknown") | {
-            "CH1": "on"
-        }
+        assert unit["outputs"] == dict.fromkeys(
+            (*sim.channel_names, "V1+V2", "I1+I2"), "unknown"
+        ) | {"CH1": "on"}
         assert unit["snapshot"]["channels"]["CH1"]["vlimit"] == 5
         assert not (await daemon.idle_answer(app, drain=False))["idle"]
 
@@ -908,9 +908,9 @@ async def test_interrupted_cap_read_keeps_the_new_output(bench, monkeypatch, ste
         assert "turn-off" in text(result)
         status = await client.call_tool("bench_status", {})
         [unit] = status.structured_content["units"]
-        assert unit["outputs"] == dict.fromkeys(sim.channel_names, "unknown") | {
-            "CH1": "on"
-        }
+        assert unit["outputs"] == dict.fromkeys(
+            (*sim.channel_names, "V1+V2", "I1+I2"), "unknown"
+        ) | {"CH1": "on"}
 
 
 @pytest.mark.parametrize("volts", [None, 0.1])
