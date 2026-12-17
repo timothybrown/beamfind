@@ -57,7 +57,13 @@ from beamfind.instruments.base import CallContext, ToolError, ToolSpec
 from beamfind.leases import LeaseHeld
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
-from beamfind.workers import Authority, Cancelled, Refused, UnitUnavailable
+from beamfind.workers import (
+    TURN_OFF_FALLBACK,
+    Authority,
+    Cancelled,
+    Refused,
+    UnitUnavailable,
+)
 
 log = logging.getLogger(__name__)
 
@@ -163,6 +169,8 @@ def build_server(app: App) -> Server:
                 refused += f"\n{spec.on_invalid(session)}"
             return _error(refused)
         if app.draining and name not in RUNS_WHILE_DRAINING:
+            if spec.unit is not None and name == f"{spec.unit}_output_off":
+                return _error(f"Beamfind is restarting. {TURN_OFF_FALLBACK}.")
             return _error(RESTARTING)
         # Counted in the same step as the check, with no await between, so the
         # daemon's idle check (which sets draining) sees every call let through.
