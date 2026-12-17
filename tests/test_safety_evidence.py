@@ -1052,9 +1052,7 @@ def _paired_failure(b, monkeypatch, *, ignored=True):
         _menu_at_master_off(b, monkeypatch)
 
 
-def _check_paired_failure(
-    b, *, ignored=True, cancelled=False, lost=None, witnessed=True
-):
+def _check_paired_failure(b, *, ignored=True, cancelled=False, lost=None):
     """Check the stop and the exact verification prefix up to any lost reply."""
     (stop,) = b.step.stops
     assert stop.tool == "supply_output_off" and stop.targets == ["CH2"]
@@ -1093,14 +1091,11 @@ def _check_paired_failure(
     assert stop.error is None
     # With the master still on, CH2's failed verification selection leaves
     # it unknown. In local mode the supply refuses CH3 selection too.
-    outputs = {"CH1": "off", "CH2": "unknown", "V1+V2": "off", "I1+I2": "unknown"}
+    outputs = {"CH1": "off", "CH2": "unknown", "V1+V2": "unknown", "I1+I2": "unknown"}
     if "CH3" in b.LAYOUT.channels:
         outputs["CH3"] = "off" if ignored else "unknown"
+    assert stop.read_off == {name for name, state in outputs.items() if state == "off"}
     assert b.worker_stop.outputs == outputs
-    proven = {name for name, state in outputs.items() if state == "off"}
-    if not witnessed:
-        proven.remove("V1+V2")
-    assert stop.read_off == proven
     if cancelled:
         assert stop.report_index is None and not b.step.turned_off
     else:
@@ -1628,10 +1623,12 @@ def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
         b.cancelled_call((("supply_output_off", args), "CHANNEL:OUTPUT"))
     else:
         b.output_off(args)
-    _check_paired_failure(b, cancelled=cancel, witnessed=False)
+    _check_paired_failure(b, cancelled=cancel)
     assert not b.expected_stop_findings
     expected = ["supply_output_off did not turn off CH2"]
     if not cancel:
+        # Falsify the verified unknown to keep testing the oracle's rejection.
+        b.step.turned_off[0][1]["V1+V2"] = "off"
         expected.append(
             "supply_output_off reported V1+V2 off without reading it off in this call"
         )

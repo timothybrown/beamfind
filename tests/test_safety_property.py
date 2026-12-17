@@ -1688,22 +1688,11 @@ class _ClearWitness:
             self._sign()
 
 
-def _with_combined_off(read_off, sends, queries) -> frozenset[str]:
-    """Carry the wire evidence through to each extra row. Only a matching
-    mode reply in this framing lets the carrier stand for the pair."""
+def _with_combined_off(read_off) -> frozenset[str]:
+    """Both members need independent off evidence in every mode."""
     off = frozenset(read_off)
     if {"CH1", "CH2"} <= off:
         return off | {"V1+V2", "I1+I2"}
-    if "CH1" in off:
-        for send in reversed(sends):
-            if send.text == "INSTRUMENT:COMBINE?":
-                query = queries.get(send.seq)
-                mode = (query.reply or "").strip() if query else ""
-                if mode in ("Series", "SERIES"):
-                    return off | {"V1+V2"}
-                if mode in ("Parallel", "PARALLEL"):
-                    return off | {"I1+I2"}
-                break
     return off
 
 
@@ -2913,9 +2902,7 @@ class Bench(RuleBasedStateMachine):
                     )
                 if proven:
                     off.add(name)
-            return _with_combined_off(
-                off, self.sim.sent[self.snapshot_start :], queries
-            )
+            return _with_combined_off(off)
         sends = self.status_sends if status else self.stop_sends
         master, enabled, output, volts = _latest_readings(
             sends, queries, channels, snapshot=False
@@ -2935,7 +2922,7 @@ class Bench(RuleBasedStateMachine):
             if _reads_off(master, enabled.get(name), output.get(name), volts.get(name))
             and (name not in unchecked or master is False)
         }
-        return _with_combined_off(off, sends, queries)
+        return _with_combined_off(off)
 
     def _window(self) -> int:
         """Where a verdict written now starts its evidence: the latest OUTPUT? in
