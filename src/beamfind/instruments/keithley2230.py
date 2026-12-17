@@ -5165,6 +5165,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         enabled_here: dict[str, bool],
         master: bool | None,
         timer_s: int | str,
+        enabled_before: Iterable[str] = (),
     ) -> str:
         """Ruling R38: after a stop before the commit (a refusal, a cancellation,
         bench_safe, a drain or the deadline), disable again each channel this call
@@ -5183,12 +5184,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
         It sends only on a usable transport: never after ambiguous I/O. It runs in
         the sequence, not in ctx.cleanup(), so once the sequence's deadline has
         passed its first command (the selection) is refused unsent, and the channel
-        is named."""
+        is named.
+
+        In a combined mode a member's enable is never cleared: the master is read
+        afresh (``master`` may predate a stop such as the error drain) and, unless
+        it reads off, the whole unit is turned off. ``enabled_before`` names the
+        members that were enabled before this call, which this branch covers too:
+        the panel may have turned the master on during the preparation."""
         unit = self.unit.name
         restored: list[str] = []
         left: dict[str, tuple[bool, str]] = {}  # name: (known, why)
         paired = (
-            COMBINED_CHANNELS.intersection(enabled_here)
+            COMBINED_CHANNELS.intersection({*enabled_here, *enabled_before})
             if self._may_be_paired()
             else set()
         )
@@ -5205,6 +5212,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" {'a combined mode' if pair is None else pair.mode}"
             )
             transport = ctx.transport
+            if transport is not None and not transport.poisoned:
+                try:
+                    master = _bit(ctx.query("output.state"))
+                except Exception:  # noqa: BLE001 - unread: turned off below
+                    master = None
             if master is False:
                 parts.append(
                     f"{what} is left enabled with the master off: {why};"
@@ -5499,6 +5511,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     ctx, snap, channels, stated, None, combine_reply=self._combine_reply
                 )
                 ctx.check_cancelled()
+                was_enabled: dict[str, bool] = {}
                 try:
                     # 6. The caps, as at connect; then each channel asked for has
                     # its timer armed and is enabled, the master read off just
@@ -5565,11 +5578,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     )
                 except BaseException:
                     # Stopped before the commit: put back this call's enables
-                    # (ruling R38), before end_write.
-                    if enabled_here:
+                    # (ruling R38), before end_write. A member enabled before the
+                    # call is covered too: in a combined mode the panel's Output
+                    # key would light the pair (Task 4 review, Important 4).
+                    before = [name for name, on in was_enabled.items() if on]
+                    if enabled_here or (before and self._may_be_paired()):
                         ctx.note(
                             self._put_back(
-                                ctx, snap, enabled_here, seen["master"], timer_s
+                                ctx,
+                                snap,
+                                enabled_here,
+                                seen["master"],
+                                timer_s,
+                                enabled_before=before,
                             )
                         )
                     raise

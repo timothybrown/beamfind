@@ -531,27 +531,31 @@ async def test_disabling_the_pair_is_refused_and_never_sends_enable_0(bench, row
         assert not enable_0(sim) and sim.combine == "SERIES"
 
 
-@pytest.mark.parametrize("master", ["off", "on"])
-async def test_a_stopped_turn_on_never_clears_the_carriers_enable(bench, rows, master):
+@pytest.mark.parametrize("case", ["off", "error, then on", "enabled before and on"])
+async def test_a_stopped_turn_on_never_clears_the_carriers_enable(bench, rows, case):
+    # The panel's Output key with the enable held, on a carrier enabled before the
+    # call; or at the enable's readback, before the error drain stops the call.
     async with bench(path=rows) as (_, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
-        if master == "off":
+        if case.startswith("enabled before"):
+            sim.panel_enable("CH1", True)
+        else:
             sim.error_on_next("OUTPUT:ENABLE 1", -200, "Execution error")
         release = sim.hold_next("OUTPUT:ENABLE 1")
         task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
         await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE 1"])
-        if master == "on":
-            # The panel's Output key once CH1 is enabled, at its readback.
+        if case == "error, then on":
             readback = sim.hold_next("OUTPUT:ENABLE?")
             release.set()
             await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE?"])
-            sim.panel_press_output()
             release = readback
+        if case != "off":
+            sim.panel_press_output()
         release.set()
         result = await task
         assert result.is_error
         said = text(result)
-        if master == "off":
+        if case == "off":
             assert "V1+V2 is left enabled with the master off" in said, said
             assert sim.channels["CH1"].enabled and not sim.master
         else:
