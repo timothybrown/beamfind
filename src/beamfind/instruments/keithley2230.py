@@ -3439,7 +3439,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """Only a recognized NONE or TRACK reply rules out a paired output."""
         return self._combine not in ("NONE", "TRACK")
 
-    def _turn_off(self, ctx: SequenceContext, channels: list[str] | None) -> SafeReport:
+    def _turn_off(
+        self,
+        ctx: SequenceContext,
+        channels: list[str] | None,
+        *,
+        advise_bench_safe: bool = False,
+    ) -> SafeReport:
         """Turn the master off for a whole-unit or possibly paired stop. Otherwise turn
         both controls off on each named channel. Verify after SETTLE_S.
         Framed as a turn-off (``_turning_off``): a takeover at its remote proof
@@ -3501,6 +3507,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         finally:
             self._turning_off = None
             self._store(ctx, snap)
+        if advise_bench_safe:
+            # Use the scope of the actual stop, including any widening above.
+            targets = self.layout.channels if channels is None else channels
+            left = [n for n in targets if report.outputs.get(n) != "off"]
+            if left:
+                read = ", ".join(f"{n} reads {report.outputs.get(n)}" for n in left)
+                ctx.note(f"{read} after this turn-off; {STILL_OFF}")
         return report
 
     def _off_check(
@@ -5225,16 +5238,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     f" has only {_listed(self.layout.channels)}), so there was"
                     " nothing to turn off there"
                 )
-            report = self._turn_off(ctx, channels)
-            # A channel this call turned off that doesn't read off after it (the
-            # supply ignored the off, or it couldn't be read): bench_safe still
-            # turns it off (CLAUDE.md). Others left on aren't this call's business.
-            targets = self.layout.channels if channels is None else channels
-            left = [n for n in targets if report.outputs.get(n) != "off"]
-            if left:
-                read = ", ".join(f"{n} reads {report.outputs.get(n)}" for n in left)
-                ctx.note(f"{read} after this turn-off; {STILL_OFF}")
-            return report
+            return self._turn_off(ctx, channels, advise_bench_safe=True)
 
         return await self._submit(
             call, "output_off", turn_off, writes=True, priority=Priority.SAFE

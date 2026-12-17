@@ -3256,6 +3256,38 @@ async def test_bad_mode_needs_master_and_own_voltage(make_rig, monkeypatch, faul
     assert not any("turned off the whole unit" in note for note in report.notes)
 
 
+@pytest.mark.parametrize("bad_mode", [False, True], ids=["paired", "unreadable"])
+@pytest.mark.parametrize("fault", ["CH3", "ignored"])
+async def test_widened_stop_advice(make_rig, monkeypatch, fault, bad_mode):
+    rig = make_rig()
+    await rig.initialize()
+    panel_on(rig.sim, "CH2", "CH3")
+    rig.sim.panel_combine("SERIES")
+    if bad_mode:
+        rig.sim.garble_next("INSTRUMENT:COMBINE?")
+    if fault == "ignored":
+        rig.sim.ignore_next("OUTPUT OFF")
+        expected = {
+            "CH1": "unknown" if bad_mode else "off",
+            "CH2": "unknown",
+            "CH3": "on",
+        }
+    else:
+        measure = rig.sim._measure
+        monkeypatch.setattr(
+            rig.sim,
+            "_measure",
+            lambda ch: (math.nan, 0) if ch == "CH3" else measure(ch),
+        )
+        expected = {**ALL_OFF, "CH3": "unknown"}
+    report = await rig.call("output_off", {"channels": ["CH1"]})
+    assert report.outputs == expected and not rig.state.off_verified
+    advice = [note for note in report.notes if "bench_safe" in note]
+    assert len(advice) == 1, report.notes
+    for name, state in expected.items():
+        assert (f"{name} reads {state}" in advice[0]) == (state != "off")
+
+
 async def test_bad_mode_ch3_only_with_live_pair(make_rig):
     rig = make_rig()
     await rig.initialize()
