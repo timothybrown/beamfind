@@ -386,9 +386,11 @@ class CaptureSequence:
             self.ready_at = now
             # The READY shown for this Single: a fresh one from its first
             # read. A held one can be the previous acquisition's until it
-            # counts (bench 2026-12-13), so from then.
+            # counts (bench 2026-12-13), so from then. Never before this
+            # Single's fill could be done: an earlier READY is another's.
             self.ready_held = not self.fresh
-            self.ready_shown_at = now if self.ready_held else self._ready_since
+            shown = now if self.ready_held else self._ready_since
+            self.ready_shown_at = max(shown, self.started + self.earliest)
         if (
             self.possible_trigger
             and self.triggered_at is None
