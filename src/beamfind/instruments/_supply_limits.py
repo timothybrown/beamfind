@@ -1,7 +1,7 @@
 """File-backed limits changes on a supply's worker."""
 
 from collections.abc import Mapping
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -399,6 +399,16 @@ class SupplyLimitsTools:
             )
         ]
 
+    def _limits_sequence(
+        self, ctx: SequenceContext, *, physical: bool
+    ) -> AbstractContextManager[list[str]]:
+        """A file-only change still needs the takeover check in begin_write."""
+        if physical:
+            return self.write_sequence(ctx)
+        if ctx.remote_hold() == "taken_back":
+            raise self._taken_back(ctx)
+        return nullcontext([])
+
     def _lower(
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
     ) -> LimitsResult:
@@ -414,7 +424,7 @@ class SupplyLimitsTools:
         op_id = None
         status = "unknown"
         try:
-            with self.write_sequence(ctx) if channels else nullcontext([]) as found:
+            with self._limits_sequence(ctx, physical=bool(channels)) as found:
                 if channels and (
                     problems := self._check_setpoints(ctx, channels, ceilings)
                 ):
@@ -733,7 +743,7 @@ class SupplyLimitsTools:
         wiring = dict(args.wiring or {})
         cleared = list(app.hand_raised.get(unit, ()))
         physical = bool(self._physical_changes(before, after))
-        with self.write_sequence(ctx) if physical else nullcontext([]) as found:
+        with self._limits_sequence(ctx, physical=physical) as found:
             notes = self._found_notes(ctx, found)
             readings = self._raise_readings(ctx, affected) if physical else {}
             if problems := self._raise_problems(ctx, readings, before, after):

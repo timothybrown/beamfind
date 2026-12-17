@@ -569,7 +569,7 @@ async def test_lower_without_a_bench_file(bench):
 
 @pytest.mark.parametrize("taken", [False, True])
 async def test_lower_refused_when_held_or_taken_back(bench, taken):
-    async with bench() as (app, _sim, path, client):
+    async with bench() as (app, sim, path, client):
         original = path.read_bytes()
         if taken:
             app.on_taken_back("supply", "test")
@@ -584,6 +584,14 @@ async def test_lower_refused_when_held_or_taken_back(bench, taken):
             "took the panel back" if taken else "session B"
         ) in text(result)
         no_change(app, path, original)
+        if taken:
+            mark = len(sim.sent)
+            soft = await lower(client, {"CH1": {"high_voltage_v": 20}})
+            # Only the first call appends the connection notices.
+            assert soft.is_error and text(result).startswith(text(soft)), text(soft)
+            assert "bench_reclaim" in text(soft)
+            assert not sim.sent[mark:]
+            no_change(app, path, original)
 
 
 async def test_lower_is_unmarked(bench):

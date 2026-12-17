@@ -426,7 +426,7 @@ async def test_raise_refused_on_bad_before_or_rating(bench, case):
 
 @pytest.mark.parametrize("taken", [False, True])
 async def test_raise_refused_when_held_or_taken_back(bench, taken):
-    async with bench() as (app, _sim, path, client):
+    async with bench() as (app, sim, path, client):
         original = path.read_bytes()
         if taken:
             app.on_taken_back("supply", "test")
@@ -444,6 +444,14 @@ async def test_raise_refused_when_held_or_taken_back(bench, taken):
         if taken:
             assert "bench_reclaim" in message
         no_change(app, path, original)
+        if taken:
+            mark = len(sim.sent)
+            soft = await raise_to(app, client, {"V1+V2": {"volts": 45}})
+            # Only the first call appends the connection notices.
+            assert soft.is_error and message.startswith(text(soft)), text(soft)
+            assert "bench_reclaim" in text(soft)
+            assert not sim.sent[mark:]
+            no_change(app, path, original)
 
 
 async def test_raise_writes_wiring(bench):
