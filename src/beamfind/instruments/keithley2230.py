@@ -1317,6 +1317,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # again. Kept across connections: a replug doesn't leave remote.
         self._entered = False
         self._held_selection: str | None = None
+        # An ignored restore to CH2 can leave the framing's CH3 selected.
+        # Reading that same CH3 on the next call cannot establish user intent.
+        self._selection_lost = False
         # The sequence whose write framing is open: set once begin_write has passed,
         # cleared by end_write (and by begin_write and recover), so a snapshot taken
         # inside that sequence reads within it (``_reading``). Compared by identity:
@@ -1868,6 +1871,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             # finds it unmoved after a refusal and a held unit keeps its hold.
             current = self._current_selection(ctx)
             self._found_selection = current
+            if self._combine == "NONE" or current != "CH3":
+                self._selection_lost = False
+            elif still and current != self._held_selection:
+                # The takeover check selected the held channel by name, but
+                # a paired supply can ignore that selection without an error.
+                self._selection_lost = True
             if held:
                 self._held_selection = current
             if self.layout.toggle_via in COMBINED_CHANNELS and (
@@ -1958,6 +1967,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ctx.note(
                     f"{self._name(ctx)}'s channel selection wasn't restored to {found}: {e}"
                 )
+            finally:
+                if self._selected != found:
+                    self._selection_lost = True
         if (
             found is not None
             and self._selected == found
@@ -3974,14 +3986,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         found: dict[str, bool] = {}
         if not wanted:
             return found
-        if "selected_channel_live" in wanted:
-            self._check_selected_target(ctx, parsed)
         master = _bit(ctx.query("output.state"))
         if "selected_channel_live" in wanted:
             selected = ctx.query("instrument.select").strip()
             if selected in self.layout.channels:
                 self._selected = selected
-                self._check_direct_target(ctx, parsed, selected)
+                self._check_selected_target(ctx, parsed, selected)
                 live = self._channel_live(ctx, master)
                 if live != "unknown":
                     found["selected_channel_live"] = live == "on"
@@ -4034,28 +4044,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
         )
 
     def _check_selected_target(
-        self, ctx: SequenceContext, parsed: ParsedCommand
+        self, ctx: SequenceContext, parsed: ParsedCommand, selected: str
     ) -> None:
-        """While the mode read isn't NONE, refuse a direct set aimed at the
-        selection, before anything is sent: a selection of CH2 is then ignored
-        with no error (design §8), so the panel's selection may not be the
-        channel the user chose, nor one a framing could put back."""
+        """Require the fresh selection to agree with this framing's original."""
         if self._combine == "NONE":
             return
-        pair = combination_for(self.layout, self._combine)
-        output = "" if pair is None else f" with {pair.output}"
-        member = "" if pair is None else f", which may be part of {pair.output}"
+        self._check_direct_target(ctx, parsed, selected)
+        if (
+            self._framing is ctx
+            and self._combine_read == (ctx, self._combine)
+            and self._combination() is not None
+            and selected == self._found_selection == "CH3"
+            and not self._selection_lost
+        ):
+            return
         raise ToolError(
-            f"{self._combine_read_text(ctx, self._combine_reply)}, not NONE"
-            f" (independent): {parsed.text!r} sets the selected channel{member},"
-            " and while a selection of CH2 is ignored the selection can't show which"
-            " channel it would reach",
+            f"{parsed.text!r} sets the selected channel, but this call couldn't"
+            " verify CH3 as the intended selection",
             unit=self.unit.name,
             command=parsed.text,
-            next_step=(
-                "name the channel (APPLY), or use supply_configure or"
-                f" supply_set_live{output}; {STILL_OFF}"
-            ),
+            next_step=f"name the channel with APPLY or supply_configure; {STILL_OFF}",
         )
 
     def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
@@ -4073,13 +4081,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if self._combine != "NONE":
             for key in parsed.form.infix_ranges or {}:
                 self._check_direct_target(ctx, parsed, f"CH{parsed.args[key]}")
-            if parsed.entry.id in ("source.voltage.step", "source.current.step") or (
-                channel is None and safety
-            ):
-                self._check_selected_target(ctx, parsed)
-        if channel is None and safety:
+        step = parsed.entry.id in ("source.voltage.step", "source.current.step")
+        if channel is None and (safety or (step and self._combine != "NONE")):
             channel = self._current_selection(ctx)
-        if channel is not None:
+            self._check_selected_target(ctx, parsed, channel)
+        elif channel is not None:
             self._check_direct_target(ctx, parsed, channel)
         if not safety:
             return

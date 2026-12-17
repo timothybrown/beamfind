@@ -8,7 +8,7 @@ from tests.instruments import test_supply_limits_raise as raises
 from tests.instruments.test_keithley2230_base import wait_until
 from tests.test_app_swap import write_bench
 from tests.test_command_tools import panel_on
-from tests.test_server import text
+from tests.test_server import settle, text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 session = raises.session
@@ -520,14 +520,13 @@ async def test_ch2_is_refused_while_combined(bench, rows):
 
 
 async def test_direct_sets_reaching_a_member_are_refused_while_combined(bench, rows):
-    # A selection of CH2 is ignored in series, so the selection can't show which
-    # channel a bare VOLT reaches: refused, as is one naming a member.
+    # The hold restores CH1 even if the simulator lets the panel select CH3.
     async with bench(path=rows) as (_, sim, _, client):
         await enter(client, "series")
         sim.panel_select("CH3")
         mark = len(sim.received)
         for command, why in (
-            ("VOLT 0.5", "sets the selected channel"),
+            ("VOLT 0.5", "Direct sets on CH1 are refused"),
             ("APPL CH2,0.5,0.1", "Direct sets on CH2 are refused"),
         ):
             result = await client.call_tool(
@@ -536,6 +535,43 @@ async def test_direct_sets_reaching_a_member_are_refused_while_combined(bench, r
             assert result.is_error and why in text(result), text(result)
         sent = sim.received[mark:]
         assert not [m for m in sent if m.startswith(("VOLT", "APPL")) and "?" not in m]
+
+
+async def test_bare_sets_require_a_verified_ch3_while_combined(bench):
+    async with bench() as (app, sim, _, client):
+
+        async def send(command):
+            return await client.call_tool(
+                "command_set", {"unit": "supply", "command": command}
+            )
+
+        sim.panel_combine("SERIES")
+        sim.panel_select("CH2")
+        panel_on(sim, "CH2")
+        status = await client.call_tool("supply_status", {})
+        assert "wasn't restored to CH2" in text(status) and sim.selected == "CH3"
+        refused = await send("VOLT 0")
+        assert refused.is_error and "VOLTAGE 0" not in sim.received
+        await settle(app)
+
+        sim.panel_select("CH1")
+        member = await send("CURR:STEP 0.1")
+        assert member.is_error and "Direct sets on CH1" in text(member), text(member)
+        await settle(app)
+        sim.panel_select("CH3")
+        for command in ("VOLT 0.5", "CURR 0.2", "VOLT:STEP 0.1", "CURR:STEP 0.05"):
+            result = await send(command)
+            assert not result.is_error, text(result)
+        ch3 = sim.channels["CH3"]
+        assert (ch3.volts, ch3.amps, ch3.volts_step, ch3.amps_step) == (
+            0.5,
+            0.2,
+            0.1,
+            0.05,
+        )
+        assert (await send("VOLT 4")).is_error
+        panel_on(sim, "CH3")
+        assert (await send("VOLT 1")).is_error and ch3.volts == 0.5
 
 
 async def test_turning_off_ch2_while_combined_turns_the_pair_off(bench, rows):
