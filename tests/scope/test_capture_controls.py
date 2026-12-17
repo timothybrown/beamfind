@@ -27,10 +27,15 @@ async def test_capture_control(bench, channels, source, scale, count):
             assert r.sim.running
         else:
             assert not r.sim.running
-        if scale == 1 and count == 16:
-            # Even continuous triggers need 160 seconds for 16 full records.
-            await r.call(channels=channels, timeout_s=60, refusal="didn't complete")
+        if scale == 1 and (count == 16 or count == 4 and len(channels) == 4):
+            # Even continuous triggers need 160 seconds for 16 full records,
+            # and four records after a minute leave too little time to fetch
+            # four channels: both refused before arming (recheck-4).
+            await r.call(channels=channels, timeout_s=60, refusal="120 s limit")
             assert WAVE not in r.sent
+            assert [cmd for cmd in r.sent if "?" not in cmd] == ["HEADer OFF"]
+            assert r.sim.running is (source == "CH1")
+            return
         else:
             wait = 0 if count == 1 else 60 if scale == 1 or count == 16 else 10
             data = await r.call(channels=channels, timeout_s=wait)

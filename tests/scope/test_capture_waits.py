@@ -105,3 +105,18 @@ async def test_from_running_ready(bench, timeout, position):
         r.tap.after = delay
         out = await capture(r, timeout, if_no_trigger="force")
         assert not out.is_error, out.content[0].text[:90]
+
+
+async def test_impossible_average(bench):
+    # Sixteen 10 s records can't fit in 120 s: refused before any write.
+    async with bench() as r:
+        r.average(16)
+        r.sim.time_scale = 1
+        r.sim.delay_mode = False
+        r.sim.record_length = 1_000_000
+        out = await capture(r, 30, ["CH1", "CH2", "CH3", "CH4"])
+        assert out.is_error and WAVE not in r.sent
+        assert RUN not in r.sent, out.content[0].text[:100]
+        text = out.content[0].text
+        assert "150 s for the 15 records after the first" in text, text
+        r.unchanged()

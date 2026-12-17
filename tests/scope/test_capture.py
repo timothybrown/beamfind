@@ -437,7 +437,8 @@ async def test_too_big_or_too_slow_refused_before_arming(bench, monkeypatch, cau
         if cause == "disk":
             assert str(4 * (1250000 * 2 + 65536)) in message
         else:
-            assert "1250000" in message and "60" in message and "135.92" in message
+            # 135.92 s before the three records after the first were charged.
+            assert "1250000" in message and "60" in message and "135.95" in message
         r.unchanged()
 
 

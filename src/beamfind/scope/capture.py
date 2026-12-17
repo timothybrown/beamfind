@@ -460,7 +460,17 @@ class _Plan:
         return max(FORCE_S, self.spans.longest + 0.35)
 
     def budget(self, ctx: SequenceContext, channels: int) -> None:
-        extra = self.force_gap_s * (self.expected - 1) if self.force else 0
+        if self.force or self.expected == 1:
+            extra = self.force_gap_s * (self.expected - 1) if self.force else 0
+            more = f"{extra:g} s for forces, {self.expected} acquisitions"
+        else:
+            # Triggered naturally, an Average still makes a whole record for
+            # each acquisition after the first, at the least.
+            extra = self.spans.longest * (self.expected - 1)
+            more = (
+                f"{extra:g} s for the {self.expected - 1} records after the first, "
+                f"{self.expected} acquisitions"
+            )
         transfer = channels * self.transfer_s
         if self.placed:
             pre, fill = self.pretrigger_s, self.fill_s
@@ -482,8 +492,7 @@ class _Plan:
                 f"capture needs {duration} s, over the 120 s limit "
                 f"({self.points} points × {self.width} bytes × {channels} channels, "
                 f"5 s preparation + {self.timeout_s:g} s timeout + {filling} "
-                f"+ 3 × {transfer:.3f} s transfer + 10 s margin + {extra:g} s for "
-                f"forces, {self.expected} acquisitions)",
+                f"+ 3 × {transfer:.3f} s transfer + 10 s margin + {more})",
                 unit=ctx.unit.name,
             )
         # The worker admitted this call with the ceiling. Charge the preflight
