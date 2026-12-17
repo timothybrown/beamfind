@@ -1669,7 +1669,7 @@ MUTANTS = (
         "assert armed.is_error and NEVER_ARMED in text(armed)",
     ),
     Mutant(
-        "RAISE_STALE",
+        "SETUP_RAISE_STALE",
         "a stale before accepted",
         "WithRaise",
         (
@@ -1678,7 +1678,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "RAISE_AS_LOWER",
+        "SETUP_RAISE_AS_LOWER",
         "a raise journaled as a lower",
         "WithRaise",
         (
@@ -1690,7 +1690,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "RAISE_LIVE_SETPOINT",
+        "SETUP_RAISE_LIVE_SETPOINT",
         "a raise that also changes a live setpoint",
         "WithRaise",
         (
@@ -1704,7 +1704,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "RAISE_LIVE_CAP",
+        "SETUP_RAISE_LIVE_CAP",
         "a raise that loosens a live channel's cap",
         "WithRaise",
         (
@@ -1718,7 +1718,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "RAISE_TIGHTER_CAP",
+        "SETUP_RAISE_TIGHTER_CAP",
         "a raise that loosens a cap tighter than the old limit",
         "WithRaise",
         (
@@ -1730,7 +1730,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "RAISE_ABOVE_AFTER",
+        "SETUP_RAISE_ABOVE_AFTER",
         "a raise that sets a cap above after",
         "WithRaise",
         (
@@ -1742,7 +1742,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "RAISE_EARLY_OFF",
+        "SETUP_RAISE_EARLY_OFF",
         "a cap switched off before the commit",
         "WithRaise",
         (
@@ -1758,7 +1758,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "RAISE_AT_CONNECT",
+        "SETUP_RAISE_AT_CONNECT",
         "a cap loosened outside a raise at connect",
         "WithRaise",
         (
@@ -1770,7 +1770,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "RAISE_AT_OUTPUT_ON",
+        "SETUP_RAISE_AT_OUTPUT_ON",
         "a cap loosened outside a raise at output-on",
         "WithRaise",
         (
@@ -1782,7 +1782,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        "RAISE_MISSING_FLAG",
+        "SETUP_RAISE_MISSING_FLAG",
         "a cap flag left out of after taken as false",
         None,
         (
@@ -1796,7 +1796,7 @@ MUTANTS = (
         'assert refused.is_error and "supply_volts_cap: field required" in text(refused)',
     ),
     Mutant(
-        "RAISE_UNMANAGED",
+        "SETUP_RAISE_UNMANAGED",
         "a raise that switches off an unmanaged cap",
         "WithRaise",
         (
