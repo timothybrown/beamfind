@@ -1095,6 +1095,8 @@ class _CapReadings:
         # A malformed reply cannot establish that an output stopped.
         if live != "unknown":
             self.last_on = live == "on"
+            if self.attempt and self.attempt.live not in (None, live):
+                self.attempt = None
 
     def control(self, bit: bool | None) -> None:
         # One master or enable bit can invalidate a verdict but cannot
@@ -1102,6 +1104,8 @@ class _CapReadings:
         if bit is False and self.last_on:
             self.live = "unknown"
             self.last_on = False
+            if self.attempt and self.attempt.live == "on":
+                self.attempt = None
         elif bit is not False and self.live == "off":
             self.live = "unknown"
 
@@ -1112,6 +1116,10 @@ class _CapReadings:
         *,
         kind: Literal["failure", "stopped", "left"] = "failure",
     ) -> None:
+        # A follow's later readback can already contradict its reason.
+        if live is not None and self.live not in ("unknown", live):
+            self.attempt = None
+            return
         self.attempt = _CapAttempt(
             detail, self.cap, self.active, live, self.pairs, kind
         )
@@ -1124,6 +1132,11 @@ class _CapReadings:
             self.reports = ()
         if active is False or (cap is not None and cap >= cap_volts(bound)):
             self.kept_by_raise = False
+        if self.attempt and (
+            (cap is not None and self.attempt.cap not in (None, cap))
+            or (active is not None and self.attempt.active not in (None, active))
+        ):
+            self.attempt = None
         self.cap, self.active = cap, active
 
 
@@ -2168,6 +2181,28 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen.reports += (text,)
         self._publish_explanations(ctx, name)
 
+    def _kept_cap_notice(
+        self,
+        ctx: SequenceContext,
+        name: str,
+        cap: float,
+        policy: ChannelPolicy,
+        *,
+        instructions: bool,
+    ) -> str:
+        bound = self.resolve(name, policy).volts
+        line = (
+            f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
+            f" {bound} V"
+        )
+        if instructions:
+            return (
+                line
+                + ", so it was kept; "
+                + self._raised_cap_step(name, cap, True, policy, policy)
+            )
+        return line + "; kept"
+
     def _explanations(self, ctx: SequenceContext, name: str) -> dict[str, str]:
         """Derive this channel's entire standing explanation from its own
         readings and the current policy. The target has separate ownership:
@@ -2212,17 +2247,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return lines
         limit = self.resolve(name, policy)
         if active and cap is not None and cap < cap_volts(limit.volts):
-            line = (
-                f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
-                f" {limit.volts} V"
+            lines[f"cap-kept:{name}"] = self._kept_cap_notice(
+                ctx, name, cap, policy, instructions=seen.kept_by_raise
             )
-            if seen.kept_by_raise:
-                line += ", so it was kept; " + self._raised_cap_step(
-                    name, cap, True, policy, policy
-                )
-            else:
-                line += "; kept"
-            lines[f"cap-kept:{name}"] = line
 
         key = f"cap-skipped:{name}"
         attempt = seen.attempt
@@ -2484,13 +2511,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
         original line across connections while the target stays the same."""
         key = f"cap-target:{name}"
         policy = self._stored_policy(ctx, name)
+        seen = self._readings[name]
         if policy["supply_volts_cap"] is not True:
+            seen.kept_by_raise = False
             self._clear(ctx, key)
             return
         # Report the file's limit, even when _connect_cap_targets installs
         # the tighter of two limits after an unfinished rename.
         limit = self.resolve(name, policy).volts
-        seen = self._readings[name]
+        if policy_changed and seen.cap is not None and seen.cap >= cap_volts(limit):
+            seen.kept_by_raise = False
         if policy_changed and not _cap_installed(seen.installed, True, limit):
             seen.installed = None
             seen.reports = ()
@@ -3004,6 +3034,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ) -> tuple[str, str, str | None]:
             notice = self._left_cap_notice(name, why, cap, cap_on, old, new)
             unread = cap is None or cap_on is None
+            if work is not None:
+                work.output = output
             if keeps:
                 seen.failed(notice, output, kind="stopped" if unread else "left")
             return "left", notice, (why if unread else None)
@@ -3026,7 +3058,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if move == "kept":
             if keeps:
                 seen.kept_by_raise = True
-                notice = self._explanations(ctx, name)[f"cap-kept:{name}"]
+                notice = self._kept_cap_notice(ctx, name, cap, new, instructions=True)
             else:
                 step = self._raised_cap_step(name, cap, cap_on, old, new)
                 notice = (

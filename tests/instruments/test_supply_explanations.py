@@ -11,6 +11,7 @@ from tests.instruments.test_supply_cap_readbacks import stopped_install
 from tests.instruments.test_supply_cap_targets import pending, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
 from tests.instruments.test_supply_limits_raise import (
+    garble_caps_after_the_rename,
     raise_to,
     stop_after_command,
     with_a_turn_off_waiting,
@@ -708,3 +709,78 @@ async def test_lost(bench, session, command):
         lines = await supply_notices(client)
         assert not (await client.call_tool("bench_safe", {})).is_error
     assert (line in lines, targets(lines)) == (False, ["3 V"])
+
+
+async def test_continuous(bench, layout):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit(CH, 3, True)
+        assert not (await raise_to(app, client, {CH: {"volts": 6}})).is_error
+        assert any("then raise" in n for n in await supply_notices(client))
+        assert not (await lower(client, {CH: {"volts": 4}})).is_error
+        lines = await status(client)
+        assert (
+            f"CH1 cap 3.0 V on the {layout} is tighter than the bench file's 4.0 V,"
+            " so it was kept; to move it, lower its limit to 3 V, then raise it again"
+            " (with supply_limits_lower and supply_limits_raise; each says what it needs first)"
+        ) in lines
+
+
+async def test_retired_step(bench, layout):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit(CH, 3, True)
+        undo = garble_caps_after_the_rename(app, sim, CH, read_back=False)
+        try:
+            result = await raise_to(app, client, {CH: {"volts": 6}})
+        finally:
+            undo()
+        assert not result.is_error
+        [old] = [n for n in result.structured_content["notices"] if "wasn't moved" in n]
+        sim.panel_set_vlimit(CH, 6, True)
+        assert old not in await status(client)
+        sim.panel_set_vlimit(CH, 3, True)
+        lines = await status(client)
+    assert old not in lines, old
+    assert (
+        f"CH1 cap 3.0 V on the {layout} is tighter than the bench file's 6.0 V; kept"
+        in lines
+    )
+
+
+async def test_contradicted_failure_does_not_return(bench):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set_vlimit(CH, 5, False)
+        sim.ignore_next("VOLTAGE:LIMIT:STATE ON")
+        assert not (await lower(client, {CH: {"volts": 3}})).is_error
+        [failure] = [
+            n for n in await supply_notices(client) if "read back 3.0 V (off)" in n
+        ]
+        for cap in (4, 3):
+            sim.panel_set_vlimit(CH, cap, False)
+            lines = await status(client)
+            assert targets(lines) == ["3 V"] and failure not in lines
+
+
+@pytest.mark.parametrize("omit", [False, True])
+async def test_missing_text(bench, monkeypatch, omit):
+    async with bench(audit=True) as (app, sim, _, client):
+        assert not (await lower(client, {"CH2": {"volts": 3}})).is_error
+        sim.panel_set_vlimit(CH, 3, True)
+        driver = app.drivers["supply"]
+        if omit:
+            explain = driver._explanations
+
+            def missing(ctx, name):
+                lines = explain(ctx, name)
+                lines.pop("cap-kept:CH1", None)
+                return lines
+
+            monkeypatch.setattr(driver, "_explanations", missing)
+        result = await raise_to(app, client, {CH: {"volts": 6}, "CH2": {"volts": 4}})
+        assert driver.ceilings("CH2").volts == 4
+        actual = result.is_error, sim.channels["CH2"].vlimit
+        assert actual == (False, 4)
+        assert any(
+            "lower its limit to 3 V, then raise" in line
+            for line in result.structured_content["notices"]
+        )
+        assert sim.channels["CH2"].vlimit_on

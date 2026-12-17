@@ -92,6 +92,7 @@ class _CapWork:
 
     sent: list[tuple[str, dict | None]] = dataclass_field(default_factory=list)
     channel: dict = dataclass_field(default_factory=dict)
+    output: OutputState | None = None
 
 
 class CapRead(BaseModel):
@@ -302,7 +303,6 @@ class SupplyLimitsTools:
             seen = self._readings[name]
             seen.attempt = None
             seen.skip = None
-            seen.kept_by_raise = False
         # Current-only edits can change advice without another full read.
         self._publish_explanations(ctx)
 
@@ -909,13 +909,7 @@ class SupplyLimitsTools:
             if notice is not None:
                 notices.append(notice)
             if why is not None:
-                unread_why[name] = (
-                    notice,
-                    why,
-                    self._readings[name].attempt.live
-                    if after[name]["supply_volts_cap"]
-                    else None,
-                )
+                unread_why[name] = (notice, why, work.output)
             if followed == "unconfirmed":
                 unconfirmed.append(notice)
         caps: dict[str, CapRead] = {}
