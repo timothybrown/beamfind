@@ -3509,6 +3509,59 @@ async def test_output_off_runs_at_safe_priority(make_rig):
     assert sent.index("OUTPUT OFF") < sent.index("VOLTAGE 2")
 
 
+@pytest.mark.parametrize("path", ["reconnect", "recovery"])
+async def test_defer_a_pending_voltage_check_for_output_off(
+    make_rig, monkeypatch, path
+):
+    rig = make_rig()
+    await rig.initialize()
+    sim = rig.sim
+    sim.panel_combine("SERIES")
+    reading = sim._reading
+
+    def read(call, quantity, paired_measure=False):
+        if quantity == "volts" and call.args == ("ALL",):
+            return "0,?,0"
+        return reading(call, quantity, paired_measure)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sim, "_reading", read)
+        assert (await rig.call("output_off")).outputs["CH2"] == "unknown"
+
+    if path == "reconnect":
+        sim.gone = True
+        sim.gone = False
+    else:
+        # Lose the direct query in independent mode so recovery may clear.
+        sim.panel_combine("NONE")
+        sim.ignore_next("OUTPUT?")
+    stored = stored_snapshots(rig, monkeypatch)
+    mark = len(sim.received)
+    release = rig.hold_next("OUTPUT:TIMER:DELAY?")
+    sequence = _query_sequence(
+        rig.driver, rig.unit.name, parse(rig.catalog, "OUTPUT?"), "OUTPUT?"
+    )
+    query = asyncio.create_task(rig.run(sequence, writes=False, label="command_query"))
+    await wait_until(lambda: "OUTPUT:TIMER:DELAY?" in rig.sent_since(mark))
+    stop = asyncio.create_task(rig.call("output_off"))
+    await wait_until(lambda: rig.state.queued == 1)
+    release.set()
+    if path == "recovery":
+        with pytest.raises(AmbiguousIO):
+            await query
+    else:
+        await query
+    report = await stop
+    sent = rig.sent_since(mark)
+    assert "MEASURE:VOLTAGE? ALL" not in sent[: sent.index("OUTPUT OFF")]
+    assert stored[0]["combine"] == ("SERIES" if path == "reconnect" else "NONE")
+    assert stored[0]["channels"]["CH2"]["live"] == "unknown"
+    assert any(
+        s.startswith("MEASURE:VOLTAGE?") for s in sent[sent.index("OUTPUT OFF") :]
+    )
+    assert report.outputs == ALL_OFF
+
+
 async def test_make_safe_turns_the_master_off(make_rig):
     rig = make_rig()
     await rig.initialize()

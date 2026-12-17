@@ -2807,8 +2807,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         self._read_settings(ctx, master, snap["channels"][name], name)
                     except ToolError:
                         snap["channels"][name] = _blank_channel()  # unknown
-                if self._unverified_voltage:
-                    self._refresh_voltages(ctx, snap)
+                self._refresh_pending_voltages(ctx, snap)
                 if frozen:
                     for name, bench in self._connect_cap_targets(ctx).items():
                         self._install_cap(ctx, name, snap, bench)
@@ -3744,8 +3743,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 snap["combine"] = self._combine
                 snap["selected"] = self._found_selection
                 self._read_channels(ctx, snap, master, recovering=True)
-                if self._unverified_voltage:
-                    self._refresh_voltages(ctx, snap)
+                self._refresh_pending_voltages(ctx, snap)
         except DeviceGone:
             raise
         except Exception as e:  # noqa: BLE001 - report failed recovery as WEDGED
@@ -4655,6 +4653,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._unverified_voltage.add(name)
             if channel["live"] == "off":
                 channel["live"] = "unknown"
+
+    def _refresh_pending_voltages(self, ctx: SequenceContext, snap: dict) -> None:
+        """On connect or recovery, let a queued turn-off go first. Without
+        the measurement, unresolved off readings stay unknown for cap work."""
+        if not self._unverified_voltage:
+            return
+        try:
+            with ctx.optional_io([]):
+                self._refresh_voltages(ctx, snap)
+        except TurnOffFirst:
+            return
 
     def _refresh_voltages(self, ctx: SequenceContext, snap: dict) -> None:
         """Status normally reports the state bits and displays the voltage
