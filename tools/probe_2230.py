@@ -715,9 +715,12 @@ class _Run:
         # catalog also includes mode changes and the series voltage range.
         if parsed.entry.id.startswith("instrument.combine."):
             return "the probe never combines channels"
-        if parsed.entry.id == "source.voltage" and parsed.kind == "set":
-            if parsed.args["volts"] > max(v for v, _ in self.layout.ratings):
-                return "above the independent channels' voltage range"
+        if (
+            parsed.entry.id == "source.voltage"
+            and parsed.kind == "set"
+            and parsed.args["volts"] > max(v for v, _ in self.layout.ratings)
+        ):
+            return "above the independent channels' voltage range"
         return _layout_refusal(parsed.entry, parsed.form, parsed.args, self.layout)
 
     def _receive(self, wire: str, contract: ReplyContract) -> str:
