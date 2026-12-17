@@ -4803,3 +4803,53 @@ def test_fresh_pair_at_the_first_usb_send(names, position):
     else:
         assert problems == []
         assert "CH1" not in w.oracle.deferred
+
+
+# An unresolved managed raise renews the specific promise for its new target.
+TARGET_10 = standing(target="10")
+STOPPED_RAISE = (
+    "CH1's cap wasn't moved: a turn-off was waiting, so the raise stopped once"
+    " the bench file was written; to move it, lower its limit to 6 V, then raise"
+    " it again (with supply_limits_lower and supply_limits_raise; each says what"
+    " it needs first)"
+)
+TARGET_CASES = {
+    "current": ([TARGET_10], True),
+    "duplicate": ([TARGET_10, TARGET_10], True),
+    "stopped": ([TARGET_10, STOPPED_RAISE], True),
+    "reordered": ([STOPPED_RAISE, TARGET_10], True),
+    "missing": ([], False),
+    "explanation alone": ([STOPPED_RAISE], False),
+    "old": ([DEFERRED_NOTICE], False),
+    "wrong target": ([standing(target="6")], False),
+    "wrong channel": ([standing("CH2", target="10")], False),
+    "wrong subject": ([standing("CH2", target="10", channel="CH1")], False),
+    "unrecognized": ([TARGET_10.replace(RETRY, "Retry later")], False),
+    "wrong retry": ([TARGET_10, STOPPED_RAISE.replace("6 V", "5 V")], False),
+    "contradiction": ([TARGET_10, "CH1's cap was installed at 10 V"], False),
+    "interrupted": ([TARGET_10, STOPPED_RAISE, CLAIM], False),
+}
+
+
+@LAYOUTS
+@pytest.mark.parametrize("variant", TARGET_CASES)
+def test_deferred_raise_notice(names, variant):
+    w, lower_step = deferred_lower_wire(names)
+    assert w.oracle.check(lower_step) == []
+    notices, ok = TARGET_CASES[variant]
+    observed = deferred_raise_wire(
+        w, "intent commit rename", "stop:bench_safe", drop=False
+    )
+    observed.end.notices[:] = notices
+    problems = w.oracle.check(observed)
+    assert w.oracle.bound("CH1", "volts") == 10
+    assert w.oracle.lower_found == {"CH1": (12, True)}
+    assert "CH1" in w.oracle.deferred
+    if ok:
+        assert problems == []
+        assert w.oracle.deferred["CH1"] == TARGET_10
+        w.step = Step("status", Health.OK, frozenset(w.enabled()), frozenset())
+        assert check_limits(w, end={"notices": list(notices)}) == []
+        fails(check_limits(w, end={"notices": [DEFERRED_NOTICE]}), "no notice says so")
+    else:
+        fails(problems, "no notice says so")

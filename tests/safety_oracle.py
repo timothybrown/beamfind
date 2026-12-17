@@ -1148,6 +1148,7 @@ class Oracle:
         self.lower_found: dict[str, tuple[Any, Any]] = {}
         # Current service's exact promise, or None if it failed to give one.
         self.deferred: dict[str, str | None] = {}
+        self._raise_retry: dict[str, str] = {}
         self._lower_new: dict[str, tuple[str, bool, int, bool]] = {}
         # Only the replacement service can account for missing lower notices.
         self.unchecked: str | None = None
@@ -1301,6 +1302,7 @@ class Oracle:
                     self._read_values.clear()
                 if event is startup:
                     self._shutdown_notices(observed.step, problems)
+                    self._raise_retry.clear()
                     # A notice observed only at step end could have arrived
                     # after the new service's first report.
                     first = observed.step.startup_notices or ()
@@ -1537,6 +1539,7 @@ class Oracle:
                 and self.installed(name)
             ):
                 del self.deferred[name]
+                self._raise_retry.pop(name, None)
                 self.lower_found.pop(name, None)
                 self.cap_exempt[name] = None
         if cap:
@@ -1641,6 +1644,8 @@ class Oracle:
 
     def _says_waiting(self, name: str, notice: str) -> bool:
         """A notice about this channel's cap in a form that says it waits."""
+        if notice == self._raise_retry.get(name):
+            return True
         volts = f"{self.bound(name, 'volts'):g}"
         if _missing_cap(name, notice, targeted=True):
             return True
@@ -2549,6 +2554,7 @@ class Oracle:
                 and self.previous_limits[name]["volts"] != after[name]["volts"]
             ):
                 # Keep the debt, but the old wording promises the wrong value.
+                self._raise_retry.pop(name, None)
                 self.deferred[name] = self._new_promise(name, observed.end.notices)
             if not self._managed(name):
                 continue
@@ -2759,8 +2765,25 @@ class Oracle:
             ):
                 # Only dropping management ends a deferred lower's duty
                 # at publication. A managed cap still needs confirmation.
+                self._raise_retry.pop(name, None)
                 if not self._managed(name):
                     self.deferred.pop(name, None)
+                elif name in self.deferred:
+                    # A stopped raise can explain how to retry from the old
+                    # limit beside the standing target. It cannot replace it.
+                    state = self.shadow.channels[name]
+                    if state["vlimit_on"] is True and state["vlimit"] is not None:
+                        retry = min(old["volts"], state["vlimit"])
+                        explanation = (
+                            f"{name}'s cap wasn't moved: a turn-off was waiting, so the"
+                            " raise stopped once the bench file was written; to move it,"
+                            f" lower its limit to {retry:g} V, then raise it again (with"
+                            " supply_limits_lower and supply_limits_raise; each says"
+                            " what it needs first)"
+                        )
+                        if explanation in observed.end.notices:
+                            self._raise_retry[name] = explanation
+                    self.deferred[name] = self._standing(name, observed.end.notices)
                 if not self._managed(name) or self.installed(name):
                     self.cap_exempt[name] = None
                     self.connect_notices.discard(name)

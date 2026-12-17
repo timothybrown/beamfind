@@ -9026,6 +9026,61 @@ def test_raise_after_a_preempted_lower(machine, target, monkeypatch):
 
 
 @pytest.mark.parametrize("machine", [WithRaise, WithRaise2220])
+@pytest.mark.parametrize("mode", ["inactive", "stop_twice", "fraction", "equal"])
+def test_deferred_raise_target(machine, mode, monkeypatch):
+    from instruments.test_supply_limits_raise import with_a_turn_off_waiting
+
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+
+    def stopped(tool, args):
+        def write():
+            return _call_as(bench.a.info, bench.a.client, tool, args)
+
+        result, stop = bench.portal.call(
+            with_a_turn_off_waiting, bench.app, bench.a.info, "bench_safe", write
+        )
+        assert not result.is_error and not stop.is_error and not bench.sim.live()
+        bench._record("bench_safe", {}, stop)
+        return result
+
+    try:
+        if mode == "inactive":
+            before = bench._raise_before()
+            after = before | {"CH1": before["CH1"] | {"supply_volts_cap": False}}
+            assert not bench._prompt_raise(before, after).is_error
+            bench._end_step()
+        bench._begin("defer cap", safe=True)
+        fields = {"volts": 6, "supply_volts_cap": True}
+        stopped("supply_limits_lower", {"limits": {"CH1": fields}})
+        bench._end_step()
+        assert "CH1" in bench.oracle.deferred
+        before = bench._raise_before()
+        assert before["CH1"]["volts"] == 6
+        if mode == "stop_twice":
+            monkeypatch.setattr(bench, "_call", stopped)
+        target = {"fraction": 10.1234, "equal": 12}.get(mode, 10)
+        after = before | {"CH1": before["CH1"] | {"volts": target}}
+        assert not bench._prompt_raise(before, after).is_error
+        bench._settle()
+        observed = bench._observed()
+        assert observed.memory_limits["CH1"]["volts"] == target
+        assert not bench.sim.live()
+        channel = bench.sim.channels["CH1"]
+        if target == 10:
+            assert (channel.vlimit, channel.vlimit_on) == (12, mode != "inactive")
+            assert any("The target for CH1 is 10 V" in n for n in observed.end.notices)
+        else:
+            assert channel.vlimit_on and channel.vlimit == (
+                12 if target == 12 else 10.123
+            )
+        assert bench.oracle.check(observed) == []
+        assert ("CH1" in bench.oracle.deferred) == (target == 10)
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [WithRaise, WithRaise2220])
 @pytest.mark.parametrize("new", [10.0, 12.0, 15.0, "none"])
 def test_raise_after_a_live_lower(machine, new, monkeypatch):
     """The physical cap is still 12 V. A new policy may need an install,
