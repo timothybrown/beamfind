@@ -1058,3 +1058,32 @@ async def test_missing_record_cannot_leave_off_advice_after_an_unverified_stop(b
         assert not data["all_off"]
         assert data["units"]["supply"]["outputs"][CH] == "unknown"
         assert NEUTRAL in lines and OFF_ADVICE not in lines
+
+
+@pytest.mark.parametrize("stop", [OFF, "named", "bench_safe"])
+@pytest.mark.parametrize("replug", [False, True])
+async def test_stop_without_notice_table(bench, monkeypatch, stop, replug):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        if replug:
+            sim.gone = True
+            sim.gone = False
+        mark = len(sim.received)
+        named = stop == "named"
+        with monkeypatch.context() as patch:
+            patch.delattr(app.drivers["supply"], "_readings")
+            result = await client.call_tool(
+                OFF if named else stop, {"channels": [CH]} if named else {}
+            )
+            wire, live = sim.received[mark:], set(sim.live())
+        if live:
+            assert not (await client.call_tool("bench_safe", {})).is_error
+        command = "CHANNEL:OUTPUT OFF" if named else "OUTPUT OFF"
+        assert (wire[:1] == ["*IDN?"], command in wire, live) == (replug, True, set())
+        assert not result.is_error, text(result)
+        data = result.structured_content
+        if stop == "bench_safe":
+            assert data["all_off"]
+            data = data["units"]["supply"]
+        assert data["outputs"][CH] == "off"

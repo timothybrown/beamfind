@@ -1446,7 +1446,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._local_sign = ctx
         self._signed_since_proof = True
         self._forget_live(local=True)
-        self._distrust_output()
+        if self._turning_off is None:
+            self._distrust_output()
 
     def _distrust_output(self, handing_back: SequenceContext | None = None) -> None:
         """Advice stops trusting each channel's output reading, as the panel was
@@ -1658,7 +1659,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             # Not proven in remote since the last framing: the panel may have turned
             # a channel off and on again, restarting its timer's count unseen.
             self._forget_live(local=True)
-            self._distrust_output()
+            # A stop replaces every verdict in the guarded _store after
+            # verification. Never consult notice records ahead of it.
+            if self._turning_off is None:
+                self._distrust_output()
         self._entered = True  # from here the 2230 is, or may be, in remote
         # Backlog 4 (N3): the reply of a proof that failed on the user's Menu key,
         # once a turn-off has entered remote again after it.
@@ -1864,7 +1868,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         F5): in local the panel can change the mode and turn outputs on."""
         self._forget_combine()
         self._off_read = None
-        self._distrust_output(ctx)
+        if self._turning_off is None:
+            self._distrust_output(ctx)
         self._forget_live(local=True)  # there the panel can relight one unseen
         ctx.record_remote("unknown")
         ctx.send("system.local")
