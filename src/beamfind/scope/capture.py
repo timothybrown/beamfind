@@ -1378,9 +1378,8 @@ def fetch_new(
             if watch.done_wall is None:
                 # The first poll that read stopped (Design 5.4).
                 watch.done_wall = driver.services.wall()
-        elif seq.triggered_at is not None:
-            if watch.first_triggered_wall is None:
-                watch.first_triggered_wall = seq.trigger_wall
+        elif seq.triggered_at is not None and watch.first_triggered_wall is None:
+            watch.first_triggered_wall = seq.trigger_wall
 
     with store.stage() as stage:
         before_stop = None

@@ -923,9 +923,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return LEASE_ENDED
         return None
 
-    def _put_back(
-        self, ctx: SequenceContext, mode: str, *, stop: bool
-    ) -> bool | None:
+    def _put_back(self, ctx: SequenceContext, mode: str, *, stop: bool) -> bool | None:
         """A cancel's clean-up: stop first if ``stop``, then put the arm's trigger
         mode back, both as a clean-up's put-backs, so they go on a call cancelled
         meanwhile. The run state read after the stop (None without one, or
