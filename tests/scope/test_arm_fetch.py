@@ -95,8 +95,9 @@ async def test_arm_after_a_completed_single_still_arms(bench):
 
 
 async def test_arm_refuses_a_source_already_triggering(bench):
-    # The fill ends between two polls, so TRIG is read before any READY.
-    async with bench(fill_s=1.55) as r:
+    # READY counts as the fill ends, but doesn't hold: the next polls read TRIG
+    # or stopped.
+    async with bench() as r:
         r.quiet()
         r.sim.signals["CH4"] = Signal("sine", 0.3, 3000)
         await tool(r, "scope_arm", channels=["CH4"], refusal=TRIGGERING)

@@ -23,9 +23,11 @@ if TYPE_CHECKING:
 
 @dataclass
 class WatchRecord:
-    """What the arm's polls have seen: the last READY before a trigger, the first
-    TRIG, the Single done (the scope stopped), and anything a poll couldn't
-    explain."""
+    """What the arm's polls have seen: the request of the last state read that
+    showed READY while running (``last_ready_wall``), the reply of the first that
+    showed TRIG while running (``first_triggered_wall``, None if no running poll
+    saw one), the reply of the first poll that read the scope stopped
+    (``done_wall``), and anything a poll couldn't explain."""
 
     last_ready_wall: float | None = None
     first_triggered_wall: float | None = None
@@ -35,12 +37,16 @@ class WatchRecord:
 
     @property
     def bracket(self) -> tuple[float, float] | None:
-        """When the trigger came: after the last READY and by the first TRIG."""
-        if self.last_ready_wall is None or self.first_triggered_wall is None:
+        """When the trigger came: after the last READY read went out, and by the
+        first TRIG's reply or, with none seen, the Single seen done (Design 5.4)."""
+        upper = self.first_triggered_wall
+        if upper is None:
+            upper = self.done_wall
+        if self.last_ready_wall is None or upper is None:
             return None
-        if self.first_triggered_wall < self.last_ready_wall:
+        if upper < self.last_ready_wall:
             return None
-        return (self.last_ready_wall, self.first_triggered_wall)
+        return (self.last_ready_wall, upper)
 
 
 @dataclass

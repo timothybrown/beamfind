@@ -31,6 +31,11 @@ STALE_DISPLAY_S = 1.4
 SETTLED_S = 2.0
 FILL_MARGIN_S = 1.5
 FORCE_S = 0.4
+# An arm's READY must then hold this long, over at least HOLD_POLLS polls, with
+# no trigger and no stop: a source triggering more than about twice a second
+# would trigger the Single at once.
+HOLD_S = 0.5
+HOLD_POLLS = 2
 MAX_SECONDS = 120.0
 NOT_NEW = "can't tell this record is new"
 MODE_CHANGED = (
@@ -183,6 +188,9 @@ class CaptureSequence:
     # fresh READY's first read, or a held READY's (``ready_held``) count.
     ready_shown_at: float | None = None
     ready_held: bool = False
+    # The App's wall clock at the request of the latest state read that showed
+    # READY while running: no trigger came before it (an arm's bracket).
+    ready_request_wall: float | None = None
     # The worker clock at the first READY read once the display had settled
     # and the fill could be done. This Single's fill was done by then, though
     # without a visible change READY doesn't count for some time yet.
@@ -263,8 +271,11 @@ class CaptureSequence:
         count_at = self.ctx.clock()
         self.observe_count(self.driver.poll_acquisition_counter(self.ctx), count_at)
         state_at = self.ctx.clock()
+        state_wall = self.driver.services.wall()
         state = self.driver.poll_trigger_state(self.ctx)
         self.state_at, self.state = state_at, state
+        if self.running and state == "ready":
+            self.ready_request_wall = state_wall
         now = self.ctx.clock()
         self.timeline.append((now, str(int(self.running)), str(self.count), state))
         if state != "ready":
@@ -1081,7 +1092,57 @@ def _arm_plan(
     plan = _Plan(points, 1, 1, 10, False, _spans(base, unit), ctx.deadline)
     store.check_space((points + 64 * 1024) * len(args.channels))
     plan.check_fetch(unit, len(args.channels))
+    # The arm's own wait must fit too: 5 s preparation, the pre-trigger fill
+    # with its margin, 3 s for a slow display, the READY hold, and 5 s left.
+    seconds = 5 + plan.pretrigger_s + 3 + HOLD_S + 5
+    left = ctx.remaining_s()
+    if seconds > left:
+        raise ToolError(
+            f"the arm needs {seconds:g} s to show READY (5 s preparation +"
+            f" {plan.pretrigger_s:g} s pre-trigger fill + 3 s display + {HOLD_S:g} s"
+            f" hold + 5 s margin), more than the {left:.2f} s left of the 120 s"
+            " limit; nothing armed",
+            unit=unit,
+        )
     return plan, mode, base
+
+
+def _check_arm(seq: CaptureSequence, unit: str) -> None:
+    """Refuse an arm whose Single isn't known to be the one sent."""
+    if seq.mode_changed:
+        raise ToolError(
+            "the trigger mode was changed at the panel during the arm; nothing armed",
+            unit=unit,
+        )
+    if seq.restarted:
+        raise ToolError(
+            "possible panel restart while arming, so the Single waiting isn't"
+            " known to be this one; nothing armed",
+            unit=unit,
+        )
+
+
+def _hold_ready(seq: CaptureSequence, unit: str) -> None:
+    """Keep polling once READY counted: it must hold, with no trigger and no
+    stop, for HOLD_S and HOLD_POLLS polls, or the source is already triggering."""
+    assert seq.ready_at is not None
+    bound = seq.ctx.deadline - 5
+    polls = 0
+    while True:
+        if not seq.pause(bound):
+            raise ToolError(
+                f"the time admitted ran out while READY held for {HOLD_S:g} s;"
+                " nothing armed",
+                unit=unit,
+            )
+        seq.poll()
+        polls += 1
+        _check_arm(seq, unit)
+        if not seq.running or seq.state != "ready":
+            raise ToolError(TRIGGERING, unit=unit)
+        assert seq.state_at is not None
+        if polls >= HOLD_POLLS and seq.state_at >= seq.ready_at + HOLD_S:
+            return
 
 
 def arm_new(
@@ -1115,6 +1176,8 @@ def arm_new(
                 is not True
             ):
                 raise ToolError(f"couldn't confirm {ch} is on", unit=unit)
+        # What the fetch compares its record's settings with.
+        channels = {ch: asdict(driver.channel_get(ctx, ch)) for ch in args.channels}
         _stop(driver, ctx)
         restore = original
         if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
@@ -1138,18 +1201,7 @@ def arm_new(
         # show READY, within the time admitted.
         bound = min(ctx.deadline - 5, seq.started + plan.pretrigger_s + 3.0)
         ready = wait_ready(seq, pretrigger_s=plan.pretrigger_s, deadline=bound)
-        if seq.mode_changed:
-            raise ToolError(
-                "the trigger mode was changed at the panel during the arm; nothing"
-                " armed",
-                unit=unit,
-            )
-        if seq.restarted:
-            raise ToolError(
-                "possible panel restart while arming, so the Single waiting isn't"
-                " known to be this one; nothing armed",
-                unit=unit,
-            )
+        _check_arm(seq, unit)
         if ready.triggered_first:
             raise ToolError(TRIGGERING, unit=unit)
         if not ready.ready:
@@ -1158,6 +1210,7 @@ def arm_new(
                 " nothing armed",
                 unit=unit,
             )
+        _hold_ready(seq, unit)
         armed = True
     finally:
         if (
@@ -1174,14 +1227,19 @@ def arm_new(
         session_public_id=session_public_id,
         channels=list(args.channels),
         trigger_mode_to_restore=original,
-        settings_at_arm={"acquisition_mode": mode, "timebase": asdict(base)},
+        settings_at_arm={
+            "acquisition_mode": mode,
+            "timebase": asdict(base),
+            "channels": channels,
+        },
         armed_wall=armed_wall,
         generation=ctx.unit.generation,
         lease_epoch=driver.services.lease_epoch(unit),
         ready=ready,
         run_at=seq.started,
         plan=plan,
-        watch=WatchRecord(last_ready_wall=ready.ready_wall),
+        # No trigger came before the request of the hold's last READY read.
+        watch=WatchRecord(last_ready_wall=seq.ready_request_wall),
     )
     out = ArmOut(
         armed_wall=armed_wall,
@@ -1190,6 +1248,26 @@ def arm_new(
         notes=[ARM_NOTE.format(unit=unit)],
     )
     return out, pending
+
+
+def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
+    """Refuse a record taken with other timebase or channel settings than the
+    arm's: a change at the panel while armed starts a new acquisition."""
+    pairs = [("the timebase", at_arm["timebase"], read["timebase"])]
+    pairs += [
+        (ch, settings, read["channels"].get(ch, {}))
+        for ch, settings in at_arm.get("channels", {}).items()
+    ]
+    for what, before, after in pairs:
+        changed = [
+            k for k, v in before.items() if v is not None and after.get(k) != v
+        ]
+        if changed:
+            raise ToolError(
+                f"{NOT_NEW}: {what}'s {', '.join(changed)} changed since the arm,"
+                " so the scope began another acquisition",
+                unit=unit,
+            )
 
 
 def _fetch_label(seq: CaptureSequence) -> Literal["triggered", "forced"]:
@@ -1207,13 +1285,17 @@ def fetch_new(
     store: CaptureStore,
     *,
     refusal: str | None = None,
+    arrived: float | None = None,
 ) -> CaptureOut:
     """Take the pending arm's record: the capture's steps 5 to 11, the timeout
-    counted from this sequence's start. Whatever the outcome, the scope is
-    stopped and its trigger mode put back; a ``refusal`` (the arm lost) does
+    counted from the call's arrival at the driver (``arrived``, on the worker
+    clock; this sequence's start without it). Whatever the outcome, the scope
+    is stopped and its trigger mode put back; a ``refusal`` (the arm lost) does
     only that."""
     unit = ctx.unit.name
     started = ctx.clock()
+    if arrived is None:
+        arrived = started
     plan = replace(
         arm.plan,
         timeout_s=args.timeout_s,
@@ -1229,15 +1311,15 @@ def fetch_new(
         if polls == 1 and watch.done_wall is not None and seq.running:
             raise ToolError(STARTED_AGAIN, unit=unit)
         watch.polls += 1
-        wall = driver.services.wall()
         if not seq.running:
             if watch.done_wall is None:
-                watch.done_wall = wall
+                # The first poll that read stopped (Design 5.4).
+                watch.done_wall = driver.services.wall()
         elif seq.triggered_at is not None:
             if watch.first_triggered_wall is None:
                 watch.first_triggered_wall = seq.trigger_wall
         elif seq.state == "ready" and not seq.restarted:
-            watch.last_ready_wall = wall
+            watch.last_ready_wall = seq.ready_request_wall
 
     with store.stage() as stage:
         before_stop = None
@@ -1272,12 +1354,13 @@ def fetch_new(
             seq.ready_wall = arm.ready.ready_wall
             if arm.ready.timeline:
                 seq._previous = arm.ready.timeline[-1][3]
-            latest = started + plan.timeout_s
+            latest = arrived + plan.timeout_s
             _wait(seq, plan, window=(latest, latest + plan.fill_s + 1 + POLL_S))
             waited = ctx.clock() - started
             driver.stopped_single_generation = None
             taken = driver.services.wall()
             settings = _settings(seq, plan, arm.channels)
+            _check_unchanged(arm.settings_at_arm, settings, unit)
             waves = _fetch(seq, plan, stage, settings)
         finally:
             if ctx.transport is not None and not ctx.transport.poisoned:

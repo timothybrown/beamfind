@@ -1621,7 +1621,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Start a new Sample Single on the requested channels and return once it
         is waiting for its trigger, for a transient the caller then causes. Turns
         on requested channels as needed. Refused if the trigger source is
-        already triggering. Take the record with <unit>_fetch. Until then every
+        already triggering: READY must hold for half a second, so a source
+        triggering more than about twice a second is refused. Take the record
+        with <unit>_fetch. Until then every
         other write to the unit is refused; <unit>_configure with {"run": false}
         alone cancels the arm."""
         unit = self.unit.name
@@ -1669,9 +1671,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Take this session's pending arm's record (<unit>_arm). Wait up to
         timeout_s (default 10 s) from this call for its trigger. With no trigger,
         fail unless if_no_trigger is force. Leaves the scope stopped with its
-        trigger mode put back, and ends the arm, whatever the outcome. Returns
-        summaries and previews, as <unit>_capture does."""
+        trigger mode put back, and ends the arm, whatever the outcome, except a
+        fetch refused before any I/O for needing over 120 s, which keeps it.
+        Returns summaries and previews, as <unit>_capture does."""
         unit = self.unit.name
+        # The timeout counts from here, before the prune and the queue.
+        arrived = call.app.monotonic()
         store = call.app.capture_store
         if store is None:
             raise ToolError("the capture store is unavailable", unit=unit)
@@ -1686,7 +1691,15 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     next_step=f"arm with {unit}_arm first",
                 )
             plan = dataclasses.replace(arm.plan, timeout_s=args.timeout_s)
-            seconds = plan.check_fetch(unit, len(arm.channels))
+            try:
+                seconds = plan.check_fetch(unit, len(arm.channels))
+            except ToolError as error:
+                raise ToolError(
+                    f"{error.what}; the arm is still pending: a fetch with a"
+                    f' shorter timeout, or {unit}_configure with {{"run": false}},'
+                    " ends it",
+                    unit=unit,
+                ) from error
             # The worker admitted this call with the ceiling. Charge the fetch's
             # own time, beginning before HEADer OFF.
             ctx.deadline -= MAX_SECONDS - seconds
@@ -1699,7 +1712,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # before them as for any other (Design 8).
             lost = self._arm_lost(ctx, arm)
             try:
-                return fetch_new(self, ctx, arm, args, store, refusal=lost)
+                return fetch_new(
+                    self, ctx, arm, args, store, refusal=lost, arrived=arrived
+                )
             except (OSError, StoreRefused) as error:
                 raise ToolError(
                     f"capture store failure ({error})", unit=unit
