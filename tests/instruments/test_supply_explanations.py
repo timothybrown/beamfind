@@ -1,5 +1,7 @@
 """Standing explanations from selected readings, on both supply layouts."""
 
+import asyncio
+
 import pytest
 
 from beamfind.config import load_bench
@@ -13,7 +15,7 @@ from tests.instruments.test_supply_limits_raise import (
     stop_after_command,
     with_a_turn_off_waiting,
 )
-from tests.test_server import text
+from tests.test_server import text, wait_for
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench, layout, session = lowers.bench, lowers.layout, lowers.session
@@ -219,8 +221,8 @@ async def test_known_after_stop(bench, session, op):
         ]
 
 
-async def test_setpoint(bench, session, monkeypatch):
-    async with bench(audit=True) as (app, sim, _, c):
+async def test_stopped_install_needs_a_readable_setpoint(bench, session, monkeypatch):
+    async with bench(audit=True) as (app, sim, _, client):
         send = SequenceContext.send
         replies = []
         query = SequenceContext.query
@@ -238,24 +240,24 @@ async def test_setpoint(bench, session, monkeypatch):
 
         monkeypatch.setattr(SequenceContext, "send", garble)
         monkeypatch.setattr(SequenceContext, "query", read)
-        r, off, _ = await stop_after_command(
+        result, off, _ = await stop_after_command(
             app,
             sim,
             session,
             OFF,
             "source.voltage?",
             2,
-            lambda: lower(c, {CH: {"volts": 3}}),
+            lambda: lower(client, {CH: {"volts": 3}}),
         )
-        assert not r.is_error and not off.is_error
+        assert not result.is_error and not off.is_error
         assert replies[-1] == "?#!"
-        assert not targets(await supply_notices(c))
-        lines = r.structured_content["notices"]
+        assert not targets(await supply_notices(client))
+        lines = result.structured_content["notices"]
         assert any("setpoint" in n for n in lines), (replies, lines)
 
 
-async def test_preparation(bench, monkeypatch):
-    async with bench(audit=True) as (app, sim, _, c):
+async def test_refusal_does_not_claim_a_write_to_a_kept_cap(bench, monkeypatch):
+    async with bench(audit=True) as (app, sim, _, client):
         sim.panel_set_vlimit(CH, 3, True)
         driver = app.drivers["supply"]
         prepare = driver._prepare_channel
@@ -266,14 +268,14 @@ async def test_preparation(bench, monkeypatch):
 
         monkeypatch.setattr(driver, "_prepare_channel", after)
         mark = len(sim.sent)
-        r = await c.call_tool("supply_output_on", ON)
-        assert r.is_error and not sim.master
+        result = await client.call_tool("supply_output_on", ON)
+        assert result.is_error and not sim.master
         assert not any(m.text.startswith("VOLTAGE:LIMIT ") for m in sim.sent[mark:])
-        assert "preparation installed it at 5.0 V" not in text(r), text(r)
+        assert "preparation installed it at 5.0 V" not in text(result), text(result)
 
 
-async def test_never(bench, monkeypatch):
-    async with bench(audit=True) as (app, sim, _, c):
+async def test_deadline_before_first_cap_query(bench, monkeypatch):
+    async with bench(audit=True) as (app, sim, _, client):
         deadline = SequenceContext._io_deadline
         stops = []
 
@@ -284,37 +286,38 @@ async def test_never(bench, monkeypatch):
             return deadline(ctx, command)
 
         monkeypatch.setattr(SequenceContext, "_io_deadline", expire)
-        assert (await lower(c, {CH: {"volts": 3}})).is_error
+        assert (await lower(client, {CH: {"volts": 3}})).is_error
         assert stops and not any(
             m.text.startswith("VOLTAGE:LIMIT") for m in sim.sent[stops[0] :]
         )
-        lines = await supply_notices(c)
+        lines = await supply_notices(client)
         assert targets(lines) == ["3 V"]
         recorded = app.journal.operations()[0]["outcome_detail"]["notices"]
         assert not [n for n in lines + recorded if "could not be confirmed" in n]
 
 
 async def test_same_install(bench, session):
-
-    async with bench(audit=True) as (app, sim, path, c):
-        _, original = await stopped_install(app, sim, session, c, "lower")
-        r, off, _ = await stop_after_command(
+    async with bench(audit=True) as (app, sim, path, client):
+        _, original = await stopped_install(app, sim, session, client, "lower")
+        result, off, _ = await stop_after_command(
             app,
             sim,
             session,
             OFF,
             "voltage.limit.state?",
             2,
-            lambda: raise_to(app, c, {CH: {"volts": 3.0006}}),
+            lambda: raise_to(app, client, {CH: {"volts": 3.0006}}),
         )
-        assert not r.is_error and not off.is_error
+        assert not result.is_error and not off.is_error
         assert load_bench(path).units["supply"].limits[CH]["volts"] == 3.0006
-        [new] = [n for n in r.structured_content["notices"] if "it is installed" in n]
+        [new] = [
+            n for n in result.structured_content["notices"] if "it is installed" in n
+        ]
         assert new != original
-        status = (await c.call_tool(STATUS, {})).structured_content
+        status = (await client.call_tool(STATUS, {})).structured_content
         ch = status["channels"][CH]
         assert (ch["vlimit"], ch["vlimit_on"]) == (3, True)
-        for lines in (status["notices"], await supply_notices(c)):
+        for lines in (status["notices"], await supply_notices(client)):
             assert new in lines and not targets(lines)
             assert original in lines, lines
 
@@ -433,6 +436,56 @@ async def test_direct_selection_isolates_channels(bench):
         assert await query(client, VALUE) == 6
         lines = await supply_notices(client)
         assert targets(lines, "CH2") == ["3 V"] and not targets(lines)
+        # Menu releases the held selection, so the second call actually reads CH1.
+        sim.press_menu()
         sim.panel_select(CH)
-        assert await query(client, STATE) == 1
-        assert await supply_notices(client) == lines
+        assert await query(client, VALUE) == 5
+        after = await supply_notices(client)
+        assert targets(after, "CH2") == ["3 V"] and not targets(after)
+
+
+@pytest.mark.parametrize("command", ["OUTPUT?", "OUTPUT:ENABLE?"])
+async def test_direct_bit_can_disprove_live_without_confirming_off(bench, command):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        assert not (await lower(client, {CH: {"volts": 3}})).is_error
+        sim.panel_set(CH, amps=1.2)
+        assert LIVE in await status(client)
+        if command == "OUTPUT?":
+            sim.panel_press_output()
+        else:
+            sim.panel_enable(CH, False)
+        assert await query(client, command) == 0
+        lines = await supply_notices(client)
+        assert targets(lines) == ["3 V"] and LIVE not in lines
+        [line] = [n for n in lines if "1.2 A" in n]
+        assert "unknown" in line and "supply_configure" not in line
+        assert any("supply_configure" in n for n in await status(client))
+
+
+async def test_new_write_hides_old_install_before_its_reply(
+    bench, session, monkeypatch
+):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, line = await stopped_install(app, sim, session, client, "lower")
+        send = SequenceContext.send
+        held = []
+
+        def after_value(ctx, entry, args=None):
+            send(ctx, entry, args)
+            if entry == "voltage.limit":
+                held.append(sim.hold_next(VALUE))
+
+        monkeypatch.setattr(SequenceContext, "send", after_value)
+        task = asyncio.create_task(raise_to(app, client, {CH: {"volts": 4}}))
+        try:
+            await wait_for(lambda: held and sim.received[-1] == VALUE)
+            assert sim.channels[CH].vlimit == 4
+            during = await supply_notices(client)
+        finally:
+            for release in held:
+                release.set()
+            result = await task
+        assert not result.is_error
+        assert line not in during and targets(during) == ["4 V"]

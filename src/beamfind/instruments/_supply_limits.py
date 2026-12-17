@@ -302,7 +302,8 @@ class SupplyLimitsTools:
             seen = self._readings[name]
             seen.attempt = None
             seen.unread_at_install = False
-            seen.at_connect = seen.kept_by_raise = False
+            seen.connect_mode = None
+            seen.kept_by_raise = False
         # Current-only edits can change advice without another full read.
         self._publish_explanations(ctx)
 
@@ -525,6 +526,7 @@ class SupplyLimitsTools:
         notices = []
         outcome["notices"] = notices
         outcome["caps"] = dict.fromkeys(policies, "unknown")
+        interrupted_before_install = None
         try:
             ceilings = {
                 name: self.resolve(name, policy) for name, policy in policies.items()
@@ -552,6 +554,12 @@ class SupplyLimitsTools:
                     with ctx.optional_io(work.sent):
                         notices.extend(self._tighten_caps(ctx, [name], policies, work))
                         cap = self._read_caps(ctx, [name])[name]
+                except DeadlineExceeded:
+                    # _tighten_caps gets the channel only after its initial
+                    # read. Never project this interruption onto a neighbour.
+                    if not work.channel:
+                        interrupted_before_install = name
+                    raise
                 except TurnOffFirst:
                     # It stopped before its next command: say what that left.
                     waiting = True
@@ -600,16 +608,17 @@ class SupplyLimitsTools:
         except (Refused, ToolError, TransportError) as e:
             for name, policy in policies.items():
                 if outcome["caps"][name] == "unknown" and policy["supply_volts_cap"]:
-                    if f"cap-target:{name}" in self._conditions:
+                    if f"cap-target:{name}" not in self._conditions:
+                        notice = f"{name}'s final cap refresh was incomplete"
+                    elif name == interrupted_before_install:
+                        notice = (
+                            f"{name}'s cap check was interrupted before installation"
+                        )
+                    else:
                         target = ceilings[name].volts
                         notice = f"{name}'s cap at {target:g} V could not be confirmed"
-                        if isinstance(e, DeadlineExceeded) and not work.channel:
-                            notice = f"{name}'s cap check was interrupted before installation"
-                        else:
-                            self._readings[name].failed(notice, kind="unconfirmed")
-                            self._publish_explanations(ctx, name)
-                    else:
-                        notice = f"{name}'s final cap refresh was incomplete"
+                        self._readings[name].failed(notice)
+                        self._publish_explanations(ctx, name)
                     notices.append(notice)
                     e.add_note(notice)
             raise
