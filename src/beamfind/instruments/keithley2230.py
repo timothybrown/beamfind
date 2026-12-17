@@ -1124,13 +1124,19 @@ class _CapReadings:
             detail, self.cap, self.active, live, self.pairs, kind
         )
 
-    def reading(self, cap: float | None, active: bool | None, bound: float) -> None:
+    def reading(
+        self, cap: float | None, active: bool | None, bound: float | None
+    ) -> None:
         """A contradiction ends continuity. A gap merely hides a verified
         installation until the same value and state are read together."""
         if active is False or (cap is not None and cap != self.installed):
             self.installed = None
             self.reports = ()
-        if active is False or (cap is not None and cap >= cap_volts(bound)):
+        if (
+            bound is None
+            or active is False
+            or (cap is not None and cap >= cap_volts(bound))
+        ):
             self.kept_by_raise = False
         if self.attempt and (
             (cap is not None and self.attempt.cap not in (None, cap))
@@ -1247,9 +1253,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # A validated edit may reach disk even if the running driver refuses
         # the swap. Only notices use this copy, never installation.
         self._unfinished_unit: UnitConfig | None = None
-        # The caps a lower asked for while the service was frozen, by channel: so a
-        # notice that one waits stands until the restart, though the frozen
-        # targets are looser (``_clear_cap_conditions``).
+        # A lower can ask for a tighter cap than a frozen connect will
+        # install. Its request still bounds explanations until restart.
         self._frozen_lower_caps: dict[str, float] = {}
         # on_connect's sequence, while its set-up runs: a takeover its check finds
         # stops its framing there, as a write's (final review F13, backlog 3).
@@ -1345,7 +1350,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if active != seen.active or active is None:
                 # A changed bit contradicts the previous pair. It cannot
                 # confirm the old voltage under the new state.
-                seen.reading(None, active, self._stored_limit(ctx, name))
+                seen.reading(None, active, self._cap_notice_bound(ctx, name))
             if active is not True:
                 self._cap_target(ctx, name)
         elif entry == "source.voltage":
@@ -2181,8 +2186,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
         source = self._unfinished_unit or (units[1] if units else self.unit)
         return self._read_policy(source, name)
 
-    def _stored_limit(self, ctx: SequenceContext, name: str) -> float:
-        return self.resolve(name, self._stored_policy(ctx, name)).volts
+    def _cap_notice_bound(self, ctx: SequenceContext, name: str) -> float | None:
+        """The cap actually requested, which can differ from the file's
+        standing target after an unfinished rename."""
+        if ctx.bench_frozen:
+            connect = self._connect_cap_targets(ctx).get(name)
+            lower = self._frozen_lower_caps.get(name)
+            if connect is None:
+                return lower
+            return connect if lower is None else min(connect, lower)
+        policy = self._stored_policy(ctx, name)
+        if policy["supply_volts_cap"] is True:
+            return self.resolve(name, policy).volts
+        return None
 
     def _installed_notice(
         self, ctx: SequenceContext, name: str, cap: float, text: str
@@ -2198,20 +2214,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx: SequenceContext,
         name: str,
         cap: float,
-        policy: ChannelPolicy,
+        bound: float,
         *,
-        instructions: bool,
+        step_policy: ChannelPolicy | None,
     ) -> str:
-        bound = self.resolve(name, policy).volts
         line = (
             f"{name} cap {cap} V on {self._name(ctx)} is tighter than the bench file's"
             f" {bound} V"
         )
-        if instructions:
+        if step_policy is not None:
             return (
                 line
                 + ", so it was kept; "
-                + self._raised_cap_step(name, cap, True, policy, policy)
+                + self._raised_cap_step(name, cap, True, step_policy, step_policy)
             )
         return line + "; kept"
 
@@ -2254,18 +2269,24 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if active and cap == seen.installed:
             for i, report in enumerate(seen.reports):
                 lines[f"cap-installed:{name}:{i}"] = report
-        policy = self._stored_policy(ctx, name)
-        if policy["supply_volts_cap"] is not True:
+        bound = self._cap_notice_bound(ctx, name)
+        if bound is None:
             return lines
-        limit = self.resolve(name, policy)
-        if active and cap is not None and cap < cap_volts(limit.volts):
+        if active and cap is not None and cap < cap_volts(bound):
+            step = self._stored_policy(ctx, name) if seen.kept_by_raise else None
             lines[f"cap-kept:{name}"] = self._kept_cap_notice(
-                ctx, name, cap, policy, instructions=seen.kept_by_raise
+                ctx, name, cap, bound, step_policy=step
             )
 
         key = f"cap-skipped:{name}"
         attempt = seen.attempt
-        pending = f"cap-target:{name}" in self._conditions
+        # A frozen connect can still be waiting after a pair confirms
+        # the file's looser target, or when the file dropped management.
+        pending = (
+            not _cap_installed(cap, active, bound)
+            if ctx.bench_frozen
+            else f"cap-target:{name}" in self._conditions
+        )
         # A failed write remains explanatory only for its observed value,
         # state and output. A stopped raise's uncertainty requires no later
         # complete reading. A raise left in place can still need its step.
@@ -2514,7 +2535,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen.live = "unknown"
             seen.last_on = False
             seen.volts = seen.amps = None
-            seen.skip = None
+            # The lower really did defer installation. A fresh live
+            # reading can explain that request again after a replug.
+            if not (
+                name in self._frozen_lower_caps
+                and seen.skip
+                and seen.skip.reason == "on"
+            ):
+                seen.skip = None
             seen.attempt = None
         self._publish_explanations(ctx)
 
@@ -2589,20 +2617,20 @@ class Keithley2230(SupplyLimitsTools, Driver):
         seen = self._readings[name]
         if cap is not None and cap == seen.cap:
             return
-        bound = self._stored_limit(ctx, name)
-        seen.reading(cap, None, bound)
-        if cap is None or cap > bound:
+        seen.reading(cap, None, self._cap_notice_bound(ctx, name))
+        stored = self.resolve(name, self._stored_policy(ctx, name)).volts
+        if cap is None or cap > stored:
             self._cap_target(ctx, name)
         self._publish_explanations(ctx, name)
 
     def _cap_pair(self, ctx: SequenceContext, name: str, channel: dict) -> None:
         cap, active = channel["vlimit"], channel["vlimit_on"]
         seen = self._readings[name]
-        bound = self._stored_limit(ctx, name)
+        bound = self._cap_notice_bound(ctx, name)
         seen.reading(cap, active, bound)
         if cap is not None and active is not None:
             seen.pairs += 1
-            if _cap_installed(cap, active, bound):
+            if bound is not None and _cap_installed(cap, active, bound):
                 seen.confirmed = seen.pairs
                 seen.skip = None
         self._cap_target(ctx, name, cap, active)
@@ -2662,10 +2690,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             limit = min(limit, cap_volts(cap))
         seen = self._readings[name]
         seen.attempt = None
-        seen.skip = None
         at_connect = self._connecting is ctx
         if cap_on is True and cap is not None and cap <= limit:
+            # The pair already retired any skip it satisfied. A tighter
+            # frozen lower can still be waiting.
             return
+        seen.skip = None
         if self._combine != "NONE":
             seen.skip = _CapSkip("mode", at_connect, self._combine_reply)
             return
@@ -2838,7 +2868,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx.send("voltage.limit", {"volts": limit})
         got = _number(ctx.query("voltage.limit"))
         channel["vlimit"] = got
-        seen.reading(got, None, self._stored_limit(ctx, name))
+        seen.reading(got, None, self._cap_notice_bound(ctx, name))
         self._publish_explanations(ctx, name)
         if got is None or abs(got - limit) > QUANTUM / 2:
             raise ToolError(
@@ -3083,7 +3113,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if move == "kept":
             if keeps:
                 seen.kept_by_raise = True
-                notice = self._kept_cap_notice(ctx, name, cap, new, instructions=True)
+                notice = self._kept_cap_notice(ctx, name, cap, bound, step_policy=new)
             else:
                 step = self._raised_cap_step(name, cap, cap_on, old, new)
                 notice = (
