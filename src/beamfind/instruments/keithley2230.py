@@ -1093,10 +1093,14 @@ class _CapReadings:
     # ``live`` was read before a sign of local mode: the panel may have
     # changed it since, so advice treats it as unknown until the next reading.
     live_before_local: bool = False
+    # The call that handed the panel back since ``live`` was read: from the
+    # next call on the panel has been the user's, so advice treats it the same.
+    handed_back: SequenceContext | None = None
 
     def output(self, live: OutputState) -> None:
         self.live = live
         self.live_before_local = False
+        self.handed_back = None
         # A malformed reply cannot establish that an output stopped.
         if live != "unknown":
             self.last_on = live == "on"
@@ -1442,9 +1446,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._local_sign = ctx
         self._signed_since_proof = True
         self._forget_live(local=True)
+        self._distrust_output()
+
+    def _distrust_output(self, handing_back: SequenceContext | None = None) -> None:
+        """Advice stops trusting each channel's output reading, as the panel was
+        or may have been the user's since: at once for a sign of local mode or an
+        unproven entry (``live_before_local``), or from the next call for this
+        call's own hand-back (``handing_back``, kept as ``handed_back``). The
+        next output reading restores it."""
         for seen in self._readings.values():
-            if isinstance(seen, _CapReadings):
+            if not isinstance(seen, _CapReadings):
+                continue
+            if handing_back is None:
                 seen.live_before_local = True
+            elif seen.handed_back is None:
+                seen.handed_back = handing_back
 
     def _forget_live(
         self, names: Iterable[str] | None = None, *, local: bool = False
@@ -1642,6 +1658,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             # Not proven in remote since the last framing: the panel may have turned
             # a channel off and on again, restarting its timer's count unseen.
             self._forget_live(local=True)
+            self._distrust_output()
         self._entered = True  # from here the 2230 is, or may be, in remote
         # Backlog 4 (N3): the reply of a proof that failed on the user's Menu key,
         # once a turn-off has entered remote again after it.
@@ -1847,6 +1864,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         F5): in local the panel can change the mode and turn outputs on."""
         self._forget_combine()
         self._off_read = None
+        self._distrust_output(ctx)
         self._forget_live(local=True)  # there the panel can relight one unseen
         ctx.record_remote("unknown")
         ctx.send("system.local")
@@ -2330,7 +2348,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
             )
             advice = f": its output state is unknown; check {unit}_status"
             self._neutral_advice[key] = said + advice
-            live = "unknown" if seen.live_before_local else seen.live
+            back = seen.handed_back
+            stale = seen.live_before_local or (back is not None and back is not ctx)
+            live = "unknown" if stale else seen.live
             if live == "on":
                 advice = (
                     f", while it is on: lower it ({unit}_set_live) or turn it"

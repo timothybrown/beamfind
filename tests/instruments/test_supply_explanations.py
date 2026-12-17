@@ -147,10 +147,9 @@ async def test_direct_advice(bench):
         sim.panel_select(CH)
         sim.panel_set(CH, amps=1.2)
         assert await query(client, "CURRENT?") == 1.2
-        assert any(
-            "1.2 A" in n and "supply_configure" in n
-            for n in await supply_notices(client)
-        )
+        # The output was read before the panel was the user's: unknown since.
+        lines = [n for n in await supply_notices(client) if EXCESS in n]
+        assert lines == [NEUTRAL]
         sim.panel_enable(CH, True)
         sim.panel_on(CH)
         assert await query(client, "CHANNEL:OUTPUT?") == 1
@@ -556,8 +555,10 @@ async def test_unread_setpoint(bench, direct):
             assert result.structured_content["reply"].strip() == "?#!"
         else:
             assert OFF_ADVICE in await status(client)
-        lines = await supply_notices(client)
-        assert OFF_ADVICE in lines
+        lines = [n for n in await supply_notices(client) if EXCESS in n]
+        # A direct query reads no output: the status's verdict predates the
+        # hand-back, so the advice is neutral until the next output reading.
+        assert lines == [NEUTRAL if direct else OFF_ADVICE]
         sim.panel_set(CH, amps=1)
         assert OFF_ADVICE not in await status(client)
 

@@ -5,8 +5,8 @@ import pytest
 
 from tests.instruments import test_supply_explanations as e
 from tests.instruments.test_supply_cap_targets import targets
-from tests.instruments.test_supply_limits_lower import lower, supply_notices
-from tests.test_server import text
+from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
+from tests.test_server import settle, text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench, layout, session = e.bench, e.layout, e.session
@@ -383,3 +383,76 @@ async def test_warning_kept_without_a_superseding_write(
         True,
     ]
     assert [any(e.EXCESS in n for n in view) for view in views] == [True, True]
+
+
+# An ordinary hand-back: between calls the panel is the user's.
+
+
+async def released(app, sim, client):
+    """A status, then the unit handed back (a 2230 is back in local already)."""
+    before = await e.status(client)
+    if app.workers["supply"].state.remote == "held":
+        result = await client.call_tool("bench_release", {"units": ["supply"]})
+        assert not result.is_error, text(result)
+        await settle(app)
+    assert app.workers["supply"].state.remote == "local" and not sim.remote
+    return before
+
+
+def excess(lines):
+    return [n for n in lines if e.EXCESS in n]
+
+
+@pytest.mark.parametrize("start_live", [False, True])
+async def test_setpoint_after_a_release_has_neutral_advice(bench, start_live):
+    async with bench(audit=True) as (app, sim, _, client):
+        if start_live:
+            assert not (await sim.approved_on(client, ON)).is_error
+        before = await released(app, sim, client)
+        sim.panel_set(CH, amps=1.2)
+        if start_live:
+            sim.panel_press_output()
+        else:
+            sim.panel_enable(CH, True)
+            sim.panel_on(CH)
+        assert (CH in sim.live()) != start_live
+        result = await direct(client, "CURRENT?")
+        assert not result.is_error, text(result)
+        assert float(result.structured_content["reply"]) == 1.2
+        lines = await supply_notices(client)
+        fresh = await e.status(client)
+        live = CH in sim.live()
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    assert not excess(before)
+    # The only output reading predates the hand-back: the advice is neutral.
+    assert excess(lines) == [e.NEUTRAL]
+    assert excess(fresh) == [LIVE_ADVICE if live else e.OFF_ADVICE]
+
+
+@pytest.mark.parametrize(
+    "reader", ["supply_status", "CHANNEL:OUTPUT?", "supply_output_off", "bench_safe"]
+)
+async def test_output_reading_after_a_release_restores_advice(bench, reader):
+    async with bench(audit=True) as (app, sim, _, client):
+        await released(app, sim, client)
+        sim.panel_set(CH, amps=1.2)
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        assert not (await direct(client, "CURRENT?")).is_error
+        assert excess(await supply_notices(client)) == [e.NEUTRAL]
+        if reader == "CHANNEL:OUTPUT?":
+            sim.panel_select(CH)
+            result = await direct(client, reader)
+            assert not result.is_error, text(result)
+            assert float(result.structured_content["reply"]) == 1
+        else:
+            result = await client.call_tool(reader, {})
+            assert not result.is_error, text(result)
+        lines = await supply_notices(client)
+        live = CH in sim.live()
+        fresh = await e.status(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    reads_only = reader in ("supply_status", "CHANNEL:OUTPUT?")
+    assert live == reads_only
+    assert excess(lines) == [LIVE_ADVICE if reads_only else e.OFF_ADVICE]
+    assert excess(fresh) == excess(lines)
