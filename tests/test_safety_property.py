@@ -8989,6 +8989,43 @@ def test_approved_raises_under_one_grant(machine, monkeypatch):
 
 
 @pytest.mark.parametrize("machine", [WithRaise, WithRaise2220])
+@pytest.mark.parametrize("target", [10, 15, None])
+def test_raise_after_a_preempted_lower(machine, target, monkeypatch):
+    from instruments.test_supply_limits_raise import with_a_turn_off_waiting
+
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        bench._begin("lower then stop", safe=True)
+
+        def lower():
+            args = {"limits": {"CH1": {"volts": 6}}}
+            return _call_as(bench.a.info, bench.a.client, "supply_limits_lower", args)
+
+        result, stop = bench.portal.call(
+            with_a_turn_off_waiting, bench.app, bench.a.info, "bench_safe", lower
+        )
+        assert not result.is_error and not stop.is_error
+        bench._record("bench_safe", {}, stop)
+        bench._end_step()
+        assert "CH1" in bench.oracle.deferred and not bench.sim.live()
+        assert bench.oracle.lower_found["CH1"] == (12.0, True)
+        before = bench._raise_before()
+        assert before["CH1"]["volts"] == 6
+        change = {"volts": target} if target else {"supply_volts_cap": False}
+        after = before | {"CH1": before["CH1"] | change}
+        result = bench._prompt_raise(before, after)
+        assert not result.is_error, result.content
+        channel = bench.sim.channels["CH1"]
+        assert (channel.vlimit, channel.vlimit_on) == (target or 12, bool(target))
+        assert _verdict(bench) == []
+        assert "CH1" not in bench.oracle.deferred
+        assert "CH1" not in bench.oracle.lower_found
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [WithRaise, WithRaise2220])
 @pytest.mark.parametrize("new", [10.0, 12.0, 15.0, "none"])
 def test_raise_after_a_live_lower(machine, new, monkeypatch):
     """The physical cap is still 12 V. A new policy may need an install,

@@ -1698,6 +1698,50 @@ class Oracle:
             default=None,
         )
 
+    def _verifying_tightening(self, call, install, sent, observed) -> bool:
+        """The install's ON can repeat an already active state after its
+        value write tightened the cap. The state read is still owed."""
+        name = install.name
+        if (
+            sent.text != "VOLTAGE:LIMIT:STATE ON"
+            or not sent.remote
+            or self.shadow.live(name) is not False
+            or name not in self._read_values
+            or self._pending_installs.get((call.end, name)) is not install
+        ):
+            return False
+        write = read = None
+        for prior in observed.sends:
+            if prior.channel != name or not install.start < prior.seq < sent.seq:
+                continue
+            if prior.text.partition(" ")[0] in ("VOLTAGE:LIMIT", "VOLTAGE:LIMIT:STATE"):
+                if write is not None:
+                    return False
+                write = prior
+            elif prior.text == "VOLTAGE:LIMIT?":
+                read = prior
+        if not write or not read or not write.seq < read.seq:
+            return False
+        start = observed.send_indices.get(write.seq)
+        at = observed.send_indices.get(read.seq)
+        end = observed.send_indices[sent.seq]
+        if start is None or at is None or not self.seen <= start < at <= end:
+            return False
+        edge = observed.transitions[start]
+        target = Decimal(str(install.target)).quantize(Decimal("0.001"), ROUND_FLOOR)
+        return (
+            read.remote
+            and not read.discarded
+            and edge.origin == "server"
+            and edge.channel == name
+            and edge.field == "vlimit"
+            and edge.old > edge.new == float(target)
+            and not any(
+                t.channel == name and t.field in ("vlimit", "vlimit_on", "live")
+                for t in observed.transitions[start + 1 : end]
+            )
+        )
+
     def _waiting_send(
         self, name: str, sent: Sent, observed: Observed, problems: list[str]
     ) -> None:
@@ -1732,7 +1776,10 @@ class Oracle:
                     and install.target == self.bound(name, "volts")
                     and self._managed(name)
                     and self.shadow.channels[name]["vlimit_on"] is True
-                    and self.shadow.channels[name]["vlimit"] > install.target
+                    and (
+                        self.shadow.channels[name]["vlimit"] > install.target
+                        or self._verifying_tightening(call, install, sent, observed)
+                    )
                 )
             )
             or (
@@ -2657,9 +2704,10 @@ class Oracle:
             if old["supply_volts_cap"] and (
                 not new["supply_volts_cap"] or new["volts"] > old["volts"]
             ):
-                # Re-evaluate the old target at publication. An active cap
-                # already within the new limit is installed. If it is still
-                # too high, the same install proof and notice rules apply.
+                # Only dropping management ends a deferred lower's duty
+                # at publication. A managed cap still needs confirmation.
+                if not self._managed(name):
+                    self.deferred.pop(name, None)
                 if not self._managed(name) or self.installed(name):
                     self.cap_exempt[name] = None
                     self.connect_notices.discard(name)

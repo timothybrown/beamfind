@@ -10,6 +10,7 @@ as in the oracle's docstring.
 import itertools
 import typing
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import replace
 from threading import Event, Thread
 from typing import Any
@@ -4290,3 +4291,313 @@ def test_raise_lifetime_reconnect_ends_a_waiting_caps_install(names):
         "CH1", step.sends[0].seq, end=step.sends[2].seq, target=15.0
     )
     fails(check_limits(step, installs=[install]), "waiting cap outside an install")
+
+
+# Evidence needed before a later raise can be judged. Duplicate truthful
+# notices and a repeated turn-off in the same verified stop are harmless.
+DEFERRED_LOWER_CASES = {
+    "complete": None,
+    "duplicate notice": None,
+    "queue before rename": "could install CH1",
+    "notice lost": "could install CH1",
+    "missing queue": "could install CH1",
+    "wrong notice": "could install CH1",
+    "duplicate off": None,
+    "early stop": "unverified pre-empting stop",
+    "interrupted stop": "did not turn off CH1",
+    "missing stop": "no result for the pre-empting stop",
+    "other stop": "no result for the pre-empting stop",
+}
+
+DEFERRED_NOTICE = (
+    "CH1's cap wasn't installed: a turn-off was waiting, so the lower stopped once"
+    " the bench file was written; it is installed at the next connection or"
+    " output_on. The target for CH1 is 6 V"
+)
+
+
+def deferred_lower_wire(names, variant="complete"):
+    """First step, with independent queue, journal, result, wire and stop evidence."""
+    w = Wire(names=names, CH1={"enabled": True})
+    start = next(w.order)
+    op = lower(w, {"CH1": policy(6)})
+    file = in_force(w, CH1={"volts": 6})
+    w.operations[-1].update(
+        status="done",
+        outcome_detail={
+            "file": "written",
+            "caps": {"CH1": "not read"},
+            "notices": [DEFERRED_NOTICE],
+        },
+    )
+    submission = object()
+    queued, paused = next(w.order), next(w.order)
+    w.step.safe = True
+    if variant != "missing queue":
+        w.step.pauses[op, "CH1"] = (
+            start if variant == "queue before rename" else queued,
+            paused,
+        )
+    w.step.preemptions[op, "CH1"] = object() if variant == "other stop" else submission
+    w.step.lower_notices[op] = [DEFERRED_NOTICE]
+    if variant == "duplicate notice":
+        w.step.lower_notices[op].append(DEFERRED_NOTICE)
+    if variant == "wrong notice":
+        w.step.lower_notices[op] = [DEFERRED_NOTICE.replace("6 V", "5 V")]
+    end = safety_oracle.Boundary(next(w.order), 0)
+    w.cap_calls.append(safety_oracle.CapCall("lower", start, end))
+    begin = queued if variant == "early stop" else next(w.order)
+    w.send("OUTPUT OFF")
+    if variant == "duplicate off":
+        w.send("OUTPUT OFF")
+    w.send("OUTPUT?")
+    outputs = dict.fromkeys(names, "off")
+    run = safety_oracle.StopRun(
+        "bench_safe", begin, next(w.order), tuple(w.sends), frozenset(names), outputs, 0
+    )
+    w.step.stop_runs[submission] = run
+    if variant != "missing stop":
+        w.step.stops.append(
+            safety_oracle.Stop(
+                "bench_safe",
+                names,
+                run.wire,
+                error="interrupted" if variant == "interrupted stop" else None,
+                read_off=run.read_off,
+                report_index=0,
+                submission=submission,
+            )
+        )
+        w.step.turned_off.append(("bench_safe", outputs.copy(), names))
+    notices = [] if variant == "notice lost" else [DEFERRED_NOTICE]
+    return w, replace(
+        w.observed(notices=notices),
+        renames=list(w.renames),
+        bench_limits=file,
+        memory_limits=file,
+    )
+
+
+@LAYOUTS
+@pytest.mark.parametrize("variant", DEFERRED_LOWER_CASES)
+def test_deferred_raise_requires_the_lower_and_its_own_stop(names, variant):
+    w, observed = deferred_lower_wire(names, variant)
+    problems = w.oracle.check(observed)
+    if reason := DEFERRED_LOWER_CASES[variant]:
+        fails(problems, reason)
+    else:
+        assert problems == []
+        assert w.oracle.deferred == {"CH1": DEFERRED_NOTICE}
+        assert w.oracle.lower_found == {"CH1": (12, True)}
+
+
+# The CH1 cap is active at 12 V but the previous lower still owes a read.
+# Changing the policy alone does not confirm a managed cap. Dropping
+# management does end that duty, even if no OFF command follows.
+DEFERRED_RAISE_CASES = {
+    "intent commit rename": None,
+    "intent intent commit rename": "raise intent outside its call or repeated",
+    "commit intent rename": "without a matching committed raise",
+    "intent outcome commit rename": "without a matching committed raise",
+    "commit rename": "no limits_lower intent",
+    "armed commit rename": "not a synced prompt-route raise",
+    "intent commit rename rename": "without a matching committed raise",
+    "intent rename commit": "without a matching committed raise",
+    "intent commit usb rename": "without a matching committed raise",
+    "intent commit": "waiting cap outside an install",
+    "intent commit other_rename": "no limits_lower intent",
+}
+
+TIGHTEN_AFTER_STOP = {
+    "value read on state": None,
+    "value read read on state": None,
+    "value read state": None,  # Already active, independently confirmed.
+    "value value read on state": "waiting cap outside an install",
+    "read value on state": "waiting cap outside an install",
+    "value outcome read on state": "waiting cap outside an install",
+    "edge read on state": "waiting cap outside an install",
+    "wrong_value read on state": "waiting cap outside an install",
+    "value read on on state": "waiting cap outside an install",
+    "value on read state": "waiting cap outside an install",
+    "value read usb on state": "waiting cap outside an install",
+    "value read split on state": "waiting cap outside an install",
+    "value read value state": "waiting cap outside an install",
+    "value wrong_read on state": "waiting cap outside an install",
+    "value unplaced_read on state": "waiting cap outside an install",
+    "value local_read on state": "waiting cap outside an install",
+    "value panel read on state": "waiting cap outside an install",
+    "attempt panel read on state": "waiting cap outside an install",
+    "value read local_on state": "waiting cap outside an install",
+    "value read on": "no notice says so",
+    "value read on disabled": "no notice says so",
+    "above read on state": "raised CH1's cap while a lower's excuse stood",
+    "value read on state above": "above the bench file's 10",
+    "live value read on state": "waiting cap on live CH1",
+    "value read live on state": "waiting cap on live CH1",
+}
+
+DROP_AFTER_STOP = {
+    "send off": None,
+    "": None,
+    "send off send": "cap write on unmanaged CH1",
+    "off send": "turned CH1's cap off",
+    "send outcome off": "turned CH1's cap off",
+    "off": "turned CH1's cap off",
+    "wrong_off off": "turned CH1's cap off",
+    "live send off": "turned live CH1's cap off",
+    "usb send off": "cap write on unmanaged CH1",
+}
+
+
+def deferred_raise_wire(w, authorization, follow, *, drop, volts=10):
+    """Second step on the same supply. The driver installation only
+    brackets the follow, and the replies come from this script."""
+    w.step = Step("raise after stop", Health.OK, frozenset(w.enabled()), frozenset())
+    before = in_force(w, CH1={"volts": 6})
+    after = in_force(w, CH1=policy(6, cap=False) if drop else policy(volts))
+    if volts == 6 and not drop:
+        after["CH2"]["volts"] = 7
+    client, start = next(w.order), next(w.order)
+    op = "op-1"
+    for piece in authorization.split():
+        if piece in ("intent", "armed"):
+            op = raise_intent(w, before, after, committed=False)
+            if piece == "armed":
+                w.operations[-1]["route"] = "arming"
+        elif piece == "commit":
+            w.commits[op] = Mark(START, 0, next(w.order), "supply_limits_raise")
+        elif piece in ("rename", "other_rename"):
+            rename(w, op if piece == "rename" else "op-9")
+        elif piece == "outcome":
+            w.outcome(op)
+        elif piece == "usb":
+            w.connection_seqs[len(w.connections)] = next(w.order)
+            w.reconnect()
+        else:
+            raise AssertionError(piece)
+    target = None if drop else volts
+    installs = [safety_oracle.Install("CH1", next(w.order), target=target)]
+    replies = {}
+    for piece in follow.split():
+        if piece in ("value", "wrong_value", "above", "edge"):
+            value = {"wrong_value": 9, "above": 13}.get(piece, volts)
+            if piece != "edge":
+                w.send(f"VOLTAGE:LIMIT {value}")
+            if w.channels["CH1"]["vlimit"] != value:
+                w.set("server", "CH1", "vlimit", value)
+        elif piece in ("read", "wrong_read"):
+            replies[w.send("VOLTAGE:LIMIT?").seq] = (
+                "12" if piece == "wrong_read" else str(w.channels["CH1"]["vlimit"])
+            )
+        elif piece in ("unplaced_read", "local_read"):
+            read = w.send(
+                "VOLTAGE:LIMIT?",
+                indexed=piece != "unplaced_read",
+                remote=piece != "local_read",
+            )
+            replies[read.seq] = str(volts)
+        elif piece == "panel":
+            if w.channels["CH1"]["vlimit"] == volts:
+                w.set("panel", "CH1", "vlimit", 11)
+            w.set("panel", "CH1", "vlimit", volts)
+        elif piece == "attempt":
+            w.send(f"VOLTAGE:LIMIT {volts}")
+        elif piece == "local_on":
+            w.send("VOLTAGE:LIMIT:STATE ON", remote=False)
+        elif piece in ("state", "disabled"):
+            replies[w.send("VOLTAGE:LIMIT:STATE?").seq] = (
+                "1" if piece == "state" else "0"
+            )
+        elif piece in ("on", "send", "wrong_off"):
+            arg = {"on": "ON", "send": "OFF", "wrong_off": "0"}[piece]
+            w.send(f"VOLTAGE:LIMIT:STATE {arg}")
+        elif piece == "off":
+            w.set("server", "CH1", "vlimit_on", False)
+        elif piece == "live":
+            w.set("panel", None, "master", True)
+        elif piece == "outcome":
+            w.outcome(op)
+        elif piece == "usb":
+            w.connection_seqs[len(w.connections)] = next(w.order)
+            w.reconnect()
+        elif piece == "split":
+            installs[-1].end = next(w.order)
+            installs.append(safety_oracle.Install("CH1", next(w.order), target=target))
+        else:
+            raise AssertionError(piece)
+    installs[-1].end = next(w.order)
+    end = safety_oracle.Boundary(next(w.order), len(w.transitions))
+    w.cap_calls.append(safety_oracle.CapCall("raise", start, end, 0))
+    w.step.raises[safety_oracle.CapCall("prompt", client, end)] = (
+        safety_oracle.ApprovedRaise(
+            "A", deepcopy(before), deepcopy(after), "a test raise", {}
+        )
+    )
+    return replace(
+        w.observed(), renames=list(w.renames), installs=installs, cap_replies=replies
+    )
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
+@pytest.mark.parametrize("authorization", DEFERRED_RAISE_CASES)
+def test_deferred_raise_publication(names, drop, authorization):
+    w, lower_step = deferred_lower_wire(names)
+    assert w.oracle.check(lower_step) == []
+    follow = "send off" if drop else "value read on state"
+    problems = w.oracle.check(deferred_raise_wire(w, authorization, follow, drop=drop))
+    if reason := DEFERRED_RAISE_CASES[authorization]:
+        fails(problems, reason)
+        if authorization != "intent commit rename rename":
+            assert w.oracle.limits["CH1"] == policy(6)
+            assert w.oracle.deferred == {"CH1": DEFERRED_NOTICE}
+    else:
+        assert problems == []
+        assert "CH1" not in w.oracle.deferred and "CH1" not in w.oracle.lower_found
+
+
+@LAYOUTS
+@pytest.mark.parametrize("follow", [*TIGHTEN_AFTER_STOP, *DROP_AFTER_STOP])
+def test_deferred_raise_follow(names, follow):
+    w, lower_step = deferred_lower_wire(names)
+    assert w.oracle.check(lower_step) == []
+    drop = follow in DROP_AFTER_STOP
+    cases = DROP_AFTER_STOP if drop else TIGHTEN_AFTER_STOP
+    observed = deferred_raise_wire(w, "intent commit rename", follow, drop=drop)
+    problems = w.oracle.check(observed)
+    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10))
+    if reason := cases[follow]:
+        fails(problems, reason)
+    else:
+        assert problems == []
+    if drop or not reason:
+        assert "CH1" not in w.oracle.deferred and "CH1" not in w.oracle.lower_found
+    if reason == "no notice says so":
+        assert "CH1" in w.oracle.deferred and "CH1" in w.oracle.lower_found
+
+
+@LAYOUTS
+@pytest.mark.parametrize("notice", [DEFERRED_NOTICE, standing(target="6"), None])
+def test_deferred_raise_on_another_channel_cannot_replace_the_notice(names, notice):
+    w, lower_step = deferred_lower_wire(names)
+    assert w.oracle.check(lower_step) == []
+    observed = deferred_raise_wire(w, "intent commit rename", "", drop=False, volts=6)
+    observed.end.notices[:] = [notice] if notice else []
+    problems = w.oracle.check(observed)
+    assert w.oracle.bound("CH2", "volts") == 7
+    assert w.oracle.deferred == {"CH1": DEFERRED_NOTICE}
+    assert w.oracle.lower_found == {"CH1": (12, True)}
+    if notice == DEFERRED_NOTICE:
+        assert problems == []
+    else:
+        fails(problems, "no notice says so")
+
+
+@LAYOUTS
+def test_deferred_raise_cannot_loosen_a_live_cap_even_after_readback(names):
+    w, lower_step = deferred_lower_wire(names)
+    assert w.oracle.check(lower_step) == []
+    observed = deferred_raise_wire(
+        w, "intent commit rename", "read state live value", drop=False, volts=15
+    )
+    fails(w.oracle.check(observed), "raised live CH1's cap")
