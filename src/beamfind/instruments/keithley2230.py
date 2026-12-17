@@ -1340,10 +1340,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if entry in ("voltage.limit", "voltage.limit.state") and ctx._in_flight:
             self._unread_direct_cap(ctx)
 
+    def _unproven_selection(self, ctx: SequenceContext) -> bool:
+        """Whether a direct query may have reached another channel than
+        ``_selected``: none was read back, or a sign of local mode came since
+        this framing's latest remote proof that passed. A sign before that
+        proof (a takeover check that failed) is answered by it: the selection
+        was read back in remote after it."""
+        return self._selected is None or (
+            self._local_sign is ctx
+            and (self._proven is not ctx or self._signed_since_proof)
+        )
+
     def _unread_direct_cap(self, ctx: SequenceContext) -> None:
         # Reads can proceed without a proven selection. In that case
         # the lost reply could have contradicted any channel's proof.
-        if self._selected is None or self._local_sign is ctx:
+        if self._unproven_selection(ctx):
             for name in self.layout.channels:
                 self._cap_value(ctx, name, None)
         else:
@@ -1359,7 +1370,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._publish_explanations(ctx)
             return
         name = self._selected
-        if name is None or self._local_sign is ctx:
+        if name is None or self._unproven_selection(ctx):
             if (entry == "voltage.limit" and _number(reply) is None) or (
                 entry == "voltage.limit.state" and _bit(reply) is None
             ):

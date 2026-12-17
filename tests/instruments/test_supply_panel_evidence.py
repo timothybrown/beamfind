@@ -1,0 +1,201 @@
+"""Direct evidence after the owner takes the panel back, on both supply
+layouts."""
+
+import pytest
+
+from tests.instruments import test_supply_explanations as e
+from tests.instruments.test_supply_cap_targets import targets
+from tests.instruments.test_supply_limits_lower import lower, supply_notices
+from tests.test_server import text
+
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
+bench, layout, session = e.bench, e.layout, e.session
+CH = e.CH
+KEPT = "CH2 cap 2.0 V on"
+# The standing target's form while the unit is taken back.
+TARGET = (
+    "CH1's cap isn't confirmed. Before the first write once the unit is no"
+    " longer taken back, Beamfind will re-check the cap and install it if needed"
+    " and safe. Beamfind can retry at the next connection or output_on. The"
+    " target for CH1 is 3 V"
+)
+LIVE_ADVICE = (
+    e.EXCESS + ", while it is on: lower it (supply_set_live) or turn it off"
+    " (supply_output_off)"
+)
+
+
+def others(layout):
+    return ["CH2", "CH3"] if layout == "2230" else ["CH2"]
+
+
+async def held_after_takeover(app, sim, client, *, live=False):
+    """CH2 keeps a tighter 2 V cap and CH1 is capped at 3 V (or enabled with
+    1.2 A, for ``live``), all confirmed by status; then the owner presses Menu
+    and selects CH1 between calls."""
+    sim.panel_set_vlimit("CH2", 2, True)
+    if live:
+        sim.panel_set(CH, amps=1.2)
+        args = {"channels": {CH: {"enabled": True}}}
+        assert not (await client.call_tool("supply_configure", args)).is_error
+    else:
+        assert not (await lower(client, {CH: {"volts": 3}})).is_error
+    before = await e.status(client)
+    [kept] = [n for n in before if n.startswith(KEPT)]
+    assert not targets(before, "CH2") and not targets(before)
+    assert app.workers["supply"].state.remote == "held"
+    sim.press_menu()
+    sim.panel_select(CH)
+    return before, kept
+
+
+async def direct(client, command):
+    result = await client.call_tool(
+        "command_query", {"unit": "supply", "command": command}
+    )
+    return result
+
+
+def reentered_and_selected(sim, mark, command):
+    """Remote entry, then a verified selection of CH1, just before the query."""
+    wire = [(m.text, m.channel) for m in sim.sent[mark:]]
+    idx = wire.index((command, CH))
+    assert ("SYSTEM:REMOTE", CH) in wire[:idx]
+    assert wire[idx - 2][0] == "INSTRUMENT:SELECT CH1"
+    assert wire[idx - 1] == ("INSTRUMENT:SELECT?", CH)
+
+
+# A-EX-24: a valid direct reply after re-entry and a verified selection.
+
+
+@pytest.mark.parametrize("query,reply", [(e.VALUE, 6), (e.STATE, 0), ("CURRENT?", 1.2)])
+async def test_panel_reading_updates_the_channel(bench, query, reply):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, kept = await held_after_takeover(app, sim, client)
+        if query == "CURRENT?":
+            sim.panel_set(CH, amps=1.2)
+        else:
+            sim.panel_set_vlimit(CH, 6, False)
+        mark = len(sim.sent)
+        result = await direct(client, query)
+        assert not result.is_error, text(result)
+        reentered_and_selected(sim, mark, query)
+        assert float(result.structured_content["reply"]) == reply
+        lines = await supply_notices(client)
+        fresh = await e.status(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    assert kept in lines and not targets(lines, "CH2")
+    if query == "CURRENT?":
+        # The same as a typed status: CH1 was read off before the takeover.
+        assert [n for n in lines if e.EXCESS in n] == [e.OFF_ADVICE]
+        assert [n for n in fresh if e.EXCESS in n] == [e.OFF_ADVICE]
+        assert not targets(lines)
+    else:
+        assert TARGET in lines and TARGET in fresh
+        assert targets(lines) == targets(fresh) == ["3 V"]
+
+
+async def test_panel_reading_shows_a_live_channel(bench):
+    async with bench(audit=True) as (app, sim, _, client):
+        before, _ = await held_after_takeover(app, sim, client, live=True)
+        assert e.OFF_ADVICE in before
+        sim.panel_on(CH)
+        mark = len(sim.sent)
+        result = await direct(client, "CHANNEL:OUTPUT?")
+        assert not result.is_error, text(result)
+        reentered_and_selected(sim, mark, "CHANNEL:OUTPUT?")
+        assert float(result.structured_content["reply"]) == 1
+        lines = await supply_notices(client)
+        fresh = await e.status(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    assert [n for n in fresh if e.EXCESS in n] == [LIVE_ADVICE]
+    assert [n for n in lines if e.EXCESS in n] == [LIVE_ADVICE]
+
+
+# A-EX-23: a failed direct cap read after re-entry and a verified selection.
+
+
+@pytest.mark.parametrize("fault", ["malformed", "overlong"])
+@pytest.mark.parametrize("command", [e.VALUE, e.STATE])
+async def test_panel_failed_cap_read_concerns_one_channel(
+    bench, layout, monkeypatch, command, fault
+):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, kept = await held_after_takeover(app, sim, client)
+        if fault == "malformed":
+            sim.garble_next(command)
+        else:
+            transfer = sim.next_transfer
+
+            def overlong(size):
+                reply = transfer(size)
+                return (b"x" * size, True) if sim.received[-1] == command else reply
+
+            monkeypatch.setattr(sim, "next_transfer", overlong)
+        mark = len(sim.sent)
+        result = await direct(client, command)
+        monkeypatch.undo()
+        if fault == "malformed":
+            assert not result.is_error, text(result)
+            assert result.structured_content["reply"].strip() == "?#!"
+        else:
+            assert result.is_error and "over its 256-byte cap" in text(result)
+        reentered_and_selected(sim, mark, command)
+        lines = await supply_notices(client)
+        fresh = await e.status(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    assert kept in fresh and not targets(fresh)
+    assert (kept in lines, targets(lines, "CH2"), targets(lines)) == (
+        True,
+        [],
+        ["3 V"],
+    )
+    assert TARGET in lines
+    for name in others(layout):
+        assert not targets(lines, name), name
+    assert not any("installed at" in n for n in lines if n.startswith("CH1"))
+
+
+# Control (A5): after the same takeover, a selection not proven since the
+# latest remote proof still withdraws across every channel.
+
+
+@pytest.mark.parametrize("selection", ["garbled", "moved"])
+async def test_panel_unproven_selection_withdraws_every_channel(
+    bench, layout, monkeypatch, selection
+):
+    async with bench(audit=True) as (app, sim, _, client):
+        _, kept = await held_after_takeover(app, sim, client)
+        if selection == "garbled":
+            # The selection read after the re-entry is unreadable.
+            sim.garble_next("INSTRUMENT:SELECT?")
+        else:
+            # The move away from CH1 reads back CH1: a sign of local mode after
+            # the remote proof, with a channel still recorded as selected.
+            transfer = sim.next_transfer
+            seen = []
+
+            def moved(size):
+                reply = transfer(size)
+                if sim.received[-1] == "INSTRUMENT:SELECT?":
+                    seen.append(reply)
+                    if len(seen) == 2:
+                        return b"CH1\n", True
+                return reply
+
+            monkeypatch.setattr(sim, "next_transfer", moved)
+        sim.garble_next(e.VALUE)
+        result = await direct(client, e.VALUE)
+        monkeypatch.undo()
+        assert not result.is_error, text(result)
+        assert result.structured_content["reply"].strip() == "?#!"
+        lines = await supply_notices(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    assert (kept in lines, targets(lines, "CH2"), targets(lines)) == (
+        False,
+        ["30 V"],
+        ["3 V"],
+    )
+    if layout == "2230":
+        # The fixture's bench file limits CH3 to 5 V.
+        assert targets(lines, "CH3") == ["5 V"]
