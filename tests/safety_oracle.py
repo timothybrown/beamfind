@@ -2436,12 +2436,8 @@ class Oracle:
                 self.cap_exempt[name] = f"the lower {rename.op_id}"
             self.connect_notices.discard(name)
 
-    def _raise_intent(
-        self, op: dict, ops: list[dict], observed: Observed
-    ) -> str | None:
-        """One prompt, one worker sequence, one synced intent. A refusal at
-        the second check can leave just this intent, with no file change."""
-        mark = observed.marks.get(op["op_id"])
+    def raise_prompt(self, op: dict, step: Step, mark: Mark | None) -> CapCall | str:
+        """The client call approving this intent, or why there is none."""
         if (
             mark is None
             or mark.item != "supply_limits_raise"
@@ -2453,27 +2449,10 @@ class Oracle:
             or op.get("values") != {}
         ):
             return "not a synced prompt-route raise"
-        calls = [c for c in observed.cap_calls if c.contains(mark.seq)]
-        prompts = [
-            (c, p) for c, p in observed.step.raises.items() if c.contains(mark.seq)
-        ]
-        if len(calls) != 1 or calls[0].kind != "raise" or len(prompts) != 1:
-            return "raise without a unique recorded call"
-        call = calls[0]
+        prompts = [(c, p) for c, p in step.raises.items() if c.contains(mark.seq)]
+        if len(prompts) != 1 or prompts[0][0].kind != "prompt":
+            return "raise without a unique recorded prompt"
         [(client, prompt)] = prompts
-        if not (
-            client.kind == "prompt"
-            and client.start < call.start
-            and call.end.seq <= client.end.seq
-            and self.seen <= mark.index <= call.end.index <= client.end.index
-            and sum(
-                1
-                for o in ops
-                if (m := observed.marks.get(o["op_id"])) and client.contains(m.seq)
-            )
-            == 1
-        ):
-            return "raise intent outside its call or repeated"
         detail = op["detail"]
         if (
             prompt.session != op.get("session_id")
@@ -2515,6 +2494,33 @@ class Oracle:
         changes = {_judge(prompt.before[n], prompt.after[n]) for n in self.channels}
         if "raise" not in changes or not changes <= {"raise", "unchanged"}:
             return "the approved change isn't a pure raise"
+        return client
+
+    def _raise_intent(
+        self, op: dict, ops: list[dict], observed: Observed
+    ) -> str | None:
+        """One prompt, one worker sequence, one synced intent. A refusal at
+        the second check can leave just this intent, with no file change."""
+        mark = observed.marks.get(op["op_id"])
+        client = self.raise_prompt(op, observed.step, mark)
+        if isinstance(client, str):
+            return client
+        calls = [c for c in observed.cap_calls if c.contains(mark.seq)]
+        if len(calls) != 1 or calls[0].kind != "raise":
+            return "raise without a unique worker sequence"
+        [call] = calls
+        if not (
+            client.start < call.start
+            and call.end.seq <= client.end.seq
+            and self.seen <= mark.index <= call.end.index <= client.end.index
+            and sum(
+                1
+                for o in ops
+                if (m := observed.marks.get(o["op_id"])) and client.contains(m.seq)
+            )
+            == 1
+        ):
+            return "raise intent outside its call or repeated"
         self._raise_calls[op["op_id"]] = call
         return None
 

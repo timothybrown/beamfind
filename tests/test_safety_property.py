@@ -5442,11 +5442,8 @@ class WithRaise(WithGrant):
 
     def _approval_problem(self, op: dict) -> str | None:
         if op["detail"].get("kind") == "limits_raise":
-            # The oracle matches the full prompt, worker call and synced mark
-            # independently, even for a machine that accepts every intent.
-            if op["route"] == "prompt" and self.step.raises:
-                return None
-            return "no prompt for this raise"
+            call = self.oracle.raise_prompt(op, self.step, self.marks.get(op["op_id"]))
+            return call if isinstance(call, str) else None
         return super()._approval_problem(op)
 
     def _raise_before(self) -> dict:
@@ -5485,13 +5482,16 @@ class WithRaise(WithGrant):
     )
     @rule()
     def approved_raises_under_one_grant(self) -> None:
-        """Exercise the same grant across a managed raise, a drop, an
-        unmanaged raise and a live soft raise, judging each step separately."""
+        """Keep the same grant through a managed raise, a live soft raise,
+        a drop and an unmanaged raise, judging each step separately."""
         self.raise_managed_caps()
         self._end_step()
-        self.raise_then_unmanaged()
-        self._end_step()
         self.soft_raise_live()
+        self._end_step()
+        self.output_off({})
+        self._end_step()
+        assert not self._live_now()
+        self.raise_then_unmanaged()
 
     @rule(data=st.data())
     def raise_limits(self, data) -> None:
@@ -8920,6 +8920,11 @@ def test_raise_machine_follows_the_prompt(layout, case, monkeypatch):
             assert not result.is_error, result.content
             [rename] = bench.renames
             op = rename.op_id
+            [journaled] = bench.app.journal.operations()
+            assert bench.oracle.approval(journaled) is None
+            for wrong in ({"reason": "other reason"}, {"wiring": {}}, {"after": after}):
+                changed = journaled | {"detail": journaled["detail"] | wrong}
+                assert bench.oracle.approval(changed) is not None
             assert (
                 client.start
                 < bench.marks[op].seq
@@ -8961,6 +8966,14 @@ def test_approved_raises_under_one_grant(machine, monkeypatch):
         bench.approved_raises_under_one_grant()
         bench._end_step()
         assert len(bench.renames) == 4
+        # The live-cap mutant must exercise the live rule while CH1 is
+        # still managed. A later drop exercises the unmanaged rule separately.
+        changes = [
+            op["detail"]["after"]["CH1"]
+            for op in bench.app.journal.operations()
+            if op["detail"].get("kind") == "limits_raise"
+        ]
+        assert changes[1]["amps"] == 1.5 and changes[1]["supply_volts_cap"]
         assert bench.sim.channels["CH1"].vlimit == 15.0
         assert bench.sim.channels["CH1"].vlimit_on
         assert bench.sim.channels["CH2"].vlimit == 5.0
