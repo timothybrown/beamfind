@@ -42,7 +42,7 @@ import math
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from beamfind.config import ChannelLimit
@@ -249,6 +249,8 @@ class Arming:
         minutes: float,
         generations: dict[str, int],
         since: Epochs | None = None,
+        *,
+        still: Callable[[], bool] = lambda: True,
     ) -> Grant:
         """Grant ``envelope`` to ``session`` for ``minutes``, replacing the session's
         earlier grant, whose ID then covers nothing.
@@ -264,6 +266,9 @@ class Arming:
         the session's epoch has moved, or the takeover epoch of a unit the envelope
         names, under the lock that issues the grant, it raises ``Superseded`` (a
         ValueError) and changes nothing.
+
+        ``still`` rechecks the envelope's limits revisions under the arming lock
+        immediately before publication. It must never block or acquire a lock.
 
         **Any other refused grant still ends the session's earlier grant,** whatever
         the refusal, ValueError or TypeError, and grants nothing: bench_arm calls
@@ -284,7 +289,9 @@ class Arming:
             if refusal is not None:
                 raise refusal  # whatever else is wrong: it changes nothing
         try:
-            return self._grant(session, label, envelope, minutes, generations, since)
+            return self._grant(
+                session, label, envelope, minutes, generations, since, still
+            )
         except Superseded:
             # A newer request, or what ended grants since, decides: ending the
             # session's grant now could end a newer request's.
@@ -307,6 +314,7 @@ class Arming:
         minutes: float,
         generations: dict[str, int],
         since: Epochs | None,
+        still: Callable[[], bool],
     ) -> Grant:
         if not isinstance(label, str):
             raise TypeError(f"a grant's label is text, not {_show(label)}")
@@ -353,6 +361,10 @@ class Arming:
                 recorded,
                 self._clock() + minutes * 60,
             )
+            if not still():
+                raise ValueError(
+                    "the unit's limits changed while the grant was checked: arm again"
+                )
             self._grants[grant_id] = grant
             self._by_session[session] = grant_id
             self._session_changed(session)  # an older request in flight is stale
@@ -478,6 +490,30 @@ class Arming:
                 self._session_changed(grant.session)
         for grant in ended:
             log.info("arming: grant %s revoked: %s (%s)", grant.id, unit, reason)
+
+    def revoke_exceeding(
+        self, unit: str, ceilings: Mapping[str, ChannelLimit], *, reason: str
+    ) -> list[str]:
+        """End whole grants whose envelope exceeds a changed ceiling on this unit."""
+        with self._lock:
+            ended = [
+                grant
+                for grant in self._grants.values()
+                if any(
+                    name in ceilings
+                    and (
+                        bound.volts > ceilings[name].volts
+                        or bound.amps > ceilings[name].amps
+                    )
+                    for name, bound in grant.envelope.get(unit, {}).items()
+                )
+            ]
+            for grant in ended:
+                self._remove(grant)
+                self._session_changed(grant.session)
+        for grant in ended:
+            log.info("arming: grant %s revoked: %s (%s)", grant.id, unit, reason)
+        return [grant.id for grant in ended]
 
     def revoke_session(self, session: str) -> None:
         """End the session's grant, and refuse its requests already begun: its

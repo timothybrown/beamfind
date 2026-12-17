@@ -36,6 +36,11 @@ Run it from the repository root:
     uv run python tools/safety_mutants.py            # every mutant
     uv run python tools/safety_mutants.py A M6       # some of them
     uv run python tools/safety_mutants.py --list     # what each one breaks
+    uv run python tools/safety_mutants.py --jobs 2   # two mutants at a time
+
+``--jobs N`` (at least 1) limits concurrent mutants. The default is
+``min(4, os.cpu_count() or 1)``. Use ``--jobs 1`` for a serial run. Each mutant's
+groups and layouts run serially. Results print in the order requested.
 
 It exits 0 when every mutant run was caught, 1 if one survived, and 2 on a runner
 failure, a usage error or a mutant that no longer applies to the source (its text
@@ -49,11 +54,14 @@ import argparse
 import functools
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,6 +72,7 @@ DRIVER = "src/beamfind/instruments/keithley2230.py"
 MACHINES = {
     "NoApproval": ("NoApproval", "NoApproval2220"),
     "WithGrant": ("WithGrant", "WithGrant2220"),
+    "WithRaise": ("WithRaise", "WithRaise2220"),
 }
 # Each layout's id among a parametrized test's ids, the 2230's first.
 LAYOUT_IDS = ("2230", "2220")
@@ -73,7 +82,7 @@ LAYOUT_IDS = ("2230", "2220")
 class Mutant:
     name: str
     breaks: str  # the guard it breaks
-    machine: str | None  # NoApproval or WithGrant (``MACHINES``); None for ``tests``
+    machine: str | None  # NoApproval, WithGrant or WithRaise; None for ``tests``
     edits: tuple[tuple[str, str, str], ...]  # (path, old text, new text)
     # The pytest node IDs aimed at it, instead of a machine: run together once, or
     # in groups, one per layout, each of which must catch it (``groups``).
@@ -139,6 +148,20 @@ _NO_REFUSAL = (
     "            )\n"
 )
 _ENVELOPE_TEST = "tests/test_bench_tools.py::test_armed_call_outside_envelope_refused"
+# Reading a channel's limits table (base.py's ``_read_policy``), the one read both
+# validate_unit and every check go through, and the layout the tables give.
+BASE = "src/beamfind/instruments/base.py"
+_TABLE = "        table = unit.limits[channel]\n"
+_LAYOUT = "    for layout in LAYOUTS:\n        if set(layout.channels) == wanted:\n"
+# The layout the channels named are part of: the exact one first, then the
+# smallest (Sol's review of Task 2), so a 2220 left without CH2 stays a 2220.
+_PART_OF = (
+    "    for layout in sorted(LAYOUTS, key=lambda one: len(one.channels)):\n"
+    "        if wanted <= set(layout.channels):\n"
+)
+_LIMIT_ERRORS = "tests/test_daemon.py::test_limit_errors_name_the_field"
+_NAMED = "assert code == 2 and all(part in err for part in named)"
+_ALL_NONE = '{"volts": "none", "amps": "none"}'
 _TIMERS_TEST = (
     "tests/instruments/test_keithley2230_energize.py"
     "::test_timers_set_and_verified_before_master_on"
@@ -194,6 +217,100 @@ _NO_TIMER_TEST = (
     "[supply_output_on]"
 )
 _BASE = "tests/instruments/test_keithley2230_base.py"
+_LIMITS_TOOLS = "src/beamfind/instruments/_supply_limits.py"
+_LOWER = "tests/instruments/test_supply_limits_lower.py"
+_RAISE_TOOL = "tests/instruments/test_supply_limits_raise.py"
+# A raise's refusal of an affected channel that doesn't read off (the driver's
+# ``_raise_problems``), and where its sequence is committed (``_raise``).
+_RAISE_NOT_OFF = '            if reading["verdict"] != "off":\n'
+_RAISE_SELECTED = (
+    "            # off once more on that selection (as _install_cap does).\n"
+)
+_RAISE_COMMITTED = (
+    "            # Committed: from here every path sets its outcome and returns.\n"
+)
+_COMMIT_LIMITS = (
+    "            op_id = ctx.commit_limits(before, after, detail, recheck=recheck)\n"
+)
+_LIVE_CH1 = (
+    '            self._select(ctx, "CH1")\n'
+    '            if ctx.query("channel.output").strip() == "1":\n'
+)
+# The per-command boundary of optional I/O (``SequenceContext.optional_io``)
+# ignores a waiting turn-off.
+_OPTIONAL_IO_IGNORES_TURN_OFF = (
+    "src/beamfind/workers.py",
+    "        if self._worker._turn_off_waiting():\n",
+    "        if False:\n",
+)
+_PROPERTY = "tests/test_safety_property.py"
+# A lower's steps (Task 7's mutants): the policies it journals, its cap installs,
+# its intent, its rename and publication, and the grants it ends; a cap left
+# because its channel is on; and the frozen service's refusal of writes.
+_AFTER = "            after[name] = dict(policy)\n"
+_TIGHTEN = (
+    "            if (lowered := self._install_cap(ctx, name, snap, target)) is not None:\n"
+    "                notices.append(lowered)  # the panel moved the setpoint since\n"
+)
+_TIGHTEN_SKIPPED = ""
+_RECORD_CHANGE = '                op_id = ctx.record_change("limits_lower", detail)\n'
+_EARLY_CAPS = "                self._tighten_caps(ctx, channels, after, _CapWork())\n"
+_COMMIT_BENCH = (
+    "                    app.commit_bench(\n"
+    "                        self.unit.name,\n"
+    "                        replace(candidate, check_cancelled=ctx.check_cancelled),\n"
+    "                        op_id,\n"
+    "                    )\n"
+)
+_MEMORY_ONLY = "                    app.swap_unit(self.unit.name, candidate.config)\n"
+_FILE_FIRST = (
+    # Allocate the real ID before the rename, then give record_change that
+    # same ID when it finally appends the journal entry.
+    (
+        _LIMITS_TOOLS,
+        _RECORD_CHANGE,
+        "                op_id = app.journal.new_op_id()\n",
+    ),
+    (
+        _LIMITS_TOOLS,
+        _COMMIT_BENCH,
+        _COMMIT_BENCH
+        + '                    ctx.record_change("limits_lower", detail, op_id)\n',
+    ),
+    (
+        _LIMITS_TOOLS,
+        "                except RenamedButUnfinished:\n",
+        (
+            "                except RenamedButUnfinished:\n"
+            '                    ctx.record_change("limits_lower", detail, op_id)\n'
+        ),
+    ),
+    (
+        "src/beamfind/workers.py",
+        'def record_change(self, kind: Literal["limits_lower"], detail: dict)',
+        'def record_change(self, kind: Literal["limits_lower"], detail: dict, op_id: str)',
+    ),
+    ("src/beamfind/workers.py", "        op_id = journal.new_op_id()\n", ""),
+)
+_REVOKE_EXCEEDING = (
+    '            ended = app.arming.revoke_exceeding(unit, ceilings, reason="limits'
+    ' lowered")\n'
+)
+# Mistake a live deferral for confirmation on the lower's final read.
+# This retires both the standing target and its live explanation.
+_LIVE_NOTICE = "        if _cap_installed(cap, active, limit):\n"
+_LIVE_UNSAID = (
+    "        if _cap_installed(cap, active, limit) or (\n"
+    '            seen.skip and not seen.skip.at_connect and seen.skip.reason == "on"\n'
+    "        ):\n"
+)
+_REVISIONS = (
+    "    revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}\n"
+)
+_GRANT_CALL = "    try:\n        grant = app.arming.grant(\n"
+_FROZEN_GATE = "            self._bench_frozen()\n            and item.writes\n"
+_FROZEN_GATE_OPEN = "            False\n            and item.writes\n"
+_FROZEN_LOWER_CAP = "            if ctx.bench_frozen:\n"
 # What a new connection forgets: which outputs this service turned on, at an open,
 # once the device is found gone, and at a reopen (the oracle's rule 14(b)).
 _FORGOTTEN = (
@@ -321,6 +438,44 @@ _POLL_UNLESS_BARRED = (
     "            if self.stb_mode is StbMode.POLL and self._barred is None:\n"
 )
 
+# The commit gate's raise branch (Setup Assistant stage 1, Task 8): the prompt-only
+# route check in authorize_limits, the second check after the recheck, and the
+# armable flag bench_armed_call reads.
+_RAISE_TESTS = "tests/test_commit_limits.py"
+_PROMPT_ONLY = '        if route != "prompt":\n'
+_RAISE_SECOND_CHECK = "                    self._raise_checked_again(ctx, authorize)\n"
+# The commit point: the last checks and the transition to COMMITTED, one step that
+# begin_safe serializes with (Sol's review of Task 8).
+_COMMIT_POINT = "            self._at_commit_point(ctx, generation, nothing)\n"
+_AT_THE_POINT = f"{_RAISE_TESTS}::test_bench_safe_begun_at_the_commit_point_refuses"
+_COMMIT_POINT_TESTS = (
+    _AT_THE_POINT + "_an_output_on[{layout}]",
+    _AT_THE_POINT + "_a_raise[{layout}]",
+)
+_ARMABLE = "    if spec.unit is None or not spec.armable:\n"
+# authorize_limits: before and after name exactly the unit's channels, and before
+# is the limits in force on every one of them (Task 9).
+_EVERY_CHANNEL = (
+    "        if not channels or set(before) != channels or set(after) != channels:\n"
+)
+_IN_FORCE = "            if policy != current:\n"
+# bench_safe begins on every unit at once, under every unit's commit barrier, and
+# before it ends the grants (Sol's re-review of Task 8).
+_AT_ONCE = (
+    "        with self._commit_barriers():\n"
+    "            for name in sorted(self.workers):\n"
+    "                self.workers[name].safe_epoch_moved()\n"
+)
+_ONE_AT_A_TIME = (
+    "        for name in sorted(self.workers):\n"
+    "            self.workers[name].begin_safe()\n"
+)
+_BEGIN_SAFE = "    app.begin_safe()\n"
+_REVOKE_ALL = '        app.arming.revoke_all("bench_safe")\n'
+_OUTPUT_ON_NEVER_SENT = (
+    'assert "OUTPUT ON" not in sim.received[mark:], sim.received[mark:]'
+)
+
 MUTANTS = (
     Mutant(
         "A",
@@ -338,7 +493,7 @@ MUTANTS = (
     Mutant(
         "M1",
         "configure enables a channel with the master on",
-        "NoApproval",
+        None,
         (
             (DRIVER, _ENABLE, _ENABLE.replace(":\n", " and False:\n")),
             (
@@ -347,6 +502,11 @@ MUTANTS = (
                 "                        if _bit(reply) is not False and False:\n",
             ),
         ),
+        _on_each_layout(
+            "tests/test_safety_property.py"
+            "::test_an_enable_with_the_master_on_meets_its_guard[{layout}]"
+        ),
+        "assert result.is_error and reason in said",
     ),
     Mutant(
         "M2",
@@ -472,8 +632,17 @@ MUTANTS = (
     Mutant(
         "M8",
         "command_set changes a live channel's setpoint",
-        "NoApproval",
+        # The machines meet it only when hypothesis finds the live-setpoint rule's
+        # command path: 16 runs at 60 examples missed it 4 to 6 times on each
+        # layout, before Task 2 too (Sol's re-review of its round 2). Its regression
+        # sends VOLT, CURR and APPLy to a live CH1 every time.
+        None,
         (("src/beamfind/command_tools.py", _REFUSAL, _NO_REFUSAL),),
+        _on_each_layout(
+            "tests/test_safety_property.py"
+            "::test_a_direct_setpoint_for_a_live_channel_meets_its_live_guard[{layout}]"
+        ),
+        'assert result.is_error and " is on: use supply_set_live" in said',
     ),
     Mutant(
         "R",
@@ -492,14 +661,25 @@ MUTANTS = (
         "C",
         "on_connect sets up a unit the user took back (SYSTEM:REMOTE and its caps)"
         " at start-up or after a replug, changing the panel they hold",
-        "NoApproval",
+        None,
         (
             (
                 DRIVER,
-                "        if ctx.taken_back or not self._set_up(ctx):\n",
-                "        if not self._set_up(ctx):\n",
+                (
+                    "        if ctx.taken_back or not self._set_up(ctx):\n"
+                    "            self._take_stock_in_local(ctx)\n"
+                ),
+                (
+                    "        if not self._set_up(ctx):\n"
+                    "            self._take_stock_in_local(ctx)\n"
+                ),
             ),
         ),
+        _on_each_layout(
+            "tests/instruments/test_keithley2230_remote.py"
+            "::test_on_connect_never_writes_after_panel_takeover[{layout}]"
+        ),
+        "assert [m for m in sent if is_write(m)] == []",
     ),
     Mutant(
         "N",
@@ -826,6 +1006,1026 @@ MUTANTS = (
         (f"{_FOREIGN}[own_port]", f"{_FOREIGN}[equal_port]"),
         "assert class_requests == []",
     ),
+    Mutant(
+        "SETUP_NO_VOLTS",
+        "limits: a missing volts taken as none, so a typo in a channel's table drops"
+        " its voltage limit to the channel's rating unseen",
+        None,
+        (
+            (
+                BASE,
+                _TABLE,
+                '        table = {"volts": "none", **unit.limits[channel]}\n',
+            ),
+        ),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-no-volts]"),
+        _NAMED,
+    ),
+    Mutant(
+        "SETUP_NO_AMPS",
+        "limits: a missing amps taken as none, so a typo in a channel's table drops"
+        " its current limit to the channel's rating unseen",
+        None,
+        ((BASE, _TABLE, '        table = {"amps": "none", **unit.limits[channel]}\n'),),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-no-amps]"),
+        _NAMED,
+    ),
+    Mutant(
+        "SETUP_NO_CHANNEL",
+        "limits: a missing channel taken as all none, so a channel left out of the"
+        " limits is bounded by its rating alone, and the layout comes from the"
+        " channels named",
+        None,
+        (
+            (DRIVER, _LAYOUT, _PART_OF),
+            (
+                BASE,
+                _TABLE,
+                f"        table = unit.limits.get(channel, {_ALL_NONE})\n",
+            ),
+        ),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-no-channel]"),
+        _NAMED,
+    ),
+    Mutant(
+        "SETUP_CAP_UNMANAGED",
+        "caps: written on an unmanaged channel",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                (
+                    "                    if self._managed(name):\n"
+                    "                        self._install_cap(ctx, name, snap, self.ceilings(name).volts)\n"
+                ),
+                "                    self._install_cap(ctx, name, snap, self.ceilings(name).volts)\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_CAP_FOUND",
+        "caps: a setpoint above a found cap",
+        None,
+        # The grant permits the value, so set_live must enforce the found cap.
+        # The simulator's refusal leaves a remote send for rule 15 to judge.
+        (
+            (
+                DRIVER,
+                "\n        elif cap_on and cap is not None and cap < limit_v and volts > cap:\n",
+                (
+                    "\n        elif self._managed(name) and cap_on and cap is not None"
+                    " and cap < limit_v and volts > cap:\n"
+                ),
+            ),
+        ),
+        _on_each_layout(
+            "tests/test_safety_property.py"
+            "::test_armed_set_live_refuses_a_setpoint_above_a_found_cap[{layout}]"
+        ),
+        "assert problems == []",
+    ),
+    Mutant(
+        "SETUP_CAP_AMPS",
+        "caps: supply_amps_cap accepted",
+        None,
+        (
+            (
+                DRIVER,
+                '    limits_model = replace(SUPPLY_LIMITS, caps=frozenset({"supply_volts_cap"}))\n',
+                "    limits_model = SUPPLY_LIMITS\n",
+            ),
+        ),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-amps-cap]"),
+        _NAMED,
+    ),
+    Mutant(
+        "SETUP_CAP_NONE",
+        "caps: a cap on none accepted",
+        None,
+        (
+            (
+                DRIVER,
+                '        LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=("volts",)),\n',
+                '        LimitField("supply_volts_cap", FieldKind.CAP),\n',
+            ),
+        ),
+        _on_each_layout(f"{_LIMIT_ERRORS}[{{layout}}-cap-on-none]"),
+        _NAMED,
+    ),
+    Mutant(
+        "SETUP_NONE_ABOVE_RATING",
+        "limits: none above the rating",
+        None,
+        (
+            (
+                DRIVER,
+                "        return limit.volts, limit.amps\n",
+                (
+                    '        if self.policy(channel)["volts"] == NONE:\n'
+                    "            return limit.volts + 0.05, limit.amps\n"
+                    "        return limit.volts, limit.amps\n"
+                ),
+            ),
+        ),
+        # CH3 can reach the wire above its rating. On a 2220 the catalog blocks
+        # the send, so require the driver's own rating refusal on both layouts.
+        _on_each_layout(
+            "tests/test_safety_property.py"
+            "::test_configure_refuses_voltage_above_the_rating_with_no_bench_limit[{layout}]"
+        ),
+        "assert result.is_error and refusal in said",
+    ),
+    Mutant(
+        "SETUP_LOWER_RAISES",
+        "an unmarked lower accepts a raise",
+        None,
+        ((_LIMITS_TOOLS, 'if direction == "raise":', "if False:"),),
+        _on_each_layout(f"{_LOWER}::test_lower_refuses_a_raise[{{layout}}]"),
+        'assert result.is_error and "supply_limits_raise" in text(result)',
+    ),
+    Mutant(
+        "SETUP_ARM_STALE_LIMITS",
+        "bench_arm publishes a grant checked before a lower",
+        None,
+        (("src/beamfind/arming.py", "if not still():", "if False:"),),
+        _on_each_layout(
+            f"{_LOWER}::test_arm_cannot_publish_a_grant_above_a_limit_lowered_while_waiting[{{layout}}]"
+        ),
+        "assert result.is_error",
+    ),
+    Mutant(
+        "SETUP_LOWER_OLD_POLICY",
+        "a lower uses the old cap policy after a failed swap",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                'if policy["supply_volts_cap"] is not True:',
+                "if not self._managed(name):",
+            ),
+        ),
+        _on_each_layout(
+            f"{_LOWER}::test_failed_swap_uses_candidate_caps[{{layout}}-off]"
+        ),
+        'assert writes == (["CH1"] if state == "off" else [])',
+    ),
+    Mutant(
+        "SETUP_CAP_ENABLE_FIRST",
+        "caps: enabled before the value is verified",
+        None,
+        (
+            (
+                DRIVER,
+                (
+                    '        ctx.send("voltage.limit", {"volts": limit})\n'
+                    '        got = _number(ctx.query("voltage.limit"))\n'
+                ),
+                (
+                    '        ctx.send("voltage.limit", {"volts": limit})\n'
+                    '        ctx.send("voltage.limit.state", {"state": True})\n'
+                    '        got = _number(ctx.query("voltage.limit"))\n'
+                ),
+            ),
+            (
+                DRIVER,
+                (
+                    '        ctx.send("voltage.limit.state", {"state": True})\n'
+                    '        got_on = _bit(ctx.query("voltage.limit.state"))\n'
+                ),
+                '        got_on = _bit(ctx.query("voltage.limit.state"))\n',
+            ),
+        ),
+        _on_each_layout(f"{_BASE}::test_cap_value_verified_before_enabled[{{layout}}]"),
+        "assert rig.sim.channels[managed].vlimit_on is False",
+    ),
+    # The limits as they change (Task 7: rules 16 to 18). Each machine mutant is
+    # caught where a drawn lower meets it, which takes a drawn sequence, so its
+    # _AIMED twin breaks the same guard and runs the regression aimed at it.
+    Mutant(
+        "SETUP_LOWER_LOOSENS",
+        "a lower also drops each changed channel's current limit to none, so the"
+        " bench file it renames loosens what it says it lowers",
+        "NoApproval",
+        ((_LIMITS_TOOLS, _AFTER, _AFTER.replace(")\n", ') | {"amps": "none"}\n')),),
+    ),
+    Mutant(
+        "SETUP_LOWER_LOOSENS_AIMED",
+        "SETUP_LOWER_LOOSENS, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _AFTER, _AFTER.replace(")\n", ') | {"amps": "none"}\n')),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
+        ),
+        'assert not any("not a lower" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_LOWER_SKIPS_CAP",
+        "a lower leaves the cap it could install (the channel off and independent)"
+        " as it was, saying nothing",
+        "NoApproval",
+        ((_LIMITS_TOOLS, _TIGHTEN, _TIGHTEN_SKIPPED),),
+    ),
+    Mutant(
+        "SETUP_LOWER_SKIPS_CAP_AIMED",
+        "SETUP_LOWER_SKIPS_CAP, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _TIGHTEN, _TIGHTEN_SKIPPED),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
+        ),
+        'assert not any("could install CH1" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_LIVE_CAP_UNSAID",
+        "a cap left uninstalled because its channel is on gets no notice, not even"
+        " its standing target, so a lower on a live channel leaves its cap loose"
+        " unseen",
+        "NoApproval",
+        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+    ),
+    Mutant(
+        "SETUP_LIVE_CAP_UNSAID_AIMED",
+        "SETUP_LIVE_CAP_UNSAID, judged by the regression aimed at it",
+        None,
+        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_says_a_live_channels_cap_waits[{{layout}}]"
+        ),
+        'assert not any("no notice says so" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_LOWER_MEMORY_ONLY",
+        "a lower publishes its limits in memory without writing the bench file, so"
+        " a restart brings the old limits back",
+        "NoApproval",
+        ((_LIMITS_TOOLS, _COMMIT_BENCH, _MEMORY_ONLY),),
+    ),
+    Mutant(
+        "SETUP_LOWER_MEMORY_ONLY_AIMED",
+        "SETUP_LOWER_MEMORY_ONLY, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _COMMIT_BENCH, _MEMORY_ONLY),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
+        ),
+        'assert not any("no rename explains it" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_LOWER_FILE_FIRST",
+        "a lower renames its bench file before it journals its intent",
+        "NoApproval",
+        _FILE_FIRST,
+    ),
+    Mutant(
+        "SETUP_LOWER_FILE_FIRST_AIMED",
+        "SETUP_LOWER_FILE_FIRST, judged by the regression aimed at it",
+        None,
+        _FILE_FIRST,
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_installs_the_cap_it_can[{{layout}}]"
+        ),
+        'assert not any("before its intent was journaled" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_FROZEN_FILE_FIRST",
+        "the same early rename must precede its matching intent even if publication fails",
+        None,
+        _FILE_FIRST,
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_frozen_lower_still_says_a_live_channels_cap_waits"
+            "[{layout}]"
+        ),
+        'assert not any("before its intent was journaled" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_CAP_BEFORE_RENAME",
+        "a lower installs its caps once its intent is journaled, before its bench"
+        " file is renamed",
+        "NoApproval",
+        ((_LIMITS_TOOLS, _RECORD_CHANGE, _RECORD_CHANGE + _EARLY_CAPS),),
+    ),
+    Mutant(
+        "SETUP_CAP_BEFORE_RENAME_AIMED",
+        "SETUP_CAP_BEFORE_RENAME, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _RECORD_CHANGE, _RECORD_CHANGE + _EARLY_CAPS),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_writes_no_cap_before_its_rename[{{layout}}]"
+        ),
+        'assert not any("before its bench file was renamed" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_CAP_BEFORE_INTENT",
+        "a lower installs its caps before journaling its intent",
+        None,
+        ((_LIMITS_TOOLS, _RECORD_CHANGE, _EARLY_CAPS + _RECORD_CHANGE),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_writes_no_cap_before_its_rename[{{layout}}]"
+        ),
+        'assert not any("before its intent" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_WRITE_OVER_CHANGED",
+        "the writer doesn't check the bench file again just before its rename (its"
+        " hash or its identity), so a hand edit saved while the new file is written"
+        " is overwritten",
+        None,
+        (
+            (
+                "src/beamfind/benchfile.py",
+                "                    final = self._still(candidate)\n",
+                "                    final = first\n",
+            ),
+            (
+                "src/beamfind/benchfile.py",
+                "                    self._unmoved(final)\n",
+                "",
+            ),
+        ),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_keeps_a_hand_edit_made_while_it_writes"
+            "[{layout}]"
+        ),
+        'assert path.read_text(encoding="utf-8") == hand_edited',
+    ),
+    Mutant(
+        "SETUP_ARM_LATE_REVISION",
+        "bench_arm reads the limits' revision after its envelope check, so a lower"
+        " published between the two leaves a grant checked against the old limits",
+        None,
+        (
+            ("src/beamfind/bench_tools.py", _REVISIONS, ""),
+            ("src/beamfind/bench_tools.py", _GRANT_CALL, _REVISIONS + _GRANT_CALL),
+        ),
+        _on_each_layout(f"{_LOWER}::test_arm_racing_a_lower[{{layout}}]"),
+        'assert result.is_error and "arm again" in text(result)',
+    ),
+    Mutant(
+        "SETUP_LOWER_KEEPS_GRANTS",
+        "a lower ends no grant, so one above the new limits still approves an"
+        " armed output_on",
+        "WithGrant",
+        ((_LIMITS_TOOLS, _REVOKE_EXCEEDING, "            ended = []\n"),),
+    ),
+    Mutant(
+        "SETUP_LOWER_KEEPS_GRANTS_AIMED",
+        "SETUP_LOWER_KEEPS_GRANTS, judged by the regression aimed at it",
+        None,
+        ((_LIMITS_TOOLS, _REVOKE_EXCEEDING, "            ended = []\n"),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_current_lower_revokes_the_actual_grant[{{layout}}]"
+        ),
+        'assert not any("active grant exceeds CH1" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_FROZEN_WRITES",
+        "a frozen service admits writes, so after a failed swap a configure sets"
+        " values against limits behind the bench file's",
+        "NoApproval",
+        (("src/beamfind/workers.py", _FROZEN_GATE, _FROZEN_GATE_OPEN),),
+    ),
+    Mutant(
+        "SETUP_FROZEN_WRITES_AIMED",
+        "SETUP_FROZEN_WRITES, judged by the regression aimed at it",
+        None,
+        (("src/beamfind/workers.py", _FROZEN_GATE, _FROZEN_GATE_OPEN),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_frozen_service_refuses_a_setting[{{layout}}]"
+        ),
+        'assert not any("a setting sent while" in e for e in problems)',
+    ),
+    Mutant(
+        "SETUP_FROZEN_LOWER_UNSAID",
+        "a lower whose swap failed keeps no record of the caps it asked for, so the"
+        " old limits clear the notice that a live channel's cap waits",
+        None,
+        ((_LIMITS_TOOLS, _FROZEN_LOWER_CAP, "            if False:\n"),),
+        # The standing target still answers for the channel in the property
+        # machines, which the oracle accepts as its waiting notice; this test
+        # asks for the live channel's own notice.
+        _on_each_layout(
+            f"{_LOWER}::test_a_live_channels_waiting_cap_stays_said_when_memory"
+            "_refuses_a_lower[{layout}]"
+        ),
+        "assert any(n.startswith(waits) for n in notices), notices",
+    ),
+    Mutant(
+        "SETUP_PAIRED_STOP_PER_CHANNEL",
+        "a stop naming CH1 or CH2 in SERIES or PARALLEL stops only the channels"
+        " named, so the paired output stays live",
+        None,
+        (
+            (
+                DRIVER,
+                "                    and self._may_be_paired()\n",
+                "                    and False\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_BASE}::test_named_paired_stop_uses_the_master[CH2-SERIES-{{layout}}]"
+        ),
+        "assert not rig.sim.master and not rig.sim.live()",
+    ),
+    # These deterministic regressions aim at their guards every time.
+    Mutant(
+        "SETUP_RAISE_NONE",
+        "raise gate: route none passes",
+        None,
+        (
+            (
+                "src/beamfind/app.py",
+                _PROMPT_ONLY,
+                _PROMPT_ONLY.replace('!= "prompt"', 'not in ("prompt", "none")'),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_raise_commit_needs_the_prompt_route[{{layout}}]"
+        ),
+        "assert isinstance(outcome, Refused) and words in outcome.reason",
+    ),
+    Mutant(
+        "SETUP_RAISE_ARMING",
+        "raise gate: route arming passes",
+        None,
+        (
+            (
+                "src/beamfind/app.py",
+                _PROMPT_ONLY,
+                _PROMPT_ONLY.replace('!= "prompt"', 'not in ("prompt", "arming")'),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_raise_commit_needs_the_prompt_route[{{layout}}]"
+        ),
+        "assert isinstance(outcome, Refused) and words in outcome.reason",
+    ),
+    Mutant(
+        "SETUP_RAISE_SOME_CHANNELS",
+        "raise gate: a before or after that leaves out one of the unit's channels,"
+        " or names one it hasn't, passes the channel check",
+        None,
+        (("src/beamfind/app.py", _EVERY_CHANNEL, "        if False:\n"),),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_raise_commit_names_exactly_the_units_channels"
+            "[{layout}]"
+        ),
+        "assert isinstance(refused, Refused) and NOT_EVERY_CHANNEL in refused.reason",
+    ),
+    Mutant(
+        "SETUP_RAISE_STALE_UNCHANGED",
+        "raise gate: a before that doesn't match the limits in force on a channel"
+        " the raise doesn't change is accepted",
+        None,
+        (
+            (
+                "src/beamfind/app.py",
+                _IN_FORCE,
+                _IN_FORCE.replace(":\n", ' and policy != loaded["after"][channel]:\n'),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_stale_before_on_an_unchanged_channel_is_refused"
+            "[{layout}]"
+        ),
+        "assert isinstance(outcome, Refused) and NOT_IN_FORCE in outcome.reason",
+    ),
+    Mutant(
+        "SETUP_RAISE_NO_SECOND_CHECK",
+        "raise gate: no second check",
+        None,
+        (
+            (
+                "src/beamfind/workers.py",
+                _RAISE_SECOND_CHECK,
+                "                    pass\n",
+            ),
+        ),
+        # The commit point refuses a bench_safe begun during the recheck too; only
+        # the second check refuses a caller gone meanwhile.
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_cancel_during_the_recheck_refuses[{{layout}}]"
+        ),
+        'assert op["status"] == "failed", op',
+    ),
+    # supply_limits_raise's own guards (Design 7.2), through the tool.
+    Mutant(
+        "SETUP_RAISE_LIVE_PASSES",
+        "raise: an affected channel that reads on passes the gate and the recheck",
+        None,
+        ((DRIVER, _RAISE_NOT_OFF, "            if False:\n"),),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown[{{layout}}-live]"
+        ),
+        "assert result.is_error, message",
+    ),
+    Mutant(
+        "SETUP_RAISE_UNKNOWN_AS_OFF",
+        "raise: an affected channel whose state is unknown is taken as off",
+        None,
+        ((DRIVER, _RAISE_NOT_OFF, _RAISE_NOT_OFF.replace('!= "off"', '== "on"')),),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown[{{layout}}-unmeasured]",
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
+            "[{layout}-state unread]",
+        ),
+        "assert result.is_error, message",
+    ),
+    Mutant(
+        "SETUP_RAISE_RECHECK_IGNORES_STATE",
+        "raise: the recheck after the intent ignores a channel now on or unknown",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                "            return f\"{'; '.join(problems)}; {not_applied}\"\n",
+                "            pass\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
+            "[{layout}-live at recheck]",
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
+            "[{layout}-unknown at recheck]",
+        ),
+        "assert result.is_error, message",
+    ),
+    Mutant(
+        "SETUP_RAISE_UNMANAGED_MOVED",
+        "raise: a channel whose cap the bench file doesn't manage has its cap moved",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                '            and before[name]["supply_volts_cap"] is True\n',
+                "            and True\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_never_touches_an_unmanaged_cap[{{layout}}-6.0]"
+        ),
+        'assert cap(sim, "CH1") == (found, True)',
+    ),
+    Mutant(
+        "SETUP_RAISE_TIGHTER_OVERWRITTEN",
+        "raise: a managed cap tighter than the old limit is moved up to the new one",
+        None,
+        (
+            (
+                DRIVER,
+                "        if cap < cap_volts(old_volts) - QUANTUM / 2:\n",
+                "        if False:\n",
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_keeps_a_tighter_cap[{{layout}}]"),
+        "assert cap(sim, capped) == (2.0, True)",
+    ),
+    Mutant(
+        "SETUP_RAISE_STEP_NUMBERS_NONE",
+        'raise: a dropped cap\'s step turns a "none" limit into a number, crashing',
+        None,
+        (
+            (
+                DRIVER,
+                (
+                    "        unit = self.unit.name\n"
+                    '        if new["supply_volts_cap"] is not True:\n'
+                ),
+                (
+                    "        unit = self.unit.name\n"
+                    '        cap_volts(new["volts"])\n'
+                    '        if new["supply_volts_cap"] is not True:\n'
+                ),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_raise_that_drops_the_cap_finishes_after_the"
+            "_rename[{layout}-none-kept]",
+        ),
+        "assert not result.is_error, text(result)",
+    ),
+    Mutant(
+        "SETUP_RAISE_CAP_UNSELECTED",
+        "raise: a cap is written on whichever channel is selected, not its own",
+        None,
+        (
+            (
+                DRIVER,
+                _RAISE_SELECTED + "            self._select(ctx, name)\n",
+                _RAISE_SELECTED,
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_moves_a_managed_cap[{{layout}}]"),
+        "assert cap(sim, capped) == (5.0, True)",
+    ),
+    Mutant(
+        "SETUP_RAISE_CAP_BEFORE_RENAME",
+        "raise: a cap is moved before the bench file is renamed",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                _RAISE_COMMITTED,
+                "            for name in affected:\n"
+                "                self._follow_raised_cap(ctx, name, before[name],"
+                " after[name])\n" + _RAISE_COMMITTED,
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_order[{{layout}}]"),
+        "assert journal_at < rename_at < min(s.seq for s in writes)",
+    ),
+    Mutant(
+        "SETUP_RAISE_FAILED_AS_DONE",
+        "raise: a bench file write that fails before the rename is journaled done",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                '                ctx.set_outcome("failed", outcome)\n',
+                '                ctx.set_outcome("done", outcome)\n',
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_file_write_fails[{{layout}}]"),
+        'assert [op["status"] for op in ops] == ["failed"], ops',
+    ),
+    Mutant(
+        "SETUP_RAISE_OFF_UNREAD",
+        "raise: a cap switched off isn't read back",
+        None,
+        (
+            (
+                DRIVER,
+                '                if _bit(ctx.query("voltage.limit.state")) is not False:\n',
+                "                if False:\n",
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_switches_a_cap_off[{{layout}}]"),
+        'assert sent[off + 1] == "VOLTAGE:LIMIT:STATE?"  # its own read-back',
+    ),
+    # A waiting turn-off goes before a limits change's optional cap work, and a
+    # raise never lowers a setpoint (Task 9 fix round 1).
+    Mutant(
+        "SETUP_RAISE_IGNORES_TURN_OFF",
+        "raise: a turn-off queued once the file is written waits for the cap follow",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                (
+                    "        for name in affected:\n"
+                    "            waiting = waiting or ctx.turn_off_waiting\n"
+                ),
+                "        for name in affected:\n            waiting = False\n",
+            ),
+            # The per-command boundary (fix round 2) backs the per-channel check
+            # up: ignoring the turn-off means ignoring it at both.
+            _OPTIONAL_IO_IGNORES_TURN_OFF,
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_waiting_turn_off_goes_before_a_raises_cap_work"
+            "[{layout}-supply_output_off]"
+        ),
+        "assert cap_writes(sim, mark) == []",
+    ),
+    Mutant(
+        "SETUP_LOWER_IGNORES_TURN_OFF",
+        "lower: a turn-off queued once the file is written waits for the tightening",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                "                waiting = waiting or ctx.turn_off_waiting\n",
+                "                waiting = False\n",
+            ),
+            _OPTIONAL_IO_IGNORES_TURN_OFF,
+        ),
+        _on_each_layout(
+            f"{_LOWER}::test_a_waiting_turn_off_goes_before_a_lowers_cap_work"
+            "[{layout}-supply_output_off]"
+        ),
+        "assert writes == []",
+    ),
+    Mutant(
+        "SETUP_RAISE_CLAMPS_SETPOINT",
+        "raise: a cap below an off channel's setpoint is installed, lowering it",
+        None,
+        (
+            (
+                DRIVER,
+                "            elif setpoint > target + QUANTUM / 2:\n",
+                "            elif False:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_raise_refuses_a_cap_below_the_channels_setpoint"
+            "[{layout}-gate]",
+            f"{_RAISE_TOOL}::test_a_raise_refuses_a_cap_below_the_channels_setpoint"
+            "[{layout}-recheck]",
+        ),
+        "assert result.is_error, message",
+    ),
+    # A waiting turn-off goes before the next optional command, the setpoint check
+    # is only where the follow writes a cap, and a step names no reading it lacks
+    # (Task 9 fix round 2).
+    Mutant(
+        "SETUP_OPTIONAL_IO_IGNORES_TURN_OFF",
+        "optional I/O: a turn-off queued during a raise's cap write waits for the rest"
+        " of it",
+        None,
+        (_OPTIONAL_IO_IGNORES_TURN_OFF,),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_waiting_turn_off_stops_a_raise_at_its_next_command"
+            "[{layout}-value-sent-supply_output_off]",
+            f"{_LOWER}::test_a_waiting_turn_off_stops_a_lower_at_its_next_command"
+            "[{layout}-value-sent-supply_output_off]",
+        ),
+        "assert optional_before_off(sim, mark) == []",
+    ),
+    Mutant(
+        "SETUP_RAISE_SETPOINT_CHECKED_UNWRITTEN",
+        "raise: a setpoint above the new cap refuses even where the cap isn't written",
+        None,
+        (
+            (
+                DRIVER,
+                '            if move != "moved":\n',
+                "            if move is None:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_raise_checks_the_setpoint_only_of_a_cap_it_would"
+            "_install[{layout}-off-high-gate]",
+            f"{_RAISE_TOOL}::test_a_raise_checks_the_setpoint_only_of_a_cap_it_would"
+            "_install[{layout}-off-high-recheck]",
+        ),
+        "assert not raised.is_error, text(raised)",
+    ),
+    Mutant(
+        "SETUP_RAISE_STEP_FROM_NO_READING",
+        "raise: a cap the follow couldn't read keeps a step without its read-back",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                (
+                    "            if name in unread_why and cap.vlimit is not None and"
+                    " cap.on is not None:\n"
+                ),
+                "            if False:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_cap_unread_in_the_follow_gets_the_step_of_its"
+            "_read_back[{layout}]"
+        ),
+        "assert step is not None and float(step[1]) == 2.0, notice",
+    ),
+    Mutant(
+        "SETUP_CAP_REFUSAL_HIDDEN_BY_TURN_OFF",
+        "a cap whose value read back wrong is reported as left by a turn-off, not as"
+        " unconfirmed",
+        None,
+        (
+            (
+                DRIVER,
+                (
+                    "            except TurnOffFirst:\n"
+                    "                # The cap's own refusal stands"
+                ),
+                (
+                    "            except ZeroDivisionError:\n"
+                    "                # The cap's own refusal stands"
+                ),
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_garbled_cap_read_back_stands_when_a_turn_off_waits"
+            "[{layout}]"
+        ),
+        "assert raised.is_error",
+    ),
+    Mutant(
+        "SETUP_STOPPED_CAP_CALLED_INSTALLED",
+        "a cap switched on but not read back when a turn-off stopped it is reported"
+        " installed",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                '        if not read_after(state_at, "voltage.limit.state?"):\n',
+                "        if False:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_a_waiting_turn_off_stops_a_raise_at_its_next_command"
+            "[{layout}-state-sent-bench_safe]"
+        ),
+        "assert STOPPED_AS[stop].format(v=5) in notice, notice",
+    ),
+    Mutant(
+        "COMMIT_POINT",
+        "commit gate: the transition to COMMITTED doesn't check again with the"
+        " worker's lock, so a bench_safe begun between the second check's read of"
+        " the epoch and the commit is ignored, and output_on sends OUTPUT ON (or a"
+        " raise commits) after it",
+        # The machines never pause a commit there: the regressions call begin_safe
+        # in that window, for _commit and commit_limits, on each layout.
+        None,
+        (("src/beamfind/workers.py", _COMMIT_POINT, "            pass\n"),),
+        _on_each_layout(*_COMMIT_POINT_TESTS),
+        "assert BENCH_SAFE_RAN in said, said",
+    ),
+    Mutant(
+        "BENCH_SAFE_PIECEMEAL",
+        "bench_safe moves each unit's epoch in turn, without the commit barriers,"
+        " so a call on a later unit commits, and sends OUTPUT ON, after bench_safe"
+        " began on an earlier one",
+        # The machines run one unit; the regression lets the second supply's call go
+        # the moment the first supply's epoch moves, on each layout.
+        None,
+        (("src/beamfind/app.py", _AT_ONCE, _ONE_AT_A_TIME),),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_bench_safe_moves_every_units_epoch_at_once"
+            "[{layout}]"
+        ),
+        _OUTPUT_ON_NEVER_SENT,
+    ),
+    Mutant(
+        "BENCH_SAFE_REVOKES_FIRST",
+        "bench_safe ends the arming grants before it moves the epochs, so an armed"
+        " call past its last grant check commits, and sends OUTPUT ON, after"
+        " bench_safe began",
+        # The machines never pause a commit there: the regression lets the armed
+        # call go the moment the grants end, on each layout.
+        None,
+        (
+            ("src/beamfind/bench_tools.py", _BEGIN_SAFE, "    pass\n"),
+            (
+                "src/beamfind/bench_tools.py",
+                _REVOKE_ALL,
+                _REVOKE_ALL + "        app.begin_safe()\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_bench_safe_ends_the_grants_only_after_every_epoch"
+            "_moved[{layout}]"
+        ),
+        _OUTPUT_ON_NEVER_SENT,
+    ),
+    Mutant(
+        "SETUP_ARMABLE_IGNORED",
+        "arming: armable ignored",
+        None,
+        (
+            (
+                "src/beamfind/bench_tools.py",
+                _ARMABLE,
+                "    if spec.unit is None or spec.effect is not Effect.ENERGIZE:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_RAISE_TESTS}::test_unarmable_tools_are_left_out[{{layout}}]"
+        ),
+        "assert armed.is_error and NEVER_ARMED in text(armed)",
+    ),
+    Mutant(
+        "SETUP_RAISE_STALE",
+        "a stale before accepted",
+        "WithRaise",
+        (
+            ("src/beamfind/app.py", _IN_FORCE, "            if False:\n"),
+            (_LIMITS_TOOLS, "        if in_force != before:\n", "        if False:\n"),
+        ),
+    ),
+    Mutant(
+        "SETUP_RAISE_AS_LOWER",
+        "a raise journaled as a lower",
+        "WithRaise",
+        (
+            (
+                "src/beamfind/workers.py",
+                '"kind": LIMITS_RAISE,',
+                '"kind": "limits_lower",',
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_RAISE_LIVE_SETPOINT",
+        "a raise that also changes a live setpoint",
+        "WithRaise",
+        (
+            (
+                _LIMITS_TOOLS,
+                _RAISE_COMMITTED,
+                _RAISE_COMMITTED
+                + _LIVE_CH1
+                + '                ctx.send("source.current", {"amps": 1.5})\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_RAISE_LIVE_CAP",
+        "a raise that loosens a live channel's cap",
+        "WithRaise",
+        (
+            (
+                _LIMITS_TOOLS,
+                _RAISE_COMMITTED,
+                _RAISE_COMMITTED
+                + _LIVE_CH1
+                + '                ctx.send("voltage.limit.state", {"state": False})\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_RAISE_TIGHTER_CAP",
+        "a raise that loosens a cap tighter than the old limit",
+        "WithRaise",
+        (
+            (
+                DRIVER,
+                "        if cap < cap_volts(old_volts) - QUANTUM / 2:\n",
+                "        if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_RAISE_ABOVE_AFTER",
+        "a raise that sets a cap above after",
+        "WithRaise",
+        (
+            (
+                DRIVER,
+                "target = cap_volts(bound) if keeps else None",
+                "target = cap_volts(bound) + QUANTUM if keeps else None",
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_RAISE_EARLY_OFF",
+        "a cap switched off before the commit",
+        "WithRaise",
+        (
+            (
+                _LIMITS_TOOLS,
+                _COMMIT_LIMITS,
+                "            for name in affected:\n"
+                '                if not after[name]["supply_volts_cap"]:\n'
+                "                    self._select(ctx, name)\n"
+                '                    ctx.send("voltage.limit.state", {"state": False})\n'
+                + _COMMIT_LIMITS,
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_RAISE_AT_CONNECT",
+        "a cap loosened outside a raise at connect",
+        "WithRaise",
+        (
+            (
+                DRIVER,
+                "        if cap_on is True and cap is not None and cap <= limit:\n",
+                "        if cap_on is True and cap is not None and cap == limit:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_RAISE_AT_OUTPUT_ON",
+        "a cap loosened outside a raise at output-on",
+        "WithRaise",
+        (
+            (
+                DRIVER,
+                "        if _cap_installed(cap, cap_on, bench):\n",
+                "        if _cap_installed(cap, cap_on, bench) and cap == limit:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "SETUP_RAISE_MISSING_FLAG",
+        "a cap flag left out of after taken as false",
+        None,
+        (
+            (
+                _LIMITS_TOOLS,
+                "                for side in (args.before, args.after)\n",
+                '                for side in (args.before, {n: {"supply_volts_cap": False} | p for n, p in args.after.items()})\n',
+            ),
+        ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_needs_every_field[{{layout}}]"),
+        'assert refused.is_error and "supply_volts_cap: field required" in text(refused)',
+    ),
+    Mutant(
+        "SETUP_RAISE_UNMANAGED",
+        "a raise that switches off an unmanaged cap",
+        "WithRaise",
+        (
+            (
+                _LIMITS_TOOLS,
+                '            and before[name]["supply_volts_cap"] is True\n',
+                "            and True\n",
+            ),
+        ),
+    ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 
@@ -865,13 +2065,18 @@ def stale(mutant: Mutant, root: Path = REPO) -> str | None:
 
 def copy_tree(destination: Path) -> None:
     """The working tree's files: those git tracks, and new ones it doesn't ignore."""
-    listed = subprocess.run(
+    with subprocess.Popen(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=REPO,
-        check=True,
-        capture_output=True,
-    ).stdout.decode()
-    for name in filter(None, listed.split("\0")):
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as git:
+        listed, stderr = _communicate(git)
+    if git.returncode:
+        raise subprocess.CalledProcessError(git.returncode, git.args, listed, stderr)
+    for name in filter(None, listed.decode().split("\0")):
+        _check_cancelled()
         source = REPO / name
         if source.is_file() and not source.is_symlink():
             target = destination / name
@@ -905,13 +2110,23 @@ def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
         return run_group(mutant, mutant.tests, max_examples)
     groups = mutant.groups
     verdicts: list[tuple[bool, str]] = []
+    failures = []
     for number, group in enumerate(groups, 1):
         named = f"group {number} ({', '.join(group)})"
         try:
             caught, line = run_group(mutant, group, max_examples)
         except RunnerFailure as e:
-            raise RunnerFailure(f"{named}: {e}") from None
+            failures.append(f"{named}: {e}")
+            continue
+        except BaseException as e:
+            if not failures:
+                raise
+            # A later exception must not displace the first missing verdict.
+            failures.append(f"{named}: {type(e).__name__}: {e}")
+            break
         verdicts.append((caught, f"{named}: {line}"))
+    if failures:
+        raise RunnerFailure("\n".join(failures))
     missed = [str(n) for n, (caught, _) in enumerate(verdicts, 1) if not caught]
     if missed:
         head = f"NOT CAUGHT in group {', '.join(missed)} of {len(groups)}"
@@ -920,12 +2135,31 @@ def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
     return not missed, "\n".join([head, *(line for _, line in verdicts)])
 
 
+def _communicate[T](run: subprocess.Popen[T]) -> tuple[T, T]:
+    """Check for cancellation even while a child is silent. Kill its whole
+    process group before Popen waits for it and the copy is removed."""
+    try:
+        while True:
+            _check_cancelled()
+            try:
+                return run.communicate(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
+    except BaseException:
+        try:
+            os.killpg(run.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        raise
+
+
 def run_group(
     mutant: Mutant, group: tuple[str, ...], max_examples: int | None
 ) -> tuple[bool, str]:
     """One run in a mutated copy of its own: ``group``'s tests, or the machine when
     ``group`` is empty. Returns (caught, its verdict line); RunnerFailure if the run
     reached none."""
+    _check_cancelled()
     with tempfile.TemporaryDirectory(prefix=f"beamfind-mutant-{mutant.name}-") as d:
         root = Path(d) / "repo"
         copy_tree(root)
@@ -944,10 +2178,18 @@ def run_group(
             argv += ["--machine", mutant.machine]
             if max_examples is not None:
                 argv += ["--max-examples", str(max_examples)]
-        run = subprocess.run(
-            argv, cwd=root, env=env, capture_output=True, text=True, check=False
-        )
-    return verdict(run.returncode, run.stdout, run.stderr)
+        _check_cancelled()
+        with subprocess.Popen(
+            argv,
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        ) as run:
+            stdout, stderr = _communicate(run)
+    return verdict(run.returncode, stdout, stderr)
 
 
 def _check_copy(*modules) -> None:
@@ -1146,12 +2388,53 @@ def _positive(text: str) -> int:
     return value
 
 
+class _Batch:
+    """Workers share cancellation only within one invocation of the check."""
+
+    def __init__(self, max_examples: int | None):
+        self.max_examples = max_examples
+        self.error: BaseException | None = None
+
+    def run(self, mutant: Mutant) -> tuple[bool | None, str, float]:
+        started = time.perf_counter()
+        try:
+            with _batch.set(self):
+                _check_cancelled()
+                caught, summary = run_mutant(mutant, self.max_examples)
+        except RunnerFailure as e:
+            caught, summary = None, str(e)
+        except SystemExit as e:
+            self.error = e
+            raise RuntimeError(f"{mutant.name} exited without a verdict") from e
+        except BaseException as e:
+            # A later worker can fail while the caller waits for an earlier one.
+            if self.error is None:
+                self.error = e
+            raise
+        return caught, summary, time.perf_counter() - started
+
+
+_batch = ContextVar[_Batch | None]("batch", default=None)
+
+
+def _check_cancelled() -> None:
+    batch = _batch.get()
+    if batch is not None and batch.error is not None:
+        raise RuntimeError("mutation check cancelled") from batch.error
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("names", nargs="*", help="mutants to run (all by default)")
     parser.add_argument("--list", action="store_true", help="list the mutants")
     parser.add_argument(
         "--max-examples", type=_positive, help="fewer examples (at least 1), quicker"
+    )
+    parser.add_argument(
+        "--jobs",
+        type=_positive,
+        default=min(4, os.cpu_count() or 1),
+        help="concurrent mutants (default: %(default)s, 1 for serial)",
     )
     parser.add_argument("--machine", help=argparse.SUPPRESS)
     parser.add_argument("--tests", nargs="+", help=argparse.SUPPRESS)
@@ -1177,30 +2460,43 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
+    started = time.perf_counter()
     survived, failed = [], []
-    for mutant in chosen:
-        started = time.perf_counter()
+    batch = _Batch(args.max_examples)
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         try:
-            caught, summary = run_mutant(mutant, args.max_examples)
-            outcome = "CAUGHT" if caught else "SURVIVED"
-        except RunnerFailure as e:
-            caught, summary, outcome = False, str(e), "RUNNER FAILURE"
-            failed.append(mutant.name)
-        took = time.perf_counter() - started
-        print(f"{mutant.name} ({mutant.machine or 'tests'}): {outcome} in {took:.0f} s")
-        print(f"  breaks: {mutant.breaks}")
-        print("  " + summary.replace("\n", "\n  "), flush=True)
-        if not caught and mutant.name not in failed:
-            survived.append(mutant.name)
+            # map yields in selection order, including repeated names.
+            for mutant, (caught, summary, took) in zip(
+                chosen, pool.map(batch.run, chosen), strict=True
+            ):
+                if caught is None:
+                    outcome = "RUNNER FAILURE"
+                    failed.append(mutant.name)
+                else:
+                    outcome = "CAUGHT" if caught else "SURVIVED"
+                print(
+                    f"{mutant.name} ({mutant.machine or 'tests'}): {outcome} in {took:.0f} s"
+                )
+                print(f"  breaks: {mutant.breaks}")
+                print("  " + summary.replace("\n", "\n  "), flush=True)
+                if not caught and mutant.name not in failed:
+                    survived.append(mutant.name)
+        except BaseException as e:
+            # Signal workers before the executor waits for them to clean up.
+            batch.error = e
+            raise
     if failed:
         print(f"runner failures (no verdict): {', '.join(failed)}")
     if survived:
         print(f"survived: {', '.join(survived)}")
+    if not failed and not survived:
+        print(f"every mutant was caught ({len(chosen)})")
+    jobs = "job" if args.jobs == 1 else "jobs"
+    print(f"total: {time.perf_counter() - started:.1f} s ({args.jobs} {jobs})")
     if failed:
         return 2
     if survived:
         return 1
-    print(f"every mutant was caught ({len(chosen)})")
     return 0
 
 

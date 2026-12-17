@@ -11,6 +11,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
     ValidationError,
     field_validator,
     model_validator,
@@ -53,8 +57,18 @@ class _Model(BaseModel):
 
 
 class ChannelLimit(_Model):
+    """Numbers only, a channel's volts and amps: the values a commit or the journal
+    carries, an arming grant's envelope, and a limit once its driver has resolved it
+    (a "none" taken as the channel's rating). A bench file's limits tables are raw
+    (``UnitConfig.limits``), checked by the unit's driver. Built with keywords."""
+
     volts: Magnitude
     amps: Magnitude
+
+
+# One value in a channel's limits table, as TOML gives it: a number, a word such as
+# "none", or a cap's flag. Strict, so each keeps its type for the driver to judge.
+LimitValue = StrictBool | StrictInt | StrictFloat | StrictStr
 
 
 class UnitConfig(_Model):
@@ -63,7 +77,9 @@ class UnitConfig(_Model):
     usb_serial: str
     instrument_serial: str
     fixture_revision: int = Field(1, strict=True)
-    limits: dict[str, ChannelLimit] = {}
+    # Each channel's limits as the file spells them: the unit's driver checks them
+    # (``Driver.validate_unit``) and resolves them (``Driver.policy``, ``ceilings``).
+    limits: dict[str, dict[str, LimitValue]] = {}
     wiring: dict[str, str] = {}
     # When the wiring was declared (Design 6: declared wiring is dated); TOML's date
     # literal, such as 2026-12-09, loads as a date.
@@ -115,6 +131,12 @@ class BenchConfig(_Model):
 
 def load_bench(path: Path) -> BenchConfig:
     """Read and check the bench file. A unit's name is its table key under [units]."""
+    return load_bench_bytes(path)[0]
+
+
+def load_bench_bytes(path: Path) -> tuple[BenchConfig, bytes]:
+    """``load_bench``, also returning the bytes it parsed, from its one read: the
+    hash the service records is of exactly what it loaded."""
     try:
         raw = path.read_bytes()
     except OSError as e:
@@ -139,7 +161,7 @@ def load_bench(path: Path) -> BenchConfig:
     data.setdefault("state_dir", Path.home() / ".local" / "state" / "beamfind")
 
     try:
-        return BenchConfig.model_validate(data)
+        return BenchConfig.model_validate(data), raw
     except ValidationError as e:
         raise ConfigError(f"{path}: {_describe(e)}") from e
 

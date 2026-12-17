@@ -4,6 +4,15 @@ quietly rot; a mutant counts as caught only on its run's own verdict line, and a
 that never reached its tests is the runner's failure, not a catch. Running the
 mutants themselves takes minutes; the script does that on demand."""
 
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import replace
+
 import pytest
 
 from tools import safety_mutants
@@ -81,7 +90,13 @@ def test_mutant_c_lets_on_connect_set_up_a_unit_taken_back():
     reads, and the oracle's rule 12d no longer lets a connect install a cap there.
     C makes on_connect set the unit up whatever the takeover."""
     mutant = safety_mutants.BY_NAME["C"]
-    assert mutant.machine == "NoApproval" and not mutant.tests
+    assert mutant.machine is None
+    test = (
+        "tests/instruments/test_keithley2230_remote.py"
+        "::test_on_connect_never_writes_after_panel_takeover"
+    )
+    assert mutant.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
+    assert mutant.expect == "assert [m for m in sent if is_write(m)] == []"
     [(path, old, new)] = mutant.edits
     assert path == safety_mutants.DRIVER
     assert "ctx.taken_back" in old and "taken_back" not in new
@@ -133,6 +148,24 @@ def test_mutant_m5_is_judged_by_the_timers_regression():
     )
     assert mutant.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
     assert mutant.expect == "assert timer_on and delay and enabled"
+
+
+def test_mutant_m8_is_judged_by_the_live_guard_regression():
+    """Task 2's fix round 3 (Sol's re-review of round 2): the machines meet M8 only
+    when hypothesis finds the live-setpoint rule's command path, and 16 runs at 60
+    examples missed it 4 to 6 times on each layout, before Task 2 too. So M8 runs
+    the regression that sends VOLT, CURR and APPLy to a live CH1 held in remote,
+    which catches it every time at the assertion it names, on each layout."""
+    mutant = safety_mutants.BY_NAME["M8"]
+    assert mutant.machine is None
+    test = (
+        "tests/test_safety_property.py"
+        "::test_a_direct_setpoint_for_a_live_channel_meets_its_live_guard"
+    )
+    assert mutant.groups == ((f"{test}[2230]",), (f"{test}[2220]",))
+    assert mutant.expect == (
+        'assert result.is_error and " is on: use supply_set_live" in said'
+    )
 
 
 def test_mutants_i_and_l_are_judged_by_their_regressions():
@@ -230,7 +263,8 @@ def test_each_machine_runs_on_both_layouts():
     """A mutant judged by a machine runs it on each layout, the 2230's and then the
     2220's, the second a subclass of the first with nothing changed but its layout
     and, its firmware being unchecked, a first step that draws what a clear does
-    to live outputs (``UncheckedClears``): the same rules and invariants."""
+    to live outputs (``UncheckedClears``): the same rules and invariants. Each
+    starts with the start rule, which draws its bench file."""
     import test_safety_property as t
 
     from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
@@ -238,7 +272,7 @@ def test_each_machine_runs_on_both_layouts():
     def names(rules) -> set[str]:
         return {rule.function.__name__ for rule in rules}
 
-    assert set(safety_mutants.MACHINES) == {"NoApproval", "WithGrant"}
+    assert set(safety_mutants.MACHINES) == {"NoApproval", "WithGrant", "WithRaise"}
     assert {k for k in vars(t.UncheckedClears) if not k.startswith("_")} == {
         "clears_drop_outputs"
     }
@@ -252,8 +286,8 @@ def test_each_machine_runs_on_both_layouts():
         ours, theirs = three.setup_state(), two.setup_state()
         assert names(theirs.rules) == names(ours.rules)
         assert names(theirs.invariants) == names(ours.invariants)
-        assert names(ours.initializers) == set()
-        assert names(theirs.initializers) == {"clears_drop_outputs"}
+        assert names(ours.initializers) == {"start"}
+        assert names(theirs.initializers) == {"start", "clears_drop_outputs"}
 
 
 LAYOUT_IDS = ("2230", "2220")
@@ -323,12 +357,13 @@ def test_mutant_supply_reopen_allows_approved_routes_before_any_send_returns():
     assert mutant.groups == ((APPROVED_REOPEN_TEST,),)
 
 
-@pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V", "K"])
+@pytest.mark.parametrize("name", ["M5", "L", "D", "F", "V", "K", "M8"])
 def test_mutants_of_per_channel_guards_are_judged_on_each_layout(name):
     """M5, L, D, F, V and K break driver guards that work per channel, or on
-    either layout's identity, so each runs its tests once on each layout, in two
-    groups: the first names only the 2230's cases, the second the same tests' 2220
-    cases (Opus's plan review). Each group must catch it at its assertion."""
+    either layout's identity, and M8 command_set's guard of a live channel, so each
+    runs its tests once on each layout, in two groups: the first names only the
+    2230's cases, the second the same tests' 2220 cases (Opus's plan review). Each
+    group must catch it at its assertion."""
     mutant = safety_mutants.BY_NAME[name]
     assert mutant.machine is None
     three, two = mutant.groups
@@ -842,6 +877,22 @@ def test_a_group_that_reaches_no_verdict_is_a_runner_failure(group_runs):
     assert runs == [_TWO, _THREE]
 
 
+def test_later_group_exception_preserves_the_first_runner_failure(monkeypatch, capsys):
+    def run_group(mutant, group, max_examples):
+        if group == _TWO:
+            raise RunnerFailure("missing verdict")
+        raise OSError("copy failed")
+
+    monkeypatch.setattr(safety_mutants, "MUTANTS", [_bogus((_TWO, _THREE))])
+    monkeypatch.setattr(safety_mutants, "run_group", run_group)
+    assert safety_mutants.main([]) == 2
+    out = capsys.readouterr().out
+    assert "BOGUS (tests): RUNNER FAILURE" in out
+    assert f"group 1 ({_TWO[0]}): missing verdict" in out
+    assert f"group 2 ({', '.join(_THREE)}): OSError: copy failed" in out
+    assert "runner failures (no verdict): BOGUS" in out
+
+
 def test_a_plain_tuple_of_tests_runs_once_as_today(group_runs):
     """Node IDs not in groups run together once, judged by that run's own line."""
     verdicts, runs = group_runs
@@ -851,3 +902,270 @@ def test_a_plain_tuple_of_tests_runs_once_as_today(group_runs):
     assert (
         summary == f"CAUGHT after 1.0 s: 'assert refused.is_error' failed in {_TWO[0]}"
     )
+
+
+@pytest.mark.parametrize(
+    "name,words",
+    [
+        ("SETUP_LOWER_LOOSENS", "not a lower"),
+        ("SETUP_LOWER_SKIPS_CAP", "could install CH1"),
+        ("SETUP_LIVE_CAP_UNSAID", "no notice says so"),
+        ("SETUP_LOWER_MEMORY_ONLY", "no rename explains it"),
+        ("SETUP_LOWER_FILE_FIRST", "before its intent was journaled"),
+        ("SETUP_CAP_BEFORE_RENAME", "before its bench file was renamed"),
+        ("SETUP_LOWER_KEEPS_GRANTS", "active grant exceeds CH1"),
+        ("SETUP_FROZEN_WRITES", "a setting sent while"),
+    ],
+)
+def test_each_limits_twin_requires_its_own_diagnostic(name, words):
+    mutant = safety_mutants.BY_NAME[name]
+    twin = safety_mutants.BY_NAME[name + "_AIMED"]
+    assert twin.edits == mutant.edits
+    assert len(twin.groups) == 2
+    assert words in twin.expect
+
+
+def test_the_file_first_mutant_is_caught_by_the_shared_id(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert safety_mutants.main(["SETUP_LOWER_FILE_FIRST_AIMED"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("before its intent was journaled") >= 2
+
+
+# The outer runner. Use small selections independent of the guards in MUTANTS.
+
+
+@pytest.mark.parametrize("jobs", [1, 4])
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize(
+    ("results", "code", "final"),
+    [
+        ([True, True], 0, ["every mutant was caught (2)"]),
+        ([True, False], 1, ["survived: m1"]),
+        ([None, True], 2, ["runner failures (no verdict): m0"]),
+        (
+            [False, None, True, None, False],
+            2,
+            ["runner failures (no verdict): m1, m3", "survived: m0, m4"],
+        ),
+    ],
+)
+def test_jobs_preserve_verdicts_and_order(
+    jobs, grouped, results, code, final, monkeypatch, group_runs, capsys
+):
+    verdicts, runs = group_runs
+    mutants = {}
+    for i, result in enumerate(results):
+        name = f"m{i}"
+        group = (f"test::{name}",)
+        verdicts[group] = result
+        # A later catch must never hide a failure or survival in the first group.
+        if grouped:
+            other = (f"test::{name}_other",)
+            verdicts[other] = True
+        mutants[name] = replace(_bogus((group, other) if grouped else group), name=name)
+    monkeypatch.setattr(safety_mutants, "BY_NAME", mutants)
+    assert safety_mutants.main(["--jobs", str(jobs), *mutants]) == code
+    lines = capsys.readouterr().out.splitlines()
+    assert sorted(runs) == sorted(verdicts)
+    if jobs == 1:
+        assert runs == list(verdicts)
+    outcomes = {True: "CAUGHT", False: "SURVIVED", None: "RUNNER FAILURE"}
+    assert [line.split(" in ")[0] for line in lines if " (tests): " in line] == [
+        f"m{i} (tests): {outcomes[result]}" for i, result in enumerate(results)
+    ]
+    assert lines.count("  breaks: a guard") == len(mutants)
+    assert lines[-len(final) - 1 : -1] == final
+    assert re.fullmatch(rf"total: \d+\.\d s \({jobs} jobs?\)", lines[-1])
+
+
+@pytest.mark.parametrize("jobs", [1, 4])
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("unknown", [False, True])
+def test_jobs_check_all_names_and_edits_before_running(
+    jobs, grouped, unknown, monkeypatch, group_runs, capsys
+):
+    good = _bogus((_TWO, _THREE) if grouped else _TWO)
+    mutants = {good.name: good}
+    if not unknown:
+        mutants["bad"] = replace(
+            good, name="bad", edits=(("CLAUDE.md", "absent!", ""),)
+        )
+    monkeypatch.setattr(safety_mutants, "BY_NAME", mutants)
+    assert safety_mutants.main(["--jobs", str(jobs), good.name, "bad"]) == 2
+    output = capsys.readouterr()
+    assert not output.out and not group_runs[1]
+    assert ("no such mutant: bad" if unknown else "occurs 0 times") in output.err
+
+
+@pytest.mark.parametrize("count", ["0", "-1", "x"])
+def test_jobs_must_be_positive(count, capsys):
+    with pytest.raises(SystemExit) as raised:
+        safety_mutants.main(["--jobs", count])
+    assert raised.value.code == 2
+    assert "argument --jobs:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cpus, jobs", [(None, 1), (2, 2), (16, 4)])
+def test_jobs_default(cpus, jobs, monkeypatch, group_runs, capsys):
+    monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+    monkeypatch.setattr(safety_mutants, "MUTANTS", [_bogus(_TWO)])
+    group_runs[0][_TWO] = True
+    assert safety_mutants.main([]) == 0
+    assert f"({jobs} job" in capsys.readouterr().out.splitlines()[-1]
+
+
+@pytest.mark.parametrize("jobs", [1, 4])
+def test_jobs_bound_concurrent_runs(jobs, monkeypatch):
+    lock = threading.Lock()
+    full = threading.Event()
+    active = peak = 0
+
+    def run_group(mutant, group, max_examples):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active == jobs:
+                full.set()
+        assert full.wait(10)
+        with lock:
+            active -= 1
+        return True, "caught"
+
+    monkeypatch.setattr(safety_mutants, "MUTANTS", [_bogus(_TWO)] * 8)
+    monkeypatch.setattr(safety_mutants, "run_group", run_group)
+    assert safety_mutants.main(["--jobs", str(jobs)]) == 0
+    assert peak == jobs
+
+
+def test_jobs_print_the_finished_prefix_without_waiting_for_the_rest(
+    monkeypatch, capsys
+):
+    second_done = threading.Event()
+    printed = threading.Event()
+    mutants = [replace(_bogus(_TWO), name=name) for name in ("slow", "fast", "last")]
+
+    def run_group(mutant, group, max_examples):
+        if mutant.name == "slow":
+            assert second_done.wait(10)
+        elif mutant.name == "last":
+            # With two workers, the fast result must already be ready.
+            second_done.set()
+            assert printed.wait(10)
+        return True, mutant.name
+
+    original = print
+
+    def observe(*args, **kwargs):
+        original(*args, **kwargs)
+        if args == ("  fast",) and kwargs.get("flush"):
+            printed.set()
+
+    monkeypatch.setattr(safety_mutants, "MUTANTS", mutants)
+    monkeypatch.setattr(safety_mutants, "run_group", run_group)
+    monkeypatch.setattr(safety_mutants, "print", observe, raising=False)
+    assert safety_mutants.main(["--jobs", "2"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("  ")] == [
+        "  breaks: a guard",
+        "  slow",
+        "  breaks: a guard",
+        "  fast",
+        "  breaks: a guard",
+        "  last",
+    ]
+
+
+@pytest.mark.parametrize(
+    "stop", ["interrupt", "exception", "interrupt-git", "exception-git"]
+)
+def test_jobs_stop_children_and_remove_copies(stop, tmp_path, monkeypatch):
+    # Run the outer CLI in its own process so a real SIGINT can't stop pytest.
+    # Block either git during the copy or the inner Python process.
+    if stop.endswith("-git"):
+        git = tmp_path / "git"
+        git.write_text('#!/bin/sh\ntouch "$TMPDIR/$$.pid"\nexec sleep 30\n')
+        git.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+        stop = stop.removesuffix("-git")
+    # tempfile probes TMPDIR with random names, which can start with digits.
+    (tmp_path / "123probe").touch()
+    outer = """
+import os, sys, time
+from pathlib import Path
+from tools import safety_mutants as sm
+
+def copy(root):
+    (root / 'tools').mkdir(parents=True)
+    (root / 'tools/safety_mutants.py').write_text(
+        "import os, time, pathlib\\n"
+        "pathlib.Path(os.environ['TMPDIR'], str(os.getpid()) + '.pid').touch()\\n"
+        "time.sleep(30)\\n"
+    )
+
+original = sm.run_group
+def run(mutant, group, max_examples):
+    if mutant.name == 'fail':
+        while not list(Path(os.environ['TMPDIR']).glob('*.pid')):
+            time.sleep(0.01)
+        raise RuntimeError("later worker failed")
+    return original(mutant, group, max_examples)
+
+if not Path(os.environ['TMPDIR'], 'git').exists():
+    sm.copy_tree = copy
+sm.run_group = run
+names = ['first', 'fail' if sys.argv[1] == 'exception' else 'second', 'queued']
+sm.MUTANTS = [sm.Mutant(name, 'guard', 'machine', ()) for name in names]
+sys.exit(sm.main(['--jobs', '2']))
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", outer, stop],
+        cwd=safety_mutants.REPO,
+        env=dict(os.environ, TMPDIR=str(tmp_path)),
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    expected = 2 if stop == "interrupt" else 1
+    try:
+        deadline = time.monotonic() + 10
+        while process.poll() is None and time.monotonic() < deadline:
+            if len(list(tmp_path.glob("*.pid"))) == expected:
+                if stop == "interrupt":
+                    process.send_signal(signal.SIGINT)
+                break
+            time.sleep(0.01)
+        _, err = process.communicate(timeout=10)
+        assert process.returncode != 0
+        if stop == "exception":
+            assert "later worker failed" in err
+        pids = [int(p.stem) for p in tmp_path.glob("*.pid")]
+        assert len(pids) == expected, err
+        assert not list(tmp_path.glob("beamfind-mutant-*"))
+        for pid in pids:
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+    finally:
+        if process.poll() is None:
+            for path in tmp_path.glob("*.pid"):
+                try:
+                    os.kill(int(path.stem), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            try:
+                process.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def test_jobs_worker_exit_cannot_report_success(monkeypatch):
+    def exit_early(mutant, group, max_examples):
+        sys.exit(0)
+
+    monkeypatch.setattr(safety_mutants, "MUTANTS", [_bogus(_TWO)])
+    monkeypatch.setattr(safety_mutants, "run_group", exit_early)
+    with pytest.raises(RuntimeError, match="exited"):
+        safety_mutants.main(["--jobs", "4"])

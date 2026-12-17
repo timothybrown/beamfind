@@ -56,8 +56,15 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
-from beamfind.config import RESERVED_UNIT_NAMES, UNIT_NAME, ConfigError, UnitConfig
+from beamfind.config import (
+    RESERVED_UNIT_NAMES,
+    UNIT_NAME,
+    ChannelLimit,
+    ConfigError,
+    UnitConfig,
+)
 from beamfind.effects import MARKED_EFFECTS, Effect
+from beamfind.limits import ChannelPolicy, LimitsError, LimitsModel
 from beamfind.sim.kernel import SimDevice
 from beamfind.transports.base import AmbiguousIO, Transport
 from beamfind.transports.discovery import open_usbtmc
@@ -365,6 +372,9 @@ class ToolSpec:
     scope_setup_snapshot): it changes nothing on the bench, so it still writes no
     unit and takes no lease. ``marked`` follows from the effect, so it can't
     disagree with it.
+    ``armable`` says whether bench_armed_call may run it under an arming grant: only
+    a unit's ENERGIZE tool may be, and one may opt out (a raise of its limits, which
+    the user approves in Claude Code's prompt each time). It never changes the mark.
     ``targets`` gives the units a call writes, so the server can check their leases.
     ``on_invalid``, if set, runs when the server's argument validation refuses a call
     (the handler never runs), with the caller's session, and returns a sentence the
@@ -384,6 +394,7 @@ class ToolSpec:
     unit: str | None
     targets: Callable[[BaseModel], list[str]]
     on_invalid: Callable[[SessionInfo], str] | None = None
+    armable: bool = False
 
     def __post_init__(self) -> None:
         name = self.name
@@ -437,6 +448,15 @@ class ToolSpec:
             raise TypeError(
                 f"{name}: always_load must be True or False, not {self.always_load!r}"
             )
+        if type(self.armable) is not bool:
+            raise TypeError(
+                f"{name}: armable must be True or False, not {self.armable!r}"
+            )
+        if self.armable and (self.effect is not Effect.ENERGIZE or self.unit is None):
+            raise ValueError(
+                f"{name}: only a unit's ENERGIZE tool is armable, not a"
+                f" {self.effect.name} tool{'' if self.unit else ' with no unit'}"
+            )
         if not callable(self.handler) or not callable(self.targets):
             raise TypeError(f"{name}: handler and targets must be callable")
         if self.on_invalid is not None and not callable(self.on_invalid):
@@ -461,6 +481,9 @@ class _Declaration:
     always_load: bool
     fn: FunctionType
     read_only: bool | None = None
+    # None: armable if it energizes (``tool_specs``); False: an ENERGIZE tool that
+    # opts out. Nothing else passes ``check_driver``.
+    armable: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -479,6 +502,7 @@ def tool[F: Callable[..., Awaitable[Any]]](
     effect: Effect,
     always_load: bool = False,
     read_only: bool | None = None,
+    armable: bool | None = None,
 ) -> Callable[[F], F]:
     """Declare a driver method as a tool:
     ``async def x(self, call: CallContext, args: In) -> Out``.
@@ -495,6 +519,11 @@ def tool[F: Callable[..., Awaitable[Any]]](
     PASSIVE: unmarked, writing no unit and taking no lease. Anything else given is
     refused (a tool that isn't PASSIVE is never read-only, and the effect already
     says so).
+
+    ``armable`` is whether bench_armed_call may run it under an arming grant. Left
+    None, an ENERGIZE tool is armable and no other is; the one override is
+    ``armable=False`` on an ENERGIZE tool (one that raises limits: the user approves
+    each call in Claude Code's prompt). ``check_driver`` refuses any other.
     """
     if (
         not isinstance(name, str)
@@ -523,6 +552,10 @@ def tool[F: Callable[..., Awaitable[Any]]](
             f" that writes Beamfind's own store, not {read_only!r} on a"
             f" {effect.name} tool; otherwise it follows from the effect"
         )
+    if armable is not None and type(armable) is not bool:
+        raise TypeError(
+            f"tool {name}: armable must be None, True or False, not {armable!r}"
+        )
 
     def declare(fn: F) -> F:
         where = f"tool {name} ({getattr(fn, '__qualname__', repr(fn))})"
@@ -545,7 +578,9 @@ def tool[F: Callable[..., Awaitable[Any]]](
         setattr(
             fn,
             _MARK,
-            _Declaration(name, title, description, effect, always_load, fn, read_only),
+            _Declaration(
+                name, title, description, effect, always_load, fn, read_only, armable
+            ),
         )
         return fn
 
@@ -566,7 +601,8 @@ class Driver:
     ``stb_mode``, ``output_bearing``, ``local_key`` (the front-panel key that
     returns the instrument to local mode, or None for one with no remote mode),
     ``startup_wait_s``, ``predicates`` (the live predicates ``live_predicates`` can
-    establish), ``instructions_paragraph`` (the family's own rules, which the
+    establish), ``limits_model`` (the model for each unit's limits, or None),
+    ``instructions_paragraph`` (the family's own rules, which the
     server's instructions join after their instrument-neutral text for a bench with
     a unit on the driver; empty for none), ``direct_sequence_s`` (the deadline of a
     direct command's sequence, its snapshots included), ``simulator``, and how a
@@ -607,6 +643,7 @@ class Driver:
     quarantine_exit: ClassVar[Literal["safe", "reenumeration"]] = "safe"
     reauthorize_on_quarantine: ClassVar[bool] = False
     quarantine_next_step: ClassVar[str | None] = None
+    limits_model: ClassVar[LimitsModel | None] = None
     simulator: ClassVar[
         Callable[[UnitConfig, Path | None, str | None, str | None], SimDevice] | None
     ] = None
@@ -716,6 +753,77 @@ class Driver:
     def validate_unit(self, unit: UnitConfig) -> None:
         """Refuse a unit this driver can't serve, such as limits for a channel it
         lacks, with a ConfigError. The base accepts any."""
+
+    def replace_unit(self, unit: UnitConfig) -> None:
+        """Publish a new policy and wiring for the same running instrument."""
+        self._check_replacement(unit)
+        self.unit = unit
+
+    def _check_replacement(self, unit: UnitConfig) -> None:
+        """Check that a candidate can be used by this running driver."""
+        old = self.unit
+        for field in ("name", "driver", "usb_serial", "instrument_serial"):
+            if getattr(unit, field) != getattr(old, field):
+                raise ConfigError(
+                    f"unit {old.name}: a running unit can't change {field}"
+                )
+        if unit.limits.keys() != old.limits.keys():
+            raise ConfigError(f"unit {old.name}: a running unit can't change channels")
+        self.validate_unit(unit)
+        if self.limits_model is not None:
+            for channel in unit.limits:
+                try:
+                    self._read_policy(unit, channel)
+                except LimitsError as e:
+                    raise ConfigError(f"units.{unit.name}.limits.{e}") from None
+
+    # A channel's limits (§7.3): the bench file's table is the policy, which
+    # ``limits_model`` reads; the driver resolves it to the numbers every check
+    # bounds a value by, a "none" taken as the channel's rating. Every check reads
+    # the unit's limits through these, never the bench file's table itself.
+
+    def policy(self, channel: str) -> ChannelPolicy:
+        """``channel``'s limits as the bench file gives them, read by
+        ``limits_model`` (a cap the file leaves out reads false). Read afresh each
+        time, so it is the unit's policy as it stands."""
+        return self._read_policy(self.unit, channel)
+
+    def _read_policy(self, unit: UnitConfig, channel: str) -> ChannelPolicy:
+        """``channel``'s table in ``unit``'s limits, read by ``limits_model``: what
+        ``policy`` returns, and what ``validate_unit`` checks before the unit is the
+        driver's. A field, or a channel, the table leaves out is never taken as
+        "none": KeyError for a channel, LimitsError naming a field."""
+        model = self.limits_model
+        if model is None:
+            raise NotImplementedError(self._no_limits())
+        table = unit.limits[channel]
+        return model.parse(channel, table)
+
+    def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit:
+        """The resolver: the bounds ``policy`` (the policy in force, or a proposed
+        one) sets on ``channel``, numbers only, each "none" the channel's rating. A
+        driver with a ``limits_model`` implements it (``check_driver``); the base
+        has nothing to resolve."""
+        raise NotImplementedError(self._no_limits())
+
+    def ceilings(self, channel: str) -> ChannelLimit:
+        """The bounds in force on ``channel``: the resolver on its policy."""
+        return self.resolve(channel, self.policy(channel))
+
+    def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
+        """Why ``policy``, already read by ``limits_model``, can't be ``channel``'s,
+        such as a bound above the channel's rating or a channel the unit lacks, or
+        None. A driver with a ``limits_model`` implements it (``check_driver``)."""
+        raise NotImplementedError(self._no_limits())
+
+    def limit_notices(self) -> list[str]:
+        """Standing lines about the unit's limits, from its policy alone, read
+        afresh: status and bench_status show them whether or not the unit has ever
+        connected, such as a quantity only its rating bounds. The base has none."""
+        return []
+
+    def _no_limits(self) -> str:
+        return f"the {self.model} driver's units have no limits"
 
     def begin_write(
         self, ctx: SequenceContext, *, turning_off: bool = False
@@ -999,6 +1107,9 @@ class Driver:
         for found in _tools(type(self)):
             declared = found.declaration
             passive = declared.effect is Effect.PASSIVE
+            armable = declared.armable
+            if armable is None:
+                armable = declared.effect is Effect.ENERGIZE
             specs.append(
                 ToolSpec(
                     name=f"{unit_name}_{declared.name}",
@@ -1012,6 +1123,7 @@ class Driver:
                     handler=_bind(self, f"{unit_name}_{declared.name}", found),
                     unit=unit_name,
                     targets=_writes_nothing if passive else _writes(unit_name),
+                    armable=armable,
                 )
             )
         return specs
@@ -1075,6 +1187,17 @@ def _check_framework(cls: type[Driver]) -> None:
                 f"{name} is output-bearing, so it keeps the base before_write: the"
                 " hook runs before every write, a turn-off's included, and must"
                 " never refuse one or do I/O"
+            )
+    if cls.limits_model is not None:
+        missing = [
+            hook
+            for hook in _LIMITS_HOOKS
+            if inspect.getattr_static(cls, hook) is vars(Driver)[hook]
+        ]
+        if missing:
+            raise TypeError(
+                f"{name} has a limits_model, so it must implement {', '.join(missing)}:"
+                " only the driver knows its channels' ratings"
             )
 
 
@@ -1313,6 +1436,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         "None or non-empty text",
         lambda v: v is None or _words(v),
     ),
+    "limits_model": (
+        "None or a LimitsModel",
+        lambda v: v is None or isinstance(v, LimitsModel),
+    ),
 }
 _MISSING = object()
 
@@ -1416,6 +1543,12 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "check_class": ((), ()),
     "attach": (("services",), ()),
     "validate_unit": (("unit",), ()),
+    "replace_unit": (("unit",), ()),
+    "policy": (("channel",), ()),
+    "resolve": (("channel", "policy"), ()),
+    "ceilings": (("channel",), ()),
+    "check_policy": (("channel", "policy"), ()),
+    "limit_notices": ((), ()),
     "begin_write": (("ctx",), ("turning_off",)),
     "end_write": (("ctx",), ()),
     "hand_back": (("ctx",), ()),
@@ -1457,6 +1590,9 @@ _OUTPUT_HOOKS = (
     "begin_write",
     "end_write",
 )
+# The hooks a driver with a limits_model must implement itself: the base has no
+# ratings to resolve "none" by, or to check a policy against.
+_LIMITS_HOOKS = ("resolve", "check_policy")
 
 
 def _check_hooks(cls: type[Driver], name: str) -> None:
@@ -1518,7 +1654,8 @@ def _tools(cls: type[Driver]) -> list[_Tool]:
 
     Raises TypeError for an attribute that hides a declared tool without declaring
     its own (an undeclared override), a declaration that isn't the plain function
-    in the class (wrapped, or in a staticmethod), and two tools with one name.
+    in the class (wrapped, or in a staticmethod), two tools with one name, and an
+    ``armable`` other than None, or False on an ENERGIZE tool.
     """
     attributes = sorted(
         {
@@ -1546,6 +1683,15 @@ def _tools(cls: type[Driver]) -> list[_Tool]:
             raise TypeError(
                 f"{found[declaration.name][0]} and {where} both declare the tool"
                 f" {declaration.name!r}"
+            )
+        armable = declaration.armable
+        if armable is not None and not (
+            armable is False and declaration.effect is Effect.ENERGIZE
+        ):
+            raise TypeError(
+                f"{where}: armable={armable!r} on a {declaration.effect.name} tool;"
+                " an ENERGIZE tool is armable unless it declares armable=False, and"
+                " no other tool is"
             )
         found[declaration.name] = (where, _resolve(where, declaration))
     return [found[name][1] for name in sorted(found)]

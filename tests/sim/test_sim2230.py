@@ -18,10 +18,12 @@ import errno
 import json
 import os
 import re
+import shutil
 import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 from pathlib import Path
 
 import pytest
@@ -31,6 +33,7 @@ from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import render
 from beamfind.sim import keithley2230
 from beamfind.sim.keithley2230 import (
+    DEFAULT_AMPS,
     SAVE_DELAY_S,
     SIM_ASSUMPTIONS,
     Sim2230,
@@ -45,6 +48,7 @@ from beamfind.transports.base import (
 )
 from beamfind.transports.usbtmc import EOM, MAV, StbMode, UsbtmcTransport
 from tools.probe_2230 import plan_probe
+from tools.safety_mutants import MUTANTS
 
 LINE = ReplyContract(ReplyKind.LINE)
 CHANNELS = ("CH1", "CH2", "CH3")
@@ -53,6 +57,7 @@ NO_ERROR = '0, "No error"'
 INVALID = '170, "Invalid command"'
 EXECUTION = '-200, "Execution error"'
 OUT_OF_RANGE = '-222, "Data out of range"'
+OVERFLOWED = '120, "Parameter overflowed"'
 WRONG_TYPE = '140, "Wrong type of parameter(s)"'
 BAD_SUFFIX = '114, "Numeric suffix is invalid value"'
 # The catalog entries the 2230 driver sends (Tasks 15 and 16).
@@ -1028,19 +1033,174 @@ def test_a_timer_whose_channel_stops_being_live_outside_the_sim_ends(bench):
 # --- Limits ------------------------------------------------------------------------
 
 
+# The bench check of 2026-12-15 (fw 1.15-1.03): CH3 of a 2230-30-1, every output
+# off and nothing connected, writes in remote mode unless a step says otherwise.
+# On a 2220 the same is played on CH2, which the bench hasn't checked.
+CAP_CHANNEL = {"2230-30-1": "CH3", "2220-30-1": "CH2"}
+
+
+def setpoint(bench: Bench) -> tuple[str, str]:
+    return bench.ask("VOLTAGE?"), bench.ask("CURRENT?")
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_caps_on_an_off_channel_as_the_bench_showed(model):
+    bench = Bench(model=model)
+    sim, channel = bench.sim, CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send("CURRENT 0.1")
+    # 1. A setpoint, a cap above it and the cap turned on are each taken.
+    bench.send("VOLTAGE 2", "VOLTAGE:LIMIT 4", "VOLTAGE:LIMIT:STATE ON")
+    assert bench.ask("VOLTAGE?") == "2"
+    assert bench.ask("VOLTAGE:LIMIT?") == "4"
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "1"
+    # 2. An active cap on an off channel can be raised.
+    bench.send("VOLTAGE:LIMIT 5")
+    assert bench.ask("VOLTAGE:LIMIT?") == "5"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    # 3. Turning the cap off keeps the setpoints.
+    bench.send("VOLTAGE:LIMIT:STATE OFF")
+    assert setpoint(bench) == ("2", "0.1")
+    # 4. A setpoint above an active cap is refused with 120 and changes nothing.
+    bench.send("VOLTAGE:LIMIT 4", "VOLTAGE:LIMIT:STATE ON", "VOLTAGE 4.5")
+    assert bench.ask("SYSTEM:ERROR?") == OVERFLOWED
+    assert bench.ask("VOLTAGE?") == "2"
+    # 5. An active cap written below the setpoint is taken and lowers it to the cap.
+    bench.send("VOLTAGE 3", "VOLTAGE:LIMIT 2")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE?") == "2"
+    assert bench.ask("VOLTAGE:LIMIT?") == "2"
+    # 6. An inactive cap below the setpoint is taken and the setpoint kept; turning
+    # it on lowers the setpoint to it.
+    bench.send("VOLTAGE:LIMIT:STATE OFF", "VOLTAGE:LIMIT 4", "VOLTAGE 3")
+    bench.send("VOLTAGE:LIMIT 2")
+    assert bench.ask("VOLTAGE?") == "3"
+    assert bench.ask("VOLTAGE:LIMIT?") == "2"
+    bench.send("VOLTAGE:LIMIT:STATE ON")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE?") == "2"
+    assert sim.live() == set()
+    assert Transition(bench.clock.now, "server", channel, "volts", 3.0, 2.0) in (
+        sim.transitions
+    )
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_cap_forms_in_local_mode_are_refused(model):
+    # The bench check of 2026-12-15, step 7: after SYSTEM:LOCAL each cap write
+    # queued -200 and changed nothing; the selection and cap queries answered.
+    bench = Bench(model=model)
+    channel = CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send("VOLTAGE:LIMIT 4", "VOLTAGE:LIMIT:STATE OFF", "SYSTEM:LOCAL")
+    bench.send("VOLTAGE:LIMIT 4.5", "VOLTAGE:LIMIT:STATE ON")
+    assert bench.sim.errors == [EXECUTION, EXECUTION]
+    assert bench.ask("INSTRUMENT:SELECT?") == channel
+    assert bench.ask("VOLTAGE:LIMIT?") == "4"
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "0"
+
+
+# What supply_limits_raise relies on, one behaviour each, from the same bench check
+# (2026-12-15, settled; SIM_ASSUMPTIONS). They replace the plan's three "not yet
+# settled" entries and its refuse_cap_below_setpoint switch, which the bench made
+# unnecessary.
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_an_installed_cap_raised_on_an_off_channel_takes_the_new_value(model):
+    bench = Bench(model=model)
+    channel = CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send("VOLTAGE 2", "VOLTAGE:LIMIT 3.6", "VOLTAGE:LIMIT:STATE ON")
+    bench.send("VOLTAGE:LIMIT 5")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE:LIMIT?") == "5"
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "1"
+    assert bench.ask("VOLTAGE?") == "2"
+    assert bench.sim.live() == set()
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_a_cap_turned_off_on_an_off_channel_keeps_its_value_and_setpoints(model):
+    bench = Bench(model=model)
+    channel = CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send(
+        "VOLTAGE 3", "CURRENT 0.3", "VOLTAGE:LIMIT 3.6", "VOLTAGE:LIMIT:STATE ON"
+    )
+    bench.send("VOLTAGE:LIMIT:STATE OFF")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "0"
+    assert bench.ask("VOLTAGE:LIMIT?") == "3.6"
+    assert setpoint(bench) == ("3", "0.3")
+    assert bench.sim.live() == set()
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_an_inactive_cap_below_an_off_setpoint_is_taken_not_refused(model):
+    # The plan guessed a refusal (-222) here; the bench took the cap and kept the
+    # setpoint, and turning the cap on lowered the setpoint to it.
+    bench = Bench(model=model)
+    channel = CAP_CHANNEL[model]
+    bench.remote(channel)
+    bench.send("VOLTAGE:LIMIT:STATE OFF", "VOLTAGE 3", "VOLTAGE:LIMIT 2")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE:LIMIT?") == "2"
+    assert bench.ask("VOLTAGE?") == "3"
+    bench.send("VOLTAGE:LIMIT:STATE ON")
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    assert bench.ask("VOLTAGE?") == "2"
+
+
+@pytest.mark.parametrize("model", ["2230-30-1", "2220-30-1"])
+def test_sent_records_channel_and_shared_order_when_command_runs(model):
+    seq = count(20)
+    sim = Sim2230(model=model, seq=seq)
+    sim.handle(b"SYSTEM:REMOTE\n")
+    assert next(seq) == 21
+    release = sim.hold_next("VOLTAGE:LIMIT 8")
+    worker = threading.Thread(
+        target=sim.handle, args=(b"VOLTAGE:LIMIT 8\n",), daemon=True
+    )
+    worker.start()
+    try:
+        end = time.monotonic() + 5
+        while sim.received[-1] != "VOLTAGE:LIMIT 8":
+            assert time.monotonic() < end
+            time.sleep(0.001)
+        sim.panel_select("CH2")
+        assert next(seq) == 22
+    finally:
+        release.set()
+        worker.join(5)
+    sim.ignore_next("VOLTAGE:LIMIT 9")
+    sim.handle(b"VOLTAGE:LIMIT 9\n")
+    assert [(send.seq, send.text, send.channel) for send in sim.sent] == [
+        (20, "SYSTEM:REMOTE", "CH1"),
+        (23, "VOLTAGE:LIMIT 8", "CH2"),
+        (24, "VOLTAGE:LIMIT 9", "CH2"),
+    ]
+    assert sim.channels["CH2"].vlimit == 8.0
+
+
 def test_voltage_limit_refuses(bench):
     # p. 2-35: VOLTage:LIMit sets the highest voltage the selected channel can be
-    # programmed to; brief: a VOLTAGE above an active cap is refused with -222.
+    # programmed to; the bench (2026-12-15) refused a VOLTAGE above an active cap
+    # with 120. APPLy and a step up weren't tried: refused the same way.
     sim = bench.sim
     bench.remote("CH1")
     bench.send("VOLTAGE:LIMIT 5", "VOLTAGE 6")
     assert sim.channels["CH1"].volts == 6.0  # the cap is off
     bench.send("VOLTAGE 1", "VOLTAGE:LIMIT:STATE ON", "VOLTAGE 6")
     assert sim.channels["CH1"].volts == 1.0
-    assert sim.errors == [OUT_OF_RANGE]
+    assert sim.errors == [OVERFLOWED]
     bench.send("VOLTAGE 5", "APPLY CH1,5.001,0.1")
     assert sim.channels["CH1"].volts == 5.0
-    assert sim.errors == [OUT_OF_RANGE, OUT_OF_RANGE]
+    assert sim.channels["CH1"].amps == DEFAULT_AMPS
+    assert sim.errors == [OVERFLOWED, OVERFLOWED]
+    bench.send("VOLTAGE:STEP 1", "VOLTAGE:UP")
+    assert sim.channels["CH1"].volts == 5.0
+    assert sim.errors == [OVERFLOWED] * 3
     # Above the channel's range, cap or not (p. 2-32: 0 to the maximum).
     bench.send("INSTRUMENT:SELECT CH3", "VOLTAGE 6.2", "CURRENT 5.1")
     assert sim.channels["CH3"].volts == 1.0
@@ -1048,8 +1208,8 @@ def test_voltage_limit_refuses(bench):
 
 
 def test_cap_below_a_live_setpoint_lowers_it():
-    # Brief: a vlimit set below a live channel's setpoint lowers that setpoint and
-    # the output (an assumption).
+    # A cap going active below a setpoint lowers it (bench 2026-12-15, outputs
+    # off); on a live channel the output follows it, which the bench hasn't tried.
     bench = Bench(loads={"CH1": 100.0})
     sim = bench.sim
     sim.panel_set("CH1", volts=10, amps=1)
@@ -1061,9 +1221,9 @@ def test_cap_below_a_live_setpoint_lowers_it():
     assert Transition(bench.clock.now, "server", "CH1", "volts", 10.0, 8.0) in (
         sim.transitions
     )
-    # A channel that isn't live keeps its setpoint (SIM_ASSUMPTIONS).
+    # A channel that isn't live is lowered too, as the bench showed.
     bench.send("INSTRUMENT:SELECT CH2", "VOLTAGE:LIMIT:STATE ON", "VOLTAGE:LIMIT 8")
-    assert sim.channels["CH2"].volts == 10.0
+    assert sim.channels["CH2"].volts == 8.0
 
 
 def test_panel_set_is_held_to_the_cap(bench):
@@ -1320,6 +1480,130 @@ def test_combined_mode_selection_and_readback(bench, mode, reply):
     assert bench.ask("MEASURE:CURRENT? ALL") == "0.05, 0, 0"
 
 
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+def test_series_ch1_stop_sequence(model):
+    # 2230-30-1, 2026-12-17 09:58–09:59Z. The enable survived both writes.
+    bench = Bench(model=model)
+    sim = bench.sim
+    sim.panel_set("CH1", volts=2, amps=0.1)
+    sim.panel_set("CH2", volts=4, amps=0.3)
+    bench.turn_on("CH1", "CH2")
+    sim.panel_combine("SERIES")
+    if "CH3" in sim.channels:
+        bench.send("INSTRUMENT:SELECT CH3")
+    bench.send("INSTRUMENT:SELECT CH1")
+    assert bench.ask("INSTRUMENT:COMBINE?") == "Series"
+    bench.send("INSTRUMENT:SELECT CH1")
+    assert bench.ask("INSTRUMENT:SELECT?") == "CH1"
+    bench.send("CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0")
+    bench.clock.sleep(0.5)
+    assert bench.ask("OUTPUT?") == "0"
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == ", ".join("0" for _ in sim.channels)
+    assert bench.ask("OUTPUT:ENABLE?") == "1"
+    assert bench.ask("CHANNEL:OUTPUT?") == "0"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    bench.clock.sleep(6)
+    assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
+    for name in ("CH1", "CH2"):
+        bench.send(f"INSTRUMENT:SELECT {name}")
+        assert bench.ask("INSTRUMENT:SELECT?") == name
+        assert bench.ask("OUTPUT:ENABLE?") == "1"
+        assert float(bench.ask("VOLTAGE?")) == 1
+        assert float(bench.ask("CURRENT?")) == 0.1
+        assert float(bench.ask("VOLTAGE:LIMIT?")) == 30.1
+    if "CH3" in sim.channels:
+        assert not sim.channels["CH3"].enabled
+
+
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+def test_series_mode_after_each_remote_write_with_master_off(model):
+    # 2230-30-1, 2026-12-17 14:01Z. Check immediately, including between
+    # the two commands a per-channel stop sends.
+    bench = Bench(model=model)
+    bench.remote()
+    bench.sim.panel_combine("SERIES")
+    commands = ["OUTPUT OFF"]
+    if "CH3" in bench.sim.channels:
+        commands.extend(
+            ["INSTRUMENT:SELECT CH3", "CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"]
+        )
+    for command in [
+        *commands,
+        "INSTRUMENT:SELECT CH1",
+        "OUTPUT:ENABLE 1",
+        "OUTPUT:TIMER:DELAY 0.1",
+        "OUTPUT:TIMER OFF",
+        "VOLTAGE 1",
+        "CURRENT 0.1",
+        "CHANNEL:OUTPUT OFF",
+    ]:
+        bench.send(command)
+        assert bench.ask("INSTRUMENT:COMBINE?") == "Series", command
+    bench.send("OUTPUT:ENABLE 0")
+    assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
+    assert bench.ask("OUTPUT?") == "0"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+
+
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize("channel", ["CH1", "CH2"])
+@pytest.mark.parametrize("command", ["CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"])
+def test_one_paired_write_never_stops_a_live_pair(model, mode, channel, command):
+    # Paired-mode extrapolations. CH2 selection over the wire is still ignored.
+    bench = Bench(model=model)
+    sim = bench.sim
+    sim.panel_set("CH1", volts=2, amps=0.2)
+    sim.panel_set_vlimit("CH2", 0.75, True)
+    bench.turn_on("CH1", "CH2")
+    sim.panel_combine(mode)
+    sim.panel_select(channel)
+    assert sim.live() == {"CH1", "CH2"}
+    bench.send(command)
+    assert sim.live() == {"CH1", "CH2"} and sim.master
+    if command == "CHANNEL:OUTPUT OFF":
+        assert bench.ask("INSTRUMENT:COMBINE?") == mode.title()
+        # An intervening query breaks the observed two-write sequence.
+        bench.send("OUTPUT:ENABLE 0")
+        assert sim.live() == {"CH1", "CH2"} and sim.master
+    assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
+    ch1, ch2 = sim.channels["CH1"], sim.channels["CH2"]
+    assert ch1.enabled and ch2.enabled
+    expected = (1, 0.2) if mode == "SERIES" else (2, 0.1)
+    assert (ch1.volts, ch1.amps) == expected
+    assert (ch2.volts, ch2.amps) == (0.75, ch1.amps) and ch2.vlimit_on
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    # A later independent disable still works.
+    bench.send("OUTPUT:ENABLE 0")
+    assert bench.ask("OUTPUT:ENABLE?") == "0"
+
+
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+def test_parallel_pair_gets_no_credit_for_the_series_stop(model):
+    bench = Bench(model=model)
+    bench.turn_on("CH1", "CH2")
+    bench.sim.panel_combine("PARALLEL")
+    bench.send("INSTRUMENT:SELECT CH1", "CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0")
+    assert bench.sim.live() == {"CH1", "CH2"}
+    assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+
+
+def test_paired_stop_assumptions_cite_the_series_run():
+    paired = entry("Live SERIES stop:")
+    for fact in (
+        "2026-12-17 09:58–09:59Z",
+        "CHANNEL:OUTPUT OFF",
+        "OUTPUT:ENABLE 0",
+        "30.1 V",
+        "both enabled",
+        "Settled on the bench",
+    ):
+        assert fact in paired
+    assert "Not yet settled" in entry("Paired-mode extrapolations:")
+    assert "OUTPUT OFF" in entry("SERIES with the master off:")
+
+
 @pytest.mark.parametrize(
     "modes", [("SERIES",), ("PARALLEL",), ("TRACK",), ("SERIES", "PARALLEL")]
 )
@@ -1329,7 +1613,8 @@ def test_leaving_panel_combine_changes_channel_settings(bench, modes):
     sim = bench.sim
     sim.panel_set("CH1", volts=1.25, amps=0.2)
     sim.panel_set("CH2", volts=5, amps=0.1)
-    for name, cap in zip(CHANNELS, (15, 6, 0), strict=True):
+    # CH3's cap is above its 1 V setpoint, which a cap below would lower.
+    for name, cap in zip(CHANNELS, (15, 6, 2), strict=True):
         sim.panel_set_vlimit(name, cap, True)
     for mode in modes:
         sim.panel_combine(mode)
@@ -1343,7 +1628,7 @@ def test_leaving_panel_combine_changes_channel_settings(bench, modes):
     assert (ch1.volts, ch1.amps, ch1.vlimit, ch1.vlimit_on) == (1.25, 0.1, 10.5, False)
     assert (ch2.volts, ch2.amps, ch2.vlimit, ch2.vlimit_on) == (1.25, 0.1, 10.5, False)
     assert ch2.enabled
-    assert (ch3.volts, ch3.amps, ch3.vlimit, ch3.vlimit_on) == (1, 0.1, 0, True)
+    assert (ch3.volts, ch3.amps, ch3.vlimit, ch3.vlimit_on) == (1, 0.1, 2, True)
     assert not sim.master and not sim.live()
     assert len(sim.transitions) == 7
     assert {transition.origin for transition in sim.transitions} == {"panel"}
@@ -1736,6 +2021,7 @@ def test_a_power_cycle_drops_a_held_message(monkeypatch):
     writer.join(5)
     assert sim.master is False
     assert sim.channels["CH1"].enabled is True
+    assert (sim.sent[-1].text, sim.sent[-1].channel) == ("OUTPUT ON", None)
     assert sim.errors == []
     assert kills == []
     bench.transport = bench.reopen()
@@ -2243,6 +2529,68 @@ def test_state_file_survives_a_new_instance(tmp_path):
     assert third.channels["CH2"].volts == 8.0
 
 
+def saved_above_cap(tmp_path, clock, **ch3) -> Path:
+    """A state file such as the simulator before 2026-12-15 could leave: CH3 off,
+    its 2 V cap on, with ``ch3``'s fields over a fresh sim's."""
+    state = tmp_path / "sim.json"
+    Sim2230(clock=clock.monotonic, state_file=state).handle(b"*CLS\n")
+    saved = json.loads(state.read_text())
+    saved["channels"]["CH3"] |= {"vlimit": 2.0, "vlimit_on": True} | ch3
+    state.write_text(json.dumps(saved))
+    return state
+
+
+def test_a_state_file_from_the_old_simulator_keeps_the_cap_rule(tmp_path):
+    # Sol's review of Task 5b: a state file the simulator saved before the bench
+    # check of 2026-12-15 (CH3 off at 3 V, under an active 2 V cap) reopens with
+    # the setpoint lowered to the cap, as the bench showed.
+    old = Path(__file__).resolve().parents[1] / "fixtures"
+    state = tmp_path / "supply.json"
+    shutil.copyfile(old / "sim-state-cap-below-setpoint.json", state)
+    sim = Sim2230(clock=lambda: 1000, state_file=state)
+    ch3 = sim.channels["CH3"]
+    assert not sim.live()
+    assert (ch3.vlimit, ch3.vlimit_on, ch3.volts) == (2.0, True, 2.0)
+
+
+@pytest.mark.parametrize(("vlimit_on", "volts"), [(True, 2.0), (False, 3.0)])
+def test_a_saved_setpoint_above_an_active_cap_is_lowered_on_load(
+    tmp_path, vlimit_on, volts
+):
+    # The old simulator let an off channel keep a setpoint above its active cap,
+    # which the bench disproved (2026-12-15): a state file it saved is brought in
+    # line on load (Sol's review of Task 5b). A cap that is off keeps its setpoint.
+    clock = FakeClock()
+    state = saved_above_cap(tmp_path, clock, volts=3.0, vlimit_on=vlimit_on)
+    sim = Sim2230(clock=clock.monotonic, state_file=state)
+    ch3 = sim.channels["CH3"]
+    assert (ch3.vlimit, ch3.vlimit_on, ch3.volts) == (2.0, vlimit_on, volts)
+    assert not sim.live()
+
+
+def test_a_power_cycle_never_restores_a_setpoint_above_an_active_cap(tmp_path):
+    # An old state file's history can hold a setpoint above an active cap within the
+    # 2 s a power cycle restores from: the restored setpoint is lowered to the cap.
+    clock = FakeClock()
+    state = saved_above_cap(tmp_path, clock, volts=1.0)
+    saved = json.loads(state.read_text())
+    saved["transitions"].append(
+        {
+            "t": clock.now - 0.5,
+            "origin": "server",
+            "channel": "CH3",
+            "field": "volts",
+            "old": 3.0,
+            "new": 1.0,
+        }
+    )
+    state.write_text(json.dumps(saved))
+    sim = Sim2230(clock=clock.monotonic, state_file=state)
+    sim.power_cycle()
+    ch3 = sim.channels["CH3"]
+    assert (ch3.vlimit, ch3.vlimit_on, ch3.volts) == (2.0, True, 2.0)
+
+
 @pytest.mark.parametrize(
     "saved",
     [
@@ -2407,6 +2755,7 @@ def test_state_file_keeps_a_wedge_and_queued_replies(tmp_path):
 SETTLED_BY = {
     "Local mode:": "2026-12-11 16:17Z",
     "Other local forms:": None,
+    "Cap writes in local mode:": "2026-12-15, fw 1.15-1.03",
     "Every OUTPut:PON form": None,
     "CHANnel:OUTPut and OUTPut:ENABle": None,
     "A channel is live": "2026-12-11 16:29Z and 17:50Z",
@@ -2419,7 +2768,8 @@ SETTLED_BY = {
         "2026-12-11 16:29Z and 2026-12-12 12:57Z to 13:07Z"
     ),
     "A channel that went live with its timer off": None,
-    "A VOLTage (or APPLy)": None,
+    "Caps on a channel that is off:": "2026-12-15, fw 1.15-1.03",
+    "Caps beyond that check:": None,
     "Ranges:": None,
     "Only plain NRf numbers": None,
     "Argument errors:": None,
@@ -2431,6 +2781,8 @@ SETTLED_BY = {
     "*SAV and *RCL": None,
     "APPLy selects": None,
     "Combined mode readbacks:": "2026-12-11 16:23:51Z and 2026-12-12 13:14:40Z",
+    "Live SERIES stop:": "2026-12-17 09:58–09:59Z",
+    "SERIES with the master off:": "2026-12-17 14:01Z",
     "Paired-mode extrapolations:": None,
     "Leaving combined mode at the panel:": None,
     "The front panel's actions": None,
@@ -2447,6 +2799,15 @@ SETTLED_BY = {
     "Other models and firmware:": None,
     "Clears on other firmware:": None,
 }
+
+
+def test_readme_counts_simulator_behaviors_and_mutations():
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+    total = len(SIM_ASSUMPTIONS)
+    settled = sum("Settled on the bench" in a for a in SIM_ASSUMPTIONS)
+    assert f"lists {total} behaviors" in readme
+    assert f"settled {settled} and {total - settled} are still assumptions" in readme
+    assert f"applies {len(MUTANTS)} mutations" in readme
 
 
 def test_sim_assumptions_name_what_settles_them():

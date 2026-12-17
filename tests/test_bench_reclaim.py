@@ -25,8 +25,9 @@ from beamfind.instruments.base import CallContext
 from beamfind.journal import JournalError
 from beamfind.server import build_server
 from beamfind.workers import TAKEN_BACK, Refused
+from tests.output_audit import check_safe
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 
 # Fixtures from test_server and test_remote_hold.
 session = srv.session
@@ -256,7 +257,7 @@ async def test_reclaim_reinstalls_caps_turned_off_at_the_panel(bench, session):
         srv.running(build(), session) as app,
         srv.connected(app, "legacy", session) as a,
     ):
-        limits = app.config.units["supply"].limits
+        driver = app.drivers["supply"]  # the bounds, "none" resolved
         await take_back(app, a, sim)
         sim.panel_combine("SERIES")
         sim.panel_combine("NONE")
@@ -268,7 +269,7 @@ async def test_reclaim_reinstalls_caps_turned_off_at_the_panel(bench, session):
         await ok(a, "bench_reclaim", SUPPLY)
         assert sim.received[mark:] == []
         await ok(a, "supply_status")
-        await ok(a, "bench_safe")  # nor does turning off (the safe route)
+        check_safe(sim, await ok(a, "bench_safe"))  # nor does turning off
         await srv.settle(app)
         for name in ("CH1", "CH2"):
             assert sim.channels[name].vlimit_on is False, name
@@ -277,7 +278,7 @@ async def test_reclaim_reinstalls_caps_turned_off_at_the_panel(bench, session):
         await srv.settle(app)
         for name in ("CH1", "CH2"):
             channel = sim.channels[name]
-            assert channel.vlimit == limits[name].volts, name
+            assert channel.vlimit == driver.ceilings(name).volts, name
             assert channel.vlimit_on is True, name
         sent = sim.received[mark:]
         caps = [i for i, m in enumerate(sent) if m.startswith("VOLTAGE:LIMIT ")]
@@ -310,7 +311,7 @@ async def test_a_read_after_bench_safe_leaves_the_re_check_to_the_next_write(
         await take_back(app, a, sim)
         sim.panel_set_vlimit("CH1", 10.5, False)  # changed while it was the user's
         await ok(a, "bench_reclaim", SUPPLY)
-        await ok(a, "bench_safe")
+        check_safe(sim, await ok(a, "bench_safe"))
         mark = len(sim.received)
         await ok(a, "supply_status")
         await srv.settle(app)
@@ -319,7 +320,7 @@ async def test_a_read_after_bench_safe_leaves_the_re_check_to_the_next_write(
         assert sim.channels["CH1"].vlimit_on is False
         await ok(a, "supply_configure", CONFIGURE)
         await srv.settle(app)
-        limit = app.config.units["supply"].limits["CH1"].volts
+        limit = app.drivers["supply"].ceilings("CH1").volts
         assert (sim.channels["CH1"].vlimit, sim.channels["CH1"].vlimit_on) == (
             limit,
             True,
@@ -359,7 +360,7 @@ async def test_a_write_between_the_reclaims_save_and_reclaimed_re_checks(
         srv.running(build(), session) as app,
         srv.connected(app, "legacy", session) as a,
     ):
-        limits = app.config.units["supply"].limits
+        driver = app.drivers["supply"]  # the bounds, "none" resolved
         await take_back(app, a, sim)
         caps_turned_off_at_the_panel(sim)
         worker = app.workers["supply"]
@@ -387,7 +388,10 @@ async def test_a_write_between_the_reclaims_save_and_reclaimed_re_checks(
         assert max(caps) < min(settings), sent
         for name in ("CH1", "CH2"):
             channel = sim.channels[name]
-            assert (channel.vlimit, channel.vlimit_on) == (limits[name].volts, True)
+            assert (channel.vlimit, channel.vlimit_on) == (
+                driver.ceilings(name).volts,
+                True,
+            )
         assert takeover_notices(app) == []
         mark = len(sim.received)
         await ok(a, "supply_configure", CONFIGURE)
@@ -626,15 +630,21 @@ async def test_a_replug_while_taken_back_sets_nothing_until_the_reclaim(bench, s
         assert sim.channels["CH1"].vlimit_on is True
 
 
-async def test_start_up_while_taken_back_installs_no_cap(bench, session):
+@pytest.mark.parametrize(
+    "layout", [remote.LAYOUT_2230, remote.LAYOUT_2220], ids=["2230", "2220"]
+)
+async def test_start_up_while_taken_back_installs_no_cap(
+    example_config, session, layout
+):
     """A restart while taken back: start-up's on_connect only reads, so the caps the
     user turned off stay off until the first write after bench_reclaim."""
-    build, _, sim = bench
+    build, _, sim = remote.bench_on(example_config, layout)
     async with (
         srv.running(build(), session) as app,
         srv.connected(app, "legacy", session) as a,
     ):
         await take_back(app, a, sim)
+    await remote.joined(app)
     caps_turned_off_at_the_panel(sim)
     mark = len(sim.received)
     async with srv.running(build(), session) as app:
@@ -649,6 +659,16 @@ async def test_start_up_while_taken_back_installs_no_cap(bench, session):
         await srv.settle(app)
         reinstalled_before_the_setting(sim.received[mark:])
         assert sim.channels["CH1"].vlimit_on is True
+    await remote.joined(app)
+
+    # Both Apps share this fresh simulator. Neither approved an output_on.
+    sim.tick()
+    turned_on = [
+        t
+        for t in sim.transitions
+        if t.origin == "server" and t.field in ("master", "live") and t.new
+    ]
+    assert turned_on == []
 
 
 async def test_bench_status_shows_each_units_remote_state(bench, session):

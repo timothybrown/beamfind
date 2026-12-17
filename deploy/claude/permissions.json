@@ -14,6 +14,7 @@
       "mcp__beamfind__command_search",
       "mcp__beamfind__command_set",
       "mcp__beamfind__supply_configure",
+      "mcp__beamfind__supply_limits_lower",
       "mcp__beamfind__supply_output_off",
       "mcp__beamfind__supply_preview_output_on",
       "mcp__beamfind__supply_status"

@@ -50,8 +50,9 @@ from beamfind.workers import (
 pytestmark = pytest.mark.anyio
 
 MINI = Path(__file__).parent / "catalog" / "mini.json"
-# The tests' supply-only bench: the example bench file's supply unit alone.
-BENCH = Path(__file__).parent / "fixtures" / "bench.toml"
+# The behavioural tests' bench file: the shipped example's supply, with a voltage
+# cap asked for on every channel.
+FIXTURE = Path(__file__).parent / "fixtures" / "bench.toml"
 
 # Entries added to mini.json for these tests: an error queue for collect_errors, an
 # ENERGIZE form a direct command may send, and a FORBIDDEN form a catalog forgot to
@@ -350,10 +351,10 @@ def test_unit_config_factory_is_valid(unit_config):
     assert (unit.name, unit.driver) == ("supply", "keithley2230")
     assert unit.usb_serial == unit.instrument_serial == "1234567"
     # The tests' bench file's limits and wiring.
-    bench = load_bench(BENCH).units["supply"]
-    assert unit.limits == bench.limits
-    assert unit.wiring == bench.wiring
-    assert unit.wiring_date == bench.wiring_date
+    fixture = load_bench(FIXTURE).units["supply"]
+    assert unit.limits == fixture.limits
+    assert unit.wiring == fixture.wiring
+    assert unit.wiring_date == fixture.wiring_date
     assert unit_config(name="psa").name == "psa"
     with pytest.raises(ValidationError):
         unit_config(name="x")
@@ -1031,6 +1032,44 @@ async def test_commit_values_must_be_channel_limits(make_bench):
             )
         )
     assert bench.journal.operations() == []
+
+
+async def test_an_intent_that_fails_to_format_leaves_the_item_running(make_bench):
+    """Sol's review of Task 8 (Minor 3): a value that passes authorize but can't be
+    written into the intent puts the item back to running, so the sequence can still
+    commit (backlog 2's M3)."""
+    bench = make_bench()
+    states = []
+
+    def sequence(ctx):
+        malformed = {"CH1": ChannelLimit.model_construct(volts=1.0)}
+        try:
+            ctx.commit(Effect.ENERGIZE, {}, malformed)
+        except AttributeError:
+            states.append(ctx._item.state.name)
+        return ctx.commit(Effect.ENERGIZE, {}, CH1)
+
+    op_id = await bench.run(sequence)
+    assert states == ["RUNNING"]
+    assert isinstance(op_id, str)
+
+
+async def test_channel_names_that_fail_to_sort_leave_the_item_running(make_bench):
+    """Sol's re-review (Minor 3): the intent's channel names are sorted inside the
+    guarded step, so names that can't be sorted put the item back to running."""
+    bench = make_bench()
+    states = []
+
+    def sequence(ctx):
+        mixed = {**CH1, 1: ChannelLimit(volts=1.0, amps=0.1)}
+        with pytest.raises(TypeError, match="not supported"):
+            ctx.commit(Effect.ENERGIZE, {}, mixed)
+        states.append(ctx._item.state.name)
+        return ctx.commit(Effect.ENERGIZE, {}, CH1)
+
+    op_id = await bench.run(sequence)
+    assert states == ["RUNNING"]
+    assert isinstance(op_id, str)
 
 
 # Admission and finishing

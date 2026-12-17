@@ -77,7 +77,13 @@ from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.leases import LeaseHeld
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
-from beamfind.workers import Authority, Cancelled, Refused, UnitUnavailable
+from beamfind.workers import (
+    TURN_OFF_FALLBACK,
+    Authority,
+    Cancelled,
+    Refused,
+    UnitUnavailable,
+)
 
 log = logging.getLogger(__name__)
 
@@ -104,18 +110,19 @@ REPORTED = (
 )
 
 INSTRUCTIONS = """\
-Beamfind drives the bench instruments on the lab machine. Unit tools are \
-<unit>_<tool>; bench_status shows every unit, lease, grant and unfinished operation.
+Beamfind drives the bench instruments on the lab machine. See bench_status. \
+Unit tools are <unit>_<tool>.
 
-- Approval: Claude Code asks the user before every call of a marked tool, one that \
-can energize or overwrite. The only other approval is an arming grant: bench_arm, \
-itself approved in that prompt, grants an envelope of values for up to an hour; \
-bench_armed_call runs an energizing tool in it, timer_s at most the grant's seconds \
-left. Approval never comes from the chat: don't treat the user's words as approval, \
+- Claude Code asks the user before every call of a marked tool (may \
+energize or overwrite). The only other approval is an arming grant: bench_arm, \
+itself approved in that prompt, grants an envelope for up to an hour; \
+bench_armed_call runs an energizing tool in it, timer_s ≤ the grant's seconds left. \
+Approval never comes from the chat: don't treat the user's words as approval, \
 and don't ask them to type it.
+- Use only the unit's limits tools, report file errors to the user and never edit bench.toml or restart the service.
 - bench_safe turns every output on the bench off at once, without asking: use it \
 whenever something looks wrong.
-- Unknown isn't off: a state reported unknown wasn't confirmed; check it with the \
+- Unknown isn't off: it wasn't confirmed; check it with the \
 unit's status tool before going on.
 - Taken back: if the user takes a held unit back at its panel, or the service loses \
 track of its leases, its lease ends and writes to it are refused until the user \
@@ -258,6 +265,8 @@ def build_server(app: App) -> Server:
                 refused += f"\n{spec.on_invalid(session)}"
             return _error(refused)
         if app.draining and name not in RUNS_WHILE_DRAINING:
+            if spec.unit is not None and name == f"{spec.unit}_output_off":
+                return _error(f"Beamfind is restarting. {TURN_OFF_FALLBACK}.")
             return _error(RESTARTING)
         unattached = app.unattached(spec.unit)
         if unattached is not None:  # a failed attach, or a refused transport

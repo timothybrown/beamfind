@@ -12,9 +12,13 @@ from beamfind.config import (
     UnitConfig,
     load_bench,
 )
+from beamfind.daemon import check_bench
 from beamfind.effects import MARKED_EFFECTS, Effect, strictest
+from beamfind.instruments.keithley2230 import Keithley2230
 
-EXAMPLE = Path(__file__).parents[1] / "deploy" / "bench.example.toml"
+# The behavioural tests' bench file: the shipped example's supply, with a voltage
+# cap asked for on every channel.
+FIXTURE = Path(__file__).parent / "fixtures" / "bench.toml"
 
 SUPPLY_FIELDS = """\
 driver = "keithley2230"
@@ -37,17 +41,18 @@ def test_strictest():
     )
 
 
-def test_load_example():
-    cfg = load_bench(EXAMPLE)
+def test_load_the_tests_bench_file():
+    cfg = load_bench(FIXTURE)
     supply = cfg.units["supply"]
     assert supply.name == "supply"
     assert supply.driver == "keithley2230"
     assert supply.usb_serial == supply.instrument_serial == "1234567"
     assert supply.fixture_revision == 1
+    # The tables as the file spells them: the unit's driver judges them.
     assert supply.limits == {
-        "CH1": ChannelLimit(volts=12.0, amps=1.0),
-        "CH2": ChannelLimit(volts=6.0, amps=0.1),
-        "CH3": ChannelLimit(volts=0.0, amps=0.1),
+        "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+        "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
+        "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
     }
     assert supply.wiring == {
         "CH1": "10 Ω load through the DMM's A input; DMM V across the load",
@@ -121,14 +126,12 @@ def test_missing_file_named(tmp_path):
             f"{SUPPLY}[units.supply.limit]\nCH1 = {{ volts = 1.0, amps = 0.1 }}\n",
             "units.supply.limit",
         ),
-        (
-            f"{SUPPLY}[units.supply.limits]\nCH1 = {{ volts = 1.0, amps = 0.1, ohms = 10 }}\n",
-            "units.supply.limits.CH1.ohms",
-        ),
     ],
 )
 def test_unknown_keys_rejected(tmp_path, text, where):
-    """A misspelt key must not be ignored: a misspelt limits table would mean no limits."""
+    """A misspelt key must not be ignored: a misspelt limits table would mean no
+    limits. Within a channel's table the unit's driver refuses one
+    (``test_limits_tables_are_judged_by_the_driver``)."""
     with pytest.raises(ConfigError, match=rf"bench\.toml: {re.escape(where)}: "):
         load_bench(write_bench(tmp_path, text))
 
@@ -141,17 +144,37 @@ def test_name_key_in_unit_table_rejected(tmp_path):
         load_bench(path)
 
 
-@pytest.mark.parametrize(
-    ("field", "value"), [("volts", "-1.0"), ("volts", "nan"), ("amps", "inf")]
-)
-def test_limits_finite_and_not_negative(tmp_path, field, value):
-    values = {"volts": "1.0", "amps": "0.1"} | {field: value}
-    text = (
-        f"{SUPPLY}[units.supply.limits]\n"
-        f"CH1 = {{ volts = {values['volts']}, amps = {values['amps']} }}\n"
+def limits_text(tmp_path: Path, ch1: str) -> str:
+    """A 2230's bench file, its state under ``tmp_path``, CH1's table ``ch1``."""
+    return (
+        f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n{SUPPLY}"
+        f"[units.supply.limits]\nCH1 = {ch1}\n"
+        "CH2 = { volts = 1.0, amps = 0.1 }\nCH3 = { volts = 1.0, amps = 0.1 }\n"
     )
-    with pytest.raises(ConfigError, match=rf"units\.supply\.limits\.CH1\.{field}: "):
-        load_bench(write_bench(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    ("ch1", "field"),
+    [
+        ("{ volts = -1.0, amps = 0.1 }", "volts"),
+        ("{ volts = nan, amps = 0.1 }", "volts"),
+        ("{ volts = 1.0, amps = inf }", "amps"),
+        ("{ volts = true, amps = 0.1 }", "volts"),
+        ('{ volts = 1.0, amps = "0.5" }', "amps"),
+        ("{ volts = 1.0, amps = 0.1, ohms = 10 }", "ohms"),
+    ],
+)
+def test_limits_tables_are_judged_by_the_driver(tmp_path, ch1, field):
+    """The bench file keeps each limits table as it is spelt; what --check runs
+    (``check_bench``) refuses a bad one through the unit's driver, naming the
+    field: limits finite and not negative, a number or "none" (never true or a
+    number in quotes), and no misspelt key, which would mean no limit."""
+    path = write_bench(tmp_path, limits_text(tmp_path, ch1))
+    assert load_bench(path).units["supply"].limits["CH1"]  # the file itself loads
+    with pytest.raises(
+        ConfigError, match=rf"bench\.toml: units\.supply\.limits\.CH1\.{field}: "
+    ):
+        check_bench(path, drivers_dir=tmp_path / "instruments")
 
 
 @pytest.mark.parametrize("seconds", [0, 60001])
@@ -204,14 +227,6 @@ def test_relative_paths_rejected(tmp_path, field):
 @pytest.mark.parametrize(
     ("text", "where"),
     [
-        (
-            f"{SUPPLY}[units.supply.limits]\nCH1 = {{ volts = true, amps = 0.1 }}\n",
-            "units.supply.limits.CH1.volts",
-        ),
-        (
-            f'{SUPPLY}[units.supply.limits]\nCH1 = {{ volts = 1.0, amps = "0.5" }}\n',
-            "units.supply.limits.CH1.amps",
-        ),
         (f'{SUPPLY}timer_default_s = "3600"\n', "units.supply.timer_default_s"),
         (f"{SUPPLY}timer_default_s = true\n", "units.supply.timer_default_s"),
         (f'{SUPPLY}fixture_revision = "1"\n', "units.supply.fixture_revision"),
@@ -224,10 +239,13 @@ def test_numbers_refuse_booleans_and_strings(tmp_path, text, where):
 
 
 def test_integer_limits_accepted_as_floats(tmp_path):
-    text = f"{SUPPLY}[units.supply.limits]\nCH1 = {{ volts = 12, amps = 1 }}\n"
-    limit = load_bench(write_bench(tmp_path, text)).units["supply"].limits["CH1"]
+    path = write_bench(tmp_path, limits_text(tmp_path, "{ volts = 12, amps = 1 }"))
+    unit = check_bench(path, drivers_dir=tmp_path / "instruments").units["supply"]
+    policy = Keithley2230(unit).policy("CH1")
+    assert policy == {"volts": 12.0, "amps": 1.0, "supply_volts_cap": False}
+    assert type(policy["volts"]) is float and type(policy["amps"]) is float
+    limit = Keithley2230(unit).ceilings("CH1")
     assert limit == ChannelLimit(volts=12.0, amps=1.0)
-    assert type(limit.volts) is float and type(limit.amps) is float
 
 
 def test_units_key_must_match_unit_name(tmp_path):

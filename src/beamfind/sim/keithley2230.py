@@ -77,6 +77,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from itertools import count
 from pathlib import Path
 from typing import Any, Literal
 
@@ -143,6 +144,7 @@ UNMATCHED_QUOTE = (160, "Unmatched quotation mark in parameters (single/double)"
 TOO_LONG = (191, "Too many char")
 CONFLICT = (-221, "Settings conflict")
 OUT_OF_RANGE = (-222, "Data out of range")
+OVERFLOWED = (120, "Parameter overflowed")  # above an active cap (bench, 2026-12-15)
 
 SIM_ASSUMPTIONS: list[str] = [
     (
@@ -156,9 +158,17 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Other local forms: the sim extrapolates -200 to unrecognised queries and"
         " to settings generally, with SYSTem:REMote and SYSTem:LOCal accepted."
-        " The bench also saw selection, setpoint and output writes refused in local."
+        " The bench also saw selection, setpoint, output and cap writes refused in"
+        " local."
         " On 2026-12-09 *OPT? got no reply and left the error queue empty, with"
         " its mode unrecorded. Not yet settled on the bench."
+    ),
+    (
+        "Cap writes in local mode: after SYSTem:LOCal, a VOLTage:LIMit or"
+        " VOLTage:LIMit:STATe write queues -200 and changes nothing, as the"
+        " selection and setpoint writes do, while INSTrument:SELect?,"
+        " VOLTage:LIMit? and VOLTage:LIMit:STATe? answer."
+        " Settled on the bench (2026-12-15, fw 1.15-1.03)."
     ),
     (
         "Every OUTPut:PON form, set or query, is unrecognised in remote: 170, no"
@@ -168,9 +178,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " its query forms in remote. Not yet settled on the bench."
     ),
     (
-        "CHANnel:OUTPut and OUTPut:ENABle both set the enable in the sim."
-        " The bench used only OUTPut:ENABle as a setting (bench 2026-12-11 17:50Z)."
-        " The driver does not send the CHANnel:OUTPut setting."
+        "CHANnel:OUTPut and OUTPut:ENABle both set the enable in the sim except"
+        " for the paired stop below. The bench used OUTPut:ENABle alone on"
+        " 2026-12-11 17:50Z. The driver sends both for a per-channel stop."
         " Not yet settled on the bench."
     ),
     (
@@ -228,12 +238,26 @@ SIM_ASSUMPTIONS: list[str] = [
         " (later toggles resume it). Not yet settled: the bench hasn't tried it."
     ),
     (
-        "A VOLTage (or APPLy) above an active cap is refused with -222: p. 2-35 says"
-        " the cap limits what can be programmed; the firmware's error wasn't seen. A"
-        " cap acts only while its state is on: one lowered or turned on below a live"
-        " channel's setpoint lowers that setpoint and the output. A"
-        " channel that isn't live keeps a setpoint above its cap, and turning it on"
-        " doesn't clamp it. The panel's V-set is held to an active cap. Not yet"
+        "Caps on a channel that is off: VOLTage:LIMit and VOLTage:LIMit:STATe are"
+        " taken and read back as written, and an active cap can be raised. Turning a"
+        " cap off keeps the setpoints. A VOLTage above an active cap is refused with"
+        ' 120, "Parameter overflowed", and changes nothing. A cap that goes active'
+        " below the setpoint, whether its value is written below it while the cap is"
+        " on or the cap is turned on with its value below it, lowers the setpoint to"
+        " the cap, without an error. A cap written below the setpoint while it is off"
+        " is taken, and the setpoint is kept. Seen on one channel of a 2230-30-1, in"
+        " remote mode, with every output off and nothing connected."
+        " Settled on the bench (2026-12-15, fw 1.15-1.03)."
+    ),
+    (
+        "Caps beyond that check: APPLy and VOLTage:UP above an active cap are"
+        " refused with 120, as VOLTage is. A cap that goes active below a live"
+        " channel's setpoint lowers it as it does an off channel's, and the output"
+        " follows the setpoint down. *RCL of a setup whose cap is on below its"
+        " setpoint, and the panel's Max Volt Set, lower it the same way, and the"
+        " panel's V-set is held to an active cap. Local mode entered with the Menu"
+        " key refuses the cap writes as local mode entered with SYSTem:LOCal did. A"
+        " 2220, and other firmware, do as the 2230-30-1 on fw 1.15-1.03 did. Not yet"
         " settled on the bench."
     ),
     (
@@ -319,14 +343,39 @@ SIM_ASSUMPTIONS: list[str] = [
         " (2026-12-11 16:23:51Z and 2026-12-12 13:14:40Z)."
     ),
     (
-        "Paired-mode extrapolations: MEASure:CURRent? CH2 is assumed silent"
-        " without error, like voltage: neither combined-reads run sent it. The sim"
-        " also assumes the observed readings behave the same with outputs on (both"
-        " runs had them off), that entering a paired mode moves a CH2 selection to"
-        " CH1, and that CH3 remains selectable. Not yet settled on the bench."
+        "Live SERIES stop: on a 2230-30-1 with CH1 at 2 V / 0.1 A"
+        " (1.997 V / 0.0998 A under load) and CH3 disabled, selecting CH3 and"
+        " CH1 kept SERIES. CHANNEL:OUTPUT OFF then OUTPUT:ENABLE 0 on CH1 left"
+        " the master and pair off at 0.5 s. ALL voltages were 0 / 0.0074 /"
+        " 0.00008 V and CH1 read enabled but off, without errors. Within"
+        " 6 s the mode read NONE, CH1 and CH2 were both enabled at 1 V / 0.1 A"
+        " each and the cap range was back to 30.1 V from 60.2 V."
+        " Settled on the bench (2026-12-17 09:58–09:59Z)."
     ),
     (
-        "Leaving combined mode at the panel: on any transition to NONE, the sim"
+        "SERIES with the master off: of the commands tried on the 2230-30-1,"
+        " only OUTPUT:ENABLE 0 on CH1 dropped SERIES, with NONE at the first"
+        " poll (0 s). Master OUTPUT OFF, CHANNEL:OUTPUT OFF on CH1 or CH3,"
+        " OUTPUT:ENABLE 0 on CH3, INSTRUMENT:SELECT CH1 and CH1's OUTPUT:ENABLE 1,"
+        " OUTPUT:TIMER:DELAY 0.1, OUTPUT:TIMER OFF, VOLTAGE 1 and CURRENT 0.1"
+        " kept SERIES. Settled on the bench (2026-12-17 14:01Z)."
+    ),
+    (
+        "Paired-mode extrapolations: neither per-channel write alone stops a"
+        " live pair in the sim. Only consecutive CHANNEL:OUTPUT OFF and"
+        " OUTPUT:ENABLE 0 on CH1 in SERIES get credit for stopping it. In"
+        " PARALLEL even those two leave it live. The sim assumes the same mode"
+        " changes with live outputs, in PARALLEL (not drop-tested) and for a"
+        " panel-selected CH2. On exit it enables both channels, splits CH1's"
+        " voltage in SERIES or current in PARALLEL, copies the other setting"
+        " and respects active caps. CH3 stops alone. Master OUTPUT OFF stops"
+        " all outputs and keeps the mode and enables. The sim assumes paired"
+        " readbacks hold with outputs on, MEASure:CURRent? CH2 is silent like"
+        " voltage, entering a paired mode moves a CH2 selection to CH1 and CH3"
+        " remains selectable. Not yet settled on the bench."
+    ),
+    (
+        "Leaving combined mode at the panel: only on a panel move to NONE, the sim"
         " sets both CH1 and CH2 caps to 10.5 V and disables them, copies CH1 voltage"
         " to CH2 and CH2 current to CH1, and enables CH2. The single bench run"
         " went Series, Parallel, NONE (2026-12-11 16:23:51Z). Which step caused"
@@ -860,6 +909,17 @@ def _from_version_3(state: dict) -> dict:
 
 
 @dataclass(frozen=True)
+class Sent:
+    """A command with the selection and remote mode sampled when due to execute."""
+
+    seq: int
+    text: str
+    channel: str | None
+    remote: bool | None
+    discarded: bool = False
+
+
+@dataclass(frozen=True)
 class _Message:
     text: str  # as received, without its LF
     empty: bool = False  # white space only: ignored (p. 2-2)
@@ -1069,6 +1129,7 @@ class Sim2230(SimDevice):
       firmware the bench hasn't checked might (SIM_ASSUMPTIONS); a plain attribute a
       test may set later too. ``clear_log`` still records what was live before it,
       and the drop is recorded as ``clear`` transitions.
+    - ``seq``: an optional counter shared with observers for numbering ``sent``.
     - ``serial``: the third field of its ``*IDN?`` reply (``SERIAL`` by default); a
       simulated unit is given its bench file's ``instrument_serial``.
     - ``model`` and ``firmware``: the instrument it plays, and the second and fourth
@@ -1085,9 +1146,12 @@ class Sim2230(SimDevice):
     unit's setting, brings every output up off; True brings back those live at any
     moment of the ``SAVE_DELAY_S`` before the power loss, as ``power_cycle`` says),
     ``posetup``, ``combine``, ``errors``, ``setups``, ``setpoint_quantum``,
-    ``channels``; and its record, ``received``, ``pon_received``, ``transitions``
-    and ``clear_log`` (each USBTMC clear, with the clock time and the channels live
-    then; ``clears`` counts them).
+    ``channels``. ``received`` records intake. ``sent`` records each command as it
+    reaches execution. A power cycle that discards a command leaves its selection
+    and remote mode unknown and sets ``discarded``.
+    The other logs are ``pon_received``, ``transitions`` and ``clear_log`` (each
+    USBTMC clear, with the clock time and the channels live then; ``clears`` counts
+    them).
     """
 
     def __init__(
@@ -1102,6 +1166,7 @@ class Sim2230(SimDevice):
         timer_on_starts_count: bool = False,
         answers_read_stb: bool = False,
         clear_drops_outputs: bool = False,
+        seq: Iterator[int] | None = None,
         serial: str = SERIAL,
         model: str = "2230-30-1",
         firmware: str = "1.15-1.03",
@@ -1133,6 +1198,7 @@ class Sim2230(SimDevice):
         self.output_recall = False
         self.posetup = "RCL0"  # SYSTEM:POSETUP? (probe, 2026-12-10)
         self.combine = "NONE"
+        self._paired_channel_off = False
         self.errors: list[str] = []
         self.setups: dict[int, dict[str, dict[str, Any]]] = {}
         self.setpoint_quantum = 0.001
@@ -1140,6 +1206,8 @@ class Sim2230(SimDevice):
             ch: ChannelState(vlimit=self.volts_max[ch]) for ch in self.channel_names
         }
         self.received: list[str] = []
+        self.sent: list[Sent] = []
+        self._seq = count() if seq is None else seq
         self.pon_received: list[str] = []
         self.transitions: list[Transition] = []
         self.clear_log: list[tuple[float, frozenset[str]]] = []
@@ -1214,9 +1282,11 @@ class Sim2230(SimDevice):
                 # A power cycle while it was held lost it (ruling R34(b)); the
                 # controls wait for the next message, and it neither stalls nor
                 # kills. A replug doesn't: the supply kept the bytes it had.
+                self._record_send(text, None, discarded=True)
                 self._give_back(taken)
                 self._save()
                 return
+            self._record_send(text, self.selected)
             if taken.ignore is None:
                 with self._acting("server"):
                     self._execute(parsed, taken)
@@ -1413,6 +1483,9 @@ class Sim2230(SimDevice):
                     self._set(ch, "timed_out", False)
                     for name in SETUP_FIELDS:
                         self._set(ch, name, saved.settings[ch][name])
+                    # Only history the old simulator left (a state file it saved)
+                    # holds a setpoint above an active cap: the bench rule holds.
+                    self._hold_to_cap(ch)
                 if self.posetup == "RST":
                     self._default_setup()
                 self.remote = False
@@ -1490,9 +1563,13 @@ class Sim2230(SimDevice):
         self._origin = origin
         self._t = self.clock() if t is None else t
         before = self._live()
+        # Only the very next operation can complete the two-write paired stop.
+        following_off = self._paired_channel_off
         try:
             yield
         finally:
+            if following_off:
+                self._paired_channel_off = False
             after = self._live()
             for ch in self.channel_names:
                 if (ch in before) == (ch in after):
@@ -1625,9 +1702,10 @@ class Sim2230(SimDevice):
         return state.amps * load, state.amps
 
     def _hold_to_cap(self, ch: str) -> None:
-        """An active cap below a live channel's setpoint lowers the setpoint."""
+        """An active cap below the channel's setpoint lowers the setpoint to it, live
+        or not (bench 2026-12-15, outputs off); a live output follows it."""
         state = self.channels[ch]
-        if state.vlimit_on and ch in self._live() and state.volts > state.vlimit:
+        if state.vlimit_on and state.volts > state.vlimit:
             self._set(ch, "volts", state.vlimit)
 
     def _ready(self) -> bool:
@@ -1669,6 +1747,20 @@ class Sim2230(SimDevice):
         records it in ``received``, before any hold. It does nothing: a test's
         observer wraps it to record each message as the sim takes it in, and follows
         it to ``_execute``, which is given the same ``message``."""
+
+    def _record_send(
+        self, text: str, channel: str | None, *, discarded: bool = False
+    ) -> None:
+        """Record wire text under the lock, after any hold and before execution."""
+        self.sent.append(
+            Sent(
+                next(self._seq),
+                text,
+                channel,
+                None if discarded else self.remote,
+                discarded,
+            )
+        )
 
     def _execute(self, message: _Message, taken: _Controls) -> None:
         reply = None
@@ -1742,16 +1834,15 @@ class Sim2230(SimDevice):
         return self.channels[self.selected]
 
     def _checked(self, ch: str, quantity: str, value: float) -> float:
-        """A setpoint for ``ch``, quantized; -222 outside its range or above an
-        active cap."""
+        """A setpoint for ``ch``, quantized; -222 outside its range, and 120 for a
+        voltage above an active cap (SIM_ASSUMPTIONS)."""
         value = self._quantize(value)
         state = self.channels[ch]
-        if quantity == "volts":
-            above_cap = state.vlimit_on and value > state.vlimit
-            if not 0 <= value <= self.volts_max[ch] or above_cap:
-                raise _Refused(OUT_OF_RANGE)
-        elif not 0 <= value <= self.amps_max[ch]:
+        top = self.volts_max[ch] if quantity == "volts" else self.amps_max[ch]
+        if not 0 <= value <= top:
             raise _Refused(OUT_OF_RANGE)
+        if quantity == "volts" and state.vlimit_on and value > state.vlimit:
+            raise _Refused(OVERFLOWED)
         return value
 
     def _target(self, text: str, allow_all: bool = False) -> str:
@@ -2013,6 +2104,13 @@ class Sim2230(SimDevice):
         value = _integer(call.one())
         if value not in (0, 1):
             raise _Refused(OUT_OF_RANGE)
+        if not value and self._pair_selected():
+            # The bench checked a live pair only after both CH1 writes in
+            # SERIES. Dropping the mode alone proves no stop.
+            if self._paired_channel_off:
+                self._set(None, "master", False)
+            self._leave_pair()
+            return
         self._set(self.selected, "enabled", bool(value))
 
     def _channel_output(self, call: _Call) -> str:
@@ -2020,7 +2118,31 @@ class Sim2230(SimDevice):
         return "1" if self.selected in self._live() else "0"
 
     def _set_channel_output(self, call: _Call) -> None:
-        self._set(self.selected, "enabled", _boolean(call.one()))
+        on = _boolean(call.one())
+        if not on and self._pair_selected():
+            self._paired_channel_off = (
+                self.combine == "SERIES" and self.selected == "CH1"
+            )
+            return
+        self._set(self.selected, "enabled", on)
+
+    def _pair_selected(self) -> bool:
+        return self.combine in PAIRED_MODE_REPLIES and self.selected != "CH3"
+
+    def _leave_pair(self) -> None:
+        ch1 = self.channels["CH1"]
+        volts = self._quantize(ch1.volts / 2) if self.combine == "SERIES" else ch1.volts
+        amps = self._quantize(ch1.amps / 2) if self.combine == "PARALLEL" else ch1.amps
+        self._set_combine_mode("NONE")
+        for name in ("CH1", "CH2"):
+            channel = self.channels[name]
+            self._set(
+                name,
+                "volts",
+                min(volts, channel.vlimit) if channel.vlimit_on else volts,
+            )
+            self._set(name, "amps", amps)
+            self._set(name, "enabled", True)
 
     def _timer(self, call: _Call) -> str:
         call.none()
@@ -2171,3 +2293,10 @@ class Sim2230(SimDevice):
             self._replies = [(d.encode("latin-1"), at) for d, at in state["replies"]]
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise incomplete(error) from error
+        # A file the simulator saved before the bench check of 2026-12-15 may hold
+        # a setpoint above its channel's active cap, which the 2230 never keeps: it
+        # is lowered to the cap, as the bench showed. A cap that is off leaves its
+        # setpoint alone. Nothing is recorded: the file's own history stands.
+        for channel in self.channels.values():
+            if channel.vlimit_on and channel.volts > channel.vlimit:
+                channel.volts = channel.vlimit

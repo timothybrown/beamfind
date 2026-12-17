@@ -31,12 +31,13 @@ from tools import probe_2230 as probe
 
 REPO = Path(__file__).resolve().parents[2]
 CATALOG = REPO / "catalogs" / "keithley2230.json"
-# The tests' supply-only bench: the example bench file's supply unit alone.
-BENCH = REPO / "tests" / "fixtures" / "bench.toml"
+# The behavioural tests' bench file: the shipped example's supply, with a voltage
+# cap asked for on every channel.
+FIXTURE = REPO / "tests" / "fixtures" / "bench.toml"
 
 # The tests' bench file's 2230, on the firmware the driver's table says the bench
 # checked.
-UNIT = load_bench(BENCH).units["supply"]
+UNIT = load_bench(FIXTURE).units["supply"]
 USB_SERIAL, SERIAL = UNIT.usb_serial, UNIT.instrument_serial
 CHECKED = frozenset().union(*(row.bench_checked for row in Keithley2230.models))
 FIRMWARE = min(CHECKED)
@@ -1167,7 +1168,7 @@ def bench_file(
 ) -> Path:
     """The tests' bench file, plus each of ``others``: a copy of its unit named
     ``name`` (``name:driver``, else keithley2230) with the serials OTHER_SERIAL."""
-    bench = BENCH.read_text(encoding="utf-8")
+    bench = FIXTURE.read_text(encoding="utf-8")
     supply = bench.replace(
         f'usb_serial = "{USB_SERIAL}"', f'usb_serial = "{usb_serial}"'
     )

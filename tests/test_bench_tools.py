@@ -17,11 +17,12 @@ import threading
 import anyio
 import pytest
 import test_server as srv
-from conftest import LIMITS_2220, WIRING_2220, power_on_notices
+from conftest import LIMITS_2220, WIRING_2220, make_unit_config, power_on_notices
 from mcp import Client
 from test_server import (
     INTERNAL,
     MODES,
+    app_with,
     call_as,
     connected,
     example,
@@ -50,8 +51,9 @@ from beamfind.journal import Journal, JournalError, public_id
 from beamfind.server import INSTRUCTIONS, build_server
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.workers import NEXT_STEPS, TAKEN_BACK, Authority, Health, Refused
+from tests.output_audit import check_off, check_stop
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 
 # test_server's fixtures: the example bench, simulated on a fake clock and started,
 # with the session's connection open.
@@ -202,6 +204,7 @@ async def test_safe_invalidates_a_queued_output_on(mode, app, session):
         held.set()
     assert not results["status"].is_error
     assert safe_report(results["safe"])["outputs"] == ALL_OFF
+    check_stop(sim, results["safe"], "bench_safe")
     on = results["on"]
     assert on.is_error
     assert "bench_safe ran after this call" in text(on)
@@ -261,6 +264,7 @@ async def test_bench_safe_during_output_ons_intent_refuses_it(
     assert "bench_safe ran after this call was made" in text(on)
     assert "OUTPUT ON" not in sim.received[mark:]
     assert safe_report(results["safe"])["outputs"] == ALL_OFF
+    check_stop(sim, results["safe"], "bench_safe")
     assert sim.live() == set()
     assert not any(t.new for t in sim.transitions if t.field == "live")
     [op] = app.journal.operations()
@@ -281,6 +285,7 @@ async def test_bench_safe_reaches_a_quarantined_unit(app, session):
         after = await c.call_tool("supply_status")
     assert refused.is_error and "quarantined" in text(refused)
     assert safe_report(safe)["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     assert sim.master is False and sim.live() == set()
     assert sim.clears >= 1  # emergency_off cleared it first
     assert app.workers["supply"].state.health is Health.OK
@@ -309,6 +314,7 @@ async def test_bench_safe_reports_every_unit_when_one_is_absent(
     assert out["all_off"] is False
     assert out["units"]["psb"]["outputs"] == ALL_OFF
     assert psb.master is False
+    assert psb.live() == set()
     absent = out["units"]["psa"]
     assert absent["outputs"] == ALL_UNKNOWN
     details = absent["details"]
@@ -333,6 +339,7 @@ async def test_bench_safe_on_a_replugged_quarantined_unit_turns_off_first(app, s
         mark = len(sim.received)
         safe = await c.call_tool("bench_safe")
     assert safe_report(safe)["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     sent = sim.received[mark:]
     off_at = sent.index("OUTPUT OFF")
     assert not any(m.startswith("VOLTAGE:LIMIT") for m in sent[:off_at])
@@ -354,6 +361,8 @@ async def test_bench_safe_reopens_a_stale_connection(app, session, health):
             await quarantine(app, c)
             sim.ignore_next("OUTPUT OFF")  # this bench_safe can't turn it off
             first = await c.call_tool("bench_safe")
+            assert sim.live() == {"CH1"}
+            assert first.structured_content["all_off"] is False
             assert safe_report(first)["outputs"]["CH1"] == "on"  # never "off"
             assert worker.state.health is Health.QUARANTINED
         assert worker.state.connected
@@ -364,6 +373,7 @@ async def test_bench_safe_reopens_a_stale_connection(app, session, health):
         safe = await c.call_tool("bench_safe")
     report = safe_report(safe)
     assert report["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     assert any("is trying to reopen it once" in note for note in report["notes"])
     assert worker.state.generation == generation + 1
     assert worker.state.health is Health.OK
@@ -431,6 +441,7 @@ async def test_bench_safe_is_not_blocked_by_a_lease_or_a_failed_on_connect(
             "supply_configure", {"channels": {"CH1": {"volts": 1.0}}}
         )
     assert safe_report(safe)["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     assert sim.live() == set()
     assert configure.is_error and "session B" in text(configure)
 
@@ -455,6 +466,7 @@ async def test_bench_safe_one_unit_failing_doesnt_hide_another(
     assert not safe.is_error, text(safe)
     out = safe.structured_content
     assert out["units"]["psb"]["outputs"] == ALL_OFF
+    check_off(built.sims["psb"], out["units"]["psb"]["outputs"])
     failed = out["units"]["psa"]
     assert failed["outputs"] == ALL_UNKNOWN
     assert failed["details"]["error"] == INTERNAL
@@ -480,6 +492,7 @@ async def test_bench_safe_reports_a_journal_failure_and_still_turns_off(
     async with Client(server=build_server(app), mode="legacy") as c:
         safe = await c.call_tool("bench_safe")
     assert safe_report(safe)["outputs"] == ALL_OFF
+    check_stop(sim, safe, "bench_safe")
     assert any("disk full" in note for note in safe.structured_content["notes"])
     assert sim.live() == set()
 
@@ -520,6 +533,7 @@ async def test_safe_refuses_a_call_received_before_it_that_was_still_on_its_way(
     finally:
         release.set()
     assert safe_report(results["safe"])["outputs"] == ALL_OFF
+    check_stop(sim, results["safe"], "bench_safe")
     on = results["on"]
     assert on.is_error
     assert "bench_safe ran after this call was made" in text(on)
@@ -674,6 +688,7 @@ async def test_bench_safe_ends_a_bench_arm_in_flight(mode, app, session):
     finally:
         held.set()
     assert safe_report(results["safe"])["outputs"] == ALL_OFF
+    check_stop(sim, results["safe"], "bench_safe")
     refused = results["arm"]
     assert refused.is_error
     assert (
@@ -770,7 +785,8 @@ async def test_arm_identifies_units_before_granting(tmp_path, clock, session):
             result = await c.call_tool(
                 "bench_armed_call", armed("supply_output_on", on_args())
             )
-            await c.call_tool("bench_safe")
+            safe = await c.call_tool("bench_safe")
+            check_stop(sim, safe, "bench_safe")
     assert grant["generations"] == {"supply": 1}
     assert not result.is_error, text(result)
     assert result.structured_content["result"]["approved_via"] == "arming"
@@ -822,7 +838,8 @@ async def test_armed_call_within_grant_runs(mode, app, session):
             "bench_armed_call", armed("supply_output_on", on_args(5.0, 0.2))
         )
         live = sim.live()
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     assert not result.is_error, text(result)
     out = result.structured_content
     assert out["tool"] == "supply_output_on"
@@ -1002,7 +1019,8 @@ async def test_set_live_runs_through_the_server(app, session, route):
         else:
             result = await c.call_tool("supply_set_live", arguments)
         live, volts = sim.live(), sim.channels["CH1"].volts
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     assert not result.is_error, text(result)
     out = result.structured_content
     out = out["result"] if route == "arming" else out
@@ -1038,7 +1056,8 @@ async def test_set_live_is_refused_through_the_server(app, session, route):
         else:
             result = await c.call_tool("supply_set_live", arguments)
         sent = sim.received[mark:]
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     assert result.is_error
     assert "supply_set_live is disabled" in text(result), text(result)
     assert "supply_output_on" in text(result)
@@ -1070,11 +1089,13 @@ async def test_the_refusals_route_changes_a_live_channel(app, session):
         # Only that channel off: the master stays on, and output_on would refuse.
         partial = await c.call_tool("supply_output_off", {"channels": ["CH1"]})
         assert not partial.is_error, text(partial)
+        check_off(sim, partial.structured_content["outputs"], ["CH1"])
         assert sim.master and sim.live() == set()
         blocked = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
         assert blocked.structured_content["blocked"]
         # The route the refusal gives.
         off = await c.call_tool("supply_output_off", {})
+        check_stop(sim, off)
         assert not off.is_error and not sim.master, text(off)
         await configure_ch1(c, 4.0, 0.2)
         preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
@@ -1092,7 +1113,8 @@ async def test_the_refusals_route_changes_a_live_channel(app, session):
         assert not on.is_error, text(on)
         live = sim.live()
         volts = sim.channels["CH1"].volts
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     assert on.structured_content["live"]["CH1"] == "on"
     assert live == {"CH1"} and volts == 4.0
 
@@ -1119,7 +1141,8 @@ async def test_armed_set_live_retained_value_over_grant_refused(app, session):
                 },
             ),
         )
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     assert result.is_error
     assert "CH1 0.8 A is above the grant's 0.5 A" in text(result)
     assert not any(m.startswith("VOLTAGE ") for m in sim.received[mark:])
@@ -1141,7 +1164,8 @@ async def test_an_armed_timer_longer_than_the_grant_is_refused(app, session, clo
         sent = list(sim.received)
         short = on_args() | {"timer_s": 60}
         taken = await c.call_tool("bench_armed_call", armed("supply_output_on", short))
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     assert refused.is_error
     reason = text(refused)
     assert "the arming grant doesn't cover this call" in reason
@@ -1180,6 +1204,7 @@ async def test_an_armed_call_with_no_timer_is_refused(app, session, tool):
             }
         else:
             off = await c.call_tool("supply_output_off", {})  # the master off
+            check_stop(sim, off)
             assert not off.is_error, text(off)
             arguments = on_args() | {"timer_s": "none"}
         await arm(c)
@@ -1189,7 +1214,8 @@ async def test_an_armed_call_with_no_timer_is_refused(app, session, tool):
         kept = (sim.channels["CH1"].enabled, sim.channels["CH1"].timer_on)
         prompted = await c.call_tool(tool, arguments)
         timer_on = sim.channels["CH1"].timer_on
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     assert refused.is_error
     assert "timer_s none" in text(refused) and "arming grant" in text(refused)
     assert sent == []  # refused before any instrument traffic
@@ -1202,13 +1228,15 @@ async def test_an_armed_call_with_no_timer_is_refused(app, session, tool):
 
 async def test_status_shows_a_live_channel_with_no_timer(app, session):
     """bench_status and supply_status mark a channel on with its timer off."""
+    sim = app.sims["supply"]
     async with Client(server=build_server(app), mode="legacy") as c:
         await configure_ch1(c)
         on = await c.call_tool("supply_output_on", on_args() | {"timer_s": "none"})
         assert not on.is_error, text(on)
         supply = await c.call_tool("supply_status", {})
         bench = await c.call_tool("bench_status", {})
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     assert supply.structured_content["channels"]["CH1"]["no_timer"] is True
     [unit] = bench.structured_content["units"]
     assert unit["no_timer"] == ["CH1"]
@@ -1221,6 +1249,7 @@ async def test_the_preview_proposes_a_timer_that_fits_the_grant(app, session, cl
     unit, the preview proposes the unit's default timer capped at the grant's seconds
     left, less a minute for the calls in between, so the armed output_on it builds
     fits; with no grant, the default."""
+    sim = app.sims["supply"]
     async with Client(server=build_server(app), mode="legacy") as c:
         await configure_ch1(c)
         alone = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
@@ -1239,7 +1268,8 @@ async def test_the_preview_proposes_a_timer_that_fits_the_grant(app, session, cl
                 },
             ),
         )
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     default = app.config.units["supply"].timer_default_s
     assert alone.structured_content["timer_s"] == default == 3600
     assert plan["timer_s"] == 240
@@ -1453,6 +1483,7 @@ async def test_other_sessions_write_refused_during_lease(mode, app, session):
         assert "a sweep" in text(results[key])
     assert sent_by_b == []
     assert safe_report(results["safe"])["outputs"] == ALL_OFF
+    check_stop(sim, results["safe"], "bench_safe")
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -1743,6 +1774,95 @@ async def test_bench_status_gives_no_power_on_notice(app, session):
     notices = unit_status(status)["notices"]
     assert any(" cap " in n for n in notices), notices  # on_connect has run
     assert power_on_notices(notices) == []
+
+
+# Limits that are "none" (§7.3): only the channel's rating bounds the quantity.
+NO_LIMIT = {"volts": "none", "amps": "none"}
+
+
+async def test_status_shows_limits_in_before_spelling(tmp_path, clock, session):
+    """supply_status and bench_status show each channel's limits as a raise's
+    ``before`` spells them: a "none" as "none", the voltage cap's flag, false where
+    the file leaves it out, and no flag for the current cap this family lacks."""
+    limits = make_unit_config().limits | {"CH2": NO_LIMIT}
+    async with (
+        app_with(tmp_path, clock, session, limits) as built,
+        connected(built, "legacy", session) as c,
+    ):
+        supply = await c.call_tool("supply_status")
+        bench = await c.call_tool("bench_status")
+    assert not supply.is_error, text(supply)
+    channels = supply.structured_content["channels"]
+    shown = unit_status(bench)["limits"]
+    expected = {
+        "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+        "CH2": {"volts": "none", "amps": "none", "supply_volts_cap": False},
+        "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
+    }
+    assert {name: channels[name]["limits"] for name in channels} == expected
+    assert shown == expected
+
+
+@pytest.mark.parametrize(
+    ("ch2", "line"),
+    [
+        (
+            NO_LIMIT,
+            "CH2 has no volts or amps limit: only its 30 V, 1.5 A rating bounds it",
+        ),
+        (
+            {"volts": 6.0, "amps": "none", "supply_volts_cap": True},
+            "CH2 has no amps limit: only its 1.5 A rating bounds it",
+        ),
+    ],
+    ids=["both", "amps"],
+)
+async def test_none_is_warned(tmp_path, clock, session, ch2, line):
+    """§7.3: a quantity whose limit is "none" is warned of in a standing line, in the
+    unit's status and bench_status, naming only the quantities without one; a
+    preview turning the channel on carries it as a note, and isn't blocked by it."""
+    limits = make_unit_config().limits | {"CH2": ch2}
+    async with (
+        app_with(tmp_path, clock, session, limits) as built,
+        connected(built, "legacy", session) as c,
+    ):
+        supply = await c.call_tool("supply_status")
+        bench = await c.call_tool("bench_status")
+        preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH2"]})
+    assert not supply.is_error, text(supply)
+    assert line in supply.structured_content["notices"]
+    assert line in unit_status(bench)["notices"]
+    assert not preview.is_error, text(preview)
+    assert line in preview.structured_content["notes"]
+    assert preview.structured_content["blocked"] == []
+    assert preview.structured_content["will_go_live"] == ["CH2"]
+
+
+async def test_none_is_warned_before_the_supply_connects(tmp_path, clock, session):
+    """The "none" line stands from the bench file alone: bench_status of a supply
+    that has never connected (unplugged from the start) shows it, with every output
+    unknown (Sol's review of Task 2)."""
+    limits = make_unit_config().limits | {"CH2": NO_LIMIT}
+    sim = sim_on(clock)
+    sim.gone = True
+    built = App(
+        example(tmp_path).model_copy(
+            update={"units": {"supply": make_unit_config(limits=limits)}}
+        ),
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        async with connected(built, "legacy", session) as c:
+            bench = await c.call_tool("bench_status")
+    shown = unit_status(bench)
+    assert shown["connected"] is False
+    assert set(shown["outputs"].values()) == {"unknown"}
+    line = "CH2 has no volts or amps limit: only its 30 V, 1.5 A rating bounds it"
+    assert line in shown["notices"], shown["notices"]
 
 
 # The untested notice and the notes for a connection's first result
@@ -2061,6 +2181,48 @@ def recall_bench(example_config, unit_config, clock, layout: str) -> App:
     )
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+@pytest.mark.parametrize("route", ["prompt", "arming"])
+async def test_approved_on_after_panel_turn_on(
+    layout, route, example_config, unit_config, clock, session, monkeypatch
+):
+    """The panel wins the race after commit. The approved ON has no edge."""
+    built = recall_bench(example_config, unit_config, clock, layout)
+    sim = built.sims["supply"]
+    handle = sim.handle
+
+    def panel_first(message):
+        if message.strip() == b"OUTPUT ON":
+            sim.panel_press_output()
+        handle(message)
+
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode="legacy") as c:
+            await configure_ch1(c)
+            if route == "arming":
+                await arm(c)
+            monkeypatch.setattr(sim, "handle", panel_first)
+            if route == "arming":
+                on = await c.call_tool(
+                    "bench_armed_call", armed("supply_output_on", on_args())
+                )
+            else:
+                on = await c.call_tool("supply_output_on", on_args())
+            assert not on.is_error, text(on)
+            assert sim.received.count("OUTPUT ON") == 1
+            assert sim.live() == {"CH1"}
+            assert [
+                (t.origin, t.field)
+                for t in sim.transitions
+                if t.new and t.field in ("master", "live")
+            ] == [("panel", "master"), ("panel", "live")]
+            safe = await c.call_tool("bench_safe")
+            assert safe_report(safe)["outputs"] == dict.fromkeys(sim.channels, "off")
+            assert safe.structured_content["all_off"] is True
+            assert not sim.master and sim.live() == set()
+
+
 def supply_notes(result, tool: str) -> list[str]:
     """The notes ``result`` gives for the supply: bench_status labels each pending
     note with its unit, and bench_safe gives each unit's in its report."""
@@ -2094,6 +2256,8 @@ async def test_the_output_recall_note_comes_once_per_connection(
         async with Client(server=build_server(built), mode="legacy") as c:
             # Start-up: the first result, whichever tool it is.
             result = await c.call_tool(first, FIRST_CALLS[first])
+            if first in ("supply_output_off", "bench_safe"):
+                check_stop(sim, result, first)
             notes = supply_notes(result, first)
             assert notes[: len(leading)] == leading, notes
             assert notes.count(RECALL_NOTE) == 1
@@ -2179,6 +2343,7 @@ async def test_the_output_recall_note_is_never_a_standing_notice(
             assert shown["found_on"] == ["CH1"]
             assert power_on_notices(shown["notices"]) == []
             off = await c.call_tool("supply_output_off", {})
+            check_stop(sim, off)
             assert not off.is_error, text(off)
     assert standing() == []
 
@@ -2203,6 +2368,7 @@ def unit_status_of(name: str, notices: list[str]) -> UnitStatus:
         outputs=ALL_OFF,
         found_on=[],
         notices=notices,
+        limits={},
         lease=None,
         remote="local",
         remote_since=None,
@@ -2222,6 +2388,122 @@ def bench_status_of(units: list[UnitStatus], notes: list[str]) -> BenchStatus:
         notices=[],
         notes=notes,
     )
+
+
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        ALL_UNKNOWN,
+        {"CH1": "on", "CH2": "off", "CH3": "unknown"},
+        ALL_OFF,  # the control: a real off stays off
+    ],
+)
+@pytest.mark.parametrize("compact", [False, True])
+def test_bench_status_text_shows_each_output_as_read(outputs, compact):
+    """The text sent beside bench_status, in its full form and in the compact one
+    a long report falls back to, shows each output exactly as read: an unknown is
+    never shown as off, or in any other spelling."""
+    unit = unit_status_of("supply", [])
+    unit.outputs = dict(outputs)
+    report = bench_status_of([unit], [])
+    if compact:
+        report.journal_diagnostics = ["x" * 3000]  # too long for the full form
+    shown = json.loads(report.summary())
+    assert shown["journal_diagnostics"] == (1 if compact else [])
+    assert shown["units"][0]["outputs"] == outputs
+
+
+def read(enabled, output, live) -> dict:
+    """One channel's snapshot entry: its readings (None: unreadable) and verdict."""
+    return {"enabled": enabled, "channel_output": output, "live": live}
+
+
+UNREAD = dict.fromkeys(("volts_set", "amps_set", "enabled", "channel_output"))
+
+
+# Snapshots as the driver stores them, each with every output as the spec reads
+# it, written out: on only with the master, enable and channel output all read on;
+# off only with the channel output read off and the others read; else unknown.
+SNAPSHOT_OUTPUTS = {
+    "master off, CH2's output unreadable": (
+        {
+            "master": False,
+            "channels": {
+                "CH1": read(False, False, "off"),
+                "CH2": read(False, None, "unknown"),
+                "CH3": read(False, False, "off"),
+            },
+        },
+        {"CH1": "off", "CH2": "unknown", "CH3": "off"},
+    ),
+    "partly unread: CH2 unread whole, CH3 missing": (
+        {
+            "master": False,
+            "channels": {
+                "CH1": read(False, False, "off"),
+                "CH2": {**UNREAD, "live": "unknown"},
+            },
+        },
+        {"CH1": "off", "CH2": "unknown", "CH3": "unknown"},
+    ),
+    "garbled entries": (
+        {
+            "master": False,
+            "channels": {"CH1": "garbled", "CH2": {"live": "OFF"}, "CH3": {}},
+        },
+        ALL_UNKNOWN,
+    ),
+    "garbled channels": ({"master": False, "channels": "garbled"}, ALL_UNKNOWN),
+    "master unreadable": (
+        {
+            "master": None,
+            "channels": {ch: read(False, False, "unknown") for ch in ALL_OFF},
+        },
+        ALL_UNKNOWN,
+    ),
+    "the control: on, off, and a timed-out off": (
+        {
+            "master": True,
+            "channels": {
+                "CH1": read(True, True, "on"),
+                "CH2": read(False, False, "off"),
+                "CH3": read(True, False, "off"),  # bench 2026-12-11 17:50Z
+            },
+        },
+        {"CH1": "on", "CH2": "off", "CH3": "off"},
+    ),
+    "the control: all read off": (
+        {
+            "master": False,
+            "channels": {ch: read(False, False, "off") for ch in ALL_OFF},
+        },
+        ALL_OFF,
+    ),
+    "no snapshot": (None, ALL_UNKNOWN),
+}
+
+
+@pytest.mark.parametrize(
+    "snapshot,outputs", SNAPSHOT_OUTPUTS.values(), ids=SNAPSHOT_OUTPUTS
+)
+@pytest.mark.parametrize("compact", [False, True])
+async def test_bench_status_shows_a_snapshots_outputs_as_read(
+    app, snapshot, outputs, compact
+):
+    """Through production, from the unit's stored snapshot (``_unit_status``) to
+    the text (``BenchStatus.summary``), full and compact: each output as the
+    spec reads it, so an unreadable reading, a missing or garbled entry, or an
+    unread master is unknown, never off."""
+    state = app.workers["supply"].state
+    state.snapshot = snapshot
+    unit = _unit_status(app, "supply", {}, None)
+    assert unit.outputs == outputs
+    report = bench_status_of([unit], [])
+    if compact:
+        report.journal_diagnostics = ["x" * SUMMARY_MAX]  # too long for the full form
+    shown = json.loads(report.summary())
+    assert shown["journal_diagnostics"] == (1 if compact else [])
+    assert shown["units"][0]["outputs"] == outputs
 
 
 def test_a_compact_bench_status_gives_notice_counts_before_dropping_notes():
@@ -2299,6 +2581,8 @@ async def test_a_compact_bench_safe_summary_keeps_the_connection_notes(
         # psa's went with its connection, which closed as it was found gone.
         assert built.workers["psa"].take_connection_notes() == []
     assert safe_report(safe, "psb")["notes"][:2] == [UNTESTED_2230, RECALL_NOTE]
+    assert safe_report(safe, "psa")["outputs"] == ALL_UNKNOWN
+    check_off(built.sims["psb"], safe_report(safe, "psb")["outputs"])
     full = BenchSafeResult.model_validate(safe.structured_content)
     assert len(full.model_dump_json()) > SUMMARY_MAX  # so the summary is compact
     summary = json.loads(text(safe))
@@ -2337,7 +2621,8 @@ async def test_bench_status_fields(app, session):
         mark = len(sim.received)
         result = await c.call_tool("bench_status")
         assert sim.received[mark:] == []  # cached state only
-        await c.call_tool("bench_safe")
+        safe = await c.call_tool("bench_safe")
+        check_stop(sim, safe, "bench_safe")
     assert not result.is_error, text(result)
     status = result.structured_content
     BenchStatus.model_validate(status)
@@ -2359,8 +2644,11 @@ async def test_bench_status_fields(app, session):
     operations = status["recent_operations"]
     assert [op["route"] for op in operations] == ["prompt", "arming"]
     assert all(op["status"] == "done" for op in operations)
-    assert status["last_approvals"]["prompt"]["op_id"] == operations[0]["op_id"]
-    assert status["last_approvals"]["arming"]["op_id"] == operations[1]["op_id"]
+    # Per tool (Design 8): each tool's newest approved operation, by its name.
+    assert [op["tool"] for op in operations] == ["supply_output_on", "supply_set_live"]
+    assert {tool: op["op_id"] for tool, op in status["last_approvals"].items()} == {
+        op["tool"]: op["op_id"] for op in operations
+    }
     assert status["jobs"] == []
     assert status["journal_diagnostics"] == []
 
@@ -2387,6 +2675,43 @@ async def test_bench_status_keeps_only_the_last_ten_operations(app, session):
         status = await c.call_tool("bench_status")
     labels = [op["label"] for op in status.structured_content["recent_operations"]]
     assert labels == [f"op {n}" for n in range(2, 12)]
+
+
+async def test_last_approvals_keys_an_unrecorded_tool_apart(app, session):
+    """An intent journaled before intents recorded the tool (no ``tool``) is shown
+    under "tool not recorded", never under another tool's name; an unapproved
+    route isn't an approval."""
+    journal = app.journal
+    ids = {}
+    for name, tool, route in (
+        ("old", None, "prompt"),
+        ("on", "supply_output_on", "prompt"),
+        ("armed", "supply_set_live", "arming"),
+        ("safe", "bench_safe", "safe"),
+    ):
+        ids[name] = journal.new_op_id()
+        journal.intent(
+            ids[name],
+            session=session.token,
+            label="session A",
+            unit="supply",
+            generation=1,
+            effect=Effect.ENERGIZE,
+            route=route,
+            grant_id=None,
+            channels=["CH1"],
+            values={},
+            detail={},
+            **({} if tool is None else {"tool": tool}),
+        )
+    async with Client(server=build_server(app), mode="legacy") as c:
+        status = await c.call_tool("bench_status")
+    approvals = status.structured_content["last_approvals"]
+    assert {tool: op["op_id"] for tool, op in approvals.items()} == {
+        "tool not recorded": ids["old"],
+        "supply_output_on": ids["on"],
+        "supply_set_live": ids["armed"],
+    }
 
 
 async def test_incomplete_intent_and_found_on_reported_at_start(
@@ -2444,12 +2769,15 @@ async def test_incomplete_intent_and_found_on_reported_at_start(
     assert unit["outputs"]["CH1"] == "on"
     assert unit["found_on"] == ["CH1"]
     # Nothing was replayed: initialization read the supply and installed the caps
-    # of the channels that were off, and changed nothing that delivers energy.
+    # of the channels that were off, and changed nothing that delivers energy but
+    # CH3's setpoint, which its 0 V cap lowered from 1 V (bench 2026-12-15).
     assert "OUTPUT ON" not in sim.received
     energy = ("master", "enabled", "live", "volts", "amps", "timer_on", "timer_delay")
-    assert not [
-        t for t in sim.transitions if t.origin == "server" and t.field in energy
-    ]
+    assert [
+        (t.channel, t.field, t.old, t.new)
+        for t in sim.transitions
+        if t.origin == "server" and t.field in energy
+    ] == [("CH3", "volts", 1.0, 0.0)]
     assert sim.live() == {"CH1"}
 
 
@@ -2479,6 +2807,7 @@ async def test_status_shows_no_tokens(mode, app, session):
         results["status"] = await c.call_tool("bench_status")
         results["log"] = await c.call_tool("bench_log", {"limit": 500})
         results["safe"] = await c.call_tool("bench_safe")
+        check_stop(app.sims["supply"], results["safe"], "bench_safe")
         results["release"] = await c.call_tool("bench_release", {"units": ["supply"]})
     for name, result in results.items():
         assert not result.is_error, (name, text(result))

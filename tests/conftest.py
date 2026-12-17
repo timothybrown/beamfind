@@ -33,6 +33,44 @@ from beamfind.transports.usbtmc import MAV
 from beamfind.workers import IDN_ENTRY, Health
 
 
+@pytest.fixture
+def output_audit():
+    from tests.output_audit import OutputAudit
+
+    with pytest.MonkeyPatch.context() as patch:
+        audit = OutputAudit(patch)
+        yield audit
+        audit.check()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """Report sequence violations as test failures, then audit teardown too."""
+    audit = item.funcargs.get("output_audit")
+    if audit is None:
+        return (yield)
+    try:
+        result = yield
+    except BaseException as original:
+        # Preserve the sequence's own assertion, including the specific
+        # assertion required by the mutation check.
+        try:
+            audit.check()
+        except AssertionError as violation:
+            raise BaseExceptionGroup(
+                "Sequence and output audit both failed", [original, violation]
+            ) from None
+        raise
+    try:
+        audit.check()
+    except AssertionError as violation:
+        # A strict xfail for a disk stall must not absorb an energizing fault.
+        if item.get_closest_marker("xfail"):
+            pytest.fail(str(violation))
+        raise
+    return result
+
+
 @pytest.hookimpl(optionalhook=True, tryfirst=True)
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
     # Plugins passed to pytest.main stay in the calling process. The mutation
@@ -118,11 +156,12 @@ def make_unit_config(**overrides) -> UnitConfig:
         "driver": "keithley2230",
         "usb_serial": "1234567",
         "instrument_serial": "1234567",
-        # tests/fixtures/bench.toml's limits and wiring
+        # tests/fixtures/bench.toml's limits and wiring: the shipped example's,
+        # with a voltage cap asked for on every channel
         "limits": {
-            "CH1": {"volts": 12.0, "amps": 1.0},
-            "CH2": {"volts": 6.0, "amps": 0.1},
-            "CH3": {"volts": 0.0, "amps": 0.1},
+            "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+            "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
+            "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
         },
         "wiring": {
             "CH1": "10 Ω load through the DMM's A input; DMM V across the load",
@@ -144,8 +183,8 @@ def unit_config() -> Callable[..., UnitConfig]:
 # CH2, without CH3. ``unit_config(limits=LIMITS_2220, wiring=WIRING_2220)`` is a
 # valid 2220 unit.
 LIMITS_2220 = {
-    "CH1": {"volts": 12.0, "amps": 1.0},
-    "CH2": {"volts": 6.0, "amps": 0.1},
+    "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+    "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
 }
 WIRING_2220 = {
     "CH1": "10 Ω load through the DMM's A input; DMM V across the load",

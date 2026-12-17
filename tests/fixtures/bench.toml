@@ -1,7 +1,6 @@
-# The tests' bench file: the example bench file's supply unit alone, as
-# deploy/bench.example.toml gives it, so the tests that build a supply-only bench
-# don't change when the example gains other units. Tests about the example file
-# itself read the example.
+# The behavioural tests' bench file: the shipped example's supply, with a voltage
+# cap asked for on every channel, so the tests don't move when the example does.
+# Tests about the example itself read deploy/bench.example.toml.
 
 [units.supply]
 driver = "keithley2230"
@@ -13,9 +12,9 @@ timer_default_s = 3600          # the output timer the preview proposes
 wiring_date = 2026-12-09        # when the wiring below was declared; required
 
 [units.supply.limits]
-CH1 = { volts = 12.0, amps = 1.0 }
-CH2 = { volts = 6.0, amps = 0.1 }
-CH3 = { volts = 0.0, amps = 0.1 }
+CH1 = { volts = 12.0, amps = 1.0, supply_volts_cap = true }
+CH2 = { volts = 6.0, amps = 0.1, supply_volts_cap = true }
+CH3 = { volts = 0.0, amps = 0.1, supply_volts_cap = true }
 
 [units.supply.wiring]
 CH1 = "10 Ω load through the DMM's A input; DMM V across the load"

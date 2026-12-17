@@ -1,0 +1,275 @@
+"""Independent checks for supply sequences, at the simulator and tool result."""
+
+from functools import cache, wraps
+
+from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import CommandRefused, parse
+from beamfind.effects import Effect
+from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.journal import public_id
+from beamfind.sim.keithley2230 import Sim2230
+from beamfind.workers import SequenceContext
+
+_CATALOG = load_catalog(Keithley2230.catalog_path())
+
+
+@cache
+def _energizing(text):
+    """Classify actual intake. A refused or unrecognized form fails closed."""
+    command = parse(_CATALOG, text)
+    if command.form.effect != Effect.ENERGIZE:
+        return None
+    entry = command.entry.id
+    if entry in ("output.state", "channel.output") and not command.args["state"]:
+        return None
+    if entry == "output.enable" and not command.args["enable"]:
+        return None
+    return command
+
+
+def _intent(ctx):
+    """Sample the journal before the send, while this very item owns the commit."""
+    if ctx.op_id is None or ctx._item.op_id != ctx.op_id:
+        return None
+    session = ctx.authority.session
+    for op in ctx._worker._journal.operations(unit=ctx.unit.name):
+        if (
+            op["op_id"] == ctx.op_id
+            and op["status"] == "pending"
+            and op["effect"] == "ENERGIZE"
+            and op["tool"] == ctx._item.label
+            and op["generation"] == ctx.unit.generation
+            and op["route"] == ctx.authority.route
+            and op["grant_id"] == ctx.authority.grant_id
+            and op["session_id"]
+            == (public_id(session) if session is not None else None)
+        ):
+            return op
+    return None
+
+
+def _observe_calls(patch, method, requests, capture):
+    """Keep each worker's request only for the duration of that method."""
+    original = getattr(Keithley2230, method)
+
+    @wraps(original)
+    def observe(driver, ctx, *args, **kwargs):
+        requests[ctx] = capture(*args, **kwargs)
+        try:
+            return original(driver, ctx, *args, **kwargs)
+        finally:
+            del requests[ctx]
+
+    patch.setattr(Keithley2230, method, observe)
+
+
+class OutputAudit:
+    """Match intake and rises to individual sends, never to elapsed time.
+
+    A worker can swallow an exception. Save evidence here and assert on the
+    test thread, including after the worker has stopped.
+    """
+
+    def __init__(self, patch):
+        self.sims = {}
+        self.allowed = set()
+        self.rises = set()
+        self.used = set()
+        self.caps = {}
+        self.on = {}
+        self.configure = {}
+
+        def cap(name, channel, limit, master):
+            return name, limit, set()
+
+        def output_on(channels, expect, timer_s):
+            return set(channels), timer_s
+
+        def enabling(wanted):
+            return {
+                name for name, settings in wanted.items() if settings.enabled is True
+            }
+
+        _observe_calls(patch, "_write_cap", self.caps, cap)
+        _observe_calls(patch, "_output_on", self.on, output_on)
+        _observe_calls(patch, "_configure", self.configure, enabling)
+        initialize = Sim2230.__init__
+        transact = SequenceContext._transact
+
+        def created(sim, *args, **kwargs):
+            initialize(sim, *args, **kwargs)
+            self.sims[sim] = (0, 0)
+
+        def observed(ctx, text, query, deadline_s=None):
+            # Never stop a send because the audit cannot classify it. The
+            # independent pass over received will fail on an unknown form.
+            try:
+                command = None if query is not None else _energizing(text)
+            except CommandRefused:
+                command = None
+            if command is None:
+                return transact(ctx, text, query, deadline_s)
+            sim = ctx.transport._port.device
+            start = len(sim.received)
+            before = len(sim.transitions)
+            channels = self._permit(sim, ctx, command)
+            try:
+                return transact(ctx, text, query, deadline_s)
+            finally:
+                # A transaction refused before delivery has no slot to lend
+                # the next send. Extra intake always needs its own evidence.
+                if channels is not None and sim.received[start:] == [text]:
+                    self.allowed.add((sim, start, text))
+                    if channels:
+                        expected = {
+                            ("master", None),
+                            *(("live", ch) for ch in channels),
+                        }
+                        for edge in sim.transitions[before:]:
+                            key = edge.field, edge.channel
+                            if edge.origin == "server" and edge.new and key in expected:
+                                expected.remove(key)
+                                self.rises.add(id(edge))
+
+        patch.setattr(Sim2230, "__init__", created)
+        patch.setattr(SequenceContext, "_transact", observed)
+
+    def _permit(self, sim, ctx, command):
+        """None refuses the wire, an empty set permits no rises."""
+        entry = command.entry.id
+        args = command.args
+        ch = sim.selected
+        tool = ctx._item.label
+        unit = ctx.unit.name
+        if entry in ("voltage.limit", "voltage.limit.state"):
+            return self._cap(sim, ctx, entry, args)
+
+        if ctx in self.on and tool == f"{unit}_output_on":
+            channels, timer = self.on[ctx]
+            if entry == "output.state":
+                if ctx.authority.route not in ("arming", "prompt"):
+                    return None
+                op = _intent(ctx)
+                if (
+                    not op
+                    or set(op["channels"]) != channels
+                    or op["detail"]["timer_s"] != timer
+                    or (op["route"] == "arming" and not op["grant_id"])
+                    or ctx.op_id in self.used
+                ):
+                    return None
+                self.used.add(ctx.op_id)
+                return channels
+
+            # Preparation can arm a timer and enable each requested channel
+            # once with the master off. Only a commit can remove a timer.
+            if sim.master or ch not in channels:
+                return None
+            if ctx.op_id is None:
+                planned = {"output.enable": {"enable": 1}}
+                if timer != "none":
+                    planned["output.timer.delay"] = {"seconds": timer}
+                    planned["output.timer"] = {"state": True}
+            elif timer == "none" and _intent(ctx):
+                planned = {"output.timer": {"state": False}}
+            else:
+                return None
+        elif ctx in self.configure and tool == f"{unit}_configure":
+            if sim.master or ch not in self.configure[ctx]:
+                return None
+            planned = {"output.enable": {"enable": 1}}
+        elif tool == f"{unit}_set_live":
+            op = _intent(ctx)
+            if not op or ch not in op["channels"]:
+                return None
+            delay = op["detail"]["delay_s"]
+            planned = {"output.timer": {"state": delay is not None}}
+            if delay is not None:
+                planned["output.timer.delay"] = {"seconds": delay}
+        else:
+            return None
+        if planned.get(entry) != args:
+            return None
+        key = ctx, ch, entry
+        if key in self.used:
+            return None
+        self.used.add(key)
+        return set()
+
+    def _cap(self, sim, ctx, entry, args):
+        """An installation can only tighten an off channel's protection.
+        A committed raise can move or drop the cap instead.
+        """
+        ch = sim.selected
+        if ch in sim._live():
+            return None
+        raising = ctx._item.label == f"{ctx.unit.name}_limits_raise"
+        if args.get("state") is False:
+            key = ctx, ch, entry
+            if not raising or not _intent(ctx) or key in self.used:
+                return None
+            self.used.add(key)
+            return set()
+
+        if ctx not in self.caps:
+            return None
+        name, limit, sent = self.caps[ctx]
+        # A panel takeover can redirect a cap write in local mode,
+        # where the simulator refuses it. No rise is ever allowed.
+        if sim.remote and name != ch:
+            return None
+        if entry == "voltage.limit":
+            if args["volts"] != limit:
+                return None
+            state = sim.channels[ch]
+            loosens = sim.remote and state.vlimit_on and limit > state.vlimit
+            if loosens and (not raising or not _intent(ctx)):
+                return None
+        if entry in sent:
+            return None
+        sent.add(entry)
+        return set()
+
+    def check(self):
+        for sim, (start, before) in self.sims.items():
+            end, after = len(sim.received), len(sim.transitions)
+            self.sims[sim] = end, after
+            for index, text in enumerate(sim.received[start:end], start):
+                if _energizing(text):
+                    assert (sim, index, text) in self.allowed, (
+                        "unapproved command",
+                        index,
+                        text,
+                    )
+            for edge in sim.transitions[before:after]:
+                if (
+                    edge.origin == "server"
+                    and edge.new
+                    and edge.field in ("master", "live")
+                ):
+                    assert id(edge) in self.rises, ("unapproved rise", edge)
+
+
+def check_off(sim, outputs, channels=None):
+    """A selected stop can leave the master and other channels on."""
+    if channels is None:
+        assert outputs == dict.fromkeys(sim.channels, "off")
+        assert sim.live() == set()
+        assert not sim.master
+    else:
+        for name in channels:
+            assert outputs[name] == "off"
+        assert sim.live().isdisjoint(channels)
+
+
+def check_safe(sim, data):
+    assert data["all_off"] is True
+    check_off(sim, data["units"]["supply"]["outputs"])
+
+
+def check_stop(sim, result, tool="supply_output_off"):
+    assert not result.is_error, result
+    if tool == "bench_safe":
+        check_safe(sim, result.structured_content)
+    else:
+        check_off(sim, result.structured_content["outputs"])

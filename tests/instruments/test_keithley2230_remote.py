@@ -23,15 +23,17 @@ from conftest import LIMITS_2220, WIRING_2220
 from test_keithley2230_base import ALL_OFF, WAIT_S, is_write, panel_on, wait_until
 
 from beamfind import bench_tools
+from beamfind.command_tools import CommandArgs, _command_set
 from beamfind.instruments import keithley2230 as k2230
-from beamfind.instruments.base import ToolError
+from beamfind.instruments.base import CallContext, ToolError
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.leases import UNUSABLE_FILE, UNUSABLE_FILE_CAUSE
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, Health
+from tests.output_audit import check_off
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 
 make_rig = base.make_rig  # Task 15's rig fixture
 
@@ -89,7 +91,9 @@ async def test_free_sequences_return_to_local(make_rig):
         ("output_off", {}),
     ]:
         mark = len(rig.sim.received)
-        await rig.call(tool, arguments)
+        result = await rig.call(tool, arguments)
+        if tool == "output_off":
+            check_off(rig.sim, result.outputs)
         assert (rig.sim.remote, rig.state.remote) == (False, "local"), tool
         assert [m for m in rig.sent_since(mark) if is_write(m)][-1] == "SYSTEM:LOCAL"
 
@@ -136,6 +140,7 @@ async def test_menu_then_output_is_the_users_stop(make_rig):
     rig.sim.panel_press_output()
     assert rig.sim.live() == set()
     report = await rig.call("output_off")
+    check_off(rig.sim, report.outputs)
     assert report.outputs == ALL_OFF
     assert len(rig.takeovers) == 1
     assert rig.sim.remote is False
@@ -158,6 +163,7 @@ async def test_while_taken_back_writes_send_nothing_and_turning_off_dips(make_ri
     panel_on(rig.sim, "CH1")
     mark = len(rig.sim.received)
     report = await rig.call("output_off")
+    check_off(rig.sim, report.outputs)
     assert report.outputs["CH1"] == "off"
     assert rig.sim.live() == set()
     writes = [m for m in rig.sent_since(mark) if is_write(m)]
@@ -238,13 +244,13 @@ async def test_lost_reply_while_held_then_menu_is_seen_by_bench_safe(make_rig):
     assert rig.state.remote == "held"
     rig.sim.press_menu()
     report = await rig.bench_safe()
-    # The worker records the takeover just after bench_safe answers (R73, M1).
-    await idle(rig)
-    assert len(rig.takeovers) == 1
+    check_off(rig.sim, report.outputs)
     assert report.outputs["CH1"] == "off"
     assert rig.sim.live() == set()
     assert (rig.sim.remote, rig.state.remote) == (False, "local")
     assert rig.state.health is Health.OK
+    await idle(rig)  # bench_safe answers before the worker records the takeover.
+    assert len(rig.takeovers) == 1
 
 
 async def test_recovery_under_a_hold_returns_to_local(make_rig):
@@ -273,6 +279,7 @@ async def test_bench_safe_on_a_quarantined_held_unit_returns_to_local(make_rig):
     assert (rig.sim.remote, rig.state.remote) == (True, "held")
     mark = len(rig.sim.received)
     report = await rig.bench_safe()
+    check_off(rig.sim, report.outputs)
     assert report.outputs == ALL_OFF
     sent = rig.sent_since(mark)
     start = sent.index("*IDN?") + 1  # after the clear and the identity check
@@ -852,17 +859,163 @@ async def test_end_writes_check_keeps_what_its_drain_found(make_rig, taken_back)
 # Final review F13 (backlog 3): on a unit the user took back, on_connect only reads
 
 
-# How the notice of an on_connect that only read begins.
-CONNECTED_TAKEN_BACK = "on connecting, the 2230 was only read"
-
-
 def caps_written(sent: list[str]) -> list[str]:
     """The cap writes (not reads) among ``sent``."""
     return [m for m in sent if m.startswith(("VOLTAGE:LIMIT ", "VOLTAGE:LIMIT:STATE "))]
 
 
+@base.layouts
+@pytest.mark.parametrize("path", ["connect", "output_on"])
+@pytest.mark.parametrize("phase", ["value", "state"])
+async def test_a_redirected_cap_write_is_refused_in_local(
+    make_rig, unit_config, monkeypatch, layout, path, phase
+):
+    rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
+    managed = base.OTHER[layout.name]
+    if path == "output_on":
+        await rig.initialize()
+        rig.sim.panel_set_vlimit(managed, 5.0, False)
+    ch1 = rig.sim.channels["CH1"]
+    before = (ch1.volts, ch1.vlimit, ch1.vlimit_on)
+    mark = len(rig.sim.sent)
+    handle = rig.sim.handle
+    took_back = False
+
+    def press_menu_during_off_check(message):
+        nonlocal took_back
+        value_sent = (managed, "VOLTAGE:LIMIT 3.6") in base.cap_writes(rig, mark)
+        if (
+            not took_back
+            and message.strip() == b"OUTPUT?"
+            and rig.sim.selected == managed
+            and value_sent == (phase == "state")
+        ):
+            assert rig.sim.remote
+            rig.sim.press_menu()
+            rig.sim.panel_select("CH1")
+            took_back = True
+        handle(message)
+
+    monkeypatch.setattr(rig.sim, "handle", press_menu_during_off_check)
+    if path == "connect":
+        await rig.initialize()
+    else:
+        with pytest.raises(ToolError):
+            await rig.call("output_on", base.output_on_args(managed, 1, 0.1))
+    assert took_back
+    redirected = [
+        send
+        for send in rig.sim.sent[mark:]
+        if send.channel == "CH1" and caps_written([send.text])
+    ]
+    assert all(send.remote is False for send in redirected), redirected
+    assert (ch1.volts, ch1.vlimit, ch1.vlimit_on) == before
+    assert not rig.sim.live()
+
+
+@base.layouts
+@pytest.mark.parametrize("path", ["configure", "command_set", "set_live"])
+async def test_a_voltage_above_the_new_found_cap_is_refused_in_local(
+    make_rig, unit_config, monkeypatch, layout, path
+):
+    rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
+    rig.sim.panel_set_vlimit("CH1", 8, True)
+    await rig.initialize()
+    ch1 = rig.sim.channels["CH1"]
+    before = ch1.volts
+    cap = 2 if path == "set_live" else 5
+    volts = 3 if path == "set_live" else 6
+    mark = len(rig.sim.sent)
+    took_back = False
+
+    def lower_cap():
+        nonlocal took_back
+        assert rig.sim.remote
+        rig.sim.press_menu()
+        rig.sim.panel_select("CH1")
+        rig.sim.panel_set_vlimit("CH1", cap, True)
+        # The set_live case starts with CH1 live. The panel turns it off.
+        if rig.sim.master:
+            rig.sim.panel_press_output()
+        took_back = True
+
+    if path == "configure":
+        plan = rig.driver._plan
+
+        def lower_after_plan(*args):
+            result = plan(*args)
+            lower_cap()
+            return result
+
+        monkeypatch.setattr(rig.driver, "_plan", lower_after_plan)
+        try:
+            await rig.call("configure", {"channels": {"CH1": {"volts": volts}}})
+        except ToolError:
+            pass
+    elif path == "command_set":
+        before_direct = rig.driver.before_direct
+
+        def lower_before_direct(ctx, parsed):
+            before_direct(ctx, parsed)
+            lower_cap()
+
+        monkeypatch.setattr(rig.driver, "before_direct", lower_before_direct)
+        app = SimpleNamespace(
+            config=SimpleNamespace(units={"supply": rig.unit}),
+            workers=rig.app.workers,
+            catalogs={"supply": rig.catalog},
+            drivers={"supply": rig.driver},
+        )
+        try:
+            await _command_set(
+                CallContext(None, app, base.READER, base._no_progress),
+                CommandArgs(unit="supply", command=f"VOLTage {volts}"),
+            )
+        except ToolError:
+            pass
+    else:
+        panel_on(rig.sim, "CH1")
+        handle = rig.sim.handle
+
+        def lower_during_timer_readback(message):
+            if (
+                not took_back
+                and message.strip() == b"OUTPUT:TIMER?"
+                and any(send.text == "OUTPUT:TIMER ON" for send in rig.sim.sent[mark:])
+            ):
+                lower_cap()
+            handle(message)
+
+        monkeypatch.setattr(rig.sim, "handle", lower_during_timer_readback)
+        try:
+            await rig.call(
+                "set_live",
+                {
+                    "channel": "CH1",
+                    "volts": volts,
+                    "timer_s": 60,
+                    "expect_before": {"volts": 1, "amps": 0.1},
+                },
+            )
+        except ToolError:
+            pass
+
+    assert took_back
+    above_cap = [
+        send
+        for send in rig.sim.sent[mark:]
+        if send.text.startswith("VOLTAGE ")
+        and float(send.text.split(maxsplit=1)[1]) > cap
+    ]
+    assert all(send.remote is False for send in above_cap), above_cap
+    assert (ch1.volts, ch1.vlimit, ch1.vlimit_on) == (before, cap, True)
+    assert not rig.sim.live()
+
+
 def read_only_notice(rig) -> list[str]:
-    return [n for n in rig.state.notices if n.startswith(CONNECTED_TAKEN_BACK)]
+    model = "2230" if "CH3" in rig.unit.limits else "2220"
+    prefix = f"on connecting, the {model} was only read"
+    return [n for n in rig.state.notices if n.startswith(prefix)]
 
 
 async def taken_back_rig(make, **options):
@@ -889,6 +1042,91 @@ async def unplugged(rig) -> None:
     assert rig.state.remote == "local"
 
 
+@base.layouts
+async def test_a_taken_back_connect_whose_reading_fails_still_says_so(
+    make_rig, unit_config, layout
+):
+    """A reconnect to a unit taken back withdraws the last connect's notice. If its
+    reading then fails, nothing has checked the caps: the notice still says so."""
+    rig = await taken_back_rig(make_rig, **base.rig_options(unit_config, layout))
+    await unplugged(rig)
+    await rig.run(lambda ctx: None, writes=False)
+    [notice] = [n for n in rig.state.notices if "was only read" in n]
+    await unplugged(rig)
+    rig.sim.ignore_next("INSTRUMENT:COMBINE?")
+    with pytest.raises(AmbiguousIO):
+        await rig.run(lambda ctx: None, writes=False)
+    assert notice in rig.state.notices, rig.state.notices
+
+
+@base.layouts
+async def test_prepare_cap_rereads_the_channel(
+    make_rig, unit_config, layout, monkeypatch
+):
+    rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
+    await rig.initialize()
+    managed = base.OTHER[layout.name]
+    rig.sim.panel_set_vlimit(managed, 5, True)
+    rig.sim.panel_set(managed, volts=0, amps=0)
+    check_on = rig.driver._check_on
+
+    def check_then_press_output(ctx, snap, channels, stated, timer_s, *, combine_reply):
+        result = check_on(
+            ctx, snap, channels, stated, timer_s, combine_reply=combine_reply
+        )
+        if timer_s is None:
+            panel_on(rig.sim, managed)
+        return result
+
+    monkeypatch.setattr(rig.driver, "_check_on", check_then_press_output)
+    mark = len(rig.sim.received)
+    with pytest.raises(ToolError):
+        await rig.call("output_on", base.output_on_args(managed, 0, 0))
+    assert rig.sim.live() == {managed}
+    assert caps_written(rig.sent_since(mark)) == []
+    assert rig.sim.channels[managed].vlimit == 5.0
+
+
+@base.layouts
+async def test_texts_say_caps_only_where_asked(make_rig, unit_config, layout):
+    rig = await taken_back_rig(make_rig, **base.rig_options(unit_config, layout))
+    await unplugged(rig)
+    await rig.run(lambda ctx: None, writes=False)
+    [notice] = [n for n in rig.state.notices if "was only read" in n]
+    reclaim = next(
+        spec
+        for spec in bench_tools.bench_tool_specs(rig.app)
+        if spec.name == "bench_reclaim"
+    )
+    cap_entry = next(
+        entry for entry in rig.catalog.entries if entry.id == "voltage.limit"
+    )
+    for description in (
+        notice,
+        reclaim.description,
+        rig.specs["supply_output_on"].description,
+        rig.specs["supply_preview_output_on"].description,
+        cap_entry.description,
+    ):
+        assert "only where the bench file asks" in description
+
+
+@base.layouts
+async def test_on_connect_never_writes_after_panel_takeover(
+    make_rig, unit_config, layout
+):
+    """Replug after Menu with CH1's cap disabled. Even a temporary return to
+    remote would take the panel back from the user."""
+    rig = await taken_back_rig(make_rig, **base.rig_options(unit_config, layout))
+    await unplugged(rig)
+    mark = len(rig.sim.received)
+    await rig.run(lambda ctx: None, writes=False)
+    sent = rig.sent_since(mark)
+    assert sent[0] == "*IDN?"
+    assert [m for m in sent if is_write(m)] == []
+    assert "VOLTAGE:LIMIT?" in sent
+
+
 async def test_a_replug_while_taken_back_connects_reading_only(make_rig):
     """F13: the new connection's on_connect reads what local mode answers and sets
     nothing: no SYSTEM:REMOTE, no selection, no cap (the user's CH1 cap stays off).
@@ -913,6 +1151,21 @@ async def test_a_replug_while_taken_back_connects_reading_only(make_rig):
     assert snapshot["channels"]["CH2"]["vlimit_on"] is True
     assert snapshot["channels"]["CH1"]["live"] == "unknown"
     assert len(rig.takeovers) == 1
+
+
+async def test_a_frozen_replug_while_taken_back_still_says_it_was_only_read(
+    make_rig,
+):
+    """Opus review M3: while the service is frozen, a connect on a unit taken back
+    still only reads, and still says so: its caps weren't checked."""
+    rig = await taken_back_rig(make_rig)
+    rig.worker._bench_frozen = lambda: True
+    await unplugged(rig)
+    mark = len(rig.sim.received)
+    await rig.run(lambda ctx: None, writes=False)  # opens, identifies, connects
+    assert [m for m in rig.sent_since(mark) if is_write(m)] == []
+    [notice] = read_only_notice(rig)
+    assert "caps weren't checked" in notice
 
 
 async def test_a_write_refused_after_a_replug_while_taken_back_sends_nothing(
@@ -942,12 +1195,15 @@ async def test_a_write_refused_after_a_replug_while_taken_back_sends_nothing(
     assert (rig.sim.remote, rig.state.remote) == (False, "local")
 
 
-async def test_start_up_on_a_unit_taken_back_connects_reading_only(make_rig):
+@base.layouts
+async def test_start_up_on_a_unit_taken_back_connects_reading_only(
+    make_rig, unit_config, layout
+):
     """F13: a takeover recorded before this start (or the lease file set aside,
     F14). Start-up's on_connect sets nothing; its snapshot, a read, still enters
     remote and returns to local. Once reclaimed, the first write re-checks the caps
     before its own setting, and the notice goes."""
-    rig = make_rig()
+    rig = make_rig(**base.rig_options(unit_config, layout))
     rig.sim.panel_set_vlimit("CH1", 10.5, False)
     rig.worker.mark_taken_back(time.time() - 60)
     rig.hold = "taken_back"
@@ -969,8 +1225,90 @@ async def test_start_up_on_a_unit_taken_back_connects_reading_only(make_rig):
     settings = [i for i, m in enumerate(sent) if m.startswith("VOLTAGE ")]
     assert caps and settings and max(caps) < min(settings), sent
     channel = rig.sim.channels["CH1"]
-    assert (channel.vlimit, channel.vlimit_on) == (rig.unit.limits["CH1"].volts, True)
+    assert (channel.vlimit, channel.vlimit_on) == (
+        rig.driver.ceilings("CH1").volts,
+        True,
+    )
     assert read_only_notice(rig) == []
+
+    # No output_on was approved, from the fresh simulator through reclaim.
+    await idle(rig)
+    rig.sim.tick()
+    turned_on = [
+        t
+        for t in rig.sim.transitions
+        if t.origin == "server" and t.field in ("master", "live") and t.new
+    ]
+    assert turned_on == []
+
+
+@base.layouts
+async def test_read_only_reconnect_reports_only_unconfirmed_caps(
+    make_rig, unit_config, layout
+):
+    rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
+    managed = base.OTHER[layout.name]
+    await rig.initialize()
+    old = 6.1 if managed == "CH3" else 30.1
+    expected = [f"{managed} cap {old} V (off) → 3.6 V (on)"]
+    if layout is k2230.LAYOUT_2220:
+        expected.insert(0, rig.driver.untested(rig.state.identity))
+    assert rig.state.notices == expected
+
+    rig.hold = "held"
+    await rig.call("configure", CONFIGURE)
+    rig.sim.press_menu()
+    with pytest.raises(ToolError, match=TAKEN_BACK):
+        await rig.call("configure", CONFIGURE)
+    rig.sim.panel_select(managed)
+
+    async def reconnect(volts, active, *, garble=None):
+        await unplugged(rig)
+        rig.sim.panel_set_vlimit(managed, volts, active)
+        if garble:
+            rig.sim.garble_next(garble)
+        mark = len(rig.sim.received)
+        await rig.run(lambda ctx: None, writes=False)
+        assert not any(is_write(m) for m in rig.sent_since(mark))
+        model = rig.sim.model.removesuffix("-30-1")
+        generic = f"on connecting, the {model} was only read"
+        assert any(n.startswith(generic) for n in rig.state.notices)
+        return [n for n in rig.state.notices if "The target for" in n]
+
+    pending = await reconnect(3.6, False)
+    assert len(pending) == 1
+    [notice] = pending
+    assert notice.endswith(f". The target for {managed} is 3.6 V")
+    assert await reconnect(3.6, True) == []
+    assert await reconnect(3.6, True, garble="VOLTAGE:LIMIT?") == [notice]
+    rig.hold = "free"
+    assert rig.worker.reclaimed(rig.worker.takeovers())
+    assert await reconnect(3, True) == []
+    assert await reconnect(3, True, garble="VOLTAGE:LIMIT:STATE?") == [notice]
+    assert not any(t.new and t.field in ("master", "live") for t in rig.sim.transitions)
+
+
+@base.layouts
+@pytest.mark.parametrize("limit,cap", [(3.0007, 3.0006), (3, 3.0004)])
+async def test_local_cap_notice_uses_the_installation_threshold(
+    make_rig, unit_config, layout, limit, cap
+):
+    options = base.rig_options(unit_config, layout)
+    unit = options["unit"]
+    limits = unit.limits | {"CH1": unit.limits["CH1"] | {"volts": limit}}
+    options["unit"] = unit_config(limits=limits, wiring=unit.wiring)
+    rig = make_rig(**options)
+    rig.worker.mark_taken_back(time.time() - 60)
+    rig.hold = "taken_back"
+    rig.sim.panel_select("CH1")
+    rig.sim.setpoint_quantum = 0.0001
+    rig.sim.panel_set_vlimit("CH1", cap, True)
+    await rig.initialize()
+    assert rig.sim.channels["CH1"].vlimit == cap
+    assert not caps_written(rig.sim.received)
+    warned = any("The target for CH1" in n for n in rig.state.notices)
+    assert warned == (not k2230._cap_installed(cap, True, limit))
+    assert not any(t.new and t.field in ("master", "live") for t in rig.sim.transitions)
 
 
 async def test_the_read_only_notice_stays_true_once_reclaimed(make_rig):
@@ -995,8 +1333,12 @@ async def test_the_read_only_notice_stays_true_once_reclaimed(make_rig):
     assert read_only_notice(rig) == [notice]
     await rig.call("configure", CONFIGURE)
     channel = rig.sim.channels["CH1"]
-    assert (channel.vlimit, channel.vlimit_on) == (rig.unit.limits["CH1"].volts, True)
+    assert (channel.vlimit, channel.vlimit_on) == (
+        rig.driver.ceilings("CH1").volts,
+        True,
+    )
     assert read_only_notice(rig) == []
+    assert not any(t.new and t.field in ("master", "live") for t in rig.sim.transitions)
 
 
 async def test_a_unit_taken_back_for_an_unusable_lease_file_says_so(make_rig):
@@ -1090,6 +1432,7 @@ async def test_a_held_reconnect_sees_a_restored_output_and_unread_channels_unkno
         config=SimpleNamespace(units={"supply": rig.unit}),
         workers=rig.app.workers,
         drivers={"supply": rig.driver},
+        frozen_notice=lambda: None,
     )
     shown = bench_tools._unit_status(app, "supply", {}, {})
     assert shown.outputs == {"CH1": "on", "CH2": "unknown", "CH3": "unknown"}

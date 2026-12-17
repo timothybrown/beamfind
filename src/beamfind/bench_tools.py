@@ -29,16 +29,18 @@ offers, beside each unit's own tools.
   takes remote as any write does, and first runs on_connect's checks again (the
   mark the takeover left on the worker).
 - **bench_safe** (CONFIGURE, never asks) turns every output-bearing unit off at once:
-  it ends every arming grant, starts a bench_safe on every such unit before
-  submitting to any (so every call submitted before it is refused at its commit),
-  then submits each unit's turn-off at SAFE priority on the ``safe`` route, past any
-  lease, quarantine or drain. The worker picks the sequence: ``make_safe`` on a
-  healthy unit, ``emergency_off`` (clear, identify, then off) on a quarantined or
-  wedged one (ruling R1), and reopens once within the item after a USB replug. The
-  waits are shielded, so a caller that goes away doesn't stop it, and each unit's
-  outcome is caught on its own: one unit's failure never hides another's report,
-  and an unreachable unit is reported with every output unknown and the fault's
-  report (Design 13). Nothing is reported off without a reading.
+  first it moves every unit's bench_safe epoch in one step, under every unit's
+  commit barrier (``App.begin_safe``), so every call made before it, an armed one
+  that passed its grant check included, is refused at its commit; then it ends
+  every arming grant, and submits each output-bearing unit's turn-off at SAFE
+  priority on the ``safe`` route, past any lease, quarantine or drain. The worker
+  picks the sequence: ``make_safe`` on a healthy unit, ``emergency_off`` (clear,
+  identify, then off) on a quarantined or wedged one (ruling R1), and reopens once
+  within the item after a USB replug. The waits are shielded, so a caller that goes
+  away doesn't stop it, and each unit's outcome is caught on its own: one unit's
+  failure never hides another's report, and an unreachable unit is reported with
+  every output unknown and the fault's report (Design 13). Nothing is reported off
+  without a reading.
 - **bench_arm** (ENERGIZE, so the user approves it in Claude Code's prompt): any
   call ends the session's earlier grant first, refused or not (ruling R41), one the
   server's argument validation refuses included (its ``on_invalid``); then it reads
@@ -52,7 +54,8 @@ offers, beside each unit's own tools.
   grant's ID and expiry, never the grant or a token.
 - **bench_armed_call** (CONFIGURE) runs only a unit's typed ENERGIZE tool, on an
   output-bearing unit, with the arming route and the session's own grant; the
-  binding check is at the tool's commit (``App.authorize``). Its targets, for the
+  binding check is at the tool's commit (``App.authorize``). A tool declared
+  ``armable=False`` (a raise of limits) is refused by name. Its targets, for the
   lease check, are that tool's unit, from the registry.
 """
 
@@ -86,6 +89,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
+    Driver,
     OutputState,
     SafeReport,
     ToolError,
@@ -133,6 +137,8 @@ SAFE_S = 30.0
 STATUS_READ_S = 2.0
 STATUS_READS = 3
 RECENT_OPERATIONS = 10
+# last_approvals' key for an operation journaled before intents recorded the tool.
+TOOL_NOT_RECORDED = "tool not recorded"
 LOG_DEFAULT = 50
 LOG_MAX = 500
 LABEL_MAX = 100
@@ -267,6 +273,9 @@ class Operation(BaseModel):
     effect: str
     route: str = Field(description="How it was approved: prompt or arming")
     label: str
+    tool: str | None = Field(
+        default=None, description="The tool that asked (not recorded before Design 8)"
+    )
     session_id: str | None
     grant_id: str | None
     channels: list[str]
@@ -318,6 +327,13 @@ class UnitStatus(BaseModel):
         ),
     )
     notices: list[str]
+    limits: dict[str, dict[str, float | str | bool]] = Field(
+        description=(
+            "Each channel's limits from the bench file, as the unit's driver reads"
+            ' them: a number, "none" where only the rating bounds it, and the'
+            " instrument's own caps asked for"
+        )
+    )
     lease: LeaseInfo | None
     remote: RemoteStatus = Field(
         description=(
@@ -347,7 +363,11 @@ class BenchStatus(ToolResult):
         description=f"The last {RECENT_OPERATIONS}, oldest first"
     )
     last_approvals: dict[str, Operation] = Field(
-        description="The newest operation of each approval route"
+        description=(
+            "Each tool's newest operation approved in Claude Code's prompt or under"
+            " an arming grant, keyed by the tool's name (or 'tool not recorded',"
+            " for one journaled before intents recorded it)"
+        )
     )
     jobs: list[dict[str, Any]]
     journal_diagnostics: list[str]
@@ -669,7 +689,10 @@ def _unit_status(
     for _ in range(STATUS_READS):
         generation = state.generation
         identity = state.identity
-        notices = list(state.notices)
+        notices = [*state.notices, *driver.limit_notices()]
+        frozen = app.frozen_notice()
+        if frozen is not None:
+            notices.append(frozen)
         connected = state.connected
         health = state.health
         health_reason = state.health_reason
@@ -722,10 +745,19 @@ def _unit_status(
             if live == "on" and _timer_off(snapshot, channel)
         ],
         notices=notices,
+        limits=_limits(driver),
         lease=leases.get(name),
         remote=remote,
         remote_since=remote_since,
     )
+
+
+def _limits(driver: Driver) -> dict[str, dict[str, float | str | bool]]:
+    """Each channel's limits as the driver reads them (``policy``), or none for a
+    driver whose units have no limits."""
+    if driver.limits_model is None:
+        return {}
+    return {channel: dict(driver.policy(channel)) for channel in driver.unit.limits}
 
 
 def _lease_infos(entries: list[dict], problems: list[str]) -> list[LeaseInfo]:
@@ -758,6 +790,9 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
     app = call.app
     assert app.leases is not None and app.journal is not None
     notices = list(app.notices)
+    frozen = app.frozen_notice()
+    if frozen is not None:
+        notices.append(frozen)
     leases = _lease_infos(
         await _read(app.leases.snapshot, "the leases", notices) or [], notices
     )
@@ -791,11 +826,14 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         for op in operations
         if op.status == "pending"
     ]
+    # Per tool (Design 8), so a raise doesn't hide the last output_on.
     approvals: dict[str, Operation] = {}
     if read is not None:
         for op in operations:
             if op.route in APPROVAL_ROUTES:
-                approvals[op.route] = op  # oldest first, so the newest stays
+                # Oldest first, so the newest stays; one journaled before the tool
+                # was recorded is shown under TOOL_NOT_RECORDED.
+                approvals[op.tool or TOOL_NOT_RECORDED] = op
     # Each unit's notes for its connection's first result, if no result has carried
     # them yet: taken last, with no I/O, so nothing between loses them. The same
     # note on several units is shown once (``_labelled``).
@@ -1130,6 +1168,11 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
     app = call.app
     assert app.journal is not None
     notes: list[str] = []
+    # Every unit's epoch moves at once, first: before a grant ends, so an armed call
+    # that passed its last grant check is refused at its commit point all the same,
+    # and before any item is submitted, so a call submitted to any unit before
+    # bench_safe began is refused at its commit (Sol's re-review of Task 8).
+    app.begin_safe()
     try:
         app.arming.revoke_all("bench_safe")
     except Exception:
@@ -1140,10 +1183,6 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
         )
     authority = Authority(call.session.token, call.session.label, "safe")
     names = [name for name in sorted(app.workers) if app.drivers[name].output_bearing]
-    # Every unit's epoch moves before any item is submitted, so a call submitted to
-    # any unit before bench_safe began is refused at its commit.
-    for name in names:
-        app.workers[name].begin_safe()
     reports: dict[str, SafeReport] = {}
 
     async def turn_off(name: str) -> None:
@@ -1181,8 +1220,10 @@ def _envelope_problems(
     minutes: float,
     taken_back: dict[str, dict],
 ) -> list[str]:
-    """Everything in the request the bench file doesn't allow, and each unit in it
-    the user took back (``taken_back``, the lease manager's snapshot)."""
+    """Everything in the request the bench file doesn't allow, each channel's
+    values bounded by its limits as the unit's driver resolves them (``ceilings``:
+    a "none" is the channel's rating), and each unit in it the user took back
+    (``taken_back``, the lease manager's snapshot)."""
     problems = []
     if not (
         isinstance(minutes, (int, float))
@@ -1211,12 +1252,19 @@ def _envelope_problems(
         if not channels:
             problems.append(f"name at least one channel of {unit}")
             continue
+        driver = app.drivers[unit]
         for channel, limit in channels.items():
-            bench = config.limits.get(channel)
-            if bench is None:
+            if channel not in config.limits:
                 problems.append(
                     f"{unit} has no channel {_shown(channel)} (its channels are"
                     f" {', '.join(sorted(config.limits))})"
+                )
+                continue
+            try:
+                bench = driver.ceilings(channel)
+            except NotImplementedError:
+                problems.append(
+                    f"{unit} {channel}: the {driver.model} driver resolves no limits"
                 )
                 continue
             for field, symbol in _FIELDS:
@@ -1289,6 +1337,9 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     since = app.arming.epochs(session.token)
     assert app.leases is not None
     taken_back = await app.lease_call(app.leases.taken_back_snapshot)
+    # A lower that publishes after this read either invalidates this check
+    # or finds the new grant under the same arming lock and ends it.
+    revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}
     problems = _envelope_problems(app, args.envelope, args.minutes, taken_back)
     if problems:
         raise Refused(
@@ -1322,6 +1373,10 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
             args.minutes,
             generations,
             since=since,
+            still=lambda: all(
+                app.limits_revision.get(unit) == revision
+                for unit, revision in revisions.items()
+            ),
         )
     except Superseded as e:
         if e.taken_back:
@@ -1360,10 +1415,11 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
 
 
 def _armable(app: App, spec: ToolSpec) -> bool:
-    """A unit's typed ENERGIZE tool, on an output-bearing unit: never a built-in
-    tool (command_live, bench_arm), a DESTRUCTIVE one, or one that doesn't
-    energize."""
-    if spec.unit is None or spec.effect is not Effect.ENERGIZE:
+    """A unit's armable tool (``ToolSpec.armable``: a typed ENERGIZE tool that
+    doesn't opt out), on an output-bearing unit: never a built-in tool
+    (command_live, bench_arm), a DESTRUCTIVE one, one that doesn't energize, or
+    one declared ``armable=False``, such as a raise of the unit's limits."""
+    if spec.unit is None or not spec.armable:
         return False
     driver = app.drivers.get(spec.unit)
     return driver is not None and driver.output_bearing
@@ -1387,6 +1443,17 @@ def _armed_spec(app: App, tool: str) -> ToolSpec:
             f" unit's energizing tools: {runs}"
         )
     if not _armable(app, spec):
+        if (
+            spec.unit is not None
+            and spec.effect is Effect.ENERGIZE
+            and not spec.armable
+        ):
+            # Declared armable=False, such as a raise of the unit's limits.
+            raise Refused(
+                f"{spec.name} is never run under an arming grant: call it directly,"
+                " and the user approves each call. bench_armed_call runs only"
+                f" {runs}"
+            )
         raise Refused(
             f"{spec.name} isn't a unit's energizing tool, so a grant doesn't cover it;"
             f" call it directly. bench_armed_call runs only {runs}"
@@ -1554,9 +1621,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " Claude Code's prompt: call it only when the user wants Beamfind to"
             " have the unit again, not to get around the takeover. It sends nothing"
             " to the instrument, enters no remote mode and reserves nothing: the"
-            " unit's next write takes remote, and first checks again the protections"
-            " the service installs on connecting (the caps), since the panel may have"
-            " changed them. Returns the units reclaimed and those that weren't taken"
+            " unit's next write takes remote and first checks the caps, since the"
+            " panel may have changed them. Beamfind installs a cap only where the bench"
+            " file asks for one. Returns the units reclaimed and those that weren't taken"
             " back.",
             _bench_reclaim,
             ReclaimArgs,

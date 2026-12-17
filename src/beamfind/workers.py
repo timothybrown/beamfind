@@ -12,6 +12,12 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   intent as failed, with nothing sent, and its audit event names the operation.
   Only then may the sequence send the write. After it, the worker owns the item to
   its end and journals the outcome, whatever happens to the caller.
+- **The raise branch** (``ctx.commit_limits``, Setup Assistant stage 1). A raise
+  of a unit's limits drops protection, so it is ENERGIZE and commits through the
+  same checks, with ``authorize_limits`` (Claude Code's prompt only, the policy in
+  force, a raise within the ratings) in place of ``authorize``. Between the intent
+  and the second check, the tool's ``recheck`` re-reads what the raise depends on,
+  outside the item's lock; a reason it returns refuses, journaled as failed.
 - **Admission.** A ``writes=True`` item calls ``admit`` (claim the lease) as it leaves
   the queue, and ``finished`` (release it) when it ends, before the next item leaves.
   Both get the item's own label, and ``finished`` when its stimulus went out, on
@@ -135,10 +141,11 @@ import math
 import queue
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import IntEnum, StrEnum, auto
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from beamfind.catalog.model import Catalog, Entry, Form, for_unit, is_request
@@ -148,6 +155,7 @@ from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.journal import Journal, JournalError
 from beamfind.kernlog import JOURNALCTL_TIMEOUT_S, kernel_lines
 from beamfind.leases import LeaseHeld
+from beamfind.limits import ChannelPolicy
 from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
@@ -181,11 +189,24 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 # identity record from its replies (``UnitState.identity``).
 IDN_ENTRY = "common.idn"
 RESTARTING = "the service is restarting"
+# What a unit's turn-off that failed adds, unless it already names bench_safe.
+TURN_OFF_FALLBACK = "bench_safe still turns the outputs off"
+BENCH_FILE_FROZEN = (
+    "a bench-file change couldn't be completed in memory: run beamfind restart"
+)
 STOPPED_DURING_CALL = "the service stopped during the call"
 CALLER_GONE = "the caller went away"
 # The outcome of a commit refused by its second check, once its intent was written
-# (final review F4).
-AFTER_INTENT = "refused after the intent was written; nothing was sent"
+# (final review F4). A raise's recheck sends queries, so its refusals say only that
+# the raise was never applied (Sol's review of Task 8).
+NOTHING_SENT = "nothing was sent"
+NOT_APPLIED = "the raise was never applied"
+AFTER_INTENT = f"refused after the intent was written; {NOTHING_SENT}"
+RAISE_NOT_APPLIED = f"refused after the intent was written; {NOT_APPLIED}"
+# What a raise's intent records as its kind (``commit_limits``), and the detail keys
+# the gate fills in itself.
+LIMITS_RAISE = "limits_raise"
+_RAISE_KEYS = frozenset({"kind", "before", "after"})
 # Remote while held (Design 5.2, the user's, 2026-12-11): what a takeover's notice and
 # refusals start with.
 TAKEN_BACK = "the user took the panel back"
@@ -398,6 +419,11 @@ class Cancelled(Exception):
         super().__init__(message)
 
 
+class TurnOffFirst(Exception):
+    """Inside ``SequenceContext.optional_io``, a turn-off is queued behind the
+    sequence: the command about to go out wasn't sent, so the turn-off goes next."""
+
+
 class _SkippedCleanup(TransportError):
     """Clean-up met a poisoned transport; ``cleanup()`` ends quietly on it."""
 
@@ -555,6 +581,7 @@ class SequenceContext:
         self._worker = worker
         self._item = item
         self._notes: list[str] = []
+        self._change_id: str | None = None
         self._outcome: tuple[Status, dict] = ("done", {})
         self._wrote = False  # whether any set form may have reached the instrument
         self._sent_writes: list[str] | None = None
@@ -608,6 +635,8 @@ class SequenceContext:
         self._recovering = False
         # Inside _as_worker(): connection set-up the worker does for itself.
         self._worker_io = 0
+        # Inside optional_io(): the commands sent there, else None.
+        self._optional: list[tuple[str, dict | None]] | None = None
 
     @property
     def transport(self) -> Transport | None:
@@ -677,6 +706,30 @@ class SequenceContext:
         if self._remote_at_start == "held" or session_write:
             return "held"
         return "free"
+
+    @property
+    def turn_off_waiting(self) -> bool:
+        """Whether a turn-off (bench_safe, or this unit's output-off tool) is queued
+        behind this sequence: work that is only optional stops at its next safe
+        boundary, so the turn-off isn't kept waiting for it. Memory only."""
+        return self._worker._turn_off_waiting()
+
+    @property
+    def bench_frozen(self) -> bool:
+        """Whether the service has a half-finished bench-file change."""
+        return self._worker._bench_frozen()
+
+    @property
+    def frozen_notice(self) -> str | None:
+        """The standing line saying the service is frozen, and why, or None."""
+        return self._worker._frozen_notice()
+
+    @property
+    def frozen_limit_units(self) -> tuple[UnitConfig, UnitConfig] | None:
+        """The previous and renamed unit configurations once this unit's bench-file
+        change was renamed but didn't finish, whether it failed before publication
+        or during it, if the running driver accepted the renamed one; else None."""
+        return self._worker._frozen_limit_units()
 
     @property
     def taken_back(self) -> bool:
@@ -768,6 +821,27 @@ class SequenceContext:
             self._framing -= 1
 
     @contextmanager
+    def optional_io(self, sent: list[tuple[str, dict | None]]) -> Iterator[None]:
+        """Work that is only optional, such as a limits change's cap work once the
+        bench file is written: before each command, a turn-off queued behind this
+        sequence raises TurnOffFirst instead, so it waits for no more I/O. Each
+        command that goes out is appended to ``sent`` as its entry ID (a query's
+        ending in "?") and arguments, so the caller can say what a stopped write
+        left. Memory only."""
+        outer, self._optional = self._optional, sent
+        try:
+            yield
+        finally:
+            self._optional = outer
+
+    def _yield_to_turn_off(self, entry: str, args: dict | None) -> None:
+        if self._optional is None:
+            return
+        if self._worker._turn_off_waiting():
+            raise TurnOffFirst(f"a turn-off was waiting, so {entry} wasn't sent")
+        self._optional.append((entry, args))
+
+    @contextmanager
     def busy(self, seconds: float, reason: str) -> Iterator[None]:
         """Mark the unit busy for up to ``seconds`` around a long operation that a
         query mustn't interrupt, such as a scope's waveform transfer or setup
@@ -836,6 +910,7 @@ class SequenceContext:
         item, which can't commit, is refused an ENERGIZE or DESTRUCTIVE form, and so
         is a framing (``_check_not_framed``). Once rendered, a write of the
         caller's (not a framing's) passes the driver's ``before_write``."""
+        self._yield_to_turn_off(entry_id, args)
         form = self._form(entry_id, "set")
         if is_request("set", form):
             raise Refused(
@@ -864,6 +939,7 @@ class SequenceContext:
         the form's read deadline for this one read; the sequence's deadline still
         bounds it."""
         _check_read_deadline(deadline_s)
+        self._yield_to_turn_off(f"{entry_id}?", args)
         form = self._form(entry_id, "query")
         self._check_cleanup(form)
         self._check_identity(form, "query")
@@ -1063,6 +1139,50 @@ class SequenceContext:
             if self._item.state is _ItemState.CANCELLED:
                 raise Cancelled()
 
+    def record_change(self, kind: Literal["limits_lower"], detail: dict) -> str:
+        """Sync an unmarked change. It gives no authority to send a live command."""
+        if kind != "limits_lower" or detail.get("kind") != kind:
+            raise ValueError("unexpected change kind")
+        if self._change_id is not None or self.op_id is not None:
+            raise Refused("this call already has an intent")
+        journal = self._worker._journal
+        op_id = journal.new_op_id()
+        try:
+            journal.intent(
+                op_id,
+                session=self.authority.session,
+                label=self.authority.label,
+                unit=self.unit.name,
+                generation=self.unit.generation,
+                effect=Effect.CONFIGURE,
+                route="none",
+                grant_id=None,
+                channels=sorted(detail["after"]),
+                values={},
+                detail=detail,
+                tool=self._item.label,
+            )
+        except JournalError as e:
+            reason = f"couldn't journal the intent: {e}"
+            self._worker._journal_failed(op_id, reason)
+            raise Refused(reason) from e
+        self._change_id = op_id
+        return op_id
+
+    def record_outcome(
+        self, op_id: str, status: Literal["done", "failed", "unknown"], detail: dict
+    ) -> None:
+        """Finish only a record_change intent. The worker owns committed outcomes."""
+        if self._change_id is None or op_id != self._change_id:
+            raise ValueError("no matching change intent")
+        self._change_id = None
+        try:
+            self._worker._journal.outcome(op_id, status, detail)
+        except JournalError as e:
+            message = f"couldn't journal the outcome of {op_id}: {e}"
+            log.error("%s: %s", self.unit.name, message)
+            self.note(message)
+
     def commit(
         self,
         effect: Effect,
@@ -1084,6 +1204,38 @@ class SequenceContext:
         outcome as failed, with nothing sent.
         """
         return self._worker._commit(self, effect, detail, values, timer_s)
+
+    def commit_limits(
+        self,
+        before: Mapping[str, ChannelPolicy],
+        after: Mapping[str, ChannelPolicy],
+        detail: dict,
+        *,
+        recheck: Callable[[], str | None],
+    ) -> str:
+        """A raise of the unit's limits: the point of no return of the commit
+        gate's raise branch; returns the op ID. ``before`` is the policy in force
+        and ``after`` the raised one, each channel complete; ``detail`` is the rest
+        of the intent's detail (the caps read, the reason, the wiring and the
+        prepared candidate's hashes), to which the gate adds the kind and both
+        policies as JSON.
+
+        In order, as ``commit`` does, with no I/O under the item's lock:
+
+        1. Under the lock, every check ``commit`` runs, with ``authorize_limits``
+           in place of ``authorize``: only Claude Code's prompt approves a raise.
+        2. The ``limits_raise`` intent (ENERGIZE, no final values), synced.
+        3. ``recheck()``, outside the lock: the tool re-reads identity, the policy
+           in force and each affected channel's off verdict and cap. A reason it
+           returns refuses, as anything it raises does.
+        4. Under the lock again, every check again, ``authorize_limits`` included,
+           and the same connection. Only then is the raise committed.
+
+        A refusal at 3 or 4 journals the intent's outcome as failed (``refused
+        after the intent was written; the raise was never applied``: the recheck's
+        reads may have been sent, the raise wasn't), and raises.
+        """
+        return self._worker._commit_limits(self, before, after, detail, recheck)
 
     def set_outcome(self, status: Status, detail: dict | None = None) -> None:
         """The outcome to journal if the sequence returns normally after its commit.
@@ -1290,7 +1442,7 @@ class SequenceContext:
         if now < self.deadline:
             return self.deadline
         if not self._cleaning:
-            raise DeadlineExceeded(f"the deadline passed before sending {text!r}")
+            raise DeadlineExceeded(f"the deadline passed before {text!r}")
         if self._window is None:
             self._window = now + CLEANUP_S
         if now >= self._window:
@@ -1346,6 +1498,14 @@ class InstrumentWorker:
         try_hold: Callable[[str, float], Hold | None] | None = None,
         wall: Callable[[], float] = time.time,
         usb: UsbAccess | None = None,
+        bench_frozen: Callable[[], bool] = lambda: False,
+        frozen_limit_units: Callable[
+            [], tuple[UnitConfig, UnitConfig] | None
+        ] = lambda: None,
+        frozen_notice: Callable[[], str | None] = lambda: None,
+        # (authority, unit, generation, before, after): without one, every raise
+        # is refused.
+        authorize_limits: Callable[..., None] | None = None,
     ) -> None:
         self.unit = unit
         self.state = UnitState(name=unit.name)
@@ -1356,8 +1516,14 @@ class InstrumentWorker:
         self._journal = journal
         self._admit = admit
         self._authorize = authorize
+        self._authorize_limits = (
+            _no_limits_raise if authorize_limits is None else authorize_limits
+        )
         self._finished = finished
         self._on_generation = on_generation
+        self._bench_frozen = bench_frozen
+        self._frozen_limit_units = frozen_limit_units
+        self._frozen_notice = frozen_notice
         self._clock = clock
         self._sleep = sleep
         # The wall clock that dates each call's stimulus (``finished``): the App's.
@@ -1588,7 +1754,8 @@ class InstrumentWorker:
             return await item.future
         except asyncio.CancelledError:
             # Never held for long: a commit syncs its intent outside the item's lock
-            # (F4, F16). One writing its intent (COMMITTING) hasn't committed.
+            # (F4, F16). One COMMITTING (writing its intent, or a raise in its
+            # recheck) hasn't committed.
             with item.lock:
                 if item.state in (
                     _ItemState.QUEUED,
@@ -1616,8 +1783,13 @@ class InstrumentWorker:
     def begin_safe(self) -> int:
         """Start a bench_safe: every item submitted before now is refused at its commit."""
         with self._lock:
-            self.state.safe_epoch += 1
-            return self.state.safe_epoch
+            return self.safe_epoch_moved()
+
+    def safe_epoch_moved(self) -> int:
+        """``begin_safe`` for a caller already holding this unit's commit barrier
+        (``App.begin_safe``, which moves every unit's epoch in one step)."""
+        self.state.safe_epoch += 1
+        return self.state.safe_epoch
 
     def request_hand_back(self, *, block: bool = True) -> bool:
         """Queue one hand-back item if the unit may be in remote (its ``remote`` is
@@ -1920,9 +2092,10 @@ class InstrumentWorker:
         service log, and it returns False; a later stop() returns False again (for a
         bench_safe item, while it still runs). A committed item whose sequence has
         returned, with its outcome journaled, but is still reading the error queue,
-        doesn't count as running, and nor does one still writing its intent: its
-        commit checks again after the intent, and refuses (F4). If the item can't be
-        checked within ``drain_s`` (its lock is held, as by a commit whose
+        doesn't count as running, and nor does one still COMMITTING (writing its
+        intent, or a raise running its recheck, whose reads may still be on the
+        wire): its commit checks again after that, and refuses (F4). If the item
+        can't be checked within ``drain_s`` (its lock is held, as by a commit whose
         ``authorize`` hangs), it is reported in the service log and to its caller,
         and it returns False: nothing is journaled for it.
 
@@ -2204,7 +2377,7 @@ class InstrumentWorker:
         result: Any = None
         error: BaseException | None = None
         try:
-            error = self._check_health(item, ctx)
+            error = self._frozen_refusal(item) or self._check_health(item, ctx)
             if error is None and item.writes:
                 try:
                     self._admit(item.authority, self.unit.name, label=item.label)
@@ -2306,6 +2479,8 @@ class InstrumentWorker:
         ran = False
         try:
             ctx.check_cancelled()
+            if refusal := self._frozen_refusal(item):
+                raise refusal
             if item.authority is HAND_BACK:
                 # The worker's own: never opens, identifies or runs on_connect. It
                 # checks again that it is still needed (the clean stop's ignores the
@@ -2339,6 +2514,8 @@ class InstrumentWorker:
                 self._prepare(item, ctx)
             ctx._stage = "sequence"
             ctx.check_cancelled()
+            if refusal := self._frozen_refusal(item):
+                raise refusal
             ran = True
             return item.fn(ctx), None, ran
         except BaseException as e:  # noqa: BLE001 - handed to the caller
@@ -2480,6 +2657,17 @@ class InstrumentWorker:
             " emergency route",
         )
 
+    def _frozen_refusal(self, item: _Item) -> Refused | None:
+        if (
+            self._bench_frozen()
+            and item.writes
+            and item.priority is not Priority.SAFE
+            and item.authority.route != "safe"
+            and item.authority is not HAND_BACK
+        ):
+            return Refused(BENCH_FILE_FROZEN)
+        return None
+
     def _check_health(
         self, item: _Item, ctx: SequenceContext
     ) -> UnitUnavailable | None:
@@ -2525,6 +2713,12 @@ class InstrumentWorker:
             if self._reenumerates:
                 self._finish_reauthorization()
         safe = item.authority.route == "safe"
+        # A turn-off (a unit's output-off tool, or bench_safe) needs identity, but
+        # never waits for the protective set-up, frozen or not: turning off is never
+        # blocked by anything that isn't itself a safety problem, and the set-up's
+        # own I/O could stop it. The next connect that isn't a turn-off installs
+        # the caps.
+        connect = not safe and not (item.writes and item.priority is Priority.SAFE)
         with self._lock:
             health = self.state.health
             recheck = self._recheck_due
@@ -2561,7 +2755,7 @@ class InstrumentWorker:
         needed = (
             self._transport is None
             or (not delegated and not self._identified)
-            or (not safe and not self._on_connect_done)
+            or (connect and not self._on_connect_done)
         )
         if not needed:
             return
@@ -2594,7 +2788,7 @@ class InstrumentWorker:
                             else ""
                         ),
                     )
-            if not safe and not self._on_connect_done:
+            if connect and not self._on_connect_done:
                 self._connect(item, ctx)
         ctx.deadline = self._clock() + item.deadline_s
         ctx._window = None
@@ -3622,6 +3816,14 @@ class InstrumentWorker:
             " tries again"
         )
 
+    def _turn_off_waiting(self) -> bool:
+        """Whether a turn-off is queued behind the running item: bench_safe's
+        item, or a unit's output-off tool (a SAFE item, not the startup's)."""
+        with self._lock:
+            return any(
+                i.priority is Priority.SAFE and not i.startup for i in self._pending
+            )
+
     def _fault(
         self,
         ctx: SequenceContext,
@@ -3633,13 +3835,9 @@ class InstrumentWorker:
         (its node, USB path and when it last answered without one), with the
         kernel's lines since then."""
         node, usb_path, last_good_wall = where
-        with self._lock:
-            # A turn-off waiting (bench_safe's item, or a unit's output-off tool):
-            # journalctl may take JOURNALCTL_TIMEOUT_S on this thread, so it waits
-            # for a report that is only advice (final review F27).
-            turn_off_waiting = any(
-                i.priority is Priority.SAFE and not i.startup for i in self._pending
-            )
+        # journalctl may take JOURNALCTL_TIMEOUT_S on this thread, so a waiting
+        # turn-off would wait for a report that is only advice (final review F27).
+        turn_off_waiting = self._turn_off_waiting()
         if usb_path is None:
             lines: tuple[str, ...] = (
                 "no USB path is known: it hasn't been found since the service started",
@@ -3769,11 +3967,12 @@ class InstrumentWorker:
            away, stop() and bench_safe don't wait for the sync.
         3. Under the lock again, every check again, ``authorize`` included, which
            checks the grant's expiry too: what happened during the sync refuses the
-           call now. A refusal journals the intent's outcome as failed, since
-           nothing was sent, and raises. Otherwise the item is committed.
+           call now. Then the commit point (``_commit_point``), which a bench_safe
+           begun during that check still refuses. A refusal journals the intent's
+           outcome as failed, since nothing was sent, and raises. Otherwise the
+           item is committed.
         """
         item = ctx._item
-        authority = item.authority
         for channel, value in values.items():
             if not isinstance(value, ChannelLimit):
                 raise TypeError(
@@ -3782,6 +3981,180 @@ class InstrumentWorker:
         with item.lock:
             generation = self._commit_check(ctx, effect, values, timer_s)
             item.state = _ItemState.COMMITTING
+        op_id = self._write_intent(
+            item, generation, effect, values.keys(), values, detail
+        )
+        refusal: BaseException | None = None
+        with item.lock:
+            try:
+                self._commit_check(ctx, effect, values, timer_s, written=True)
+                self._commit_point(ctx, op_id, generation, NOTHING_SENT)
+            except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
+                refusal = e
+                if item.state is _ItemState.COMMITTING:
+                    item.state = _ItemState.RUNNING
+        if refusal is not None:
+            self._refused_after_intent(ctx, op_id, refusal, AFTER_INTENT)
+        return op_id
+
+    def _commit_limits(
+        self,
+        ctx: SequenceContext,
+        before: Mapping[str, ChannelPolicy],
+        after: Mapping[str, ChannelPolicy],
+        detail: dict,
+        recheck: Callable[[], str | None],
+    ) -> str:
+        """A raise's point of no return (``SequenceContext.commit_limits``): the
+        steps ``_commit`` takes, with ``authorize_limits`` in place of
+        ``authorize`` (ruling F8), and the tool's ``recheck`` between the intent
+        and the second check, outside the item's lock. Both checks and the intent
+        use one copy of ``before`` and ``after``, taken as it begins; a proposal
+        that no longer matches it at the second check is refused."""
+        item = ctx._item
+        authority = item.authority
+        for name, policies in (("before", before), ("after", after)):
+            if not isinstance(policies, Mapping) or not all(
+                isinstance(policy, Mapping) for policy in policies.values()
+            ):
+                raise TypeError(
+                    f"a raise's {name} maps each channel to its policy, not"
+                    f" {policies!r}"
+                )
+        if not isinstance(detail, dict):
+            raise TypeError(f"a raise's detail is a dict, not {detail!r}")
+        if taken := sorted(detail.keys() & _RAISE_KEYS):
+            raise ValueError(
+                f"a raise's detail can't set {', '.join(taken)}: the gate records them"
+            )
+        if not callable(recheck):
+            raise TypeError(f"a raise's recheck must be callable, not {recheck!r}")
+        # The one copy the checks and the intent use (Sol's review of Task 8).
+        proposed = _policies_copy(before), _policies_copy(after)
+        record = {
+            "kind": LIMITS_RAISE,
+            "before": _policies_json(proposed[0]),
+            "after": _policies_json(proposed[1]),
+            **detail,
+        }
+
+        def authorize(generation: int) -> None:
+            self._authorize_limits(
+                authority, self.unit.name, generation, proposed[0], proposed[1]
+            )
+
+        with item.lock:
+            generation = self._commit_check(
+                ctx, Effect.ENERGIZE, {}, None, authorize=authorize
+            )
+            item.state = _ItemState.COMMITTING
+        op_id = self._write_intent(
+            item, generation, Effect.ENERGIZE, proposed[1].keys(), {}, record
+        )
+        refusal: BaseException | None = None
+        try:
+            reason = recheck()
+            if reason is not None:
+                if not isinstance(reason, str):
+                    raise TypeError(
+                        f"a raise's recheck returns a reason or None, not {reason!r}"
+                    )
+                raise Refused(reason)
+        except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
+            refusal = e
+            self._uncommit(item)
+        else:
+            with item.lock:
+                try:
+                    self._raise_checked_again(ctx, authorize)
+                    now = _policies_json(before), _policies_json(after)
+                    if _typed(now) != _typed((record["before"], record["after"])):
+                        raise Refused(
+                            "the raise's proposal changed after its intent was"
+                            f" written; {NOT_APPLIED}"
+                        )
+                    self._commit_point(ctx, op_id, generation, NOT_APPLIED)
+                except BaseException as e:  # noqa: BLE001 - journaled, then raised
+                    refusal = e
+                    if item.state is _ItemState.COMMITTING:
+                        item.state = _ItemState.RUNNING
+        if refusal is not None:
+            self._refused_after_intent(ctx, op_id, refusal, RAISE_NOT_APPLIED)
+        return op_id
+
+    def _raise_checked_again(
+        self, ctx: SequenceContext, authorize: Callable[[int], None]
+    ) -> None:
+        """A raise's second check, with the item's lock held: every check again,
+        ``authorize_limits`` included. Its queries may have been sent, so its
+        refusals say the raise was never applied."""
+        self._commit_check(
+            ctx,
+            Effect.ENERGIZE,
+            {},
+            None,
+            written=True,
+            authorize=authorize,
+            nothing=NOT_APPLIED,
+        )
+
+    def _commit_point(
+        self, ctx: SequenceContext, op_id: str, generation: int, nothing: str
+    ) -> None:
+        """With the item's lock held, its second check passed: the last checks and
+        the transition to COMMITTED, as one step under the worker's lock, with no
+        I/O. The App's ``begin_safe`` moves every unit's epoch, and its
+        ``_freeze`` publishes, under that lock (``commit_barrier``), so a bench_safe begun,
+        a drain, or a freeze published before this step refuses the item, and one
+        after it finds the item committed; so do a new connection and the deadline
+        passing during the second check (Sol's review of Task 8)."""
+        item = ctx._item
+        with self._lock:
+            self._at_commit_point(ctx, generation, nothing)
+            item.state = _ItemState.COMMITTED
+            item.op_id = op_id
+            ctx.op_id = op_id
+            self.state.off_verified = False
+
+    def _at_commit_point(
+        self, ctx: SequenceContext, generation: int, nothing: str
+    ) -> None:
+        """``_commit_point``'s checks, with the worker's lock held."""
+        if ctx._item.safe_epoch < self.state.safe_epoch:
+            raise Refused("bench_safe ran after this call was made")
+        if self.draining:
+            raise Refused(RESTARTING)
+        if self.state.generation != generation:
+            raise Refused(
+                f"{self.unit.name}'s connection was replaced during this call;"
+                f" {nothing}"
+            )
+        if self._bench_frozen():
+            raise Refused(BENCH_FILE_FROZEN)
+        if ctx.remaining_s() <= 0:
+            raise DeadlineExceeded(f"the deadline passed before the commit; {nothing}")
+
+    @contextmanager
+    def commit_barrier(self) -> Iterator[None]:
+        """Hold off this unit's commit points (``_commit_point``) while the App
+        publishes a freeze or begins a bench_safe, so a commit either saw it or
+        finished before it. Brief and in memory, as ``begin_safe`` is."""
+        with self._lock:
+            yield
+
+    def _write_intent(
+        self,
+        item: _Item,
+        generation: int,
+        effect: Effect,
+        channels: Iterable[str],
+        values: Mapping[str, ChannelLimit],
+        detail: dict,
+    ) -> str:
+        """Journal and sync a committing item's intent; return its op ID. A failure,
+        sorting the channels and formatting the values included, puts the item back
+        to running (``_uncommit``), and one the journal reports is a refusal."""
+        authority = item.authority
         op_id: str | None = None
         try:
             # Inside the guarded step, so a failure here can't strand the item as
@@ -3796,12 +4169,13 @@ class InstrumentWorker:
                 effect=effect,
                 route=authority.route,
                 grant_id=authority.grant_id,
-                channels=sorted(values),
+                channels=sorted(channels),
                 values={
                     channel: {"volts": value.volts, "amps": value.amps}
                     for channel, value in values.items()
                 },
                 detail=detail,
+                tool=item.label,
             )
         except JournalError as e:
             self._uncommit(item)
@@ -3814,25 +4188,18 @@ class InstrumentWorker:
         except BaseException:
             self._uncommit(item)
             raise
-        refusal: BaseException | None = None
-        with item.lock:
-            try:
-                self._commit_check(ctx, effect, values, timer_s, written=True)
-            except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
-                refusal = e
-                if item.state is _ItemState.COMMITTING:
-                    item.state = _ItemState.RUNNING
-            else:
-                item.state = _ItemState.COMMITTED
-                item.op_id = op_id
-                ctx.op_id = op_id
-                self.state.off_verified = False
-        if refusal is not None:
-            why = refusal.reason if isinstance(refusal, Refused) else str(refusal)
-            self._journal_failed(op_id, f"{AFTER_INTENT}: {why or _describe(refusal)}")
-            ctx._refused_op_id = op_id
-            raise refusal
         return op_id
+
+    def _refused_after_intent(
+        self, ctx: SequenceContext, op_id: str, refusal: BaseException, start: str
+    ) -> None:
+        """Journal an intent a later check refused as failed, its reason after
+        ``start`` (what was or wasn't sent), name it in the refusal's audit event,
+        and raise the refusal."""
+        why = refusal.reason if isinstance(refusal, Refused) else str(refusal)
+        self._journal_failed(op_id, f"{start}: {why or _describe(refusal)}")
+        ctx._refused_op_id = op_id
+        raise refusal
 
     def _commit_check(
         self,
@@ -3842,14 +4209,20 @@ class InstrumentWorker:
         timer_s: float | str | None,
         *,
         written: bool = False,
+        authorize: Callable[[int], None] | None = None,
+        nothing: str | None = None,
     ) -> int:
         """With the item's lock held: raise unless the commit may go on (Cancelled
         if the caller has gone, DeadlineExceeded, otherwise Refused), and return the
         connection generation ``authorize`` was given. Before the intent is
-        ``written`` the item is running; after it, committing."""
+        ``written`` the item is running; after it, committing. ``authorize``, given
+        the generation, replaces the App's ``authorize`` (a raise's
+        ``authorize_limits``), after the same checks. ``nothing`` replaces what its
+        refusals say wasn't done."""
         item = ctx._item
         authority = item.authority
-        nothing = "nothing was sent" if written else "nothing was journaled or sent"
+        if nothing is None:
+            nothing = NOTHING_SENT if written else "nothing was journaled or sent"
         if item.state is _ItemState.CANCELLED:
             raise Cancelled()
         if item.state is not (_ItemState.COMMITTING if written else _ItemState.RUNNING):
@@ -3867,6 +4240,8 @@ class InstrumentWorker:
             )
         if not item.writes:
             raise Refused("this call was submitted as read-only, so it can't energize")
+        if self._bench_frozen():
+            raise Refused(BENCH_FILE_FROZEN)
         with self._lock:
             unit_epoch = self.state.safe_epoch
             draining = self.draining
@@ -3890,14 +4265,17 @@ class InstrumentWorker:
         if ctx.remaining_s() <= 0:
             raise DeadlineExceeded(f"the deadline passed before the commit; {nothing}")
         try:
-            self._authorize(
-                authority,
-                self.unit.name,
-                generation,
-                effect,
-                values,
-                timer_s=timer_s,
-            )
+            if authorize is None:
+                self._authorize(
+                    authority,
+                    self.unit.name,
+                    generation,
+                    effect,
+                    values,
+                    timer_s=timer_s,
+                )
+            else:
+                authorize(generation)
         except Refused:
             raise
         except Exception as e:  # unexpected: still a refusal, with its traceback
@@ -4071,6 +4449,18 @@ class InstrumentWorker:
                 result.notes[:0] = pending
             else:
                 notes = [*pending, *notes]
+        if (
+            error is not None
+            and item.writes
+            and item.priority is Priority.SAFE
+            and not item.allow_unhealthy
+            and not any(
+                "bench_safe" in text
+                for text in [str(error), *notes, *getattr(error, "__notes__", ())]
+            )
+        ):
+            # A unit's turn-off that failed: bench_safe still turns it off.
+            notes = [*notes, f"{TURN_OFF_FALLBACK} (it goes past this failure)"]
         if notes:
             if cancelled:
                 log.info(
@@ -4161,8 +4551,9 @@ class InstrumentWorker:
                 item.authority.route == "safe" and item.state is not _ItemState.FINISHED
             )
             if not turning_off and item.state is not _ItemState.COMMITTED:
-                # It never committed, and its commit refuses now: one writing its
-                # intent (COMMITTING) checks again once the intent is written (F4).
+                # It never committed, and its commit refuses now: one COMMITTING
+                # (writing its intent, or a raise in its recheck) checks again
+                # before it commits (F4).
                 if item.state is _ItemState.COMMITTING:
                     # Backlog 2's M1: the service log says why the next start may
                     # list that intent as unfinished. What the call wrote before
@@ -4171,13 +4562,14 @@ class InstrumentWorker:
                     # the intent write resumes (R38 puts output_on's enables back);
                     # only the write its intent gates certainly didn't.
                     log.warning(
-                        "%s: %s was writing its intent when the drain ended; the"
-                        " write its intent gates (such as the master's OUTPUT ON)"
-                        " was never sent, and its commit refuses; what it wrote"
-                        " before its commit (such as output_on's caps, timers and"
-                        " enables) may already have been sent, and its clean-up may"
-                        " undo some of it; if the process ends first, the next start"
-                        " lists the intent as unfinished",
+                        "%s: %s was writing its intent, or rechecking after it, when"
+                        " the drain ended; the write its intent gates (such as the"
+                        " master's OUTPUT ON) was never sent, nor was a raise's bench"
+                        " file written, and its commit refuses; what it wrote before"
+                        " its commit (such as output_on's caps, timers and enables)"
+                        " may already have been sent, and its clean-up may undo some"
+                        " of it; if the process ends first, the next start lists the"
+                        " intent as unfinished",
                         self.unit.name,
                         item.label,
                     )
@@ -4254,6 +4646,39 @@ class InstrumentWorker:
                 return False
             self._sleep(min(STOP_POLL_S, left))
         return True
+
+
+def _no_limits_raise(*args: object) -> None:
+    """A worker given no ``authorize_limits`` refuses every raise."""
+    raise Refused("this worker has no check for raising limits, so it refuses one")
+
+
+def _policies_json(policies: Mapping[str, ChannelPolicy]) -> dict[str, dict]:
+    """Each channel's policy as a JSON table, for the intent's detail."""
+    return {channel: dict(policy) for channel, policy in sorted(policies.items())}
+
+
+def _typed(value: object) -> object:
+    """``value`` with each scalar paired with its type, so that comparing two tells
+    True from 1 (Sol's re-review of Task 8)."""
+    if isinstance(value, Mapping):
+        return {key: _typed(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return type(value), [_typed(item) for item in value]
+    return type(value), value
+
+
+def _policies_copy(
+    policies: Mapping[str, ChannelPolicy],
+) -> Mapping[str, ChannelPolicy]:
+    """A read-only copy of each channel's policy: a raise's one copy of its
+    proposal."""
+    return MappingProxyType(
+        {
+            channel: MappingProxyType(dict(policy))
+            for channel, policy in sorted(policies.items())
+        }
+    )
 
 
 def _attach(error: BaseException, fault: TransportFault) -> None:

@@ -83,7 +83,7 @@ _AUDIT_RECORDS = {
         "errors": (list,),
     },
     **dict.fromkeys(
-        ("cancelled", "refused", "safe", "notice", "taken_back", "reclaimed"),
+        ("cancelled", "refused", "safe", "notice", "taken_back", "reclaimed", "limits"),
         _EVENT_FIELDS,
     ),
     "busy": {
@@ -228,8 +228,10 @@ class Journal:
         channels: list[str],
         values: dict[str, dict[str, float]],
         detail: dict,
+        tool: str | None = None,
     ) -> None:
-        """Record, durably, what's about to be done; any failure raises JournalError."""
+        """Record, durably, what's about to be done; any failure raises JournalError.
+        ``tool`` is the tool that asked, for bench_status's last approval of each."""
 
         def record() -> dict:
             return {
@@ -238,6 +240,7 @@ class Journal:
                 "wall_time": time.time(),
                 "session_id": _session_id(session),
                 "label": label,
+                "tool": tool,
                 "unit": unit,
                 "generation": generation,
                 "effect": effect.name,
@@ -343,7 +346,13 @@ class Journal:
     def event(
         self,
         kind: Literal[
-            "cancelled", "refused", "safe", "notice", "taken_back", "reclaimed"
+            "cancelled",
+            "refused",
+            "safe",
+            "notice",
+            "taken_back",
+            "reclaimed",
+            "limits",
         ],
         unit: str | None,
         detail: dict,

@@ -153,13 +153,14 @@ async def preview_and_turn_on(client: Client) -> dict:
     }
 
 
-async def restart(old, daemon, state_dir, sim_dir, socket_path):
+async def restart(old, daemon, state_dir, sim_dir, socket_path, **options):
     """SIGTERM ``old``, which drains and exits 0; then a new daemon on the same
-    state and simulator."""
+    state and simulator, given ``options`` (the ``daemon`` fixture's keywords, such
+    as ``keep_bench=True`` for the same bench file)."""
     old.signal(signal.SIGTERM)
     assert await old.exited() == 0, old.stderr()
     assert "every committed sequence finished" in old.stderr()
-    return await daemon(state_dir, sim_dir, socket_path)
+    return await daemon(state_dir, sim_dir, socket_path, **options)
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -315,7 +316,16 @@ async def test_power_cycle_while_the_daemon_is_down(
 
     sim = sim_state(sim_dir)
     assert "OUTPUT ON" not in sim["received"][received:]  # nothing replayed
-    assert server_energy(sim, since) == []
+    # The power cycle may bring back CH3's setpoint and cap from before the first
+    # connect installed the cap. Then the new connect installs its 0 V cap again,
+    # which lowers the restored setpoint to it (bench 2026-12-15): that drop, from
+    # the setpoint the power cycle restored, is the only server change allowed.
+    restored = cycled["channels"]["CH3"]["volts"]
+    lowered = [] if restored == 0.0 else [("CH3", "volts", restored, 0.0)]
+    assert [
+        (t["channel"], t["field"], t["old"], t["new"])
+        for t in server_energy(sim, since)
+    ] == lowered
     assert sim["master"] is False and sim["remote"] is False
     assert ops(state) == ([intent], {})  # still no outcome
     assert_no_token(tmp_path, {me}, replies)

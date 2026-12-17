@@ -22,7 +22,7 @@ from scope_oracle import ScopeObserved, ScopeOracle, ScopeSequence
 from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.catalog.model import load_catalog
-from beamfind.config import BenchConfig, ChannelLimit, ConfigError
+from beamfind.config import BenchConfig, ConfigError
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import (
     PREAMBLE_FIELDS,
@@ -921,7 +921,7 @@ async def test_no_clear_abort_or_stb_ever_sent(scope_app):
 
 def test_scope_refuses_limits_in_bench_file(tmp_path):
     # A scope has no outputs: a limit, or a combine mode, has nothing to bound.
-    limited = scope_unit(FAMILY, limits={"CH1": ChannelLimit(volts=5.0, amps=0.1)})
+    limited = scope_unit(FAMILY, limits={"CH1": {"volts": 5.0, "amps": 0.1}})
     with pytest.raises(ConfigError, match="limits"):
         FAMILY(limited)
     with pytest.raises(ConfigError, match="limits"):
