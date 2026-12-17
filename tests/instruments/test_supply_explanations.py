@@ -1110,3 +1110,23 @@ async def test_refused_setup_keeps_each_target(bench, layout, monkeypatch):
         assert [n for n in lines if "The target for" in n] == [
             target_text(limits[name], name) for name in sim.channels
         ]
+
+
+@pytest.mark.parametrize("stop", [OFF, "bench_safe"])
+async def test_unresolved_stop_after_master_off(bench, stop):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        assert not (await lower(client, {CH: {"volts": 3}})).is_error
+        assert LIVE in await supply_notices(client)
+        sim.garble_next("MEASURE:VOLTAGE?")
+        data = (await client.call_tool(stop, {})).structured_content
+        if stop == "bench_safe":
+            assert not data["all_off"]
+            data = data["units"]["supply"]
+        assert data["outputs"][CH] == "unknown" and not sim.master
+        assert "OUTPUT? 0" in data["details"][CH]
+        lines = await supply_notices(client)
+        assert [
+            n for n in lines if n.startswith("CH1 is on") or "target for CH1" in n
+        ] == [target_text(3)]

@@ -2236,7 +2236,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 if ctx.unit.generation != self._notice_generation:
                     self._reset_cap_readings(ctx)
                 for name, channel in snap["channels"].items():
-                    self._readings[name].output(channel["live"])
+                    seen = self._readings[name]
+                    seen.output(channel["live"])
+                    # An unread voltage can leave the verdict unknown even
+                    # when the master contradicts a previous live skip.
+                    if channel["live"] == "unknown" and snap["master"] is False:
+                        seen.control(False)
                 self._publish_explanations(ctx)
             except Exception:  # noqa: BLE001 - only notice bookkeeping
                 self._invalidate_notices(ctx)
