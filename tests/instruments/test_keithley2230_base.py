@@ -3153,7 +3153,8 @@ async def test_named_paired_stop_checks_each_voltage(
     report = await rig.call("output_off", {"channels": ["CH3", "CH2"]})
     assert not rig.sim.live()
     assert all(ch.enabled for ch in rig.sim.channels.values())
-    assert report.outputs == expected | dict.fromkeys(PAIR_UNKNOWN, expected["CH1"])
+    pair = "off" if expected["CH1"] == expected["CH2"] == "off" else "unknown"
+    assert report.outputs == expected | dict.fromkeys(PAIR_UNKNOWN, pair)
     assert not rig.state.off_verified
 
 
@@ -3348,11 +3349,8 @@ async def test_widened_stop_advice(make_rig, monkeypatch, fault, bad_mode):
         )
         expected = {**ALL_OFF, "CH3": "unknown"}
     report = await rig.call("output_off", {"channels": ["CH1"]})
-    assert (
-        report.outputs
-        == expected | {"V1+V2": expected["CH1"], "I1+I2": expected["CH2"]}
-        and not rig.state.off_verified
-    )
+    pairs = PAIR_UNKNOWN if fault == "ignored" else dict.fromkeys(PAIR_UNKNOWN, "off")
+    assert report.outputs == expected | pairs and not rig.state.off_verified
     advice = [note for note in report.notes if "bench_safe" in note]
     assert len(advice) == 1, report.notes
     for name, state in expected.items():

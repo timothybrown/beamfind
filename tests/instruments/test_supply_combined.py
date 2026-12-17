@@ -80,6 +80,32 @@ async def test_combined_rows_report_off_only_when_both_members_are(bench):
         assert live["V1+V2"] == live["I1+I2"] == "unknown"
 
 
+async def test_series_is_unknown_when_the_second_voltage_is_unreadable(
+    bench, monkeypatch
+):
+    async with bench() as (app, sim, _path, client):
+        sim.panel_combine("SERIES")
+        reading = sim._reading
+
+        def read(call, quantity, paired_measure=False):
+            if quantity == "volts" and call.args == ("ALL",):
+                return "0,?,0"
+            return reading(call, quantity, paired_measure)
+
+        monkeypatch.setattr(sim, "_reading", read)
+        stopped = await client.call_tool("bench_safe", {})
+        assert not stopped.is_error, text(stopped)
+        report = stopped.structured_content
+        outputs = report["units"]["supply"]["outputs"]
+        assert outputs["CH1"] == "off" and outputs["CH2"] == "unknown"
+        assert outputs["V1+V2"] == "unknown" and not report["all_off"]
+        snapshot = app.workers["supply"].state.snapshot
+        assert snapshot["master"] is False
+        assert snapshot["channels"]["V1+V2"]["live"] == "unknown"
+        status = await client.call_tool("bench_status", {})
+        assert status.structured_content["units"][0]["outputs"] == outputs
+
+
 async def test_lower_and_raise_take_a_combined_row(bench, tmp_path):
     body = raises.body("2230").replace(
         '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 45, amps = 1 }'

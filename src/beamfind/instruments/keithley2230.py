@@ -2333,13 +2333,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._read_channels(ctx, snap, master)
 
     def _combined_states(self, snap: dict) -> Iterator[tuple[Combination, OutputState]]:
-        """Only the active output has a carrier reading. For any other pair,
-        both members must independently establish off."""
+        """The active carrier can prove on. Only all members can prove off."""
         active = combination_for(self.layout, snap["combine"])
         channels = snap["channels"]
         for pair in self.layout.combinations:
-            if pair == active:
-                state = channels[pair.carrier]["live"]
+            if pair == active and channels[pair.carrier]["live"] == "on":
+                state = "on"
             elif all(channels[name]["live"] == "off" for name in pair.members):
                 state = "off"
             else:
