@@ -360,6 +360,28 @@ async def test_idle_preserves_a_failed_voltage_check_on_a_member(panel):
     assert sim.received[mark:] == ["SYSTEM:ERROR?"]  # worker error collection only
 
 
+async def test_idle_keeps_ch2_unverified_after_a_panel_uncombine(panel, monkeypatch):
+    app, client, sim = panel
+    sim.panel_combine("SERIES")
+    reading = sim._reading
+
+    def read(call, quantity, paired_measure=False):
+        if sim.combine == "SERIES" and quantity == "volts" and call.args == ("ALL",):
+            return ",".join("?" if name == "CH2" else "0" for name in sim.channels)
+        return reading(call, quantity, paired_measure)
+
+    monkeypatch.setattr(sim, "_reading", read)
+    result = await ok(client, "bench_safe")
+    outputs = result["units"]["supply"]["outputs"]
+    assert outputs["CH2"] == outputs["V1+V2"] == "unknown"
+    sim.panel_combine("NONE")
+    answer = await daemon.idle_answer(app, drain=True)
+    assert not answer["idle"] and not app.draining
+    assert "supply: CH2 unknown" in answer["reasons"]
+    await ok(client, "supply_status")
+    assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+
+
 @pytest.mark.parametrize("fault", ["unreadable", "failed"])
 async def test_idle_cannot_reuse_off_after_a_failed_read(panel, fault):
     app, _, sim = panel

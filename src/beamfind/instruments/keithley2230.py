@@ -3263,6 +3263,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         selection stops the caller (ToolError). A reading that fails is None, so
         its verdict or cap is unknown, never off."""
         readings = {}
+        self._unverified_voltage.update(channels)
         with self._read_selected(ctx, channels, verify_off=True) as snap:
             self._refresh_other_outputs(ctx, channels, snap)
             for name in channels:
@@ -3271,8 +3272,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 verdict, why = off_verdict(
                     snap["master"], channel["enabled"], channel["channel_output"], volts
                 )
-                channel["volts"] = volts
                 channel["live"] = verdict
+                self._record_voltage(name, channel, volts)
                 self._readings[name].output(verdict)
                 self._publish_explanations(ctx, name)
                 readings[name] = {
@@ -3593,6 +3594,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         read cannot resolve an earlier failed voltage verification. Leave that
         verdict standing until a separate call replaces it."""
         if ctx.remote_hold() != "free" or ctx.turn_off_waiting:
+            return None
+        # A paired CH2 had no independent state bits to inspect, even if
+        # the panel has since returned it to independent operation.
+        if self._unverified_voltage:
             return None
         previous = ctx.unit.snapshot or {}
         for name, channel in previous.get("channels", {}).items():
@@ -4176,6 +4181,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         gets no reply in those modes (R37, bench 2026-12-11 16:23:51Z). If the
         mode is unreadable, require master off for either member of a possible pair.
         A failed selection does not stop the other checks (ruling R36(d))."""
+        self._unverified_voltage.update(self.layout.channels)
         snap["master"] = master = _bit(ctx.query("output.state"))
         combined_volts = None
         mode_unreadable = self._may_be_paired() and self._combine not in PAIRED_MODES
@@ -4198,20 +4204,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
             else:
                 channel["enabled"] = _bit(ctx.query("output.enable"))
                 channel["channel_output"] = _bit(ctx.query("channel.output"))
-            channel["volts"] = (
+            volts = (
                 combined_volts[index]
                 if combined_volts is not None
                 else _number(ctx.query("measure.voltage", {"channel": name}))
             )
-            if combined_volts is None or name != "CH2":
-                channel["amps"] = _number(
-                    ctx.query("measure.current", {"channel": name})
-                )
             verdict, reason = off_verdict(
                 master,
                 channel["enabled"],
                 channel["channel_output"],
-                channel["volts"],
+                volts,
             )
             if failed is not None:
                 if verdict == "off" and master is False:
@@ -4231,8 +4233,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 verdict = "unknown"
                 reason = "the combine mode is unreadable and the master didn't read off"
             channel["live"] = outputs[name] = verdict
+            self._record_voltage(name, channel, volts)
             if verdict != "on":
                 self._forget_live([name])
+            if combined_volts is None or name != "CH2":
+                channel["amps"] = _number(
+                    ctx.query("measure.current", {"channel": name})
+                )
             details[name] = (
                 f"{verdict}, {reason}: OUTPUT? {_shown_bit(master)}, OUTPUT:ENABLE?"
                 f" {_shown_bit(channel['enabled'])}, CHANNEL:OUTPUT?"
