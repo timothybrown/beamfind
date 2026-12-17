@@ -9,12 +9,15 @@ import shutil
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
 import pytest
+import xdist
+from xdist.scheduler import LoadGroupScheduling
 
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import Identity, ModelRow, ToolError, untested_notice
@@ -68,6 +71,59 @@ def pytest_runtest_call(item):
     return result
 
 
+@pytest.hookimpl(optionalhook=True, tryfirst=True)
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
+    # Plugins passed to pytest.main stay in the calling process. The mutation
+    # check needs its plugin to see the actual exceptions in that process.
+    if config.invocation_params.plugins:
+        return 0
+    # The xdist controller caches no test count, so stepwise can skip new
+    # failures before the old stopping point when the selection grows.
+    if config.getoption("stepwise", False) or config.getoption("stepwise_skip", False):
+        return 0
+    if "PYTEST_XDIST_AUTO_NUM_WORKERS" in os.environ:
+        return None  # Let xdist handle an explicit override.
+    # Four full-length safety machines, with room for other suites in Docker.
+    return min(4, os.process_cpu_count() or 1)
+
+
+class _RepeatedItemsScheduling(LoadGroupScheduling):
+    def add_node_collection(self, node, collection, group_names=None):
+        # loadgroup keys its queue by node ID. Distinguish repeated entries
+        # inside the scheduler only. Workers run by index and report the
+        # original IDs, including every occurrence of --keep-duplicates.
+        if len(set(collection)) != len(collection):
+            collection = [f"{i}:{nodeid}" for i, nodeid in enumerate(collection)]
+        super().add_node_collection(node, collection, group_names)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_make_scheduler(config, log):
+    if config.getoption("dist") == "loadgroup":
+        return _RepeatedItemsScheduling(config, log)
+    return None
+
+
+def pytest_collection_modifyitems(
+    session: pytest.Session, items: list[pytest.Item]
+) -> None:
+    def machine_examples(item: pytest.Item) -> int:
+        if item.name == "runTest" and item.path.name == "test_safety_property.py":
+            return item.cls.settings.max_examples
+        return 0
+
+    # With loadgroup each worker gets one test before any gets a second.
+    # Start the four full runs first so only the short one has to wait.
+    if xdist.is_xdist_worker(session):
+        items.sort(key=machine_examples, reverse=True)
+        counts = Counter(item.nodeid for item in items)
+        for item in items:
+            if counts[item.nodeid] > 1 and machine_examples(item):
+                # Copies of the same machine read and rewrite the same saved
+                # Hypothesis examples. Keep its repetitions on one worker.
+                item.add_marker(pytest.mark.xdist_group(item.nodeid))
+
+
 @pytest.fixture(scope="session")
 def anyio_backend():
     return "asyncio"
@@ -81,6 +137,8 @@ def short_socket_path() -> Iterator[Path]:
     /tmp)."""
     directory = Path(tempfile.mkdtemp(prefix="tg-", dir="/tmp"))
     try:
+        # The CLI's XDG_RUNTIME_DIR case binds the longest derived path.
+        assert len(os.fsencode(directory / "beamfind" / "mcp.sock")) < 104
         yield directory / "mcp.sock"
     finally:
         shutil.rmtree(directory, ignore_errors=True)

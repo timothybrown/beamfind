@@ -1270,11 +1270,14 @@ class Sim2230(SimDevice):
             else:  # ignored: no effect, no error; the other controls wait
                 self._give_back(_Controls(None, taken.garble, taken.error))
             self._save()
+            if self.kill_after is not None and parsed.matches(self.kill_after):
+                # Crash holding the lock so no readback can change the saved state.
+                os.kill(os.getpid(), signal.SIGKILL)
+                # On macOS kill can return before the process dies.
+                while True:
+                    signal.pause()
             if self.stall_after is not None and parsed.matches(self.stall_after):
                 self._stall_next = True
-            kill = self.kill_after is not None and parsed.matches(self.kill_after)
-        if kill:
-            os.kill(os.getpid(), signal.SIGKILL)
 
     def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
         with self._lock:

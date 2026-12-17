@@ -17,6 +17,32 @@ uv run ruff format --check
 
 Those five are the checks for any change. Use uv for everything: dependencies are locked in `uv.lock`. The whole suite takes several minutes. No test touches real hardware.
 
+Pytest uses pytest-xdist with up to four workers by default, one for each
+full-length safety machine. Set `PYTEST_XDIST_AUTO_NUM_WORKERS` to choose
+fewer or more workers. An explicit count such as `-n 2` overrides the variable.
+Use `-n 0` for a serial run or to avoid starting workers for a small selection.
+Stepwise needs `-n 0` to detect selection changes. The default uses it for `--sw` and `--sw-skip`.
+Under workers, `-x` may report multiple failures. Use `-n 0` to stop at the first failure.
+
+```sh
+uv run pytest -n 0
+uv run pytest -n 0 tests/catalog/test_index.py
+uv run pytest -n 0 tests/test_cli.py::test_socket_resolution
+```
+
+Use `-n 0` for live output with `-s` or to populate the node ID cache for
+`--nf` (new tests first). Workers do neither. To disable the plugin itself,
+remove its options too with `uv run pytest -p no:xdist -o addopts=--basetemp=.pytest-tmp`.
+
+Workers get separate directories under `.pytest-tmp`. Run one pytest session at
+a time per checkout because each session clears the base directory. Keep the
+Hypothesis database across runs. Each safety machine has its own example files
+and can replay them on any worker.
+
+The mutation check passes a plugin to `pytest.main` to inspect exceptions in
+the same process. The automatic worker count is zero for those calls. Leave
+explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
+
 Other tools:
 - `uv run python tools/coverage.py catalogs/keithley2230.json` prints the catalog's coverage matrix: what each command form can do.
 - `uv run python tools/build_index.py <manual.pdf> <out.index.json>` regenerates a command index (header, group and page) from your own copy of the programmer manual. It needs `pdftotext` from poppler (`poppler-utils` on Debian, Ubuntu and Fedora; `poppler` on Arch and Homebrew).
