@@ -1122,9 +1122,13 @@ class _CapReadings:
 
     volts: float | None = None
     amps: float | None = None
+    # Partial reads can leave the two setpoints from different modes.
+    volts_mode: str | None = None
+    amps_mode: str | None = None
     # A direct current reply on re-entry after a takeover. The selection
     # could have moved again between the last check and the query.
     possible_amps: float | None = None
+    possible_amps_mode: str | None = None
     live: OutputState = "unknown"
     last_on: bool = False
     cap: float | None = None
@@ -1498,14 +1502,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
         elif entry == "source.voltage":
             if (value := _number(reply)) is not None:
                 seen.volts = value
+                seen.volts_mode = self._combine
         elif entry == "source.current":
             if (value := _number(reply)) is not None:
                 if self._local_sign is ctx:
                     # The query gives no channel name. Neither attribute this
                     # number nor let it retire a previously known warning.
                     seen.possible_amps = value
+                    seen.possible_amps_mode = self._combine
                 else:
                     seen.amps = value
+                    seen.amps_mode = self._combine
                     seen.possible_amps = None
         elif entry == "output.enable":
             seen.control(_bit(reply))
@@ -2286,6 +2293,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 or (name, "volts") in self._setting_readbacks
             ):
                 seen.volts = channel["volts_set"]
+                seen.volts_mode = self._combine
             self._setting_readbacks.discard((name, "volts"))
             channel["amps_set"] = _number(ctx.query("source.current"))
             if (
@@ -2293,6 +2301,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 or (name, "amps") in self._setting_readbacks
             ):
                 seen.amps = channel["amps_set"]
+                seen.amps_mode = self._combine
                 seen.possible_amps = None
             self._setting_readbacks.discard((name, "amps"))
         channel["enabled"] = _bit(ctx.query("output.enable"))
@@ -2550,25 +2559,22 @@ class Keithley2230(SupplyLimitsTools, Driver):
         seen = self._readings[name]
         # Advice follows the running limits shown by status. A frozen
         # service can have a different stored policy for cap targets.
-        # A paired carrier's setpoints are its combined output's, judged by that
-        # output's row (Task 3 review, Important 4).
-        judged = output_for(self.layout, name, self._combine)
-        pair = combination_named(self.layout, judged)
-        shown = name if pair is None else pair.label
-        policy = self.policy(judged)
-        limit = self.resolve(judged, policy)
         unit = self.unit.name
         lines = {}
         for quantity, symbol in _QUANTITIES:
             key = f"above-limit:{name}:{quantity}"
             value = getattr(seen, quantity)
+            mode = getattr(seen, f"{quantity}_mode")
+            judged = output_for(self.layout, name, mode)
+            policy = self.policy(judged)
+            limit = self.resolve(judged, policy)
             most = getattr(limit, quantity)
             if value is None or value <= most:
                 self._neutral_advice.pop(key, None)
                 continue
             bound = "rating" if policy[quantity] == NONE else "limit"
             said = (
-                f"{shown}'s setpoint, {value:g} {symbol}, is above its {bound},"
+                f"{self._shown(judged)}'s setpoint, {value:g} {symbol}, is above its {bound},"
                 f" {most:g} {symbol}"
             )
             advice = f": its output state is unknown; check {unit}_status"
@@ -2590,15 +2596,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
         possible = seen.possible_amps
         key = f"above-limit:{name}:possible-amps"
-        if possible is not None and possible != seen.amps and possible > limit.amps:
-            bound = "rating" if policy["amps"] == NONE else "limit"
-            lines[key] = self._neutral_advice[key] = (
-                f"CURRENT? read {possible:g} A after a panel takeover. If {name} was"
-                f" still selected, this exceeds its {bound} of {limit.amps:g} A."
-                f" Check {unit}_status for the channel and output state"
-            )
-        else:
-            self._neutral_advice.pop(key, None)
+        self._neutral_advice.pop(key, None)
+        if possible is not None:
+            judged = output_for(self.layout, name, seen.possible_amps_mode)
+            policy = self.policy(judged)
+            limit = self.resolve(judged, policy)
+            if possible > limit.amps and (
+                possible != seen.amps or seen.possible_amps_mode != seen.amps_mode
+            ):
+                bound = "rating" if policy["amps"] == NONE else "limit"
+                lines[key] = self._neutral_advice[key] = (
+                    f"CURRENT? read {possible:g} A after a panel takeover. If"
+                    f" {self._shown(judged)} was still selected, this exceeds its"
+                    f" {bound} of {limit.amps:g} A."
+                    f" Check {unit}_status for the channel and output state"
+                )
 
         cap, active = seen.cap, seen.active
         if active and cap == seen.installed:
@@ -3001,6 +3013,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _cap_value(self, ctx: SequenceContext, name: str, cap: float | None) -> None:
         """A contradictory value counts even while the state reply is pending."""
         seen = self._readings[name]
+        if name in COMBINED_CHANNELS and self._combine != "NONE":
+            cap = None
         if cap is not None and cap == seen.cap:
             return
         seen.reading(cap, None, self._cap_notice_bound(ctx, name))
@@ -3013,14 +3027,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
         cap, active = channel["vlimit"], channel["vlimit_on"]
         seen = self._readings[name]
         bound = self._cap_notice_bound(ctx, name)
-        seen.reading(cap, active, bound)
-        if self._combine in PAIRED_MODES and name in COMBINED_CHANNELS:
+        if name in COMBINED_CHANNELS and self._combine != "NONE":
             # A paired carrier's cap is the combined output's (in series the
             # members' sum), never the member cap Beamfind installs: kept apart
             # from its confirmation until the mode reads NONE (Task 3 review).
+            seen.reading(None, None, bound)
             self._cap_target(ctx, name)
             self._publish_explanations(ctx, name)
             return
+        seen.reading(cap, active, bound)
         if cap is not None and active is not None:
             seen.pairs += 1
             if bound is not None and _cap_installed(cap, active, bound):
@@ -3054,7 +3069,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         snap = _blank(self.layout.channels)
         try:
             snap["master"] = master = _bit(ctx.query("output.state"))
-            snap["combine"] = _combine_mode(ctx.query("instrument.combine"))
+            snap["combine"] = self.read_mode(ctx)
             snap["posetup"] = _word(ctx.query("system.posetup"))
             selected = ctx.query("instrument.select").strip()
             if selected in self.layout.channels:
@@ -3191,6 +3206,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         after = _number(ctx.query("source.voltage"))
         channel["volts_set"] = after
         self._readings[name].volts = after
+        self._readings[name].volts_mode = self._combine
         self._publish_explanations(ctx, name)
         if before is None:
             return None
@@ -6449,6 +6465,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if ctx.bench_frozen
             else {name for name in self.layout.channels if self._managed(name)}
         )
+        if snap["combine"] != "NONE":
+            managed.difference_update(COMBINED_CHANNELS)
         channels = {}
         # The active combined output, read through its carrier (design §5), with
         # its own row's limits; never off on the carrier alone.

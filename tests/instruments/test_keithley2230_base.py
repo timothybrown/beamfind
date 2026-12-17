@@ -3740,6 +3740,35 @@ async def test_turning_off_where_ch2_cannot_be_selected(make_rig, mode):
         assert rig.busy() == []
 
 
+async def test_local_series_read_cannot_confirm_a_member_cap(make_rig, unit_config):
+    unit = unit_config()
+    unit.limits["V1+V2"] = {"volts": 45, "amps": 1.5}
+    rig = make_rig(unit=unit)
+    rig.worker.mark_taken_back(rig.clock.wall())
+    rig.sim.panel_combine("SERIES")
+    rig.sim.panel_select("CH1")
+    rig.sim.panel_set("CH1", amps=1.2)
+    rig.sim.panel_set_vlimit("CH1", 4, True)
+    # Inspect local setup before startup's remote snapshot supersedes it.
+    release = rig.hold_next("SYSTEM:REMOTE")
+    rig.worker.initialize()
+    await wait_until(lambda: rig.sim.received[-1:] == ["SYSTEM:REMOTE"])
+    assert rig.state.snapshot["combine"] == "SERIES"
+    assert any("The target for CH1 is 12 V" in n for n in rig.state.notices)
+    assert not any("CH1's setpoint" in n or "CH1 cap 4" in n for n in rig.state.notices)
+    release.set()
+    await rig.settle()
+
+    status = await rig.call("status")
+    for name in ("CH1", "V1+V2"):
+        assert status.channels[name].cap == "found, not managed by Beamfind"
+    rig.sim.panel_combine("NONE")
+    rig.sim.panel_set_vlimit("CH1", 4, True)
+    status = await rig.call("status")
+    assert status.channels["CH1"].cap == "managed"
+    assert not any("The target for CH1" in n for n in status.notices)
+
+
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
 async def test_paired_status_uses_all_voltage_and_omits_ch2_current(make_rig, mode):
     rig = make_rig()
