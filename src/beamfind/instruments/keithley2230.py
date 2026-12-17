@@ -1910,21 +1910,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
             raise self._combined_refusal(
                 ctx, found, "only turning outputs off and leaving the mode are allowed"
             )
-        pair = combination_for(self.layout, self._combine)
-        if (
-            not turning_off
-            and self._leaving_mode is not ctx
-            and pair is not None
-            and self.layout.toggle_via in COMBINED_CHANNELS
-        ):
-            # The selection move above was skipped (a 2220), so nothing proved
-            # that settings take effect: the combined output can't be written.
-            raise self._combined_refusal(
-                ctx,
-                found,
-                f"{pair.carrier} carries {pair.output} in {pair.mode.lower()} and"
-                " cannot be set independently",
-            )
         self._framing = ctx
         return found
 

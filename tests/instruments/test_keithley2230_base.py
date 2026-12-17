@@ -201,13 +201,13 @@ class Rig:
         """Return once everything queued before now has run."""
         await self.run(lambda ctx: None, writes=False, priority=Priority.JOB)
 
-    async def call(self, tool: str, arguments: dict | None = None):
+    async def call(self, tool: str, arguments: dict | None = None, *, authority=READER):
         spec = self.specs[f"supply_{tool}"]
         args = spec.input_model.model_validate(arguments or {})
         call = CallContext(
             session=None,
             app=self.app,
-            authority=READER,
+            authority=authority,
             report_progress=_no_progress,
         )
         return await spec.handler(call, args)
@@ -1997,16 +1997,16 @@ async def test_texts_name_the_identified_model(make_rig, unit_config, short):
     await rig.initialize()
     rig.sim.panel_combine("SERIES")
     with pytest.raises(ToolError) as refused:
-        await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
+        await rig.call("setup_save", {"slot": 1})
     status = await rig.call("status")
     texts = [refused.value.what, refused.value.next_step, *status.notes]
     assert [
         next(line for line in texts if marker in line)
-        for marker in ("V1+V2", "independent outputs", "move was")
+        for marker in ("supply_setup_save", "independent outputs", "move was")
     ] == [
         (
             f"INSTRUMENT:COMBINE? on the {short} read 'Series', not NONE (independent):"
-            " CH1 carries V1+V2 in series and cannot be set independently"
+            " supply_setup_save cannot save a combined setup"
         ),
         (
             f'use supply_configure(combine="off") to return the {short} to independent outputs;'
@@ -2039,38 +2039,36 @@ def framing(rig, *, turning_off: bool):
 
 
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
-async def test_a_combined_2220_refuses_a_write_naming_the_mode(
-    make_rig, unit_config, mode
-):
-    # Design §8: in series or parallel a 2220 has only CH1 to select (a selection of
-    # CH2 is ignored with no error, as on the bench's 2230), so its move through CH2
-    # could prove nothing. The combined mode, read inside the remote proof, refuses
-    # a write once the panel's selection has been read, before any selection: no
-    # failed selection, and so no sign of local mode.
-    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+async def test_a_combined_2220_turns_on_through_ch1(make_rig, unit_config, mode):
+    pair = "V1+V2" if mode == "SERIES" else "I1+I2"
+    unit = unit_2220(unit_config)
+    unit.limits[pair] = {"volts": 12, "amps": 1}
+    rig = make_rig(unit=unit, model="2220-30-1")
     await rig.initialize()
-    rig.sim.panel_combine(mode)
+    settings = {pair: {"volts": 2.0, "amps": 0.1}}
+    await rig.call("configure", {"combine": mode.lower(), "channels": settings})
     mark = len(rig.sim.received)
-    with pytest.raises(ToolError) as refused:
-        await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
-    assert refused.value.what == (
-        f"INSTRUMENT:COMBINE? on the 2220 read {mode.title()!r}, not NONE (independent):"
-        f" CH1 carries {'V1+V2' if mode == 'SERIES' else 'I1+I2'} in {mode.lower()}"
-        " and cannot be set independently"
+    result = await rig.call(
+        "output_on",
+        {"channels": [pair], "expect": settings, "timer_s": 600},
+        authority=Authority(TOKEN, "session A", "prompt"),
     )
-    assert "didn't take the channel selection" not in str(refused.value)
-    assert "bench_safe" in str(refused.value)
+    assert skipped_move(mode) in result.notes
+    assert result.live[pair] == "on" and rig.sim.master
+    assert rig.journal.operations()[-1]["values"] == settings
     sent = rig.sent_since(mark)
     proof = sent.index("*CLS")
-    assert sent[proof + 1 : sent.index("SYSTEM:LOCAL") + 1] == [
-        "SYSTEM:ERROR?",
-        "INSTRUMENT:SELECT?",  # the panel's selection, read first
-        "SYSTEM:LOCAL",
-    ]
-    assert not [m for m in sent if m.startswith("INSTRUMENT:SELECT ")]
-    assert rig.driver._local_sign is None  # begin_write cleared it; nothing set it
+    assert sent[proof + 1 : proof + 3] == ["SYSTEM:ERROR?", "INSTRUMENT:SELECT?"]
+    assert "INSTRUMENT:SELECT CH2" not in sent
+    select = sent.index("INSTRUMENT:SELECT CH1")
+    assert sent[select + 1] == "INSTRUMENT:SELECT?"
+    on = sent.index("OUTPUT ON")
+    assert "OUTPUT:TIMER?" in sent[sent.index("OUTPUT:TIMER ON") : on]
+    assert "OUTPUT:ENABLE?" in sent[sent.index("OUTPUT:ENABLE 1") : on]
+    assert "OUTPUT?" in sent[on + 1 :]
+    assert rig.driver._local_sign is None
     assert (rig.sim.remote, rig.sim.selected) == (False, "CH1")
-    assert rig.sim.channels["CH1"].volts == 1.0
+    assert rig.sim.channels["CH1"].volts == 2.0
     assert rig.takeovers == []
 
 
@@ -2138,7 +2136,7 @@ async def test_a_combined_2220_turns_off_and_reads_through_all(
 
 async def test_a_held_combined_2220_keeps_its_hold_on_refusal(make_rig, unit_config):
     # Design §8 (Sol's review): begin_write reads the panel's selection before it
-    # refuses a combined mode, so end_write finds it where it was and a held unit
+    # refuses CH2 in series, so end_write finds it where it was and a held unit
     # stays held in remote on it. Twice: the second call's framing starts with the
     # takeover check on the held selection.
     rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
@@ -2150,10 +2148,8 @@ async def test_a_held_combined_2220_keeps_its_hold_on_refusal(make_rig, unit_con
     rig.sim.panel_combine("SERIES")
     for _ in range(2):
         mark = len(rig.sim.received)
-        with pytest.raises(
-            ToolError, match=r"INSTRUMENT:COMBINE\? on the 2220 read 'Series'"
-        ) as refused:
-            await rig.call("configure", {"channels": {"CH1": {"volts": 3.0}}})
+        with pytest.raises(ToolError, match=r"CH2 is part of V1\+V2") as refused:
+            await rig.call("configure", {"channels": {"CH2": {"volts": 3.0}}})
         assert "didn't take the channel selection" not in str(refused.value)
         sent = rig.sent_since(mark)
         assert "SYSTEM:LOCAL" not in sent
