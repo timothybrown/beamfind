@@ -2554,7 +2554,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen.cap = seen.active = None
             seen.live = "unknown"
             seen.last_on = False
-            seen.volts = seen.amps = None
+            # Reconnecting says nothing about a previously excessive
+            # setting. Its warning survives, with no output verdict.
             seen.skip = None
             seen.attempt = None
         self._publish_explanations(ctx)

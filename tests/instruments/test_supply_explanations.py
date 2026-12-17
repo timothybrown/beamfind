@@ -925,3 +925,32 @@ async def test_lost_before_recovery_pair(bench, session):
         assert (line in lines, targets(lines)) == (False, ["3 V"])
         recovered = await supply_notices(client)
         assert line in recovered and not targets(recovered)
+
+
+@pytest.mark.parametrize("stop", [OFF, "bench_safe"])
+async def test_stop_first_keeps_the_excessive_setting(bench, stop):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        assert OFF_ADVICE in await status(client)
+        sim.gone = True
+        sim.gone = False
+        mark = len(sim.received)
+        release = sim.hold_next("*IDN?")
+        task = asyncio.create_task(client.call_tool(stop, {}))
+        try:
+            await wait_for(lambda: "*IDN?" in sim.received[mark:])
+            pending = await supply_notices(client)
+        finally:
+            release.set()
+            result = await task
+        assert not result.is_error, text(result)
+        assert not any(m.startswith("CURRENT") for m in sim.received[mark:])
+        assert sim.channels[CH].amps == 1.2
+        channel = app.workers["supply"].state.snapshot["channels"][CH]
+        assert channel["amps_set"] is None and channel["live"] == "off"
+        assert OFF_ADVICE in await supply_notices(client)
+        assert NEUTRAL in pending and OFF_ADVICE not in pending
+        sim.garble_next("CURRENT?")
+        assert OFF_ADVICE in await status(client)
+        sim.panel_set(CH, amps=1)
+        assert OFF_ADVICE not in await status(client)
