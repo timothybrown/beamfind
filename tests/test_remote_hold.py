@@ -34,6 +34,7 @@ session = srv.session  # the fixture: session A
 example_config = srv.example_config
 
 SUPPLY = {"units": ["supply"]}
+PAIR_UNKNOWN = {"V1+V2": "unknown", "I1+I2": "unknown"}
 RESERVE = SUPPLY | {"minutes": 10, "purpose": "bring-up", "label": "session A"}
 CONFIGURE = {"channels": {"CH1": {"volts": 1.0, "amps": 0.2}}}
 ARM = {
@@ -245,7 +246,10 @@ async def test_a_new_hold_does_not_confirm_an_earlier_off(panel, monkeypatch):
         patch.setattr(state, "remote", "held")
         patch.setattr(state, "remote_since", state.snapshot_at + 1)
         [unit] = (await ok(client, "bench_status"))["units"]
-        assert unit["outputs"] == dict.fromkeys(sim.channels, "unknown")
+        expected = dict.fromkeys(sim.channels, "unknown") | PAIR_UNKNOWN
+        assert unit["outputs"] == expected
+        channels = unit["snapshot"]["channels"]
+        assert {name: row["live"] for name, row in channels.items()} == expected
         assert daemon.busy_reasons(app, []) == [
             f"supply: {name} unknown" for name in sim.channels
         ]
@@ -312,13 +316,23 @@ async def test_bench_status_shows_every_output_unknown_during_takeover(panel):
     await take_back(app, client, sim)
     sim.panel_enable("CH1", True)
     sim.panel_press_output()
+    expected = dict.fromkeys(sim.channels, "unknown") | PAIR_UNKNOWN
+    # Before a fresh read, both combined rows were last read off.
+    cached = app.workers["supply"].state.snapshot["channels"]
+    assert cached["V1+V2"]["live"] == cached["I1+I2"]["live"] == "off"
+    mark = len(sim.received)
+    [unit] = (await ok(client, "bench_status"))["units"]
+    assert sim.received[mark:] == []
+    assert unit["outputs"] == expected
+    channels = unit["snapshot"]["channels"]
+    assert {name: row["live"] for name, row in channels.items()} == expected
     status = await ok(client, "supply_status")
     assert status["channels"]["CH1"]["live"] == "on"
     mark = len(sim.received)
     [unit] = (await ok(client, "bench_status"))["units"]
     assert sim.received[mark:] == []
     assert unit["remote"] == "taken_back"
-    assert unit["outputs"] == dict.fromkeys(sim.channels, "unknown")
+    assert unit["outputs"] == expected
     assert all(c["live"] == "unknown" for c in unit["snapshot"]["channels"].values())
 
 
@@ -338,7 +352,9 @@ async def test_bench_status_dates_the_last_reading_after_hand_back(panel):
         assert unit["remote"] == "local"
         assert unit["observed_at"] == status["observed_at"]
         assert unit["panel_handed_back_since_read"] is True
-        assert unit["outputs"] == dict.fromkeys(sim.channels, "off") | {"CH1": "on"}
+        assert unit["outputs"] == (
+            dict.fromkeys(sim.channels, "off") | {"CH1": "on"} | PAIR_UNKNOWN
+        )
         assert unit["found_on"] == unit["no_timer"] == ["CH1"]
 
 
