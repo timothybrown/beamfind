@@ -4222,6 +4222,13 @@ def test_raise_lifetime_unpublished_command_without_edge(names, drop):
 
 
 @LAYOUTS
+def test_raise_lifetime_entry_cannot_skip_the_workers_first_send(names):
+    step = raise_wire(names, "prompt timer intent outcome")
+    step.cap_calls[0] = replace(step.cap_calls[0], start_index=1)
+    fails(check_limits(step), "raise changed CH1's timer_delay")
+
+
+@LAYOUTS
 @pytest.mark.parametrize("drop", [False, True])
 def test_raise_lifetime_reconnect_before_rename_in_machine(
     names, drop, monkeypatch, tmp_path

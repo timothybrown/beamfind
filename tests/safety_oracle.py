@@ -1211,6 +1211,11 @@ class Oracle:
             since = self.seen if call.start_index is None else call.start_index
             if not self.seen <= since <= call.end.index <= len(observed.transitions):
                 problems.append(f"invalid raise transition interval: {call}")
+            # A contradictory entry count must not hide a send already
+            # inside this invocation in wire order.
+            for seq, index in observed.send_indices.items():
+                if call.contains(seq) and self.seen <= index < since:
+                    since = index
             for t in observed.transitions[since : call.end.index]:
                 if t.origin == "server" and t.field not in ("vlimit", "vlimit_on"):
                     problems.append(
