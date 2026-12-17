@@ -3549,12 +3549,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         forgotten before a direct set form goes out. The after-snapshot confirms it
         again and puts the panel's back; if the sequence fails before that, end_write
         still puts it back (Task 20's review)."""
-        # Only the after-snapshot in this same framing consumes these.
-        # A refusal before the send has no such snapshot.
-        name = parsed.args.get("channel", self._selected)
-        if name in self._readings:
+        # Only a setpoint write supersedes the previous reading. The
+        # step-size commands use the same argument names.
+        if parsed.entry.id in ("source.voltage", "source.current", "source.apply"):
+            name = parsed.args.get("channel", self._selected)
             for field in ("volts", "amps"):
-                if field in parsed.args:
+                if name in self.layout.channels and field in parsed.args:
                     self._setting_readbacks.add((name, field))
         self._selected = None
 
