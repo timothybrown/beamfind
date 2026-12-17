@@ -48,6 +48,7 @@ from beamfind.transports.base import (
 )
 from beamfind.transports.usbtmc import EOM, MAV, StbMode, UsbtmcTransport
 from tools.probe_2230 import plan_probe
+from tools.safety_mutants import MUTANTS
 
 LINE = ReplyContract(ReplyKind.LINE)
 CHANNELS = ("CH1", "CH2", "CH3")
@@ -2804,6 +2805,15 @@ INTERNAL = re.compile(
     r"\bTask \d|[Rr]uling|\bR\d{2,3}\b|[Pp]lan \d|the brief|Design \d|[Bb]acklog"
     r"|\bF\d{1,2}\b|\bL\d{3}\b|fix round|[Tt]he owner"
 )
+
+
+def test_readme_counts_simulator_behaviors_and_mutations():
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+    total = len(SIM_ASSUMPTIONS)
+    settled = sum("Settled on the bench" in a for a in SIM_ASSUMPTIONS)
+    assert f"lists {total} behaviors" in readme
+    assert f"settled {settled} and {total - settled} are still assumptions" in readme
+    assert f"applies {len(MUTANTS)} mutations" in readme
 
 
 def test_sim_assumptions_name_what_settles_them():
