@@ -13,6 +13,7 @@ from scope import test_capture
 from scope.test_arm_fetch import LEASE_ENDED, MAY_BE_ARMED, MODE, arm, disarmed, tool
 from scope.test_arm_fetch_recheck import gate, start
 from scope.test_capture import RUN, STATE, STOP, TRIGGER, WAVE
+from scope.test_on_screen import screen
 from scope_oracle import ScopeSequence
 from test_app_writes import CH1, finish
 from test_app_writes import Rig as WritesRig
@@ -722,3 +723,15 @@ async def test_cancelled_arm_expires(bench):
         assert not r.app.leases.holds_lease("scope", r.session.token)
         ended = (r.driver.pending_arm is None, r.sim.running, r.sim.trigger_mode)
         assert ended == (True, False, "AUTO")
+
+
+async def test_lease_stop_then_screen(bench):
+    """The lease-end STOP of a waiting Single is recorded: the on-screen record
+    after it carries the stopped warning, not the count-zero one."""
+    async with bench() as r:
+        await armed(r)
+        await poll(r, step=200, kind="lease_end", restore_trigger_mode="auto")
+        assert not r.sim.running and not r.sim.record.complete
+        data = await screen(r)
+        stopped = "Beamfind stopped an unfinished Single at "
+        assert [w[: len(stopped)] for w in data["warnings"]][:1] == [stopped], data

@@ -525,6 +525,7 @@ _CLASS_LAYER = (
     "_set_arm",
     "leave_arm_notice",
     "_take_arm_notice",
+    "record_lease_stop",
     "_arm_lost",
     "_put_back",
     "_start_watch",
@@ -579,6 +580,11 @@ def unchanged(ctx: SequenceContext) -> str:
 #   taken as the running Single's: right if those writes change nothing or
 #   start the run over, as the sim guesses; the bench hasn't settled a change
 #   during a run.
+# - The lease-end clean-up's STOP of an arm's Single the watch didn't see done
+#   (or saw start again), nothing read (Design 5.4). Establishes: a stop record
+#   on this connection with no count source, from the STOP's send (the settle
+#   interval too). Safe unread: a scope that ignored the STOP still reads
+#   running, so an on-screen fetch refuses. Doesn't: a clean-up with no STOP.
 # - Beamfind's put-back of the arm's trigger mode, confirmed by its read-back,
 #   from the Normal it set, to another mode, after a confirmed stop. Establishes:
 #   a stopped trigger-mode change, so both watches hold only 0 once the settle
@@ -1905,6 +1911,17 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             self._settle_until = max(self._settle_until or settled, settled)
             # A zero still to come may land before or after this STOP.
             self._zero_pending = False
+
+    def record_lease_stop(self, ctx: SequenceContext, at: float, wall: float) -> None:
+        """A stop record for the lease-end clean-up's STOP of an arm's Single
+        the watch didn't see done, sent at clock ``at`` and wall ``wall``,
+        nothing read (the evidence table above _Since): no count source."""
+        self.stopped_single_generation = ctx.unit.generation
+        self.stopped_single_wall = wall
+        self._stop_since = _Since()
+        settled = at + COUNT_SETTLE_S
+        self._settle_until = max(self._settle_until or settled, settled)
+        self._zero_pending = False
 
     def stop_and_check(
         self,

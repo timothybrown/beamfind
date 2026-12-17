@@ -233,8 +233,8 @@ def _lease_end(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> No
     """The lease-end clean-up, under the ``cleanup`` permit: STOP unless the
     watch saw the Single done and not started again, then the arm's trigger
     mode put back, each sent once with nothing read (Design 5.4's exact
-    clean-up). A stop not read back records no interrupted Single (the
-    evidence table above ``_Since``). The notice says what was sent."""
+    clean-up). The STOP, unread, records the interrupted Single (the evidence
+    table above ``_Since``). The notice says what was sent."""
     from beamfind.scope.capture import LEASE_ENDED
 
     unit = driver.unit.name
@@ -250,7 +250,9 @@ def _lease_end(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> No
     def clean(ctx: SequenceContext) -> None:
         with ctx.cleanup():
             if stop:
+                at, wall = ctx.clock(), driver.services.wall()
                 driver.stop(ctx)
+                driver.record_lease_stop(ctx, at, wall)
             ctx.send("trigger.mode", {"mode": _MODE_WIRE[mode]})
 
     driver.in_sequence(ctx, clean, writes=True, arm_permit="cleanup")
