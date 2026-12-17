@@ -13,7 +13,7 @@ from scope import test_capture
 from scope.test_arm_fetch import LEASE_ENDED, MAY_BE_ARMED, MODE, arm, disarmed, tool
 from scope.test_arm_fetch_recheck import gate, start
 from scope.test_capture import RUN, STATE, STOP, TRIGGER, WAVE
-from scope.test_on_screen import screen
+from scope.test_on_screen import panel_single, screen
 from scope_oracle import ScopeSequence
 from test_app_writes import CH1, finish
 from test_app_writes import Rig as WritesRig
@@ -735,6 +735,21 @@ async def test_lease_stop_then_screen(bench):
         data = await screen(r)
         stopped = "Beamfind stopped an unfinished Single at "
         assert [w[: len(stopped)] for w in data["warnings"]][:1] == [stopped], data
+
+
+async def test_lease_stop_then_panel_single_then_screen(bench):
+    """An arm left to its lease's end, then a Single at the panel that completes,
+    then the on-screen record: the panel's record is whole, so no stopped
+    warning (oracle rule 19 agrees)."""
+    async with bench() as r:
+        await armed(r)
+        await poll(r, step=200, kind="lease_end", restore_trigger_mode="auto")
+        assert not r.sim.running and not r.sim.record.complete
+        record = panel_single(r)
+        data = await screen(r)
+        assert r.sim.record is record and record.complete
+        stopped = "Beamfind stopped an unfinished Single"
+        assert not any(w.startswith(stopped) for w in data["warnings"]), data
 
 
 @pytest.mark.parametrize("scale, wait", [(1, 0.25), (0.1, 0.75)])

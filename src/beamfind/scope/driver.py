@@ -582,9 +582,12 @@ def unchanged(ctx: SequenceContext) -> str:
 #   during a run.
 # - The lease-end clean-up's STOP of an arm's Single the watch didn't see done
 #   (or saw start again), nothing read (Design 5.4). Establishes: a stop record
-#   on this connection with no count source, from the STOP's send (the settle
-#   interval too). Safe unread: a scope that ignored the STOP still reads
-#   running, so an on-screen fetch refuses. Doesn't: a clean-up with no STOP.
+#   on this connection, the Single's count left 0 from the Sample reset
+#   scope_arm verified (as the cancel's), from the STOP's send (the settle
+#   interval too); a positive settled count, a completion, ends it. Safe unread:
+#   a scope that ignored the STOP still reads running, so an on-screen fetch
+#   refuses. Doesn't: a clean-up with no STOP, nor an arm from an earlier
+#   connection (no source here, so a record could never end: nothing).
 # - Beamfind's put-back of the arm's trigger mode, confirmed by its read-back,
 #   from the Normal it set, to another mode, after a confirmed stop. Establishes:
 #   a stopped trigger-mode change, so both watches hold only 0 once the settle
@@ -1912,13 +1915,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # A zero still to come may land before or after this STOP.
             self._zero_pending = False
 
-    def record_lease_stop(self, ctx: SequenceContext, at: float, wall: float) -> None:
-        """A stop record for the lease-end clean-up's STOP of an arm's Single
-        the watch didn't see done, sent at clock ``at`` and wall ``wall``,
-        nothing read (the evidence table above _Since): no count source."""
+    def record_lease_stop(
+        self, ctx: SequenceContext, arm: PendingArm, at: float, wall: float
+    ) -> None:
+        """A stop record for the lease-end clean-up's STOP of ``arm``'s Single,
+        sent at clock ``at`` and wall ``wall``, nothing read (the evidence table
+        above _Since): the Sample reset scope_arm verified, its count left 0. An
+        arm from an earlier connection records nothing."""
+        if not arm.ready.reset_seen or arm.generation != ctx.unit.generation:
+            return
         self.stopped_single_generation = ctx.unit.generation
         self.stopped_single_wall = wall
-        self._stop_since = _Since()
+        self._stop_since = _Since((0,))
         settled = at + COUNT_SETTLE_S
         self._settle_until = max(self._settle_until or settled, settled)
         self._zero_pending = False
