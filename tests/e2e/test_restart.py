@@ -51,7 +51,8 @@ ARM = {
     "minutes": 10,
     "label": "the end-to-end tests",
 }
-ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"} | {"V1+V2": "off", "I1+I2": "off"}
+PHYSICAL = ("CH1", "CH2", "CH3")
+ALL_OFF = dict.fromkeys((*PHYSICAL, "V1+V2", "I1+I2"), "off")
 LOST = "lost the connection to the service; reconnecting"
 AGAIN = "connected to the service again"
 NO_GRANT = "this session has no arming grant in force"
@@ -114,18 +115,18 @@ def read(report: dict) -> bool:
     snapshot = unit["snapshot"] or {}
     channels = snapshot.get("channels", {})
     outputs = unit["outputs"]
-    physical = ("CH1", "CH2", "CH3")
     pair = "off" if outputs["CH1"] == outputs["CH2"] == "off" else "unknown"
     return (
         idle(report)
         and snapshot.get("master") is not None
-        and set(physical) <= channels.keys()
-        and all(outputs[name] in ("on", "off") for name in physical)
+        and channels.keys() == outputs.keys() == ALL_OFF.keys()
+        and all(channels[name]["live"] == live for name, live in outputs.items())
+        and all(outputs[name] in ("on", "off") for name in PHYSICAL)
         and outputs["V1+V2"] == outputs["I1+I2"] == pair
         and all(
             channels[name]["enabled"] is not None
             and channels[name]["channel_output"] is not None
-            for name in physical
+            for name in PHYSICAL
         )
     )
 
@@ -329,8 +330,8 @@ async def test_power_cycle_while_the_daemon_is_down(
             assert unit["outputs"] == ALL_OFF
             assert unit["snapshot"]["master"] is False
             assert all(
-                c["channel_output"] is False
-                for c in unit["snapshot"]["channels"].values()
+                unit["snapshot"]["channels"][name]["channel_output"] is False
+                for name in PHYSICAL
             )
             assert unit["found_on"] == []
             [incomplete] = after["incomplete"]
