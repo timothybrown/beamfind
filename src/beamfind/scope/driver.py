@@ -1576,6 +1576,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         def change(ctx: SequenceContext) -> ConfigureOut:
             with ctx.report_writes_on_error():
                 arm = self._pending_arm if cancel else None
+                if arm is not None and arm.generation != ctx.unit.generation:
+                    # An arm from an earlier connection: lost, so the cancel
+                    # ends it and sends only the stop it asks for.
+                    lost = self.end_arm("reconnected", expected=arm) is arm
+                    result = apply_changes(self, ctx, args)
+                    if lost:
+                        result.notes.append(
+                            f"The pending arm was ended unsent: {RECONNECTED}."
+                            " Only the stop asked for was sent; the arm's"
+                            " trigger mode wasn't put back."
+                        )
+                    return result
                 if arm is None:
                     return apply_changes(self, ctx, args)
                 return self._cancel(ctx, args, arm)
