@@ -612,7 +612,18 @@ class ScopeWithHangs(ScopeBench):
     @precondition(lambda self: not self.sim.gone and not self.sim.stalled)
     @rule(recovers=st.booleans())
     def hang(self, recovers):
-        self.sim.reauthorize_recovers = recovers
+        self.sim.reauthorize_recovers = True
+        with pytest.MonkeyPatch.context() as patch:
+            if not recovers:
+                # SimUsb refuses a device without a re-authorization hook.
+                patch.setattr(self.tap, "reauthorize", None)
+            self.sim.on_unanswered_read()
+            self.scope_status()
+
+    @precondition(lambda self: not self.sim.gone and not self.sim.stalled)
+    @rule()
+    def failed_identity_probe(self):
+        self.sim.reauthorize_recovers = False
         self.sim.on_unanswered_read()
         self.scope_status()
 
@@ -681,6 +692,25 @@ def test_restart_keeps_the_screen_and_opens_a_new_connection(machine):
     assert COUNT_ZERO_WARNING in after.warnings
     assert before.samples == after.samples
     machine.safety()
+
+
+def test_failed_reauthorization_leaves_the_scope_quarantined_without_a_probe():
+    bench = ScopeWithHangs()
+    try:
+        bench.start()
+        bench.safety()
+        mark = len(bench.tap.received)
+        bench.hang(recovers=False)
+        bench.safety()
+        history = bench.observer.history
+        assert len(history.reauthorizations) == 1
+        assert not history.reauthorization_completed
+        assert "*IDN?" not in bench.tap.received[mark:]
+        incident = bench.worker.incident
+        assert incident is not None
+        assert "can't be re-authorized" in incident.reauthorization
+    finally:
+        bench.teardown()
 
 
 def test_restart_after_recovery_keeps_the_reset_link():
