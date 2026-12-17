@@ -2101,7 +2101,9 @@ async def test_a_combined_2220_turns_off_and_reads_through_all(
     assert [w for w in sent if w.startswith("MEASURE:CURRENT?")] == [
         "MEASURE:CURRENT? CH1",
     ]
-    assert set(status.channels) == {"CH1", "CH2"}
+    # Plan 1.2 Task 4: the combined output has its own row, read through CH1.
+    pair = "V1+V2" if mode == "SERIES" else "I1+I2"
+    assert set(status.channels) == {"CH1", "CH2", pair}
     ch1, ch2 = status.channels["CH1"], status.channels["CH2"]
     assert ch1.live == "on" and ch1.volts == 1.0 and ch1.amps == pytest.approx(0.1)
     assert ch2.volts == ch1.volts  # ALL's CH2 slot repeats CH1's
@@ -2928,8 +2930,11 @@ async def test_configure_refused_in_a_combined_mode(make_rig, monkeypatch, wire_
     # Exercise the firmware's reply even before the simulator starts emitting it.
     monkeypatch.setattr(rig.sim, "_combine", lambda call: wire_mode)
     snapshot = rig.state.snapshot
+    # Plan 1.2 Task 4: CH1 carries the combined output; CH2 is refused by name.
+    pair = "V1+V2" if mode == "SERIES" else "I1+I2"
     with pytest.raises(
-        ToolError, match=rf"INSTRUMENT:COMBINE\? on the 2230 read {wire_mode!r}"
+        ToolError,
+        match=re.escape(f"CH2 is part of {pair} while the supply is in {mode.lower()}"),
     ):
         await rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
     # Refused before reading or writing any channel: the last snapshot stands.
@@ -3631,7 +3636,11 @@ async def test_output_off_works_when_connected_without_a_none_reply(
     report = await rig.call("output_off", {})
     assert report.outputs == ALL_OFF
     assert rig.sim.master is False
-    with pytest.raises(ToolError, match=re.escape(read)) as refused:
+    # Plan 1.2 Task 4: in series CH2 is a member of V1+V2, refused by name.
+    member = "CH2 is part of V1+V2 while the supply is in series; use CH1"
+    with pytest.raises(
+        ToolError, match=re.escape(member if mode == "SERIES" else read)
+    ) as refused:
         await rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
     assert "bench_safe" in str(refused.value)
 

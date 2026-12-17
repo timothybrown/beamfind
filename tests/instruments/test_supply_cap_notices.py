@@ -68,7 +68,10 @@ async def test_verbatim(bench, session, mode):
         final = targets(await supply_notices(client))
     assert line in standing, [n for n in standing if "The target for CH1" in n]
     assert line in shown
-    assert targets(standing) == ["3 V"] and not final
+    assert targets(standing) == ["3 V"]
+    # A paired carrier's cap is the combined output's: it never confirms CH1's
+    # own target until the mode reads NONE (Plan 1.2 Task 3 review).
+    assert final == (["3 V"] if mode in ("series", "recheck") else [])
 
 
 @pytest.mark.parametrize("check", ["result", "standing", "recorded", "verified"])

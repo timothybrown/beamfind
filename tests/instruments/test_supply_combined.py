@@ -1,8 +1,11 @@
+import asyncio
+
 import pytest
 
 from beamfind.config import ConfigError
 from beamfind.instruments.keithley2230 import Keithley2230, _unit_layout
 from tests.instruments import test_supply_limits_raise as raises
+from tests.instruments.test_keithley2230_base import wait_until
 from tests.test_app_swap import write_bench
 from tests.test_command_tools import panel_on
 from tests.test_server import text
@@ -353,3 +356,321 @@ async def test_a_raise_while_combined_skips_the_members_caps(bench, managed):
             "CH1" in notes and "5.5 V" in notes and "CH2" in notes and "4.5 V" in notes
         )
         assert "leaves" in notes
+
+
+# Task 4: the combined output in its own mode.
+
+
+@pytest.fixture
+def rows(tmp_path):
+    body = (
+        raises.body("2230")
+        .replace(
+            '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 45, amps = 1 }'
+        )
+        .replace(
+            '"I1+I2" = { volts = 0, amps = 0 }', '"I1+I2" = { volts = 12, amps = 2.5 }'
+        )
+    )
+    return write_bench(tmp_path, body)
+
+
+async def enter(client, mode, channels=None):
+    arguments = {"combine": mode} | ({"channels": channels} if channels else {})
+    result = await client.call_tool("supply_configure", arguments)
+    assert not result.is_error, text(result)
+    return result
+
+
+async def turn_on(client, expect, channels=None, timer_s=600):
+    return await client.call_tool(
+        "supply_output_on",
+        {
+            "channels": list(expect) if channels is None else channels,
+            "expect": {n: {"volts": v, "amps": a} for n, (v, a) in expect.items()},
+            "timer_s": timer_s,
+        },
+    )
+
+
+async def live_series(client, volts=25, amps=0.5):
+    await enter(client, "series", {"V1+V2": {"volts": volts, "amps": amps}})
+    result = await turn_on(client, {"V1+V2": (volts, amps)})
+    assert not result.is_error, text(result)
+    return result
+
+
+def enable_0(sim):
+    return [m for m in sim.received if m == "OUTPUT:ENABLE 0"]
+
+
+async def test_v1v2_turns_on_through_the_commit_with_its_own_row(bench, rows):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
+        refused = await client.call_tool(
+            "supply_configure", {"channels": {"V1+V2": {"volts": 46}}}
+        )
+        assert refused.is_error and "45" in text(refused)
+        preview = await client.call_tool(
+            "supply_preview_output_on", {"channels": ["V1+V2"]}
+        )
+        assert not preview.is_error, text(preview)
+        assert preview.structured_content["will_go_live"] == ["V1+V2"]
+        result = await turn_on(client, {"V1+V2": (25, 0.5)})
+        assert not result.is_error, text(result)
+        assert result.structured_content["live"]["V1+V2"] == "on"
+        assert app.journal.operations()[-1]["values"] == {
+            "V1+V2": {"volts": 25, "amps": 0.5}
+        }
+        ch1 = sim.channels["CH1"]
+        assert ch1.enabled and ch1.timer_on and ch1.timer_delay == 600
+        assert sim.combine == "SERIES" and sim.master
+
+
+async def test_ch1_means_v1v2_while_combined(bench, rows):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series")
+        preview = await client.call_tool(
+            "supply_preview_output_on", {"channels": ["CH1"]}
+        )
+        assert preview.structured_content["will_go_live"] == ["V1+V2"]
+        changed = await client.call_tool(
+            "supply_configure", {"channels": {"CH1": {"volts": 25, "amps": 0.5}}}
+        )
+        assert not changed.is_error, text(changed)
+        assert sim.channels["CH1"].volts == 25
+        refused = await client.call_tool(
+            "supply_configure", {"channels": {"CH1": {"volts": 46}}}
+        )
+        assert refused.is_error and "45" in text(refused)
+        result = await turn_on(client, {"CH1": (25, 0.5)})
+        assert not result.is_error, text(result)
+        assert set(app.journal.operations()[-1]["values"]) == {"V1+V2"}
+        assert "CH1 (V1+V2, series)" in text(result)
+
+
+async def test_ch2_is_refused_while_combined(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series")
+        mark = len(sim.received)
+        why = "CH2 is part of V1+V2 while the supply is in series; use CH1"
+        for tool, arguments in (
+            ("supply_output_on", {"channels": ["CH2"], "expect": {}, "timer_s": 60}),
+            ("supply_configure", {"channels": {"CH2": {"volts": 1}}}),
+            (
+                "supply_set_live",
+                {
+                    "channel": "CH2",
+                    "volts": 1,
+                    "expect_before": {"volts": 0, "amps": 0},
+                    "timer_s": 60,
+                },
+            ),
+        ):
+            result = await client.call_tool(tool, arguments)
+            assert result.is_error and why in text(result), (tool, text(result))
+        framing = ("INSTRUMENT:SELECT", "SYST", "*CLS", "DISP")
+        written = [
+            m
+            for m in sim.received[mark:]
+            if not m.endswith("?") and not m.startswith(framing)
+        ]
+        assert written == []
+
+
+async def test_turning_off_ch2_while_combined_turns_the_pair_off(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        await live_series(client)
+        mark = len(sim.received)
+        result = await client.call_tool("supply_output_off", {"channels": ["CH2"]})
+        assert not result.is_error, text(result)
+        assert "OUTPUT OFF" in sim.received[mark:] and not enable_0(sim)
+        outputs = result.structured_content["outputs"]
+        assert outputs["V1+V2"] == outputs["CH1"] == outputs["CH2"] == "off"
+        assert sim.live() == set() and sim.combine == "SERIES"
+
+
+async def test_disabling_the_pair_is_refused_and_never_sends_enable_0(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series")
+        for name in ("V1+V2", "CH1"):
+            result = await client.call_tool(
+                "supply_configure", {"channels": {name: {"enabled": False}}}
+            )
+            assert result.is_error and "out of series" in text(result)
+        assert not enable_0(sim) and sim.combine == "SERIES"
+
+
+@pytest.mark.parametrize("master", ["off", "on"])
+async def test_a_stopped_turn_on_never_clears_the_carriers_enable(bench, rows, master):
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
+        if master == "off":
+            sim.error_on_next("OUTPUT:ENABLE 1", -200, "Execution error")
+        release = sim.hold_next("OUTPUT:ENABLE 1")
+        task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
+        await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE 1"])
+        if master == "on":
+            # The panel's Output key once CH1 is enabled, at its readback.
+            readback = sim.hold_next("OUTPUT:ENABLE?")
+            release.set()
+            await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE?"])
+            sim.panel_press_output()
+            release = readback
+        release.set()
+        result = await task
+        assert result.is_error
+        said = text(result)
+        if master == "off":
+            assert "V1+V2 is left enabled with the master off" in said, said
+            assert sim.channels["CH1"].enabled and not sim.master
+        else:
+            assert "whole unit" in said, said
+            assert not sim.master and sim.live() == set()
+        assert sim.combine == "SERIES" and not enable_0(sim)
+
+
+async def test_set_live_moves_v1v2_and_keeps_series(bench, rows):
+    async with bench(path=rows) as (app, sim, _, client):
+        await live_series(client)
+        mark = len(sim.received)
+        result = await client.call_tool(
+            "supply_set_live",
+            {
+                "channel": "V1+V2",
+                "volts": 28,
+                "expect_before": {"volts": 25, "amps": 0.5},
+                "timer_s": 300,
+            },
+        )
+        assert not result.is_error, text(result)
+        assert sim.channels["CH1"].volts == 28 and sim.combine == "SERIES"
+        assert app.journal.operations()[-1]["values"] == {
+            "V1+V2": {"volts": 28, "amps": 0.5}
+        }
+        assert "INSTRUMENT:SELECT CH2" not in sim.received[mark:]
+
+
+async def test_status_shows_the_combined_output(bench, rows):
+    async with bench(path=rows) as (_, _sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        channels = status.structured_content["channels"]
+        pair = channels["V1+V2"]
+        # Never off on the carrier alone, and CH2 isn't readable while paired.
+        assert (pair["volts_set"], pair["amps_set"]) == (25, 0.5)
+        assert pair["live"] == "unknown" and channels["CH1"]["live"] == "off"
+        assert pair["limits"]["volts"] == 45
+        for name in ("CH1", "CH2"):
+            assert channels[name]["part_of"] == "CH1 (V1+V2, series)"
+        assert channels["CH3"]["part_of"] is None
+
+
+async def test_turning_off_v1v2_works_in_any_mode(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        for names in (["V1+V2"], ["V1+V2", "CH3"]):
+            await live_series(client)
+            mark = len(sim.received)
+            result = await client.call_tool("supply_output_off", {"channels": names})
+            assert not result.is_error, text(result)
+            assert "OUTPUT OFF" in sim.received[mark:] and not enable_0(sim)
+            outputs = result.structured_content["outputs"]
+            assert {outputs[n] for n in ("V1+V2", "CH1", "CH2", "CH3")} == {"off"}
+            assert "isn't a channel" not in text(result)
+        sim.panel_combine("NONE")
+        panel_on(sim, "CH1", "CH2")
+        result = await client.call_tool("supply_output_off", {"channels": ["V1+V2"]})
+        assert not result.is_error, text(result)
+        outputs = result.structured_content["outputs"]
+        assert outputs["CH1"] == outputs["CH2"] == "off"
+
+
+async def test_a_panel_uncombine_after_the_preview_refuses_the_turn_on(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
+        preview = await client.call_tool(
+            "supply_preview_output_on", {"channels": ["V1+V2"]}
+        )
+        assert preview.structured_content["will_go_live"] == ["V1+V2"]
+        sim.panel_combine("NONE")
+        result = await turn_on(client, {"V1+V2": (25, 0.5)})
+        assert result.is_error and "V1+V2 needs the supply in series" in text(result)
+        assert "OUTPUT ON" not in sim.received
+        assert "OUTPUT:ENABLE 1" not in sim.received
+
+
+async def test_independent_ch1_keeps_its_own_limit(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        refused = await client.call_tool(
+            "supply_configure", {"channels": {"CH1": {"volts": 8}}}
+        )
+        assert refused.is_error and "5.5" in text(refused)
+        sim.panel_set("CH1", volts=8)
+        result = await turn_on(client, {"CH1": (8, sim.channels["CH1"].amps)})
+        assert result.is_error and "5.5" in text(result)
+        assert "OUTPUT ON" not in sim.received
+
+
+async def test_a_summed_carrier_cap_binds_v1v2(bench, tmp_path):
+    body = (
+        raises.body("2230")
+        .replace("amps = 0.5 }", "amps = 0.5, supply_volts_cap = true }")
+        .replace(
+            "volts = 30.0, amps = 0.1 }",
+            "volts = 5.5, amps = 0.1, supply_volts_cap = true }",
+        )
+        .replace(
+            '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 45, amps = 1 }'
+        )
+    )
+    async with bench(path=write_bench(tmp_path, body)) as (_, sim, _, client):
+        await enter(client, "series")
+        assert sim.channels["CH1"].vlimit == 11
+        sim.panel_set_vlimit("CH1", 11.0, True)
+        refused = await client.call_tool(
+            "supply_configure", {"channels": {"V1+V2": {"volts": 12}}}
+        )
+        assert refused.is_error and "above its cap" in text(refused)
+        assert "11" in text(refused) and sim.channels["CH1"].volts < 12
+
+
+async def test_i1i2_turns_on_in_parallel(bench, rows):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "parallel", {"I1+I2": {"volts": 5, "amps": 2}})
+        result = await turn_on(client, {"I1+I2": (5, 2)})
+        assert not result.is_error, text(result)
+        assert result.structured_content["live"]["I1+I2"] == "on"
+        assert app.journal.operations()[-1]["values"] == {
+            "I1+I2": {"volts": 5, "amps": 2}
+        }
+        assert sim.combine == "PARALLEL" and sim.channels["CH1"].amps == 2
+
+
+async def test_the_mode_read_after_a_turn_off_is_reported(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        await live_series(client)
+        release = sim.hold_next("OUTPUT OFF")
+        task = asyncio.create_task(
+            client.call_tool("supply_output_off", {"channels": ["V1+V2"]})
+        )
+        await wait_until(lambda: sim.received[-1:] == ["OUTPUT OFF"])
+        sim.panel_combine("NONE")
+        release.set()
+        result = await task
+        assert not result.is_error, text(result)
+        assert "the supply now reads NONE (independent), not SERIES" in text(result)
+
+
+async def test_carrier_readings_are_judged_by_the_combined_row(bench, rows):
+    # Task 3's review, Important 4: CH1 at 5.5 V and V1+V2 at 45 V; entering
+    # series from 4 V on each member leaves 8 V on the carrier.
+    async with bench(path=rows) as (_, sim, _, client):
+        for name in ("CH1", "CH2"):
+            sim.panel_set(name, volts=4)
+        result = await enter(client, "series")
+        assert sim.channels["CH1"].volts == 8
+        assert "CH1 (V1+V2, series)" in text(result)
+        status = await client.call_tool("supply_status", {})
+        notices = " ".join(status.structured_content["notices"])
+        assert "8 V, is above" not in notices, notices

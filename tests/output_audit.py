@@ -27,6 +27,27 @@ def _energizing(text):
     return command
 
 
+# A combined output is driven through CH1, only while the simulator itself is
+# in that output's mode (Plan 1.2); in any other mode it names no channel.
+_CARRIED = {"V1+V2": "SERIES", "I1+I2": "PARALLEL"}
+
+
+def _physical(sim, names, *, members=False):
+    """The simulator channels ``names`` are written through (the carrier), or with
+    ``members`` every channel that goes live with them, judged by the simulator's
+    own mode."""
+    found = set()
+    for name in names:
+        mode = _CARRIED.get(name)
+        if name == "CH1" and sim.combine in _CARRIED.values():
+            mode = sim.combine  # CH1 is the combined output in its mode
+        if mode is None:
+            found.add(name)
+        elif sim.combine == mode:
+            found.update(("CH1", "CH2") if members else ("CH1",))
+    return found
+
+
 def _intent(ctx):
     """Sample the journal before the send, while this very item owns the commit."""
     if ctx.op_id is None or ctx._item.op_id != ctx.op_id:
@@ -149,21 +170,22 @@ class OutputAudit:
             return self._cap(sim, ctx, entry, args)
 
         if ctx in self.on and tool == f"{unit}_output_on":
-            channels, timer = self.on[ctx]
+            named, timer = self.on[ctx]
+            channels = _physical(sim, named)
             if entry == "output.state":
                 if ctx.authority.route not in ("arming", "prompt"):
                     return None
                 op = _intent(ctx)
                 if (
                     not op
-                    or set(op["channels"]) != channels
+                    or _physical(sim, op["channels"]) != channels
                     or op["detail"]["timer_s"] != timer
                     or (op["route"] == "arming" and not op["grant_id"])
                     or ctx.op_id in self.used
                 ):
                     return None
                 self.used.add(ctx.op_id)
-                return channels
+                return _physical(sim, named, members=True)
 
             # Preparation can arm a timer and enable each requested channel
             # once with the master off. Only a commit can remove a timer.
@@ -204,12 +226,12 @@ class OutputAudit:
                     return None
                 self.used.add(ctx)
                 return set()
-            if ch not in enables:
+            if ch not in _physical(sim, enables):
                 return None
             planned = {"output.enable": {"enable": 1}}
         elif tool == f"{unit}_set_live":
             op = _intent(ctx)
-            if not op or ch not in op["channels"]:
+            if not op or ch not in _physical(sim, op["channels"]):
                 return None
             delay = op["detail"]["delay_s"]
             planned = {"output.timer": {"state": delay is not None}}
