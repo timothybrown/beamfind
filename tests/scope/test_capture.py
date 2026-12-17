@@ -977,7 +977,9 @@ async def test_garbled_trigger_mode_in_settings_does_not_claim_auto(bench):
         r.reply(
             "TRIGger:A:MODe?",
             b"?",
-            when=lambda: RUN in r.sent and not r.sim.running and r.sent.count(STOP) == 1,
+            when=lambda: (
+                RUN in r.sent and not r.sim.running and r.sent.count(STOP) == 1
+            ),
         )
         message = await r.call(refusal="couldn't read the trigger mode")
         assert "changed at the panel" not in message

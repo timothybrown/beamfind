@@ -97,7 +97,7 @@ async def test_last_count_across_poll(bench):
                     end_polls.append((r.sim.running, r.sim.numacq))
 
         r.tap.after = latency
-        args = dict(channels=["CH4"], timeout_s=1.25, if_no_trigger="force")
+        args = {"channels": ["CH4"], "timeout_s": 1.25, "if_no_trigger": "force"}
         out = await r.client.call_tool("scope_capture", args)
         r.observer.check(args, out)
         assert end_polls == [(True, 15), (True, 15), (False, 16)]
@@ -112,11 +112,11 @@ async def test_force_budget_boundary(bench, offset):
         r.average()
         r.sim.time_scale = 1
         r.quiet()
-        options = dict(
-            channels=["CH1", "CH2", "CH3", "CH4"],
-            timeout_s=56.50940594059406 + offset,
-            if_no_trigger="force",
-        )
+        options = {
+            "channels": ["CH1", "CH2", "CH3", "CH4"],
+            "timeout_s": 56.50940594059406 + offset,
+            "if_no_trigger": "force",
+        }
         if offset > 0:
             message = await r.call(**options, refusal="120 s limit")
             r.unchanged()
