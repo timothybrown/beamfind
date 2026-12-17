@@ -300,6 +300,13 @@ _GRANT_CALL = "    try:\n        grant = app.arming.grant(\n"
 _FROZEN_GATE = "            self._bench_frozen()\n            and item.writes\n"
 _FROZEN_GATE_OPEN = "            False\n            and item.writes\n"
 _FROZEN_LOWER_CAP = "            if ctx.bench_frozen:\n"
+# The frozen lower's standing target comes from the renamed policy
+# (``_unfinished_unit``, which ``_cap_target`` prefers to the frozen limits), and
+# its read republishes it: drop that record of the asked-for cap too.
+_FROZEN_READ_UNSAID = _LIVE_READ + (
+    "                        if ctx.bench_frozen:\n"
+    '                            self._clear(ctx, f"cap-target:{name}")\n'
+)
 # What a new connection forgets: which outputs this service turned on, at an open,
 # once the device is found gone, and at a reopen (the oracle's rule 14(b)).
 _FORGOTTEN = (
@@ -1169,10 +1176,14 @@ MUTANTS = (
     ),
     Mutant(
         "SETUP_FROZEN_LOWER_UNSAID",
-        "a lower whose swap failed keeps no record of the caps it asked for, so the"
-        " old limits clear the notice that a live channel's cap waits",
+        "a lower whose swap failed keeps no record of the caps it asked for, not"
+        " even their standing targets, so the old limits clear the notice that a"
+        " live channel's cap waits",
         None,
-        ((_LIMITS_TOOLS, _FROZEN_LOWER_CAP, "            if False:\n"),),
+        (
+            (_LIMITS_TOOLS, _FROZEN_LOWER_CAP, "            if False:\n"),
+            (_LIMITS_TOOLS, _LIVE_READ, _FROZEN_READ_UNSAID),
+        ),
         _on_each_layout(
             f"{_PROPERTY}::test_a_frozen_lower_still_says_a_live_channels_cap_waits"
             "[{layout}]"
