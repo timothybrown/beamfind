@@ -2690,21 +2690,21 @@ class Oracle:
                 for key, mark in records.items()
                 if key != op_id and call.start <= mark.seq < call.end.seq
             )
-        for stop in observed.step.stops:
-            for send in stop.sends:
-                if call.start <= send.seq < call.end.seq:
-                    ends.append(
-                        Boundary(
-                            send.seq, observed.send_indices.get(send.seq, self.seen)
-                        )
-                    )
+        wires = [stop.sends for stop in observed.step.stops]
         for run in observed.step.stop_runs.values():
+            wires.append(run.wire)
             if call.start <= run.start < call.end.seq:
                 first = min(
                     (observed.send_indices.get(s.seq, self.seen) for s in run.wire),
                     default=self.seen,
                 )
                 ends.append(Boundary(run.start, first))
+        # The stop's own sends can prove overlap independently of its start.
+        for wire in wires:
+            for send in wire:
+                if call.start <= send.seq < call.end.seq:
+                    index = observed.send_indices.get(send.seq, self.seen)
+                    ends.append(Boundary(send.seq, index))
         for other in observed.cap_calls:
             if other is not call and call.start <= other.start < call.end.seq:
                 first = self.seen if other.start_index is None else other.start_index

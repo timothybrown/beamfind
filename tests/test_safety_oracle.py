@@ -4633,11 +4633,14 @@ WORKER_EVIDENCE = (
     "both:supply_output_off",
     "run:bench_safe",
     "run:supply_output_off",
+    "overlap:bench_safe",
+    "overlap:supply_output_off",
     "call:raise",
     "call:status",
     "call:output_on",
     "call:connect",
     "call:lower",
+    "mark:intent",
     "mark:commit",
     "mark:outcome",
 )
@@ -4647,17 +4650,17 @@ def record_worker(w, evidence):
     source, kind = evidence.split(":")
     start, index = next(w.order), len(w.transitions)
     if source == "mark":
-        records = w.commits if kind == "commit" else w.outcomes
-        records["other"] = Mark(START, index, start, "supply_set_live")
+        records = {"intent": w.marks, "commit": w.commits, "outcome": w.outcomes}[kind]
+        records[f"other-{start}"] = Mark(START, index, start, "supply_set_live")
         return
     if source != "call":
         wire = [w.send("OUTPUT OFF"), w.send("OUTPUT?")]
         outputs = dict.fromkeys(w.names, "off")
         report = len(w.step.turned_off)
-        if source == "run":
+        if source in ("run", "overlap"):
             w.step.stop_runs[object()] = safety_oracle.StopRun(
                 kind,
-                start,
+                0 if source == "overlap" else start,
                 next(w.order),
                 tuple(wire),
                 frozenset(w.names),
@@ -4693,6 +4696,18 @@ WORKER_CASES = {
     "commit rename {} query": "ok",
     "commit rename query write": "ok",
 }
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
+@pytest.mark.parametrize("worker", ["stop:bench_safe", "stop:supply_output_off"])
+@pytest.mark.parametrize(
+    "script",
+    ["{} prompt intent commit rename write", "prompt intent commit rename write {}"],
+)
+def test_stop_outside_the_authorized_effect(names, drop, worker, script):
+    w = raise_wire(names, script.format(worker), drop=drop)
+    assert check_limits(w) == []
 
 
 @LAYOUTS
