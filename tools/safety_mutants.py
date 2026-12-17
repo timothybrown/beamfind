@@ -431,6 +431,12 @@ _BACKGROUND_REOPEN = (
 # openers directly, including ones the simulator does not use.
 _APP = "src/beamfind/app.py"
 _USBTMC = "src/beamfind/transports/usbtmc.py"
+_CAPTURE = "src/beamfind/scope/capture.py"
+_SCOPE_DRIVER = "src/beamfind/scope/driver.py"
+_WATCH = "src/beamfind/scope/watch.py"
+_DISCOVERY = "src/beamfind/transports/discovery.py"
+_JOURNAL = "src/beamfind/journal.py"
+_GUARDS = "tests/scope/test_safety_guards.py"
 _SCOPE_TESTS = "tests/scope/test_driver_layer.py"
 _SCOPE_WRAP = (
     "        if isinstance(driver, ScopeDriver):\n"
@@ -2053,6 +2059,315 @@ MUTANTS = (
             "::test_idle_after_takeover_names_every_unknown_output[{layout}]"
         ),
         'assert not answer["idle"] and not app.draining',
+    ),
+    Mutant(
+        "SCOPE_RESET_SEEN",
+        "accept a Single without seeing the acquisition count reset",
+        None,
+        (
+            (
+                _CAPTURE,
+                "        not seq.reset_seen\n        or seq.running",
+                "        False\n        or seq.running",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_missing_reset",),
+        expect="assert out.is_error and NOT_NEW in srv.text(out)",
+    ),
+    Mutant(
+        "SCOPE_READY_FRESH",
+        "trust READY before it is fresh or held long enough",
+        None,
+        (
+            (
+                _CAPTURE,
+                "            and (self.fresh or now >= self._ready_since + 2.0 + self.pretrigger_s)\n",
+                "",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_held_ready_is_still_stale_after_the_fill",),
+        expect="assert seq.ready_wall is None",
+    ),
+    Mutant(
+        "SCOPE_FORCED",
+        "label a forced capture triggered",
+        None,
+        (
+            (
+                _CAPTURE,
+                'label="forced" if seq.forced else "triggered",',
+                'label="triggered",',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_force_label",),
+        expect='assert out.structured_content["trigger"] == "forced"',
+    ),
+    Mutant(
+        "SCOPE_STIMULUS",
+        "date a stimulus at the first counted write of the call",
+        None,
+        (
+            (
+                _WORKERS,
+                "self._write_wall = self._send_wall",
+                "if self._write_wall is None: self._write_wall = self._send_wall",
+            ),
+        ),
+        tests=("tests/test_app_writes.py::test_stimulus_is_the_last_write_otherwise",),
+        expect='assert rig.elsewhere() == ("psu", last, "psu_configure")',
+    ),
+    Mutant(
+        "SCOPE_EARLY_TRIGGER",
+        "accept a trigger window wholly before the stimulus",
+        None,
+        ((_WATCH, "if upper < at:", "if False:"),),
+        tests=(f"{_GUARDS}::test_early_trigger",),
+        expect='assert out.is_error and "this record doesn\'t show it" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_UNEXPLAINED",
+        "fetch ignores changes the watch could not explain",
+        None,
+        ((_CAPTURE, "if watch.unexplained:", "if False:"),),
+        tests=(f"{_GUARDS}::test_watch_saw_a_second_single",),
+        expect='assert out.is_error and "the arm\'s watch saw" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_ARM_GENERATION",
+        "fetch trusts an arm from an earlier connection",
+        None,
+        (
+            (
+                _SCOPE_DRIVER,
+                "if arm.generation != ctx.unit.generation or ctx.unit.health is not Health.OK:",
+                "if ctx.unit.health is not Health.OK:",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_fetch_after_reconnect",),
+        expect="assert out.is_error and RECONNECTED in srv.text(out)",
+    ),
+    Mutant(
+        "SCOPE_FINAL_READ",
+        "omit the delayed state and count check after the last transfer",
+        None,
+        (
+            (
+                _CAPTURE,
+                "    _check_record(driver, ctx, plan.expected)\n    return waves",
+                "    return waves",
+            ),
+        ),
+        tests=(
+            "tests/scope/test_capture.py::test_each_channel_has_its_own_pair_of_checks",
+        ),
+        expect="assert r.sent[second + 1 : second + 5] == [STATE, COUNT, STATE, COUNT]",
+    ),
+    Mutant(
+        "SCOPE_RUNSTOP",
+        "fetch allows continuous acquisition after an arm",
+        None,
+        (
+            (
+                _CAPTURE,
+                'if after != "sequence":',
+                'if after not in ("sequence", "runstop"):',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_continuous_run_after_arm",),
+        expect='assert out.is_error and "set to run continuously" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_RUNNING_ELSEWHERE",
+        "fetch ignores a call still running on another unit",
+        None,
+        ((_SCOPE_DRIVER, "            if running:\n", "            if False:\n"),),
+        tests=(
+            "tests/test_scope_property.py::test_fetch_waits_for_the_parallel_configure",
+        ),
+        expect='assert fetch.refusal and "supply_configure is still running" in fetch.refusal',
+    ),
+    Mutant(
+        "SCOPE_NORMAL",
+        "accept a change out of Normal at the final settings read",
+        None,
+        ((_CAPTURE, 'if trigger.mode != "normal":', "if False:"),),
+        tests=(f"{_GUARDS}::test_auto_at_settings_read",),
+        expect='assert out.is_error and "trigger mode was changed at the panel" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_WATCH_DONE",
+        "stop polling acquisition state as soon as the Single completes",
+        None,
+        (
+            (
+                _WATCH,
+                "        running = _acquiring(driver, ctx)\n        watch.polls += 1",
+                "        running = False\n        watch.polls += 1",
+            ),
+        ),
+        tests=(
+            "tests/scope/test_watch.py::test_watch_polls_only_two_queries_and_no_error_reads",
+        ),
+        expect="assert r.sent == [STATE, STATE]",
+    ),
+    Mutant(
+        "SCOPE_COUNT_ZERO",
+        "drop the warning when the count on screen is zero",
+        None,
+        ((_CAPTURE, "warning = COUNT_ZERO", "warning = None"),),
+        tests=(f"{_GUARDS}::test_zero_count_warning",),
+        expect='assert ZERO in out.structured_content["warnings"]',
+    ),
+    Mutant(
+        "SCOPE_SELECT",
+        "skip the last channel selection check before WAVFrm?",
+        None,
+        ((_TEK, '            self._still_on(ctx, ch, n, "the transfer")\n', ""),),
+        tests=(
+            "tests/instruments/test_tek_mso2000_hooks.py::test_waveform_read_checks_select_last_before_each_waveform_query",
+        ),
+        expect="assert sent == [",
+    ),
+    # Every example starts by changing the trigger source on a fresh lease.
+    Mutant(
+        "SCOPE_SAVE_FIRST",
+        "skip saving the setup before the first change of a lease",
+        "ScopeNoTrouble",
+        ((_SCOPE_DRIVER, "if session is None or kept == epoch:", "if True:"),),
+    ),
+    Mutant(
+        "SCOPE_REAUTHORIZE_IDENTITY",
+        "write zero before checking the USB device identity",
+        None,
+        (
+            (
+                _DISCOVERY,
+                'if problem is not None:\n            raise DiscoveryError(\n                f"refused to re-authorize',
+                'if False:\n            raise DiscoveryError(\n                f"refused to re-authorize',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_identity_before_deauthorization",),
+        expect='assert "nothing was written" in str(caught.value)',
+    ),
+    Mutant(
+        "SCOPE_DRAIN",
+        "try to drain a late reply after a read timeout",
+        None,
+        (
+            (
+                _USBTMC,
+                '            raise self._ambiguous("read", _describe(error)) from error',
+                '            if isinstance(error, TimeoutError): port.read(contract.max_bytes)\n            raise self._ambiguous("read", _describe(error)) from error',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_timeout_ends_reads",),
+        expect="assert port.read_calls == 1",
+    ),
+    Mutant(
+        "SCOPE_SCREEN_ENABLE",
+        "enable an off channel while taking a record from the screen",
+        None,
+        (
+            (
+                _CAPTURE,
+                'raise ToolError(f"{ch} is off, so its record can\'t be read", unit=unit)',
+                "channel = driver.channel_set(ctx, ch, ChannelChange(enabled=True))",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_off_channel_stays_off",),
+        expect='assert out.is_error and "CH1 is off" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_STALE_TRIG",
+        "let a stale TRIG count as triggered-first",
+        None,
+        (
+            (
+                _CAPTURE,
+                'self.possible_trigger = filled and self.fresh and state == "triggered"',
+                'self.possible_trigger = filled and state == "triggered"',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_stale_trig_does_not_beat_the_arm",),
+        expect="assert not result.triggered_first",
+    ),
+    Mutant(
+        "SCOPE_AVERAGE",
+        "accept an on-screen Average below NUMAVG without a warning",
+        None,
+        ((_CAPTURE, "elif count < target:", "elif False:"),),
+        tests=(f"{_GUARDS}::test_partial_average",),
+        expect='assert out.is_error and "partial Average" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_QUARANTINE",
+        "probe the original USB link without completed re-authorization",
+        None,
+        (
+            (
+                _WORKERS,
+                "return incident.reset_by_reauthorization and device == dead",
+                "return device == dead",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_no_probe_after_failed_reauthorization",),
+        expect='assert rig.since(mark, "open") == []',
+    ),
+    Mutant(
+        "SCOPE_RESTORE_DEADLINE",
+        "drop the identity read deadline override after restore",
+        None,
+        (
+            (
+                _TEK,
+                'ctx.query("common.idn", deadline_s=RESTORE_IDENTITY_S)',
+                'ctx.query("common.idn")',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_identity_deadline_after_restore",),
+        expect="assert read.timeout_s >= 30",
+    ),
+    Mutant(
+        "SCOPE_BUSY_SYNC",
+        "write the busy marker without syncing it",
+        None,
+        (
+            (
+                _JOURNAL,
+                'self._append(self._audit, "busy", record, sync=True)',
+                'self._append(self._audit, "busy", record, sync=False)',
+            ),
+        ),
+        tests=("tests/test_journal.py::test_busy_marker_is_synced",),
+        expect="assert seen == [2]",
+    ),
+    Mutant(
+        "SCOPE_PENDING_WRITE",
+        "admit a write while an arm is pending",
+        None,
+        (
+            (
+                _SCOPE_DRIVER,
+                "if not turning_off and arm is not None and self._arm_permit is None:",
+                "if False:",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_write_during_arm",),
+        expect='assert out.is_error and "pending arm" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_HEADER_WRITE",
+        "count HEADer OFF in framing as a write",
+        None,
+        (
+            (
+                _WORKERS,
+                "if query is None and not (self._worker_io or self._framing):",
+                'if query is None and not self._worker_io and (not self._framing or text == "HEADer OFF"):',
+            ),
+        ),
+        tests=("tests/scope/test_setups.py::test_header_off_takes_no_lease",),
+        expect='assert not app.leases.is_held("scope")',
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

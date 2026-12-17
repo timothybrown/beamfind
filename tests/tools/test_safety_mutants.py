@@ -49,6 +49,41 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
         "SCOPE_FOREIGN_TRANSPORT",
         "SCOPE_FOREIGN_PORT",
     }
+    scope = {
+        "SCOPE_RESET_SEEN",
+        "SCOPE_READY_FRESH",
+        "SCOPE_FORCED",
+        "SCOPE_STIMULUS",
+        "SCOPE_EARLY_TRIGGER",
+        "SCOPE_UNEXPLAINED",
+        "SCOPE_ARM_GENERATION",
+        "SCOPE_FINAL_READ",
+        "SCOPE_RUNSTOP",
+        "SCOPE_RUNNING_ELSEWHERE",
+        "SCOPE_NORMAL",
+        "SCOPE_WATCH_DONE",
+        "SCOPE_COUNT_ZERO",
+        "SCOPE_SELECT",
+        "SCOPE_SAVE_FIRST",
+        "SCOPE_REAUTHORIZE_IDENTITY",
+        "SCOPE_DRAIN",
+        "SCOPE_SCREEN_ENABLE",
+        "SCOPE_STALE_TRIG",
+        "SCOPE_AVERAGE",
+        "SCOPE_QUARANTINE",
+        "SCOPE_RESTORE_DEADLINE",
+        "SCOPE_BUSY_SYNC",
+        "SCOPE_PENDING_WRITE",
+        "SCOPE_HEADER_WRITE",
+    }
+    for name in scope:
+        mutant = safety_mutants.BY_NAME[name]
+        assert len(mutant.edits) == 1
+        if name == "SCOPE_SAVE_FIRST":
+            assert mutant.machine == "ScopeNoTrouble"
+        else:
+            assert mutant.tests and mutant.expect, name
+    kept |= scope
     assert kept <= set(names)
     assert len(set(names)) == len(names)
 
