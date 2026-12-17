@@ -172,22 +172,30 @@ class SupplyLimitsTools:
         ctx: SequenceContext,
         channels: list[str],
         ceilings: Mapping[str, ChannelLimit],
+        *,
+        raising: bool = False,
     ) -> list[str]:
-        snap = self._read_limits_snapshot(ctx, channels)
+        snap = self._read_limits_snapshot(ctx, [self._carrier(n) for n in channels])
+        unchanged = (
+            RAISE_UNCHANGED
+            if raising
+            else "the limits weren't lowered and the bench file wasn't changed"
+        )
         problems = []
         for name in channels:
-            if snap["channels"][name]["live"] == "unknown":
+            reading = snap["channels"][self._carrier(name)]
+            if reading["live"] == "unknown":
                 problems.append(
                     f"{name}'s output state couldn't be read on {self._name(ctx)}"
-                    ", so the limits weren't lowered and the bench file wasn't changed"
+                    f", so {unchanged}"
                 )
             for field, symbol in (("volts", "V"), ("amps", "A")):
-                value = snap["channels"][name][f"{field}_set"]
+                value = reading[f"{field}_set"]
                 bound = getattr(ceilings[name], field)
                 if value is None:
                     problems.append(
                         f"{name}'s {field} setpoint couldn't be read on {self._name(ctx)}"
-                        ", so the limits weren't lowered and the bench file wasn't changed"
+                        f", so {unchanged}"
                     )
                 elif value > bound:
                     unit = self.unit.name
@@ -195,7 +203,7 @@ class SupplyLimitsTools:
                         f"{name}'s setpoint of {value:g} {symbol} exceeds the proposed"
                         f" {bound:g} {symbol} limit. Turn it off with {unit}_output_off"
                         f" if necessary and lower the setpoint with {unit}_configure,"
-                        f" or lower the limit to no less than {value:g} {symbol}"
+                        f" or {'raise' if raising else 'lower'} the limit to no less than {value:g} {symbol}"
                     )
         return problems
 
@@ -391,8 +399,7 @@ class SupplyLimitsTools:
         return app.bench_file.prepare(kind, edit, in_force=app.config, allowed=allowed)
 
     def _physical_changes(self, before: dict, after: dict) -> list[str]:
-        """Only physical setpoint limits and cap requests need a remote sequence.
-        A combined row or a high-voltage line alone changes just the bench file."""
+        """Physical rows that need setpoint or cap work."""
         return [
             name
             for name in after
@@ -403,8 +410,23 @@ class SupplyLimitsTools:
             )
         ]
 
+    def _combined_changes(self, before: dict, after: dict) -> dict[str, ChannelLimit]:
+        return {
+            name: self.resolve(name, after[name])
+            for name in after
+            if name not in self.layout.channels and before[name] != after[name]
+        }
+
+    def _check_combined_setpoints(
+        self, ctx: SequenceContext, combined: dict[str, ChannelLimit], *, raising: bool
+    ) -> list[str]:
+        pair = self._combination()
+        if pair and pair.output in combined:
+            return self._check_setpoints(ctx, [pair.output], combined, raising=raising)
+        return []
+
     def _deferred_members(self, physical: bool) -> tuple[str, ...]:
-        # Only a physical change opened a framing with a fresh mode reading.
+        # Only a physical change has member cap work to defer.
         pair = combination_for(self.layout, self._combine) if physical else None
         return pair.members if pair else ()
 
@@ -421,13 +443,22 @@ class SupplyLimitsTools:
         )
 
     def _limits_sequence(
-        self, ctx: SequenceContext, *, physical: bool
+        self, ctx: SequenceContext, *, physical: bool, combined: dict[str, ChannelLimit]
     ) -> AbstractContextManager[list[str]]:
         """A file-only change still needs the takeover check in begin_write."""
         if physical:
             return self.write_sequence(ctx)
         if ctx.remote_hold() == "taken_back":
             raise self._taken_back(ctx)
+        if combined:
+            # A mode query also works in local. Only take remote for a row
+            # in use, then judge by the mode the framing itself reads.
+            mode = self.read_mode(ctx)
+            pair = self._combination()
+            if pair and pair.output in combined:
+                return self.write_sequence(ctx)
+            if not pair and mode not in ("NONE", "TRACK"):
+                raise ToolError("Couldn't read the mode to check the combined limits")
         return nullcontext([])
 
     def _lower(
@@ -440,16 +471,23 @@ class SupplyLimitsTools:
         except LimitsError as e:
             raise ToolError(str(e)) from e
         channels = self._physical_changes(before, after)
+        combined = self._combined_changes(before, after)
         ceilings = {name: self.resolve(name, after[name]) for name in channels}
         outcome = {"file": "unchanged", "caps": {}}
         op_id = None
         status = "unknown"
         try:
-            with self._limits_sequence(ctx, physical=bool(channels)) as found:
+            with self._limits_sequence(
+                ctx, physical=bool(channels), combined=combined
+            ) as found:
                 members = self._deferred_members(bool(channels))
                 independent = [name for name in channels if name not in members]
                 if independent and (
                     problems := self._check_setpoints(ctx, independent, ceilings)
+                ):
+                    raise ToolError(". ".join(problems), unit=self.unit.name)
+                if problems := self._check_combined_setpoints(
+                    ctx, combined, raising=False
                 ):
                     raise ToolError(". ".join(problems), unit=self.unit.name)
                 candidate = self._prepare_limits(call, "limits_lower", before, after)
@@ -705,7 +743,7 @@ class SupplyLimitsTools:
         """Lower Keithley 2220/2230 limits in the bench file and in this service.
         Give only the changes per row. Lower volts, amps or high_voltage_v,
         or request supply_volts_cap with a numeric voltage on a physical channel.
-        V1+V2 and I1+I2 have no cap. Physical channel setpoints must fit when
+        V1+V2 and I1+I2 have no managed cap. Active output setpoints must fit when
         changing volts, amps or caps. Ends grants above the new limits.
         Installs requested voltage caps only
         if off, keeping tighter caps. A live channel waits until off and the next
@@ -768,13 +806,16 @@ class SupplyLimitsTools:
         wiring = dict(args.wiring or {})
         cleared = list(app.hand_raised.get(unit, ()))
         physical = bool(self._physical_changes(before, after))
-        with self._limits_sequence(ctx, physical=physical) as found:
+        combined = self._combined_changes(before, after)
+        with self._limits_sequence(ctx, physical=physical, combined=combined) as found:
             notes = self._found_notes(ctx, found)
             members = self._deferred_members(physical)
             independent = [name for name in affected if name not in members]
             readings = self._raise_readings(ctx, independent) if physical else {}
             if problems := self._raise_problems(ctx, readings, before, after):
                 raise ToolError(f"{'; '.join(problems)}; {RAISE_UNCHANGED}", unit=unit)
+            if problems := self._check_combined_setpoints(ctx, combined, raising=True):
+                raise ToolError("; ".join(problems), unit=unit)
             caps_read = {
                 name: {"vlimit": r["vlimit"], "on": r["on"]}
                 for name, r in readings.items()
@@ -791,7 +832,9 @@ class SupplyLimitsTools:
             }
 
             def recheck() -> str | None:
-                return self._raise_recheck(ctx, before, after, caps_read, physical)
+                return self._raise_recheck(
+                    ctx, before, after, caps_read, physical, combined
+                )
 
             op_id = ctx.commit_limits(before, after, detail, recheck=recheck)
             # Committed: from here every path sets its outcome and returns.
@@ -863,6 +906,7 @@ class SupplyLimitsTools:
         after: dict,
         caps_read: dict,
         physical: bool,
+        combined: dict[str, ChannelLimit],
     ) -> str | None:
         """After the intent: identity, the policy in force and each affected
         channel's off verdict, cap and setpoint, read again; why the raise can't
@@ -875,6 +919,12 @@ class SupplyLimitsTools:
                 "the limits in force changed after the intent was written;"
                 f" {not_applied}"
             )
+        if combined:
+            mode = self._combine
+            if self.read_mode(ctx) != mode:
+                return f"The supply mode changed after the intent was written. {not_applied}"
+            if problems := self._check_combined_setpoints(ctx, combined, raising=True):
+                return f"{'; '.join(problems)}; {not_applied}"
         if not physical:
             return None
         readings = self._raise_readings(ctx, list(caps_read))
@@ -1103,7 +1153,8 @@ class SupplyLimitsTools:
         Give before, the limits in force, and after, each with every row's
         volts, amps and high_voltage_v (default 30). Include supply_volts_cap
         on physical channels only. V1+V2 and I1+I2 are required. Refuses a change
-        that lowers anything. Moves or switches off a managed voltage cap only on
+        that lowers anything. A changed combined row must fit the carrier's
+        setpoints in its mode. Moves or switches off a managed voltage cap only on
         a channel that reads off, keeping a tighter one, and refuses one whose
         setpoint is above the cap it would install; never touches an unmanaged
         cap or an output. Can set wiring text. Never under an arming grant.

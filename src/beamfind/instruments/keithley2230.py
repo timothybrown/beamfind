@@ -2273,6 +2273,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         name: str,
         *,
         output_only: bool = False,
+        read_cap: bool = True,
     ) -> None:
         """Fill ``channel`` from the selected channel, ``name``'s, readings, as they
         come; then note whether it was seen live (``_saw``). With output_only,
@@ -2305,7 +2306,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if name in self._unverified_voltage and channel["live"] == "off":
             channel["live"] = "unknown"
         seen.output(channel["live"])
-        if not output_only:
+        if not output_only and read_cap:
             self._read_cap(ctx, name, channel)
         channel["timer_on"] = _bit(ctx.query("output.timer"))
         channel["timer_s"] = _number(ctx.query("output.timer.delay"))
@@ -2320,9 +2321,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
         snap = self._framed()
         try:
             snap["master"] = master = _bit(ctx.query("output.state"))
+            pair = self._combination()
             for name in channels:
                 self._select(ctx, name)
-                self._read_settings(ctx, master, snap["channels"][name], name)
+                channel = snap["channels"][name]
+                if pair and name in pair.members:
+                    # Limits work checks the pair's setpoints, never member caps.
+                    self._read_settings(ctx, master, channel, name, read_cap=False)
+                else:
+                    self._read_settings(ctx, master, channel, name)
             yield snap
         finally:
             if verify_off:

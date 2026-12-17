@@ -125,7 +125,10 @@ async def test_lower_and_raise_take_a_combined_row(bench, tmp_path):
         result = await raises.raise_to(app, client, {"V1+V2": {"volts": 45}})
         assert not result.is_error, text(result)
         assert driver.ceilings("V1+V2").volts == 45
-        assert all(s.text in ("*IDN?", "SYSTEM:ERROR?") for s in sim.sent[mark:])
+        assert all(
+            s.text in ("*IDN?", "SYSTEM:ERROR?", "INSTRUMENT:COMBINE?")
+            for s in sim.sent[mark:]
+        )
 
 
 @pytest.fixture
@@ -402,6 +405,33 @@ async def live_series(client, volts=25, amps=0.5):
 
 def enable_0(sim):
     return [m for m in sim.received if m == "OUTPUT:ENABLE 0"]
+
+
+async def test_changed_combined_limits_must_fit_the_live_carrier(bench, rows):
+    async with bench(path=rows) as (app, sim, path, client):
+        await live_series(client)
+        mark = len(sim.received)
+        before = path.read_bytes()
+        lower = await client.call_tool(
+            raises.LOWER, {"limits": {"V1+V2": {"volts": 10}}}
+        )
+        assert lower.is_error and "V1+V2's setpoint of 25 V" in text(lower)
+        assert path.read_bytes() == before
+
+        lower = await client.call_tool(
+            raises.LOWER, {"limits": {"V1+V2": {"volts": 25}}}
+        )
+        assert not lower.is_error, text(lower)
+        sim.panel_set("CH1", volts=28)
+        raised = await raises.raise_to(app, client, {"V1+V2": {"volts": 26}})
+        assert raised.is_error and "V1+V2's setpoint of 28 V" in text(raised)
+        sim.garble_next("CURRENT?")
+        unread = await raises.raise_to(app, client, {"V1+V2": {"volts": 30}})
+        assert unread.is_error and "amps setpoint couldn't be read" in text(unread)
+        assert app.drivers["supply"].ceilings("V1+V2").volts == 25
+        raised = await raises.raise_to(app, client, {"V1+V2": {"volts": 30}})
+        assert not raised.is_error, text(raised)
+        assert not any(m.startswith("VOLTAGE:LIMIT") for m in sim.received[mark:])
 
 
 async def test_v1v2_turns_on_through_the_commit_with_its_own_row(bench, rows):
