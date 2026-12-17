@@ -2071,6 +2071,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         snap["observed_at"] = time.time()
         ctx.unit.snapshot = snap
         ctx.unit.snapshot_at = snap["observed_at"]
+        # A blank channel (e.g. CH2 in series) has no off verdict. A
+        # populated one can predate a later live check during installation.
+        for name, channel in snap["channels"].items():
+            if channel["live"] == "unknown":
+                self._readings[name].output("unknown")
         self._publish_explanations(ctx, setup=self._connecting is ctx)
         off = {ch for ch, c in snap["channels"].items() if c["live"] == "off"}
         if off & ctx.unit.turned_on_by.keys():
@@ -2213,7 +2218,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             lines[key] = attempt.detail
         elif pending:
             later = "it is installed at the next connection or output_on"
-            when = " at connect" if seen.connect_mode == self._mode_reply else ""
+            at_connect = (
+                seen.connect_mode is not None and seen.connect_mode == self._mode_reply
+            )
+            when = " at connect" if at_connect else ""
             if (
                 self._mode_reply is not None
                 and _combine_mode(self._mode_reply) != "NONE"
@@ -3691,7 +3699,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 marked = copy.deepcopy(snap)
                 for name in plan:
                     marked["channels"][name] = _blank_channel()
-                    self._readings[name].output("unknown")
                 self._store(ctx, marked)
                 snap = marked
                 for name in self.layout.channels:
@@ -3870,7 +3877,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         marked = copy.deepcopy(snap)
         for name in names:
             marked["channels"][name] = _blank_channel()
-            self._readings[name].output("unknown")
         self._store(ctx, marked)
         return marked
 

@@ -489,3 +489,21 @@ async def test_new_write_hides_old_install_before_its_reply(
             result = await task
         assert not result.is_error
         assert line not in during and targets(during) == ["4 V"]
+
+
+async def test_paired_channel_has_no_fresh_off_verdict(bench):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set("CH2", amps=0.3)
+        assert any(
+            "0.3 A" in n and "supply_configure" in n for n in await status(client)
+        )
+        sim.panel_combine("SERIES")
+        result = await client.call_tool(STATUS, {})
+        assert not result.is_error
+        assert result.structured_content["channels"]["CH2"]["live"] == "unknown"
+        for lines in (
+            result.structured_content["notices"],
+            await supply_notices(client),
+        ):
+            [line] = [n for n in lines if "CH2's setpoint, 0.3 A" in n]
+            assert "unknown" in line and "supply_configure" not in line
