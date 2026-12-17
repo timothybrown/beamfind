@@ -2,6 +2,8 @@
 of the busy marker and its check of the time left, and what the record note may
 say from them."""
 
+from dataclasses import replace
+
 import pytest
 from scope import test_capture
 from scope.test_capture import STATE
@@ -110,3 +112,25 @@ async def test_a_garbled_run_state_at_the_write_is_not_said_kept(bench):
                 " screen is the one from before isn't known."
             )
         ]
+
+
+async def test_known_takeover_at_final_lookup(bench, monkeypatch):
+    # The lease lookups just before the restore's write can wait on the leases'
+    # lock. A takeover seen there still stops the write, though no save came in
+    # between to make the write's hook read the live state again.
+    async with bench() as r:
+        snap = await tool(r, "scope_setup_snapshot")
+        r.mark = len(r.tap.received)
+        services = r.driver.services
+
+        def lookup(unit):
+            if r.sent[-1:] == [STATE] and "SET?" in r.sent:
+                r.app.leases.take_back(unit, "review")
+            return services.setup_kept(unit)
+
+        monkeypatch.setattr(r.driver, "_services", replace(services, setup_kept=lookup))
+        args = {"setup_id": snap["setup"]["id"]}
+        out = await r.client.call_tool("scope_setup_restore", args)
+        assert r.app.leases.taken_back("scope")
+        assert not any(c.startswith("*RST;") for c in r.sent)
+        assert out.is_error

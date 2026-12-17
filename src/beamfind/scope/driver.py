@@ -833,11 +833,17 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         record; the next write in the lease syncs that record again instead of
         keeping another."""
         saved = self._prepare_write(ctx)
-        if self._stopping is not None and (saved or not self._stopping.read):
-            # SET? and keeping the setup can take seconds. Read the live state
-            # after them. A restore reads it before its busy marker
-            # (_send_stop), and again here only if a save came in between.
-            self._observe_stop(ctx, self._stopping)
+        if self._stopping is not None:
+            if saved or not self._stopping.read:
+                # SET? and keeping the setup can take seconds. Read the live
+                # state after them. A restore reads it before its busy marker
+                # (_send_stop), and again here only if a save came in between.
+                self._observe_stop(ctx, self._stopping)
+            else:
+                # No live reads now, but the lease lookups above can wait on
+                # the leases' lock: a takeover or cancel known meanwhile still
+                # stops the write.
+                self._check_held(ctx)
         # A direct command, a tool or a clean-up can change what bench_status
         # shows. Drop the old readings before the send, even if it later times out.
         ctx.unit.snapshot = None
@@ -853,6 +859,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         observation.stop_after = self.stop_after(ctx)
         observation.running = self.running(ctx)
         observation.read = True
+        self._check_held(ctx)
+
+    def _check_held(self, ctx: SequenceContext) -> None:
+        """Refuse a STOP's write, or a restore's, on a unit taken back or a call
+        cancelled but a clean-up's: the last check before it goes."""
         if self.services.taken_back(self.unit.name):
             raise self._taken_back(ctx)
         if not ctx.cleaning:
