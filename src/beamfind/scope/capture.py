@@ -1173,7 +1173,7 @@ def capture_on_screen(
         numacq=count,
         running=running,
     )
-    driver.observe_count(ctx, count, target)
+    driver.observe_count(ctx, count)
     warning = None
     if driver.stopped_single(ctx.unit.generation):
         wall = driver.stopped_single_wall

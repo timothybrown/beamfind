@@ -92,6 +92,7 @@ import inspect
 import itertools
 import logging
 import math
+import re
 import threading
 import time
 from abc import ABCMeta, abstractmethod
@@ -560,6 +561,7 @@ class _StopObservation:
     read: bool = False
     wall: float | None = None
     at: float | None = None
+    target: int | None = None
 
 
 @equipment_class
@@ -584,9 +586,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._setups: SetupStore | None = None
         self.stopped_single_generation: int | None = None
         self.stopped_single_wall: float | None = None
-        self._stopped_count: int | None = None
+        self._stop_target: int | None = None
+        self._last_count: int | None = None
         self._count_settled_at = 0.0
-        self._read_target: int | None = None
         self._stopping: _StopObservation | None = None
         # Channels a restore turned on (True) or may have turned on (False).
         # A restore keeps the record and even a positive count.
@@ -840,7 +842,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return fn(ctx)
         finally:
             self._arm_permit = None
-            self._read_target = None
 
     def _header_off(self, ctx: SequenceContext) -> None:
         if self.capabilities.header_mode == "off_command":
@@ -1647,52 +1648,42 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def _forget_stop(self) -> None:
         self.stopped_single_generation = None
         self.stopped_single_wall = None
-        self._stopped_count = None
+        self._stop_target = None
+        self._last_count = None
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
-        """Observe acquisition_get's consecutive NUMAVG, mode and count
-        replies, including configure's read-back (only requested fields are
-        returned) and both sides of a restore. A count alone can also show a
-        change during a refused transfer. No extra traffic on any path."""
+        """Use existing setup and count reads, including configure read-back,
+        both sides of a restore and counts during a refused transfer."""
+        if entry_id == "setup.read" and self._stopping is not None:
+            # The automatic save immediately before this STOP can identify
+            # the running Single's target. Only the known SET? prefix (bench,
+            # 2026-12-13) counts. Never use a previous save or a later NUMAVG.
+            match = re.match(
+                r"\*RST;:ACQ:STOPA SEQ;STATE 1;MOD (SAM|AVE);NUMAV ([0-9]{1,3});",
+                reply,
+            )
+            if match and int(match[2]) in self.capabilities.average_counts:
+                self._stopping.target = 1 if match[1] == "SAM" else int(match[2])
+        if entry_id != "acquire.numacq":
+            return
         if not self._restored_channels and not self.stopped_single(ctx.unit.generation):
             return
-        previous, self._read_target = self._read_target, None
-        word = reply.strip(" \t\r\n").upper()
-        if entry_id == "acquire.mode":
-            if word in ("SAM", "SAMPLE"):
-                self._read_target = 1
-            elif (
-                word in ("AVE", "AVERAGE")
-                and previous in self.capabilities.average_counts
-            ):
-                self._read_target = previous
-        elif entry_id in ("acquire.numavg", "acquire.numacq"):
-            # As in the family's count hook (Prog 2-60), no sentinel,
-            # negative number, or trailing garbage is a reading.
-            digits = word.removeprefix("+")
-            if (
-                not digits.isascii()
-                or not digits.isdecimal()
-                or float(digits) in self.capabilities.sentinels
-            ):
-                return
-            count = int(digits)
-            if entry_id == "acquire.numavg":
-                if count in self.capabilities.average_counts:
-                    self._read_target = count
-            else:
-                self.observe_count(ctx, count, previous)
-
-    def observe_count(
-        self, ctx: SequenceContext, count: int | None, target: int | None = None
-    ) -> None:
-        """Use the counts already read by status (including both sides of a
-        restore) and the on-screen fetch. A partial Average can be the very
-        Single we interrupted. A changed, positive count after a known count,
-        or a full record when we have no baseline, shows a later acquisition.
-        A stopped setting change can zero the count without acquiring."""
-        if count is None:
+        # As in the family's count hook (Prog 2-60).
+        word = reply.strip(" \t\r\n")
+        if (
+            not re.fullmatch(r"\+?[0-9]+", word)
+            or float(word) in self.capabilities.sentinels
+        ):
             return
+        try:
+            count = int(word)
+        except ValueError:
+            return
+        self.observe_count(ctx, count)
+
+    def observe_count(self, ctx: SequenceContext, count: int) -> None:
+        """Only a positive count can show a completion. A setting change
+        alone can zero the count while stopped."""
         if self._restored_channels:
             # A zero can be just a setting change. Only a subsequent
             # different, positive reading establishes a later acquisition.
@@ -1710,16 +1701,15 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             or ctx.clock() < self._count_settled_at
         ):
             return
-        if count == 0:
-            self._stopped_count = 0
-        elif self._stopped_count is not None:
-            if count != self._stopped_count:
-                self._forget_stop()
-        elif target is not None:
-            if count >= target:
-                self._forget_stop()
-            else:
-                self._stopped_count = count
+        # An unrelated acquisition could have produced the first reading.
+        # It can show a change *between* readings. Only the interrupted
+        # Single's own target bounds how many counts it could have left.
+        previous, self._last_count = self._last_count, count
+        if count > 0 and (
+            (previous is not None and count != previous)
+            or (self._stop_target is not None and count >= self._stop_target)
+        ):
+            self._forget_stop()
 
     def _send_stop(
         self, ctx: SequenceContext, *, setup: str | None = None
@@ -1758,7 +1748,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             self.stopped_single_generation = ctx.unit.generation
             self.stopped_single_wall = before.wall
             self._count_settled_at = before.at + COUNT_SETTLE_S
-            self._stopped_count = count
+            self._last_count = count
+            self._stop_target = before.target
 
     def stop_and_check(
         self, ctx: SequenceContext, *, count: int | None = None
@@ -1766,6 +1757,16 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Return whether the scope was running immediately before and after STOP."""
         before = self._send_stop(ctx)
         running = self.running(ctx)
+        arm = self._pending_arm
+        if (
+            self._arm_permit == "cancel"
+            and arm is not None
+            and arm.generation == ctx.unit.generation
+            and arm.ready.reset_seen
+        ):
+            # scope_arm verifies a Sample reset. Like a capture timeout, a
+            # confirmed interruption cannot have added a constituent.
+            count = 0
         self._record_stop(ctx, before, running, count=count)
         return before.running, running
 

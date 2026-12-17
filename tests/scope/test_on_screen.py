@@ -794,3 +794,76 @@ async def test_unread_restore_evidence_cannot_clear_channel_refusal(bench, unrea
         reason = "turned on" if unread == "count" else "may have turned on"
         await screen(r, "CH1", refusal=f"a setup restore {reason} CH1")
         read_only(r)
+
+
+async def test_reducing_numavg_before_first_read_preserves_stop_warning(bench):
+    async with bench() as r:
+        r.average()
+        await tool(r, "scope_status")
+        partial(r, 3)
+        await tool(r, "scope_configure", run=False)
+        warning = stop_warning(r)
+        r.clock.sleep(2)
+        await tool(r, "scope_configure", acquisition={"averages": 2})
+        assert not r.sim.record.complete and r.sim.numacq == 3
+        assert warning in (await screen(r))["warnings"]
+
+
+async def test_partial_average_after_cancelled_sample_arm_is_refused(bench):
+    async with bench() as r:
+        await arm(r)
+        await tool(r, "scope_configure", run=False)
+        r.clock.sleep(2)
+        assert not r.sim.record.complete and r.sim.numacq == 0
+        r.sim.turn("ACQuire:MODe", "AVErage")
+        r.sim.turn("ACQuire:NUMAVg", "4")
+        r.sim.trigger_source = "LINE"
+        r.sim.press_single()
+        r.clock.sleep(2.1)
+        r.sim.press_stop()
+        r.clock.sleep(2)
+        assert r.sim.numacq == 1
+        await screen(
+            r, refusal="partial Average: the acquisition count is 1, NUMAVG is 4"
+        )
+        read_only(r)
+
+
+@pytest.mark.parametrize("lease_kept", [False, True])
+async def test_partial_count_equal_to_new_panel_target_still_needs_warning(
+    bench, lease_kept
+):
+    async with bench() as r:
+        r.average()
+        if lease_kept:
+            await tool(r, "scope_configure", run=False)
+        else:
+            await tool(r, "scope_status")
+        partial(r, 2)
+        await tool(r, "scope_configure", run=False)
+        warning = stop_warning(r)
+        assert ("SET?" in r.sent) != lease_kept
+        r.sim.turn("ACQuire:NUMAVg", "2")
+        assert not r.sim.record.complete and r.sim.numacq == 2
+        assert warning in (await screen(r))["warnings"]
+
+
+async def test_partial_average_after_stopping_panel_sample_is_refused(bench):
+    async with bench() as r:
+        await tool(r, "scope_status")
+        r.quiet()
+        r.sim.trigger_mode = "NORM"
+        r.sim.press_single()
+        await tool(r, "scope_configure", run=False)
+        assert "SET?" in r.sent and r.sim.numacq == 0
+        r.average()
+        r.sim.trigger_source = "LINE"
+        r.sim.press_single()
+        r.clock.sleep(1.55)
+        r.sim.press_stop()
+        r.clock.sleep(1)
+        assert r.sim.numacq == 1
+        await screen(
+            r, refusal="partial Average: the acquisition count is 1, NUMAVG is 4"
+        )
+        read_only(r)
