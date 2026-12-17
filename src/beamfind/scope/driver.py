@@ -573,7 +573,10 @@ def unchanged(ctx: SequenceContext) -> str:
 #   if several. Doesn't: any count with no source (the first settled read is
 #   then the reference); any read before COUNT_SETTLE_S after the STOP, nor the
 #   reply that crosses it. A stop not confirmed (unread or still running)
-#   records nothing.
+#   records nothing. The read-back shows the call's own mode and NUMAVG writes,
+#   taken as the running Single's: right if those writes change nothing or
+#   start the run over, as the sim guesses; the bench hasn't settled a change
+#   during a run.
 # - Beamfind's put-back of the arm's trigger mode, confirmed by its read-back,
 #   from the Normal it set, to another mode, after a confirmed stop. Establishes:
 #   a stopped trigger-mode change, so both watches hold only 0 once the settle
