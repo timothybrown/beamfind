@@ -1154,6 +1154,17 @@ class _CapReadings:
             return attempt
         return None
 
+    def policy_changed(self, limit: float | None) -> None:
+        """Keep only installation and raise evidence that still applies."""
+        if limit is None:
+            self.kept_by_raise = False
+            return
+        if self.cap is not None and self.cap >= cap_volts(limit):
+            self.kept_by_raise = False
+        if not _cap_installed(self.installed, True, limit):
+            self.installed = None
+            self.reports = ()
+
     def reading(
         self, cap: float | None, active: bool | None, bound: float | None
     ) -> None:
@@ -2780,17 +2791,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
         policy = self._stored_policy(ctx, name)
         seen = self._readings[name]
         if policy["supply_volts_cap"] is not True:
-            seen.kept_by_raise = False
+            seen.policy_changed(None)
             self._clear(ctx, key)
             return
         # Report the file's limit, even when _connect_cap_targets installs
         # the tighter of two limits after an unfinished rename.
         limit = self.resolve(name, policy).volts
-        if policy_changed and seen.cap is not None and seen.cap >= cap_volts(limit):
-            seen.kept_by_raise = False
-        if policy_changed and not _cap_installed(seen.installed, True, limit):
-            seen.installed = None
-            seen.reports = ()
+        if policy_changed:
+            seen.policy_changed(limit)
         if _cap_installed(cap, active, limit):
             self._clear(ctx, key)
             return
