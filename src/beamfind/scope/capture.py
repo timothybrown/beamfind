@@ -294,6 +294,8 @@ class CaptureSequence:
         state_at = self.ctx.clock()
         state_wall = self.driver.services.wall()
         state = self.driver.poll_trigger_state(self.ctx)
+        # A trigger state is first seen at its own reply.
+        reply_wall = self.driver.services.wall()
         self.state_at, self.state = state_at, state
         if self.running and state == "ready":
             self._ready_unconfirmed = state_wall
@@ -393,7 +395,7 @@ class CaptureSequence:
             and self._current(state_at, self.earliest)
         ):
             self.triggered_at = now
-            self.trigger_wall = self.driver.services.wall()
+            self.trigger_wall = reply_wall
 
     def pause(self, deadline: float) -> bool:
         self.ctx.check_cancelled()
