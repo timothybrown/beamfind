@@ -1,5 +1,5 @@
-"""Direct evidence after the owner takes the panel back, on both supply
-layouts."""
+"""Direct evidence after the owner takes the panel back, and direct writes
+whose after-snapshot stops early, on both supply layouts."""
 
 import pytest
 
@@ -199,3 +199,95 @@ async def test_panel_unproven_selection_withdraws_every_channel(
     if layout == "2230":
         # The fixture's bench file limits CH3 to 5 V.
         assert targets(lines, "CH3") == ["5 V"]
+
+
+# B-EX-25: a completed direct set supersedes its setting's warning even when
+# the after-snapshot stops before reading it.
+
+
+def garble_after(sim, monkeypatch, command):
+    handle = sim.handle
+
+    def inject(message):
+        handle(message)
+        if sim.received[-1] == command:
+            sim.garble_next("INSTRUMENT:SELECT?")
+
+    monkeypatch.setattr(sim, "handle", inject)
+
+
+async def views_after_reconnect(client, sim):
+    """Cached notices now, then after a reconnect and a stop."""
+    immediate = await supply_notices(client)
+    sim.gone = True
+    sim.gone = False
+    assert not (await client.call_tool(e.OFF, {})).is_error
+    return immediate, await supply_notices(client)
+
+
+async def test_interrupted_direct_write(bench, monkeypatch):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        assert e.OFF_ADVICE in await e.status(client)
+        garble_after(sim, monkeypatch, "CURRENT 0.5")
+        result = await client.call_tool(
+            "command_set", {"unit": "supply", "command": "CURRENT 0.5"}
+        )
+        assert not result.is_error, text(result)
+        assert result.structured_content["after"] is None
+        assert sim.channels[CH].amps == 0.5
+        monkeypatch.undo()
+        views = await views_after_reconnect(client, sim)
+        assert not any(e.EXCESS in n for n in await e.status(client))
+    assert [any(e.EXCESS in n for n in view) for view in views] == [False, False]
+
+
+# Controls (B-d, B-e, B-g): no superseding write keeps the last known warning.
+
+
+@pytest.mark.parametrize(
+    "write,error",
+    [
+        (None, False),
+        ("CURRENT:STEP 0.5", False),
+        ("CURRENT 1.5", False),
+        # The 2230 reports an error for the write: it may not have taken it.
+        ("CURRENT 0.5", True),
+    ],
+)
+async def test_warning_kept_without_a_superseding_write(
+    bench, monkeypatch, write, error
+):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        assert e.OFF_ADVICE in await e.status(client)
+        if write is not None:
+            garble_after(sim, monkeypatch, write)
+            if error:
+                sim.error_on_next(write, -222, "Data out of range")
+            mark = len(sim.received)
+            result = await client.call_tool(
+                "command_set", {"unit": "supply", "command": write}
+            )
+            monkeypatch.undo()
+            if write == "CURRENT 1.5":
+                # Refused before anything is sent: above the 1 A limit.
+                assert result.is_error
+                assert write not in sim.received[mark:]
+            else:
+                assert not result.is_error, text(result)
+                assert result.structured_content["after"] is None
+                if error:
+                    assert result.structured_content["errors"] == [
+                        '-222, "Data out of range"'
+                    ]
+                else:
+                    assert sim.channels[CH].amps_step == 0.5
+        if not error:
+            assert sim.channels[CH].amps == 1.2
+        views = await views_after_reconnect(client, sim)
+    assert [e.OFF_ADVICE in view or e.NEUTRAL in view for view in views] == [
+        True,
+        True,
+    ]
+    assert [any(e.EXCESS in n for n in view) for view in views] == [True, True]

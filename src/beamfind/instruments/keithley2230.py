@@ -3299,7 +3299,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         """Drain the error queue: until code 0 or 32 entries, noting a truncation.
         After a clear that dropped a reply, ``-410, "Query INTERRUPTED"`` is expected."""
-        return self._drain_errors(ctx)
+        found = self._drain_errors(ctx)
+        if self._framing is ctx and not found:
+            # A direct set the 2230 took without an error makes the old number
+            # of each setting it wrote obsolete, even if the snapshot after it
+            # stops before reading the new one.
+            for name, field in self._setting_readbacks:
+                if isinstance(seen := self._readings.get(name), _CapReadings):
+                    if field == "volts":
+                        seen.volts = None
+                    else:
+                        seen.amps = None
+        return found
 
     def busy_reasons(self, state: UnitState) -> list[str]:
         """Why the unit isn't idle, from its snapshot alone: "CHn on" or "CHn
