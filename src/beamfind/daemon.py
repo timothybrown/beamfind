@@ -112,6 +112,7 @@ import anyio.to_thread
 
 from beamfind import __version__
 from beamfind.app import App
+from beamfind.bench_tools import held_since_read
 from beamfind.benchfile import KILL_AFTER_RENAME_ENV, KILL_BEFORE_RENAME_ENV, BenchFile
 from beamfind.config import BenchConfig, ConfigError, load_bench_bytes
 from beamfind.connection import serve
@@ -848,7 +849,8 @@ def _unit_reasons(app: App, name: str, fresh: dict | None) -> list[str]:
         if isinstance(driver, Keithley2230):
             hold = app.try_hold(name)
             trusted = hold not in (None, "taken_back") and (
-                state.remote == "held" or state.snapshot is fresh
+                held_since_read(state.remote, state.remote_since, state.snapshot_at)
+                or (fresh is not None and state.snapshot is fresh)
             )
             found = driver.busy_reasons(state, trust_off=trusted)
         else:

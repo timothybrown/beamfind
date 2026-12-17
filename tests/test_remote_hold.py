@@ -235,6 +235,21 @@ async def panel(request, example_config, session):
         yield app, client, sim
 
 
+async def test_a_new_hold_does_not_confirm_an_earlier_off(panel, monkeypatch):
+    app, client, sim = panel
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    state = app.workers["supply"].state
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "remote", "held")
+        patch.setattr(state, "remote_since", state.snapshot_at + 1)
+        [unit] = (await ok(client, "bench_status"))["units"]
+        assert unit["outputs"] == dict.fromkeys(sim.channels, "unknown")
+        assert daemon.busy_reasons(app, []) == [
+            f"supply: {name} unknown" for name in sim.channels
+        ]
+
+
 async def test_idle_after_takeover_names_every_unknown_output(panel):
     app, client, sim = panel
     await take_back(app, client, sim)

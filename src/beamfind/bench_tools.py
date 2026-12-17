@@ -783,16 +783,23 @@ def _read_journal(journal: Journal) -> tuple[list[dict], list[str]]:
     return journal.operations(), journal.diagnostics
 
 
+def held_since_read(
+    remote: RemoteStatus, remote_since: float | None, observed_at: float | None
+) -> bool:
+    """A new hold cannot protect readings from before the user had the panel."""
+    return (
+        remote == "held"
+        and remote_since is not None
+        and observed_at is not None
+        and remote_since <= observed_at
+    )
+
+
 def _panel_outputs(unit: UnitStatus) -> None:
     """Show a cached off only if the panel has stayed under the same hold
     since the reading. Change only the report's copy, keeping the raw bits
     and any warnings about outputs last read on."""
-    if (
-        unit.remote == "held"
-        and unit.remote_since is not None
-        and unit.observed_at is not None
-        and unit.remote_since <= unit.observed_at
-    ):
+    if held_since_read(unit.remote, unit.remote_since, unit.observed_at):
         return
     for name, live in unit.outputs.items():
         if live == "off":
