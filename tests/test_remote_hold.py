@@ -26,7 +26,7 @@ from beamfind.config import ChannelLimit
 from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
 from beamfind.leases import LEASES_FILE, UNUSABLE_FILE, UNUSABLE_FILE_CAUSE
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK
+from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, SequenceContext
 
 pytestmark = pytest.mark.anyio
 
@@ -380,6 +380,34 @@ async def test_idle_keeps_ch2_unverified_after_a_panel_uncombine(panel, monkeypa
     assert "supply: CH2 unknown" in answer["reasons"]
     await ok(client, "supply_status")
     assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+
+
+async def test_idle_refreshes_unread_states_after_a_settled_all_voltage_reply(panel):
+    app, client, sim = panel
+    sim.panel_combine("SERIES")
+    query = SequenceContext.query
+
+    def expire_after_ch1(ctx, entry, *args, **kwargs):
+        reply = query(ctx, entry, *args, **kwargs)
+        if entry == "measure.current":
+            ctx.deadline = ctx.clock() - 1
+        return reply
+
+    with patch.object(SequenceContext, "query", expire_after_ch1):
+        result = await ok(client, "bench_safe")
+    error = result["units"]["supply"]["details"]["error"]
+    assert "deadline passed before 'INSTRUMENT:SELECT CH2'" in error
+    channels = app.workers["supply"].state.snapshot["channels"]
+    assert channels["CH1"]["live"] == "off"
+    for name in sim.channels:
+        if name != "CH1":
+            assert channels[name]["live"] == "unknown"
+
+    sim.panel_combine("NONE")
+    mark = len(sim.received)
+    assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+    assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
+    assert all(channels[name]["volts"] == 0 for name in sim.channels)
 
 
 @pytest.mark.parametrize("fault", ["unreadable", "failed"])
