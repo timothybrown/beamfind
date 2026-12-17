@@ -123,6 +123,7 @@ from beamfind.instruments.base import (
 from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
 from beamfind.scope.capture import (
+    ARM_KEPT,
     ARM_UNPUBLISHED,
     LEASE_ENDED,
     MAX_SECONDS,
@@ -690,7 +691,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return True
         raise ValueError(f"{hook!r} isn't a scope hook")
 
-    def _poll_read[T](self, ctx: SequenceContext, read: Callable[[], T], what: str) -> T:
+    def _poll_read[T](
+        self, ctx: SequenceContext, read: Callable[[], T], what: str
+    ) -> T:
         """One wait-loop read. A reply that breaks its size contract is unknown
         there too: the transport may have consumed it whole and stayed in step,
         but nothing in it is a state, so it quarantines like any other unknown
@@ -1730,38 +1733,61 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 before_framing=check_model,
             )
         except BaseException as error:
-            # The sequence's end failed (its error collection, say): no arm.
-            if made and self.end_arm("unpublished", expected=made[0]) is made[0]:
-                error.add_note(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}.")
+            # The sequence's end failed after the arm (its error collection, or
+            # the call cancelled): nothing can be awaited here. An arm still
+            # current stays, guarded, for a fetch or a cancel to end; one that
+            # isn't is ended unsent.
+            if made:
+                if self._publish(call, made[0]):
+                    error.add_note(ARM_KEPT.format(unit=unit))
+                elif self.end_arm("unpublished", expected=made[0]) is made[0]:
+                    error.add_note(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}.")
             raise
         pending = made[0]
-        arm = await self._publish_arm(call, pending)
-        out.armed_wall = arm.armed_wall
-        self._start_watch(call, arm)
+        await self._publish_arm(call, pending)
+        out.armed_wall = pending.armed_wall
+        self._start_watch(call, pending)
         return out
 
-    async def _publish_arm(self, call: CallContext, pending: PendingArm) -> PendingArm:
-        """Record the arm as it stands once ``<unit>_arm``'s sequence is over, its
-        claim given up and its automatic lease set: the connection it ran on
-        still current, and its session holding the lease, whose epoch is taken
-        now. Otherwise nothing is recorded: the scope is stopped and its mode
-        put back if the connection still allows, and the call refuses."""
+    def _publish(self, call: CallContext, pending: PendingArm) -> bool:
+        """Record ``pending`` as it stands once ``<unit>_arm``'s sequence is over,
+        its claim given up and its automatic lease set, if the connection it ran
+        on is still current and its session holds the lease: the lease epoch
+        and ``armed_wall`` are taken now. Whether it was."""
         unit = self.unit.name
-        state = call.app.workers[unit].state
-        current = (
+        if not (
+            self._arm_current(call, pending)
+            and self.services.holds_lease(unit, pending.session_key)
+        ):
+            return False
+        with self._arm_lock:
+            if self._pending_arm is not pending:
+                return False
+            pending.lease_epoch = self.services.lease_epoch(unit)
+            pending.armed_wall = self.services.wall()
+        return True
+
+    def _arm_current(self, call: CallContext, pending: PendingArm) -> bool:
+        state = call.app.workers[self.unit.name].state
+        return (
             state.connected
             and state.health is Health.OK
             and state.generation == pending.generation
         )
-        if current and self.services.holds_lease(unit, pending.session_key):
-            with self._arm_lock:
-                if self._pending_arm is pending:
-                    pending.lease_epoch = self.services.lease_epoch(unit)
-                    pending.armed_wall = self.services.wall()
-                    return pending
+
+    async def _publish_arm(self, call: CallContext, pending: PendingArm) -> None:
+        """Publish the arm (``_publish``). Otherwise nothing is recorded: the
+        scope is stopped and its mode put back if the connection still allows,
+        and the call refuses."""
+        unit = self.unit.name
+        if self._publish(call, pending):
+            return
+        current = self._arm_current(call, pending)
         if self.end_arm("unpublished", expected=pending) is not pending:
             raise ToolError(
-                f"{ARM_UNPUBLISHED}: it ended before the call returned", unit=unit
+                f"{ARM_UNPUBLISHED}: it ended (fetched, cancelled or lost) before"
+                " the call returned",
+                unit=unit,
             )
         if not current:
             raise ToolError(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}", unit=unit)

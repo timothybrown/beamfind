@@ -62,6 +62,11 @@ LEASE_ENDED = (
 ARM_UNPUBLISHED = (
     "the arm wasn't recorded: its connection or lease changed as the call ended"
 )
+ARM_KEPT = (
+    "The arm is still pending, the scope armed in Normal trigger mode: take its"
+    ' record with {unit}_fetch, or cancel it with {unit}_configure and {{"run":'
+    " false}} alone."
+)
 MAY_BE_ARMED = (
     "Nothing was sent to stop it, so the scope may still be armed in Normal"
     " trigger mode"
@@ -1266,9 +1271,7 @@ def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
         for ch, settings in at_arm.get("channels", {}).items()
     ]
     for what, before, after in pairs:
-        changed = [
-            k for k, v in before.items() if v is not None and after.get(k) != v
-        ]
+        changed = [k for k, v in before.items() if v is not None and after.get(k) != v]
         if changed:
             raise ToolError(
                 f"{NOT_NEW}: {what}'s {', '.join(changed)} changed since the arm,"

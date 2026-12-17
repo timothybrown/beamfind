@@ -39,9 +39,7 @@ async def test_a2(bench, phase):
         args = {"channels": ["CH4"]} if phase == "arm" else {}
         assert (await r.client.call_tool("scope_" + phase, args)).is_error
         old = [
-            e.detail["text"]
-            for e in r.events("command")
-            if e.detail["connection"] == 0
+            e.detail["text"] for e in r.events("command") if e.detail["connection"] == 0
         ]
         assert old[-1] == TRIGGER and len(r.events("reauthorize")) == 1
 
