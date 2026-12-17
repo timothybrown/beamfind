@@ -4428,7 +4428,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     notes.append(
                         f"the supply already reads {target}. No combine command was sent"
                     )
-                plan = self._plan(ctx, snap, wanted, mode_changed=changed)
+                plan = self._plan(ctx, snap, wanted, changed)
                 if plan:
                     snap = self._mark_unknown(ctx, snap, plan)
                 for name in self.layout.channels:
@@ -4495,7 +4495,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx: SequenceContext,
         snap: dict[str, Any],
         wanted: dict[str, Setpoints],
-        *,
         mode_changed: bool,
     ) -> dict[str, tuple[float | None, float | None, bool | None]]:
         """What to write on each channel, (volts, amps, enabled), quantized; or
