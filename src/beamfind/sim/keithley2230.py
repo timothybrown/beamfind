@@ -416,6 +416,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " channels, splits CH1's voltage in SERIES or current in PARALLEL,"
         " copies the other setting and respects active caps. It splits a"
         " combined SERIES cap as on :OFF so re-entry cannot add CH2 twice."
+        " Every exit to separate channels bounds both members' setpoints"
+        " at their individual ratings of 30 V and 1.5 A."
         " CH3 stops alone. Master OUTPUT OFF stops all outputs and keeps the"
         " mode and enables. CH1's timer also ends the pair in PARALLEL. A live"
         " CH3 keeps running, so the pair's timeout cannot count as stopping it."
@@ -2109,13 +2111,26 @@ class Sim2230(SimDevice):
             self._set(name, "volts", volts)
             self._set(name, "amps", amps)
 
-    def _set_combine_mode(self, mode: str) -> None:
+    def _set_combine_mode(
+        self, mode: str, *, split: tuple[float, float] | None = None
+    ) -> None:
         ch1 = self.channels["CH1"]
         if self.combine == "SERIES" and mode != "SERIES" and ch1.series_cap:
             half = ch1.vlimit / 2
             for name in ("CH1", "CH2"):
                 self._set(name, "vlimit", half)
             ch1.series_cap = False
+        if self.combine in PAIRED_RATINGS and mode not in PAIRED_RATINGS:
+            # Bound the panel's source values before it copies them. An enable
+            # drop instead supplies the split setpoints, subject to active caps.
+            max_volts, max_amps = MEMBER_RATING
+            for name in ("CH1", "CH2"):
+                channel = self.channels[name]
+                volts, amps = split or (channel.volts, channel.amps)
+                if split is not None and channel.vlimit_on:
+                    volts = min(volts, channel.vlimit)
+                self._set(name, "volts", min(volts, max_volts))
+                self._set(name, "amps", min(amps, max_amps))
         self.combine = mode
         if mode in PAIRED_MODE_REPLIES and self.selected == "CH2":
             self.selected = "CH1"
@@ -2231,15 +2246,8 @@ class Sim2230(SimDevice):
         ch1 = self.channels["CH1"]
         volts = self._quantize(ch1.volts / 2) if self.combine == "SERIES" else ch1.volts
         amps = self._quantize(ch1.amps / 2) if self.combine == "PARALLEL" else ch1.amps
-        self._set_combine_mode("NONE")
+        self._set_combine_mode("NONE", split=(volts, amps))
         for name in ("CH1", "CH2"):
-            channel = self.channels[name]
-            self._set(
-                name,
-                "volts",
-                min(volts, channel.vlimit) if channel.vlimit_on else volts,
-            )
-            self._set(name, "amps", amps)
             self._set(name, "enabled", True)
 
     def _timer(self, call: _Call) -> str:

@@ -1726,6 +1726,17 @@ def test_leaving_panel_combine_changes_channel_settings(bench, modes):
     assert len(sim.transitions) == 7
 
 
+def test_panel_exit_bounds_both_members_after_remote_series(bench):
+    # Session A's 40 V is valid on the pair. The panel copies CH1's voltage
+    # to CH2 on exit, bounded by the independent rating (a guess).
+    bench.remote("CH1")
+    bench.send("INSTRUMENT:COMBINE:SERIES", "VOLTAGE 40")
+    assert bench.ask("VOLTAGE?") == "40"
+    bench.sim.panel_combine("NONE")
+    assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
+    assert bench.per_channel("VOLTAGE?")[:2] == ["30", "30"]
+
+
 def test_save_refused_in_a_combined_mode(bench):
     # User manual p. 9 (its Invalid Operation message): in tracking, series or
     # parallel mode a setup can't be saved to setup memory, and recall is disabled.
