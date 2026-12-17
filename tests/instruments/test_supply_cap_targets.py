@@ -76,6 +76,10 @@ async def pending(bench, session, mode="local", limit=3):
         )
     mark = len(sim.received)
     release = sim.hold_next("SYSTEM:REMOTE") if mode == "write-held" else None
+    if mode == "hold":
+        release = sim.hold_next("*IDN?")
+    if mode == "lost":
+        sim.ignore_next("*IDN?")
     app = daemon.build_app(
         path,
         drivers_dir=path.parent / daemon.DRIVERS_FOLDER,
@@ -88,7 +92,9 @@ async def pending(bench, session, mode="local", limit=3):
     )
     async with running(app, session), connected(app, "legacy", session) as client:
         try:
-            if release:
+            if mode == "hold":
+                await wait_for(lambda: "*IDN?" in sim.received[mark:])
+            elif release:
                 await wait_for(lambda: "SYSTEM:REMOTE" in sim.received[mark:])
                 identity = sim.received.index("*IDN?", mark)
                 assert sim.received[identity:] == ["*IDN?", "SYSTEM:REMOTE"]
@@ -494,3 +500,53 @@ async def test_another_units_freeze_cannot_publish_an_unwritten_target(
         assert result.is_error and app.frozen_reason
         assert load_bench(path).units["supply"].limits["CH1"]["volts"] == 5
         assert targets(await supply_notices(client)) == ["5 V"]
+
+
+def target_text(volts, channel="CH1", *, taken_back=False):
+    before = (
+        "Before the first write once the unit is no longer taken back, Beamfind"
+        " will re-check the cap and install it if needed and safe. "
+        if taken_back
+        else ""
+    )
+    return (
+        f"{channel}'s cap isn't confirmed. {before}Beamfind can retry at the next"
+        f" connection or output_on. The target for {channel} is {volts:g} V"
+    )
+
+
+async def test_local_selection_moves_during_cap_query(bench, session):
+    async with pending(bench, session) as (_, sim, _, client):
+        sim.panel_set_vlimit("CH2", 2, True)
+        sim.gone = True
+        sim.gone = False
+        sim.panel_select("CH1")
+        mark, pos = len(sim.sent), len(sim.received)
+        release = sim.hold_next("VOLTAGE:LIMIT?")
+        task = asyncio.create_task(client.call_tool("supply_status", {}))
+        try:
+            await wait_for(lambda: "VOLTAGE:LIMIT?" in sim.received[pos:])
+            assert not sim.remote
+            sim.panel_select("CH2")
+        finally:
+            release.set()
+            result = await task
+        pairs = [
+            m.channel for m in sim.sent[mark:] if m.text.startswith("VOLTAGE:LIMIT")
+        ]
+        assert pairs[:2] == ["CH2", "CH2"]
+        assert not result.is_error and sim.channels["CH1"].vlimit == 6
+        lines = await supply_notices(client)
+        assert [n for n in lines if "target for CH1" in n] == [
+            target_text(3, taken_back=True)
+        ]
+
+
+@pytest.mark.parametrize("mode", ["hold", "lost", "write-skip", "write-fail"])
+async def test_target_at_startup(bench, session, mode):
+    async with pending(bench, session, mode) as (_, sim, _, client):
+        assert sim.channels["CH1"].vlimit == 6 and not sim.master
+        lines = await supply_notices(client)
+        assert [n for n in lines if "target for CH1" in n] == [
+            target_text(3, taken_back=mode in ("hold", "lost"))
+        ]

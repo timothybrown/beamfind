@@ -8,7 +8,7 @@ from beamfind.config import load_bench
 from beamfind.workers import SequenceContext
 from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_readbacks import stopped_install
-from tests.instruments.test_supply_cap_targets import pending, targets
+from tests.instruments.test_supply_cap_targets import pending, target_text, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
 from tests.instruments.test_supply_limits_raise import (
     garble_caps_after_the_rename,
@@ -1087,3 +1087,26 @@ async def test_stop_without_notice_table(bench, monkeypatch, stop, replug):
             assert data["all_off"]
             data = data["units"]["supply"]
         assert data["outputs"][CH] == "off"
+
+
+async def test_refused_setup_keeps_each_target(bench, layout, monkeypatch):
+    async with bench(audit=True) as (app, sim, _, client):
+
+        def refuse(*args, **kwargs):
+            raise lowers.ToolError("setup refused")
+
+        monkeypatch.setattr(app.drivers["supply"], "begin_write", refuse)
+        sim.gone = True
+        sim.gone = False
+        mark = len(sim.received)
+        assert (await client.call_tool(STATUS, {})).is_error
+        assert sim.received[mark:][0] == "*IDN?"
+        lines = await supply_notices(client)
+        assert (
+            f"on connecting, the {layout}'s protections weren't all checked: setup refused;"
+            " any cap not installed waits for the next connection; bench_safe still turns the outputs off"
+        ) in lines
+        limits = {"CH1": 5, "CH2": 30, "CH3": 5}
+        assert [n for n in lines if "The target for" in n] == [
+            target_text(limits[name], name) for name in sim.channels
+        ]
