@@ -1090,9 +1090,13 @@ class _CapReadings:
     installed: float | None = None
     reports: tuple[str, ...] = ()
     attempt: _CapAttempt | None = None
+    # ``live`` was read before a sign of local mode: the panel may have
+    # changed it since, so advice treats it as unknown until the next reading.
+    live_before_local: bool = False
 
     def output(self, live: OutputState) -> None:
         self.live = live
+        self.live_before_local = False
         # A malformed reply cannot establish that an output stopped.
         if live != "unknown":
             self.last_on = live == "on"
@@ -1423,6 +1427,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._local_sign = ctx
         self._signed_since_proof = True
         self._forget_live(local=True)
+        for seen in self._readings.values():
+            if isinstance(seen, _CapReadings):
+                seen.live_before_local = True
 
     def _forget_live(
         self, names: Iterable[str] | None = None, *, local: bool = False
@@ -2308,12 +2315,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
             )
             advice = f": its output state is unknown; check {unit}_status"
             self._neutral_advice[key] = said + advice
-            if seen.live == "on":
+            live = "unknown" if seen.live_before_local else seen.live
+            if live == "on":
                 advice = (
                     f", while it is on: lower it ({unit}_set_live) or turn it"
                     f" off ({unit}_output_off)"
                 )
-            elif seen.live == "off":
+            elif live == "off":
                 advice = (
                     f": {unit}_output_on refuses {name} until it is lowered"
                     f" ({unit}_configure)"

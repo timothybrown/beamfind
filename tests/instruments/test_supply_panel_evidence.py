@@ -86,8 +86,9 @@ async def test_panel_reading_updates_the_channel(bench, query, reply):
         assert not (await client.call_tool("bench_safe", {})).is_error
     assert kept in lines and not targets(lines, "CH2")
     if query == "CURRENT?":
-        # The same as a typed status: CH1 was read off before the takeover.
-        assert [n for n in lines if e.EXCESS in n] == [e.OFF_ADVICE]
+        # CH1 was read off before the takeover: the panel may have turned it
+        # on since, so only a typed status's fresh reading restores off advice.
+        assert [n for n in lines if e.EXCESS in n] == [e.NEUTRAL]
         assert [n for n in fresh if e.EXCESS in n] == [e.OFF_ADVICE]
         assert not targets(lines)
     else:
@@ -110,6 +111,37 @@ async def test_panel_reading_shows_a_live_channel(bench):
         assert not (await client.call_tool("bench_safe", {})).is_error
     assert [n for n in fresh if e.EXCESS in n] == [LIVE_ADVICE]
     assert [n for n in lines if e.EXCESS in n] == [LIVE_ADVICE]
+
+
+# EX-34: an output verdict from before the takeover doesn't feed the advice.
+
+
+@pytest.mark.parametrize("live", [True, False])
+async def test_setting_reading_after_takeover_has_neutral_advice(bench, live):
+    async with bench(audit=True) as (app, sim, _, client):
+        if live:
+            args = {"channels": {CH: {"enabled": True}}}
+            assert not (await client.call_tool("supply_configure", args)).is_error
+        else:
+            assert not (await sim.approved_on(client, e.ON)).is_error
+        await e.status(client)
+        assert app.workers["supply"].state.remote == "held"
+        sim.press_menu()
+        sim.panel_select(CH)
+        if not live:
+            sim.panel_press_output()
+        sim.panel_set(CH, amps=1.2)
+        if live:
+            sim.panel_on(CH)
+        assert (CH in sim.live()) == live
+        assert await e.query(client, "CURRENT?") == 1.2
+        lines = await supply_notices(client)
+        fresh = await e.status(client)
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    assert [n for n in lines if e.EXCESS in n] == [e.NEUTRAL]
+    assert [n for n in fresh if e.EXCESS in n] == [
+        LIVE_ADVICE if live else e.OFF_ADVICE
+    ]
 
 
 # A-EX-23: a failed direct cap read after re-entry and a verified selection.
