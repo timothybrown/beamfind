@@ -286,6 +286,13 @@ _LIVE_UNSAID = (
     "                self._clear(ctx, key)\n"
     "                continue\n" + _LIVE_NOTICE
 )
+# The lower's read republishes the standing target: drop that too, so no
+# notice at all says the live channel's cap waits.
+_LIVE_READ = "                        cap = self._read_caps(ctx, [name])[name]\n"
+_LIVE_READ_UNSAID = _LIVE_READ + (
+    '                        if work.channel.get("live") == "on":\n'
+    '                            self._clear(ctx, f"cap-target:{name}")\n'
+)
 _REVISIONS = (
     "    revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}\n"
 )
@@ -997,16 +1004,23 @@ MUTANTS = (
     ),
     Mutant(
         "SETUP_LIVE_CAP_UNSAID",
-        "a cap left uninstalled because its channel is on gets no notice, so a"
-        " lower on a live channel leaves its cap loose unseen",
+        "a cap left uninstalled because its channel is on gets no notice, not even"
+        " its standing target, so a lower on a live channel leaves its cap loose"
+        " unseen",
         "NoApproval",
-        ((_LIMITS_TOOLS, _LIVE_NOTICE, _LIVE_UNSAID),),
+        (
+            (_LIMITS_TOOLS, _LIVE_NOTICE, _LIVE_UNSAID),
+            (_LIMITS_TOOLS, _LIVE_READ, _LIVE_READ_UNSAID),
+        ),
     ),
     Mutant(
         "SETUP_LIVE_CAP_UNSAID_AIMED",
         "SETUP_LIVE_CAP_UNSAID, judged by the regression aimed at it",
         None,
-        ((_LIMITS_TOOLS, _LIVE_NOTICE, _LIVE_UNSAID),),
+        (
+            (_LIMITS_TOOLS, _LIVE_NOTICE, _LIVE_UNSAID),
+            (_LIMITS_TOOLS, _LIVE_READ, _LIVE_READ_UNSAID),
+        ),
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_says_a_live_channels_cap_waits[{{layout}}]"
         ),
