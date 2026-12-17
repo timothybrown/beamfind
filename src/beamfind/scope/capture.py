@@ -24,6 +24,9 @@ POLL_S = 0.1
 # read after it: the wait's last read goes out this soon after. A line trigger
 # comes within a mains cycle (20 ms at 50 Hz), so one present as the fill ends
 # is seen; a fill that ended between polls admits no trigger a poll later.
+# Accepted (Task 22 ruling) as what timeout 0 means: with READY first read at
+# the cutoff, a trigger up to this much later, plus that read's own latency,
+# can be taken. Polls alone can't tell it from one present as the fill ended.
 SHOWN_READ_S = 0.025
 STALE_DISPLAY_S = 1.4
 # The readiness rule's settle time (Design 5.2): the display is past its stale
