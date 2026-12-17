@@ -1479,6 +1479,78 @@ def test_combined_mode_selection_and_readback(bench, mode, reply):
     assert bench.ask("MEASURE:CURRENT? ALL") == "0.05, 0, 0"
 
 
+def test_series_ch1_stop_sequence(bench):
+    # 2230-30-1, 2026-12-17 09:58–09:59Z. The enable survived both writes.
+    sim = bench.sim
+    sim.panel_set("CH1", volts=2, amps=0.1)
+    sim.panel_set("CH2", volts=4, amps=0.3)
+    bench.turn_on("CH1", "CH2")
+    sim.panel_combine("SERIES")
+    bench.send("INSTRUMENT:SELECT CH3", "INSTRUMENT:SELECT CH1")
+    assert bench.ask("INSTRUMENT:COMBINE?") == "Series"
+    bench.send("INSTRUMENT:SELECT CH1")
+    assert bench.ask("INSTRUMENT:SELECT?") == "CH1"
+    bench.send("CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0")
+    bench.clock.sleep(0.5)
+    assert bench.ask("OUTPUT?") == "0"
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == "0, 0, 0"
+    assert bench.ask("OUTPUT:ENABLE?") == "1"
+    assert bench.ask("CHANNEL:OUTPUT?") == "0"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    bench.clock.sleep(6)
+    assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
+    for name in ("CH1", "CH2"):
+        bench.send(f"INSTRUMENT:SELECT {name}")
+        assert bench.ask("INSTRUMENT:SELECT?") == name
+        assert bench.ask("OUTPUT:ENABLE?") == "1"
+        assert float(bench.ask("VOLTAGE?")) == 1
+        assert float(bench.ask("CURRENT?")) == 0.1
+        assert float(bench.ask("VOLTAGE:LIMIT?")) == 30.1
+    assert not sim.channels["CH3"].enabled
+
+
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize("channel", ["CH1", "CH2"])
+@pytest.mark.parametrize("command", ["CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"])
+def test_either_paired_off_drops_mode(model, mode, channel, command):
+    # Paired-mode extrapolations. CH2 selection over the wire is still ignored.
+    bench = Bench(model=model)
+    sim = bench.sim
+    sim.panel_set("CH1", volts=2, amps=0.2)
+    sim.panel_set_vlimit("CH2", 0.75, True)
+    bench.turn_on("CH1", "CH2")
+    sim.panel_combine(mode)
+    sim.panel_select(channel)
+    assert sim.live() == {"CH1", "CH2"}
+    bench.send(command)
+    assert not sim.live() and not sim.master
+    assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
+    ch1, ch2 = sim.channels["CH1"], sim.channels["CH2"]
+    assert ch1.enabled and ch2.enabled
+    expected = (1, 0.2) if mode == "SERIES" else (2, 0.1)
+    assert (ch1.volts, ch1.amps) == expected
+    assert (ch2.volts, ch2.amps) == (0.75, ch1.amps) and ch2.vlimit_on
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    # A later independent disable still works.
+    bench.send("OUTPUT:ENABLE 0")
+    assert bench.ask("OUTPUT:ENABLE?") == "0"
+
+
+def test_paired_stop_assumptions_cite_the_series_run():
+    paired = entry("Paired-mode extrapolations:")
+    for fact in (
+        "2026-12-17 09:58–09:59Z",
+        "CHANNEL:OUTPUT OFF",
+        "OUTPUT:ENABLE 0",
+        "30.1 V",
+        "both enabled",
+        "Not yet settled",
+    ):
+        assert fact in paired
+    assert "stay live when CH1 alone" not in paired
+
+
 @pytest.mark.parametrize(
     "modes", [("SERIES",), ("PARALLEL",), ("TRACK",), ("SERIES", "PARALLEL")]
 )

@@ -178,9 +178,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " its query forms in remote. Not yet settled on the bench."
     ),
     (
-        "CHANnel:OUTPut and OUTPut:ENABle both set the enable in the sim."
-        " The bench used only OUTPut:ENABle as a setting (bench 2026-12-11 17:50Z)."
-        " The driver does not send the CHANnel:OUTPut setting."
+        "CHANnel:OUTPut and OUTPut:ENABle both set the enable in the sim except"
+        " for the paired stop below. The bench used OUTPut:ENABle alone on"
+        " 2026-12-11 17:50Z. The driver sends both for a per-channel stop."
         " Not yet settled on the bench."
     ),
     (
@@ -343,18 +343,33 @@ SIM_ASSUMPTIONS: list[str] = [
         " (2026-12-11 16:23:51Z and 2026-12-12 13:14:40Z)."
     ),
     (
-        "Paired-mode extrapolations: MEASure:CURRent? CH2 is assumed silent"
-        " without error, like voltage: neither combined-reads run sent it. The sim"
-        " also assumes the observed readings behave the same with outputs on (both"
-        " runs had them off), that entering a paired mode moves a CH2 selection to"
-        " CH1, and that CH3 remains selectable. In Series and Parallel the sim"
-        " lets CH2 stay live when CH1 alone is disabled. OUTPUT OFF stops every"
-        " channel and preserves the enables. Not yet settled on the bench."
-        " Bench check: with safe loads and a short timer in each mode, measure"
-        " both outputs after disabling CH1 alone and again after OUTPUT OFF."
+        "Paired-mode extrapolations: on a 2230-30-1 (2026-12-17 09:58–09:59Z),"
+        " selecting CH3 and CH1 at 09:58:35Z left SERIES in place at 09:59:00Z."
+        " With the master on, CH1 set to 2 V / 0.1 A (1.997 V / 0.0998 A under"
+        " load) and CH3 disabled, a confirmed CH1 selection was followed by"
+        " CHANNEL:OUTPUT OFF then OUTPUT:ENABLE 0. After 0.5 s OUTPUT? read 0,"
+        " ALL voltages were 0 / 0.0074 / 0.00008 V and CH1 read enabled but off,"
+        " without errors. Six seconds later, with no intervening action, the mode"
+        " read NONE, CH1 and CH2 both enabled at 1 V / 0.1 A each and the cap"
+        " range back to 30.1 V from 60.2 V."
+        " Not yet settled on the bench: which write caused the exit or when."
+        " On both layouts in SERIES and PARALLEL the sim assumes either write"
+        " on CH1 or CH2 immediately turns the master off and exits to NONE."
+        " It assumes both enables are on even if OUTPUT:ENABLE 0 immediately"
+        " follows CHANNEL:OUTPUT OFF on that channel. It splits CH1 voltage in"
+        " SERIES or current in PARALLEL, copies the other setting and respects"
+        " existing caps."
+        " CH3 alone is assumed to stop only CH3, leaving a live pair live."
+        " Master OUTPUT OFF is assumed to stop all outputs and keep the mode"
+        " and enables. Panel Output reportedly keeps SERIES. The sim retains"
+        " paired read restrictions in both cases. Neither earlier run queried"
+        " MEASure:CURRent? CH2. The sim assumes it is silent without error like"
+        " voltage, the earlier readbacks apply live,"
+        " entering a paired mode moves selection from CH2 to CH1 and CH3 remains"
+        " selectable."
     ),
     (
-        "Leaving combined mode at the panel: on any transition to NONE, the sim"
+        "Leaving combined mode at the panel: only on a panel move to NONE, the sim"
         " sets both CH1 and CH2 caps to 10.5 V and disables them, copies CH1 voltage"
         " to CH2 and CH2 current to CH1, and enables CH2. The single bench run"
         " went Series, Parallel, NONE (2026-12-11 16:23:51Z). Which step caused"
@@ -1177,6 +1192,7 @@ class Sim2230(SimDevice):
         self.output_recall = False
         self.posetup = "RCL0"  # SYSTEM:POSETUP? (probe, 2026-12-10)
         self.combine = "NONE"
+        self._paired_channel_off = False
         self.errors: list[str] = []
         self.setups: dict[int, dict[str, dict[str, Any]]] = {}
         self.setpoint_quantum = 0.001
@@ -1541,9 +1557,13 @@ class Sim2230(SimDevice):
         self._origin = origin
         self._t = self.clock() if t is None else t
         before = self._live()
+        # Only the very next operation can complete the two-write paired stop.
+        following_off = self._paired_channel_off
         try:
             yield
         finally:
+            if following_off:
+                self._paired_channel_off = False
             after = self._live()
             for ch in self.channel_names:
                 if (ch in before) == (ch in after):
@@ -2078,6 +2098,8 @@ class Sim2230(SimDevice):
         value = _integer(call.one())
         if value not in (0, 1):
             raise _Refused(OUT_OF_RANGE)
+        if not value and (self._paired_channel_off or self._stop_pair()):
+            return
         self._set(self.selected, "enabled", bool(value))
 
     def _channel_output(self, call: _Call) -> str:
@@ -2085,7 +2107,31 @@ class Sim2230(SimDevice):
         return "1" if self.selected in self._live() else "0"
 
     def _set_channel_output(self, call: _Call) -> None:
-        self._set(self.selected, "enabled", _boolean(call.one()))
+        on = _boolean(call.one())
+        if not on and self._stop_pair():
+            # The very next ENABLE 0 still left CH1 enabled (2026-12-17).
+            self._paired_channel_off = True
+            return
+        self._set(self.selected, "enabled", on)
+
+    def _stop_pair(self) -> bool:
+        if self.combine not in PAIRED_MODE_REPLIES or self.selected == "CH3":
+            return False
+        self._set(None, "master", False)
+        ch1 = self.channels["CH1"]
+        volts = self._quantize(ch1.volts / 2) if self.combine == "SERIES" else ch1.volts
+        amps = self._quantize(ch1.amps / 2) if self.combine == "PARALLEL" else ch1.amps
+        self._set_combine_mode("NONE")
+        for name in ("CH1", "CH2"):
+            channel = self.channels[name]
+            self._set(
+                name,
+                "volts",
+                min(volts, channel.vlimit) if channel.vlimit_on else volts,
+            )
+            self._set(name, "amps", amps)
+            self._set(name, "enabled", True)
+        return True
 
     def _timer(self, call: _Call) -> str:
         call.none()
