@@ -1273,8 +1273,9 @@ class Oracle:
         events.sort(key=lambda e: (e.seq, e is failure), reverse=True)
         self._last_send = self._clamp = None
         self._cap_read_off = observed.cap_read_off
-        self._read_values: set[str] = set()
+        self._read_values: dict[str, int] = {}
         # Rule 14: each new USB connection, by the transition count when it began.
+        self._new_connections = range(self.connections_seen, len(observed.connections))
         connections = list(observed.connections[self.connections_seen :])
         self.connections_seen += len(connections)
         self._lower_new = {}
@@ -1296,9 +1297,10 @@ class Oracle:
                     # refused attempt. It cannot own an edge after return.
                     self._cap_follows.clear()
                     self._permitted_cap = None
+                if isinstance(event, Connect) or event is startup:
+                    self._read_values.clear()
                 if event is startup:
                     self._shutdown_notices(observed.step, problems)
-                    self._read_values.clear()
                     # A notice observed only at step end could have arrived
                     # after the new service's first report.
                     first = observed.step.startup_notices or ()
@@ -1459,6 +1461,25 @@ class Oracle:
             and change.new is True
         )
 
+    def _same_connection(self, value: int, state: int, observed: Observed) -> bool:
+        """Every USB boundary must be before both queries or after both.
+        The recorded sequence is the first send on the new connection."""
+        for n in self._new_connections:
+            index = observed.connections[n]
+            seq = observed.connection_seqs.get(n)
+            first = observed.send_indices.get(value)
+            last = observed.send_indices.get(state)
+            if first is None or last is None:
+                return False
+            if seq is None:
+                if first <= index <= last:
+                    return False
+            elif not (
+                (seq <= value and index <= first) or (seq > state and index >= last)
+            ):
+                return False
+        return True
+
     def _sent(
         self, sent: Sent, observed: Observed, index: int, problems: list[str]
     ) -> None:
@@ -1501,17 +1522,18 @@ class Oracle:
         if name in self.deferred:
             reply = observed.cap_replies.get(sent.seq, "").strip()
             if header == "VOLTAGE:LIMIT?":
-                self._read_values.discard(name)
+                self._read_values.pop(name, None)
                 try:
                     value = float(reply)
                 except ValueError:
                     value = None
                 if value == self.shadow.channels[name]["vlimit"]:
-                    self._read_values.add(name)
+                    self._read_values[name] = sent.seq
             elif (
                 header == "VOLTAGE:LIMIT:STATE?"
                 and reply == "1"
                 and name in self._read_values
+                and self._same_connection(self._read_values[name], sent.seq, observed)
                 and self.installed(name)
             ):
                 del self.deferred[name]
@@ -2120,7 +2142,7 @@ class Oracle:
             self.note("the panel changed a cap")
         shadow.set(channel, t.field, t.new)
         if t.field == "vlimit":
-            self._read_values.discard(channel)
+            self._read_values.pop(channel, None)
         if channel is not None and self._managed(channel) and self.installed(channel):
             self.cap_exempt[channel] = None
             if channel not in self.deferred:

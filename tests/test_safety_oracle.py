@@ -4745,3 +4745,61 @@ def test_debt(names, drop, worker):
             in problem
             for problem in problems
         ), problems
+
+
+# Reconnection ends reading evidence, even after the installation has returned.
+PAIR_CASES = {
+    "{} state": False,
+    "{} read state": True,
+    "{} {} state": False,
+    "{} read {} state": False,
+    "{} state read": False,
+    "{} wrong_read state": False,
+    "{} read disabled": False,
+    "state {}": True,
+    "state": True,
+}
+
+
+@LAYOUTS
+@pytest.mark.parametrize("connection", ["hook", "usb"])
+@pytest.mark.parametrize("tail", PAIR_CASES)
+def test_fresh_pair(names, connection, tail):
+    w, lower_step = deferred_lower_wire(names)
+    assert w.oracle.check(lower_step) == []
+    script = "value read on split " + tail.format(connection, connection)
+    observed = deferred_raise_wire(w, "intent commit rename", script, drop=False)
+    problems = w.oracle.check(observed)
+    if PAIR_CASES[tail]:
+        assert problems == []
+        assert "CH1" not in w.oracle.deferred and "CH1" not in w.oracle.lower_found
+    else:
+        fails(problems, "no notice says so")
+        assert "CH1" in w.oracle.deferred and "CH1" in w.oracle.lower_found
+
+
+@LAYOUTS
+@pytest.mark.parametrize(
+    "position", ["first value", "first state", "unplaced", "before both"]
+)
+def test_fresh_pair_at_the_first_usb_send(names, position):
+    w, lower_step = deferred_lower_wire(names)
+    assert w.oracle.check(lower_step) == []
+    w.step = Step("confirm", Health.OK, frozenset(w.enabled()), frozenset())
+    if position == "before both":
+        w.reconnect()
+    w.set("panel", "CH1", "vlimit", 5)
+    value = w.send("VOLTAGE:LIMIT?")
+    if position != "before both":
+        w.reconnect()
+    state = w.send("VOLTAGE:LIMIT:STATE?")
+    if position.startswith("first"):
+        w.connection_seqs[0] = value.seq if position == "first value" else state.seq
+    replies = {value.seq: "5", state.seq: "1"}
+    problems = check_limits(w, cap_replies=replies)
+    if position in ("first state", "unplaced"):
+        fails(problems, "no notice says so")
+        assert "CH1" in w.oracle.deferred
+    else:
+        assert problems == []
+        assert "CH1" not in w.oracle.deferred
