@@ -675,3 +675,6 @@ def _sync_folder(folder: Path) -> None:
 
 def _kill() -> None:
     os.kill(os.getpid(), signal.SIGKILL)
+    # On macOS kill can return before the process dies.
+    while True:
+        signal.pause()

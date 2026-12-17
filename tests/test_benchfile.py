@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 import tomlkit
 
+from beamfind import benchfile
 from beamfind.benchfile import (
     BenchFile,
     BenchFileChanged,
@@ -586,7 +587,7 @@ def test_a_change_after_the_final_read_is_refused(tmp_path, monkeypatch, change)
     bench_file = make_bench_file(path, tmp_path, kill_before_rename=True)
     candidate = prepare(bench_file)
 
-    def kill(pid: int, signum: int) -> None:
+    def kill() -> None:
         if change == "edited by hand":
             first.write_bytes(second.read_bytes())
         elif change == "pointed elsewhere":
@@ -595,7 +596,8 @@ def test_a_change_after_the_final_read_is_refused(tmp_path, monkeypatch, change)
         else:
             first.chmod(0o600)
 
-    monkeypatch.setattr(os, "kill", kill)
+    # The kill-before hook's point, after the final read, without the kill.
+    monkeypatch.setattr(benchfile, "_kill", kill)
     with pytest.raises(BenchFileChanged):
         bench_file.commit(candidate, OP_ID, publish=published.append)
     expected = second.read_bytes() if change == "edited by hand" else original
@@ -639,7 +641,7 @@ def test_a_link_pointed_elsewhere_after_the_last_resolve_is_refused(
 
     # The kill-before hook runs after the final read: from there on, the next
     # resolve of the bench path is the last look's.
-    monkeypatch.setattr(os, "kill", lambda pid, signum: armed.append(True))
+    monkeypatch.setattr(benchfile, "_kill", lambda: armed.append(True))
     monkeypatch.setattr(Path, "resolve", resolve)
     with pytest.raises(BenchFileChanged):
         bench_file.commit(candidate, OP_ID, publish=published.append)
@@ -871,7 +873,7 @@ def test_commit_steps_run_in_order(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "open", open_)
     monkeypatch.setattr(os, "fsync", fsync)
     monkeypatch.setattr(os, "replace", replace)
-    monkeypatch.setattr(os, "kill", lambda pid, signum: trace.append("kill"))
+    monkeypatch.setattr(benchfile, "_kill", lambda: trace.append("kill"))
 
     def publish(config: BenchConfig) -> None:
         trace.append(("publish", config, path.read_bytes()))
@@ -1224,6 +1226,33 @@ def test_kill_hooks_kill_at_the_rename(tmp_path, monkeypatch, hook, at_the_kill)
         bench_file.commit(candidate, OP_ID, publish=ignore)
     expected = original if at_the_kill == "old" else candidate.text
     assert kills == [(os.getpid(), signal.SIGKILL, expected)]
+
+
+@pytest.mark.parametrize(
+    ("hook", "at_the_kill"),
+    [("kill_before_rename", "old"), ("kill_after_rename", "new")],
+)
+def test_kill_hooks_wait_if_the_kill_returns(tmp_path, monkeypatch, hook, at_the_kill):
+    """On macOS, SIGKILL sent to this process can return before the process dies.
+    The hook then waits for it, and never goes on to the next step."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    bench_file = make_bench_file(path, tmp_path, **{hook: True})
+    candidate = prepare(bench_file)
+    calls = []
+
+    def pause() -> None:
+        calls.append(("pause", path.read_bytes()))
+        if len(calls) == 3:
+            raise Killed  # the first wake-up must not resume the commit
+
+    monkeypatch.setattr(os, "kill", lambda pid, signum: calls.append("kill"))
+    monkeypatch.setattr(benchfile.signal, "pause", pause)
+    with pytest.raises(Killed):
+        bench_file.commit(candidate, OP_ID, publish=ignore)
+    expected = original if at_the_kill == "old" else candidate.text
+    assert calls == ["kill", ("pause", expected), ("pause", expected)]
+    assert path.read_bytes() == expected
 
 
 def test_no_kill_without_the_hooks(tmp_path, monkeypatch):
