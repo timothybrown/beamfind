@@ -10,8 +10,10 @@ capture_window
 command_query
 command_search
 command_set
+scope_arm
 scope_capture
 scope_configure
+scope_fetch
 scope_setup_list
 scope_setup_restore
 scope_setup_snapshot

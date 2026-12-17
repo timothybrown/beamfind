@@ -1,5 +1,6 @@
 """One stopped record from a new Single. All poll times use the worker clock."""
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
@@ -10,6 +11,7 @@ from beamfind.scope.captures import CaptureStaging, CaptureStore
 from beamfind.scope.configure import Channel, Number
 from beamfind.scope.summary import ChannelSummary, Preview, channel_summary, preview
 from beamfind.scope.types import ChannelChange, Timebase, TriggerChange
+from beamfind.scope.watch import PendingArm, WatchRecord
 
 if TYPE_CHECKING:
     from beamfind.scope.driver import ScopeDriver
@@ -34,6 +36,30 @@ PANEL_NOTE = (
     "The scope's panel stays live: a Force Trig pressed there during the capture, "
     "or a Single that completed while a channel was being transferred, would look "
     "the same as this trigger."
+)
+TRIGGERING = (
+    "the trigger source is already triggering, so a transient can't be caught this way"
+)
+RECONNECTED = (
+    "the scope reconnected (unplugged, power-cycled or re-authorized), so the arm"
+    " was lost; arm again"
+)
+LEASE_ENDED = (
+    "the arm ended with the lease: its session no longer holds the scope, so its"
+    " record wasn't taken; arm again"
+)
+STARTED_AGAIN = (
+    "the armed Single completed, and the scope was started again at the panel"
+    " before the fetch, so its record is gone"
+)
+RUNSTOP = (
+    "the scope was set to run continuously at the panel after the arm, so its Single"
+    " is gone"
+)
+ARM_NOTE = (
+    "The Single waits for its trigger. Take its record with {unit}_fetch; until then"
+    " the unit's other writes are refused, but {unit}_configure with"
+    ' {{"run": false}} alone, which cancels the arm.'
 )
 
 
@@ -63,6 +89,28 @@ class CaptureOut(ToolResult):
     bracket: tuple[float, float] | None = None
     stimulus: tuple[str, float, str] | None = None
     warnings: list[str]
+
+
+class ArmIn(ToolInput):
+    channels: list[Channel] = Field(min_length=1, max_length=4)
+
+    @field_validator("channels")
+    @classmethod
+    def unique(cls, channels: list[Channel]) -> list[Channel]:
+        if len(set(channels)) != len(channels):
+            raise ValueError("name each channel once")
+        return channels
+
+
+class ArmOut(ToolResult):
+    armed_wall: float
+    ready_after_s: float
+    channels_turned_on: list[str]
+
+
+class FetchIn(ToolInput):
+    timeout_s: Number = Field(10.0, ge=0, le=60)
+    if_no_trigger: Literal["error", "force"] = "error"
 
 
 type Timeline = list[tuple[float, str, str, str]]
@@ -132,6 +180,9 @@ class CaptureSequence:
     # and the fill could be done. This Single's fill was done by then, though
     # without a visible change READY doesn't count for some time yet.
     settled_at: float | None = None
+    # Called after each wait poll (a fetch's, to update its arm's watch). It may
+    # refuse with a ToolError.
+    on_poll: Callable[[CaptureSequence], None] | None = None
     _count_rose: bool = False
     _previous: str | None = None
     _ready_since: float | None = None
@@ -193,6 +244,11 @@ class CaptureSequence:
         self.count = count
 
     def poll(self) -> None:
+        self._poll()
+        if self.on_poll is not None:
+            self.on_poll(self)
+
+    def _poll(self) -> None:
         self.ctx.check_cancelled()
         self.running = self.driver.poll_running(self.ctx)
         # Time each observation at the request. A slow reply later in the
@@ -524,6 +580,30 @@ class _Plan:
         # to this same item's deadline, beginning before HEADer OFF.
         ctx.deadline -= MAX_SECONDS - seconds
 
+    def fetch_seconds(self, channels: int) -> float:
+        """A fetch's time, from its call: 5 s preparation, its timeout, the most
+        of a record after the trigger (``_spans``: the trigger can be anywhere
+        in it), 3 transfer estimates per channel and a 10 s margin."""
+        transfer = channels * self.transfer_s
+        return 5 + self.timeout_s + self.spans.after + 3 * transfer + 10
+
+    def check_fetch(self, unit: str, channels: int) -> float:
+        """Refuse a fetch over the 120 s limit; otherwise its time."""
+        seconds = self.fetch_seconds(channels)
+        if seconds > MAX_SECONDS:
+            duration = (
+                f"{seconds:.2f}" if round(seconds, 2) > MAX_SECONDS else str(seconds)
+            )
+            raise ToolError(
+                f"the fetch needs {duration} s, over the 120 s limit "
+                f"({self.points} points × {self.width} bytes × {channels} channels, "
+                f"5 s preparation + {self.timeout_s:g} s timeout + "
+                f"{self.spans.after:g} s after the trigger "
+                f"+ 3 × {channels * self.transfer_s:.3f} s transfer + 10 s margin)",
+                unit=unit,
+            )
+        return seconds
+
 
 def _preflight(
     driver: ScopeDriver, ctx: SequenceContext, args: CaptureIn, store: CaptureStore
@@ -637,10 +717,20 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
             wait_done(seq, deadline=min(ctx.deadline - 2, retry_at), ready=ready)
 
 
-def _wait(seq: CaptureSequence, plan: _Plan) -> float:
+def _wait(
+    seq: CaptureSequence, plan: _Plan, window: tuple[float, float] | None = None
+) -> float:
+    """Wait for the trigger and the record. A fetch gives its own ``window``: the
+    latest a trigger is waited for, counted from the fetch, and the latest its
+    record's fill is then waited for."""
     ctx = seq.ctx
 
     def deadline() -> float:
+        if window is not None:
+            latest, end_by = window
+            if seq.triggered_at is None:
+                return latest
+            return max(latest, min(seq.triggered_at + plan.fill_s + 1, end_by))
         filled = seq.ready_at
         if plan.force and seq.settled_at is not None:
             # A force follows, and its record must fit in the time admitted,
@@ -864,45 +954,323 @@ def capture_new(
             if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
                 before_stop = _cleanup(driver, ctx, restore)
 
-        if before_stop is not False:
-            raise ToolError(
-                PANEL if before_stop else "couldn't verify the final run state",
-                unit=ctx.unit.name,
-            )
-        ctx.check_cancelled()
-        summaries = {ch: channel_summary(wf) for ch, wf in waves.items()}
-        previews = {ch: preview(wf) for ch, wf in waves.items()}
-        warnings = []
-        for ch, stats in summaries.items():
-            if stats.clipped:
-                warnings.append(f"{ch} has {stats.clipped} clipped samples")
-            if stats.sentinels:
-                warnings.append(f"{ch} has {stats.sentinels} sentinel codes")
-        ctx.check_cancelled()
-        record = stage.publish(
-            unit=ctx.unit.name,
-            model=identity.row.idn_model,
-            firmware=identity.firmware,
-            taken_wall=taken,
-            session_public_id=session,
+        return _publish(
+            seq,
+            plan,
+            stage,
+            before_stop,
+            waves,
+            taken=taken,
+            session=session,
             label="forced" if seq.forced else "triggered",
             bracket=None,
-            stimulus=None,
-            numacq=plan.expected,
-            averages=plan.expected if plan.width == 2 else None,
+            waited=waited,
+            turn_on=turn_on,
             settings=settings,
-            notes=[] if seq.forced else [PANEL_NOTE],
-            warnings=warnings,
         )
-        return CaptureOut(
-            capture_id=record.id,
-            trigger=record.label,
-            trigger_wall=seq.trigger_wall,
-            waited_s=waited,
-            channels_turned_on=turn_on,
-            summaries=summaries,
-            previews=previews,
+
+
+def _publish(
+    seq: CaptureSequence,
+    plan: _Plan,
+    stage: CaptureStaging,
+    before_stop: bool | None,
+    waves: dict[str, Waveform],
+    *,
+    taken: float,
+    session: str,
+    label: Literal["triggered", "forced"],
+    bracket: tuple[float, float] | None,
+    waited: float,
+    turn_on: list[str],
+    settings: dict,
+) -> CaptureOut:
+    """Keep a verified record, once the scope was confirmed stopped at the
+    clean-up's STOP, and report it."""
+    ctx = seq.ctx
+    identity = ctx.unit.identity
+    assert identity is not None
+    if before_stop is not False:
+        raise ToolError(
+            PANEL if before_stop else "couldn't verify the final run state",
+            unit=ctx.unit.name,
+        )
+    ctx.check_cancelled()
+    summaries = {ch: channel_summary(wf) for ch, wf in waves.items()}
+    previews = {ch: preview(wf) for ch, wf in waves.items()}
+    warnings = []
+    for ch, stats in summaries.items():
+        if stats.clipped:
+            warnings.append(f"{ch} has {stats.clipped} clipped samples")
+        if stats.sentinels:
+            warnings.append(f"{ch} has {stats.sentinels} sentinel codes")
+    ctx.check_cancelled()
+    record = stage.publish(
+        unit=ctx.unit.name,
+        model=identity.row.idn_model,
+        firmware=identity.firmware,
+        taken_wall=taken,
+        session_public_id=session,
+        label=label,
+        bracket=bracket,
+        stimulus=None,
+        numacq=plan.expected,
+        averages=plan.expected if plan.width == 2 else None,
+        settings=settings,
+        notes=[] if label == "forced" else [PANEL_NOTE],
+        warnings=warnings,
+    )
+    return CaptureOut(
+        capture_id=record.id,
+        trigger=record.label,
+        trigger_wall=seq.trigger_wall,
+        waited_s=waited,
+        channels_turned_on=turn_on,
+        summaries=summaries,
+        previews=previews,
+        settings=settings,
+        bracket=bracket,
+        notes=record.notes,
+        warnings=warnings,
+    )
+
+
+def _arm_plan(
+    driver: ScopeDriver, ctx: SequenceContext, args: ArmIn, store: CaptureStore
+) -> tuple[_Plan, str, Timebase]:
+    """The arm's checks before any write: Sample only, then the fetch's record
+    size and time (at its default timeout) as ``_preflight`` checks a capture's."""
+    unit = driver.unit.name
+    mode = ctx.query("acquire.mode").strip(" \t\r\n").upper()
+    if mode not in ("SAM", "SAMPLE"):
+        # An Average Single rearms between its acquisitions, so READY doesn't
+        # show it waiting for the first trigger.
+        raise ToolError(
+            f"an arm requires Sample acquisition, acquisition mode read {mode!r}",
+            unit=unit,
+        )
+    base = driver.timebase_get(ctx)
+    points, scale = base.record_length_actual, base.seconds_per_div
+    if points is None or scale is None:
+        raise ToolError(
+            "couldn't read the time per division and record length", unit=unit
+        )
+    plan = _Plan(points, 1, 1, 10, False, _spans(base, unit), ctx.deadline)
+    store.check_space((points + 64 * 1024) * len(args.channels))
+    plan.check_fetch(unit, len(args.channels))
+    return plan, mode, base
+
+
+def arm_new(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    args: ArmIn,
+    store: CaptureStore,
+    *,
+    session_key: str,
+    session_public_id: str,
+) -> tuple[ArmOut, PendingArm]:
+    """Leave a new Sample Single waiting for its trigger, READY shown: the
+    capture's steps 1 to 4, then its readiness wait. Any refusal once a write
+    went stops the scope and puts its trigger mode back."""
+    unit = ctx.unit.name
+    plan, mode, base = _arm_plan(driver, ctx, args, store)
+    # As capture_new: every channel resolved, and the mode and run state read,
+    # before the first write.
+    turn_on = [ch for ch in args.channels if driver.channel_on(ctx, ch) is False]
+    original = driver.trigger_get(ctx).mode
+    if original is None:
+        raise ToolError("couldn't read the trigger mode before arming", unit=unit)
+    if _run_state(driver, ctx) is None:
+        raise ToolError("couldn't read the run state before arming", unit=unit)
+    restore = None
+    armed = False
+    try:
+        for ch in turn_on:
+            if (
+                driver.channel_set(ctx, ch, ChannelChange(enabled=True)).enabled
+                is not True
+            ):
+                raise ToolError(f"couldn't confirm {ch} is on", unit=unit)
+        _stop(driver, ctx)
+        restore = original
+        if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
+            raise ToolError("couldn't confirm Normal trigger mode", unit=unit)
+        driver.arm_single(ctx)
+        seq = CaptureSequence(
+            driver,
+            ctx,
+            ctx.clock(),
+            plan.pretrigger_s,
+            earliest_s=plan.spans.earliest,
+            shortest_record_s=plan.spans.shortest,
+            average=False,
+            normal_set=True,
+        )
+        if driver.stop_after(ctx) != "sequence":
+            raise ToolError(
+                "couldn't confirm the scope runs a Single; nothing armed", unit=unit
+            )
+        # The pre-trigger fill with its margin, and 3 s for a display slow to
+        # show READY, within the time admitted.
+        bound = min(ctx.deadline - 5, seq.started + plan.pretrigger_s + 3.0)
+        ready = wait_ready(seq, pretrigger_s=plan.pretrigger_s, deadline=bound)
+        if seq.mode_changed:
+            raise ToolError(
+                "the trigger mode was changed at the panel during the arm; nothing"
+                " armed",
+                unit=unit,
+            )
+        if seq.restarted:
+            raise ToolError(
+                "possible panel restart while arming, so the Single waiting isn't"
+                " known to be this one; nothing armed",
+                unit=unit,
+            )
+        if ready.triggered_first:
+            raise ToolError(TRIGGERING, unit=unit)
+        if not ready.ready:
+            raise ToolError(
+                f"the scope didn't reach READY in {bound - seq.started:g} s;"
+                " nothing armed",
+                unit=unit,
+            )
+        armed = True
+    finally:
+        if (
+            not armed
+            and ctx.wrote
+            and ctx.transport is not None
+            and not ctx.transport.poisoned
+        ):
+            _cleanup(driver, ctx, restore)
+    assert seq.ready_at is not None and ready.ready_wall is not None
+    armed_wall = driver.services.wall()
+    pending = PendingArm(
+        session_key=session_key,
+        session_public_id=session_public_id,
+        channels=list(args.channels),
+        trigger_mode_to_restore=original,
+        settings_at_arm={"acquisition_mode": mode, "timebase": asdict(base)},
+        armed_wall=armed_wall,
+        generation=ctx.unit.generation,
+        lease_epoch=driver.services.lease_epoch(unit),
+        ready=ready,
+        run_at=seq.started,
+        plan=plan,
+        watch=WatchRecord(last_ready_wall=ready.ready_wall),
+    )
+    out = ArmOut(
+        armed_wall=armed_wall,
+        ready_after_s=seq.ready_at - seq.started,
+        channels_turned_on=turn_on,
+        notes=[ARM_NOTE.format(unit=unit)],
+    )
+    return out, pending
+
+
+def _fetch_label(seq: CaptureSequence) -> Literal["triggered", "forced"]:
+    """The fetched record's label, from the fetch's own observations: forced
+    whenever Beamfind sent a force, triggered only with none. The one place
+    Task 23's verdict replaces."""
+    return "forced" if seq.forced else "triggered"
+
+
+def fetch_new(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    arm: PendingArm,
+    args: FetchIn,
+    store: CaptureStore,
+    *,
+    refusal: str | None = None,
+) -> CaptureOut:
+    """Take the pending arm's record: the capture's steps 5 to 11, the timeout
+    counted from this sequence's start. Whatever the outcome, the scope is
+    stopped and its trigger mode put back; a ``refusal`` (the arm lost) does
+    only that."""
+    unit = ctx.unit.name
+    started = ctx.clock()
+    plan = replace(
+        arm.plan,
+        timeout_s=args.timeout_s,
+        force=args.if_no_trigger == "force",
+        ceiling=ctx.deadline,
+    )
+    watch = arm.watch
+    polls = 0
+
+    def note(seq: CaptureSequence) -> None:
+        nonlocal polls
+        polls += 1
+        if polls == 1 and watch.done_wall is not None and seq.running:
+            raise ToolError(STARTED_AGAIN, unit=unit)
+        watch.polls += 1
+        wall = driver.services.wall()
+        if not seq.running:
+            if watch.done_wall is None:
+                watch.done_wall = wall
+        elif seq.triggered_at is not None:
+            if watch.first_triggered_wall is None:
+                watch.first_triggered_wall = seq.trigger_wall
+        elif seq.state == "ready" and not seq.restarted:
+            watch.last_ready_wall = wall
+
+    with store.stage() as stage:
+        before_stop = None
+        try:
+            if refusal is not None:
+                raise ToolError(refusal, unit=unit)
+            after = driver.stop_after(ctx)
+            if after != "sequence":
+                raise ToolError(
+                    RUNSTOP if after == "runstop" else "couldn't read the run mode",
+                    unit=unit,
+                )
+            if watch.unexplained:
+                raise ToolError(
+                    f"the arm's watch saw {'; '.join(watch.unexplained)}, so its"
+                    " record can't be trusted",
+                    unit=unit,
+                )
+            seq = CaptureSequence(
+                driver,
+                ctx,
+                arm.run_at,
+                plan.pretrigger_s,
+                earliest_s=plan.spans.earliest,
+                shortest_record_s=plan.spans.shortest,
+                average=False,
+                normal_set=True,
+                on_poll=note,
+            )
+            # The arm's evidence: the count reset, and READY counted.
+            seq.reset_seen = True
+            seq.ready_wall = arm.ready.ready_wall
+            if arm.ready.timeline:
+                seq._previous = arm.ready.timeline[-1][3]
+            latest = started + plan.timeout_s
+            _wait(seq, plan, window=(latest, latest + plan.fill_s + 1 + POLL_S))
+            waited = ctx.clock() - started
+            driver.stopped_single_generation = None
+            taken = driver.services.wall()
+            settings = _settings(seq, plan, arm.channels)
+            waves = _fetch(seq, plan, stage, settings)
+        finally:
+            if ctx.transport is not None and not ctx.transport.poisoned:
+                before_stop = _cleanup(driver, ctx, arm.trigger_mode_to_restore)
+
+        return _publish(
+            seq,
+            plan,
+            stage,
+            before_stop,
+            waves,
+            taken=taken,
+            session=arm.session_public_id,
+            label=_fetch_label(seq),
+            bracket=watch.bracket,
+            waited=waited,
+            turn_on=[],
             settings=settings,
-            notes=record.notes,
-            warnings=warnings,
         )

@@ -75,9 +75,16 @@ implements the hooks.
   restore replaces, to undo it with), then, as the lease's first write, as its
   automatic save from the same text, before ``setup_send``; it reports the
   settings status's readers read before and after.
+- **A pending arm** (Task 22). ``<unit>_arm`` leaves a Sample Single waiting for its
+  trigger and records a ``PendingArm`` (``pending_arm``), one per unit;
+  ``<unit>_fetch`` takes its record. Until a fetch or the exact cancel
+  (``<unit>_configure`` with ``{"run": false}`` alone) ends it, ``begin_write``
+  refuses every write sequence without an arm permit. ``end_arm`` ends it, with no
+  I/O; ``<unit>_status`` shows it (``ArmView``), and why it is lost, if it is.
 - **The class's own methods** (``attach``, ``supports``, the polls,
-  ``before_write``, the sequence wrapper, status, configure and the setup tools) are the class's
-  policy: a family doesn't override them.
+  ``before_write``, the sequence wrapper, status, configure, capture, the arm and
+  fetch, and the setup tools) are the class's policy: a family doesn't override
+  them.
 """
 
 import dataclasses
@@ -85,6 +92,7 @@ import inspect
 import itertools
 import logging
 import math
+import threading
 import time
 from abc import ABCMeta, abstractmethod
 from annotationlib import Format
@@ -114,7 +122,20 @@ from beamfind.instruments.base import (
 )
 from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
-from beamfind.scope.capture import MAX_SECONDS, CaptureIn, CaptureOut, capture_new
+from beamfind.scope.capture import (
+    LEASE_ENDED,
+    MAX_SECONDS,
+    RECONNECTED,
+    ArmIn,
+    ArmOut,
+    CaptureIn,
+    CaptureOut,
+    FetchIn,
+    arm_new,
+    capture_new,
+    fetch_new,
+)
+from beamfind.scope.captures import CaptureStore
 from beamfind.scope.configure import (
     ConfigureIn,
     ConfigureOut,
@@ -142,6 +163,7 @@ from beamfind.scope.types import (
     TriggerSettings,
     TriggerState,
 )
+from beamfind.scope.watch import ArmView, PendingArm
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
 from beamfind.transports.usbtmc import StbMode
@@ -484,10 +506,17 @@ _CLASS_LAYER = (
     "poll_trigger_state",
     "poll_acquisition_counter",
     "begin_write",
+    "_armed",
     "before_write",
     "_observe_stop",
     "_prepare_write",
     "arm_permit",
+    "pending_arm",
+    "end_arm",
+    "_set_arm",
+    "_arm_lost",
+    "_put_back",
+    "_start_watch",
     "setups",
     "sequence_call",
     "in_sequence",
@@ -495,6 +524,10 @@ _CLASS_LAYER = (
     "status",
     "configure",
     "capture",
+    "arm",
+    "fetch",
+    "_channels_check",
+    "_prune",
     "setup_snapshot",
     "setup_list",
     "setup_restore",
@@ -541,6 +574,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._setups: SetupStore | None = None
         self.stopped_single_generation: int | None = None
         self._stopping: _StopObservation | None = None
+        # The unit's pending arm (Task 22), and the lock held only to swap it, so
+        # ending it waits on nothing else.
+        self._pending_arm: PendingArm | None = None
+        self._arm_lock = threading.Lock()
 
     @classmethod
     def check_class(cls) -> None:
@@ -781,10 +818,89 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         user's, or treated as such since the lease file was set aside at start-up)
         a write is refused before any I/O, until the user approves
         ``bench_reclaim``. A scope has no remote mode to enter and nothing to turn
-        off, so it finds nothing otherwise."""
+        off, so it finds nothing otherwise.
+
+        While an arm is pending (Task 22), a write sequence without an arm permit
+        (``arm_permit``) is refused before any I/O too: every scope tool's but the
+        fetch's, the screenshot's, the exact cancel's and the lease-end
+        clean-up's, and ``command_set``'s, which never has one. A turn-off is
+        never refused, and an arm lost (reconnected, its lease ended) still
+        refuses, so only a fetch or a cancel, which put its trigger mode back,
+        ends it here."""
         if not turning_off and ctx.remote_hold() == "taken_back":
             raise self._taken_back(ctx)
+        arm = self._pending_arm
+        if not turning_off and arm is not None and self._arm_permit is None:
+            raise self._armed(ctx, arm)
         return []
+
+    def _armed(self, ctx: SequenceContext, arm: PendingArm) -> ToolError:
+        """A write's refusal while an arm is pending, sent nothing (the error queue
+        left unread)."""
+        ctx.skip_error_collection()
+        unit = self.unit.name
+        return ToolError(
+            f"{unit} has a pending arm (session {arm.session_public_id}'s), so"
+            f" {unchanged(ctx)}",
+            unit=unit,
+            next_step=(
+                f"take its record with {unit}_fetch, or cancel it with"
+                f' {unit}_configure and {{"run": false}} alone; {unit}_status and'
+                " reads still work"
+            ),
+        )
+
+    @property
+    def pending_arm(self) -> PendingArm | None:
+        """The unit's pending arm, or None (Task 22)."""
+        return self._pending_arm
+
+    def end_arm(self, reason: str) -> PendingArm | None:
+        """End the unit's pending arm, if any, and return it: a fetch's result or
+        refusal, a cancel, and Task 23's watch poll, ``on_drop`` and lease-end
+        clean-up. It only swaps the record under a lock held for that alone: no
+        I/O, no logging, no wait on the worker or the event loop, so the worker's
+        thread can call it from ``on_drop``. ``reason`` is the caller's, for its
+        own report."""
+        del reason
+        with self._arm_lock:
+            arm, self._pending_arm = self._pending_arm, None
+        return arm
+
+    def _set_arm(self, arm: PendingArm) -> None:
+        with self._arm_lock:
+            self._pending_arm = arm
+
+    def _arm_lost(self, ctx: SequenceContext, arm: PendingArm) -> str | None:
+        """Why the pending arm can no longer be fetched, or None: a new
+        connection generation since the arm, or the arm's lease ended."""
+        if arm.generation != ctx.unit.generation or ctx.unit.health is not Health.OK:
+            return RECONNECTED
+        unit = self.unit.name
+        if (
+            not self.services.holds_lease(unit, arm.session_key)
+            or self.services.lease_epoch(unit) != arm.lease_epoch
+        ):
+            return LEASE_ENDED
+        return None
+
+    def _put_back(self, ctx: SequenceContext, mode: str, *, stop: bool) -> None:
+        """A cancel's clean-up: stop first if ``stop``, then put the arm's trigger
+        mode back, both as a clean-up's put-backs, so they go on a call cancelled
+        meanwhile."""
+        with ctx.cleanup():
+            if stop:
+                self.stop_and_check(ctx)
+            accepted = self.trigger_set(ctx, TriggerChange(mode=mode))
+        if accepted.mode != mode:
+            raise ToolError(
+                "couldn't confirm the original trigger mode was restored",
+                unit=self.unit.name,
+            )
+
+    def _start_watch(self, call: CallContext, arm: PendingArm) -> None:
+        """Where the arm's watch starts (Task 23): after ``<unit>_arm``'s
+        sequence, its claim given up and its automatic lease set. Nothing yet."""
 
     def _taken_back(self, ctx: SequenceContext) -> ToolError:
         """A write's refusal on a unit taken back: nothing further is changed
@@ -1234,7 +1350,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         ctx.unit.snapshot_at = snap["observed_at"]
         identity = ctx.unit.identity
         assert identity is not None
+        # Shown, never ended here: only a fetch or a cancel puts its trigger
+        # mode back.
+        arm = self._pending_arm
+        view = None if arm is None else ArmView.of(arm, self._arm_lost(ctx, arm))
         result = ScopeStatus(
+            pending_arm=view,
             model=identity.row.idn_model,
             firmware=identity.firmware,
             health=ctx.unit.health,
@@ -1335,10 +1456,41 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         check_request(self, args, None if identity is None else identity.row)
         if args.empty():
             return ConfigureOut()
+        # The exact cancel (Task 22): run false and nothing else, from the
+        # parsed input alone.
+        cancel = (
+            args.run is False
+            and not args.channels
+            and not any(
+                section.model_dump(exclude_none=True)
+                for section in (args.timebase, args.trigger, args.acquisition)
+            )
+        )
 
         def change(ctx: SequenceContext) -> ConfigureOut:
             with ctx.report_writes_on_error():
-                return apply_changes(self, ctx, args)
+                arm = self._pending_arm if cancel else None
+                if arm is None:
+                    return apply_changes(self, ctx, args)
+                stopped = False
+                try:
+                    result = apply_changes(self, ctx, args)
+                    stopped = True
+                finally:
+                    # However the stop went, the arm is over: the scope is
+                    # stopped (again, if the stop failed or a cancel came
+                    # first) and its trigger mode goes back, unless the I/O
+                    # was ambiguous.
+                    self.end_arm("cancelled")
+                    if ctx.transport is not None and not ctx.transport.poisoned:
+                        self._put_back(
+                            ctx, arm.trigger_mode_to_restore, stop=not stopped
+                        )
+                result.notes.append(
+                    "The pending arm was cancelled: the scope was stopped and its"
+                    f" trigger mode put back ({arm.trigger_mode_to_restore})."
+                )
+                return result
 
         def check_model(ctx: SequenceContext) -> None:
             # Identification may have changed while the request waited.
@@ -1356,6 +1508,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             label="configure",
             deadline_s=SETUP_SEQUENCE_S + STATUS_SEQUENCE_S,
             writes=True,
+            arm_permit="cancel" if cancel else None,
             before_framing=check_model,
         )
         # A recovery during error collection can change what is now running.
@@ -1426,15 +1579,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         store = call.app.capture_store
         if store is None:
             raise ToolError("the capture store is unavailable", unit=unit)
-
-        def check_model(ctx: SequenceContext) -> None:
-            identity = ctx.unit.identity
-            if identity is None:
-                raise ToolError(f"{unit} hasn't been identified", unit=unit)
-            row = identity.row
-            for ch in args.channels:
-                if int(ch[2:]) > row.analog_channels:
-                    raise ToolError(f"{row.idn_model} has no {ch}", unit=unit)
+        check_model = self._channels_check(args.channels)
 
         def take(ctx: SequenceContext) -> CaptureOut:
             try:
@@ -1444,14 +1589,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     f"capture store failure ({error})", unit=unit
                 ) from error
 
-        try:
-            await anyio.to_thread.run_sync(
-                store.prune, limiter=call.app.capture_read_limiter
-            )
-        except (OSError, StoreRefused) as error:
-            raise ToolError(
-                f"couldn't prune saved captures ({error})", unit=unit
-            ) from error
+        await self._prune(call, store)
         return await self.sequence_call(
             call,
             take,
@@ -1460,6 +1598,133 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             writes=True,
             before_framing=check_model,
         )
+
+    @tool(name="arm", title="Arm the scope for a transient", effect=Effect.CONFIGURE)
+    async def arm(self, call: CallContext, args: ArmIn) -> ArmOut:
+        """Start a new Sample Single on the requested channels and return once it
+        is waiting for its trigger, for a transient the caller then causes. Turns
+        on requested channels as needed. Refused if the trigger source is
+        already triggering. Take the record with <unit>_fetch. Until then every
+        other write to the unit is refused; <unit>_configure with {"run": false}
+        alone cancels the arm."""
+        unit = self.unit.name
+        store = call.app.capture_store
+        if store is None:
+            raise ToolError("the capture store is unavailable", unit=unit)
+        session = call.authority.session
+        if session is None:
+            raise ToolError("an arm needs a session to fetch it", unit=unit)
+        check_model = self._channels_check(args.channels)
+
+        def take(ctx: SequenceContext) -> ArmOut:
+            try:
+                out, pending = arm_new(
+                    self,
+                    ctx,
+                    args,
+                    store,
+                    session_key=session,
+                    session_public_id=call.session.public_id,
+                )
+            except (OSError, StoreRefused) as error:
+                raise ToolError(
+                    f"capture store failure ({error})", unit=unit
+                ) from error
+            self._set_arm(pending)
+            return out
+
+        await self._prune(call, store)
+        out = await self.sequence_call(
+            call,
+            take,
+            label="arm",
+            deadline_s=MAX_SECONDS,
+            writes=True,
+            before_framing=check_model,
+        )
+        arm = self._pending_arm
+        if arm is not None:
+            self._start_watch(call, arm)
+        return out
+
+    @tool(name="fetch", title="Take the armed record", effect=Effect.CONFIGURE)
+    async def fetch(self, call: CallContext, args: FetchIn) -> CaptureOut:
+        """Take this session's pending arm's record (<unit>_arm). Wait up to
+        timeout_s (default 10 s) from this call for its trigger. With no trigger,
+        fail unless if_no_trigger is force. Leaves the scope stopped with its
+        trigger mode put back, and ends the arm, whatever the outcome. Returns
+        summaries and previews, as <unit>_capture does."""
+        unit = self.unit.name
+        store = call.app.capture_store
+        if store is None:
+            raise ToolError("the capture store is unavailable", unit=unit)
+        session = call.authority.session
+
+        def check_arm(ctx: SequenceContext) -> None:
+            arm = self._pending_arm
+            if arm is None or arm.session_key != session:
+                raise ToolError(
+                    "no pending arm for this session",
+                    unit=unit,
+                    next_step=f"arm with {unit}_arm first",
+                )
+            plan = dataclasses.replace(arm.plan, timeout_s=args.timeout_s)
+            seconds = plan.check_fetch(unit, len(arm.channels))
+            # The worker admitted this call with the ceiling. Charge the fetch's
+            # own time, beginning before HEADer OFF.
+            ctx.deadline -= MAX_SECONDS - seconds
+
+        def take(ctx: SequenceContext) -> CaptureOut:
+            arm = self._pending_arm
+            assert arm is not None
+            # A lost arm's fetch only cleans up. Its lease ended, the clean-up's
+            # writes are this call's new lease's first, so the setup is kept
+            # before them as for any other (Design 8).
+            lost = self._arm_lost(ctx, arm)
+            try:
+                return fetch_new(self, ctx, arm, args, store, refusal=lost)
+            except (OSError, StoreRefused) as error:
+                raise ToolError(
+                    f"capture store failure ({error})", unit=unit
+                ) from error
+            finally:
+                self.end_arm(lost or "fetched")
+
+        await self._prune(call, store)
+        return await self.sequence_call(
+            call,
+            take,
+            label="fetch",
+            deadline_s=MAX_SECONDS,
+            writes=True,
+            arm_permit="fetch",
+            before_framing=check_arm,
+        )
+
+    def _channels_check(self, channels: list[str]) -> Callable[[SequenceContext], None]:
+        """A ``before_framing`` check that the identified model has ``channels``."""
+        unit = self.unit.name
+
+        def check_model(ctx: SequenceContext) -> None:
+            identity = ctx.unit.identity
+            if identity is None:
+                raise ToolError(f"{unit} hasn't been identified", unit=unit)
+            row = identity.row
+            for ch in channels:
+                if int(ch[2:]) > row.analog_channels:
+                    raise ToolError(f"{row.idn_model} has no {ch}", unit=unit)
+
+        return check_model
+
+    async def _prune(self, call: CallContext, store: CaptureStore) -> None:
+        try:
+            await anyio.to_thread.run_sync(
+                store.prune, limiter=call.app.capture_read_limiter
+            )
+        except (OSError, StoreRefused) as error:
+            raise ToolError(
+                f"couldn't prune saved captures ({error})", unit=self.unit.name
+            ) from error
 
     # Setup tools
 
@@ -1828,6 +2093,7 @@ class ScopeStatus(ToolResult):
     last_capture_id: str | None
     saved_setup_id: str | None
     outputs: list[str]
+    pending_arm: ArmView | None
 
     @field_serializer("trigger")
     def _trigger_fields(self, trigger: TriggerSettings) -> dict:
