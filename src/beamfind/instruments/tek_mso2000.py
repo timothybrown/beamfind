@@ -1555,10 +1555,12 @@ class TekMSO2000Family(ScopeDriver):
         of the sequence."""
         left = ctx.remaining_s()
         if left < RESTORE_IDENTITY_S:
+            # Whole seconds rounded down: 29.999 s left never reads as the 30 s
+            # it needed.
             raise ToolError(
                 f"{self.unit.name}'s restore needs {RESTORE_IDENTITY_S:g} s to wait"
-                f" out the scope's silence after it, and the call had {left:.0f} s"
-                f" left; {unchanged(ctx)}",
+                f" out the scope's silence after it, and the call had"
+                f" {max(math.floor(left), 0)} s left; {unchanged(ctx)}",
                 unit=self.unit.name,
                 next_step="call again",
             )

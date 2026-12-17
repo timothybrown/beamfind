@@ -134,3 +134,26 @@ async def test_known_takeover_at_final_lookup(bench, monkeypatch):
         assert r.app.leases.taken_back("scope")
         assert not any(c.startswith("*RST;") for c in r.sent)
         assert out.is_error
+
+
+async def test_a_restore_short_of_time_says_what_was_left_without_rounding_up(
+    bench, monkeypatch
+):
+    # 29.999 s left is short of the identity read's 30 s: the refusal says 29,
+    # never the 30 s it needed.
+    async with bench() as r:
+        snap = await tool(r, "scope_setup_snapshot")
+        r.mark = len(r.tap.received)
+        send = r.driver.setup_send
+
+        def short(ctx, body):
+            r.clock.sleep(ctx.remaining_s() - 29.999)
+            return send(ctx, body)
+
+        monkeypatch.setattr(r.driver, "setup_send", short)
+        args = {"setup_id": snap["setup"]["id"]}
+        out = await r.client.call_tool("scope_setup_restore", args)
+        r.observer.check(args, out, "scope_setup_restore")
+        assert out.is_error
+        assert "had 29 s left; no setting was changed" in out.content[0].text
+        assert not any(c.startswith("*RST;") for c in r.sent)
