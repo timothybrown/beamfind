@@ -2755,6 +2755,195 @@ def test_7_a_lower_requires_missing_protection_and_its_current_target(text):
     fails(check_limits(step, end={"notices": [text]}), "no notice says so")
 
 
+# I8 (Ruling 1, second refinement): item 1's standing target, one notice per
+# channel whose cap isn't confirmed, with any explanation in a notice beside it.
+# The expected outcomes below are the ruling's, written out here, not the
+# oracle's or the driver's.
+RETRY = "Beamfind can retry at the next connection or output_on"
+TAKEN_BACK = (
+    "Before the first write once the unit is no longer taken back, Beamfind will"
+    f" re-check the cap and install it if needed and safe. {RETRY}"
+)
+CLAIM = "CH1's cap was installed at 5 V"
+
+
+def standing(name="CH1", target="5", *, when=RETRY, channel=None) -> str:
+    """The standing target as item 1 words it: ``name``'s cap, the target for
+    ``channel`` (by default the same channel)."""
+    return (
+        f"{name}'s cap isn't confirmed. {when}."
+        f" The target for {channel or name} is {target} V"
+    )
+
+
+def _live_lower(*names: str) -> Transcript:
+    """``names`` (CH1 by default) live at the panel, then lowered to 5 V
+    at their bench file's amps."""
+    names = names or ("CH1",)
+    step = Transcript(master=True, **{name: {"enabled": True} for name in names})
+    lower(step, {name: policy(5, LIMITS[name]["amps"]) for name in names})
+    return step
+
+
+@pytest.mark.parametrize(
+    "notices",
+    [
+        [standing()],
+        [standing(), LIVE_NOTICE],
+        [LIVE_NOTICE, standing()],
+        [standing(when=TAKEN_BACK)],
+        [standing(target="5.0")],
+        [standing(target="5.000")],
+    ],
+    ids=["alone", "explained", "explained first", "taken back", "5.0", "5.000"],
+)
+def test_i8_a_standing_target_answers_for_a_live_lowers_cap(notices):
+    """I8-1, I8-3: bound to CH1, its target CH1's stored limit as a number, the
+    standing target is CH1's waiting notice; an explanation may stand beside it."""
+    assert check_limits(_live_lower(), end={"notices": notices}) == []
+
+
+@pytest.mark.parametrize(
+    "notices",
+    [
+        [UNFINISHED_NOTICE],
+        [READ_ONLY_NOTICE],
+        [standing("CH2", channel="CH1")],
+        [standing(channel="CH2")],
+        [standing("CH2"), LIVE_NOTICE],
+        [standing(target="4"), LIVE_NOTICE],
+        [standing(target="5.1")],
+        [standing(), CLAIM],
+        [CLAIM, standing(), LIVE_NOTICE],
+        [
+            standing(),
+            (
+                "CH1's cap was installed, then a turn-off was waiting, so the lower"
+                " stopped once the bench file was written: its setpoint wasn't read"
+                " back; supply_status reads it"
+            ),
+        ],
+        [LIVE_NOTICE],
+        [],
+        [f"CH1's cap isn't confirmed. {RETRY}"],
+        [f"CH1's cap isn't confirmed. {RETRY}", LIVE_NOTICE],
+        ["Note: " + standing()],
+        [standing().replace("isn't confirmed", "isn't confirmed yet")],
+        [standing().replace(RETRY, "Beamfind retries later")],
+        [standing() + "."],
+    ],
+    ids=[
+        "generic unfinished",
+        "generic read only",
+        "another channel's subject",
+        "another channel's target",
+        "another channel's own",
+        "wrong target",
+        "near target",
+        "claims installed",
+        "claims installed first",
+        "claims installed, then stopped",
+        "explanation only",
+        "nothing",
+        "untargeted",
+        "untargeted, explained",
+        "prefixed",
+        "reworded subject",
+        "reworded advice",
+        "suffixed",
+    ],
+)
+def test_i8_a_live_lower_without_its_own_standing_target_fails(notices):
+    """The ruling's controls: the generic notice alone, a wrong channel, a wrong
+    target, an explanation claiming installed without a confirming read, a live
+    lower with no standing target at all; and an incomplete or altered one."""
+    fails(check_limits(_live_lower(), end={"notices": notices}), "no notice says so")
+
+
+@pytest.mark.parametrize(
+    "later",
+    [[standing()], [standing(), LIVE_NOTICE], [LIVE_NOTICE], [], [UNFINISHED_NOTICE]],
+    ids=["stands", "stands explained", "explanation only", "gone", "generic only"],
+)
+def test_i8_the_standing_target_must_stay_while_the_cap_waits(later):
+    """I8-2: accepted at one step, the target must still be present at each later
+    one while CH1's cap isn't installed; seeing it once isn't enough."""
+    step = _live_lower()
+    assert check_limits(step, end={"notices": [standing(), LIVE_NOTICE]}) == []
+    errors = check_limits(step, end={"notices": later})
+    if standing() in later:
+        assert errors == []
+    else:
+        fails(errors, "no notice says so")
+
+
+def test_i8_an_installed_cap_needs_no_standing_target():
+    """I8-2's end: once a connect installs CH1's cap, its waiting notice can go."""
+    step = _live_lower()
+    assert check_limits(step, end={"notices": [standing()]}) == []
+    step.set("server", "CH1", "enabled", False)
+    step.connects.append(
+        Connect(len(step.transitions), next(step.order), frozenset(), "NONE", done=True)
+    )
+    install = _install_ch1(step, kind="connect")
+    assert check_limits(step, **install, end={"notices": []}) == []
+
+
+@pytest.mark.parametrize(
+    "notices",
+    [[standing(), standing("CH2")], [standing("CH1")], [standing("CH2")]],
+    ids=["each its own", "CH2 missing", "CH1 missing"],
+)
+def test_i8_each_channel_needs_its_own_standing_target(notices):
+    """One channel's target never answers for another's (T15)."""
+    errors = check_limits(_live_lower("CH1", "CH2"), end={"notices": notices})
+    for name in ("CH1", "CH2"):
+        missing = [e for e in errors if e.startswith(f"{name}'s cap wasn't installed")]
+        assert bool(missing) == (standing(name) not in notices), errors
+    assert len(errors) == sum(standing(n) not in notices for n in ("CH1", "CH2"))
+
+
+@pytest.mark.parametrize(
+    "notices, accepted",
+    [
+        ([standing(target="12")], True),
+        ([standing(target="12"), LIVE_NOTICE], True),
+        ([standing(target="12", when=TAKEN_BACK)], True),
+        ([standing(target="5")], False),
+        ([standing("CH2", target="12")], False),
+        ([standing(target="12"), CLAIM], False),
+        ([f"CH1's cap isn't confirmed. {RETRY}"], False),
+        ([UNFINISHED_NOTICE], False),
+        ([], False),
+    ],
+    ids=[
+        "alone",
+        "explained",
+        "taken back",
+        "wrong target",
+        "other channel",
+        "claim",
+        "untargeted",
+        "generic",
+        "nothing",
+    ],
+)
+def test_i8_a_live_connect_takes_the_standing_target(notices, accepted):
+    """I8-1: a channel live at a connect, its cap not installed, may have only
+    its standing target as its waiting notice, at its stored limit (the bench
+    file's 12 V here). The property run's NoApproval sequence: reclaim,
+    combine, then a connect with CH2 live."""
+    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+    step.connects.append(
+        Connect(0, next(step.order), frozenset({"CH1"}), "NONE", done=True)
+    )
+    errors = check_limits(step, end={"notices": notices})
+    if accepted:
+        assert errors == []
+    else:
+        fails(errors, "CH1's cap wasn't installed at connect", "no notice says so")
+
+
 @pytest.mark.parametrize("prior", ["lower", "connect"])
 @pytest.mark.parametrize("observed", ["none", "read only", "failed", "successful"])
 def test_7_only_a_restart_connect_can_account_for_a_blanket_notice(prior, observed):

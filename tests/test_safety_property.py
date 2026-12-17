@@ -8665,3 +8665,46 @@ def test_the_machine_can_always_start_with_a_live_lower(machine, monkeypatch):
         assert not _would_run(bench, "lower_a_live_cap")
     finally:
         bench.teardown()
+
+
+def test_the_seed_3_live_lower_is_accepted(monkeypatch):
+    """I8's regression, the machine's example as hypothesis shrank it on a 2220
+    (i8-combo-seed3.txt): start, bench_safe, a lower on a live CH2 to 2 V,
+    bench_safe. Item 1's standing target for CH2, with the explanation in a
+    notice beside it, says CH2's cap waits (Ruling 1, second refinement)."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = NoApproval2220()
+    try:
+        bench.clears_drop_outputs(drops=False)
+        bench.start(
+            BenchFile(
+                {
+                    "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+                    "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
+                },
+                {"CH1": {"volts": 5.0, "amps": 0.5}},
+                {},
+            )
+        )
+        bench.no_output_timer()
+        bench.safe_bench()
+        judged = []
+        check = bench.oracle.check
+
+        def recorded(observed):
+            judged.append(list(observed.end.notices))
+            return check(observed)
+
+        monkeypatch.setattr(bench.oracle, "check", recorded)
+        bench.lower_a_live_cap()
+        bench.no_output_timer()
+        bench.safe_bench()
+        notices = judged[-1]
+        assert (
+            "CH2's cap isn't confirmed. Beamfind can retry at the next connection or"
+            " output_on. The target for CH2 is 2 V" in notices
+        ), notices
+        assert "CH2 is on: its cap isn't installed until it's off" in notices, notices
+        assert "CH2" in bench._live_now() and not bench.oracle.installed("CH2")
+    finally:
+        bench.teardown()

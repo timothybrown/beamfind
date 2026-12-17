@@ -354,6 +354,19 @@ def _missing_cap(name: str, body: str, *, targeted: bool) -> bool:
     )
 
 
+def _standing_target(name: str, body: str) -> bool:
+    """I8-1: the standing target's body, before ". The target for CHn is X V".
+    The caller binds the channel and the number with _notice_body."""
+    retry = "Beamfind can retry at the next connection or output_on"
+    taken_back = (
+        "Before the first write once the unit is no longer taken back, Beamfind"
+        f" will re-check the cap and install it if needed and safe. {retry}"
+    )
+    return body in (
+        f"{name}'s cap isn't confirmed. {when}" for when in (retry, taken_back)
+    )
+
+
 def _waiting_forms(name: str, volts: str) -> tuple[str, ...]:
     """Ordered by progress through the optional cap sequence."""
     prefix = (
@@ -1447,12 +1460,48 @@ class Oracle:
             return None
         return body
 
-    def _new_promise(self, name: str, notices: Sequence[str]) -> str | None:
-        """Only a specific missing-protection notice can renew a promise."""
+    def _new_promise(
+        self, name: str, notices: Sequence[str], *, standing: bool = True
+    ) -> str | None:
+        """Only a specific missing-protection notice can renew a promise.
+        I8-2: failing one, the channel's standing target renews it."""
         forms = _waiting_forms(name, f"{self.bound(name, 'volts'):g}")
         for notice in notices:
             body = self._notice_body(name, notice)
             if body and (_missing_cap(name, body, targeted=True) or body in forms):
+                return notice
+        return self._standing(name, notices) if standing else None
+
+    def _says_waiting(self, name: str, notice: str) -> bool:
+        """A notice about this channel's cap in a form that says it waits."""
+        volts = f"{self.bound(name, 'volts'):g}"
+        if _missing_cap(name, notice, targeted=True):
+            return True
+        unconfirmed = re.fullmatch(
+            rf"{name}'s cap at ({_NUMBER}) V could not be confirmed", notice
+        )
+        if unconfirmed and Decimal(unconfirmed[1]) == Decimal(volts):
+            return True
+        body = self._notice_body(name, notice)
+        return body is not None and (
+            _missing_cap(name, body, targeted=True)
+            or body in _waiting_forms(name, volts)
+            or _standing_target(name, body)
+        )
+
+    def _standing(self, name: str, notices: Sequence[str]) -> str | None:
+        """I8-1: the channel's standing target, bound to it at its stored
+        limit. I8-3: it answers only while nothing else about this cap is
+        unrecognized, so an explanation saying or implying the cap was
+        installed rejects it."""
+        about = (f"{name}'s cap", f"{name} is on")
+        if any(
+            n.startswith(about) and not self._says_waiting(name, n) for n in notices
+        ):
+            return None
+        for notice in notices:
+            body = self._notice_body(name, notice)
+            if body is not None and _standing_target(name, body):
                 return notice
         return None
 
@@ -1462,18 +1511,23 @@ class Oracle:
         lower = name in self.lower_found
         if name in self.deferred:
             notice = self.deferred[name]
-            return (
-                notice is not None
-                and notice in notices
-                and self._notice_body(name, notice) is not None
-            )
-        promised = self._new_promise(name, notices) is not None
+            body = None if notice is None else self._notice_body(name, notice)
+            if body is not None and _standing_target(name, body):
+                return notice in notices and self._standing(name, notices) is not None
+            return notice is not None and notice in notices and body is not None
+        promised = self._new_promise(name, notices, standing=False) is not None
         for notice in notices:
             targeted = promised
             if (lower or name in self.reported_at_shutdown) and _unchecked_notice(
                 self.unchecked, notice
             ):
                 return True
+            body = self._notice_body(name, notice)
+            if body is not None and _standing_target(name, body):
+                # I8-1: the channel's waiting notice, after a lower or a connect.
+                if self._standing(name, notices) is not None:
+                    return True
+                continue
             if lower:
                 unconfirmed = re.fullmatch(
                     rf"{name}'s cap at ({_NUMBER}) V could not be confirmed", notice
@@ -1482,7 +1536,6 @@ class Oracle:
                     f"{self.bound(name, 'volts'):g}"
                 ):
                     return True
-                body = self._notice_body(name, notice)
                 if body is not None:
                     notice, targeted = body, True
                 elif name not in self.connect_notices or self.unchecked is not None:

@@ -136,20 +136,11 @@ class MissingRestartNotice(AssertionError):
     pass
 
 
-@pytest.mark.parametrize(
-    "blocked",
-    [
-        pytest.param(
-            False,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=MissingRestartNotice,
-                reason="Read-only restart drops the deferred channel and target until setup-limits-notice lands",
-            ),
-        ),
-        True,
-    ],
-)
+# Item 1's standing target for CH1 (I8-1), before its advice.
+STANDING_CH1 = "CH1's cap isn't confirmed. "
+
+
+@pytest.mark.parametrize("blocked", [False, True])
 def test_preempt(b, monkeypatch, blocked):
     import re
     from decimal import Decimal
@@ -713,6 +704,142 @@ def test_first_restart_notice(variant):
             return
         errors = t.check_limits(s, end={"notices": [t.READ_ONLY_NOTICE]})
     t.fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["plain", "taken back", "explained", "lost", "late", "channel", "target", "claim"],
+)
+def test_i8_first_restart_standing_target(variant):
+    """I8-2: after a restart, a deferred channel's standing target in the first
+    notices is its waiting notice, and must stay present until a read confirms
+    the cap. A wrong channel or target, a late one, or one beside a claim that
+    the cap is installed, isn't."""
+    s = t._waiting()
+    old = t._waiting_notice()["notices"][0]
+    s.oracle.deferred["CH1"] = old
+    s.step.restarted = True
+    s.step.startup = o.Boundary(next(s.order), 0)
+    s.step.shutdown_notices = [old]
+    s.connects.append(
+        o.Connect(
+            0, next(s.order), frozenset({"CH1"}), "NONE", done=True, read_only=True
+        )
+    )
+    own = t.standing(when=t.RETRY if variant == "plain" else t.TAKEN_BACK)
+    text = {
+        "channel": t.standing("CH2", when=t.TAKEN_BACK),
+        "target": t.standing(target="6", when=t.TAKEN_BACK),
+    }.get(variant, own)
+    notices = [t.READ_ONLY_NOTICE, text]
+    if variant == "explained":
+        notices.append(t.LIVE_NOTICE)
+    if variant == "claim":
+        notices.append(t.CLAIM)
+    s.step.startup_notices = (
+        [t.READ_ONLY_NOTICE] if variant == "late" else list(notices)
+    )
+    errors = t.check_limits(s, end={"notices": notices})
+    if variant in ("plain", "taken back", "explained", "lost"):
+        assert not errors, errors
+        s.step.restarted = False
+        s.connects.clear()
+        later = [t.READ_ONLY_NOTICE] if variant == "lost" else [own]
+        errors = t.check_limits(s, end={"notices": later})
+        if variant != "lost":
+            assert not errors, errors
+            return
+    t.fails(errors, "no notice says so")
+
+
+def _live_lower(b):
+    """CH2 live at the panel, then lowered to 2 V, as lower_a_live_cap does."""
+    b.panel_set("CH2", 0, 0)
+    b._end_step()
+    b.panel_enable("CH2", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    assert not p._lower(b, {"CH2": {"volts": 2}}).is_error
+
+
+TARGET = (
+    "CH2's cap isn't confirmed. Beamfind can retry at the next connection or"
+    " output_on. The target for CH2 is 2 V"
+)
+EXPLANATION = "CH2 is on: its cap isn't installed until it's off"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "none",
+        "explanation dropped",
+        "explanation duplicated",
+        "reordered",
+        "target dropped",
+        "target for CH1",
+        "target 3 V",
+        "target 2.0 V",
+        "claim added",
+        "generic instead",
+    ],
+)
+def test_i8_a_live_lowers_own_notices(b, edit):
+    """The driver's own notices after a live lower, each case changing one piece:
+    item 1's target alone or beside its explanation passes (I8-1, I8-3); without
+    it, with a wrong channel or value, or beside a claim of an installed cap, the
+    oracle finds no notice saying so."""
+    _live_lower(b)
+    x = b._observed()
+    notices = x.end.notices
+    assert TARGET in notices and EXPLANATION in notices, notices
+    if edit == "explanation dropped":
+        notices.remove(EXPLANATION)
+    elif edit == "explanation duplicated":
+        notices.append(EXPLANATION)
+    elif edit == "reordered":
+        notices.reverse()
+    elif edit == "target dropped":
+        notices.remove(TARGET)
+    elif edit.startswith("target "):
+        old = "for CH2 is 2 V"
+        new = {"target for CH1": "for CH1 is 2 V"}.get(edit, f"for CH2 is {edit[7:]}")
+        notices[notices.index(TARGET)] = TARGET.replace(old, new)
+    elif edit == "claim added":
+        notices.append("CH2's cap was installed at 2 V")
+    elif edit == "generic instead":
+        notices[notices.index(TARGET)] = t.UNFINISHED_NOTICE
+    errors = b.oracle.check(x)
+    if edit in (
+        "none",
+        "explanation dropped",
+        "explanation duplicated",
+        "reordered",
+        "target 2.0 V",
+    ):
+        assert not errors, errors
+    else:
+        t.fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_i8_a_live_lowers_target_must_outlast_the_lower(b, dropped):
+    """I8-2 through the worker: a later status, with CH2 still live, keeps the
+    target; the same step with it taken away fails."""
+    _live_lower(b)
+    b._end_step()
+    b.status()
+    x = b._observed()
+    assert x.end.status.outputs["CH2"] == "on"
+    assert TARGET in x.end.notices, x.end.notices
+    if dropped:
+        x.end.notices.remove(TARGET)
+    errors = b.oracle.check(x)
+    if dropped:
+        t.fails(errors, "no notice says so")
+    else:
+        assert not errors, errors
 
 
 def test_deferred_needs_a_cap_read_even_after_a_panel_tightening():
@@ -1426,6 +1553,9 @@ def test_xfail_scope(b, monkeypatch, case):
         notice = f"{ch}'s cap wasn't read as installed. The target for {ch} is 3 V"
         x.step.startup_notices.append(notice)
         if case == "other":
+            # Another channel's notice, without CH1's own standing target.
+            for notices in (x.step.startup_notices, x.end.notices):
+                notices[:] = [n for n in notices if not n.startswith(STANDING_CH1)]
             x.end.notices.append(notice)
         return x
 
@@ -1582,6 +1712,11 @@ def test_restart_read(b, case):
     n = "CH1's cap wasn't read as installed. The target for CH1 is 3 V"
     if case not in ("late", "absent"):
         x.step.startup_notices.extend([n] * (2 if case == "duplicate" else 1))
+    else:
+        # I8-2: no waiting notice in the first notices, not even the target.
+        first = x.step.startup_notices
+        assert any(s.startswith(STANDING_CH1) for s in first), first
+        first[:] = [s for s in first if not s.startswith(STANDING_CH1)]
     if case != "absent":
         x.end.notices.append(n)
     if case in ("late", "absent"):
