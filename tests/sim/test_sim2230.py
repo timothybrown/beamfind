@@ -1589,6 +1589,96 @@ def test_parallel_pair_gets_no_credit_for_the_series_stop(model):
     assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
 
 
+# Session A, 2230-30-1, 2026-12-17.
+def test_series_takes_60_volts_and_refuses_1_6_amps(bench):
+    bench.remote("CH1")
+    bench.send("INSTRUMENT:COMBINE:SERIES", "VOLTAGE 40")
+    assert bench.ask("VOLTAGE?") == "40"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    amps = bench.ask("CURRENT?")
+    bench.send("CURRENT 1.6")
+    assert bench.ask("CURRENT?") == amps
+    assert bench.ask("SYSTEM:ERROR?") == OVERFLOWED
+
+
+def test_parallel_takes_2_5_amps_and_refuses_31_volts(bench):
+    bench.remote("CH1")
+    bench.send("INSTRUMENT:COMBINE:PARALLEL", "CURRENT 2.5")
+    assert bench.ask("CURRENT?") == "2.5"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    volts = bench.ask("VOLTAGE?")
+    bench.send("VOLTAGE 31")
+    assert bench.ask("VOLTAGE?") == volts
+    assert bench.ask("SYSTEM:ERROR?") == OVERFLOWED
+
+
+def test_an_active_carrier_cap_refuses_a_series_setpoint_above_it(bench):
+    bench.remote("CH1")
+    bench.send(
+        "INSTRUMENT:COMBINE:SERIES",
+        "VOLTAGE 40",
+        "VOLTAGE:LIMIT 45",
+        "VOLTAGE:LIMIT:STATE ON",
+    )
+    assert bench.ask("VOLTAGE:LIMIT?") == "45"
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "1"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+    bench.send("VOLTAGE 50")
+    assert bench.ask("VOLTAGE?") == "40"
+    assert bench.ask("SYSTEM:ERROR?") == OVERFLOWED
+
+
+def test_combine_sums_and_halves_cap_values(bench):
+    bench.remote()
+    assert bench.per_channel("VOLTAGE:LIMIT?") == ["30.1", "30.1", "6.1"]
+    bench.send("INSTRUMENT:SELECT CH1", "INSTRUMENT:COMBINE:SERIES")
+    assert bench.ask("VOLTAGE:LIMIT?") == "60.2"
+    bench.send("INSTRUMENT:COMBINE:OFF")
+    assert bench.per_channel("VOLTAGE:LIMIT?") == ["30.1", "30.1", "6.1"]
+    bench.send(
+        "INSTRUMENT:SELECT CH1",
+        "INSTRUMENT:COMBINE:SERIES",
+        "VOLTAGE:LIMIT 45",
+        "INSTRUMENT:COMBINE:OFF",
+    )
+    assert bench.per_channel("VOLTAGE:LIMIT?") == ["22.5", "22.5", "6.1"]
+    bench.send("INSTRUMENT:SELECT CH1", "INSTRUMENT:COMBINE:PARALLEL")
+    assert bench.ask("VOLTAGE:LIMIT?") == "22.5"
+    bench.send("INSTRUMENT:COMBINE:OFF")
+    assert bench.per_channel("VOLTAGE:LIMIT?") == ["22.5", "22.5", "6.1"]
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+
+
+def test_a_combine_switches_an_active_cap_off_and_enables_ch2(bench):
+    bench.remote("CH1")
+    bench.send("VOLTAGE:LIMIT:STATE ON")
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "1"
+    assert not bench.sim.channels["CH2"].enabled
+    bench.send("INSTRUMENT:COMBINE:SERIES")
+    assert bench.ask("VOLTAGE:LIMIT:STATE?") == "0"  # Guess: protection lost.
+    assert bench.sim.channels["CH2"].enabled  # Guess: CH2 can go live.
+
+
+def test_the_carriers_timer_ends_the_pair_and_keeps_the_mode(bench):
+    bench.remote("CH2")
+    bench.send(
+        "OUTPUT:ENABLE 1",
+        "INSTRUMENT:SELECT CH1",
+        "INSTRUMENT:COMBINE:SERIES",
+        "VOLTAGE 2",
+        "OUTPUT:ENABLE 1",
+        "OUTPUT:TIMER:DELAY 10",
+        "OUTPUT:TIMER ON",
+        "OUTPUT ON",
+    )
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == "2, 2, 0"
+    bench.clock.sleep(10)
+    assert bench.ask("OUTPUT?") == "0"
+    assert not bench.sim.live()
+    assert bench.ask("OUTPUT:ENABLE?") == "1"
+    assert bench.ask("INSTRUMENT:COMBINE?") == "Series"
+
+
 def test_paired_stop_assumptions_cite_the_series_run():
     paired = entry("Live SERIES stop:")
     for fact in (
@@ -2783,6 +2873,11 @@ SETTLED_BY = {
     "Combined mode readbacks:": "2026-12-11 16:23:51Z and 2026-12-12 13:14:40Z",
     "Live SERIES stop:": "2026-12-17 09:58–09:59Z",
     "SERIES with the master off:": "2026-12-17 14:01Z",
+    "Remote combine commands:": "2026-12-17 14:01Z",
+    "Combined setpoints:": "2026-12-17 14:01Z",
+    "Cap values across a remote combine:": "2026-12-17 14:01Z",
+    "Live SERIES timer:": "2026-12-17 14:01Z",
+    "Remote combine assumptions:": None,
     "Paired-mode extrapolations:": None,
     "Leaving combined mode at the panel:": None,
     "The front panel's actions": None,
