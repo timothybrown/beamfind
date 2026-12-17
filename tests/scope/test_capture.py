@@ -524,8 +524,8 @@ async def test_panel_auto_mid_wait_at_roll_timebase_refused(bench):
         await r.call(
             refusal="the trigger mode was changed at the panel during the capture, so how this record was triggered is unknown"
         )
+        # The wait reads the mode and refuses before the panel's roll completes.
         assert WAVE not in r.sent and r.sim.record.untriggered
-        assert r.sim.record.complete
         r.stopped()
 
 

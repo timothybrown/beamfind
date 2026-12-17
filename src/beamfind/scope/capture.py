@@ -22,6 +22,10 @@ FILL_MARGIN_S = 1.5
 FORCE_S = 0.4
 MAX_SECONDS = 120.0
 NOT_NEW = "can't tell this record is new"
+MODE_CHANGED = (
+    "the trigger mode was changed at the panel during the capture, so how this "
+    "record was triggered is unknown"
+)
 PANEL = "the panel was used during the fetch"
 PANEL_NOTE = (
     "The scope's panel stays live: a Force Trig pressed there during the capture, "
@@ -95,6 +99,12 @@ class CaptureSequence:
     # less the margin, as for a trigger whose place in the record is known.
     earliest_s: float | None = None
     shortest_record_s: float | None = None
+    # Average rearms between its acquisitions, and only its count tells a
+    # restart there. A Sample Single acquires once.
+    average: bool = False
+    # Normal trigger mode was confirmed before the RUN, so every running poll
+    # reads the setting. Otherwise only once a trigger may have been seen.
+    normal_set: bool = False
     timeline: Timeline = field(default_factory=list)
     reset_seen: bool = False
     fresh: bool = False
@@ -102,6 +112,7 @@ class CaptureSequence:
     trigger_wall: float | None = None
     triggered_at: float | None = None
     restarted: bool = False
+    mode_changed: bool = False
     running: bool = True
     count: int = 0
     forced: bool = False
@@ -168,26 +179,38 @@ class CaptureSequence:
             self._ready_since = now
         if self._previous is not None and self._previous != state:
             self.fresh = True
+        established = self.triggered_at is not None
+        if self.running and (self.normal_set or self.possible_trigger or established):
+            # The setting has no stale display. Anything but the Normal set
+            # before the RUN is a panel change (Design 5.3), whatever the
+            # state shows: a mode change can hide a rearm behind the previous
+            # state and leave no count yet. Once stopped, the settings read
+            # after the wait check it.
+            mode = self.ctx.query("trigger.mode").strip(" \t\r\n").upper()
+            if mode == "AUTO":
+                self.restarted = self.mode_changed = True
+                return
+            if mode not in ("NORM", "NORMAL"):
+                self.ctx.poison("couldn't read the trigger mode during the acquisition")
         if not self.reset_seen:
             return
         self._previous = state
         # A poll isn't atomic. A rearm can show between the acquisition
-        # state read and the trigger read, even on the completion poll.
-        if (state == "armed" and self.ready_wall is not None) or (
-            self.triggered_at is not None and state in ("armed", "auto")
+        # state read and the trigger read, even on the completion poll. Once
+        # stopped, READY and AUTO can be left over (bench 2026-12-12).
+        if (
+            (state == "armed" and (self.ready_wall is not None or established))
+            or (state == "auto" and established)
+            # Only Auto mode shows AUTO. Inside the display window it can be
+            # the previous Single's.
+            or (self.running and state == "auto" and self._current(state_at, 0.0))
+            # Once a Sample Single has triggered it fills and stops, so READY
+            # again is a rearm.
+            or (self.running and state == "ready" and established and not self.average)
         ):
             self.restarted = True
         if not self.running or self.restarted:
             return
-        if self.possible_trigger or self.triggered_at is not None:
-            # Changing mode can hide a rearm behind the previous TRIG and
-            # leave no count yet. Check the setting while the record fills.
-            mode = self.ctx.query("trigger.mode").strip(" \t\r\n").upper()
-            if mode == "AUTO":
-                self.restarted = True
-                return
-            if mode not in ("NORM", "NORMAL"):
-                self.ctx.poison("couldn't read the trigger mode during the acquisition")
         # Neither READY nor TRIG can belong to this Single before the
         # pre-trigger data could have filled (Prog 2-347).
         filled = state_at >= self.started + self.earliest
@@ -508,6 +531,8 @@ def _wait(seq: CaptureSequence, plan: _Plan) -> float:
                 unit=seq.driver.unit.name,
             )
     waited = ctx.clock() - seq.started
+    if seq.mode_changed:
+        raise ToolError(MODE_CHANGED, unit=seq.driver.unit.name)
     if seq.restarted:
         raise ToolError(
             f"{NOT_NEW}. Possible panel restart during the acquisition",
@@ -539,11 +564,7 @@ def _settings(seq: CaptureSequence, plan: _Plan, channels: list[Channel]) -> dic
             "couldn't read the trigger mode after the acquisition", unit=ctx.unit.name
         )
     if trigger.mode != "normal":
-        raise ToolError(
-            "the trigger mode was changed at the panel during the capture, so how "
-            "this record was triggered is unknown",
-            unit=ctx.unit.name,
-        )
+        raise ToolError(MODE_CHANGED, unit=ctx.unit.name)
     acq = driver.acquisition_get(ctx)
     base = driver.timebase_get(ctx)
     if (
@@ -674,6 +695,8 @@ def capture_new(
                 plan.pretrigger_s,
                 earliest_s=plan.spans.earliest,
                 shortest_record_s=plan.spans.shortest,
+                average=plan.width == 2,
+                normal_set=True,
             )
             if driver.stop_after(ctx) != "sequence":
                 raise ToolError(NOT_NEW, unit=ctx.unit.name)
