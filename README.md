@@ -108,7 +108,7 @@ Every tool, and every form of every instrument command, has one effect class. It
 
 ### The trust boundary: Claude Code's approval prompt
 
-Tools whose effect is ENERGIZE or DESTRUCTIVE carry `_meta["anthropic/requiresUserInteraction"]: true`. No other tool does. With the example bench file, seven of the 21 tools are marked. They are `bench_arm`, `bench_reclaim`, `command_live`, `supply_limits_raise`, `supply_output_on`, `supply_set_live` and `supply_setup_save`.
+Tools whose effect is ENERGIZE or DESTRUCTIVE carry `_meta["anthropic/requiresUserInteraction"]: true`. No other tool does. With the example bench file, seven of the 24 tools are marked. They are `bench_arm`, `bench_reclaim`, `command_live`, `supply_limits_raise`, `supply_output_on`, `supply_set_live` and `supply_setup_save`.
 
 For a marked tool, Claude Code's documentation says it:
 - shows the permission prompt on every call, even in the `acceptEdits`, `auto` and `bypassPermissions` modes;
@@ -448,7 +448,7 @@ At start-up Beamfind compares the loaded limits with its record in `limits-writt
 
 ## Using it
 
-With the example bench file there are 21 tools.
+With the example bench file there are 24 tools. The three `capture_` tools read saved captures even when no scope is configured.
 
 | Tool | Effect | What it does |
 |---|---|---|
@@ -460,6 +460,9 @@ With the example bench file there are 21 tools.
 | `bench_reclaim` | ENERGIZE, marked | End a takeover after you pressed a unit's local key |
 | `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
 | `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
+| `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |
+| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each channel |
+| `capture_window` | PASSIVE | Read samples over a time range relative to the trigger, with minima and maxima for longer windows |
 | `command_search` | PASSIVE | Find a command in the unit's catalog and index |
 | `command_query` | PASSIVE | Send a verified query |
 | `command_set` | CONFIGURE | Send a setting that can't energize |
@@ -541,10 +544,10 @@ The simulator uses a 2 s save delay. With Output Recall on, it restores every ou
 
 Beamfind switches power into real circuits, so the testing is meant to be thorough, and its limits are stated as plainly.
 
-- **Automated tests.** The suite collects 10,560 cases covering the drivers, the catalogs and their parser, the simulators, the workers, leases, arming, the journal, the MCP server, the bridge, the command line and the deploy scripts (run in a fake home directory).
+- **Automated tests.** The suite collects 10,584 cases covering the drivers, the catalogs and their parser, the simulators, the workers, leases, arming, the journal, the MCP server, the bridge, the command line and the deploy scripts (run in a fake home directory).
 - **A safety property test.** Hypothesis drives a simulated service through the MCP SDK's client. On each layout, the 2220 and the 2230, one state machine gives no approval to energize, one checks that anything the service energizes stays within an arming grant, and one also approves limits raises and checks that they never expand a grant. Each of those six runs draws up to 300 sequences of up to 40 steps. The 2230 grant machine also runs up to 100 sequences with the same step limit, testing the alternate timer behavior where a channel that went live with its timer off starts counting when the timer is turned on. Steps include tool calls, direct commands, front-panel presses, replugs, power cycles with Output Recall drawn on or off, lost replies, canceled calls and clock jumps. After each step an oracle checks the simulator's record for a matching approval journaled in the same step whenever the service turns an output on, changes a live setpoint or loosens a protection. It checks that every setpoint the service writes stays within the bench file's limits. It also checks current `bench_status` readings against the simulator to make sure outputs reported off are off, live outputs the service didn't turn on during this connection are reported as found on or unknown, timer claims match, and channels still unread after a held supply reconnects are reported as unknown. Synthetic records test the oracle itself (`tests/safety_oracle.py`, `tests/test_safety_oracle.py`).
 - **End-to-end crash and restart tests.** The service runs as a real process on a simulated 2230 whose state outlives it, with the real bridge and an MCP client, in both MCP protocol eras. The tests kill the service between an output-on and its readback, power-cycle the supply while the service is down, restart it under the bridge, and drop the client mid-call, then check that the journal, the instrument and `bench_status` tell the same story (`tests/e2e/`).
-- **A simulator held to the bench.** Each query the catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the bench unit did, including in local mode. `SIM_ASSUMPTIONS` lists 43 behaviors. The bench has settled 13 and 30 are still assumptions.
+- **Simulators held to the bench.** Each query the catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the bench unit did, including in local mode. The supply's `SIM_ASSUMPTIONS` lists 43 behaviors. The bench has settled 13 and 30 are still assumptions. The scope simulator lists 52 behaviors, 22 settled and 30 still assumptions. All three behaviors listed for the USB simulator are assumptions.
 - **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 107 mutations, each in its own copy of the source, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, keeping the previous connection's record of which outputs Beamfind turned on, letting a USBTMC clear or status-byte read reach a scope, and taking a scope family's own transport, which the guard can't bar. A test fails if a code change leaves a mutant with nothing to break.
 - **Independent review.** Each implementation task was reviewed separately before it merged, and the finished code had three independent final reviews, each by a different AI model, merged into one round of fixes.
 - **Verified on a real 2230-30-1 running firmware 1.15-1.03:**
