@@ -2026,6 +2026,23 @@ MUTANTS = (
             ),
         ),
     ),
+    Mutant(
+        "SETUP_IDLE_STALE_OFF",
+        "idle trusts a cached off after the user took the panel back",
+        None,
+        (
+            (
+                "src/beamfind/daemon.py",
+                "driver.busy_reasons(state, trust_off=trusted)",
+                "driver.busy_reasons(state, trust_off=True)",
+            ),
+        ),
+        _on_each_layout(
+            "tests/test_remote_hold.py"
+            "::test_idle_after_takeover_names_every_unknown_output[{layout}]"
+        ),
+        'assert not answer["idle"] and not app.draining',
+    ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 

@@ -1398,11 +1398,9 @@ async def test_tools_list_answers_while_a_unit_initializes(
         held.set()
 
 
-async def test_idle_ignores_the_remote_state(tmp_path, clock):
-    """Task 32: a unit's remote state is no reason the bench is busy. A taken-back
-    unit with no lease, a unit recorded "held" with no lease, and "unknown" on an OK
-    unit with every output off each leave busy_reasons empty. (No idle poll, so no
-    hand-back runs while the test sets the record.)"""
+async def test_only_a_held_panel_preserves_cached_off(tmp_path, clock):
+    """Without a fresh idle read, only a continuous hold protects an off
+    reading. No idle poll runs while the test sets the record."""
     app = App(
         srv.example(tmp_path),
         simulate=True,
@@ -1414,15 +1412,17 @@ async def test_idle_ignores_the_remote_state(tmp_path, clock):
     async with srv.running(app):
         await settle(app)
         state = app.workers["supply"].state
-        assert daemon.busy_reasons(app, []) == []
+        unknown = [f"supply: CH{n} unknown" for n in (1, 2, 3)]
+        assert daemon.busy_reasons(app, []) == unknown
         app.on_taken_back("supply", "the user pressed Menu (the test)")
         assert app.leases.taken_back("supply") is not None
         assert app.leases.snapshot() == []
-        assert daemon.busy_reasons(app, []) == []
+        assert daemon.busy_reasons(app, []) == unknown
         assert app.leases.reclaim(["supply"]) == ["supply"]
-        for mode in ("held", "unknown"):
-            state.remote = mode
-            assert daemon.busy_reasons(app, []) == [], mode
+        state.remote = "unknown"
+        assert daemon.busy_reasons(app, []) == unknown
+        state.remote = "held"
+        assert daemon.busy_reasons(app, []) == []
         assert state.health is Health.OK
         outputs = {name: c["live"] for name, c in state.snapshot["channels"].items()}
         assert set(outputs.values()) == {"off"}, outputs
@@ -1447,7 +1447,7 @@ async def test_a_driver_that_cant_say_is_busy(bench_app, short_socket_path, capl
     service log has why."""
     app = bench_app
 
-    def broken(state):
+    def broken(state, *, trust_off):
         raise RuntimeError("no idea")
 
     async with serving(app, short_socket_path):

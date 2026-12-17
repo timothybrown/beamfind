@@ -71,7 +71,8 @@ and no ``busy_reasons`` from any driver (the 2230's name an output on or unknown
 its health when it isn't OK). An intent a previous instance left without an outcome
 doesn't count: no later instance writes it, so it would keep the bench busy for good;
 ``bench_status`` keeps reporting it, and an output it left on is a driver's reason.
-The check reads memory only and never waits: the lease manager's lock is tried
+Before the final check, a free supply whose panel was handed back gets a passive
+snapshot through its worker. The final check reads memory only. The lock is tried
 without blocking (a thread may hold it saving the leases), again every ``POLL_S``,
 and after ``LEASES_WAIT_S`` the answer is not idle.
 
@@ -111,13 +112,15 @@ import anyio.to_thread
 
 from beamfind import __version__
 from beamfind.app import App
+from beamfind.bench_tools import held_since_read
 from beamfind.benchfile import KILL_AFTER_RENAME_ENV, KILL_BEFORE_RENAME_ENV, BenchFile
 from beamfind.config import BenchConfig, ConfigError, load_bench_bytes
 from beamfind.connection import serve
 from beamfind.instruments.base import CATALOG_DIR
+from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.limits import NONE
 from beamfind.server import SERVER_NAME, build_server
-from beamfind.workers import Health
+from beamfind.workers import OWN_ITEM_S, Authority, Health
 
 # Named, not __name__: run as ``python -m beamfind.daemon`` it is __main__.
 log = logging.getLogger("beamfind.daemon")
@@ -723,19 +726,51 @@ class Control:
             )
 
 
+async def _idle_reads(app: App) -> dict[str, dict]:
+    """Read free panels without waiting behind a running call or taking a
+    panel back from its owner. Only a successful read counts for this check."""
+    fresh = {}
+    for name, worker in app.workers.items():
+        driver = app.drivers[name]
+        state = worker.state
+        if (
+            not isinstance(driver, Keithley2230)
+            or state.remote == "held"
+            or state.health is not Health.OK
+            or state.busy is not None
+            or state.queued
+            or app.try_hold(name) != "free"
+        ):
+            continue
+        try:
+            snapshot = await worker.submit(
+                driver.idle_snapshot,
+                label="idle",
+                authority=Authority(None, "idle", "none"),
+                writes=False,
+                deadline_s=OWN_ITEM_S,
+            )
+            if snapshot is not None:
+                fresh[name] = snapshot
+        except Exception:
+            log.exception("%s: couldn't read the outputs for the idle check", name)
+    return fresh
+
+
 async def idle_answer(app: App, *, drain: bool) -> dict:
     """The idle check (module docstring), shared by ``idle`` and ``drain_if_idle``:
     ``{"idle": True}`` or ``{"idle": False, "reasons": [...]}``. With ``drain``, an
     idle bench starts draining in the same step as the check."""
     if app.leases is None:
         return {"idle": False, "reasons": ["the service hasn't started"]}
+    fresh = await _idle_reads(app)
     deadline = anyio.current_time() + LEASES_WAIT_S
     while True:
         leases = app.leases.try_snapshot()
         if leases is not None:
             # From the lease read to setting draining nothing awaits: one step on
             # the event loop, so no call can begin in between.
-            reasons = busy_reasons(app, leases)
+            reasons = busy_reasons(app, leases, fresh)
             if not reasons:
                 if drain:
                     app.draining = True
@@ -754,7 +789,9 @@ async def idle_answer(app: App, *, drain: bool) -> dict:
         await anyio.sleep(POLL_S)
 
 
-def busy_reasons(app: App, leases: list[dict]) -> list[str]:
+def busy_reasons(
+    app: App, leases: list[dict], fresh: dict[str, dict] | None = None
+) -> list[str]:
     """Why the bench isn't idle, from memory alone (module docstring); empty when it
     is. ``leases`` is the lease manager's snapshot. Each reason names the unit, call,
     holder or grant it is about; holders by label and public ID, never a token."""
@@ -772,7 +809,10 @@ def busy_reasons(app: App, leases: list[dict]) -> list[str]:
             f" {grant['seconds_left']:.0f} s left"
         )
     for name in sorted(app.workers):
-        reasons.extend(f"{name}: {reason}" for reason in _unit_reasons(app, name))
+        snapshot = fresh.get(name) if fresh else None
+        reasons.extend(
+            f"{name}: {reason}" for reason in _unit_reasons(app, name, snapshot)
+        )
     return list(dict.fromkeys(reasons))
 
 
@@ -793,7 +833,7 @@ def _clock_time(epoch: object) -> str:
         return "an unknown time"
 
 
-def _unit_reasons(app: App, name: str) -> list[str]:
+def _unit_reasons(app: App, name: str, fresh: dict | None) -> list[str]:
     """One unit's reasons: a sequence queued or running, its health unless OK or
     ABSENT, and its driver's ``busy_reasons``. A driver that can't say is busy."""
     state = app.workers[name].state
@@ -805,7 +845,16 @@ def _unit_reasons(app: App, name: str) -> list[str]:
     if state.health not in (Health.OK, Health.ABSENT):
         reasons.append(f"health {state.health}")
     try:
-        found = app.drivers[name].busy_reasons(state)
+        driver = app.drivers[name]
+        if isinstance(driver, Keithley2230):
+            hold = app.try_hold(name)
+            trusted = hold not in (None, "taken_back") and (
+                held_since_read(state.remote, state.remote_since, state.snapshot_at)
+                or (fresh is not None and state.snapshot is fresh)
+            )
+            found = driver.busy_reasons(state, trust_off=trusted)
+        else:
+            found = driver.busy_reasons(state)
         if not isinstance(found, list) or not all(isinstance(r, str) for r in found):
             raise TypeError(
                 f"busy_reasons gave {type(found).__name__}, not a list[str]"

@@ -8,8 +8,8 @@ offers, beside each unit's own tools.
   label, never by token. A unit's outputs come from its last snapshot, whose
   ``channels`` map gives each output's ``live`` state (the Keithley supply's shape,
   Task 15, with the channels of its layout):
-  ``on`` or ``off`` only as last read, ``unknown`` otherwise, so an output is never
-  shown off without a reading that says so. "Found on" is each output on with no
+  after hand-back the report labels these as the last readings. During a
+  takeover every output is unknown. "Found on" is each output last read on with no
   entry in the unit's ``turned_on_by``. Intents with no outcome are reported,
   including those an earlier run left (read at start); nothing is replayed. Each
   unit's ``remote`` is ``taken_back`` while the lease manager records a takeover
@@ -310,19 +310,23 @@ class UnitStatus(BaseModel):
     busy_since: float | None = Field(description="Unix time")
     queued: int
     snapshot: dict[str, Any] | None = Field(
-        description="The state its driver last read, as it read it"
+        description="Last readings with the same live verdicts as outputs"
     )
     observed_at: float | None = Field(description="When the snapshot was read")
+    panel_handed_back_since_read: bool = Field(
+        default=False,
+        description="The panel was handed back after the output readings at observed_at",
+    )
     outputs: dict[str, OutputState] = Field(
-        description="Each output as last read: on, off, or unknown"
+        description="Last readings only after hand-back. All unknown during takeover."
     )
     found_on: list[str] = Field(
-        description="Outputs on that this service didn't turn on since it started"
+        description="Outputs last read on that this service didn't turn on since it started"
     )
     no_timer: list[str] = Field(
         default_factory=list,
         description=(
-            "Outputs on with their output timer read off (timer_s none, or the"
+            "Outputs last read on with their output timer off (timer_s none, or the"
             " panel's): they stay on until turned off"
         ),
     )
@@ -399,6 +403,8 @@ class BenchStatus(ToolResult):
                     "connected": u.connected,
                     "busy": u.busy,
                     "queued": u.queued,
+                    "observed_at": u.observed_at,
+                    "panel_handed_back_since_read": u.panel_handed_back_since_read,
                     "outputs": u.outputs,
                     "no_timer": u.no_timer,
                     "found_on": u.found_on,
@@ -684,7 +690,6 @@ def _unit_status(
     after it either. If it moved, the unit is read again, up to STATUS_READS times;
     if it never settles, the unit is shown as reconnecting, its outputs unknown."""
     state = app.workers[name].state
-    remote, remote_since = _remote(app, name, taken_back)
     driver = app.drivers[name]
     for _ in range(STATUS_READS):
         generation = state.generation
@@ -714,6 +719,7 @@ def _unit_status(
             f" {STATUS_READS} reads, so its outputs are unknown here; call again"
         )
     model, firmware = status_identity(identity)
+    remote, remote_since = _remote(app, name, taken_back)
     outputs = _outputs(app, name, snapshot) if driver.output_bearing else {}
     observed = None if snapshot is None else snapshot.get("observed_at")
     if not isinstance(observed, (int, float)) or isinstance(observed, bool):
@@ -786,6 +792,37 @@ def _read_journal(journal: Journal) -> tuple[list[dict], list[str]]:
     return journal.operations(), journal.diagnostics
 
 
+def held_since_read(
+    remote: RemoteStatus, remote_since: float | None, observed_at: float | None
+) -> bool:
+    """A new hold cannot protect readings from before the user had the panel."""
+    return (
+        remote == "held"
+        and remote_since is not None
+        and observed_at is not None
+        and remote_since <= observed_at
+    )
+
+
+def _panel_outputs(unit: UnitStatus, *, takeover_known: bool) -> None:
+    """Label an ordinary hand-back even when the driver stored its snapshot
+    just after returning to local. Keep last-read warnings on the report."""
+    if takeover_known and unit.remote == "local" and unit.observed_at is not None:
+        unit.panel_handed_back_since_read = True
+        return
+    if takeover_known and held_since_read(
+        unit.remote, unit.remote_since, unit.observed_at
+    ):
+        return
+    # The worker records local for both kinds of hand-back. Without the
+    # takeover records we cannot distinguish them.
+    unknown = not takeover_known or unit.remote == "taken_back"
+    for name, live in unit.outputs.items():
+        if live == "off" or (unknown and live == "on"):
+            unit.outputs[name] = "unknown"
+            unit.snapshot["channels"][name]["live"] = "unknown"
+
+
 async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
     app = call.app
     assert app.leases is not None and app.journal is not None
@@ -803,6 +840,14 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
     units = [
         _unit_status(app, name, by_unit, taken_back) for name in sorted(app.workers)
     ]
+    for unit in units:
+        if app.drivers[unit.name].local_key is not None:
+            _panel_outputs(unit, takeover_known=taken_back is not None)
+            if unit.panel_handed_back_since_read:
+                notices.append(
+                    f"{unit.name}'s panel was handed back after the last output reading."
+                    f" Use {unit.name}_status for fresh readings."
+                )
     grants = [GrantInfo.model_validate(grant) for grant in app.arming.snapshot()]
     diagnostics: list[str] = []
     journal = app.journal
@@ -1561,7 +1606,10 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " instrument, so it answers while a unit is busy. Each unit: connected,"
             " health (ok, absent, initializing, quarantined, wedged) and why, the call"
             " running and how many are queued, its last snapshot and when it was read,"
-            " each output on, off or unknown as last read, outputs found on that this"
+            " each output on, off or unknown. When panel_handed_back_since_read is"
+            " true, outputs are only the last readings at observed_at. During a"
+            " takeover every output is unknown. Use the unit's status tool for"
+            " fresh readings. Also shows outputs last found on that this"
             " service didn't turn on, its notices and lease, and its remote mode as"
             " last left or found: local; held (left in remote while a session holds"
             " it); taken_back (the user took the panel back: writes are refused until"
