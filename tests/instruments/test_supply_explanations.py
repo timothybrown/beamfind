@@ -8,7 +8,7 @@ from beamfind.config import load_bench
 from beamfind.workers import SequenceContext
 from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_readbacks import stopped_install
-from tests.instruments.test_supply_cap_targets import targets
+from tests.instruments.test_supply_cap_targets import pending, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
 from tests.instruments.test_supply_limits_raise import (
     raise_to,
@@ -571,3 +571,90 @@ async def test_frozen_advice(bench, monkeypatch):
         assert (channel["amps_set"], channel["limits"]["amps"]) == (1.2, 1)
         assert OFF_ADVICE in data["notices"]
         assert OFF_ADVICE in await supply_notices(client)
+
+
+def assert_no_skip(lines):
+    assert not [
+        line
+        for line in lines
+        if "is on: its cap isn't installed" in line
+        or "wasn't installed" in line
+        or "couldn't be read, so it wasn't written" in line
+    ]
+
+
+@pytest.mark.parametrize("source", ["typed", "direct", "combined"])
+async def test_no_invented_skip(bench, source):
+    async with bench(audit=True) as (_, sim, _, client):
+        if source == "combined":
+            sim.panel_combine("SERIES")
+        else:
+            assert not (await sim.approved_on(client, ON)).is_error
+        mark = len(sim.sent)
+        sim.garble_next(VALUE)
+        if source == "direct":
+            result = await client.call_tool(
+                "command_query", {"unit": "supply", "command": VALUE}
+            )
+            assert result.structured_content["reply"].strip() == "?#!"
+        else:
+            await status(client)
+        lines = await supply_notices(client)
+        assert not any(m.text.startswith("VOLTAGE:LIMIT ") for m in sim.sent[mark:])
+        assert sim.channels[CH].vlimit_on and sim.channels[CH].vlimit == 5
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    assert targets(lines) == ["5 V"]
+    assert_no_skip(lines)
+
+
+async def test_before_stock(bench, session):
+    async with pending(bench, session, "write-held") as (_, _, _, client):
+        lines = await supply_notices(client)
+        assert targets(lines) == ["3 V"]
+    assert_no_skip(lines)
+
+
+async def test_only_read(bench, session):
+    async with pending(bench, session) as (_, sim, _, client):
+        assert sim.channels["CH2"].vlimit_on
+        lines = await supply_notices(client)
+    assert_no_skip(lines)
+
+
+async def test_skip_reason_requires_that_obstruction(bench):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        assert not (await lower(client, {CH: {"volts": 3}})).is_error
+        assert LIVE in await supply_notices(client)
+        assert not (await client.call_tool(OFF, {})).is_error
+        sim.panel_combine("SERIES")
+        lines = await status(client)
+        assert targets(lines) == ["3 V"]
+        assert_no_skip(lines)
+
+
+async def test_connect_wording(bench, monkeypatch):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.gone = True
+        sim.gone = False
+        sim.panel_set_vlimit(CH, 6, True)
+        driver = app.drivers["supply"]
+        live = driver._channel_live
+
+        def garble(ctx, master):
+            sim.garble_next("CHANNEL:OUTPUT?")
+            return live(ctx, master)
+
+        monkeypatch.setattr(driver, "_channel_live", garble)
+        result = await client.call_tool(
+            "command_query", {"unit": "supply", "command": "*IDN?"}
+        )
+        assert not result.is_error and sim.channels[CH].vlimit == 6
+        lines = await supply_notices(client)
+    expected = (
+        "CH1's cap wasn't installed at connect (its state was unknown: its readings"
+        " were missing or contradicted each other); it is installed at the next"
+        " connection or output_on"
+    )
+    assert expected in lines, [n for n in lines if "wasn't installed" in n]

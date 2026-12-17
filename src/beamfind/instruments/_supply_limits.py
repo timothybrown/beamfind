@@ -301,8 +301,7 @@ class SupplyLimitsTools:
             self._cap_target(ctx, name, policy_changed=True)
             seen = self._readings[name]
             seen.attempt = None
-            seen.unread_at_install = False
-            seen.connect_mode = None
+            seen.skip = None
             seen.kept_by_raise = False
         # Current-only edits can change advice without another full read.
         self._publish_explanations(ctx)

@@ -1050,6 +1050,15 @@ def _simulator(
 
 
 @dataclass(frozen=True)
+class _CapSkip:
+    """Why an installation was actually skipped, before any write."""
+
+    reason: Literal["mode", "on", "unknown", "unread"]
+    at_connect: bool
+    mode: str | None = None
+
+
+@dataclass(frozen=True)
 class _CapAttempt:
     """The last unsuccessful operation and the evidence behind its result."""
 
@@ -1075,8 +1084,7 @@ class _CapReadings:
     pairs: int = 0
     confirmed: int = 0
     # Historical facts that a reading alone cannot supply.
-    connect_mode: str | None = None
-    unread_at_install: bool = False
+    skip: _CapSkip | None = None
     kept_by_raise: bool = False
     installed: float | None = None
     reports: tuple[str, ...] = ()
@@ -2231,29 +2239,23 @@ class Keithley2230(SupplyLimitsTools, Driver):
             and (attempt.kind == "left" or attempt.pairs >= seen.confirmed)
         ):
             lines[key] = attempt.detail
-        elif pending:
+        elif pending and (skip := seen.skip) is not None:
             later = "it is installed at the next connection or output_on"
-            at_connect = (
-                seen.connect_mode is not None and seen.connect_mode == self._mode_reply
-            )
-            when = " at connect" if at_connect else ""
-            if (
-                self._mode_reply is not None
-                and _combine_mode(self._mode_reply) != "NONE"
-            ):
+            when = " at connect" if skip.at_connect else ""
+            if skip.reason == "mode" and skip.mode == self._mode_reply:
                 lines[key] = (
                     f"{name}'s cap wasn't installed{when}"
-                    f" ({self._combine_read_text(ctx, self._mode_reply)}, not NONE"
+                    f" ({self._combine_read_text(ctx, skip.mode)}, not NONE"
                     f" (independent)); {later}"
                 )
-            elif seen.last_on:
+            elif skip.reason in ("on", "unknown") and seen.last_on:
                 lines[key] = f"{name} is on: its cap isn't installed until it's off"
-            elif seen.live == "unknown":
+            elif skip.reason == "unknown" and seen.live == "unknown":
                 lines[key] = (
                     f"{name}'s cap wasn't installed{when} (its state was unknown: its"
                     f" readings were missing or contradicted each other); {later}"
                 )
-            elif seen.unread_at_install:
+            elif skip.reason == "unread":
                 lines[key] = (
                     f"{name}'s cap couldn't be read, so it wasn't written: writing it could"
                     " loosen it"
@@ -2453,8 +2455,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen.live = "unknown"
             seen.last_on = False
             seen.volts = seen.amps = None
-            seen.connect_mode = None
-            seen.unread_at_install = False
+            seen.skip = None
         self._publish_explanations(ctx)
 
     def _cap_target(
@@ -2540,7 +2541,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen.pairs += 1
             if _cap_installed(cap, active, bound):
                 seen.confirmed = seen.pairs
-                seen.unread_at_install = False
+                seen.skip = None
         self._cap_target(ctx, name, cap, active)
         self._publish_explanations(ctx, name)
 
@@ -2598,16 +2599,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
             limit = min(limit, cap_volts(cap))
         seen = self._readings[name]
         seen.attempt = None
-        seen.unread_at_install = False
-        seen.connect_mode = None
+        seen.skip = None
+        at_connect = self._connecting is ctx
         if cap_on is True and cap is not None and cap <= limit:
             return
-        if self._combine != "NONE" or channel["live"] != "off":
-            if self._connecting is ctx:
-                seen.connect_mode = self._mode_reply
+        if self._combine != "NONE":
+            seen.skip = _CapSkip("mode", at_connect, self._combine_reply)
+            return
+        if channel["live"] != "off":
+            seen.skip = _CapSkip(channel["live"], at_connect)
             return
         if cap is None or cap_on is None:
-            seen.unread_at_install = True
+            seen.skip = _CapSkip("unread", at_connect)
             return
         # Read the channel's state again just before writing (Design 9.1).
         try:
@@ -2618,6 +2621,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         master = _bit(ctx.query("output.state"))
         live = self._channel_live(ctx, master)
         if live != "off":
+            seen.skip = _CapSkip(live, at_connect)
             return
         try:
             lowered = self._write_cap_read_setpoint(
