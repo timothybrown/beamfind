@@ -2054,9 +2054,16 @@ class _Transcript:
         # by maker, model and serial on both sides of the break.
         identities = {}
         resets = set()
-        for command in self.commands.values():
-            if command.index >= count_read.index:
+        pending = queued = False
+        for index, _, event in self.events:
+            if index >= count_read.index:
                 break
+            if event.kind in {"power_cycle", "reset"}:
+                resets.add(index)
+                pending, queued = True, False
+            if event.kind != "command":
+                continue
+            command = self.commands[event.detail["seq"]]
             if command.lost or command.seq not in self.replies:
                 continue
             reply = self.replies[command.seq].strip()
@@ -2064,11 +2071,17 @@ class _Transcript:
                 parts = reply.split(",")
                 if len(parts) == 4 and all(parts[:3]):
                     identities[command.connection] = parts[:3]
-            # The power-on bit and event 401 both report a reset.
-            elif (command.has("*ESR?") and (_integer(reply) or 0) & 128) or (
-                command.has("ALLEV?") and re.search(r'(?:^|,)401,"', reply)
-            ):
-                resets.add(command.index)
+            # *ESR? moves the pending power-on event to the queue. Both
+            # replies can arrive after a new Single has run and stopped.
+            elif command.has("*ESR?"):
+                queued = bool((_integer(reply) or 0) & 128)
+                if queued and not pending:
+                    resets.add(index)
+                pending = False
+            elif command.has("ALLEV?"):
+                if re.search(r'(?:^|,)401,"', reply) and not (pending or queued):
+                    resets.add(index)
+                queued = False
 
         single = stopped_single = False
         previous = unplugged = None
@@ -2083,7 +2096,6 @@ class _Transcript:
             elif (
                 connection != previous
                 or (unplugged is not None and event.kind == "command")
-                or event.kind in {"power_cycle", "reset"}
                 or index in resets
             ):
                 single = stopped_single = False

@@ -1065,6 +1065,24 @@ def test_19_single_across_a_usb_replug(catalog, case):
         t.judge(19, warned != expected, "on-screen stopped warning disagrees")
 
 
+def test_19_power_on_report_after_a_new_stop_is_the_same_reset(catalog):
+    t = Transcript(catalog)
+    t.event("power_cycle", connection=1, was_hung=False)
+    capture = t.sequence("capture", "scope_capture")
+    t.run(capture)
+    t.command(capture, "ACQuire:STATE STOP", t=2.0)
+    record = t.record(trigger_t=None, end_t=2.0, complete=False, untriggered=True)
+    t.event("stop", origin="remote", record=record.id)
+    t.command(capture, "*ESR?", "128")
+    t.command(capture, "ALLEv?", '401,"Power on"')
+    screen = t.sequence("screen", "scope_capture")
+    t.command(screen, "ACQuire:NUMACq?", "0")
+    t.outcome(
+        screen, label="reused", on_screen=True, count=0, warnings=(STOPPED_WARNING,)
+    )
+    t.judge(19, False)
+
+
 def test_rule_2_simulator_hang_proves_the_waveform_source_was_off(catalog):
     t = Transcript(catalog)
     call = t.sequence("capture", "scope_capture")
