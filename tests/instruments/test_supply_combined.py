@@ -186,6 +186,32 @@ async def test_leaving_a_mode_puts_the_caps_back(bench, managed):
         assert raises.cap(sim, "CH2") == (4.5, True)
 
 
+async def test_configure_keeps_an_unverified_voltage_unknown(bench, monkeypatch):
+    async with bench() as (app, sim, _, client):
+        sim.panel_combine("SERIES")
+        reading = sim._reading
+
+        def read(call, quantity, paired_measure=False):
+            if sim.combine == "NONE" and quantity == "volts" and call.args == ("ALL",):
+                return "?,0,0"
+            return reading(call, quantity, paired_measure)
+
+        monkeypatch.setattr(sim, "_reading", read)
+        result = await client.call_tool(
+            "supply_configure", {"combine": "off", "channels": {"CH3": {"volts": 2}}}
+        )
+        assert not result.is_error, text(result)
+        assert sim.channels["CH3"].volts == 2
+        assert result.structured_content["after"]["CH1"]["live"] == "unknown"
+        state = app.workers["supply"].state
+        for name in ("CH1", "V1+V2", "I1+I2"):
+            assert state.snapshot["channels"][name]["live"] == "unknown"
+        monkeypatch.setattr(sim, "_reading", reading)
+        status = await client.call_tool("supply_status", {})
+        assert not status.is_error, text(status)
+        assert all(c["live"] == "off" for c in state.snapshot["channels"].values())
+
+
 async def test_series_from_parallel_is_refused(bench):
     async with bench() as (_, sim, _, client):
         sim.panel_combine("PARALLEL")

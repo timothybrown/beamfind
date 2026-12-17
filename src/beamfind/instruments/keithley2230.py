@@ -1297,6 +1297,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # item-level meaning: the worker ends a quarantine on it once bench_safe's
         # item, which ends in local, is done.)
         self._off_read: SequenceContext | None = None
+        # A state-only snapshot cannot settle an interrupted or inconclusive
+        # voltage check. Track the physical channels even across mode changes.
+        self._unverified_voltage: set[str] = set()
         # Remote while held (Design 5.2): whether this framing is in remote, having
         # sent SYSTEM:REMOTE or found it still held (end_write returns to local
         # only then), and the selection the 2230 was
@@ -2274,6 +2277,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         channel["live"] = live_verdict(
             master, channel["enabled"], channel["channel_output"]
         )
+        if name in self._unverified_voltage and channel["live"] == "off":
+            channel["live"] = "unknown"
         seen.output(channel["live"])
         if not output_only:
             self._read_cap(ctx, name, channel)
@@ -4403,6 +4408,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 }.get(combine)
                 self._configure_targets(ctx, wanted, target or self._combine, found)
                 snap = _blank(self.layout.channels)
+                if target:
+                    self._unverified_voltage.update(self.layout.channels)
                 self._read_state(ctx, snap)
                 if target:
                     self._check_combine(ctx, snap, target)
@@ -4419,6 +4426,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                             unit=self.unit.name,
                             next_step=f"check supply_status before continuing; {STILL_OFF}",
                         )
+                    self._unverified_voltage.update(self.layout.channels)
                     self._read_state(ctx, snap)
                     self._read_measured(ctx, snap, snap["master"])
                     notes.extend(self._combine_changes(previous, snap["channels"]))
@@ -4595,6 +4603,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._read_settings(ctx, master, snap["channels"][name], name)
         return failed
 
+    def _record_voltage(self, name: str, channel: dict, volts: float | None) -> None:
+        """Only a measurement can resolve a pending voltage check. A live
+        output may have voltage, but an off output must have settled."""
+        channel["volts"] = volts
+        if volts is not None and (abs(volts) < OFF_VOLTS or channel["live"] == "on"):
+            self._unverified_voltage.discard(name)
+        else:
+            self._unverified_voltage.add(name)
+            if channel["live"] == "off":
+                channel["live"] = "unknown"
+
     def _read_measured(
         self, ctx: SequenceContext, snap: dict[str, Any], master: bool | None
     ) -> dict[str, str]:
@@ -4604,18 +4623,24 @@ class Keithley2230(SupplyLimitsTools, Driver):
         unknown. Returns each verdict's reason."""
         count = len(self.layout.channels)
         everything = {"channel": "ALL"}
+        self._unverified_voltage.update(self.layout.channels)
+        for channel in snap["channels"].values():
+            if channel["live"] == "off":
+                channel["live"] = "unknown"
         volts = _numbers(ctx.query("measure.voltage", everything), count)
-        amps = _numbers(ctx.query("measure.current", everything), count)
         reasons = {}
-        for name, v, a in zip(self.layout.channels, volts, amps, strict=True):
+        for name, v in zip(self.layout.channels, volts, strict=True):
             channel = snap["channels"][name]
-            channel["volts"], channel["amps"] = v, a
             channel["live"], reasons[name] = off_verdict(
                 master, channel["enabled"], channel["channel_output"], v
             )
+            self._record_voltage(name, channel, v)
             self._readings[name].output(channel["live"])
             if channel["live"] != "on":
                 self._forget_live([name])
+        amps = _numbers(ctx.query("measure.current", everything), count)
+        for name, a in zip(self.layout.channels, amps, strict=True):
+            snap["channels"][name]["amps"] = a
         return reasons
 
     def _mark_unknown(
@@ -5967,10 +5992,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
         try:
             with self._reading(ctx) as found:
                 snap = _blank(self.layout.channels)
+                self._unverified_voltage.update(self.layout.channels)
                 self._read_state(ctx, snap, posetup=True)
                 count = len(self.layout.channels)
                 all_channels = {"channel": "ALL"}
                 volts = _numbers(ctx.query("measure.voltage", all_channels), count)
+                for name, v in zip(self.layout.channels, volts, strict=True):
+                    channel = snap["channels"][name]
+                    channel["live"] = live_verdict(
+                        snap["master"], channel["enabled"], channel["channel_output"]
+                    )
+                    self._record_voltage(name, channel, v)
+                    self._readings[name].output(channel["live"])
                 if self._combine in PAIRED_MODES:
                     # CH2's own current isn't readable here: ALL's CH2 slot repeats
                     # CH1's (bench 2026-12-12 13:14:40Z), and CH2's own query was
@@ -5983,8 +6016,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     ]
                 else:
                     amps = _numbers(ctx.query("measure.current", all_channels), count)
-                for name, v, a in zip(self.layout.channels, volts, amps, strict=True):
-                    snap["channels"][name]["volts"] = v
+                for name, a in zip(self.layout.channels, amps, strict=True):
                     snap["channels"][name]["amps"] = a
         finally:
             self._store(ctx, snap)

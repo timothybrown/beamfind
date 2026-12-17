@@ -3930,6 +3930,33 @@ async def test_condition_notices_are_withdrawn_when_they_clear(make_rig):
     assert power_on_notices(rig.state.notices) == []  # ruling R45
 
 
+@pytest.mark.parametrize("deadline", ["measure.voltage", "measure.current"])
+async def test_configure_deadline_keeps_only_verified_off_readings(
+    make_rig, monkeypatch, deadline
+):
+    rig = make_rig()
+    await rig.initialize()
+    query = SequenceContext.query
+
+    def expire(ctx, entry, *args, **kwargs):
+        if entry == deadline:
+            ctx.deadline = ctx.clock() - 1
+        reply = query(ctx, entry, *args, **kwargs)
+        return "?,0,0" if entry == "measure.voltage" else reply
+
+    monkeypatch.setattr(SequenceContext, "query", expire)
+    with pytest.raises(DeadlineExceeded):
+        await rig.call("configure", {"combine": "series"})
+    channels = rig.state.snapshot["channels"]
+    assert channels["CH1"]["live"] == "unknown"
+    assert channels["V1+V2"]["live"] == channels["I1+I2"]["live"] == "unknown"
+    for name in ("CH2", "CH3"):
+        assert channels[name]["live"] == (
+            "off" if deadline == "measure.current" else "unknown"
+        )
+    assert rig.sim.combine == "NONE"
+
+
 async def test_a_deadline_overrun_still_returns_to_local(make_rig):
     # Minor 7. Ruling R27: end_write runs inside ctx.cleanup(), so a sequence held
     # past its deadline still restores the selection and returns to local.
