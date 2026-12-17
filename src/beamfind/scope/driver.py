@@ -2029,9 +2029,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # The sequence's end failed after the arm (its error collection, or
             # the call cancelled): nothing can be awaited here. An arm still
             # current stays, guarded, for a fetch or a cancel to end; one that
-            # isn't is ended unsent.
+            # isn't is ended unsent. A kept arm is watched as a returned one is,
+            # so its lease's end cleans it up (scheduling sends nothing).
             if made:
                 if self._publish(call, made[0]) or self._keep(call, made[0]):
+                    self._start_watch(call, made[0])
                     error.add_note(ARM_KEPT.format(unit=unit))
                 elif self.end_arm("unpublished", expected=made[0]) is made[0]:
                     error.add_note(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}.")

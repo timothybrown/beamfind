@@ -11,6 +11,7 @@ import pytest
 import test_server as srv
 from scope import test_capture
 from scope.test_arm_fetch import LEASE_ENDED, MAY_BE_ARMED, MODE, arm, disarmed, tool
+from scope.test_arm_fetch_recheck import gate, start
 from scope.test_capture import RUN, STATE, STOP, TRIGGER, WAVE
 from scope_oracle import ScopeSequence
 from test_app_writes import CH1, finish
@@ -694,3 +695,30 @@ async def test_bench_release_while_armed_ends_the_arm(bench):
             attribute(r, "scope_configure", lease=r.observer.lease())
             assert not out.is_error, srv.text(out)
             assert LEASE_ENDED in srv.text(out)
+
+
+# Review round 1
+
+
+async def test_cancelled_arm_expires(bench):
+    """An arm kept when scope_arm's call is cancelled after the Single is
+    recorded is watched too: the lease's end cleans it up."""
+    async with bench() as r:
+        r.quiet()
+        entered, resume = gate(r, "*ESR?")
+        task = start(r, "scope_arm", channels=["CH4"])
+        try:
+            await srv.wait_for(entered.is_set)
+            assert r.driver.pending_arm and r.sim.running
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            resume.set()
+        await srv.settle(r.app)
+        assert r.app.leases.holds_lease("scope", r.session.token)
+        r.clock.sleep(200)
+        await caught_up(r, "lease_end")
+        assert not r.app.leases.holds_lease("scope", r.session.token)
+        ended = (r.driver.pending_arm is None, r.sim.running, r.sim.trigger_mode)
+        assert ended == (True, False, "AUTO")
