@@ -1137,6 +1137,23 @@ class _CapReadings:
             detail, self.cap, self.active, live, self.pairs, kind
         )
 
+    def standing_attempt(self, pending: bool) -> _CapAttempt | None:
+        attempt = self.attempt
+        # A failed write remains explanatory only for its observed value,
+        # state and output. A stopped raise's uncertainty requires no later
+        # complete reading. A raise left in place can still need its step.
+        if (
+            attempt is not None
+            and (pending or attempt.kind == "left")
+            and (attempt.live is None or attempt.live == self.live)
+            and (attempt.cap is None or attempt.cap == self.cap)
+            and (attempt.active is None or attempt.active == self.active)
+            and (attempt.kind != "stopped" or attempt.pairs == self.pairs)
+            and (attempt.kind == "left" or attempt.pairs >= self.confirmed)
+        ):
+            return attempt
+        return None
+
     def reading(
         self, cap: float | None, active: bool | None, bound: float | None
     ) -> None:
@@ -2444,7 +2461,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
             )
 
         key = f"cap-skipped:{name}"
-        attempt = seen.attempt
         # A frozen connect can still be waiting after a pair confirms
         # the file's looser target, or when the file dropped management.
         pending = (
@@ -2452,18 +2468,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if ctx.bench_frozen
             else f"cap-target:{name}" in self._conditions
         )
-        # A failed write remains explanatory only for its observed value,
-        # state and output. A stopped raise's uncertainty requires no later
-        # complete reading. A raise left in place can still need its step.
-        if (
-            attempt is not None
-            and (pending or attempt.kind == "left")
-            and (attempt.live is None or attempt.live == seen.live)
-            and (attempt.cap is None or attempt.cap == cap)
-            and (attempt.active is None or attempt.active == active)
-            and (attempt.kind != "stopped" or attempt.pairs == seen.pairs)
-            and (attempt.kind == "left" or attempt.pairs >= seen.confirmed)
-        ):
+        if (attempt := seen.standing_attempt(pending)) is not None:
             lines[key] = attempt.detail
         elif pending and (reason := self._skip_reason(ctx, name)):
             lines[key] = reason
