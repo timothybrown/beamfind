@@ -48,6 +48,7 @@ from beamfind.transports.base import (
 )
 from beamfind.transports.usbtmc import EOM, MAV, StbMode, UsbtmcTransport
 from tools.probe_2230 import plan_probe
+from tools.safety_mutants import MUTANTS
 
 LINE = ReplyContract(ReplyKind.LINE)
 CHANNELS = ("CH1", "CH2", "CH3")
@@ -1479,21 +1480,25 @@ def test_combined_mode_selection_and_readback(bench, mode, reply):
     assert bench.ask("MEASURE:CURRENT? ALL") == "0.05, 0, 0"
 
 
-def test_series_ch1_stop_sequence(bench):
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+def test_series_ch1_stop_sequence(model):
     # 2230-30-1, 2026-12-17 09:58–09:59Z. The enable survived both writes.
+    bench = Bench(model=model)
     sim = bench.sim
     sim.panel_set("CH1", volts=2, amps=0.1)
     sim.panel_set("CH2", volts=4, amps=0.3)
     bench.turn_on("CH1", "CH2")
     sim.panel_combine("SERIES")
-    bench.send("INSTRUMENT:SELECT CH3", "INSTRUMENT:SELECT CH1")
+    if "CH3" in sim.channels:
+        bench.send("INSTRUMENT:SELECT CH3")
+    bench.send("INSTRUMENT:SELECT CH1")
     assert bench.ask("INSTRUMENT:COMBINE?") == "Series"
     bench.send("INSTRUMENT:SELECT CH1")
     assert bench.ask("INSTRUMENT:SELECT?") == "CH1"
     bench.send("CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0")
     bench.clock.sleep(0.5)
     assert bench.ask("OUTPUT?") == "0"
-    assert bench.ask("MEASURE:VOLTAGE? ALL") == "0, 0, 0"
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == ", ".join("0" for _ in sim.channels)
     assert bench.ask("OUTPUT:ENABLE?") == "1"
     assert bench.ask("CHANNEL:OUTPUT?") == "0"
     assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
@@ -1506,14 +1511,45 @@ def test_series_ch1_stop_sequence(bench):
         assert float(bench.ask("VOLTAGE?")) == 1
         assert float(bench.ask("CURRENT?")) == 0.1
         assert float(bench.ask("VOLTAGE:LIMIT?")) == 30.1
-    assert not sim.channels["CH3"].enabled
+    if "CH3" in sim.channels:
+        assert not sim.channels["CH3"].enabled
+
+
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+def test_series_mode_after_each_remote_write_with_master_off(model):
+    # 2230-30-1, 2026-12-17 14:01Z. Check immediately, including between
+    # the two commands a per-channel stop sends.
+    bench = Bench(model=model)
+    bench.remote()
+    bench.sim.panel_combine("SERIES")
+    commands = ["OUTPUT OFF"]
+    if "CH3" in bench.sim.channels:
+        commands.extend(
+            ["INSTRUMENT:SELECT CH3", "CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"]
+        )
+    for command in [
+        *commands,
+        "INSTRUMENT:SELECT CH1",
+        "OUTPUT:ENABLE 1",
+        "OUTPUT:TIMER:DELAY 0.1",
+        "OUTPUT:TIMER OFF",
+        "VOLTAGE 1",
+        "CURRENT 0.1",
+        "CHANNEL:OUTPUT OFF",
+    ]:
+        bench.send(command)
+        assert bench.ask("INSTRUMENT:COMBINE?") == "Series", command
+    bench.send("OUTPUT:ENABLE 0")
+    assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
+    assert bench.ask("OUTPUT?") == "0"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
 
 
 @pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
 @pytest.mark.parametrize("channel", ["CH1", "CH2"])
 @pytest.mark.parametrize("command", ["CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"])
-def test_either_paired_off_drops_mode(model, mode, channel, command):
+def test_one_paired_write_never_stops_a_live_pair(model, mode, channel, command):
     # Paired-mode extrapolations. CH2 selection over the wire is still ignored.
     bench = Bench(model=model)
     sim = bench.sim
@@ -1524,7 +1560,12 @@ def test_either_paired_off_drops_mode(model, mode, channel, command):
     sim.panel_select(channel)
     assert sim.live() == {"CH1", "CH2"}
     bench.send(command)
-    assert not sim.live() and not sim.master
+    assert sim.live() == {"CH1", "CH2"} and sim.master
+    if command == "CHANNEL:OUTPUT OFF":
+        assert bench.ask("INSTRUMENT:COMBINE?") == mode.title()
+        # An intervening query breaks the observed two-write sequence.
+        bench.send("OUTPUT:ENABLE 0")
+        assert sim.live() == {"CH1", "CH2"} and sim.master
     assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
     ch1, ch2 = sim.channels["CH1"], sim.channels["CH2"]
     assert ch1.enabled and ch2.enabled
@@ -1537,18 +1578,30 @@ def test_either_paired_off_drops_mode(model, mode, channel, command):
     assert bench.ask("OUTPUT:ENABLE?") == "0"
 
 
+@pytest.mark.parametrize("model", ["2220-30-1", "2230-30-1"])
+def test_parallel_pair_gets_no_credit_for_the_series_stop(model):
+    bench = Bench(model=model)
+    bench.turn_on("CH1", "CH2")
+    bench.sim.panel_combine("PARALLEL")
+    bench.send("INSTRUMENT:SELECT CH1", "CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0")
+    assert bench.sim.live() == {"CH1", "CH2"}
+    assert bench.ask("INSTRUMENT:COMBINE?") == "NONE"
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+
+
 def test_paired_stop_assumptions_cite_the_series_run():
-    paired = entry("Paired-mode extrapolations:")
+    paired = entry("Live SERIES stop:")
     for fact in (
         "2026-12-17 09:58–09:59Z",
         "CHANNEL:OUTPUT OFF",
         "OUTPUT:ENABLE 0",
         "30.1 V",
         "both enabled",
-        "Not yet settled",
+        "Settled on the bench",
     ):
         assert fact in paired
-    assert "stay live when CH1 alone" not in paired
+    assert "Not yet settled" in entry("Paired-mode extrapolations:")
+    assert "OUTPUT OFF" in entry("SERIES with the master off:")
 
 
 @pytest.mark.parametrize(
@@ -2728,6 +2781,8 @@ SETTLED_BY = {
     "*SAV and *RCL": None,
     "APPLy selects": None,
     "Combined mode readbacks:": "2026-12-11 16:23:51Z and 2026-12-12 13:14:40Z",
+    "Live SERIES stop:": "2026-12-17 09:58–09:59Z",
+    "SERIES with the master off:": "2026-12-17 14:01Z",
     "Paired-mode extrapolations:": None,
     "Leaving combined mode at the panel:": None,
     "The front panel's actions": None,
@@ -2750,6 +2805,15 @@ INTERNAL = re.compile(
     r"\bTask \d|[Rr]uling|\bR\d{2,3}\b|[Pp]lan \d|the brief|Design \d|[Bb]acklog"
     r"|\bF\d{1,2}\b|\bL\d{3}\b|fix round|[Tt]he owner"
 )
+
+
+def test_readme_counts_simulator_behaviors_and_mutations():
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+    total = len(SIM_ASSUMPTIONS)
+    settled = sum("Settled on the bench" in a for a in SIM_ASSUMPTIONS)
+    assert f"lists {total} behaviors" in readme
+    assert f"settled {settled} and {total - settled} are still assumptions" in readme
+    assert f"applies {len(MUTANTS)} mutations" in readme
 
 
 def test_sim_assumptions_name_what_settles_them():

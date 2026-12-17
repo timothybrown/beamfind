@@ -2275,14 +2275,28 @@ class Keithley2230(SupplyLimitsTools, Driver):
         channel["timer_s"] = _number(ctx.query("output.timer.delay"))
         self._saw(ctx, name, channel["live"], channel["timer_on"])
 
-    def _read_selected(self, ctx: SequenceContext, channels: list[str]) -> dict:
-        """Read only these channels in the open remote write sequence."""
+    @contextmanager
+    def _read_selected(
+        self, ctx: SequenceContext, channels: list[str], *, verify_off: bool = False
+    ) -> Iterator[dict]:
+        """Publish the new readings even if selection or a later query fails.
+        Keep the snapshot private until the caller finishes filling it."""
         snap = self._framed()
-        snap["master"] = master = _bit(ctx.query("output.state"))
-        for name in channels:
-            self._select(ctx, name)
-            self._read_settings(ctx, master, snap["channels"][name], name)
-        return snap
+        try:
+            snap["master"] = master = _bit(ctx.query("output.state"))
+            for name in channels:
+                self._select(ctx, name)
+                self._read_settings(ctx, master, snap["channels"][name], name)
+            yield snap
+        finally:
+            if verify_off:
+                # A raise interrupted before measuring a channel has no
+                # off verdict for it, even if both state bits were read.
+                for name in channels:
+                    channel = snap["channels"][name]
+                    if channel["volts"] is None and channel["live"] == "off":
+                        channel["live"] = "unknown"
+            self._store(ctx, snap)
 
     def _read_channels(
         self,
@@ -3233,23 +3247,27 @@ class Keithley2230(SupplyLimitsTools, Driver):
         shared snapshot read refreshes status; a requested channel's failed
         selection stops the caller (ToolError). A reading that fails is None, so
         its verdict or cap is unknown, never off."""
-        snap = self._read_limits_snapshot(ctx, channels)
         readings = {}
-        for name in channels:
-            channel = snap["channels"][name]
-            volts = _number(ctx.query("measure.voltage", {"channel": name}))
-            verdict, why = off_verdict(
-                snap["master"], channel["enabled"], channel["channel_output"], volts
-            )
-            self._readings[name].output(verdict)
-            self._publish_explanations(ctx, name)
-            readings[name] = {
-                "verdict": verdict,
-                "why": why,
-                "vlimit": channel["vlimit"],
-                "on": channel["vlimit_on"],
-                "volts_set": channel["volts_set"],
-            }
+        with self._read_selected(ctx, channels, verify_off=True) as snap:
+            self._refresh_other_outputs(ctx, channels, snap)
+            for name in channels:
+                channel = snap["channels"][name]
+                volts = _number(ctx.query("measure.voltage", {"channel": name}))
+                verdict, why = off_verdict(
+                    snap["master"], channel["enabled"], channel["channel_output"], volts
+                )
+                channel["volts"] = volts
+                channel["live"] = verdict
+                self._readings[name].output(verdict)
+                self._publish_explanations(ctx, name)
+                readings[name] = {
+                    "verdict": verdict,
+                    "why": why,
+                    "vlimit": channel["vlimit"],
+                    "on": channel["vlimit_on"],
+                    "volts_set": channel["volts_set"],
+                }
+        self._limits_snapshot = snap
         return readings
 
     def _raise_problems(

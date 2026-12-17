@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from typing import Annotated, Literal
@@ -123,13 +124,18 @@ class SupplyLimitsTools:
         channel's refused selection or misfit reply was read to its end, so the
         descriptor stays usable: that channel is all unknown and the rest are
         read. A fault that leaves the I/O ambiguous still ends the read."""
-        snap = self._read_selected(ctx, channels)
+        with self._read_selected(ctx, channels) as snap:
+            self._refresh_other_outputs(ctx, channels, snap)
+        self._limits_snapshot = snap
+        return snap
+
+    def _refresh_other_outputs(
+        self, ctx: SequenceContext, channels: list[str], snap: dict
+    ) -> None:
         previous = self._limits_snapshot
         for name in self.layout.channels:
             if name in channels:
                 continue
-            if previous is not None:
-                snap["channels"][name] = previous["channels"][name].copy()
             try:
                 self._select(ctx, name)
                 self._read_settings(
@@ -141,9 +147,13 @@ class SupplyLimitsTools:
             except ContractViolation:
                 self._unread(snap, name)
                 self._saw(ctx, name, "unknown", None)
-        self._store(ctx, snap)
-        self._limits_snapshot = snap
-        return snap
+            else:
+                # Carry settings only after this read. An interruption must
+                # never leave an old output or timer in the new snapshot.
+                if previous is not None:
+                    earlier = previous["channels"][name]
+                    for field in ("volts_set", "amps_set", "vlimit", "vlimit_on"):
+                        snap["channels"][name][field] = earlier[field]
 
     @staticmethod
     def _unread(snap: dict, name: str) -> None:
@@ -278,7 +288,9 @@ class SupplyLimitsTools:
             if policy["supply_volts_cap"] is not True:
                 continue
             target = self.resolve(name, policy).volts
-            snap = self._read_selected(ctx, [name])
+            with self._read_selected(ctx, [name]) as reading:
+                # Installation changes the cap and setpoint in its working copy.
+                snap = deepcopy(reading)
             work.channel = snap["channels"][name]
             if (lowered := self._install_cap(ctx, name, snap, target)) is not None:
                 notices.append(lowered)  # the panel moved the setpoint since

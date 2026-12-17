@@ -343,34 +343,36 @@ SIM_ASSUMPTIONS: list[str] = [
         " (2026-12-11 16:23:51Z and 2026-12-12 13:14:40Z)."
     ),
     (
-        "Paired-mode extrapolations: on a 2230-30-1 (2026-12-17 09:58–09:59Z),"
-        " selecting CH3 and CH1 at 09:58:35Z left SERIES in place at 09:59:00Z."
-        " With the master on, CH1 set to 2 V / 0.1 A (1.997 V / 0.0998 A under"
-        " load) and CH3 disabled, a confirmed CH1 selection was followed by"
-        " CHANNEL:OUTPUT OFF then OUTPUT:ENABLE 0. After 0.5 s OUTPUT? read 0,"
-        " ALL voltages were 0 / 0.0074 / 0.00008 V and CH1 read enabled but off,"
-        " without errors. Six seconds later, with no intervening action, the mode"
-        " read NONE, CH1 and CH2 both enabled at 1 V / 0.1 A each and the cap"
-        " range back to 30.1 V from 60.2 V."
-        " Not yet settled on the bench; each of the following is a guess."
-        " Which write caused the exit, and when: the sim assumes either write"
-        " on CH1 or CH2, in SERIES or PARALLEL, at once turns the master off and"
-        " exits to NONE. The enables after the exit: assumed both on, even when"
-        " OUTPUT:ENABLE 0 immediately follows CHANNEL:OUTPUT OFF on that"
-        " channel. The settings after the exit: the sim splits CH1's voltage in"
-        " SERIES or its current in PARALLEL, copies the other setting and"
-        " respects existing caps (the bench showed only the SERIES case)."
-        " Whether a write to CH3 alone exits: assumed not; it stops only CH3,"
-        " leaving a live pair live. Whether master OUTPUT OFF keeps the mode:"
-        " assumed it stops all outputs and keeps the mode and enables (the"
-        " output turned off at the panel reportedly keeps SERIES)."
-        " Bench check: in each mode, with a safe load and a short timer, send"
-        " each write alone and then OUTPUT OFF, reading the mode and both"
-        " outputs after each. Also guessed: the sim keeps the paired read"
-        " restrictions in both modes; MEASure:CURRent? CH2, which neither earlier"
-        " run queried, is silent without error like voltage; the earlier"
-        " readbacks hold with outputs on; entering a paired mode moves a CH2"
-        " selection to CH1; and CH3 remains selectable."
+        "Live SERIES stop: on a 2230-30-1 with CH1 at 2 V / 0.1 A"
+        " (1.997 V / 0.0998 A under load) and CH3 disabled, selecting CH3 and"
+        " CH1 kept SERIES. CHANNEL:OUTPUT OFF then OUTPUT:ENABLE 0 on CH1 left"
+        " the master and pair off at 0.5 s. ALL voltages were 0 / 0.0074 /"
+        " 0.00008 V and CH1 read enabled but off, without errors. Within"
+        " 6 s the mode read NONE, CH1 and CH2 were both enabled at 1 V / 0.1 A"
+        " each and the cap range was back to 30.1 V from 60.2 V."
+        " Settled on the bench (2026-12-17 09:58–09:59Z)."
+    ),
+    (
+        "SERIES with the master off: of the commands tried on the 2230-30-1,"
+        " only OUTPUT:ENABLE 0 on CH1 dropped SERIES, with NONE at the first"
+        " poll (0 s). Master OUTPUT OFF, CHANNEL:OUTPUT OFF on CH1 or CH3,"
+        " OUTPUT:ENABLE 0 on CH3, INSTRUMENT:SELECT CH1 and CH1's OUTPUT:ENABLE 1,"
+        " OUTPUT:TIMER:DELAY 0.1, OUTPUT:TIMER OFF, VOLTAGE 1 and CURRENT 0.1"
+        " kept SERIES. Settled on the bench (2026-12-17 14:01Z)."
+    ),
+    (
+        "Paired-mode extrapolations: neither per-channel write alone stops a"
+        " live pair in the sim. Only consecutive CHANNEL:OUTPUT OFF and"
+        " OUTPUT:ENABLE 0 on CH1 in SERIES get credit for stopping it. In"
+        " PARALLEL even those two leave it live. The sim assumes the same mode"
+        " changes with live outputs, in PARALLEL (not drop-tested) and for a"
+        " panel-selected CH2. On exit it enables both channels, splits CH1's"
+        " voltage in SERIES or current in PARALLEL, copies the other setting"
+        " and respects active caps. CH3 stops alone. Master OUTPUT OFF stops"
+        " all outputs and keeps the mode and enables. The sim assumes paired"
+        " readbacks hold with outputs on, MEASure:CURRent? CH2 is silent like"
+        " voltage, entering a paired mode moves a CH2 selection to CH1 and CH3"
+        " remains selectable. Not yet settled on the bench."
     ),
     (
         "Leaving combined mode at the panel: only on a panel move to NONE, the sim"
@@ -2102,7 +2104,12 @@ class Sim2230(SimDevice):
         value = _integer(call.one())
         if value not in (0, 1):
             raise _Refused(OUT_OF_RANGE)
-        if not value and (self._paired_channel_off or self._stop_pair()):
+        if not value and self._pair_selected():
+            # The bench checked a live pair only after both CH1 writes in
+            # SERIES. Dropping the mode alone proves no stop.
+            if self._paired_channel_off:
+                self._set(None, "master", False)
+            self._leave_pair()
             return
         self._set(self.selected, "enabled", bool(value))
 
@@ -2112,16 +2119,17 @@ class Sim2230(SimDevice):
 
     def _set_channel_output(self, call: _Call) -> None:
         on = _boolean(call.one())
-        if not on and self._stop_pair():
-            # The very next ENABLE 0 still left CH1 enabled (2026-12-17).
-            self._paired_channel_off = True
+        if not on and self._pair_selected():
+            self._paired_channel_off = (
+                self.combine == "SERIES" and self.selected == "CH1"
+            )
             return
         self._set(self.selected, "enabled", on)
 
-    def _stop_pair(self) -> bool:
-        if self.combine not in PAIRED_MODE_REPLIES or self.selected == "CH3":
-            return False
-        self._set(None, "master", False)
+    def _pair_selected(self) -> bool:
+        return self.combine in PAIRED_MODE_REPLIES and self.selected != "CH3"
+
+    def _leave_pair(self) -> None:
         ch1 = self.channels["CH1"]
         volts = self._quantize(ch1.volts / 2) if self.combine == "SERIES" else ch1.volts
         amps = self._quantize(ch1.amps / 2) if self.combine == "PARALLEL" else ch1.amps
@@ -2135,7 +2143,6 @@ class Sim2230(SimDevice):
             )
             self._set(name, "amps", amps)
             self._set(name, "enabled", True)
-        return True
 
     def _timer(self, call: _Call) -> str:
         call.none()

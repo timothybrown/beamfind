@@ -19,6 +19,7 @@ import pytest
 import test_server as srv
 from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
 
+from beamfind import daemon
 from beamfind.app import App
 from beamfind.config import ChannelLimit
 from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
@@ -653,6 +654,27 @@ async def test_a_lost_reply_in_bench_safe_on_a_held_unit_still_turns_off(
         notes = result["units"]["supply"]["notes"]
         assert any("escalated once to its emergency route" in n for n in notes), notes
         assert app.workers["supply"].state.health == "ok"
+
+
+@pytest.mark.parametrize("layout", [LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])
+async def test_draining_turn_off_names_the_working_stop(
+    example_config, session, layout
+):
+    build, _, sim = bench_on(example_config, layout)
+    async with (
+        srv.running(build(), session) as app,
+        srv.connected(app, "legacy", session) as client,
+    ):
+        await srv.settle(app)
+        assert (await daemon.idle_answer(app, drain=True))["idle"]
+        sim.panel_enable("CH1", True)
+        sim.panel_press_output()
+        refused = await client.call_tool("supply_output_off", {})
+        assert refused.is_error and sim.live() == {"CH1"}
+        safe = await ok(client, "bench_safe")
+        assert safe["all_off"] and not sim.live()
+        assert "restarting" in srv.text(refused)
+        assert "bench_safe still turns the outputs off" in srv.text(refused)
 
 
 @pytest.mark.parametrize("layout", [LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])

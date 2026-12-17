@@ -16,7 +16,7 @@ from beamfind.instruments.base import CallContext, ToolError
 from beamfind.journal import JournalError
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import DeadlineExceeded
-from beamfind.workers import Authority, Refused, SequenceContext
+from beamfind.workers import Authority, Refused, SequenceContext, TurnOffFirst
 from tests import test_server as server
 from tests.conftest import FakeClock
 from tests.instruments.test_supply_limits_raise import (
@@ -837,6 +837,127 @@ async def test_deadline_ending_the_sequence_does_not_record_done(bench, monkeypa
         [op] = app.journal.operations()
         assert op["status"] == "unknown"
         assert op["outcome_detail"]["caps"]["CH1"]["vlimit"] == 4
+
+
+@pytest.mark.parametrize("raising", [False, True], ids=["lower", "raise"])
+async def test_partial_limits_read_replaces_the_old_off_snapshot(
+    bench, monkeypatch, raising
+):
+    async with bench() as (app, sim, path, client):
+        before = path.read_bytes()
+        old = app.workers["supply"].state.snapshot
+        panel_on(sim, "CH1", "CH2")
+        spoil_selection_in(
+            monkeypatch,
+            sim,
+            app.drivers["supply"],
+            "_raise_readings" if raising else "_check_setpoints",
+            ["CH1", "CH2"],
+            "CH2",
+            sim.garble_next,
+        )
+        if raising:
+            result = await raise_to(
+                app, client, {"CH1": {"volts": 6}, "CH2": {"supply_volts_cap": False}}
+            )
+        else:
+            result = await lower(client, {**CHANGE, "CH2": {"volts": 20}})
+        assert result.is_error and "INSTRUMENT:SELECT CH2" in text(result)
+        no_change(app, path, before)
+        assert sim.live() == {"CH1", "CH2"}
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert all(c["live"] == "off" for c in old["channels"].values())
+        assert unit["outputs"] == dict.fromkeys(sim.channel_names, "unknown") | {
+            "CH1": "on"
+        }
+        assert unit["snapshot"]["channels"]["CH1"]["vlimit"] == 5
+        assert not (await daemon.idle_answer(app, drain=False))["idle"]
+
+
+@pytest.mark.parametrize("step", ["_tighten_caps", "_read_caps"])
+async def test_interrupted_cap_read_keeps_the_new_output(bench, monkeypatch, step):
+    async with bench() as (app, sim, _, client):
+        driver = app.drivers["supply"]
+        read = getattr(driver, step)
+
+        def turn_on_then_read(ctx, channels, *args):
+            assert ctx.unit.snapshot["channels"]["CH1"]["live"] == "off"
+            panel_on(sim, "CH1")
+            return read(ctx, channels, *args)
+
+        def interrupt(ctx, *args, **kwargs):
+            raise TurnOffFirst
+
+        monkeypatch.setattr(driver, step, turn_on_then_read)
+        # Interrupt after CH1 was read, either at installation or during the
+        # final refresh of CH2 (whose previous off reading mustn't carry over).
+        if step == "_tighten_caps":
+            monkeypatch.setattr(driver, "_install_cap", interrupt)
+        else:
+            select = driver._select
+
+            def stop_at_ch2(ctx, name):
+                if name == "CH2" and sim.master:
+                    raise TurnOffFirst
+                select(ctx, name)
+
+            monkeypatch.setattr(driver, "_select", stop_at_ch2)
+        result = await lower(client)
+        assert not result.is_error, text(result)
+        assert "turn-off" in text(result)
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert unit["outputs"] == dict.fromkeys(sim.channel_names, "unknown") | {
+            "CH1": "on"
+        }
+
+
+@pytest.mark.parametrize("volts", [None, 0.1])
+async def test_raise_caches_the_measured_verdict(bench, monkeypatch, volts):
+    async with bench() as (app, sim, path, client):
+        before = path.read_bytes()
+        if volts is None:
+            sim.garble_next("MEASURE:VOLTAGE?")
+        else:
+            query = SequenceContext.query
+
+            def unsettled(ctx, entry_id, args=None):
+                reply = query(ctx, entry_id, args)
+                return str(volts) if entry_id == "measure.voltage" else reply
+
+            monkeypatch.setattr(SequenceContext, "query", unsettled)
+        result = await raise_to(app, client, {"CH1": {"volts": 6}})
+        assert result.is_error and "CH1 reads unknown" in text(result)
+        no_change(app, path, before)
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert unit["outputs"]["CH1"] == "unknown"
+        assert unit["snapshot"]["channels"]["CH1"]["volts"] == volts
+        assert not (await daemon.idle_answer(app, drain=False))["idle"]
+
+
+async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatch):
+    async with bench() as (app, _, path, client):
+        before = path.read_bytes()
+        query = SequenceContext.query
+
+        def interrupt(ctx, entry_id, args=None):
+            if entry_id == "measure.voltage" and args["channel"] == "CH2":
+                raise ToolError("interrupted before measuring CH2")
+            return query(ctx, entry_id, args)
+
+        monkeypatch.setattr(SequenceContext, "query", interrupt)
+        result = await raise_to(
+            app, client, {"CH1": {"volts": 6}, "CH2": {"supply_volts_cap": False}}
+        )
+        assert result.is_error and "interrupted before measuring CH2" in text(result)
+        no_change(app, path, before)
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert unit["outputs"]["CH2"] == "unknown"
+        assert unit["outputs"]["CH1"] == "off"
+        assert unit["snapshot"]["channels"]["CH1"]["volts"] == 0
 
 
 async def test_lower_reports_the_latest_state_to_bench_status(bench):
