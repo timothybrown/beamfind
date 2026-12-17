@@ -29,6 +29,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.journal import JournalError
 from beamfind.limits import ChannelPolicy, LimitsError, classify
+from beamfind.supply.combine import combination_for
 from beamfind.transports.base import ContractViolation, DeadlineExceeded, TransportError
 from beamfind.workers import Cancelled, Refused, SequenceContext, TurnOffFirst
 
@@ -133,8 +134,11 @@ class SupplyLimitsTools:
         self, ctx: SequenceContext, channels: list[str], snap: dict
     ) -> None:
         previous = self._limits_snapshot
+        pair = combination_for(self.layout, self._combine)
         for name in self.layout.channels:
-            if name in channels:
+            if name in channels or (
+                pair and name in pair.members and name != pair.carrier
+            ):
                 continue
             try:
                 self._select(ctx, name)
@@ -399,6 +403,23 @@ class SupplyLimitsTools:
             )
         ]
 
+    def _deferred_members(self, physical: bool) -> tuple[str, ...]:
+        # Only a physical change opened a framing with a fresh mode reading.
+        pair = combination_for(self.layout, self._combine) if physical else None
+        return pair.members if pair else ()
+
+    def _deferred_note(self, members: tuple[str, ...]) -> str:
+        targets = ", ".join(
+            f"{name} {self.ceilings(name).volts:g} V"
+            if self._managed(name)
+            else f"{name} unmanaged"
+            for name in members
+        )
+        return (
+            f"Member caps were left alone. The managed targets go in when the supply"
+            f" leaves {self._combine} mode ({targets})"
+        )
+
     def _limits_sequence(
         self, ctx: SequenceContext, *, physical: bool
     ) -> AbstractContextManager[list[str]]:
@@ -425,8 +446,10 @@ class SupplyLimitsTools:
         status = "unknown"
         try:
             with self._limits_sequence(ctx, physical=bool(channels)) as found:
-                if channels and (
-                    problems := self._check_setpoints(ctx, channels, ceilings)
+                members = self._deferred_members(bool(channels))
+                independent = [name for name in channels if name not in members]
+                if independent and (
+                    problems := self._check_setpoints(ctx, independent, ceilings)
                 ):
                     raise ToolError(". ".join(problems), unit=self.unit.name)
                 candidate = self._prepare_limits(call, "limits_lower", before, after)
@@ -475,8 +498,10 @@ class SupplyLimitsTools:
                 self._changed_cap_targets(ctx, changed_targets)
                 policies = {name: self._read_policy(source, name) for name in after}
                 result = self._protect_lower(
-                    ctx, call, op_id, detail, policies, channels, outcome
+                    ctx, call, op_id, detail, policies, independent, outcome
                 )
+                if members:
+                    result.notes.append(self._deferred_note(members))
                 result.notes.extend(self._found_notes(ctx, found))
             # Even the last remote hand-back can fail after the rename.
             status = "done"
@@ -745,7 +770,9 @@ class SupplyLimitsTools:
         physical = bool(self._physical_changes(before, after))
         with self._limits_sequence(ctx, physical=physical) as found:
             notes = self._found_notes(ctx, found)
-            readings = self._raise_readings(ctx, affected) if physical else {}
+            members = self._deferred_members(physical)
+            independent = [name for name in affected if name not in members]
+            readings = self._raise_readings(ctx, independent) if physical else {}
             if problems := self._raise_problems(ctx, readings, before, after):
                 raise ToolError(f"{'; '.join(problems)}; {RAISE_UNCHANGED}", unit=unit)
             caps_read = {
@@ -800,13 +827,17 @@ class SupplyLimitsTools:
             outcome["file"] = "written"
             try:
                 self._changed_cap_targets(ctx, affected)
+                if members:
+                    notes.append(self._deferred_note(members))
                 return self._raise_caps(
                     ctx,
                     op_id,
                     before,
                     after,
-                    affected,
-                    self.layout.channels if physical else (),
+                    independent,
+                    tuple(n for n in self.layout.channels if n not in members)
+                    if physical
+                    else (),
                     caps_read,
                     cleared,
                     outcome,

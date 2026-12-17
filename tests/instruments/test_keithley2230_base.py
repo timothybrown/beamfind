@@ -1929,10 +1929,7 @@ async def test_begin_and_end_write_frame_a_sequence(make_rig):
         return fn
 
     rig.sim.combine = "SERIES"
-    with pytest.raises(
-        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Series'"
-    ):
-        await rig.run(framed(False))
+    assert await rig.run(framed(False)) == []
     assert rig.sim.remote is False
     assert await rig.run(framed(True)) == []
     assert rig.sim.remote is False
@@ -2005,15 +2002,14 @@ async def test_texts_name_the_identified_model(make_rig, unit_config, short):
     texts = [refused.value.what, refused.value.next_step, *status.notes]
     assert [
         next(line for line in texts if marker in line)
-        for marker in ("series, parallel and track", "independent outputs", "move was")
+        for marker in ("V1+V2", "independent outputs", "move was")
     ] == [
         (
             f"INSTRUMENT:COMBINE? on the {short} read 'Series', not NONE (independent):"
-            " series, parallel and track are refused, so only turning outputs off is"
-            " allowed"
+            " CH1 carries V1+V2 in series and cannot be set independently"
         ),
         (
-            f"set the {short}'s panel back to independent outputs;"
+            f'use supply_configure(combine="off") to return the {short} to independent outputs;'
             " supply_output_off and bench_safe still turn the outputs off"
         ),
         (
@@ -2059,7 +2055,8 @@ async def test_a_combined_2220_refuses_a_write_naming_the_mode(
         await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
     assert refused.value.what == (
         f"INSTRUMENT:COMBINE? on the 2220 read {mode.title()!r}, not NONE (independent):"
-        " series, parallel and track are refused, so only turning outputs off is allowed"
+        f" CH1 carries {'V1+V2' if mode == 'SERIES' else 'I1+I2'} in {mode.lower()}"
+        " and cannot be set independently"
     )
     assert "didn't take the channel selection" not in str(refused.value)
     assert "bench_safe" in str(refused.value)
@@ -2204,7 +2201,7 @@ async def test_a_failed_selection_in_independent_mode_is_still_a_local_sign(
 async def test_a_combined_2230_still_moves_through_ch3(make_rig, mode):
     # The 2230 is unchanged: CH3 stays selectable in series and parallel (ruling
     # R36(b)), so its framing moves the selection through CH3 and back, proven, with
-    # no note, and only then refuses a write for the combined mode.
+    # no note, for both a write and a turn-off.
     rig = make_rig()
     await rig.initialize()
     rig.sim.panel_combine(mode)
@@ -2221,14 +2218,7 @@ async def test_a_combined_2230_still_moves_through_ch3(make_rig, mode):
         proof = sent.index("*CLS")
         assert sent[proof + 1 :] == [*move, "SYSTEM:LOCAL"]
         assert local_sign is False
-        if turning_off:
-            assert refused is None
-        else:
-            assert refused.what == (
-                f"INSTRUMENT:COMBINE? on the 2230 read {mode.title()!r}, not NONE"
-                " (independent): series, parallel and track are refused, so only turning"
-                " outputs off is allowed"
-            )
+        assert refused is None
     status = await rig.call("status")
     assert not [n for n in status.notes if "skipped" in n]
     assert status.combine == mode
@@ -2928,8 +2918,8 @@ async def test_configure_refuses_a_channel_whose_state_is_unknown(make_rig):
 
 @pytest.mark.parametrize("wire_mode", ["Series", "Parallel"])
 async def test_configure_refused_in_a_combined_mode(make_rig, monkeypatch, wire_mode):
-    # Global Constraints: every write sequence checks that INSTrument:COMbine?
-    # reads NONE; turning off still works, and status reports the mode.
+    # A member is unavailable on its own. Turning off still works and
+    # status reports the mode.
     rig = make_rig()
     await rig.initialize()
     panel_on(rig.sim, "CH1")

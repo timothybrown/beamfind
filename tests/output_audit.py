@@ -85,10 +85,11 @@ class OutputAudit:
         def output_on(channels, expect, timer_s):
             return set(channels), timer_s
 
-        def enabling(wanted):
-            return {
+        def enabling(wanted, combine):
+            enables = {
                 name for name, settings in wanted.items() if settings.enabled is True
             }
+            return enables, combine, {}
 
         _observe_calls(patch, "_write_cap", self.caps, cap)
         _observe_calls(patch, "_output_on", self.on, output_on)
@@ -108,7 +109,10 @@ class OutputAudit:
             except CommandRefused:
                 command = None
             if command is None:
-                return transact(ctx, text, query)
+                reply = transact(ctx, text, query)
+                if ctx in self.configure and query is not None:
+                    self.configure[ctx][2][text] = reply.strip()
+                return reply
             sim = ctx.transport._port.device
             start = len(sim.received)
             before = len(sim.transitions)
@@ -175,7 +179,32 @@ class OutputAudit:
             else:
                 return None
         elif ctx in self.configure and tool == f"{unit}_configure":
-            if sim.master or ch not in self.configure[ctx]:
+            enables, combine, replies = self.configure[ctx]
+            if sim.master:
+                return None
+            if (
+                combine in ("series", "parallel", "off")
+                and entry == f"instrument.combine.{combine}"
+            ):
+                # One requested mode change with no rise. Check the actual
+                # replies in this call, independently of the driver's verdict.
+                try:
+                    volts = replies["MEASURE:VOLTAGE? ALL"].split(b",")
+                    off = len(volts) == len(sim.channels) and all(
+                        abs(float(v)) < 0.1 for v in volts
+                    )
+                except KeyError, ValueError:
+                    return None
+                if (
+                    not off
+                    or sim.received[-1:] != ["OUTPUT?"]
+                    or replies.get("OUTPUT?") != b"0"
+                    or ctx in self.used
+                ):
+                    return None
+                self.used.add(ctx)
+                return set()
+            if ch not in enables:
                 return None
             planned = {"output.enable": {"enable": 1}}
         elif tool == f"{unit}_set_live":

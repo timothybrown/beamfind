@@ -123,3 +123,152 @@ async def test_lower_and_raise_take_a_combined_row(bench, tmp_path):
         assert not result.is_error, text(result)
         assert driver.ceilings("V1+V2").volts == 45
         assert all(s.text in ("*IDN?", "SYSTEM:ERROR?") for s in sim.sent[mark:])
+
+
+@pytest.fixture
+def managed(tmp_path):
+    body = (
+        raises.body("2230")
+        .replace("amps = 0.5 }", "amps = 0.5, supply_volts_cap = true }")
+        .replace(
+            "volts = 30.0, amps = 0.1 }",
+            "volts = 4.5, amps = 0.1, supply_volts_cap = true }",
+        )
+    )
+    return write_bench(tmp_path, body)
+
+
+async def combine(client, mode):
+    return await client.call_tool("supply_configure", {"combine": mode})
+
+
+def combines(sim):
+    return [m for m in sim.received if m.startswith("INSTRUMENT:COMBINE:")]
+
+
+async def test_configure_enters_series_and_reports_what_moved(bench, managed):
+    async with bench(path=managed) as (app, sim, _, client):
+        assert not app.registry.get("supply_configure").marked
+        result = await combine(client, "series")
+        assert not result.is_error, text(result)
+        data = result.structured_content
+        assert data["combine"] == "SERIES"
+        notes = " ".join(data["notes"])
+        assert "CH1's cap" in notes and "10 V" in notes
+        assert "CH2's enable" in notes and "unknown" in notes
+        assert combines(sim) == ["INSTRUMENT:COMBINE:SERIES"]
+        assert sim.received[sim.received.index(combines(sim)[0]) - 1] == "OUTPUT?"
+        assert sim.master is False
+
+
+async def test_configure_refuses_a_combine_unless_everything_reads_off(bench):
+    async with bench() as (_, sim, _, client):
+        panel_on(sim, "CH3")
+        result = await combine(client, "series")
+        assert result.is_error and "CH3" in text(result)
+        sim.panel_press_output()
+        sim.garble_next("OUTPUT?")
+        result = await combine(client, "series")
+        assert result.is_error and "OUTPUT?" in text(result)
+        assert not combines(sim)
+
+
+async def test_leaving_a_mode_puts_the_caps_back(bench, managed):
+    async with bench(path=managed) as (_, sim, _, client):
+        assert raises.cap(sim, "CH1") == (5.5, True)
+        assert raises.cap(sim, "CH2") == (4.5, True)
+        entered = await combine(client, "series")
+        assert not entered.is_error, text(entered)
+        result = await combine(client, "off")
+        assert not result.is_error, text(result)
+        assert result.structured_content["combine"] == "NONE"
+        assert raises.cap(sim, "CH1") == (5.5, True)
+        assert raises.cap(sim, "CH2") == (4.5, True)
+
+
+async def test_series_from_parallel_is_refused(bench):
+    async with bench() as (_, sim, _, client):
+        sim.panel_combine("PARALLEL")
+        result = await combine(client, "series")
+        assert result.is_error and "leave parallel first" in text(result)
+        assert not combines(sim)
+
+
+async def test_off_leaves_track_and_series_from_track_is_refused(bench):
+    async with bench() as (_, sim, _, client):
+        sim.panel_combine("TRACK")
+        result = await combine(client, "series")
+        assert result.is_error and "TRACK" in text(result)
+        result = await combine(client, "off")
+        assert not result.is_error, text(result)
+        assert result.structured_content["combine"] == "NONE"
+        assert combines(sim) == ["INSTRUMENT:COMBINE:OFF"]
+
+
+async def test_the_same_mode_sends_nothing(bench):
+    async with bench() as (_, sim, _, client):
+        sim.panel_combine("SERIES")
+        result = await combine(client, "series")
+        assert not result.is_error, text(result)
+        assert "already" in text(result) and not combines(sim)
+
+
+async def test_setup_save_is_refused_while_combined(bench):
+    async with bench() as (_, sim, _, client):
+        sim.panel_combine("SERIES")
+        result = await client.call_tool("supply_setup_save", {"slot": 1})
+        assert (
+            result.is_error
+            and "setup_save" in text(result)
+            and "Series" in text(result)
+        )
+        assert "*SAV 1" not in sim.received
+
+
+@pytest.mark.parametrize("layout", ["2220"])
+async def test_a_2220_skips_the_selection_move_while_combined(bench):
+    async with bench() as (_, sim, _, client):
+        sim.panel_combine("SERIES")
+        result = await combine(client, "off")
+        assert not result.is_error, text(result)
+        assert "selection move was skipped" in text(result)
+        assert sim.combine == "NONE"
+
+
+async def test_command_set_on_a_member_is_refused_while_combined(bench):
+    async with bench() as (_, sim, _, client):
+        sim.panel_combine("SERIES")
+
+        async def send(command):
+            return await client.call_tool(
+                "command_set", {"unit": "supply", "command": command}
+            )
+
+        for command in ("VOLTAGE 5", "APPLY CH2,5,0.1"):
+            refused = await send(command)
+            assert refused.is_error and "V1+V2" in text(refused)
+            assert "supply_configure" in text(refused) and "supply_set_live" in text(
+                refused
+            )
+            assert command not in sim.received
+        result = await send("APPLY CH3,3,0.1")
+        assert not result.is_error, text(result)
+        assert sim.channels["CH3"].volts == 3
+
+
+async def test_a_raise_while_combined_skips_the_members_caps(bench, managed):
+    async with bench(path=managed) as (app, sim, _, client):
+        sim.panel_combine("SERIES")
+        mark = len(sim.sent)
+        result = await raises.raise_to(app, client, {"CH3": {"volts": 4}})
+        assert not result.is_error, text(result)
+        assert raises.cap(sim, "CH3") == (4, True)
+        for sent in sim.sent[mark:]:
+            assert sent.text != "INSTRUMENT:SELECT CH2"
+            if sent.text.startswith("VOLTAGE:LIMIT"):
+                assert sent.channel == "CH3"
+        notes = " ".join(result.structured_content["notes"])
+        assert (
+            "CH1" in notes and "5.5 V" in notes and "CH2" in notes and "4.5 V" in notes
+        )
+        assert "leaves" in notes
