@@ -109,6 +109,8 @@ class CaptureSequence:
     reset_seen: bool = False
     fresh: bool = False
     ready_wall: float | None = None
+    # The worker clock when READY counted. The pre-trigger fill was done by then.
+    ready_at: float | None = None
     trigger_wall: float | None = None
     triggered_at: float | None = None
     restarted: bool = False
@@ -222,6 +224,7 @@ class CaptureSequence:
             and (self.fresh or now >= self._ready_since + 2.0 + self.pretrigger_s)
         ):
             self.ready_wall = self.driver.services.wall()
+            self.ready_at = now
         if (
             self.possible_trigger
             and self.triggered_at is None
@@ -364,6 +367,36 @@ class _Plan:
         return self.spans.after
 
     @property
+    def placed(self) -> bool:
+        # The delay as read places the trigger in the record (Prog 2-168).
+        # Otherwise the fill before it and after it can each be up to a whole
+        # record, but together make one record.
+        return self.spans.before + self.spans.after <= self.spans.longest
+
+    def trigger_deadline(self, started: float, ready_at: float | None) -> float:
+        """The latest a trigger is waited for: the margin and the timeout after the
+        longest pre-trigger fill. Where the trigger's place isn't read, a READY
+        that counted shows the fill was done, so it's then the margin and the
+        timeout after that READY, if sooner, but never sooner than the latest a
+        trigger anywhere in the record completes by ``end``. A READY counted while
+        the fill went on is followed by ARMED, which refuses, unless the display
+        caught up within the margin. Whatever this allows, the wait ends by
+        ``end``."""
+        latest = started + self.pretrigger_s + self.timeout_s
+        if self.placed or ready_at is None:
+            return latest
+        fills = self.spans.longest - self.spans.after
+        return min(
+            latest,
+            FILL_MARGIN_S + self.timeout_s + max(started + fills, ready_at),
+        )
+
+    def end(self, started: float) -> float:
+        """The latest a record waited for without a force may complete: the margin,
+        the timeout and one record after the RUN, as the budget admits."""
+        return started + FILL_MARGIN_S + self.timeout_s + self.spans.longest + 1
+
+    @property
     def transfer_s(self) -> float:
         # Per-channel rates measured on the bench, 2026-12-13.
         return self.points * self.width / (454000 if self.width == 1 else 505000)
@@ -378,15 +411,17 @@ class _Plan:
     def budget(self, ctx: SequenceContext, channels: int) -> None:
         extra = self.force_gap_s * (self.expected - 1) if self.force else 0
         transfer = channels * self.transfer_s
-        seconds = (
-            5
-            + self.timeout_s
-            + self.pretrigger_s
-            + self.fill_s
-            + 3 * transfer
-            + 10
-            + extra
-        )
+        if self.placed:
+            pre, fill = self.pretrigger_s, self.fill_s
+            filling = f"{pre:g} s pre-trigger + {fill:g} s fill"
+        else:
+            pre, fill = FILL_MARGIN_S + self.spans.longest, 0.0
+            filling = (
+                f"{pre:g} s pre-trigger and fill together ({self.spans.longest:g} s "
+                f"for the record, the trigger's place in it unread, "
+                f"+ {FILL_MARGIN_S:g} s)"
+            )
+        seconds = 5 + self.timeout_s + pre + fill + 3 * transfer + 10 + extra
         if seconds > MAX_SECONDS:
             # Keep enough precision to show why a near-limit call was refused.
             duration = (
@@ -395,9 +430,9 @@ class _Plan:
             raise ToolError(
                 f"capture needs {duration} s, over the 120 s limit "
                 f"({self.points} points × {self.width} bytes × {channels} channels, "
-                f"5 s preparation + {self.timeout_s:g} s timeout + {self.pretrigger_s:g} s "
-                f"pre-trigger + {self.fill_s:g} s fill + 3 × {transfer:.3f} s transfer "
-                f"+ 10 s margin + {extra:g} s for forces, {self.expected} acquisitions)",
+                f"5 s preparation + {self.timeout_s:g} s timeout + {filling} "
+                f"+ 3 × {transfer:.3f} s transfer + 10 s margin + {extra:g} s for "
+                f"forces, {self.expected} acquisitions)",
                 unit=ctx.unit.name,
             )
         # The worker admitted this call with the ceiling. Charge the preflight
@@ -464,7 +499,11 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
     if plan.width == 1 and seq.triggered_at is not None:
         # A signal can arrive during the extra wait for a trustworthy READY.
         # It still gets its post-trigger fill, without a force from us.
-        wait_done(seq, deadline=seq.triggered_at + plan.fill_s + 1, ready=ready)
+        wait_done(
+            seq,
+            deadline=min(ctx.deadline - 2, seq.triggered_at + plan.fill_s + 1),
+            ready=ready,
+        )
         return
     # NUMACq can lag by more than one fast force interval. Pace this many
     # attempts by the fill time, then ask how many are still missing. Only
@@ -510,14 +549,21 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
 
 def _wait(seq: CaptureSequence, plan: _Plan) -> float:
     ctx = seq.ctx
-    deadline = seq.started + plan.pretrigger_s + plan.timeout_s
-    result = wait_done(seq, deadline=deadline, ready=None)
-    if not result.done and not result.restarted and seq.triggered_at is not None:
-        # Allow the rest of a record triggered just before the timeout to fill.
-        end = seq.triggered_at + plan.fill_s + 1
-        if end > deadline:
-            result = wait_done(seq, deadline=end, ready=None)
-    if not result.restarted and result.reset_seen and not result.done:
+
+    def deadline() -> float:
+        latest = plan.trigger_deadline(seq.started, seq.ready_at)
+        if seq.triggered_at is None:
+            return latest
+        # Allow the rest of a record triggered just before the timeout to fill,
+        # within the time admitted.
+        end = min(seq.triggered_at + plan.fill_s + 1, plan.end(seq.started))
+        return max(latest, end)
+
+    while True:
+        seq.poll()
+        if seq.restarted or not seq.running or not seq.pause(deadline()):
+            break
+    if seq.running and not seq.restarted and seq.reset_seen:
         if plan.force:
             _force(seq, plan)
         elif seq.triggered_at is not None:

@@ -124,18 +124,118 @@ async def test_a_forced_average_succeeds_wherever_the_trigger_is(bench, name):
         assert data["trigger"] == "forced" and r.sim.record.complete
 
 
-async def test_the_budget_allows_the_longest_fill_with_the_delay_off(bench):
-    # With the delay off the trigger can be at either end of the record: 10 s of
-    # pre-trigger fill and 10 s of post-trigger fill at 1 s a division, each
-    # waited for in full (Prog 2-169).
+ALL = ["CH1", "CH2", "CH3", "CH4"]
+TOGETHER = "11.5 s pre-trigger and fill together (10 s for the record"
+
+
+async def test_the_budget_counts_one_record_with_the_delay_off(bench):
+    # With the delay off the trigger can be anywhere in the record (Prog 2-169),
+    # but what fills before it and after it together make one record: 10 s at
+    # 1 s a division. One channel fits (below); four don't.
     async with bench() as r:
         r.average(4)
         r.sim.time_scale = 1
         r.sim.delay_mode = False
-        text = await r.call(**{**FORCING, "timeout_s": 60}, refusal="120 s limit")
-        assert "capture needs 129.04 s" in text
-        assert "60 s timeout + 11.5 s pre-trigger + 10 s fill" in text
+        options = {**FORCING, "timeout_s": 60, "channels": ALL}
+        text = await r.call(**options, refusal="120 s limit")
+        assert "capture needs 123.49 s" in text
+        assert f"60 s timeout + {TOGETHER}" in text
         r.unchanged()
+
+
+@pytest.mark.parametrize("name", [*PLACES, "delay 0 s", "delay unread"])
+async def test_a_forced_average_after_a_minute_fits_wherever_the_trigger_is(
+    bench, name
+):
+    # 5 s + 60 s + 1.5 s + 10 s + 3 × 0.495 s + 10 s + 3 × 10.35 s = 119.035 s.
+    position = PLACES.get(name, (None,))[0]
+    options = {} if position is None else {"trigger_position": position}
+    async with bench(**options) as r:
+        r.average(4)
+        if name in PLACES:
+            place(r, name)
+        r.sim.time_scale = 1
+        if name == "delay unread":
+            r.reply(DELAY_MODE, b"??")
+        r.quiet()
+        start = r.clock.now
+        data = await r.call(timeout_s=60, if_no_trigger="force")
+        assert data["trigger"] == "forced" and r.sim.record.complete
+        assert r.store.get(data["capture_id"]).numacq == 4
+        assert r.clock.now - start <= 119.035
+
+
+@pytest.mark.parametrize("name", [*PLACES, "delay 0 s"])
+@pytest.mark.parametrize("arrives", [0, 3, 6, 9, 11, 13, 16, 19, 21, 25, 35])
+async def test_a_trigger_within_the_timeout_of_ready_is_waited_for(
+    bench, name, arrives
+):
+    # A trigger the timeout or less after the scope is ready completes wherever
+    # it is in the record. None, or a later one, ends the call within its budget:
+    # 5 s + 10 s + 1.5 s + 10 s + 3 × 0.275 s + 10 s.
+    position, _, pre = PLACES.get(name, (None, 0.0, 5))
+    options = {} if position is None else {"trigger_position": position}
+    async with bench(**options) as r:
+        if name in PLACES:
+            place(r, name)
+        r.sim.time_scale = 1
+        r.quiet()
+        polls = []
+
+        def signal(cmd):
+            if cmd != TRIGGER:
+                return
+            polls.append(r.clock.now - r.events("run")[0].t)
+            if polls[-1] >= arrives:
+                r.sim.signals["CH4"] = test_capture.LINE
+
+        r.tap.after = signal
+        start = r.clock.now
+        args = {"channels": ["CH4"], "timeout_s": 10}
+        out = await r.client.call_tool("scope_capture", args)
+        r.observer.check(args, out)
+        assert r.clock.now - start <= 36.5 + 3 * 125000 / 454000
+        # No wait goes past the margin, the timeout and one record, and a second.
+        assert max(polls) <= 1.5 + 10 + 10 + 1 + 0.2
+        if arrives <= pre + r.sim.fill_s + 10 - 0.3:
+            assert not out.is_error and r.sim.record.complete
+        elif out.is_error:
+            assert "no trigger in 10 s" in str(out.content) or (
+                "didn't complete in time" in str(out.content)
+            )
+
+
+@pytest.mark.parametrize("arrives", [9, 21])
+async def test_a_held_ready_leaves_the_wait_within_one_record(bench, arrives):
+    # READY from the first poll never changes, so it counts only after 2 s and
+    # the longest pre-trigger time. Until then nothing says the fill is done, so
+    # a trigger is waited for until 21.5 s. One then can need up to 10 s more,
+    # and the budget has one record, not two: the wait ends by 22.5 s.
+    async with bench(trigger_position=0) as r:
+        r.sim.delay_mode = False
+        r.sim.time_scale = 1
+        r.quiet()
+        polls = []
+
+        def held(cmd):
+            if cmd == TRIGGER and r.sim.running and r.sim.trigger_state != "TRIG":
+                return lambda _: b"READY\n"
+
+        def signal(cmd):
+            if cmd != TRIGGER:
+                return
+            polls.append(r.clock.now - r.events("run")[0].t)
+            if polls[-1] >= arrives:
+                r.sim.signals["CH4"] = test_capture.LINE
+
+        r.tap.rewrite = held
+        r.tap.after = signal
+        if arrives < 10:
+            assert (await r.call(timeout_s=10))["trigger"] == "triggered"
+        else:
+            await r.call(timeout_s=10, refusal="didn't complete in time")
+            assert WAVE not in r.sent
+        assert max(polls) <= 1.5 + 10 + 10 + 1 + 0.2
 
 
 async def test_the_budget_follows_the_delay_as_read(bench):
@@ -171,13 +271,14 @@ async def test_an_unreadable_delay_is_ignored_with_the_delay_off(bench):
 
 async def test_an_unreadable_delay_mode_allows_both(bench):
     # On at 0 s or off at any position: 10 s before the trigger at most and
-    # 10 s after it.
+    # 10 s after it, one 10 s record together.
     async with bench() as r:
         r.average(4)
         r.sim.time_scale = 1
         r.reply(DELAY_MODE, b"??")
-        text = await r.call(**{**FORCING, "timeout_s": 60}, refusal="120 s limit")
-        assert "60 s timeout + 11.5 s pre-trigger + 10 s fill" in text
+        options = {**FORCING, "timeout_s": 60, "channels": ALL}
+        text = await r.call(**options, refusal="120 s limit")
+        assert f"60 s timeout + {TOGETHER}" in text
         r.unchanged()
 
 
