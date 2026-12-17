@@ -53,9 +53,10 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
 - **Turning off is never blocked by a condition that doesn't threaten safety**
   (ruling R36). ``on_connect`` fails only on a transport fault: a combined mode, an
   unknown state or a cap it can't read or install is skipped with a notice. Once
-  remote is proven, a turn-off goes on past a selection it can't prove (the
-  master's ``OUTPUT OFF`` needs none); a channel whose own selection fails is
-  reported unknown, and the others are still turned off and checked. Every refusal
+  remote is proven, a turn-off goes on past a selection it can't prove. The
+  master's ``OUTPUT OFF`` needs none. A channel whose selection fails is unknown
+  unless the master reads off and its settled voltage reads below OFF_VOLTS in
+  magnitude. The other channels are still turned off and checked. Every refusal
   that blocks a write says that bench_safe still turns the outputs off.
 - **Notices:** the records of changes ("CH1 cap 30.1 V (off) → 12.0 V (on)") stand
   for the life of the service; a notice about a condition is withdrawn when a later
