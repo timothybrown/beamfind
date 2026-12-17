@@ -2267,28 +2267,37 @@ class Keithley2230(SupplyLimitsTools, Driver):
             and (attempt.kind == "left" or attempt.pairs >= seen.confirmed)
         ):
             lines[key] = attempt.detail
-        elif pending and (skip := seen.skip) is not None:
-            later = "it is installed at the next connection or output_on"
-            when = " at connect" if skip.at_connect else ""
-            if skip.reason == "mode" and skip.mode == self._mode_reply:
-                lines[key] = (
-                    f"{name}'s cap wasn't installed{when}"
-                    f" ({self._combine_read_text(ctx, skip.mode)}, not NONE"
-                    f" (independent)); {later}"
-                )
-            elif skip.reason in ("on", "unknown") and seen.last_on:
-                lines[key] = f"{name} is on: its cap isn't installed until it's off"
-            elif skip.reason == "unknown" and seen.live == "unknown":
-                lines[key] = (
-                    f"{name}'s cap wasn't installed{when} (its state was unknown: its"
-                    f" readings were missing or contradicted each other); {later}"
-                )
-            elif skip.reason == "unread":
-                lines[key] = (
-                    f"{name}'s cap couldn't be read, so it wasn't written: writing it could"
-                    " loosen it"
-                )
+        elif pending and (reason := self._skip_reason(ctx, name)):
+            lines[key] = reason
         return lines
+
+    def _skip_reason(self, ctx: SequenceContext, name: str) -> str | None:
+        """Describe an actual skip for either a result or a standing line."""
+        seen = self._readings[name]
+        skip = seen.skip
+        if skip is None:
+            return None
+        later = "it is installed at the next connection or output_on"
+        when = " at connect" if skip.at_connect else ""
+        if skip.reason == "mode" and skip.mode == self._mode_reply:
+            return (
+                f"{name}'s cap wasn't installed{when}"
+                f" ({self._combine_read_text(ctx, skip.mode)}, not NONE"
+                f" (independent)); {later}"
+            )
+        elif skip.reason in ("on", "unknown") and seen.last_on:
+            return f"{name} is on: its cap isn't installed until it's off"
+        elif skip.reason == "unknown" and seen.live == "unknown":
+            return (
+                f"{name}'s cap wasn't installed{when} (its state was unknown: its"
+                f" readings were missing or contradicted each other); {later}"
+            )
+        elif skip.reason == "unread":
+            return (
+                f"{name}'s cap couldn't be read, so it wasn't written: writing it could"
+                " loosen it"
+            )
+        return None
 
     def _publish_explanations(
         self, ctx: SequenceContext, channel: str | None = None, *, setup: bool = False

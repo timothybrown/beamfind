@@ -284,15 +284,13 @@ class SupplyLimitsTools:
                 caps[name] = min(target, caps.get(name, target))
             snap = self._read_selected(ctx, [name])
             work.channel = snap["channels"][name]
-            key = f"cap-skipped:{name}"
             if (lowered := self._install_cap(ctx, name, snap, target)) is not None:
                 notices.append(lowered)  # the panel moved the setpoint since
+            attempt = self._readings[name].attempt
+            reason = attempt.detail if attempt else self._skip_reason(ctx, name)
+            if reason:
+                notices.append(f"{reason}. The target for {name} is {target:g} V")
             self._publish_explanations(ctx, name)
-            if key in self._conditions:
-                notice = (
-                    f"{self._conditions[key]}. The target for {name} is {target:g} V"
-                )
-                notices.append(notice)
         return notices
 
     def _changed_cap_targets(self, ctx: SequenceContext, channels: list[str]) -> None:
@@ -549,14 +547,16 @@ class SupplyLimitsTools:
                     )
                     continue
                 suffix = f". The target for {name} is {ceilings[name].volts:g} V"
+                before = ctx._sends_returned
                 try:
                     with ctx.optional_io(work.sent):
                         notices.extend(self._tighten_caps(ctx, [name], policies, work))
                         cap = self._read_caps(ctx, [name])[name]
                 except DeadlineExceeded:
-                    # _tighten_caps gets the channel only after its initial
-                    # read. Never project this interruption onto a neighbour.
-                    if not work.channel:
+                    # The optional list includes the expired command. Count
+                    # only sends which returned before this deadline.
+                    sent = work.sent[: ctx._sends_returned - before]
+                    if not any(entry == "voltage.limit?" for entry, _ in sent):
                         interrupted_before_install = name
                     raise
                 except TurnOffFirst:

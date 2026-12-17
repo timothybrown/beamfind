@@ -784,3 +784,43 @@ async def test_missing_text(bench, monkeypatch, omit):
             for line in result.structured_content["notices"]
         )
         assert sim.channels["CH2"].vlimit_on
+
+
+async def test_lower_result_without_standing_skip(bench, monkeypatch):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        driver = app.drivers["supply"]
+        explain = driver._explanations
+
+        def omit(ctx, name):
+            lines = explain(ctx, name)
+            lines.pop("cap-skipped:CH1", None)
+            return lines
+
+        monkeypatch.setattr(driver, "_explanations", omit)
+        result = await lower(client, {CH: {"volts": 3}, "CH2": {"volts": 4}})
+        assert not result.is_error and sim.channels["CH2"].vlimit == 4
+        assert not (await client.call_tool(OFF, {})).is_error
+        expected = LIVE + ". The target for CH1 is 3 V"
+        assert expected in result.structured_content["notices"]
+        assert expected in app.journal.operations()[0]["outcome_detail"]["notices"]
+
+
+async def test_partial_cap_check(bench, monkeypatch):
+    async with bench(audit=True) as (app, sim, _, client):
+        deadline = SequenceContext._io_deadline
+
+        def expire(ctx, command):
+            if command == STATE and app.limits_revision["supply"] == 1:
+                assert sim.sent[-1].text == VALUE
+                ctx.deadline = ctx.clock()
+            return deadline(ctx, command)
+
+        monkeypatch.setattr(SequenceContext, "_io_deadline", expire)
+        assert (await lower(client, {CH: {"volts": 3}})).is_error
+        lines = await supply_notices(client)
+        recorded = app.journal.operations()[0]["outcome_detail"]["notices"]
+    failure = "CH1's cap at 3 V could not be confirmed"
+    assert failure in lines and failure in recorded, (lines, recorded)
+    assert targets(lines) == ["3 V"]
