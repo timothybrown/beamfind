@@ -691,19 +691,23 @@ def run_mutant(mutant: Mutant, max_examples: int | None) -> tuple[bool, str]:
         return run_group(mutant, mutant.tests, max_examples)
     groups = mutant.groups
     verdicts: list[tuple[bool, str]] = []
-    failure = None
+    failures = []
     for number, group in enumerate(groups, 1):
         named = f"group {number} ({', '.join(group)})"
         try:
             caught, line = run_group(mutant, group, max_examples)
         except RunnerFailure as e:
-            # Still run every group, reporting the first missing verdict as before.
-            if failure is None:
-                failure = RunnerFailure(f"{named}: {e}")
+            failures.append(f"{named}: {e}")
             continue
+        except BaseException as e:
+            if not failures:
+                raise
+            # A later exception must not displace the first missing verdict.
+            failures.append(f"{named}: {type(e).__name__}: {e}")
+            break
         verdicts.append((caught, f"{named}: {line}"))
-    if failure is not None:
-        raise failure
+    if failures:
+        raise RunnerFailure("\n".join(failures))
     missed = [str(n) for n, (caught, _) in enumerate(verdicts, 1) if not caught]
     if missed:
         head = f"NOT CAUGHT in group {', '.join(missed)} of {len(groups)}"

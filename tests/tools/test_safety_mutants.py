@@ -777,6 +777,22 @@ def test_a_group_that_reaches_no_verdict_is_a_runner_failure(group_runs):
     assert runs == [_TWO, _THREE]
 
 
+def test_later_group_exception_preserves_the_first_runner_failure(monkeypatch, capsys):
+    def run_group(mutant, group, max_examples):
+        if group == _TWO:
+            raise RunnerFailure("missing verdict")
+        raise OSError("copy failed")
+
+    monkeypatch.setattr(safety_mutants, "MUTANTS", [_bogus((_TWO, _THREE))])
+    monkeypatch.setattr(safety_mutants, "run_group", run_group)
+    assert safety_mutants.main([]) == 2
+    out = capsys.readouterr().out
+    assert "BOGUS (tests): RUNNER FAILURE" in out
+    assert f"group 1 ({_TWO[0]}): missing verdict" in out
+    assert f"group 2 ({', '.join(_THREE)}): OSError: copy failed" in out
+    assert "runner failures (no verdict): BOGUS" in out
+
+
 def test_a_plain_tuple_of_tests_runs_once_as_today(group_runs):
     """Node IDs not in groups run together once, judged by that run's own line."""
     verdicts, runs = group_runs
