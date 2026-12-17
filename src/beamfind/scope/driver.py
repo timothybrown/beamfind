@@ -588,6 +588,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._count_settled_at = 0.0
         self._read_target: int | None = None
         self._stopping: _StopObservation | None = None
+        # Channels a restore turned on (True) or may have turned on (False).
+        # A restore keeps the record and even a positive count.
+        self._restored_channels: dict[str, bool] = {}
+        self._restore_count: int | None = None
         # The unit's pending arm (Task 22), and the lock held only to swap it, so
         # ending it waits on nothing else.
         self._pending_arm: PendingArm | None = None
@@ -1636,6 +1640,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         return self.stopped_single_generation == generation
 
     def completed_acquisition(self) -> None:
+        """A new capture or fetch verified the Single it armed."""
+        self._restored_channels.clear()
+        self._forget_stop()
+
+    def _forget_stop(self) -> None:
         self.stopped_single_generation = None
         self.stopped_single_wall = None
         self._stopped_count = None
@@ -1645,7 +1654,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         replies, including configure's read-back (only requested fields are
         returned) and both sides of a restore. A count alone can also show a
         change during a refused transfer. No extra traffic on any path."""
-        if not self.stopped_single(ctx.unit.generation):
+        if not self._restored_channels and not self.stopped_single(ctx.unit.generation):
             return
         previous, self._read_target = self._read_target, None
         word = reply.strip(" \t\r\n").upper()
@@ -1682,11 +1691,22 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         Single we interrupted. A changed, positive count after a known count,
         or a full record when we have no baseline, shows a later acquisition.
         A stopped setting change can zero the count without acquiring."""
+        if count is None:
+            return
+        if self._restored_channels:
+            # A zero can be just a setting change. Only a subsequent
+            # different, positive reading establishes a later acquisition.
+            if (
+                count > 0
+                and self._restore_count is not None
+                and count != self._restore_count
+            ):
+                self._restored_channels.clear()
+            self._restore_count = count
         # Just after STOP even a stopped status can show a previous run's
         # count, or still lack the last constituent of an interrupted Average.
         if (
-            count is None
-            or not self.stopped_single(ctx.unit.generation)
+            not self.stopped_single(ctx.unit.generation)
             or ctx.clock() < self._count_settled_at
         ):
             return
@@ -1694,10 +1714,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             self._stopped_count = 0
         elif self._stopped_count is not None:
             if count != self._stopped_count:
-                self.completed_acquisition()
+                self._forget_stop()
         elif target is not None:
             if count >= target:
-                self.completed_acquisition()
+                self._forget_stop()
             else:
                 self._stopped_count = count
 
@@ -2267,8 +2287,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         except BaseException as e:
             if ctx.wrote:
+                self._remember_restored_channels(before, None)
                 e.add_note(undo)
             raise
+        self._remember_restored_channels(before, after)
         result = SetupRestoreOut(
             restored=SetupInfo.of(record),
             replaced=SetupInfo.of(replaced),
@@ -2279,6 +2301,30 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         )
         result._generation = after._generation
         return result
+
+    def _remember_restored_channels(
+        self, before: ScopeStatus, after: ScopeStatus | None
+    ) -> None:
+        """A newly selected channel can return a waveform from an older
+        record (bench, 2026-12-13). Another restore needn't replace it."""
+        for ch, channel in before.channels.items():
+            enabled = None if after is None else after.channels[ch].enabled
+            if channel.enabled is not True and enabled is not False:
+                self._restored_channels[ch] = (
+                    channel.enabled is False and enabled is True
+                )
+        self._restore_count = None if after is None else after.acquisition.numacq
+
+    def check_restored_channel(self, ch: str) -> None:
+        if ch in self._restored_channels:
+            action = (
+                "turned on" if self._restored_channels[ch] else "may have turned on"
+            )
+            raise ToolError(
+                f"a setup restore {action} {ch} and no later acquisition has been observed",
+                unit=self.unit.name,
+                next_step="take a new capture",
+            )
 
 
 def _record_note(

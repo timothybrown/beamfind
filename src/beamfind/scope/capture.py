@@ -1196,6 +1196,7 @@ def capture_on_screen(
             raise ToolError(f"couldn't read whether {ch} is on", unit=unit)
         if not channel.enabled:
             raise ToolError(f"{ch} is off, so its record can't be read", unit=unit)
+        driver.check_restored_channel(ch)
         channels[ch] = asdict(channel)
     settings = {
         "trigger": asdict(driver.trigger_get(ctx)),

@@ -724,3 +724,73 @@ async def test_timeout_ends_io_without_publication(bench, query):
         assert [
             e.detail["text"] for e in r.events("command") if e.detail["connection"] == 0
         ][-1] == command
+
+
+async def test_restore_reenabled_channel_refused_before_transfer(bench):
+    async with bench() as r:
+        r.sim.turn("SELect:CH1", "ON")
+        old = panel_single(r)
+        snap = await tool(r, "scope_setup_snapshot")
+        r.sim.turn("SELect:CH1", "OFF")
+        latest = panel_single(r)
+        await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+        assert r.sim.numacq == 1 and "CH1" not in latest.channels
+        assert r.sim._source_record("CH1") is old
+        await screen(
+            r,
+            "CH4",
+            "CH1",
+            refusal="a setup restore turned on CH1 and no later acquisition has been observed",
+        )
+        read_only(r)
+
+
+@pytest.mark.parametrize("completion", ["panel", "capture"])
+async def test_restored_channel_waits_for_observed_acquisition(bench, completion):
+    async with bench() as r:
+        r.sim.turn("SELect:CH1", "ON")
+        panel_single(r)
+        snap = await tool(r, "scope_setup_snapshot")
+        r.sim.turn("SELect:CH1", "OFF")
+        latest = panel_single(r)
+        for _ in range(2):
+            await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+            assert r.sim.numacq == 1 and r.sim._source_record("CH4") is latest
+            await screen(r, "CH1", refusal="a setup restore turned on CH1")
+            assert WAVE not in r.sent
+            assert (await screen(r, "CH4"))["warnings"] == []
+
+        r.sim.turn("CH4:SCALE", "2")
+        r.clock.sleep(2)
+        assert r.sim.numacq == 0
+        await screen(r, "CH1", refusal="a setup restore turned on CH1")
+        if completion == "panel":
+            panel_single(r)
+            assert r.sim.numacq == 1
+        else:
+            await r.call()
+        assert r.sim.record.complete and "CH1" in r.sim.record.channels
+        await screen(r, "CH1", "CH4")
+
+
+@pytest.mark.parametrize("unread", ["before", "after", "count"])
+async def test_unread_restore_evidence_cannot_clear_channel_refusal(bench, unread):
+    async with bench() as r:
+        r.sim.turn("SELect:CH1", "ON")
+        panel_single(r)
+        snap = await tool(r, "scope_setup_snapshot")
+        r.sim.turn("SELect:CH1", "OFF")
+        panel_single(r)
+        r.reply(
+            COUNT if unread == "count" else "SELect:CH1?",
+            b"?",
+            when=lambda: (
+                any(s.startswith("*RST;") for s in r.sent) == (unread != "before")
+            ),
+        )
+        await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+        r.tap.rewrite = None
+        assert r.sim.numacq == 1 and "CH1" not in r.sim.record.channels
+        reason = "turned on" if unread == "count" else "may have turned on"
+        await screen(r, "CH1", refusal=f"a setup restore {reason} CH1")
+        read_only(r)
