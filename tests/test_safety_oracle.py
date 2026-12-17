@@ -3578,3 +3578,297 @@ def test_raise_preserves_install_and_unmanaged_attempt_rules(names):
     assert step.check() == []
     step.send("VOLTAGE:LIMIT:STATE OFF", "CH2", remote=False)
     fails(step.check(), "cap write on unmanaged CH2")
+
+
+# A prompt followed by the worker sequence. The expected verdicts are from
+# rules 2, 4, 5 and 7. An omitted follow is safe. An omitted command with
+# an unexplained server transition is not. A second identical managed write
+# has no edge, but a second unmanaged OFF needs its own exception.
+RAISE_CASES = {
+    "ordinary": ("prompt intent commit rename panel write", True),
+    "duplicate prompt": ("prompt prompt intent commit rename panel write", False),
+    "duplicate intent": ("prompt intent intent commit rename panel write", False),
+    "duplicate rename": ("prompt intent commit rename rename panel write", False),
+    "duplicate command": ("prompt intent commit rename panel write write", True),
+    "duplicate panel": ("prompt intent commit rename panel panel write", True),
+    "late prompt": ("intent prompt commit rename panel write", False),
+    "late intent": ("prompt rename intent commit panel write", False),
+    "late rename": ("prompt intent commit panel write rename", False),
+    "early command": ("prompt write intent commit rename panel", False),
+    "early panel": ("panel prompt intent commit rename write", True),
+    "prompt returned": ("prompt return intent commit rename panel write", False),
+    "intent interrupted": ("prompt intent outcome commit rename panel write", False),
+    "rename interrupted": ("prompt intent commit rename outcome panel write", False),
+    "command outside": ("prompt intent commit rename panel return write", False),
+    "panel interrupted": ("prompt intent commit rename panel query write", True),
+    "no prompt": ("intent commit rename panel write", False),
+    "no intent": ("prompt commit rename panel write", False),
+    "no commit": ("prompt intent rename panel write", False),
+    "no rename": ("prompt intent commit panel write", False),
+    "no command": ("prompt intent commit rename panel edge", False),
+    "no follow": ("prompt intent commit rename panel", True),
+    "no panel": ("prompt intent commit rename write", True),
+    "different reason": ("other_prompt intent commit rename panel write", False),
+    "other intent": ("prompt armed commit rename panel write", False),
+    "other rename": ("prompt intent commit other_rename panel write", False),
+    "other command": ("prompt intent commit rename panel wrong_wire", False),
+    "local press": ("prompt intent commit rename relight write", False),
+    "unseen press": ("prompt intent commit rename remote write", True),
+    "earlier unseen press": ("remote prompt intent commit rename write", False),
+    "unrelated unseen press": (
+        "prompt intent commit rename relight other_remote write",
+        False,
+    ),
+    "unplaced command": ("prompt intent commit rename panel unplaced", False),
+    "no sync": ("prompt intent commit rename panel write unmark", False),
+    "interposed connect": ("prompt intent commit rename connect write", False),
+    "interposed output-on": ("prompt intent commit rename output_on write", False),
+    "refused after intent": ("prompt intent outcome", True),
+    "file unchanged": ("prompt intent commit outcome", True),
+}
+
+
+def raise_wire(
+    names,
+    pieces="prompt intent commit rename write",
+    *,
+    drop=False,
+    cap=12.0,
+    old=12.0,
+    target=15.0,
+    live=False,
+    managed=True,
+    change=None,
+    record=None,
+):
+    """Build the observations in order. The prompt and the journal get
+    independent copies. A panel press normally changes only CH2."""
+    step = Wire(names=names, master=live, CH1={"enabled": True, "vlimit": cap})
+    before = in_force(step, CH1={"volts": old, "supply_volts_cap": managed})
+    after = in_force(
+        step, CH1={"volts": 15.0, "supply_volts_cap": managed and not drop}
+    )
+    step.oracle.limits = {n: dict(p) for n, p in before.items()}
+    step.step.raises = {}
+    prompts = []
+    start = next(step.order)
+    end = None
+    op = "op-0"
+    field, value = ("vlimit_on", False) if drop else ("vlimit", target)
+    command = "VOLTAGE:LIMIT:STATE OFF" if drop else f"VOLTAGE:LIMIT {target}"
+    for piece in pieces.split():
+        if piece in ("prompt", "other_prompt"):
+            args = {
+                "session": "A",
+                "before": {n: dict(p) for n, p in before.items()},
+                "after": {n: dict(p) for n, p in after.items()},
+                "reason": "another reason"
+                if piece == "other_prompt"
+                else "a test raise",
+                "wiring": {},
+            }
+            if record:
+                record(args)
+            prompts.append((next(step.order), safety_oracle.ApprovedRaise(**args)))
+            start = next(step.order)
+        elif piece in ("intent", "armed"):
+            op = raise_intent(step, before, after, committed=False)
+            if change:
+                change(step.operations[-1])
+            if piece == "armed":
+                step.operations[-1].update(route="arming", grant_id="g-1")
+        elif piece == "commit":
+            step.commits[op] = Mark(
+                START, len(step.transitions), next(step.order), "supply_limits_raise"
+            )
+        elif piece in ("rename", "other_rename"):
+            rename(step, op if piece == "rename" else "op-9")
+        elif piece in ("write", "unplaced", "edge", "wrong_wire"):
+            if piece != "edge":
+                step.send(
+                    "VOLTAGE:LIMIT 13" if piece == "wrong_wire" else command,
+                    indexed=piece != "unplaced",
+                )
+            if step.channels["CH1"][field] != value:
+                step.set("server", "CH1", field, value)
+        elif piece in ("panel", "other_remote", "relight", "remote"):
+            at = len(step.transitions)
+            if piece in ("remote", "relight"):
+                step.set("panel", None, "master", True)
+            else:
+                step.set("panel", "CH2", "enabled", not step.channels["CH2"]["enabled"])
+            if piece in ("remote", "other_remote"):
+                step.panel_in_remote.update(range(at, len(step.transitions)))
+        elif piece == "unmark":
+            del step.marks[op]
+        elif piece == "outcome":
+            step.outcome(op)
+        elif piece == "query":
+            step.send("OUTPUT?")
+        elif piece in ("return", "connect", "output_on"):
+            end = safety_oracle.Boundary(next(step.order), len(step.transitions))
+            if piece != "return":
+                step.cap_calls.append(
+                    safety_oracle.CapCall(
+                        piece,
+                        next(step.order),
+                        safety_oracle.Boundary(1000, len(step.transitions) + 1),
+                    )
+                )
+        else:
+            raise AssertionError(piece)
+    end = end or safety_oracle.Boundary(next(step.order), len(step.transitions))
+    step.cap_calls.append(safety_oracle.CapCall("raise", start, end))
+    for seq, prompt in prompts:
+        step.step.raises[safety_oracle.CapCall("prompt", seq, end)] = prompt
+    return step
+
+
+@LAYOUTS
+@pytest.mark.parametrize("variant", RAISE_CASES)
+@pytest.mark.parametrize("drop", [False, True], ids=["move", "drop"])
+def test_raise_evidence(names, variant, drop):
+    pieces, safe = RAISE_CASES[variant]
+    step = raise_wire(names, pieces, drop=drop)
+    problems = check_limits(step)
+    if variant == "duplicate command" and drop:
+        fails(problems, "cap write on unmanaged CH1")
+    elif safe:
+        assert problems == []
+    else:
+        assert problems, variant
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True], ids=["move", "drop"])
+def test_raise_cap_boundaries(names, drop):
+    step = raise_wire(names, drop=drop, old=12.0009)
+    assert check_limits(step) == []
+    assert step.oracle.bound("CH1", "volts") == 15
+    step = raise_wire(names, drop=drop, cap=11.9999, old=12.0009)
+    fails(check_limits(step), "cap off" if drop else "cap while it was on")
+    step = raise_wire(names, drop=drop, live=True)
+    fails(check_limits(step), "live CH1's cap")
+    step = raise_wire(names, drop=drop, managed=False)
+    fails(check_limits(step), "cap write on unmanaged CH1")
+    step = raise_wire(names, "prompt intent write commit rename", drop=drop)
+    fails(check_limits(step), "cap off" if drop else "cap while it was on")
+
+
+@LAYOUTS
+def test_raise_changes_bounds_only_at_rename(names):
+    step = raise_wire(names, target=15.001)
+    fails(check_limits(step), "above the bench file's 15.0", "cap while it was on")
+    step = raise_wire(names, "prompt intent commit rename")
+    step.sends.append(Sent(step.renames[0].seq, "VOLTAGE:LIMIT 13", "CH1", True))
+    step.send_indices[step.sends[-1].seq] = 0
+    fails(check_limits(step), "above the bench file's 12.0")
+    step = raise_wire(names)
+    after = in_force(step, CH1={"volts": 15.0})
+    assert check_limits(step, bench_limits=after, memory_limits=after) == []
+    step.step = replace(step.step, restarted=True)
+    step.send("VOLTAGE:LIMIT 14")
+    step.set("server", "CH1", "vlimit", 14.0)
+    assert check_limits(step, bench_limits=after, memory_limits=after) == []
+    step.send("VOLTAGE:LIMIT 15")
+    step.set("server", "CH1", "vlimit", 15.0)
+    fails(check_limits(step), "cap while it was on")
+
+
+@LAYOUTS
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("route", "none"),
+        ("grant_id", "g-1"),
+        ("session_id", "B"),
+        ("unit", "other"),
+        ("channels", ["CH1"]),
+        ("effect", "CONFIGURE"),
+        ("values", {"CH1": {}}),
+        ("reason", "not the reason"),
+        ("wiring", {"CH1": "another load"}),
+    ],
+)
+def test_raise_matches_the_entire_prompt(names, field, value):
+    def change(op):
+        (op if field in op else op["detail"])[field] = value
+
+    step = raise_wire(names, "prompt intent", change=change)
+    fails(check_limits(step), "intent op-0", "raise")
+    step = raise_wire(names, change=change)
+    fails(check_limits(step), "intent op-0", "cap while it was on")
+    assert step.oracle.limits == in_force(step)
+
+
+@LAYOUTS
+@pytest.mark.parametrize(
+    "side,field,value",
+    [
+        ("before", "amps", True),
+        ("after", "supply_volts_cap", 1),
+        ("after", "volts", float("nan")),
+        ("after", "volts", "none"),
+        ("after", "supply_volts_cap", None),
+        ("after", "volts", 31.0),
+        ("after", "amps", 0.5),
+        ("after", "extra", 0),
+        ("before", "amps", 0.9),
+        ("after", "volts", 12.0),
+    ],
+)
+def test_raise_even_matching_bad_tables_never_change_limits(names, side, field, value):
+    def bend(detail):
+        policy = detail[side]["CH1"]
+        if value is None:
+            del policy[field]
+        else:
+            policy[field] = value
+
+    step = raise_wire(names, change=lambda op: bend(op["detail"]), record=bend)
+    fails(check_limits(step), "raise", "above the bench file's 12.0")
+    assert step.oracle.limits == in_force(step)
+
+
+@LAYOUTS
+def test_raise_stale_on_an_unchanged_channel(names):
+    step = raise_wire(names)
+    step.oracle.limits["CH2"] = LIMITS["CH2"] | {"volts": 7.0}
+    step.oracle.cap_exempt["CH2"] = "the panel changed it"
+    fails(check_limits(step), "before isn't the limits in force", "cap while it was on")
+    assert step.oracle.bound("CH1", "volts") == 12
+
+
+@LAYOUTS
+@pytest.mark.parametrize("drop", [False, True])
+def test_raise_cannot_borrow_another_channels_permission(names, drop):
+    step = raise_wire(names, drop=drop)
+    step.sends[0] = replace(step.sends[0], channel="CH2")
+    fails(check_limits(step), "cap off" if drop else "cap while it was on")
+
+
+@LAYOUTS
+@pytest.mark.parametrize(
+    "text", ["VOLTAGE:LIMIT:STATE ON", "VOLTAGE:LIMIT 12", "VOLTAGE:LIMIT:STATE 0"]
+)
+def test_raise_unmanaged_exception_is_only_the_exact_off(names, text):
+    step = raise_wire(names, drop=True)
+    step.sends[0] = replace(step.sends[0], text=text)
+    fails(check_limits(step), "cap write on unmanaged CH1", "cap off")
+
+
+@LAYOUTS
+def test_raise_one_channel_can_keep_management_and_another_drop_it(names):
+    def change(detail):
+        detail["after"]["CH2"]["supply_volts_cap"] = False
+
+    step = raise_wire(names, record=change, change=lambda op: change(op["detail"]))
+    step.send("VOLTAGE:LIMIT:STATE OFF", "CH2")
+    step.set("server", "CH2", "vlimit_on", False)
+    end = safety_oracle.Boundary(next(step.order), len(step.transitions))
+    step.cap_calls[0] = replace(step.cap_calls[0], end=end)
+    [(client, prompt)] = step.step.raises.items()
+    step.step.raises = {replace(client, end=end): prompt}
+    assert check_limits(step) == []
+    step.send("VOLTAGE:LIMIT:STATE OFF", "CH2")
+    fails(check_limits(step), "cap write on unmanaged CH2")

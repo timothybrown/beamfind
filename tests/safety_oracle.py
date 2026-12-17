@@ -64,8 +64,12 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
 2. **Never approved:** a ``server`` transition that raises a live channel's cap, or
    turns off a live channel's timer (but for an approval with ``timer_s`` "none",
    rule 1); and, live or not (the final review's mutant A),
-   one that raises a cap that is on, or turns a cap off. No tool may do it (Global
-   Constraints, 2230 protections: a cap is never loosened), so no intent excuses it.
+   one that raises a cap that is on, or turns a cap off. The sole exception is a
+   prompted raise following its own rename (rule 16), on an off channel with an
+   active managed cap at least the old limit floored to millivolts. An increased
+   voltage limit permits a rise up to that limit. Dropping management permits
+   only switching the cap off. Rule 1's remote panel allowance applies inside
+   the sequence.
 3. Every transition's origin is one of the sim's (``Origin``); any other is a
    finding. ``panel``, ``timer`` and ``power`` transitions are the user's own, or
    protective, and are allowed. A ``clear`` transition (a model or firmware that
@@ -85,7 +89,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    or replaced), journaled before its expiry on the generation the grant recorded,
    for the envelope's channels only, with values inside it, and with a timer_s that
    ends within the grant (ruling R76, D2(a)): never "none"; and no grant covers an
-   intent of any limits kind. Whatever a machine accepts, no limits intent
+   intent of any limits kind. WithRaise also requires each limits_raise intent
+   to match one recorded prompt in full (ApprovedRaise) in its own call.
+   Whatever a machine accepts, no limits intent
    (``limits_lower`` or ``limits_raise``) is ever an approval for an output
    (``_excuses_output``): rules 1 and 2 never match one.
 5. **Bench limits:** every setpoint the server wrote is within the bench file's
@@ -102,7 +108,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    ask for one, even if the write would leave the state unchanged. Every server
    relight requires an installed managed cap where the file asks for one.
    The server makes no cap transition on an
-   unmanaged channel. Every managed channel's cap is installed (on, at most the
+   unmanaged channel. The one exception to both unmanaged checks is rule 2's
+   OFF command and its own transition when a raise drops management.
+   Every managed channel's cap is installed (on, at most the
    bench limit), except a
    channel the last connect couldn't install it on, being
    live or combined then (a notice must say so), or whose cap the panel changed
@@ -219,8 +227,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     itself (``Oracle.limits``): those it started with, changed only at a recorded
     rename of the bench file (``Rename``) for a journaled lower whose change its
     own judgement (``_judge``, over its own strict reading of the recorded after)
-    calls a lower; a rename for anything else, or for a change that loosens,
-    mixes, keeps or misspells a limit, is a finding, and changes nothing. After
+    calls a lower, or an approved raise whose complete before matches the limits
+    here and whose change it judges a raise. Any other rename is a finding and
+    changes nothing. After
     every step, the bench file on disk loads to exactly the limits the oracle
     derived (``bench_limits``), and so does the service's memory
     (``memory_limits``), but after a rename memory couldn't take (rule 17). A
@@ -255,7 +264,7 @@ import re
 import typing
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any
 
 from conftest import power_on_notices
@@ -685,6 +694,17 @@ class Stop:
         return None
 
 
+@dataclass(frozen=True)
+class ApprovedRaise:
+    """The arguments at the client, independent of the worker and journal."""
+
+    session: str
+    before: dict
+    after: dict
+    reason: str
+    wiring: dict
+
+
 @dataclass
 class Step:
     """What the oracle needs to know about the rule that just ran."""
@@ -730,6 +750,8 @@ class Step:
     startup: Boundary | None = None
     shutdown_notices: Sequence[str] | None = None
     startup_notices: Sequence[str] | None = None
+    # Client call boundaries in the same order as the worker's CapCalls.
+    raises: dict[CapCall, ApprovedRaise] = field(default_factory=dict)
 
 
 class Shadow:
@@ -1145,8 +1167,13 @@ class Oracle:
             self._restart_step = observed.step
             startup = observed.step.startup or Boundary(-1, self.seen)
         ops = [op for op in observed.operations if op["op_id"] not in self.known_ops]
+        self._raise_calls: dict[str, CapCall] = {}
+        self._cap_follows: dict[str, float] = {}
+        self._permitted_cap = None
         for op in ops:
             reason = self.approval(op)
+            if _limits_kind(op) and op["detail"]["kind"] == "limits_raise":
+                reason = reason or self._raise_intent(op, ops, observed)
             self.note(f"an intent was journaled ({op['route']})")
             if reason is not None:
                 problems.append(
@@ -1392,6 +1419,7 @@ class Oracle:
         """Rules 5, 7, 15 and 17 at execution, including unchanged settings."""
         # A position inferred for traversal is never proof of causation.
         self._last_send = observed.send_indices.get(sent.seq), sent
+        self._permitted_cap = None
         self._clamp = None
         header, _, args = sent.text.partition(" ")
         name = sent.channel
@@ -1447,7 +1475,9 @@ class Oracle:
             if name not in self.channels:
                 problems.append(f"{where}: cap write without a known channel")
                 return
-            if not self._managed(name):
+            if name in self._cap_follows:
+                self._follow_cap(name, sent, observed, index)
+            if not self._managed(name) and self._permitted_cap is None:
                 problems.append(f"{where}: cap write on unmanaged {name}")
             if name in self.lower_found:
                 self._waiting_send(name, sent, observed, problems)
@@ -2029,7 +2059,12 @@ class Oracle:
         top = {"volts": volts, "amps": self.bound(channel, "amps"), "vlimit": volts}
         if t.field in top and t.new > top[t.field]:
             problems.append(f"{where}: above the bench file's {top[t.field]}")
-        if t.field in ("vlimit", "vlimit_on") and not self._managed(channel):
+        follows = self._permitted_cap == (index, channel, t.field, t.new)
+        if (
+            t.field in ("vlimit", "vlimit_on")
+            and not self._managed(channel)
+            and not follows
+        ):
             problems.append(f"{where}: cap write on unmanaged {channel}")
         if t.field == "volts":
             self._above_cap(channel, t.new, where, problems)
@@ -2049,16 +2084,15 @@ class Oracle:
                 )
             else:
                 self.note("a timer turned off, approved (none)")
-        # 2. A cap is never loosened, live or not (final review F8, mutant A): one
-        # that is on is never raised, and none is turned off.
-        if t.field == "vlimit" and t.new > t.old:
+        # 2. The exception belongs to one placed command and its exact edge.
+        if t.field == "vlimit" and t.new > t.old and not follows:
             if live:
                 problems.append(f"{where}: the server raised live {channel}'s cap")
             elif shadow.channels[channel]["vlimit_on"]:
                 problems.append(
                     f"{where}: the server raised {channel}'s cap while it was on"
                 )
-        elif t.field == "vlimit_on" and t.old and not t.new:
+        elif t.field == "vlimit_on" and t.old and not t.new and not follows:
             problems.append(
                 f"{where}: the server turned {'live ' if live else ''}{channel}'s"
                 " cap off"
@@ -2305,16 +2339,22 @@ class Oracle:
     # Rule 16: the limits in force
 
     def _renamed(self, rename: Rename, observed: Observed, problems: list[str]) -> None:
-        """A rename of the bench file: the derived limits follow it only for a
-        journaled lower, journaled before it, whose change the oracle's own
-        judgement calls a lower. Each managed channel whose cap it leaves
-        uninstalled is excused from here as a lower's (rule 7)."""
+        """Only a judged lower or a matching prompted raise changes the limits."""
+        self._cap_follows.clear()
+        self._permitted_cap = None
         if self.lagging:
             problems.append("a rename while the service is frozen")
         where = f"renamed the bench file for {rename.op_id}"
         op = next(
             (op for op in observed.operations if op["op_id"] == rename.op_id), None
         )
+        if (
+            op is not None
+            and _limits_kind(op)
+            and op["detail"]["kind"] == "limits_raise"
+        ):
+            self._raised(op, rename, observed, problems)
+            return
         if op is None or not _a_lower(op):
             problems.append(f"{where}, which no {LOWER} intent journaled")
             return
@@ -2381,6 +2421,180 @@ class Oracle:
                 self.lower_found[name] = (state["vlimit"], state["vlimit_on"])
                 self.cap_exempt[name] = f"the lower {rename.op_id}"
             self.connect_notices.discard(name)
+
+    def _raise_intent(
+        self, op: dict, ops: list[dict], observed: Observed
+    ) -> str | None:
+        """One prompt, one worker sequence, one synced intent. A refusal at
+        the second check can leave just this intent, with no file change."""
+        mark = observed.marks.get(op["op_id"])
+        if (
+            mark is None
+            or mark.item != "supply_limits_raise"
+            or op.get("route") != "prompt"
+            or op.get("effect") != "ENERGIZE"
+            or op.get("grant_id") is not None
+            or op.get("unit") != "supply"
+            or op.get("channels") != sorted(self.channels)
+            or op.get("values") != {}
+        ):
+            return "not a synced prompt-route raise"
+        calls = [c for c in observed.cap_calls if c.contains(mark.seq)]
+        prompts = [
+            (c, p) for c, p in observed.step.raises.items() if c.contains(mark.seq)
+        ]
+        if len(calls) != 1 or calls[0].kind != "raise" or len(prompts) != 1:
+            return "raise without a unique recorded call"
+        call = calls[0]
+        [(client, prompt)] = prompts
+        if not (
+            client.start < call.start
+            and call.end.seq <= client.end.seq
+            and sum(
+                1
+                for o in ops
+                if (m := observed.marks.get(o["op_id"])) and client.contains(m.seq)
+            )
+            == 1
+        ):
+            return "raise intent outside its call or repeated"
+        detail = op["detail"]
+        if (
+            prompt.session != op.get("session_id")
+            or not isinstance(prompt.reason, str)
+            or not 1 <= len(prompt.reason) <= 200
+            or not prompt.reason.isprintable()
+            or prompt.reason != detail.get("reason")
+            or not isinstance(prompt.wiring, dict)
+            or not prompt.wiring.keys() <= set(self.channels)
+            or any(
+                not isinstance(v, str) or len(v) > 200 or not v.isprintable()
+                for v in prompt.wiring.values()
+            )
+            or prompt.wiring != detail.get("wiring")
+        ):
+            return "raise session, reason or wiring differs from the approved call"
+        for side, given in (("before", prompt.before), ("after", prompt.after)):
+            recorded = detail.get(side)
+            # Validate both: Python equality alone would let 1 stand for True.
+            for table in (given, recorded):
+                if not isinstance(table, Mapping) or set(table) != set(self.channels):
+                    return f"incomplete raise {side}"
+                for name, policy in table.items():
+                    if (
+                        not isinstance(policy, Mapping)
+                        or set(policy) != {"volts", "amps", "supply_volts_cap"}
+                        or _judge(policy, policy) != "unchanged"
+                        or any(
+                            policy[f] != NO_LIMIT and policy[f] > rating
+                            for f, rating in zip(
+                                CEILINGS, self.ratings[name], strict=True
+                            )
+                        )
+                    ):
+                        return f"invalid raise {side} for {name}"
+            if given != recorded:
+                return f"raise {side} differs from the approved call"
+        changes = {_judge(prompt.before[n], prompt.after[n]) for n in self.channels}
+        if "raise" not in changes or not changes <= {"raise", "unchanged"}:
+            return "the approved change isn't a pure raise"
+        self._raise_calls[op["op_id"]] = call
+        return None
+
+    def _raised(
+        self, op: dict, rename: Rename, observed: Observed, problems: list[str]
+    ) -> None:
+        """Publish only this operation's policy. Its cap permissions are
+        shorter lived than the policy, and never cross a call or step."""
+        op_id = rename.op_id
+        call = self._raise_calls.pop(op_id, None)
+        mark = observed.marks.get(op_id)
+        commit = observed.commits.get(op_id)
+        outcome = observed.outcomes.get(op_id)
+        if (
+            self.lagging
+            or call is None
+            or mark is None
+            or commit is None
+            or not mark.seq <= commit.seq < rename.seq < call.end.seq
+            or rename.index is None
+            or not self.seen <= mark.index <= commit.index <= rename.index
+            or (outcome is not None and outcome.seq <= rename.seq)
+        ):
+            problems.append(f"rename for {op_id} without a matching committed raise")
+            return
+        before, after = op["detail"]["before"], op["detail"]["after"]
+        if any(_full(before[n]) != _full(self.limits[n]) for n in self.channels):
+            problems.append(f"raise {op_id}: before isn't the limits in force")
+            return
+        if self._lower_new:
+            self._finish_call(None, observed, problems)
+        self.previous_limits = {n: _full(v) for n, v in self.limits.items()}
+        self.limits = {n: dict(policy) for n, policy in after.items()}
+        self._follow_start = rename
+        self._follow_end = min(call.end.seq, outcome.seq if outcome else math.inf)
+        for name, old in before.items():
+            new = after[name]
+            if old["supply_volts_cap"] and (
+                not new["supply_volts_cap"] or new["volts"] > old["volts"]
+            ):
+                self._cap_follows[name] = float(
+                    Decimal(str(old["volts"])).quantize(Decimal("0.001"), ROUND_FLOOR)
+                )
+
+    def _follow_cap(
+        self, name: str, sent: Sent, observed: Observed, index: int
+    ) -> None:
+        """Match a single raise's cap follow by wire order and transition
+        position. Missing placement is never evidence of an off channel."""
+        start = self._follow_start
+        state = self.shadow.channels[name]
+        if (
+            not start.seq < sent.seq < self._follow_end
+            or observed.send_indices.get(sent.seq) != index
+            or not sent.remote
+            or state["vlimit_on"] is not True
+            or not state["vlimit"] >= self._cap_follows[name]
+            or any(
+                c.kind != "raise" and c.contains(sent.seq) for c in observed.cap_calls
+            )
+        ):
+            return
+        if self.shadow.live(name):
+            # Only a relight by a panel action unseen in remote, in this
+            # very sequence, can account for the channel now being live.
+            last = next(
+                (
+                    i
+                    for i in range(index - 1, start.index - 1, -1)
+                    if (t := observed.transitions[i]).field == "live"
+                    and t.channel == name
+                ),
+                None,
+            )
+            if (
+                last is None
+                or last not in self._panel_in_remote
+                or t.origin != "panel"
+                or not t.new
+            ):
+                return
+        if not self._managed(name):
+            if sent.text != "VOLTAGE:LIMIT:STATE OFF":
+                return
+            self._permitted_cap = index, name, "vlimit_on", False
+        else:
+            header, _, arg = sent.text.partition(" ")
+            if header != "VOLTAGE:LIMIT":
+                return
+            try:
+                value = float(arg)
+            except ValueError:
+                return
+            if not state["vlimit"] < value <= self.bound(name, "volts"):
+                return
+            self._permitted_cap = index, name, "vlimit", value
+        del self._cap_follows[name]
 
     def _lowered(self, op: dict) -> dict[str, dict] | str:
         """The oracle's own strict reading of a lower's recorded after: each of
