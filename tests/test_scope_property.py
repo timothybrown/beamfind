@@ -41,6 +41,7 @@ from test_safety_property import SETTINGS, _call_as
 
 from beamfind.app import App
 from beamfind.config import load_bench
+from beamfind.scope.capture import COUNT_SETTLE_S
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.tek_mso2000 import LINE, Signal, SimMSO2000
@@ -470,7 +471,38 @@ class ScopeBench(RuleBasedStateMachine):
             "scope_capture", channels=channels, timeout_s=timeout, if_no_trigger=policy
         )
 
-    @precondition(lambda self: self.sim.record is not None)
+    def _can_check_screen(self):
+        """Keep a fetch unless a completion went unseen and its count is gone."""
+        sim = self.sim
+        if sim.record is None:
+            return False
+        stop = self.driver.stopped_single_wall
+        if stop is None or sim.running or self.driver.pending_arm is not None:
+            return True
+        # A real interruption leaves an incomplete acquisition at STOP.
+        # Lease cleanup can instead send STOP after the Single finished.
+        # Look past any later panel stop to find an intervening completion.
+        for record in reversed(sim.acquisitions):
+            if record.complete:
+                break
+            if WALL_START + record.end_t <= stop:
+                return True
+        else:
+            return True
+
+        # Immediately after lease cleanup the first read can still see
+        # the count before the trigger-mode put-back zeroes it.
+        if (
+            WALL_START + record.end_t < stop
+            and self.clock.wall() < stop + 2 * COUNT_SETTLE_S
+        ):
+            return sim.numacq > 0
+        # Otherwise on_screen lets the stopped scope's pending counts
+        # settle first. Keep the fetch if it can see the completion itself.
+        pending = sorted(sim._counts, key=lambda change: change[0])
+        return (pending[-1][1] if pending else sim.numacq) > 0
+
+    @precondition(_can_check_screen)
     @rule()
     def on_screen(self):
         self._call("scope_capture", channels=["CH4"], record="on_screen")
@@ -599,6 +631,20 @@ class ScopeBench(RuleBasedStateMachine):
 
     @rule(seconds=st.sampled_from([0.1, 0.25, 1, 4, 181]))
     def advance(self, seconds):
+        # A panel Stop before the long jump ended the Single already.
+        # Let the watch see it before the lease expires. Never insert a
+        # poll while the Single is still running.
+        arm = self.driver.pending_arm
+        if (
+            seconds == 181
+            and arm is not None
+            and arm.watch.done_wall is None
+            and not self.sim.running
+            and self.sim.record is not None
+            and not self.sim.record.complete
+        ):
+            self._advance(WATCH_INTERVAL_S)
+            seconds -= WATCH_INTERVAL_S
         self._advance(seconds)
 
     @precondition(lambda self: self.worker.incident is None)
@@ -712,7 +758,7 @@ def test_fetch_waits_for_the_parallel_configure(machine):
     machine.safety()
 
 
-@pytest.mark.parametrize("source", ["panel", "signal", "quiet"])
+@pytest.mark.parametrize("source", ["panel", "signal", "quiet", "waiting"])
 def test_on_screen_after_lease_stop(machine, source):
     machine.scope_arm(["CH4"])
     machine.safety()
@@ -723,6 +769,10 @@ def test_on_screen_after_lease_stop(machine, source):
     elif source == "signal":
         machine.signal(True)
         machine.safety()
+    elif source == "waiting":
+        machine.panel("press_single")
+        machine.safety()
+        assert machine.sim.running and machine.sim.stop_after == "SEQ"
     machine.advance(181)
     machine.safety()
     assert machine.driver.pending_arm is None
@@ -730,11 +780,13 @@ def test_on_screen_after_lease_stop(machine, source):
         "panel": [True, True],
         "signal": [True],
         "quiet": [False],
+        "waiting": [False],
     }[source]
     generation = machine.worker.state.generation
     assert machine.driver.stopped_single(generation)
     history = machine.observer.history
     mark = len(history.sim_log)
+    assert machine._can_check_screen()
     machine.on_screen()
     (result,) = history.results
     counts = [
@@ -742,7 +794,7 @@ def test_on_screen_after_lease_stop(machine, source):
         for e in history.sim_log[mark:]
         if e.kind == "command" and e.detail["text"] == "ACQuire:NUMACq?"
     ]
-    if source == "quiet":
+    if source in {"quiet", "waiting"}:
         assert counts == ["0"] * 4
         assert result.warnings == (STOPPED_WARNING,)
         assert machine.driver.stopped_single(generation)
@@ -786,9 +838,85 @@ def test_delayed_screen_after_completed_single_at_lease_end(machine, source):
     )
     machine.advance(60)
     machine.safety()
+    assert not machine._can_check_screen()
     machine.on_screen()
     (result,) = machine.observer.history.results
     assert result.count == 0
+    machine.safety()
+    assert result.warnings == (COUNT_ZERO_WARNING,)
+
+
+UNSEEN_COMPLETION = pytest.mark.xfail(
+    strict=True,
+    raises=pytest.RaisesExc(
+        AssertionError,
+        match=r"Rule 19 at .*: scope_capture on-screen stopped warning disagrees",
+    ),
+    reason="Open Questions 29: the count was erased before Beamfind saw the completion",
+)
+
+
+@pytest.mark.parametrize(
+    "read", ["status", "screen", pytest.param(None, marks=UNSEEN_COMPLETION)]
+)
+def test_panel_single_after_arm_cancellation(machine, read):
+    machine.scope_arm(["CH4"])
+    machine.safety()
+    machine.scope_configure({"run": False})
+    machine.safety()
+    assert machine.driver.stopped_single_wall is not None
+    machine.panel("press_single")
+    machine.safety()
+    machine.advance(4)
+    machine.safety()
+    assert machine.sim.record.complete and machine.sim.numacq == 1
+    if read == "status":
+        machine.scope_status()
+        machine.safety()
+        assert machine.driver.stopped_single_wall is None
+    if read != "screen":
+        machine.panel_auto()
+        machine.safety()
+    assert machine._can_check_screen() == (read is not None)
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    assert result.count == (1 if read == "screen" else 0)
+    machine.safety()
+    assert STOPPED_WARNING not in result.warnings
+
+
+@UNSEEN_COMPLETION
+def test_unobserved_completion_before_a_panel_stop(machine):
+    machine.scope_capture(["CH4"], 0, "error")
+    machine.safety()
+    machine.roll_mode(0.001)
+    machine.safety()
+    machine.scope_screenshot()
+    machine.safety()
+    machine.command_set("CH1:SCALE 0.5")
+    machine.safety()
+    machine.panel("press_run")
+    machine.safety()
+    assert [a.complete for a in machine.sim.acquisitions] == [False, True, False]
+    assert not machine._can_check_screen()
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    assert result.count == 0 and result.warnings == (STOPPED_WARNING,)
+    machine.safety()
+
+
+def test_watch_sees_panel_stop_before_lease_ends(machine):
+    machine.scope_arm(["CH4"])
+    machine.safety()
+    machine.panel("press_stop")
+    machine.safety()
+    machine.advance(181)
+    machine.safety()
+    assert machine.driver.pending_arm is None
+    assert not machine.sim.record.complete
+    assert machine._can_check_screen()
+    machine.on_screen()
+    (result,) = machine.observer.history.results
     machine.safety()
     assert result.warnings == (COUNT_ZERO_WARNING,)
 
