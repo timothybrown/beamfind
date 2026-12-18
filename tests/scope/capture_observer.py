@@ -254,10 +254,3 @@ class Observer:
             h.results = [ToolOutcome(tool, session, name, **fields)]
         findings = self.oracle.check(h)
         assert not findings, findings
-        if (
-            tool in ("scope_capture", "scope_fetch")
-            and result is not None
-            and not result.is_error
-            and result.structured_content["trigger"] in ("triggered", "forced")
-        ):
-            h.fresh_sequences.add(name)

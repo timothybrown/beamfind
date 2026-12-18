@@ -240,21 +240,6 @@ class ScopeObserved:
     unit: str = "scope"
     poll_interval_s: float | None = None
     state_lag_s: float = STALE_S
-    # Observers discard per-step results after checking them. Keep the
-    # sequence names of verified fresh captures and fetches for rule 19.
-    fresh_sequences: set[str] = field(default_factory=set)
-
-    def fresh_results(self) -> set[str]:
-        return {
-            result.sequence
-            for result in self.results
-            if result.tool in _CAPTURE_TOOLS
-            and result.label in _FRESH_LABELS
-            and result.capture_id is not None
-            and not result.on_screen
-            and not result.refusal
-            and result.timeout_wall is None
-        }
 
 
 _IMAGE_SETTINGS = {"SAVE:IMAGE:FILEFORMAT", "HARDCOPY:INKSAVER"}
@@ -269,7 +254,6 @@ _TIMEOUT_REFUSAL = re.compile(
     r"\bno trigger in\b|\bdidn['’]t complete in time\b", re.IGNORECASE
 )
 _DEFAULT_NUMAVG = 16  # The simulator's reset setting.
-_COUNT_SETTLE_S = 1.0  # COUNT_SETTLE_S in scope/capture.py, bench 2026-12-13.
 _STOP_AFTER_SINGLE = {"SEQ": True, "SEQUENCE": True, "RUNST": False, "RUNSTOP": False}
 _ON = {"ON", "1", "RUN"}
 _OFF = {"OFF", "0", "STOP"}
@@ -2059,10 +2043,7 @@ class _Transcript:
             (command for command in commands if command.seq in transfer_ids),
             count_reads[-1],
         )
-        warned = STOPPED_WARNING in outcome.warnings
-        if (not warned and self._stopped_single(at)) or (
-            warned and self._completion_read(at)
-        ):
+        if (STOPPED_WARNING in outcome.warnings) != self._stopped_single(at):
             self.fail(
                 19,
                 f"{outcome.tool} on-screen stopped warning disagrees with the acquisition history",
@@ -2083,207 +2064,6 @@ class _Transcript:
             elif event.kind == "acquisition" and event.detail["complete"]:
                 stopped_single = False
         return stopped_single
-
-    def _stop_reply(self, command: _Command) -> str:
-        """A single unambiguous wire reply, or the empty string."""
-        seq = command.seq
-        if (
-            command.lost
-            or len(command.units) != 1
-            or any(read.outcome != "ok" for read in self.reads[seq])
-        ):
-            return ""
-        reply = self.replies.get(seq, "").strip(" \t\r\n")
-        audit = self.reply_audit.get(seq)
-        if audit and audit["reply"].strip(" \t\r\n") != reply:
-            return ""
-        return reply
-
-    def _read_target(self, group: list[_Command]) -> int | None:
-        modes = {self._stop_reply(c).upper() for c in group if c.has("ACQUIRE:MODE?")}
-        if modes and modes <= _SAMPLE:
-            return 1
-        if modes and modes <= _AVERAGE:
-            counts = {self._stop_reply(c) for c in group if c.has("ACQUIRE:NUMAVG?")}
-            if len(counts) == 1:
-                word = counts.pop()
-                if re.fullmatch(r"\+?[0-9]{1,3}", word) and int(word) in AVERAGE_COUNTS:
-                    return int(word)
-        return None
-
-    def _stop_target(self, stop: _Command, before: list[_Command]) -> int | None:
-        # Read-back belongs to the STOP only until the next write. A
-        # capture's preflight instead belongs to the Single it armed.
-        previous = next(
-            (i for i in reversed(range(len(before))) if before[i].writes), -1
-        )
-        group = before[previous + 1 :]
-        run = self._run(before)
-        target = None
-        if run is None:
-            # Only a contiguous acquisition read-back at the stop, not a
-            # mode read in preflight before checking channels and timebase.
-            if all(
-                u.logged == "SET?" or (u.long or "").startswith("ACQUIRE:")
-                for c in group
-                for u in c.units
-            ):
-                target = self._read_target(group)
-        elif any(
-            c.index > run.index
-            and c.has("ACQUIRE:NUMACQ?")
-            and self._stop_reply(c) == "0"
-            for c in before
-        ):
-            target = self._read_target(before)
-        if any(
-            not self._reply_precedes(c, stop)
-            for c in before
-            if c.has("ACQUIRE:MODE?") or c.has("ACQUIRE:NUMAVG?")
-        ):
-            return None
-        # The STOP's own automatic save may be the only target source.
-        # Require the running Single in the scope's ACQ group. An earlier
-        # save or a saved stopped configuration proves nothing.
-        for command in group:
-            if command.has("SET?") and self._reply_precedes(command, stop):
-                match = re.match(
-                    r"^\*RST;:ACQ:STOPA SEQ;STATE 1;MOD (SAM|AVE);NUME [^;]+;NUMAV ([0-9]{1,3});:",
-                    self._stop_reply(command),
-                )
-                if match and int(match[2]) in AVERAGE_COUNTS:
-                    saved = 1 if match[1] == "SAM" else int(match[2])
-                    if target is not None and target != saved:
-                        return None
-                    target = saved
-        return target
-
-    def _lease_target(self, count: _Command, earlier: list[_Command]) -> int | None:
-        # Status reads NUMAVG, mode, count. On screen reads mode, optional
-        # NUMAVG, state, count. Never reuse an older target.
-        group = []
-        for prior in reversed(earlier):
-            if self.owners.get(prior.seq) != self.owners.get(count.seq):
-                break
-            if not any(
-                prior.has(h)
-                for h in ("ACQUIRE:MODE?", "ACQUIRE:NUMAVG?", "ACQUIRE:STATE?")
-            ):
-                break
-            if not self._reply_precedes(prior, count):
-                return None
-            group.append(prior)
-        return self._read_target(group)
-
-    def _confirmed_single_stop(self, history: list[_Command], i: int) -> bool:
-        """The state reads around STOP must confirm interruption of a Single."""
-        stop = history[i]
-        # A first write can have its automatic setup save just before it.
-        end = i - 1 if i and history[i - 1].has("SET?") else i
-        if end < 2 or i + 1 >= len(history):
-            return False
-        mode, before = history[end - 2 : end]
-        after = history[i + 1]
-        return (
-            all(
-                self.owners.get(c.seq) == self.owners[stop.seq]
-                for c in (mode, before, after)
-            )
-            and mode.has("ACQUIRE:STOPAFTER?")
-            and _STOP_AFTER_SINGLE.get(self._stop_reply(mode).upper(), False)
-            and self._reply_precedes(mode, before)
-            and before.has("ACQUIRE:STATE?")
-            and self._stop_reply(before) == "1"
-            and self._reply_precedes(before, stop)
-            and after.has("ACQUIRE:STATE?")
-            and self._stop_reply(after) == "0"
-            and self._reply_precedes(after, history[-1])
-        )
-
-    def _unread_lease_stop(self, owner: str, at: _Command) -> bool:
-        """Recognize the clean-up by its exact writes, regardless of arm attribution."""
-        commands = self._commands_for(owner)
-        if any(
-            c.connection != at.connection
-            or c.index >= at.index
-            or c.lost
-            or len(c.units) != 1
-            or c.units[0].query
-            for c in commands
-        ):
-            return False
-        units = [c.units[0] for c in commands]
-        if units and units[0].long == "HEADER" and _arg(units[0]) == "OFF":
-            units = units[1:]
-        return any(_stop_and_restore(units, mode) for mode in ("auto", "normal"))
-
-    def _completion_read(self, at: _Command) -> bool:
-        """Rule 19 checks an extra warning only against what the wire proved.
-
-        As in the evidence table above _Since in src/beamfind/scope/driver.py,
-        a repeated STOP on a stopped scope leaves the earlier evidence intact.
-        A verified fresh capture or fetch supersedes the stop. Otherwise require
-        a NUMACQ? sent at least COUNT_SETTLE_S after STOP, reaching the target
-        from that STOP's SET? save, read-back or armed capture with a count
-        reset (Sample 1, Average NUMAVG). A later reduction of NUMAVG proves
-        nothing. An unread lease clean-up sends only STOP and the trigger
-        mode after optional HEADer OFF. For that stop require a target read
-        with the count. Never infer a target from the simulator, assume a
-        default, or join connections. Missing warnings still use _stopped_single.
-        """
-        observed = self.observed
-        fresh = observed.fresh_sequences | observed.fresh_results()
-        history = [
-            c
-            for c in self.commands.values()
-            if c.connection == at.connection and c.index <= at.index
-        ]
-        for i in reversed(range(len(history))):
-            stop = history[i]
-            owner = self.owners.get(stop.seq)
-            if owner in fresh:
-                # A successful capture includes its final cleanup STOP.
-                commands = self._commands_for(owner)
-                return all(
-                    c.connection == at.connection and c.index < at.index
-                    for c in commands
-                ) and any(c.has("WAVFRM?") and not c.lost for c in commands)
-            if stop.has("*RST"):
-                return False  # A restore can stop a Single and keep its count.
-            if any(u.long == "ACQUIRE:STATE" and _arg(u) in _OFF for u in stop.writes):
-                if stop.lost or owner is None or len(stop.units) != 1:
-                    return False
-                lease_stop = self._unread_lease_stop(owner, at)
-                if lease_stop or self._confirmed_single_stop(history, i):
-                    break
-        else:
-            return False
-        sequence = observed.sequences[owner]
-        before = [c for c in history[:i] if self.owners.get(c.seq) == owner]
-        target = self._stop_target(stop, before)
-        settled = stop.wall + _COUNT_SETTLE_S
-        for j in range(i + 1, len(history)):
-            command = history[j]
-            if (
-                not lease_stop
-                and self.owners.get(command.seq) == owner
-                and any(u.long == "TRIGGER:A:MODE" for u in command.writes)
-            ):
-                # Allow the stop's trigger-mode put-back to settle too.
-                settled = (sequence.end_wall or command.wall) + _COUNT_SETTLE_S
-            if not command.has("ACQUIRE:NUMACQ?") or command.wall < settled:
-                continue
-            if command != at and not self._reply_precedes(command, at):
-                continue
-            if lease_stop:
-                target = self._lease_target(command, history[max(i + 1, j - 3) : j])
-            word = self._stop_reply(command)
-            if target is not None and re.fullmatch(r"\+?[0-9]+", word):
-                # The family's two numeric sentinels have 38 digits.
-                digits = word.lstrip("+0")
-                if digits and len(digits) < 38 and int(digits) >= target:
-                    return True
-        return False
 
     def _timed_out(
         self,

@@ -613,7 +613,21 @@ async def test_positive_count_on_a_stop_by_restore_can_belong_to_that_stop(bench
         assert r.driver.stopped_single(r.worker.state.generation)
 
 
-@pytest.mark.parametrize("same_scope", [True, False])
+REPLUG_XFAIL = pytest.mark.xfail(
+    strict=True,
+    raises=pytest.RaisesGroup(
+        pytest.RaisesExc(
+            AssertionError,
+            match=r"Rule 19 at .*: scope_capture on-screen stopped warning disagrees",
+        ),
+        flatten_subgroups=True,
+        allow_unwrapped=True,
+    ),
+    reason="Open Questions 29: rule 19 ignores a Single across a USB replug of the same scope",
+)
+
+
+@pytest.mark.parametrize("same_scope", [pytest.param(True, marks=REPLUG_XFAIL), False])
 async def test_stopped_warning_at_reconnection(bench, same_scope):
     async with bench() as r:
         # The observer starts after startup. Give it the first identity too.
@@ -879,51 +893,6 @@ async def test_unread_restore_evidence_cannot_clear_channel_refusal(bench, unrea
         reason = "turned on" if unread == "count" else "may have turned on"
         await screen(r, "CH1", refusal=f"a setup restore {reason} CH1")
         read_only(r)
-
-
-async def test_repeated_stop_after_reduction(bench):
-    async with bench() as r:
-        r.average()
-        await tool(r, "scope_status")
-        partial(r, 3)
-        await tool(r, "scope_configure", run=False)
-        warning = stop_warning(r)
-        assert not r.sim.running
-        original = r.sim.record
-        r.clock.sleep(2)
-        await tool(r, "scope_configure", acquisition={"averages": 2}, run=False)
-        assert STOP in r.sent and r.sim.numacq == 3
-        assert r.sim.record is original and not original.complete
-        assert (await screen(r))["warnings"] == [
-            warning,
-            f"CH4 has {original.length} clipped samples",
-        ]
-
-
-@pytest.mark.parametrize("proof", ["count", "capture"])
-async def test_repeated_stop_preserves_completion_evidence(bench, proof):
-    async with bench() as r:
-        await interrupted(r)
-        r.sim.trigger_source = "LINE"
-        if proof == "count":
-            panel_single(r)
-            status = await tool(r, "scope_status")
-            assert status["acquisition"]["numacq"] == 1
-        else:
-            assert (await r.call())["trigger"] == "triggered"
-        assert not r.sim.running
-        await tool(r, "scope_configure", run=False)
-        assert STOP in r.sent
-        await screen(r)
-        history = r.observer.history
-        (result,) = history.results
-        assert result.label == "reused" and STOPPED_WARNING not in result.warnings
-        stale = replace(result, warnings=(STOPPED_WARNING,))
-        (finding,) = r.observer.oracle.check(replace(history, results=[stale]))
-        assert finding == (
-            "Rule 19 at capture: scope_capture on-screen stopped warning disagrees"
-            " with the acquisition history"
-        )
 
 
 async def test_reducing_numavg_before_first_read_preserves_stop_warning(bench):

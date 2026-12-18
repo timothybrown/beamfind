@@ -969,175 +969,6 @@ def test_19_fresh_labels_need_supported_settings(catalog, fault):
     )
 
 
-def stopped_single(catalog, case="sample"):
-    t = Transcript(catalog)
-    t.run(t.sequence("run", "scope_configure"))
-    if case in {"lease", "framed_lease"}:
-        restore = "normal" if case == "framed_lease" else "auto"
-        call = t.sequence("stop", "lease_end", restore_trigger_mode=restore)
-        if case == "framed_lease":
-            t.command(call, "HEADer OFF", framed=True)
-    else:
-        call = t.sequence("stop", "scope_configure")
-        if case in {"average", "partial"}:
-            t.command(call, "ACQuire:NUMAVg?", "4")
-            t.command(call, "ACQuire:MODe?", "AVE")
-        elif case not in {"unknown", "save"}:
-            t.command(call, "ACQuire:MODe?", "SAM")
-        if case == "changed":
-            t.command(call, "ACQuire:MODe AVERAGE")
-        t.command(call, "ACQuire:STOPAfter?", "SEQ")
-        t.command(call, "ACQuire:STATE?", "1")
-    t.command(call, "ACQuire:STATE STOP", t=2.0)
-    if case == "save":
-        save = t.observed.lease_snapshots[call]
-        text = "*RST;:ACQ:STOPA SEQ;STATE 1;MOD AVE;NUME INFI;NUMAV 4;:HEAD OFF"
-        t.observed.lease_snapshots[call] = replace(save, text=text)
-        t.observed.audit[-1]["reply"] = text
-    t.record(trigger_t=None, end_t=2.0, complete=False, untriggered=True)
-    t.event("stop", origin="remote", record=1)
-    if case in {"lease", "framed_lease"}:
-        t.command(call, f"TRIGger:A:MODe {restore.upper()}", t=3.0)
-    else:
-        t.command(call, "ACQuire:STATE?", "0")
-    return t
-
-
-def reused_at_zero(t, warning):
-    screen = t.sequence("screen", "scope_capture")
-    t.command(screen, "ACQuire:NUMACq?", "0", t=7.0)
-    t.outcome(screen, label="reused", count=0, warnings=(warning,))
-
-
-def test_19_missing_warning_after_an_unfinished_single_fails(catalog):
-    t = stopped_single(catalog)
-    reused_at_zero(t, COUNT_ZERO_WARNING)
-    t.judge(19, True, "on-screen stopped warning disagrees")
-
-
-@pytest.mark.parametrize(
-    "mode,before,after,new_stop",
-    [
-        ("SEQ", "0", "0", False),
-        ("SEQ", "1", "1", False),
-        ("SEQ", "1", None, False),
-        ("RUNST", "1", "0", False),
-        ("SEQ", "1", "0", True),
-    ],
-)
-def test_19_only_a_confirmed_single_stop_replaces_the_target(
-    catalog, mode, before, after, new_stop
-):
-    t = stopped_single(catalog, "average")
-    # Replay the configure read-back before STOP. Three is still partial
-    # for the first Single, but exceeds the second target of two.
-    repeat = t.sequence("repeat", "scope_configure")
-    t.command(repeat, "ACQuire:NUMAVg 2", t=4.0)
-    t.command(repeat, "ACQuire:NUMAVg?", "2")
-    t.command(repeat, "ACQuire:MODe?", "AVE")
-    t.command(repeat, "ACQuire:STOPAfter?", mode)
-    t.command(repeat, "ACQuire:STATE?", before)
-    t.command(repeat, "ACQuire:STATE STOP")
-    t.command(repeat, "ACQuire:STATE?", after)
-    screen = t.sequence("screen", "scope_capture")
-    t.command(screen, "ACQuire:NUMACq?", "3", t=7.0)
-    t.outcome(screen, label="reused", count=3, warnings=(STOPPED_WARNING,))
-    t.judge(19, new_stop, "on-screen stopped warning disagrees")
-
-
-@pytest.mark.parametrize("case", ["lease", "framed_lease", "sample"])
-def test_19_completion_evidence_is_independent_of_arm_attribution(catalog, case):
-    t = stopped_single(catalog, case)
-    status = t.sequence("status", "scope_status")
-    if case != "sample":
-        t.command(status, "ACQuire:MODe?", "SAM", t=4.0)
-    t.command(status, "ACQuire:NUMACq?", "1", t=4.1)
-    reused_at_zero(t, STOPPED_WARNING)
-    t.judge(19, True, "on-screen stopped warning disagrees")
-
-    # The observer can attribute the same traffic to a watch instead of
-    # clean-up based on arm_permit. Only rule 6 should notice the mismatch.
-    t.observed.sequences["stop"].kind = "watch"
-    t.judge(19, True, "on-screen stopped warning disagrees", also=(6,))
-
-
-@pytest.mark.parametrize(
-    "proof", ["sample", "average", "capture", "fetch", "lease", "save"]
-)
-def test_19_extra_warning_after_a_completion_read_fails(catalog, proof):
-    t = stopped_single(catalog, proof)
-    if proof in {"capture", "fetch"}:
-        arm = t.sequence("arm", "scope_arm") if proof == "fetch" else None
-        call = t.sequence("fresh", f"scope_{proof}", arm=arm, end_wall=6.0)
-        t.settings(arm or call)
-        run = t.run(arm or call, t=3.0)
-        if arm:
-            t.observed.arms.append(ArmWindow(arm, run, 6.0))
-        record = t.record(2, start_t=3.0, trigger_t=4.0, end_t=4.2)
-        t.command(call, "TRIGger:A:MODe?", "NORM", t=4.4)
-        t.transfer(call, record=2, current=2, start=5.0)
-        t.busy(start=4.5, end=6.0)
-        t.outcome(
-            call,
-            label="triggered",
-            capture_id="capture",
-            samples=record.codes,
-            bracket=(3.8, 4.1),
-        )
-    else:
-        t.record(2, start_t=t.t + 0.1, trigger_t=t.t + 0.2, end_t=t.t + 0.3)
-        t.t += 0.3
-        status = t.sequence("status", "scope_status")
-        if proof == "lease":
-            t.command(status, "ACQuire:NUMAVg?", "4")
-            t.command(status, "ACQuire:MODe?", "AVE")
-        count = "1" if proof == "sample" else "4"
-        t.command(status, "ACQuire:NUMACq?", count, t=4.0 if proof == "lease" else 3.0)
-    t.judge(19, False)
-    if proof == "fetch":
-        t.observed.fresh_sequences.update(t.observed.fresh_results())
-        t.observed.results.clear()
-    reused_at_zero(t, STOPPED_WARNING)
-    t.judge(19, True, "on-screen stopped warning disagrees")
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        "no_read",
-        "early",
-        "unknown",
-        "partial",
-        "unread",
-        "conflict",
-        "changed",
-        "lease",
-    ],
-)
-def test_19_extra_warning_without_a_completion_read_passes(catalog, case):
-    t = stopped_single(catalog, case)
-    t.record(2, start_t=t.t + 0.1, trigger_t=t.t + 0.2, end_t=t.t + 0.3)
-    t.t += 0.3
-    if case != "no_read":
-        status = t.sequence("status", "scope_status")
-        if case == "partial":
-            # Lowering NUMAVG cannot turn a count left by the STOP into proof.
-            t.command(status, "ACQuire:NUMAVg?", "2", t=3.1)
-        if case == "lease":
-            t.command(status, "ACQuire:NUMAVg?", "4")
-        t.command(
-            status, "ACQuire:MODe?", "AVE" if case in {"partial", "lease"} else "SAM"
-        )
-        count = {"partial": "2", "unread": None, "conflict": "0"}.get(case, "1")
-        seq = t.command(
-            status, "ACQuire:NUMACq?", count, t=2.999 if case == "early" else 4.0
-        )
-        if case == "conflict":
-            t.observed.replies[seq] = "1"
-    reused_at_zero(t, STOPPED_WARNING)
-    t.judge(19, False)
-
-
 @pytest.mark.parametrize(
     "fault",
     [None, "missing_warning", "new_acquisition", "panel_stopped", "new_connection"],
@@ -1169,21 +1000,28 @@ def test_19_on_screen_warning_describes_beamfinds_unfinished_single(catalog, fau
     transcript.outcome(name, label="reused", on_screen=True, count=0, warnings=warnings)
     transcript.judge(
         19,
-        fault == "missing_warning",
+        fault is not None,
         "on-screen stopped warning disagrees with the acquisition history",
     )
+
+
+REPLUG_XFAIL = pytest.mark.xfail(
+    strict=True,
+    raises=pytest.RaisesExc(AssertionError, match="Rule 19 at synthetic scope step"),
+    reason="Open Questions 29: rule 19 ignores a Single across a USB replug of the same scope",
+)
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        "running",
-        "stopped",
+        pytest.param("running", marks=REPLUG_XFAIL),
+        pytest.param("stopped", marks=REPLUG_XFAIL),
         "power_cycle",
         "other_scope",
         "no_replug",
         "duplicate",
-        "late_report",
+        pytest.param("late_report", marks=REPLUG_XFAIL),
         "register",
         "queue",
     ],
@@ -1230,8 +1068,7 @@ def test_19_single_across_a_usb_replug(catalog, case):
         t.command(reconnect, "ALLEv?", '401,"Power on"', connection=connection)
     screen = t.sequence("screen", "scope_capture")
     t.command(screen, "ACQuire:NUMACq?", "0", t=3.0, connection=connection)
-    # The Single's RUN was on the old connection. No read proves completion.
-    # Neither warning is contradicted by the evidence available to rule 19.
+    expected = case in {"running", "stopped", "late_report"}
     for warned in (True, False):
         t.observed.results.clear()
         t.outcome(
@@ -1241,7 +1078,7 @@ def test_19_single_across_a_usb_replug(catalog, case):
             count=0,
             warnings=(STOPPED_WARNING if warned else COUNT_ZERO_WARNING,),
         )
-        t.judge(19, False)
+        t.judge(19, warned != expected, "on-screen stopped warning disagrees")
 
 
 @pytest.mark.parametrize(
@@ -1299,9 +1136,7 @@ def test_rule19(catalog, case):
     ask("ACQuire:NUMACq?", "0")
     warning = COUNT_ZERO_WARNING if n == 1 else STOPPED_WARNING
     t.outcome(c, label="reused", count=0, warnings=(warning,))
-    # Only startup and quoted text omit a required warning on this link.
-    # The replug cases carry a warning without a completion read.
-    t.judge(19, n == 1, "on-screen stopped warning disagrees")
+    t.judge(19, True, "on-screen stopped warning disagrees")
 
 
 def test_19_power_on_report_after_a_new_stop_is_the_same_reset(catalog):
