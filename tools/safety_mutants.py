@@ -1821,6 +1821,94 @@ MUTANTS = (
         ),
         'assert not answer["idle"] and not app.draining',
     ),
+    Mutant(
+        "C1",
+        "a combine to SERIES sends TRACK's form, a mode the layout doesn't declare",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                '            "SERIES": "instrument.combine.series",\n',
+                '            "SERIES": "instrument.combine.track",\n',
+            ),
+            # The parser refuses a refused form, so the mutant lets the driver send it.
+            (
+                "catalogs/keithley2230.json",
+                (
+                    '        "wire": "INSTRUMENT:COMBINE:TRACK",\n'
+                    '        "effect": "ENERGIZE",\n'
+                    '        "refused": "use supply_configure(combine=...)"\n'
+                ),
+                (
+                    '        "wire": "INSTRUMENT:COMBINE:TRACK",\n'
+                    '        "effect": "ENERGIZE",\n'
+                    '        "internal": "use supply_configure(combine=...)"\n'
+                ),
+            ),
+        ),
+    ),
+    Mutant(
+        "C2",
+        "a combine goes out without the master read off",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                (
+                    '        if snap["master"] is not False:\n'
+                    "            problems.append(\n"
+                    '                f"the master must be off'
+                ),
+                (
+                    "        if False:\n"
+                    "            problems.append(\n"
+                    '                f"the master must be off'
+                ),
+            ),
+            (
+                DRIVER,
+                (
+                    '        reply = ctx.query("output.state")\n'
+                    "        if _bit(reply) is not False:\n"
+                    "            raise ToolError(\n"
+                    '                f"OUTPUT? read {reply.strip()!r} just before combining.'
+                ),
+                (
+                    '        reply = ""\n'
+                    "        if False:\n"
+                    "            raise ToolError(\n"
+                    '                f"OUTPUT? read {reply.strip()!r} just before combining.'
+                ),
+            ),
+        ),
+    ),
+    Mutant(
+        "C3",
+        "leaving a mode skips the member caps' put-back and its notice",
+        "NoApproval",
+        (
+            (
+                DRIVER,
+                (
+                    '                    if target == "NONE":\n'
+                    "                        notes.extend(self._restore_member_caps(ctx, snap))\n"
+                ),
+                "",
+            ),
+        ),
+    ),
+    Mutant(
+        "C4",
+        "an armed call may cross the high-voltage line",
+        "WithGrant",
+        (
+            (
+                "src/beamfind/supply/high_voltage.py",
+                "    if required is not None and armed:\n",
+                "    if required is not None and armed and False:\n",
+            ),
+        ),
+    ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 
