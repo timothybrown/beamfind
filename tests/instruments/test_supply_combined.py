@@ -1391,6 +1391,34 @@ async def test_combined_name_stop_goes_through_every_block(
             assert worker.state.health is Health.OK
 
 
+@pytest.mark.parametrize("mode,pair", [("series", "V1+V2"), ("parallel", "I1+I2")])
+@pytest.mark.parametrize("route", ["quarantine", "replug"])
+async def test_combined_stop_identity_refusal_names_bench_safe(
+    bench, rows, mode, pair, route
+):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, mode, {pair: {"volts": 5, "amps": 0.1}})
+        on = await turn_on(client, {pair: (5, 0.1)})
+        assert not on.is_error, text(on)
+        if route == "quarantine":
+            await quarantine(app, client)
+        else:
+            sim.gone = True
+            sim.gone = False
+        mark, clears = len(sim.received), sim.clears
+        sim.garble_next("*IDN?")
+        result = await client.call_tool("supply_output_off", {"channels": [pair]})
+        assert result.is_error and "*IDN? read" in text(result), text(result)
+        if route == "quarantine":
+            assert sim.clears > clears
+        assert sim.received[mark:] == ["*IDN?"]
+        assert sim.live() == {"CH1", "CH2"}
+        assert "bench_safe still turns the outputs off" in text(result)
+        safe = await client.call_tool("bench_safe")
+        assert not safe.is_error and safe.structured_content["all_off"], text(safe)
+        assert not sim.live()
+
+
 async def test_turning_off_v1v2_works_in_any_mode(bench, rows):
     async with bench(path=rows) as (_, sim, _, client):
         for names in (["V1+V2"], ["V1+V2", "CH3"]):

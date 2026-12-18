@@ -6937,9 +6937,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 read_mode=True,
             )
 
-        return await self._submit(
-            call, "output_off", turn_off, writes=True, priority=Priority.SAFE
-        )
+        try:
+            return await self._submit(
+                call, "output_off", turn_off, writes=True, priority=Priority.SAFE
+            )
+        except Exception as error:
+            # The worker omits the fallback on the safe route. A combined
+            # stop can fail before turn_off runs, including during a reopen.
+            if call.authority.route == "safe":
+                error.add_note(STILL_OFF)
+            raise
 
     @tool(
         name="preview_output_on",
