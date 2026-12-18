@@ -459,7 +459,11 @@ class CaptureSequence:
 
 
 def wait_ready(
-    seq: CaptureSequence, *, pretrigger_s: float, deadline: float
+    seq: CaptureSequence,
+    *,
+    pretrigger_s: float,
+    deadline: float,
+    force_average: bool = False,
 ) -> ReadyResult:
     seq.pretrigger_s = pretrigger_s
     while True:
@@ -470,6 +474,10 @@ def wait_ready(
             not seq.running or seq.possible_trigger or seq.triggered_at is not None
         )
         if seq.restarted or triggered or seq.ready_wall is not None or not seq.running:
+            break
+        # An Average needs the time for its remaining forces. Its first
+        # settled READY suffices even when this poll first saw it.
+        if force_average and seq.settled_at is not None:
             break
         if not seq.pause(deadline):
             break
@@ -788,7 +796,9 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
     until = min(ctx.deadline - 5, ctx.clock() + 2 + plan.pretrigger_s)
     if seq.settled_at is not None:
         until = ctx.clock()
-    ready = wait_ready(seq, pretrigger_s=plan.pretrigger_s, deadline=until)
+    ready = wait_ready(
+        seq, pretrigger_s=plan.pretrigger_s, deadline=until, force_average=seq.average
+    )
     if seq.restarted or not seq.running or not ready.reset_seen:
         return
     # Average reads TRIG between acquisitions (bench 2026-12-13). Even

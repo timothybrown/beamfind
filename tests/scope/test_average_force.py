@@ -148,3 +148,29 @@ async def test_slow_retry_keeps_worker_ceiling_and_transfer_reserve(bench):
         assert r.clock.now - start <= 120
         assert r.sim.record.complete and WAVE not in r.sent
         r.stopped()
+
+
+@pytest.mark.parametrize("count,latency", [(32, 0.022), (16, 0.028)])
+async def test_first_lease_forced_average_keeps_time_for_all_four_channels(
+    bench, count, latency
+):
+    async with bench() as r:
+        r.average(count)
+        r.quiet()
+        r.sim.trigger_mode = "NORM"
+        r.sim.press_run()
+        r.clock.sleep(5)
+        assert r.sim.trigger_state == "READY"
+
+        def delay(cmd):
+            if cmd.endswith("?") and cmd not in ("SET?", WAVE):
+                r.clock.sleep(latency)
+
+        r.tap.after = delay
+        channels = ["CH1", "CH2", "CH3", "CH4"]
+        data = await r.call(channels=channels, **FORCING)
+        assert r.sent.count("SET?") == 1
+        assert len(r.events("force")) == count
+        assert data["trigger"] == "forced"
+        assert data["settings"]["acquisition"]["numacq"] == count
+        assert r.sent.count(WAVE) == 4 and list(data["summaries"]) == channels
