@@ -741,6 +741,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # At most one extra count query in a write sequence, even if the
         # reply is unusable. A settled count already requested suffices.
         self._count_checked = False
+        self.readback_reserve_s = 0.0
         self._stopping: _StopObservation | None = None
         # Each refused channel's refusal. A restore keeps the record and even
         # a positive count.
@@ -1038,6 +1039,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not turning_off and arm is not None and self._arm_permit is None:
             raise self._armed(ctx, arm)
         self._count_checked = False
+        self.readback_reserve_s = 0.0
         return []
 
     def _armed(self, ctx: SequenceContext, arm: PendingArm) -> ToolError:
@@ -1282,7 +1284,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # RUN, can be our last chance to see a completion. A restore
             # already reads the count in its status before the write.
             self._settle_counts(ctx)
-            if self._settle_until is None:
+            if (
+                self._settle_until is None
+                and ctx.remaining_s() - self.readback_reserve_s
+                >= ctx._form("acquire.numacq", "query").deadline_s
+            ):
                 self._count_checked = True
                 try:
                     # observe_reply applies the usual evidence rules. Never

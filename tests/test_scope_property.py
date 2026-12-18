@@ -909,6 +909,37 @@ def test_unreadable_count_preserves_stop_and_allows_the_settings(machine, reply)
     machine.safety()
 
 
+@pytest.mark.parametrize("delay", [0.625, 0.635, None])
+def test_optional_count_leaves_time_for_channel_readbacks(machine, monkeypatch, delay):
+    draw(machine, "scope_capture", ["CH4"], 0, "error")
+    draw(machine, "advance", 4)
+    normal = machine.sim._reply_delay
+
+    def slow(header):
+        if header in {"*ESR", "ALLEV", "*IDN"}:
+            return normal(header)
+        if header == "ACQUIRE:NUMACQ":
+            return 1.2
+        if delay == 0.635 and header.startswith("ACQUIRE:"):
+            return 0.05
+        return delay
+
+    if delay is not None:
+        monkeypatch.setattr(machine.sim, "_reply_delay", slow)
+    channels = {
+        ch: {"volts_per_div": 0.5, "offset_v": 0.1}
+        for ch in ("CH1", "CH2", "CH3", "CH4")
+    }
+    mark = len(machine.tap.received)
+    machine.scope_configure({"channels": channels, "run": True})
+    (result,) = machine.observer.history.results
+    assert not result.refusal and machine.sim.running
+    assert all(machine.sim.channels[ch].offset == 0.1 for ch in channels)
+    assert machine.driver.stopped_single_generation is not None
+    assert machine.tap.received[mark:].count("ACQuire:NUMACq?") == int(delay is None)
+    machine.safety()
+
+
 def test_ambiguous_count_ends_io_before_the_setting(machine):
     draw(machine, "scope_capture", ["CH4"], 0, "error")
     draw(machine, "advance", 4)

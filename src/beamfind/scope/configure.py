@@ -318,14 +318,29 @@ def check_request(
 
 def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) -> None:
     """Check every dependency before writing even the first channel."""
+    channel_s = 0.0
     for ch, change in args.channels.items():
         ratio, scale = change.probe_ratio, change.volts_per_div
         if ratio is not None:
             driver.require_probe_ratio(ctx, ch)
         if change.offset_v is not None and (ratio is None or scale is None):
+            start = ctx.clock()
             check_offset(driver, ch, change, driver.channel_get(ctx, ch))
+            channel_s = max(channel_s, ctx.clock() - start)
     if args.trigger.level_v is not None and args.trigger.source is None:
         driver.level_channel(ctx)
+    if channel_s:
+        # Budget at the slowest channel just read. Allow a full read-back
+        # for each set, rounding the live offset and run checks up to one
+        # channel apiece. Only the optional count uses this estimate.
+        reads = int(args.run is not None)
+        for change in args.channels.values():
+            reads += 1
+            if change.offset_v is not None:
+                reads += 1
+                if change.volts_per_div is not None or change.probe_ratio is not None:
+                    reads += 1
+        driver.readback_reserve_s = reads * channel_s
 
 
 def _per_record(driver: ScopeDriver, read: AcquisitionSettings | None) -> int | None:
