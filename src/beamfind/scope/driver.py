@@ -173,7 +173,7 @@ from beamfind.scope.types import (
 from beamfind.scope.watch import ArmView, PendingArm, start_watch
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
-from beamfind.transports.base import ContractViolation
+from beamfind.transports.base import AmbiguousIO, ContractViolation
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
     IDN_ENTRY,
@@ -626,6 +626,8 @@ def unchanged(ctx: SequenceContext) -> str:
 #   stopped is a stop record as above.
 # - A reconnect. The same maker, model and serial can still have the stopped
 #   record. A different scope, a recovery probe or a power-on report ends it.
+#   Exception: recovery from an unread watch count keeps the record on the
+#   same scope. The failed read establishes nothing about completion.
 #   The first error read can report a power-on from before a new stop on this
 #   connection. It only retires a stop carried over from before the reconnect.
 #   The restore watch stands.
@@ -731,6 +733,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self.stopped_single_wall: float | None = None
         self._stop_identity: Identity | None = None
         self._stop_reconnected = False
+        self._unread_watch_count = False
         self._errors_generation: int | None = None
         self._lease_mode_until: float | None = None
         self._stop_since: _Since | None = None
@@ -1885,8 +1888,17 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self.stopped_single_wall = None
         self._stop_identity = None
         self._stop_reconnected = False
+        self._unread_watch_count = False
         self._lease_mode_until = None
         self._stop_since = None
+
+    def check_watch_count(self, ctx: SequenceContext) -> None:
+        """Only the settled reply can retire the earlier stop, via observe_reply."""
+        try:
+            self.poll_acquisition_counter(ctx)
+        except AmbiguousIO:
+            self._unread_watch_count = True
+            raise
 
     def check_stop_reset(self, ctx: SequenceContext) -> None:
         """On the first fetch after reconnecting, collect the usual final
@@ -1918,8 +1930,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if entry_id == IDN_ENTRY and self._stop_identity is not None:
             # The worker has already validated this identity against the bench.
             old, new = self._stop_identity, ctx.unit.identity
+            unread = self._unread_watch_count
+            self._unread_watch_count = False
             if (
-                ctx.authority is PROBE
+                (ctx.authority is PROBE and not unread)
                 or new is None
                 or (old.row, old.serial) != (new.row, new.serial)
             ):

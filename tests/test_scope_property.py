@@ -49,7 +49,7 @@ from beamfind.scope.capture import COUNT_SETTLE_S
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.tek_mso2000 import LINE, Signal, SimMSO2000
-from beamfind.workers import PROBE, SequenceContext
+from beamfind.workers import PROBE, Refused, SequenceContext
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy/bench.example.toml"
 STATE_ROOT: Path | None = None
@@ -1154,6 +1154,112 @@ def test_lease_end_during_an_unfinished_single(machine, mode):
     (result,) = machine.observer.history.results
     assert result.warnings == (STOPPED_WARNING,)
     machine.safety()
+
+
+def rearm_after_cancel(machine):
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "scope_configure", {"run": False})
+    draw(machine, "advance", 1)
+    old = machine.driver.stopped_single_wall
+    assert old is not None
+    draw(machine, "scope_arm", ["CH4"])
+    assert machine.driver.pending_arm is not None
+    assert machine.driver.stopped_single_wall == old
+    return old
+
+
+@pytest.mark.parametrize("machine", [ScopeNoTrouble, ScopeWithHangs], indirect=True)
+@pytest.mark.parametrize("case", ["signal", "quiet", "panel", "cut"])
+def test_watch_count_after_rearming(machine, case):
+    rearm_after_cancel(machine)
+    if case == "signal":
+        draw(machine, "signal", True)
+    if case in ("panel", "cut"):
+        # Directed interruptions, including during post-trigger filling.
+        if case == "cut":
+            machine.signal(True)
+            machine.clock.sleep(0.1)
+        machine.sim.press_stop()
+        assert (machine.sim.record.trigger_t is not None) == (case == "cut")
+        machine.safety()
+    mark = len(machine.tap.received)
+    draw(machine, "advance", 181)
+    sent = machine.tap.received[mark:]
+    assert machine.driver.pending_arm is None
+    assert machine.sim.record.complete == (case == "signal")
+    machine.on_screen()
+    (screen,) = machine.observer.history.results
+    machine.safety()
+    assert screen.count == 0
+    assert screen.warnings == (
+        COUNT_ZERO_WARNING if case == "signal" else STOPPED_WARNING,
+    )
+    assert sent.count("ACQuire:NUMACq?") == int(case != "quiet")
+
+
+@pytest.mark.parametrize("prior", [True, False])
+def test_watch_count_only_at_first_settled_poll(machine, prior):
+    if prior:
+        rearm_after_cancel(machine)
+    else:
+        draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "signal", True)
+    watch = machine.driver.pending_arm.watch
+    mark = len(machine.tap.received)
+    draw(machine, "advance", WATCH_INTERVAL_S)
+    assert watch.done_wall is not None
+    for _ in range(3):
+        draw(machine, "advance", WATCH_INTERVAL_S)
+    assert machine.clock.wall() - watch.done_wall < COUNT_SETTLE_S
+    assert "ACQuire:NUMACq?" not in machine.tap.received[mark:]
+    mark = len(machine.tap.received)
+    draw(machine, "advance", WATCH_INTERVAL_S)
+    expected = ["ACQuire:STATE?"]
+    if prior:
+        expected.append("ACQuire:NUMACq?")
+    assert machine.tap.received[mark:] == expected
+    assert machine.driver.stopped_single_generation is None
+    draw(machine, "advance", WATCH_INTERVAL_S)
+    assert machine.tap.received[mark:] == [*expected, "ACQuire:STATE?"]
+
+
+@pytest.mark.parametrize("fault", ["bad_reply", "refused", "timeout"])
+def test_unread_watch_count_keeps_the_stop(machine, monkeypatch, fault):
+    old = rearm_after_cancel(machine)
+    machine.sim.press_stop()
+    machine.safety()
+    draw(machine, "advance", WATCH_INTERVAL_S)
+    assert machine.driver.pending_arm.watch.done_wall is not None
+    attempts = []
+    read = machine.driver.acquisition_counter
+
+    def counter(ctx):
+        attempts.append(ctx.clock())
+        if fault == "refused":
+            raise Refused("unavailable count")
+        return read(ctx)
+
+    monkeypatch.setattr(machine.driver, "acquisition_counter", counter)
+    if fault == "bad_reply":
+        machine.tap.rewrite = lambda text: (
+            (lambda _: b"?\n") if text == "ACQuire:NUMACq?" else None
+        )
+    if fault == "timeout":
+        machine.sim.reply_delay_s["ACQUIRE:NUMACQ"] = 100
+    connection = machine.sim.connection
+    draw(machine, "advance", 1)
+    draw(machine, "advance", 1)
+    assert len(attempts) == 1
+    assert machine.driver.stopped_single_wall == old
+    assert machine.driver.stopped_single(machine.worker.state.generation)
+    if fault == "timeout":
+        assert machine.sim.connection != connection
+        sent = [
+            e.detail["text"]
+            for e in machine.sim.log
+            if e.kind == "command" and e.detail["connection"] == connection
+        ]
+        assert sent[-1] == "ACQuire:NUMACq?"
 
 
 def test_watch_observes_a_completion_during_a_long_advance(machine):

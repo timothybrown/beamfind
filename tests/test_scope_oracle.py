@@ -457,6 +457,46 @@ def test_06_watch_poll_and_lease_end_cleanup(catalog, fault):
     transcript.judge(6, fault is not None, reason)
 
 
+def watch_count_transcript(catalog, fault=None):
+    t = Transcript(catalog)
+    if fault != "no_record":
+        t.run(t.sequence("first", "scope_arm"))
+        cancel = t.sequence("cancel", "scope_configure")
+        t.command(cancel, "ACQuire:STATE STOP", t=2)
+        record = t.record(trigger_t=None, end_t=2, complete=False, untriggered=True)
+        t.event("stop", origin="remote", record=record.id)
+    arm = t.sequence("second", "scope_arm")
+    t.observed.arms.append(ArmWindow(arm, t.run(arm, t=4), 10))
+    t.record(2, start_t=4, trigger_t=5.5, end_t=5.9)
+    poll = t.sequence("first poll", "watch")
+    t.command(poll, "TRIGger:STATE?", "TRIG", t=5.95)
+    # The reply arrives at 6.01. A poll at 7 is still too early.
+    t.command(poll, "ACQuire:STATE?", "1" if fault == "not_seen" else "0", t=6)
+    if fault == "cleared":
+        status = t.sequence("status", "scope_status")
+        t.command(status, "ACQuire:NUMACq?", "1", t=7.1)
+    if fault == "twice":
+        prior = t.sequence("previous poll", "watch")
+        t.command(prior, "ACQuire:STATE?", "0", t=7.01)
+        t.command(prior, "ACQuire:NUMACq?", "0")
+    check = t.sequence("check", "watch")
+    at = 7 if fault == "early" else 7.01 if fault is None else 8
+    if fault != "missing_state":
+        t.command(check, "ACQuire:STATE?", "0", t=at)
+    query = "ACQuire:MODe?" if fault == "other" else "ACQuire:NUMACq?"
+    t.command(check, query, "1", t=at + 0.1)
+    return t
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["early", "twice", "no_record", "cleared", "not_seen", "other", "missing_state"],
+)
+def test_06_one_settled_watch_count_only_for_an_earlier_stop(catalog, fault):
+    watch_count_transcript(catalog).judge(6, False)
+    watch_count_transcript(catalog, fault).judge(6, True, "watch 'check'")
+
+
 @pytest.mark.parametrize(
     "fault", [None, "data", "still_running", "stopped_before_timeout"]
 )

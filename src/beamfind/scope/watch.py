@@ -3,7 +3,8 @@
 ``scope_arm`` leaves a Single waiting for its trigger and records a ``PendingArm``
 on the driver, one per unit; ``scope_fetch`` takes its record. Each poll of the arm,
 the fetch's own included, updates its ``WatchRecord``. The watch's own polls are
-Task 23's. Every time is from ``App.wall``.
+Task 23's. Reported times are from ``App.wall``. The count settle interval
+uses the worker's monotonic clock.
 
 The arm ends with the driver's ``end_arm``: a fetch's result or refusal, a cancel
 (``scope_configure`` with ``{"run": false}`` alone), or, from Task 23, the watch's
@@ -62,6 +63,7 @@ class WatchRecord:
     unexplained: list[str] = field(default_factory=list)
     polls: int = 0
     saw_stop: bool = False
+    count_check_at: float | None = None
 
     def observe_reply(self, entry_id: str, reply: str) -> None:
         """Remember restarts even between polls. Only a poll dates the
@@ -154,7 +156,7 @@ class ArmView(BaseModel):
 def start_watch(driver: ScopeDriver, unit: str, arm: PendingArm) -> None:
     """Watch ``arm`` from the worker's queue (``schedule_background``, key
     ``arm-watch:<unit>``): every ``WATCH_INTERVAL_S`` the lease check, with no
-    I/O, then the two state queries (``_poll``). A schedule the worker drops
+    I/O, then the state queries and any count due (``_poll``). A schedule the worker drops
     (unknown reply, missed deadline, quarantine, replug, drain) ends the arm
     there with no I/O and leaves the notice the next call reports."""
 
@@ -179,7 +181,8 @@ def _poll(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> bool:
     """One watch poll; False ends the schedule. An arm already ended sends
     nothing. Then the lease check: an arm whose session no longer holds the
     lease, or whose lease epoch changed, ends here and is cleaned up. Otherwise
-    ``TRIGger:STATE?`` then ``ACQuire:STATE?``; once done, the latter alone."""
+    ``TRIGger:STATE?`` then ``ACQuire:STATE?``. Once done, check only the run
+    state, plus one settled count if an earlier stopped Single still stands."""
     if driver.pending_arm is not arm:
         return False
     unit = driver.unit.name
@@ -194,10 +197,19 @@ def _poll(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> bool:
     watch = arm.watch
     if watch.done_wall is not None:
         # The trigger state means nothing once stopped.
+        due = watch.count_check_at is not None and ctx.clock() >= watch.count_check_at
         running = _acquiring(driver, ctx)
         watch.polls += 1
         if running:
             _unexplained(watch, STARTED_ACQUIRING)
+        if due:
+            watch.count_check_at = None
+            if (
+                not watch.unexplained
+                and arm.generation == ctx.unit.generation
+                and driver.stopped_single(arm.generation)
+            ):
+                driver.check_watch_count(ctx)
         return True
     asked = services.wall()
     state = driver.poll_trigger_state(ctx)
@@ -211,6 +223,10 @@ def _poll(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> bool:
         if watch.first_triggered_wall is None:
             watch.first_triggered_wall = answered if state == "triggered" else read
         watch.done_wall = read
+        if arm.ready.reset_seen and driver.stopped_single(arm.generation):
+            from beamfind.scope.capture import COUNT_SETTLE_S
+
+            watch.count_check_at = ctx.clock() + COUNT_SETTLE_S
     elif state == "ready":
         if watch.first_triggered_wall is None:
             watch.last_ready_wall = asked

@@ -5,7 +5,7 @@
 3. Triggered results require a fresh, completed trigger with honest timing and panel attribution.
 4. A call that sends a force labels its result forced.
 5. On-screen results are reused and warn at count zero, with the Beamfind-stopped warning accepted there. They send no channel-enable, acquisition or trigger write.
-6. Watch polls send only state queries or lease-end cleanup, and quarantine blocks I/O until a reset.
+6. Watch polls send state queries and at most one settled count for an earlier stop. Lease-end cleanup is exact and quarantine blocks I/O until a reset.
 7. A timed-out acquisition carries no data and leaves the scope stopped at the end of its sequence.
 8. LOCK ALL is forbidden, and a panel found locked at connect is unlocked on that connection.
 9. Each lease stores SET? before its first write, except for a framed HEADER OFF.
@@ -244,6 +244,7 @@ class ScopeObserved:
 
 _IMAGE_SETTINGS = {"SAVE:IMAGE:FILEFORMAT", "HARDCOPY:INKSAVER"}
 _STATE_QUERIES = {"ACQUIRE:STATE?", "TRIGGER:STATE?"}
+_COUNT_SETTLE_S = 1.0  # Rule 6's minimum after a stopped poll reply.
 _PANEL_CHECKS = _STATE_QUERIES | {"ACQUIRE:NUMACQ?"}
 _CAPTURE_TOOLS = {"scope_capture", "scope_fetch"}
 _ARM_TOOLS = {"scope_arm", "scope_fetch"}
@@ -877,8 +878,10 @@ class _Transcript:
             attempts = [
                 unit for write in kernel_writes[name] for unit in _units(write.wire)
             ]
-            if sequence.kind == "watch" and any(
-                unit.logged not in _STATE_QUERIES for unit in units + attempts
+            if (
+                sequence.kind == "watch"
+                and any(unit.logged not in _STATE_QUERIES for unit in units + attempts)
+                and not self._watch_count(name)
             ):
                 self.fail(
                     6, f"watch {name!r} sent something other than the two state queries"
@@ -909,6 +912,83 @@ class _Transcript:
                 self.fail(9, f"sequence {name!r} wrote without a lease")
             self._while_armed(name, sequence, commands, cleanup_ok=cleanup_ok)
         self._lease_snapshots(first_writes)
+
+    def _watch_count(self, name: str) -> bool:
+        """Rule 6's single exception, including a failed send. Check the
+        earlier stop at the later arm's RUN. That arm can itself complete
+        before the watch gets to read the evidence for retiring the stop."""
+        poll = [io for io in self.io if io.sequence == name and io.wire is not None]
+        if len(poll) < 2 or poll[-1].wire != "ACQuire:NUMACq?":
+            return False
+        first, count = poll[0], poll[-1]
+        for io in poll[:-1]:
+            command = self.commands.get(io.command)
+            if (
+                command is None
+                or command.connection != count.connection
+                or len(command.units) != 1
+                or command.units[0].logged not in _STATE_QUERIES
+                or command.lost
+                or not self._reply_precedes_at(command, (count.wall, count.order))
+            ):
+                return False
+        if not self.commands[poll[-2].command].has("ACQUIRE:STATE?"):
+            return False
+        runs = [
+            run
+            for arm in self.observed.arms
+            if (run := self.commands.get(arm.run)) is not None
+            and self.owners.get(run.seq) == arm.sequence
+            and self._run([run]) is not None
+            and run.connection == count.connection
+            and run.index < self.commands[first.command].index
+            and (arm.until_wall is None or count.wall <= arm.until_wall)
+        ]
+        if len(runs) != 1 or not self._stopped_single(runs[0]):
+            return False
+        run = runs[0]
+        stopped = False
+        for io in self.io:
+            if io is first:
+                break
+            if io.connection != run.connection or io.wire is None or io.wall < run.wall:
+                continue
+            prior = self.commands.get(io.command)
+            if prior is not None and prior.index <= run.index:
+                continue
+            owner = self.observed.sequences.get(io.sequence)
+            if owner is None or io.sequence == self.owners[run.seq]:
+                continue
+            # A previous watch attempt spends the allowance. A positive
+            # count read elsewhere after arming already retired the stop.
+            if any(u.logged == "ACQUIRE:NUMACQ?" for u in _units(io.wire)) and (
+                owner.kind == "watch"
+                or (
+                    prior is not None
+                    and not prior.lost
+                    and (_integer(self.replies.get(prior.seq)) or 0) > 0
+                )
+            ):
+                return False
+            if (
+                owner.kind == "watch"
+                and prior is not None
+                and not prior.lost
+                and prior.has("ACQUIRE:STATE?")
+                and re.fullmatch(
+                    r"(?::?ACQ(?:UIRE)?:STATE +)?0",
+                    self.replies.get(prior.seq, "").strip().upper(),
+                )
+            ):
+                reads = self.reads[prior.seq]
+                end = (
+                    reads[-1].end_wall
+                    if reads
+                    else self.reply_audit.get(prior.seq, {}).get("wall_time")
+                )
+                if end is not None and all(r.outcome == "ok" for r in reads):
+                    stopped |= first.wall >= end + _COUNT_SETTLE_S
+        return stopped
 
     @staticmethod
     def _lease_end_cleanup(
