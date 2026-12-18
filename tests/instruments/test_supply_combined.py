@@ -705,6 +705,31 @@ async def test_a_stopped_turn_on_never_clears_the_carriers_enable(bench, rows, c
         assert sim.combine == "SERIES" and not enable_0(sim)
 
 
+async def test_a_failed_ch3_cap_stops_a_pair_enabled_before_preparation(bench, rows):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
+        sim.panel_enable("CH1", True)
+        sim.panel_set_vlimit("CH3", 5, False)
+        assert not sim.master
+        mark = len(sim.received)
+        release = sim.hold_next("VOLTAGE:LIMIT 3.6")
+        task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
+        await wait_until(lambda: sim.received[-1:] == ["VOLTAGE:LIMIT 3.6"])
+        sim.panel_press_output()
+        assert "CH1" in sim.live()
+        sim.garble_next("VOLTAGE:LIMIT?")
+        release.set()
+        result = await task
+        said = text(result)
+        assert result.is_error and "CH3's cap read back" in said, said
+        wire = sim.received[mark:]
+        assert "OUTPUT OFF" in wire and not sim.master and not sim.live(), said
+        assert "whole unit off, verified off" in said, said
+        assert sim.combine == "SERIES" and sim.channels["CH1"].enabled
+        assert "OUTPUT ON" not in wire and not enable_0(sim)
+        assert not app.journal.operations()
+
+
 async def test_a_lost_enable_reply_leaves_the_paired_master_unknown(bench, rows):
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})

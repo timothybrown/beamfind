@@ -5573,7 +5573,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     ctx, snap, channels, stated, None, combine_reply=self._combine_reply
                 )
                 ctx.check_cancelled()
-                was_enabled: dict[str, bool] = {}
+                # Even the first cap write can fail after the panel's Output
+                # key has lit a carrier that was already enabled.
+                enabled_before = {
+                    name
+                    for name in self.layout.channels
+                    if snap["channels"][name]["enabled"] is True
+                }
                 try:
                     # 6. The caps, as at connect; then each channel asked for has
                     # its timer armed and is enabled, the master read off just
@@ -5582,10 +5588,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     for name in self._outputs(self._combine):
                         if self._managed(name):
                             self._prepare_cap(ctx, name, snap["channels"][name])
-                    was_enabled = {
-                        name: snap["channels"][name]["enabled"] is True
-                        for name in carriers
-                    }
                     snap = self._mark_unknown(ctx, snap, carriers)
                     for name in self.layout.channels:
                         if name in carriers:
@@ -5596,7 +5598,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                                 snap["channels"][name],
                                 timer_s,
                                 enabled_here,
-                                was_enabled[name],
+                                name in enabled_before,
                                 seen,
                             )
                     # 7. Any error since the start refuses.
@@ -5643,8 +5645,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     # (ruling R38), before end_write. A member enabled before the
                     # call is covered too: in a combined mode the panel's Output
                     # key would light the pair (Task 4 review, Important 4).
-                    before = [name for name, on in was_enabled.items() if on]
-                    if enabled_here or (before and self._may_be_paired()):
+                    if enabled_here or (enabled_before and self._may_be_paired()):
                         ctx.note(
                             self._put_back(
                                 ctx,
@@ -5652,7 +5653,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                                 enabled_here,
                                 seen["master"],
                                 timer_s,
-                                enabled_before=before,
+                                enabled_before=enabled_before,
                             )
                         )
                     raise
