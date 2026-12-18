@@ -12,7 +12,7 @@ from scope.conformance import DeviceTap
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import SimMSO2000
-from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
+from beamfind.transports.usbtmc import ClassRequestRefused, StbMode, UsbtmcTransport
 from tools import probe_mso2000 as probe
 
 SERIAL = "C000000"
@@ -73,6 +73,23 @@ def wire(port, expected):
     assert port.writes == [(command + "\n").encode() for command in expected]
     assert port.read_calls == port.write_calls == len(expected)
     assert port.clear_calls == port.stb_calls == 0 and port._closed
+
+
+@pytest.mark.parametrize("request_name", ["clear", "read_stb"])
+def test_probe_bars_class_requests_inside_the_open_transport(
+    config, device, monkeypatch, request_name
+):
+    _, port = device()
+    send = UsbtmcTransport.send
+
+    def attempt_request(link, command, deadline):
+        with pytest.raises(ClassRequestRefused):
+            getattr(link, request_name)(deadline)
+        send(link, command, deadline)
+
+    monkeypatch.setattr(UsbtmcTransport, "send", attempt_request)
+    assert probe.main([]) == 0
+    wire(port, QUERIES)
 
 
 @pytest.mark.parametrize("model,channels", [("DPO2002B", 2), ("MSO2024B", 4)])
