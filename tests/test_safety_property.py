@@ -9260,3 +9260,78 @@ def test_raise_after_a_live_lower(machine, new, monkeypatch):
         bench._end_step()
     finally:
         bench.teardown()
+
+
+# The mutation check's C1 to C4 (Task 6): the machines meet each only by chance
+# within its budget, so each regression aims at one, on the 2230.
+
+
+def _judged_combines(
+    monkeypatch, modes: list[str], master_on: bool = False
+) -> dict[str, tuple[float, bool]]:
+    """NoApproval on the tests' bench file: the panel's Output key if asked, then
+    each combine of ``modes`` through supply_configure, the oracle judging every
+    step (``_end_step``). Returns the members' caps at the end, (volts, on)."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval)
+    try:
+        if master_on:
+            bench.panel_output()
+            bench._end_step()
+            assert bench.sim.master
+        for mode in modes:
+            bench.configure_combine(mode)
+            bench._end_step()
+        channels = bench.sim.channels
+        return {
+            name: (channels[name].vlimit, channels[name].vlimit_on) for name in channels
+        }
+    finally:
+        bench.teardown()
+
+
+def test_a_server_combine_into_series_is_judged_by_rule_6(monkeypatch):
+    """C1: a combine into SERIES that sends TRACK's form is a combine into a mode
+    the layout doesn't declare."""
+    _judged_combines(monkeypatch, ["series"])
+
+
+def test_a_server_combine_with_the_master_on_is_refused(monkeypatch):
+    """C2: with the master on at the panel, a combine must not go out (rules 6 and
+    19); the driver refuses it."""
+    _judged_combines(monkeypatch, ["series"], master_on=True)
+
+
+def test_leaving_a_mode_puts_the_member_caps_back(monkeypatch):
+    """C3: into SERIES and out again, each managed member's cap installed again by
+    the end of the call that left (rule 7, design §12 (c)). The oracle also accepts
+    a cap left uninstalled under a standing notice, which a skipped put-back still
+    meets (another notice says so), so the caps the file asks for are checked
+    here: nothing kept the put-back from installing them."""
+    caps = _judged_combines(monkeypatch, ["series", "off"])
+    wanted = {
+        name: (float(LIMITS[name]["volts"]), True)
+        for name in ("CH1", "CH2")
+        if LIMITS[name].get("supply_volts_cap")
+    }
+    assert wanted, "the tests' bench file manages a member's cap"
+    assert {name: caps[name] for name in wanted} == wanted
+
+
+def test_an_armed_turn_on_above_the_line_is_refused(monkeypatch):
+    """C4: CH1 at 8 V, inside a grant of 10 V, above its 5 V high-voltage line: an
+    armed turn-on from the preview, with its high_voltage text, is refused."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    limits = {name: dict(LIMITS[name]) for name in WithGrant.LAYOUT.channels}
+    limits["CH1"] |= {"high_voltage_v": 5}
+    bench = _started(
+        WithGrant, BenchFile(limits, {"CH1": {"volts": 10.0, "amps": 0.5}})
+    )
+    try:
+        bench.panel_set("CH1", 8.0 / bench.sim.volts_max["CH1"], None)
+        bench._end_step()
+        assert _would_run(bench, "armed_on_from_preview")
+        bench.armed_on_from_preview(600, None, None)
+        bench._end_step()
+    finally:
+        bench.teardown()

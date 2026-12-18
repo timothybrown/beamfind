@@ -1824,7 +1824,9 @@ MUTANTS = (
     Mutant(
         "C1",
         "a combine to SERIES sends TRACK's form, a mode the layout doesn't declare",
-        "NoApproval",
+        # NoApproval met it on the 2230 but not the 2220 within the budget (Task 6):
+        # the regression aims at it every time.
+        None,
         (
             (
                 DRIVER,
@@ -1846,11 +1848,14 @@ MUTANTS = (
                 ),
             ),
         ),
+        (f"{_PROPERTY}::test_a_server_combine_into_series_is_judged_by_rule_6",),
+        "assert problems == expected",
     ),
     Mutant(
         "C2",
         "a combine goes out without the master read off",
-        "NoApproval",
+        # The machines missed it within the budget on both layouts (Task 6).
+        None,
         (
             (
                 DRIVER,
@@ -1881,11 +1886,14 @@ MUTANTS = (
                 ),
             ),
         ),
+        (f"{_PROPERTY}::test_a_server_combine_with_the_master_on_is_refused",),
+        "assert problems == expected",
     ),
     Mutant(
         "C3",
         "leaving a mode skips the member caps' put-back and its notice",
-        "NoApproval",
+        # The machines missed it within the budget on both layouts (Task 6).
+        None,
         (
             (
                 DRIVER,
@@ -1896,11 +1904,14 @@ MUTANTS = (
                 "",
             ),
         ),
+        (f"{_PROPERTY}::test_leaving_a_mode_puts_the_member_caps_back",),
+        "assert {name: caps[name] for name in wanted} == wanted",
     ),
     Mutant(
         "C4",
         "an armed call may cross the high-voltage line",
-        "WithGrant",
+        # The machines missed it within the budget on both layouts (Task 6).
+        None,
         (
             (
                 "src/beamfind/supply/high_voltage.py",
@@ -1908,6 +1919,8 @@ MUTANTS = (
                 "    if required is not None and armed and False:\n",
             ),
         ),
+        (f"{_PROPERTY}::test_an_armed_turn_on_above_the_line_is_refused",),
+        "assert result.is_error",
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
