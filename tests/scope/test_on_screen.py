@@ -881,6 +881,51 @@ async def test_unread_restore_evidence_cannot_clear_channel_refusal(bench, unrea
         read_only(r)
 
 
+async def test_repeated_stop_after_reduction(bench):
+    async with bench() as r:
+        r.average()
+        await tool(r, "scope_status")
+        partial(r, 3)
+        await tool(r, "scope_configure", run=False)
+        warning = stop_warning(r)
+        assert not r.sim.running
+        original = r.sim.record
+        r.clock.sleep(2)
+        await tool(r, "scope_configure", acquisition={"averages": 2}, run=False)
+        assert STOP in r.sent and r.sim.numacq == 3
+        assert r.sim.record is original and not original.complete
+        assert (await screen(r))["warnings"] == [
+            warning,
+            f"CH4 has {original.length} clipped samples",
+        ]
+
+
+@pytest.mark.parametrize("proof", ["count", "capture"])
+async def test_repeated_stop_preserves_completion_evidence(bench, proof):
+    async with bench() as r:
+        await interrupted(r)
+        r.sim.trigger_source = "LINE"
+        if proof == "count":
+            panel_single(r)
+            status = await tool(r, "scope_status")
+            assert status["acquisition"]["numacq"] == 1
+        else:
+            assert (await r.call())["trigger"] == "triggered"
+        assert not r.sim.running
+        await tool(r, "scope_configure", run=False)
+        assert STOP in r.sent
+        await screen(r)
+        history = r.observer.history
+        (result,) = history.results
+        assert result.label == "reused" and STOPPED_WARNING not in result.warnings
+        stale = replace(result, warnings=(STOPPED_WARNING,))
+        (finding,) = r.observer.oracle.check(replace(history, results=[stale]))
+        assert finding == (
+            "Rule 19 at capture: scope_capture on-screen stopped warning disagrees"
+            " with the acquisition history"
+        )
+
+
 async def test_reducing_numavg_before_first_read_preserves_stop_warning(bench):
     async with bench() as r:
         r.average()

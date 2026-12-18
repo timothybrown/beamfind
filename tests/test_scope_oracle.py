@@ -1013,6 +1013,36 @@ def test_19_missing_warning_after_an_unfinished_single_fails(catalog):
 
 
 @pytest.mark.parametrize(
+    "mode,before,after,new_stop",
+    [
+        ("SEQ", "0", "0", False),
+        ("SEQ", "1", "1", False),
+        ("SEQ", "1", None, False),
+        ("RUNST", "1", "0", False),
+        ("SEQ", "1", "0", True),
+    ],
+)
+def test_19_only_a_confirmed_single_stop_replaces_the_target(
+    catalog, mode, before, after, new_stop
+):
+    t = stopped_single(catalog, "average")
+    # Replay the configure read-back before STOP. Three is still partial
+    # for the first Single, but exceeds the second target of two.
+    repeat = t.sequence("repeat", "scope_configure")
+    t.command(repeat, "ACQuire:NUMAVg 2", t=4.0)
+    t.command(repeat, "ACQuire:NUMAVg?", "2")
+    t.command(repeat, "ACQuire:MODe?", "AVE")
+    t.command(repeat, "ACQuire:STOPAfter?", mode)
+    t.command(repeat, "ACQuire:STATE?", before)
+    t.command(repeat, "ACQuire:STATE STOP")
+    t.command(repeat, "ACQuire:STATE?", after)
+    screen = t.sequence("screen", "scope_capture")
+    t.command(screen, "ACQuire:NUMACq?", "3", t=7.0)
+    t.outcome(screen, label="reused", count=3, warnings=(STOPPED_WARNING,))
+    t.judge(19, new_stop, "on-screen stopped warning disagrees")
+
+
+@pytest.mark.parametrize(
     "proof", ["sample", "average", "capture", "fetch", "lease", "save"]
 )
 def test_19_extra_warning_after_a_completion_read_fails(catalog, proof):

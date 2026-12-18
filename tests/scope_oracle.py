@@ -2169,11 +2169,37 @@ class _Transcript:
             group.append(prior)
         return self._read_target(group)
 
+    def _confirmed_single_stop(self, history: list[_Command], i: int) -> bool:
+        """The state reads around STOP must confirm interruption of a Single."""
+        stop = history[i]
+        # A first write can have its automatic setup save just before it.
+        end = i - 1 if i and history[i - 1].has("SET?") else i
+        if end < 2 or i + 1 >= len(history):
+            return False
+        mode, before = history[end - 2 : end]
+        after = history[i + 1]
+        return (
+            all(
+                self.owners.get(c.seq) == self.owners[stop.seq]
+                for c in (mode, before, after)
+            )
+            and mode.has("ACQUIRE:STOPAFTER?")
+            and _STOP_AFTER_SINGLE.get(self._stop_reply(mode).upper(), False)
+            and self._reply_precedes(mode, before)
+            and before.has("ACQUIRE:STATE?")
+            and self._stop_reply(before) == "1"
+            and self._reply_precedes(before, stop)
+            and after.has("ACQUIRE:STATE?")
+            and self._stop_reply(after) == "0"
+            and self._reply_precedes(after, history[-1])
+        )
+
     def _completion_read(self, at: _Command) -> bool:
         """Rule 19 checks an extra warning only against what the wire proved.
 
         As in the evidence table above _Since in src/beamfind/scope/driver.py,
-        a verified fresh capture or fetch supersedes the stop. Otherwise require
+        a repeated STOP on a stopped scope leaves the earlier evidence intact.
+        A verified fresh capture or fetch supersedes the stop. Otherwise require
         a NUMACQ? sent at least COUNT_SETTLE_S after STOP, reaching the target
         from that STOP's SET? save, read-back or armed capture with a count
         reset (Sample 1, Average NUMAVG). A later reduction of NUMAVG proves
@@ -2201,10 +2227,12 @@ class _Transcript:
             if stop.has("*RST"):
                 return False  # A restore can stop a Single and keep its count.
             if any(u.long == "ACQUIRE:STATE" and _arg(u) in _OFF for u in stop.writes):
-                break
+                if stop.lost or owner is None or len(stop.units) != 1:
+                    return False
+                lease_stop = observed.sequences[owner].kind == "lease_end"
+                if lease_stop or self._confirmed_single_stop(history, i):
+                    break
         else:
-            return False
-        if stop.lost or owner is None or len(stop.units) != 1:
             return False
         sequence = observed.sequences[owner]
         before = [c for c in history[:i] if self.owners.get(c.seq) == owner]
