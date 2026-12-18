@@ -924,7 +924,9 @@ class SupplyLimitsTools:
             if self.read_mode(ctx) != mode:
                 return f"The supply mode changed after the intent was written. {not_applied}"
             if problems := self._check_combined_setpoints(ctx, combined, raising=True):
-                return f"{'; '.join(problems)}; {not_applied}"
+                return (
+                    f"The carrier recheck failed. {'; '.join(problems)}. {not_applied}"
+                )
         if not physical:
             return None
         readings = self._raise_readings(ctx, list(caps_read))
