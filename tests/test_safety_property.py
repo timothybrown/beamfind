@@ -1176,6 +1176,7 @@ class _Sent:
     reply: str | None = None
     remote: bool = False
     mode: str | None = None  # simulator mode when the query executed
+    mode_changes: int = 0  # detects leaving and returning between two queries
 
     def sets(self, command: object) -> bool:
         return self.command is command and not self.query
@@ -1267,6 +1268,7 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
     reading and a channel's own control write ends that channel's; in a stop's,
     any output write and every OUTPUT? end them all."""
     master = mode = None
+    mode_changes = None
     enabled, output, volts, all_slots = {}, {}, {}, {}
     for send in sends:
         if snapshot:
@@ -1293,7 +1295,9 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
             query = _Sent(parsed.command, parsed.query, tuple(parsed.args))
         if query.asks(_MASTER):
             master = _bit(query.reply)
-            mode = query.mode
+            mode, mode_changes = query.mode, query.mode_changes
+            # Only the paired verdict needs ALL after this very master.
+            all_slots.clear()
         elif query.asks(_ENABLE):
             enabled[send.channel] = _bit(query.reply)
         elif query.asks(_CHANNEL_OUTPUT):
@@ -1306,7 +1310,12 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
             values = [_volts(part) for part in (query.reply or "").split(",")]
             if len(values) == len(names) and None not in values:
                 volts.update(zip(names, values, strict=True))
-                if query.args[0] == "ALL":
+                if (
+                    query.args[0] == "ALL"
+                    and mode in PAIRED
+                    and query.mode == mode
+                    and query.mode_changes == mode_changes
+                ):
                     all_slots.update(volts)
     return master, enabled, output, volts, all_slots, mode
 
@@ -1426,7 +1435,16 @@ class _ClearWitness:
         original_execute = sim._execute
         original_transfer = sim.next_transfer
         original_power_cycle = sim.power_cycle
+        original_mode = sim._set_combine_mode
+        mode_changes = 0
         self.connection = sim.connection
+
+        def set_mode(mode, **kwargs):
+            nonlocal mode_changes
+            before = sim.combine
+            original_mode(mode, **kwargs)
+            if sim.combine != before:
+                mode_changes += 1
 
         def took(message) -> None:
             with sim._lock:  # the sim's handle holds it already
@@ -1442,6 +1460,7 @@ class _ClearWitness:
                 original_execute(message, taken)
                 if sent is not None and sent.query:
                     sent.mode = sim.combine
+                    sent.mode_changes = mode_changes
                     self.queries[sim.sent[-1].seq] = sent
                 if sent is not None and len(sim._replies) > queued:
                     sent.remote = remote
@@ -1481,6 +1500,7 @@ class _ClearWitness:
                 self._on_connection()
 
         sim._took = took
+        sim._set_combine_mode = set_mode
         sim._execute = execute
         sim.next_transfer = transfer
         sim.power_cycle = power_cycle

@@ -2828,6 +2828,8 @@ def test_paired_ch2_takes_no_verdict_from_an_older_record(
 def test_paired_ch2_needs_its_own_all_slot(surface, master, readings, slot, ok):
     rows = [("OUTPUT?", master), *(("MEASURE:VOLTAGE? " + ch, v) for ch, v in readings)]
     h, snap = _transcript(p.LAYOUT_2220, rows, slot)
+    for q in h.witness.queries.values():
+        q.mode = "SERIES"
     snap["combine"] = h.sim.combine = "SERIES"
     snap["master"] = p._bit(master)
     snap["channels"]["CH2"] = snap["channels"].pop("CH1")
@@ -3360,3 +3362,43 @@ def test_only_fresh_confirmation_releases_a_later_commit(gap):
         t.fails(errors, "committed on CH1")
     else:
         assert not errors
+
+
+@pytest.mark.parametrize("changes", [("NONE",), ("PARALLEL",), ("NONE", "SERIES"), ()])
+def test_paired_status_needs_one_uninterrupted_mode(b, changes):
+    b.configure_combine("series")
+    b._end_step()
+    hold = b.sim.hold_next("MEASURE:VOLTAGE? ALL")
+
+    def switch(timeout):
+        for mode in changes:
+            b.sim.panel_combine(mode)
+        return True
+
+    hold.wait = switch
+    b.status()
+    queries = b.witness.queries
+    master = next(q for q in b.status_sends if q.text == "OUTPUT?")
+    all_volts = next(q for q in b.status_sends if q.text == "MEASURE:VOLTAGE? ALL")
+    assert (
+        queries[master.seq].mode == "SERIES"
+        and queries[master.seq].reply.strip() == "0"
+    )
+    assert queries[all_volts.seq].mode == (changes[-1] if changes else "SERIES")
+    assert ("CH2" in b._read_off(status=True)) == (not changes)
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_paired_snapshot_needs_all_after_its_latest_master(fresh):
+    rows = [("OUTPUT?", "1"), ("MEASURE:VOLTAGE? ALL", "0,0"), ("OUTPUT?", "0")]
+    if fresh:
+        rows.append(("MEASURE:VOLTAGE? ALL", "0,0"))
+    h, snap = _transcript(p.LAYOUT_2220, rows)
+    for q in h.witness.queries.values():
+        q.mode = "SERIES"
+    snap["combine"] = h.sim.combine = "SERIES"
+    snap["channels"]["CH2"] = snap["channels"].pop("CH1")
+    proof = p.Bench._read_off(
+        h, snapshot=snap, verdicts={"CH2": p.Verdict("paired", 0)}
+    )
+    assert ("CH2" in proof) == fresh
