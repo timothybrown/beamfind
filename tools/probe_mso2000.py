@@ -194,11 +194,18 @@ def run_probe(unit: UnitConfig, report: dict, redact: _SerialRedactor) -> None:
         deadline = monotonic() + RAW.deadline_s
         raw = link.receive(RAW, deadline)
         reply = raw.decode("latin-1")
-        identity = query == IDN or looks_like_identity(reply)
-        entry["reply"] = redact.identity(reply) if identity else reply
+        parts = reply.split(";")
+        unexpected = False
+        for i, part in enumerate(parts):
+            if i == 0 and query == IDN:
+                parts[i] = redact.identity(part)
+            elif looks_like_identity(part):
+                parts[i] = redact.identity(part)
+                unexpected = True
+        entry["reply"] = ";".join(parts)
         if monotonic() > deadline:
             raise AmbiguousIO("read", query, "no answer within the deadline")
-        if identity and query != IDN:
+        if unexpected:
             raise InvalidReply(f"{query} received an unexpected identity")
         if not raw.strip() or not re.fullmatch(rb"[ -~]+\r?\n", raw):
             raise InvalidReply(f"{query} expected one nonblank line of printable ASCII")
