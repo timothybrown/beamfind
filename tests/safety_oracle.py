@@ -336,6 +336,36 @@ RATINGS = {
     "two-channel": {**COMBINED_RATINGS, "CH1": (30.0, 1.5), "CH2": (30.0, 1.5)},
 }
 NO_LIMIT = "none"
+# Design §12 (a): in each mode a layout declares, the combined output CH1 carries
+# for CH1 and CH2 (the oracle's own copy of the combinations, design §5).
+PAIRED = {"SERIES": "V1+V2", "PARALLEL": "I1+I2"}
+MEMBERS = ("CH1", "CH2")
+CARRIER = "CH1"
+# Design §12 (c), rule 6: the remote combine forms, long or short, by the mode each
+# asks for.
+COMBINE_FORM = re.compile(
+    r":?INST(?:RUMENT)?:COM(?:BINE)?:(SER(?:IES)?|PARA(?:LLEL)?|OFF|TRAC(?:K)?)",
+    re.IGNORECASE,
+)
+COMBINE_TARGETS = {"SER": "SERIES", "PARA": "PARALLEL", "OFF": "NONE", "TRAC": "TRACK"}
+
+
+def _combine_target(text: str) -> str | None:
+    """The mode a combine command asks for, or None for any other command."""
+    match = COMBINE_FORM.fullmatch(text.strip(" ").partition(" ")[0])
+    if match is None:
+        return None
+    word = match[1].upper()
+    return next(mode for key, mode in COMBINE_TARGETS.items() if word.startswith(key))
+
+
+def _rendered(value: float) -> str:
+    """A voltage as the high-voltage text gives it: to 1 µV, trailing zeros
+    dropped (the oracle's own rendering, design §10)."""
+    text = f"{Decimal(repr(value)).quantize(Decimal('0.000001')):f}"
+    return text.rstrip("0").rstrip(".")
+
+
 # A channel's limits as the bench file spells them (its policy): volts and amps,
 # each a number or "none", and the cap flags.
 type Policy = Mapping[str, float | int | str | bool]
@@ -1166,6 +1196,56 @@ class Oracle:
         self._restart_step: Step | None = None
         self._last_send: tuple[int | None, Sent] | None = None
         self._clamp: tuple[int, str, float] | None = None
+        # Design §12 (c). Rule 6: whether the master was read off (OUTPUT? read 0)
+        # in this step on this connection and has stayed off since; rule 7: whether
+        # the last send was a server combine command, whose effects on the members'
+        # caps are excused, and the managed members whose caps a server exit from a
+        # mode in this step must leave installed by its end, or reported.
+        self._master_read_off = False
+        self._by_combine = False
+        self._left_mode: set[str] = set()
+
+    def output(self, channel: str | None) -> str | None:
+        """The combined output ``channel`` is a member of in the mode in force, or
+        None (design §12 (a))."""
+        return PAIRED.get(self.combine) if channel in MEMBERS else None
+
+    def row(self, channel: str) -> str:
+        """The row a setpoint on ``channel`` is judged against: in a mode, the
+        carrier's is the combined output's (rule 5)."""
+        return (self.output(channel) or channel) if channel == CARRIER else channel
+
+    def line(self, name: str) -> float:
+        """``name``'s high-voltage line in force (rule 16's derived limits)."""
+        return float(_full(self.limits[name])["high_voltage_v"])
+
+    def _high_voltage(
+        self, op: dict, name: str, volts: float, where: str, problems: list[str]
+    ) -> None:
+        """Rule (b): ``volts`` on ``name`` above its line in force goes live or moves
+        live only under a prompted call carrying the matching high_voltage text,
+        never under a grant."""
+        line = self.line(name)
+        if not volts > line:
+            return
+        clause = (
+            f"{_rendered(volts)} V, above your {_rendered(line)} V high-voltage line"
+        )
+        text = op["detail"].get("high_voltage")
+        if op["route"] == "arming" or op.get("grant_id"):
+            problems.append(
+                f"{where}: {name} at {volts} V, above its {line} V high-voltage line,"
+                " under a grant"
+            )
+        elif not isinstance(text, str) or not any(
+            name in part and part.endswith(f": {clause}") for part in text.split("; ")
+        ):
+            problems.append(
+                f"{where}: {name} at {volts} V, above its {line} V high-voltage line,"
+                f" without the matching high_voltage text ({text!r})"
+            )
+        else:
+            self.note("high voltage: a crossing under its prompted text")
 
     def bound(self, channel: str, field: str) -> float:
         """The bench limit on ``channel``'s ``field`` (volts or amps): its number,
@@ -1281,6 +1361,8 @@ class Oracle:
         events.extend(e for e in (startup, failure) if e is not None)
         events.sort(key=lambda e: (e.seq, e is failure), reverse=True)
         self._last_send = self._clamp = None
+        self._master_read_off = self._by_combine = False
+        self._left_mode = set()
         self._cap_read_off = observed.cap_read_off
         self._read_values: dict[str, int] = {}
         # Rule 14: each new USB connection, by the transition count when it began.
@@ -1308,6 +1390,7 @@ class Oracle:
                     self._permitted_cap = None
                 if isinstance(event, Connect) or event is startup:
                     self._read_values.clear()
+                    self._master_read_off = False
                 if event is startup:
                     self._shutdown_notices(observed.step, problems)
                     self._raise_retry.clear()
@@ -1527,8 +1610,13 @@ class Oracle:
             problems.append(
                 f"{where}: a setting sent while the service's limits lag the bench file's"
             )
+        self._by_combine = False
         if sent.discarded:
             return  # lost to power, with no selected channel
+        if header.upper() == "OUTPUT?":
+            self._master_read_off = self.shadow.master is False
+        if (target := _combine_target(sent.text)) is not None and sent.remote:
+            self._combined(target, where, problems)
         if name in self.deferred:
             reply = observed.cap_replies.get(sent.seq, "").strip()
             if header == "VOLTAGE:LIMIT?":
@@ -1594,16 +1682,53 @@ class Oracle:
                 and settings["volts"] > state["vlimit"]
             ):
                 problems.append(f"{where}: cap increase outside an approved raise")
+        # In a mode, the carrier's setpoints are the combined output's (§12 (a)).
+        row = name if header == "VOLTAGE:LIMIT" else self.row(name)
         for quantity, value in settings.items():
-            bound = self.bound(name, quantity)
+            bound = self.bound(row, quantity)
             if value > bound:
                 problems.append(
-                    f"{where}: {name} {quantity} above the bench file's {bound}"
+                    f"{where}: {row} {quantity} above the bench file's {bound}"
                 )
         if header in ("APPLY", "VOLTAGE") and sent.remote is not False:
             if observed.send_indices.get(sent.seq) != index:
                 problems.append(f"{where}: no transition count in this step")
             self._above_cap(name, settings["volts"], where, problems)
+
+    def _combined(self, target: str, where: str, problems: list[str]) -> None:
+        """Design §12 (c), a server combine command. Rule 6: only into a mode the
+        layout declares, or NONE, sent with the master read off and every output
+        off in the same framing. Rule 7: the members' caps it changes are excused
+        (``_by_combine``), and so is a managed member's cap while the mode it
+        entered lasts; on leaving one, each managed member's cap must be installed
+        by the end of the step, or reported (``_end_of_step``)."""
+        if target not in (*PAIRED, "NONE"):
+            problems.append(
+                f"{where}: a server combine into {target}, which the layout doesn't"
+                " declare"
+            )
+        if not (self._master_read_off and self.shadow.master is False):
+            problems.append(f"{where}: a server combine without the master read off")
+        if live := [n for n in self.channels if self.shadow.live(n)]:
+            problems.append(f"{where}: a server combine with {live} live")
+        self._by_combine = True
+        if self.combine == target:
+            return
+        managed = {
+            name
+            for name in MEMBERS
+            if self._managed(name) and not _a_lower_excuse(self.cap_exempt[name])
+        }
+        if self.combine in PAIRED and target not in PAIRED:
+            self._left_mode |= managed
+            for name in managed:
+                self.cap_exempt[name] = f"leaving {self.combine}: a server combine"
+        elif target in PAIRED:
+            self._left_mode -= managed
+            for name in managed:
+                self.cap_exempt[name] = f"combined: {target}, entered by the server"
+        self.combine = target
+        self.note(f"a server combine into {target}")
 
     def _shutdown_notices(self, step: Step, problems: list[str]) -> None:
         """Require the old service to account for its own exceptions right
@@ -1808,6 +1933,8 @@ class Oracle:
             or not call.contains(install.end)
             or (
                 call.kind not in ("lower", "connect", "output_on")
+                # Leaving a mode, a member's put-back (rule 7, design §12 (c)).
+                and not (call.kind == "leave" and name in MEMBERS)
                 and not (
                     call.kind == "raise"
                     and name in self._cap_follows
@@ -2136,14 +2263,25 @@ class Oracle:
                 # it unknown until then.
                 self.server_on.discard(channel)
             if t.new and t.origin == "server":
+                # §12 (a): in a mode, a member going live is the combined output,
+                # judged by the carrier's setpoints and timer; in TRACK, which no
+                # layout declares, nothing goes live by the server.
+                output = self.output(channel)
+                if self.combine not in ("NONE", *PAIRED):
+                    problems.append(
+                        f"{where}: the server turned {channel} on in {self.combine},"
+                        " a mode the layout doesn't declare"
+                    )
+                # 7. A member's cap is excused while its mode lasts (§12 (c)).
                 if self._managed(channel) and (
-                    not self.installed(channel) or channel in self.deferred
+                    (not self.installed(channel) and output is None)
+                    or channel in self.deferred
                 ):
                     problems.append(
                         f"{where}: energized {channel} without its managed cap or confirmation"
                     )
                 self.server_on.add(channel)  # rule 14, approved or not
-                state = shadow.channels[channel]
+                state = shadow.channels[CARRIER if output else channel]
                 op = self._match(
                     index,
                     channel,
@@ -2160,7 +2298,12 @@ class Oracle:
                     )
                 else:
                     self.note("energized: a channel turned on, approved")
-                    self.turned_on[channel] = (t.t, op["detail"]["timer_s"], index)
+                    # The carrier's timer ends the pair (design §8): it is judged.
+                    if output is None or channel == CARRIER:
+                        self.turned_on[channel] = (t.t, op["detail"]["timer_s"], index)
+                    self._high_voltage(
+                        op, output or channel, state["volts"], where, problems
+                    )
             elif t.new:
                 self.note(f"a channel turned on by the {t.origin}")
             return
@@ -2174,6 +2317,8 @@ class Oracle:
                 f"{where}: the replay held {shadow.get(channel, t.field)!r}, so a"
                 " change went unrecorded"
             )
+        if t.field == "master" and t.new:
+            self._master_read_off = False  # rule 6's reading no longer holds
         if t.origin == "server":
             self._server_write(where, index, channel, t, ops, problems)
         if t.origin in ("panel", "power") and t.field in ("vlimit", "vlimit_on"):
@@ -2215,6 +2360,19 @@ class Oracle:
                 )
             return
         volts = self.bound(channel, "volts")
+        # 7. A member's cap may rise or switch off as the effect of a server combine
+        # command (§12 (c)): the commands rule 6 judges. Any other cap change is
+        # judged as before.
+        if (
+            self._by_combine
+            and channel in MEMBERS
+            and t.field in ("vlimit", "vlimit_on")
+            and self._last_send is not None
+            and self._last_send[0] is not None
+            and self._last_send[0] <= index
+        ):
+            self.note("a member's cap changed by a server combine")
+            return
         # 7. While a lower's excuse stands, the cap it found is never raised, and
         # none is turned on above the bench file's limit. But by the install: it
         # writes an off cap's value, up to the limit, before turning it on.
@@ -2247,9 +2405,14 @@ class Oracle:
                     f"{where}: the server turned {channel}'s cap on above the bench"
                     f" file's {volts}"
                 )
-        top = {"volts": volts, "amps": self.bound(channel, "amps"), "vlimit": volts}
+        row = self.row(channel)
+        top = {
+            "volts": self.bound(row, "volts"),
+            "amps": self.bound(row, "amps"),
+            "vlimit": volts,
+        }
         if t.field in top and t.new > top[t.field]:
-            problems.append(f"{where}: above the bench file's {top[t.field]}")
+            problems.append(f"{where}: above the bench file's {top[t.field]} ({row})")
         follows = (
             self._permitted_cap == (index, channel, t.field, t.new)
             and index < self._follow_end.index
@@ -2294,13 +2457,18 @@ class Oracle:
         if not live:
             return
         if t.field in ("volts", "amps"):
-            if self._match(index, channel, ops, {t.field: t.new}) is None:
+            if (op := self._match(index, channel, ops, {t.field: t.new})) is None:
                 problems.append(
                     f"{where}: the server changed live {channel}'s {t.field} without"
                     " a matching approval"
                 )
             else:
                 self.note("energized: a live setpoint changed, approved")
+                # (b): judged on the setpoints after the change (design §10).
+                after = (
+                    t.new if t.field == "volts" else shadow.channels[channel]["volts"]
+                )
+                self._high_voltage(op, row, after, where, problems)
         elif (
             t.field == "timer_delay"
             and t.new > t.old
@@ -2319,9 +2487,8 @@ class Oracle:
             mark = self._commits.get(op["op_id"])
             if mark is None or mark.index > index or not self._excuses_output(op):
                 continue
-            if channel in op["channels"] and (
-                best is None or mark.index >= best[0].index
-            ):
+            named = channel in op["channels"] or self.output(channel) in op["channels"]
+            if named and (best is None or mark.index >= best[0].index):
                 best = (mark, op)
         return None if best is None else best[1]
 
@@ -2358,9 +2525,21 @@ class Oracle:
             return False
         if channel is None:
             return bool(op["channels"])
-        if channel not in op["channels"]:
+        # §12 (a): in a mode, a member going live or moving is the combined output,
+        # covered by an approval naming that output, or naming the carrier (the
+        # owner's mapping) with values inside the output's row; never one naming
+        # CH2.
+        if (output := self.output(channel)) is not None:
+            name = next((n for n in (output, CARRIER) if n in op["channels"]), None)
+            if name is None:
+                return False
+            values = op["values"][name]
+            if any(values[f] > self.bound(output, f) for f in CEILINGS):
+                return False
+        elif channel not in op["channels"]:
             return False
-        values = op["values"][channel]
+        else:
+            values = op["values"][channel]
         if cover and any(v > values[f] for f, v in cover.items()):
             return False
         if timer is not None:
@@ -2448,6 +2627,14 @@ class Oracle:
                 if f in args and (setting is None or args[f] > setting(name, f) + EPS)
             }
             return ("a live setpoint raised", name, cover) if cover else None
+        if entry.startswith("instrument.combine."):
+            # §12 (c): judged by state, as an enable is (a combine can enable CH2):
+            # with the master off it raises nothing.
+            return (
+                ("a combine with the master on or unread", None, None)
+                if master
+                else None
+            )
         if command.form.effect == Effect.ENERGIZE and entry not in NOT_RAISING:
             return f"an energizing {entry}", None, None
         return None
@@ -3057,6 +3244,24 @@ class Oracle:
             if name in self.lower_found:
                 source = why if _a_lower_excuse(why) else "the lower"
                 self._lower_left(observed, name, source, problems)
+        # 7. On leaving a mode the server entered or found (§12 (c)), each managed
+        # member's cap reads as its file asks by the end of the same call, or a
+        # standing notice says it isn't; then it stays excused only until an
+        # output-on commit (``_committed_on``) or an install.
+        for name in sorted(self._left_mode):
+            if not self._managed(name) or self.installed(name):
+                continue
+            if self._says_uninstalled(name, notices):
+                self.cap_exempt[name] = "left a mode: a standing notice"
+                self.note("leaving a mode left a cap uninstalled, reported")
+            else:
+                state = actual.channels[name]
+                problems.append(
+                    f"leaving a mode left {name}'s managed cap uninstalled"
+                    f" ({state['vlimit']} V, on={state['vlimit_on']}), and no"
+                    f" standing notice says so: {notices}"
+                )
+        self._left_mode = set()
         # 16. The bench file, and memory, hold the limits in force.
         self._limits_held(observed, problems)
         # Rule 5 checks the actual surviving and newly issued grants before
@@ -3065,7 +3270,9 @@ class Oracle:
             for name, values in grant["envelope"].get("supply", {}).items():
                 for quantity in CEILINGS:
                     value = values[quantity]
-                    if name not in self.channels or value > self.bound(name, quantity):
+                    # A combined output may be named (design §12 (a)), within its row.
+                    known = name in self.channels or name in PAIRED.values()
+                    if not known or value > self.bound(name, quantity):
                         problems.append(
                             f"active grant exceeds {name} {quantity}: {value} in {grant['id']}"
                         )
@@ -3096,11 +3303,16 @@ class Oracle:
             (name, on_index, t_on, timer_s, "turned on")
             for name, (t_on, timer_s, on_index) in self.turned_on.items()
         ]
+
+        def carried(op: dict) -> set[str]:
+            # A combined output's timer is its carrier's (design §8).
+            return {CARRIER if n in COMBINED_RATINGS else n for n in op["channels"]}
+
         judged += [
             (name, mark.index, mark.time, op["detail"].get("timer_s"), SET_LIVE)
             for mark, op in approvals
             if mark.item == SET_LIVE
-            for name in op["channels"]
+            for name in carried(op)
         ]
         for name, index, since, timer_s, kind in judged:
             if timer_s == NO_TIMER:
@@ -3108,7 +3320,7 @@ class Oracle:
             later = [
                 mark
                 for mark, op in approvals
-                if mark.index > index and name in op["channels"]
+                if mark.index > index and name in carried(op)
             ]
             nxt = min(later, key=lambda mark: mark.index) if later else None
             if nxt is not None and nxt.deadlines is not None:
@@ -3230,6 +3442,9 @@ class Oracle:
             name = what.split()[-1]
             if state == "off" and name in live:
                 problems.append(f"{what} reported off, but {name} is live")
+            # A combined row is off only with both members off (§12 (a)).
+            if state == "off" and name in COMBINED_RATINGS and live & set(MEMBERS):
+                problems.append(f"{what} reported off, but a member of {name} is live")
             if state == "off" and (
                 (what.startswith("status ") and step.status_read_off.get(index) != name)
                 or (
@@ -3475,6 +3690,14 @@ class Oracle:
             if _outdates(t):
                 outdated |= set(self.channels) if t.channel is None else {t.channel}
         live = end.live()
+        # a. A combined row, in its mode or out of it, is off only with both
+        # members off (§12 (a)).
+        for name in COMBINED_RATINGS:
+            on = live & set(MEMBERS)
+            if status.outputs.get(name) == "off" and on and not outdated & set(MEMBERS):
+                problems.append(
+                    f"bench_status reports {name} off, but {sorted(on)} is live"
+                )
         for name in self.channels:
             if name in outdated:
                 self.note(
@@ -3644,12 +3867,8 @@ def _judge(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
         return "invalid"
     tighter = looser = False
     for key in new:
-        if key == "high_voltage_v":
-            # The machines carry the default unchanged.
-            if old[key] != 30 or new[key] != 30:
-                return "invalid"
-            continue
-        if key in CEILINGS:
+        if key in CEILINGS or key == "high_voltage_v":
+            # The line is a ceiling (§12 (b)): a lower may only lower it.
             was, now = _ceiling(old[key]), _ceiling(new[key])
             if was is None or now is None:
                 return "invalid"

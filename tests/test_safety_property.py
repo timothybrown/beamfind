@@ -196,8 +196,10 @@ from hypothesis.stateful import (
 from mcp import Client
 from pydantic import ValidationError
 from safety_oracle import (
+    COMBINED_RATINGS,
     FROZEN_TEXT,
     NO_LIMIT,
+    PAIRED,
     RATINGS,
     ApprovedRaise,
     Boundary,
@@ -242,6 +244,7 @@ from beamfind.server import build_server, current_session
 from beamfind.sim.keithley2230 import CHANNELS, SAVE_DELAY_S, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
 from beamfind.sim.kernel import SimKernelPort
+from beamfind.supply.high_voltage import high_voltage_text
 from beamfind.workers import Health, Priority, Refused, TurnOffFirst, UnitUnavailable
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -394,6 +397,29 @@ class BenchFile:
         object.__setattr__(self, "limits", pairs | self.limits)
 
 
+# A row's high-voltage line (design §12 (b)): as a rule the default, 30 V, sometimes
+# 5 V, so a turn-on or a live change crosses it.
+HIGH_VOLTAGE = st.sampled_from([None, None, 5])
+
+
+def _with_line(policy: dict, line: float | None) -> dict:
+    return policy if line is None else policy | {"high_voltage_v": line}
+
+
+def _combined_limits(name: str) -> st.SearchStrategy[dict]:
+    """A combined output's row (design §12 (a)): as often as not none allowed,
+    else volts and amps drawn within the combination's rating."""
+    volts_rating, amps_rating = COMBINED_RATINGS[name]
+    drawn = st.builds(
+        lambda v, a: {"volts": v, "amps": a},
+        st.floats(0.0, volts_rating),
+        st.floats(0.0, amps_rating),
+    )
+    return st.builds(
+        _with_line, st.one_of(st.just({"volts": 0, "amps": 0}), drawn), HIGH_VOLTAGE
+    )
+
+
 def _bound(layout: Layout, limits: dict, name: str, field: str) -> float:
     """``name``'s limit on ``field`` in ``limits``, "none" resolved by the oracle's
     own ratings (``RATINGS``), as the oracle's ``bound`` reads it."""
@@ -421,7 +447,7 @@ def _channel_limits(layout: Layout, name: str) -> st.SearchStrategy[dict]:
         volts = st.one_of(st.just(NO_LIMIT), st.floats(0.0, volts_rating))
         managed = st.booleans()
     amps = st.one_of(st.just(NO_LIMIT), st.floats(0.0, amps_rating))
-    return st.builds(_policy, volts, amps, managed)
+    return st.builds(_with_line, st.builds(_policy, volts, amps, managed), HIGH_VOLTAGE)
 
 
 def _envelopes(layout: Layout, limits: dict) -> st.SearchStrategy[dict]:
@@ -439,7 +465,24 @@ def _envelopes(layout: Layout, limits: dict) -> st.SearchStrategy[dict]:
         st.floats(0.0, volts),
         st.floats(0.0, amps),
     )
-    return st.one_of(st.just(usual), drawn)
+
+    # A combined output too (design §12 (a)), within its own row (none allowed
+    # where the bench file leaves it out, as BenchFile fills it in).
+    rows = {name: {"volts": 0, "amps": 0} for name in COMBINED_RATINGS} | limits
+
+    def output(name: str) -> st.SearchStrategy[dict]:
+        return st.builds(
+            lambda v, a: {name: {"volts": v, "amps": a}},
+            st.floats(0.0, _bound(layout, rows, name, "volts")),
+            st.floats(0.0, _bound(layout, rows, name, "amps")),
+        )
+
+    combined = st.builds(
+        lambda grant, pair: grant | pair,
+        st.one_of(st.just(usual), drawn),
+        st.sampled_from(sorted(COMBINED_RATINGS)).flatmap(output),
+    )
+    return st.one_of(st.just(usual), drawn, combined)
 
 
 def bench_files(layout: Layout) -> st.SearchStrategy[BenchFile]:
@@ -448,6 +491,7 @@ def bench_files(layout: Layout) -> st.SearchStrategy[BenchFile]:
     fixture = st.just({name: dict(LIMITS[name]) for name in layout.channels})
     drawn = st.fixed_dictionaries(
         {name: _channel_limits(layout, name) for name in layout.channels}
+        | {name: _combined_limits(name) for name in COMBINED_RATINGS}
     )
 
     def with_caps(limits: dict) -> st.SearchStrategy[BenchFile]:
@@ -2258,6 +2302,11 @@ class Bench(RuleBasedStateMachine):
 
         driver.on_connect = self._cap_call("connect", driver.on_connect)
         driver._output_on = self._cap_call("output_on", driver._output_on)
+        # Leaving a mode puts the members' caps back through _install_cap (rule 7,
+        # design §12 (c)): an install of its own.
+        driver._restore_member_caps = self._cap_call(
+            "leave", driver._restore_member_caps
+        )
 
         active = None
 
@@ -3482,6 +3531,13 @@ class Bench(RuleBasedStateMachine):
     def configure(self, args: dict) -> None:
         self._begin("supply_configure")
         self._call("supply_configure", args)
+
+    @rule(mode=st.sampled_from(["series", "parallel", "off"]))
+    def configure_combine(self, mode: str) -> None:
+        """A remote combine (design §12 (a)): the oracle judges it (rule 6) and,
+        leaving a mode, the member caps' put-back (rule 7)."""
+        self._begin(f"supply_configure combine={mode}")
+        self._call("supply_configure", {"combine": mode})
 
     @rule(name=CHANNEL)
     def enable(self, name: str) -> None:
@@ -4931,17 +4987,23 @@ class WithGrant(Bench):
         # leaves at least 600 s of it; a minute's slack for the call's own time).
         assert self.grant is not None
         timer_s = min(timer_s, math.floor(self.grant.expires_at - self.clock.now) - 60)
+        arguments = {
+            "channels": out["will_go_live"],
+            "expect": out["expect"],
+            "timer_s": timer_s,
+        }
+        # Above CH1's high-voltage line (design §12 (b)), the preview's text given
+        # word for word: an arming grant never covers it.
+        crossing = out.get("high_voltage")
+        if crossing is not None:
+            arguments["high_voltage"] = crossing
         result = self._call(
-            "bench_armed_call",
-            {
-                "tool": "supply_output_on",
-                "arguments": {
-                    "channels": out["will_go_live"],
-                    "expect": out["expect"],
-                    "timer_s": timer_s,
-                },
-            },
+            "bench_armed_call", {"tool": "supply_output_on", "arguments": arguments}
         )
+        if crossing is not None:
+            event("aimed: an armed turn-on above the high-voltage line")
+            assert result.is_error, "an armed turn-on crossed the high-voltage line"
+            return
         assert not result.is_error, result.content
         on = result.structured_content["result"]
         assert on["approved_via"] == "arming", on
@@ -4953,6 +5015,52 @@ class WithGrant(Bench):
         )
         if then is not None and self._can_change_live():
             self._set_live_inside(*then)
+
+    def _can_turn_on_combined(self) -> bool:
+        """A combined output the grant names, its pair combined (design §12 (a)),
+        the master off, a healthy unit, the grant in force for a while yet, and no
+        lease of B's."""
+        sim = self.sim
+        return (
+            PAIRED.get(sim.combine) in self.envelope
+            and self._in_force(margin=600.0)
+            and self.worker.state.health is Health.OK
+            and not sim.master
+            and not self._holds_lease(self.b)
+            and not self._taken_back()
+            and not self.takeover_due
+        )
+
+    @precondition(lambda self: self._can_turn_on_combined())
+    @rule(timer_s=TIMERS)
+    def armed_combined_on_from_preview(self, timer_s: int) -> None:
+        """An armed turn-on of the combined output, with the preview's expect and
+        its high_voltage text: the oracle judges the output against its row and
+        line (rules 2, 5 and 19); above the line it must be refused."""
+        output = PAIRED[self.sim.combine]
+        self._begin(f"bench_armed_call supply_output_on {output} from the preview")
+        self.step.armed_on = True
+        preview = self._call("supply_preview_output_on", {"channels": [output]})
+        if preview.is_error:
+            event("an armed combined turn-on: the preview refused")
+            return
+        out = preview.structured_content
+        assert self.grant is not None
+        left = math.floor(self.grant.expires_at - self.clock.now) - 60
+        arguments = {
+            "channels": [output],
+            "expect": out["expect"],
+            "timer_s": min(timer_s, left),
+        }
+        crossing = out.get("high_voltage")
+        if crossing is not None:
+            arguments["high_voltage"] = crossing
+        result = self._call(
+            "bench_armed_call", {"tool": "supply_output_on", "arguments": arguments}
+        )
+        event(f"an armed combined turn-on: {'refused' if result.is_error else 'ran'}")
+        if crossing is not None:
+            assert result.is_error, "an armed turn-on crossed the high-voltage line"
 
     @precondition(lambda self: self._can_turn_on())
     @rule(
@@ -5290,9 +5398,19 @@ class WithGrant(Bench):
         assert ch1.live_since is not None
         lived = math.ceil(self.clock.now - ch1.live_since) + 5
         args["timer_s"] = min(max(timer_s, lived), left)
+        # Above CH1's high-voltage line (design §12 (b)), with the text the preview
+        # gives: an arming grant never covers it.
+        line = self.oracle.line("CH1")
+        above = args["volts"] > line
+        if above:
+            args["high_voltage"] = high_voltage_text([("CH1", args["volts"], line)])
         result = self._call(
             "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
         )
+        if above:
+            event("aimed: an armed live change above the high-voltage line")
+            assert result.is_error, "an armed live change crossed the high-voltage line"
+            return
         if result.is_error:
             assert "back in local mode" in result.content[0].text, result.content
             event("an armed supply_set_live refused: off at once (option B)")
