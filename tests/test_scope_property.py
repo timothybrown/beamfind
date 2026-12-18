@@ -326,6 +326,7 @@ class History(Observer):
                 )
         findings = self.oracle.check(h)
         assert not findings, findings
+        h.fresh_sequences.update(h.fresh_results())
         h.results.clear()
 
 
@@ -791,6 +792,24 @@ def test_delayed_screen_after_completed_single_at_lease_end(machine, source):
     assert result.count == 0
     machine.safety()
     assert result.warnings == (COUNT_ZERO_WARNING,)
+
+
+def test_unobserved_completion_before_a_panel_stop(machine):
+    machine.scope_capture(["CH4"], 0, "error")
+    machine.safety()
+    machine.roll_mode(0.001)
+    machine.safety()
+    machine.scope_screenshot()
+    machine.safety()
+    machine.command_set("CH1:SCALE 0.5")
+    machine.safety()
+    machine.panel("press_run")
+    machine.safety()
+    assert [a.complete for a in machine.sim.acquisitions] == [False, True, False]
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    assert result.count == 0 and result.warnings == (STOPPED_WARNING,)
+    machine.safety()
 
 
 def test_restart_keeps_the_screen_and_opens_a_new_connection(machine):

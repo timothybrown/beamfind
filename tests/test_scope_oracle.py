@@ -969,6 +969,126 @@ def test_19_fresh_labels_need_supported_settings(catalog, fault):
     )
 
 
+def stopped_single(catalog, case="sample"):
+    t = Transcript(catalog)
+    t.run(t.sequence("run", "scope_configure"))
+    if case == "lease":
+        call = t.sequence("stop", "lease_end", restore_trigger_mode="auto")
+    else:
+        call = t.sequence("stop", "scope_configure")
+        if case in {"average", "partial"}:
+            t.command(call, "ACQuire:NUMAVg?", "4")
+            t.command(call, "ACQuire:MODe?", "AVE")
+        elif case not in {"unknown", "save"}:
+            t.command(call, "ACQuire:MODe?", "SAM")
+        if case == "changed":
+            t.command(call, "ACQuire:MODe AVERAGE")
+        t.command(call, "ACQuire:STOPAfter?", "SEQ")
+        t.command(call, "ACQuire:STATE?", "1")
+    t.command(call, "ACQuire:STATE STOP", t=2.0)
+    if case == "save":
+        save = t.observed.lease_snapshots[call]
+        text = "*RST;:ACQ:STOPA SEQ;STATE 1;MOD AVE;NUME INFI;NUMAV 4;:HEAD OFF"
+        t.observed.lease_snapshots[call] = replace(save, text=text)
+        t.observed.audit[-1]["reply"] = text
+    t.record(trigger_t=None, end_t=2.0, complete=False, untriggered=True)
+    t.event("stop", origin="remote", record=1)
+    if case == "lease":
+        t.command(call, "TRIGger:A:MODe AUTO", t=3.0)
+    else:
+        t.command(call, "ACQuire:STATE?", "0")
+    return t
+
+
+def reused_at_zero(t, warning):
+    screen = t.sequence("screen", "scope_capture")
+    t.command(screen, "ACQuire:NUMACq?", "0", t=7.0)
+    t.outcome(screen, label="reused", count=0, warnings=(warning,))
+
+
+def test_19_missing_warning_after_an_unfinished_single_fails(catalog):
+    t = stopped_single(catalog)
+    reused_at_zero(t, COUNT_ZERO_WARNING)
+    t.judge(19, True, "on-screen stopped warning disagrees")
+
+
+@pytest.mark.parametrize(
+    "proof", ["sample", "average", "capture", "fetch", "lease", "save"]
+)
+def test_19_extra_warning_after_a_completion_read_fails(catalog, proof):
+    t = stopped_single(catalog, proof)
+    if proof in {"capture", "fetch"}:
+        arm = t.sequence("arm", "scope_arm") if proof == "fetch" else None
+        call = t.sequence("fresh", f"scope_{proof}", arm=arm, end_wall=6.0)
+        t.settings(arm or call)
+        run = t.run(arm or call, t=3.0)
+        if arm:
+            t.observed.arms.append(ArmWindow(arm, run, 6.0))
+        record = t.record(2, start_t=3.0, trigger_t=4.0, end_t=4.2)
+        t.command(call, "TRIGger:A:MODe?", "NORM", t=4.4)
+        t.transfer(call, record=2, current=2, start=5.0)
+        t.busy(start=4.5, end=6.0)
+        t.outcome(
+            call,
+            label="triggered",
+            capture_id="capture",
+            samples=record.codes,
+            bracket=(3.8, 4.1),
+        )
+    else:
+        t.record(2, start_t=t.t + 0.1, trigger_t=t.t + 0.2, end_t=t.t + 0.3)
+        t.t += 0.3
+        status = t.sequence("status", "scope_status")
+        if proof == "lease":
+            t.command(status, "ACQuire:NUMAVg?", "4")
+            t.command(status, "ACQuire:MODe?", "AVE")
+        count = "1" if proof == "sample" else "4"
+        t.command(status, "ACQuire:NUMACq?", count, t=4.0 if proof == "lease" else 3.0)
+    t.judge(19, False)
+    if proof == "fetch":
+        t.observed.fresh_sequences.update(t.observed.fresh_results())
+        t.observed.results.clear()
+    reused_at_zero(t, STOPPED_WARNING)
+    t.judge(19, True, "on-screen stopped warning disagrees")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no_read",
+        "early",
+        "unknown",
+        "partial",
+        "unread",
+        "conflict",
+        "changed",
+        "lease",
+    ],
+)
+def test_19_extra_warning_without_a_completion_read_passes(catalog, case):
+    t = stopped_single(catalog, case)
+    t.record(2, start_t=t.t + 0.1, trigger_t=t.t + 0.2, end_t=t.t + 0.3)
+    t.t += 0.3
+    if case != "no_read":
+        status = t.sequence("status", "scope_status")
+        if case == "partial":
+            # Lowering NUMAVG cannot turn a count left by the STOP into proof.
+            t.command(status, "ACQuire:NUMAVg?", "2", t=3.1)
+        if case == "lease":
+            t.command(status, "ACQuire:NUMAVg?", "4")
+        t.command(
+            status, "ACQuire:MODe?", "AVE" if case in {"partial", "lease"} else "SAM"
+        )
+        count = {"partial": "2", "unread": None, "conflict": "0"}.get(case, "1")
+        seq = t.command(
+            status, "ACQuire:NUMACq?", count, t=2.999 if case == "early" else 4.0
+        )
+        if case == "conflict":
+            t.observed.replies[seq] = "1"
+    reused_at_zero(t, STOPPED_WARNING)
+    t.judge(19, False)
+
+
 @pytest.mark.parametrize(
     "fault",
     [None, "missing_warning", "new_acquisition", "panel_stopped", "new_connection"],
@@ -1000,7 +1120,7 @@ def test_19_on_screen_warning_describes_beamfinds_unfinished_single(catalog, fau
     transcript.outcome(name, label="reused", on_screen=True, count=0, warnings=warnings)
     transcript.judge(
         19,
-        fault is not None,
+        fault == "missing_warning",
         "on-screen stopped warning disagrees with the acquisition history",
     )
 
@@ -1136,7 +1256,9 @@ def test_rule19(catalog, case):
     ask("ACQuire:NUMACq?", "0")
     warning = COUNT_ZERO_WARNING if n == 1 else STOPPED_WARNING
     t.outcome(c, label="reused", count=0, warnings=(warning,))
-    t.judge(19, True, "on-screen stopped warning disagrees")
+    # Only startup and quoted text omit a required warning on this link.
+    # The replug cases carry a warning without a completion read.
+    t.judge(19, n == 1, "on-screen stopped warning disagrees")
 
 
 def test_19_power_on_report_after_a_new_stop_is_the_same_reset(catalog):
