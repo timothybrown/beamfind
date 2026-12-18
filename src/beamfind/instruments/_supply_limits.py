@@ -1166,7 +1166,7 @@ class SupplyLimitsTools:
     async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
         """Raise Keithley 2220/2230 limits in the bench file and in this service.
         Give before, the limits in force, and after, each with every row's
-        volts, amps and high_voltage_v (default 30). Include supply_volts_cap
+        volts, amps and explicit high_voltage_v. Include supply_volts_cap
         on physical channels only. V1+V2 and I1+I2 are required. Refuses a change
         that lowers anything. A changed combined row must fit the carrier's
         setpoints in its mode. Moves or switches off a managed voltage cap only on

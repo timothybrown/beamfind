@@ -321,11 +321,13 @@ async def test_raise_commit_checks_the_whole_channel(bench, session):
     refused = await attempt(bench, session, before, capped_none)
     assert isinstance(refused, Refused), refused
     assert "a cap needs a number for volts" in refused.reason
-    partial = {**before, "CH1": {"volts": 12.0, "amps": 1.0}}
-    refused = await attempt(bench, session, before, partial)
-    assert isinstance(refused, Refused), refused
-    assert "supply_volts_cap" in refused.reason
-    assert bench.journal.operations() == []
+    for field in ("supply_volts_cap", "high_voltage_v"):
+        partial = changed(before, "CH1", volts=12.0)
+        del partial["CH1"][field]
+        refused = await attempt(bench, session, before, partial)
+        assert isinstance(refused, Refused), refused
+        assert f"CH1.{field}: field required" in refused.reason
+        assert bench.journal.operations() == []
 
 
 # The recheck and the second check

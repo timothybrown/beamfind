@@ -94,8 +94,8 @@ class LimitsModel:
         )
 
     def parse(self, channel: str, table: Mapping[str, object]) -> ChannelPolicy:
-        """Read a bench file table, defaulting omitted supported caps to false."""
-        return self._parse_full(channel, table, require_caps=False)
+        """Apply bench file defaults, including false for omitted supported caps."""
+        return self._parse_full(channel, table, allow_defaults=True)
 
     def parse_partial(
         self, channel: str, table: Mapping[str, object]
@@ -117,7 +117,7 @@ class LimitsModel:
         self, channel: str, table: Mapping[str, object]
     ) -> ChannelPolicy:
         """Read a raise's before or after table, requiring every supported field."""
-        return self._parse_full(channel, table, require_caps=True)
+        return self._parse_full(channel, table, allow_defaults=False)
 
     def merge(
         self, channel: str, policy: ChannelPolicy, partial: Mapping[str, PolicyValue]
@@ -126,7 +126,7 @@ class LimitsModel:
         return self.parse_complete(channel, {**policy, **partial})
 
     def _parse_full(
-        self, channel: str, table: Mapping[str, object], *, require_caps: bool
+        self, channel: str, table: Mapping[str, object], *, allow_defaults: bool
     ) -> ChannelPolicy:
         values = self.parse_partial(channel, table)
         for field in self.fields:
@@ -135,10 +135,10 @@ class LimitsModel:
             if field.kind is FieldKind.CAP:
                 if not self.supports(channel, field):
                     continue
-                if not require_caps:
+                if allow_defaults:
                     values[field.name] = False
                     continue
-            elif field.default is not None:
+            elif allow_defaults and field.default is not None:
                 values[field.name] = _parse_value(
                     f"{channel}.{field.name}", field, field.default
                 )

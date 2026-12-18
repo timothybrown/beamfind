@@ -374,11 +374,13 @@ async def test_raise_needs_every_field(bench, capped, layout):
         original = path.read_bytes()
         before, after = proposal(app, {capped: {"volts": 5.0}})
         # A missing flag is never taken as false: it would switch the cap off.
-        flagless = {**after, capped: {"volts": 5.0, "amps": 0.3}}
+        flagless = {**after, capped: after[capped].copy()}
+        del flagless[capped]["supply_volts_cap"]
         refused = await call_raise(client, before, flagless)
         assert refused.is_error and "supply_volts_cap: field required" in text(refused)
         no_change(app, path, original)
-        amp_less = {**before, "CH1": {"volts": 5.5, "supply_volts_cap": False}}
+        amp_less = {**before, "CH1": before["CH1"].copy()}
+        del amp_less["CH1"]["amps"]
         refused = await call_raise(client, amp_less, after)
         assert refused.is_error and "CH1.amps: field required" in text(refused)
         no_change(app, path, original)

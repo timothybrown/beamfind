@@ -84,6 +84,32 @@ async def test_a_raise_works_with_the_combined_rows_present(bench):
         assert app.journal.operations()[-1]["route"] == "prompt"
 
 
+@pytest.mark.parametrize("side", ["before", "after"])
+@pytest.mark.parametrize("name", ["CH1", "V1+V2"])
+async def test_raise_requires_an_explicit_line_in_each_table(bench, rows, side, name):
+    if side == "after":
+        key = f'"{name}"' if "+" in name else name
+        rows.write_text(
+            rows.read_text().replace(
+                f"{key} = {{ volts", f"{key} = {{ high_voltage_v = 5, volts"
+            )
+        )
+    async with bench(path=rows) as (app, sim, path, client):
+        original = path.read_bytes()
+        mark = len(sim.sent)
+        before, after = raises.proposal(app, {name: {"high_voltage_v": 35}})
+        assert before[name]["high_voltage_v"] == (30 if side == "before" else 5)
+        incomplete = before if side == "before" else after
+        del incomplete[name]["high_voltage_v"]
+        result = await raises.call_raise(client, before, after)
+        assert result.is_error and f"{name}.high_voltage_v" in text(result), text(
+            result
+        )
+        raises.no_change(app, path, original)
+        assert not raises.cap_writes(sim, mark)
+        assert not setpoint_writes(sim, mark)
+
+
 def test_high_voltage_v_defaults_to_30(unit_config):
     unit = unit_config()
     unit.limits["V1+V2"] = {"volts": 45, "amps": 1, "high_voltage_v": "none"}
