@@ -19,9 +19,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+import test_server as srv
 from conftest import FakeClock, FakeDriver, ScriptedDevice
 
 from beamfind import bench_tools, server, workers
+from beamfind.app import App
 from beamfind.catalog.model import Catalog
 from beamfind.catalog.scpi import parse
 from beamfind.config import ChannelLimit, UnitConfig
@@ -1927,6 +1929,80 @@ async def test_startup_wait_is_capped(make_rig):
     assert received[0] == b"*IDN?\n"
     (notice,) = busy_notices(rig)
     assert "1000.0 s" in notice and "180.0 s" in notice
+
+
+class LaggingWall(FakeClock):
+    """The wall loses the first lag seconds of sleep, or never advances."""
+
+    def __init__(self, lag):
+        super().__init__()
+        self.start = self.now
+        self.lag = lag
+
+    def wall(self):
+        return super().wall() - min(self.lag, self.now - self.start)
+
+
+@pytest.mark.parametrize("lag", [0.25, math.inf])
+async def test_busy_marker_wait_rechecks_the_wall_up_to_the_cap(make_rig, lag):
+    clock = LaggingWall(lag)
+    rig = make_rig(clock=clock)
+    stamped = stamp_messages(rig)
+    until = clock.wall() + 42.5
+    rig.journal.busy("supply", until, "an earlier transfer")
+    await rig.initialize()
+    first_at, first = stamped[0]
+    assert first == b"*IDN?\n"
+    if math.isfinite(lag):
+        assert first_at >= until
+    assert clock.now - clock.start == min(42.5 + lag, BUSY_WAIT_MAX_S)
+    assert len(busy_notices(rig)) == 1
+    assert rig.worker.state.health is Health.OK
+
+
+@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+@pytest.mark.parametrize("delay,lag", [(42.5, 0.25), (42.5, math.inf), (180, 0.25)])
+async def test_turn_off_queued_during_busy_wait(tmp_path, tool, delay, lag):
+    clock = LaggingWall(lag)
+    entered, release = threading.Event(), threading.Event()
+
+    def sleep(seconds):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(WAIT_S)
+        clock.sleep(seconds)
+
+    sim = srv.sim_on(clock)
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    Journal(tmp_path).busy("supply", clock.wall() + delay, "an earlier transfer")
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        sleep=sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    session = srv.new_session()
+    async with (
+        srv.running(app, session),
+        srv.connected(app, "2026-07-28", session) as client,
+    ):
+        await wait_for(entered)
+        try:
+            task = asyncio.create_task(client.call_tool(tool))
+            await wait_until(lambda: app.workers["supply"].state.queued == 1)
+            assert sim.master and not sim.received
+        finally:
+            release.set()
+        result = await task
+        assert not result.is_error, srv.text(result)
+        assert not sim.master
+        (off,) = [t for t in sim.transitions if t.field == "master" and not t.new]
+        assert off.origin == "server"
+        assert off.t - clock.start == min(delay + lag, BUSY_WAIT_MAX_S)
 
 
 async def test_cleared_marker_means_no_wait(make_rig):

@@ -2919,19 +2919,29 @@ class InstrumentWorker:
         - An intent for this unit with no outcome: the driver's ``startup_wait_s``,
           so an operation from the earlier run can finish (Design 5.2).
 
-        Both count from now, so one sleep, the longer, serves both."""
+        The first sleep serves both waits. Recheck the wall after each
+        sleep because the monotonic clock can run ahead of it."""
         if self._startup_waited:
             return 0.0
         self._startup_waited = True
-        wait = max(self._busy_wait(), self._pending_wait())
-        if wait > 0:
+        marker = self._busy_wait()
+        pending = self._pending_wait()
+        waited = 0.0
+        while True:
+            wait = pending
+            if marker is not None:
+                until, limit = marker
+                left = min(until - self._wall(), limit - self._clock())
+                wait = max(wait, left)
+            if wait <= 0:
+                return waited
             self._sleep(wait)
-        return wait
+            waited += wait
+            pending = 0.0
 
-    def _busy_wait(self) -> float:
-        """How long the start-up waits for this unit's busy marker: until its
-        ``until_wall`` on the ``wall`` clock, at most ``BUSY_WAIT_MAX_S``; 0 if none
-        stands or its time has passed. A wait is logged and journaled as a notice.
+    def _busy_wait(self) -> tuple[float, float] | None:
+        """The marker's wall expiry and a single monotonic deadline for the
+        whole wait, or None if no live marker stands. Log and journal it once.
 
         An audit log that can't be read is logged and not waited on: it is no sign
         that a marker stands, and the wait would hold up every item on the unit, a
@@ -2946,12 +2956,13 @@ class InstrumentWorker:
                 self.unit.name,
                 _describe(e),
             )
-            return 0.0
+            return None
         if until is None:
-            return 0.0
+            return None
+        limit = self._clock() + BUSY_WAIT_MAX_S
         left = until - self._wall()
         if not left > 0:
-            return 0.0
+            return None
         wait = min(left, BUSY_WAIT_MAX_S)
         message = (
             f"a busy marker an earlier run left says {self.unit.name} may be busy for"
@@ -2964,7 +2975,7 @@ class InstrumentWorker:
             log.error(
                 "%s: the audit log couldn't record the busy wait: %s", self.unit.name, e
             )
-        return wait
+        return until, limit
 
     def _pending_wait(self) -> float:
         """How long the start-up waits for an intent for this unit with no outcome:
