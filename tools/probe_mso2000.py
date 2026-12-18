@@ -204,7 +204,15 @@ class _SerialRedactor:
 
 class _ProbeParser(argparse.ArgumentParser):
     def error(self, message: str):
-        super().error(_SerialRedactor(keep_serials=False).error(message))
+        # argparse can quote any value here, before we know the serials.
+        # Keep only an option name, never the remainder of the diagnostic.
+        option = re.match(
+            r"(?:unrecognized arguments:|argument|ambiguous option:) "
+            r"(--[A-Za-z][A-Za-z-]*)(?=[ =:]|$)",
+            message,
+        )
+        name = option[1] if option else "argument"
+        super().error(f"invalid {name} (value withheld as <serial>)")
 
 
 def run_probe(unit: UnitConfig, report: dict, redact: _SerialRedactor) -> None:

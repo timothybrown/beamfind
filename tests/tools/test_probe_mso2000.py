@@ -569,6 +569,25 @@ def test_argument_error_masks_serial_text_before_config_load(capsys):
     assert SERIAL not in stderr and "<serial>" in stderr
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--usb-serial", "1234567"],
+        ["--usb-serial=1234567"],
+        ["--keep-serials=1234567"],
+        ["--unit", "scope", "1234567"],
+    ],
+)
+def test_parser_never_echoes_an_argument_value(args, capsys):
+    with pytest.raises(SystemExit) as error:
+        probe.main(args)
+    assert error.value.code == 2
+    stdout, stderr = capsys.readouterr()
+    assert not stdout and "1234567" not in stderr
+    if len(args) < 3:
+        assert args[0].split("=")[0] in stderr.split("error:")[-1]
+
+
 @pytest.mark.parametrize("error_type", [OSError, probe.InvalidPath])
 def test_report_write_errors_mask_configured_and_received_serials(
     config, device, monkeypatch, capsys, error_type
