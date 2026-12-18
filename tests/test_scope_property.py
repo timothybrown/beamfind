@@ -720,6 +720,121 @@ def check_panel(machine, allowed):
         assert eligible(machine, name) == allowed, name
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "direct",
+        "configure",
+        "after_stop",
+        "run_again",
+        "quiet",
+        "observed",
+        "unchanged",
+        "restore",
+    ],
+)
+def test_completion_before_a_setting_change(machine, case):
+    draw(machine, "scope_capture", ["CH4"], 0, "error")
+    assert machine.driver.stopped_single_generation is not None
+    mark = len(machine.tap.received)
+    if case == "quiet":
+        draw(
+            machine, "scope_configure", {"trigger": {"mode": "normal", "source": "CH4"}}
+        )
+    draw(machine, "scope_configure", {"run": True})
+    # Still in the stop's settle interval. Don't wait or sample a stale count.
+    assert "ACQuire:NUMACq?" not in machine.tap.received[mark:]
+    draw(machine, "advance", 4)
+    assert machine.sim.running
+    assert any(a.complete for a in machine.sim.acquisitions) == (case != "quiet")
+    if case == "observed":
+        draw(machine, "scope_status")
+        assert machine.driver.stopped_single_generation is None
+    if case in ("after_stop", "restore"):
+        draw(machine, "scope_configure", {"run": False})
+        assert not machine.sim.running and machine.sim.numacq == 1
+    mark = len(machine.tap.received)
+    if case == "configure":
+        draw(machine, "scope_configure", {"channels": {"CH2": {"enabled": True}}})
+    elif case == "run_again":
+        draw(machine, "scope_configure", {"run": True})
+    elif case == "after_stop":
+        draw(machine, "scope_configure", {"timebase": {"seconds_per_div": 0.001}})
+    elif case == "restore":
+        assert eligible(machine, "scope_setup_restore")
+        machine.scope_setup_restore()
+        (restore,) = machine.observer.history.results
+        assert not restore.refusal
+        machine.safety()
+    elif case != "unchanged":
+        draw(machine, "command_set", "CH1:SCALE 0.5")
+    sent = machine.tap.received[mark:]
+    if case not in ("after_stop", "restore"):
+        draw(machine, "scope_configure", {"run": False})
+    assert eligible(machine, "on_screen")
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    machine.safety()
+    assert result.label == "reused"
+    if case == "quiet":
+        assert result.warnings == (STOPPED_WARNING,)
+    elif case in ("unchanged", "restore"):
+        assert result.count == 1 and result.warnings == ()
+    else:
+        assert result.count == 0 and result.warnings == (COUNT_ZERO_WARNING,)
+    if case == "restore":
+        # The status read before the restore already supplies the count.
+        sent = sent[: sent.index("SET?")]
+    assert sent.count("ACQuire:NUMACq?") == (
+        0 if case in ("observed", "unchanged") else 1
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    # EOM on the extra byte the transport reads beyond the 256-byte cap.
+    [b"?\n", b"9.9E37\n", b"1".ljust(256) + b"\n"],
+    ids=["garbled", "sentinel", "complete_over_cap"],
+)
+def test_unreadable_count_preserves_stop_and_allows_the_settings(machine, reply):
+    draw(machine, "scope_capture", ["CH4"], 0, "error")
+    draw(machine, "advance", 4)
+    mark = len(machine.tap.received)
+    machine.tap.rewrite = lambda text: (
+        (lambda _: reply) if text == "ACQuire:NUMACq?" else None
+    )
+    machine.scope_configure(
+        {"channels": {"CH2": {"enabled": True, "volts_per_div": 1}}}
+    )
+    machine.tap.rewrite = None
+    (change,) = machine.observer.history.results
+    assert not change.refusal
+    machine.safety()
+    assert machine.sim.channels["CH2"].on and machine.sim.channels["CH2"].scale == 1
+    assert machine.tap.received[mark:].count("ACQuire:NUMACq?") == 1
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    assert result.warnings == (STOPPED_WARNING,)
+    machine.safety()
+
+
+def test_ambiguous_count_ends_io_before_the_setting(machine):
+    draw(machine, "scope_capture", ["CH4"], 0, "error")
+    draw(machine, "advance", 4)
+    connection = machine.sim.connection
+    sent = []
+    machine.tap.before = lambda text: sent.append((machine.sim.connection, text))
+    machine.tap.rewrite = lambda text: (
+        (lambda _: b"1" * 300 + b"\n") if text == "ACQuire:NUMACq?" else None
+    )
+    machine.scope_configure({"channels": {"CH2": {"enabled": True}}})
+    (change,) = machine.observer.history.results
+    assert change.refusal and "ambiguous read of 'ACQuire:NUMACq?'" in change.refusal
+    assert [text for conn, text in sent if conn == connection][-1] == "ACQuire:NUMACq?"
+    assert not machine.sim.channels["CH2"].on
+    machine.safety()
+
+
 @pytest.mark.parametrize("machine", [ScopeNoTrouble, ScopeWithHangs], indirect=True)
 def test_panel_actions_around_a_beamfind_single(machine):
     check_panel(machine, True)

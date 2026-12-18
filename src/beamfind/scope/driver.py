@@ -181,6 +181,7 @@ from beamfind.workers import (
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     Health,
+    Refused,
     SequenceContext,
 )
 
@@ -601,9 +602,10 @@ def unchanged(ctx: SequenceContext) -> str:
 # - Beamfind's put-back of the arm's trigger mode, confirmed by its read-back,
 #   from the Normal it set, to another mode, after a confirmed stop. Establishes:
 #   a stopped trigger-mode change, so both watches hold only 0 once the settle
-#   interval has passed (applied as the reply crossing it arrives; that reply is
-#   dropped). Doesn't: an unconfirmed put-back, a put-back to Normal (no change)
-#   or one without a confirmed stop: nothing (S2).
+#   interval has passed (applied at the first reply across it, which is dropped,
+#   or before a count query known to start after it). Doesn't: an unconfirmed
+#   put-back, a put-back to Normal (no change) or one without a confirmed stop:
+#   nothing (S2).
 # - The automatic SET? save: only as a source above, when it is the STOP's own.
 #   An earlier save, or a later NUMAVG read, establishes nothing.
 # - A settled count read. Establishes: a completion, if outside a watch (the
@@ -731,6 +733,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # that crosses it is dropped too, then a pending put-back zero applies.
         self._settle_until: float | None = None
         self._zero_pending = False
+        # At most one extra count query in a write sequence, even if the
+        # reply is unusable. A settled count already requested suffices.
+        self._count_checked = False
         self._stopping: _StopObservation | None = None
         # Each refused channel's refusal. A restore keeps the record and even
         # a positive count.
@@ -1027,6 +1032,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             arm = None
         if not turning_off and arm is not None and self._arm_permit is None:
             raise self._armed(ctx, arm)
+        self._count_checked = False
         return []
 
     def _armed(self, ctx: SequenceContext, arm: PendingArm) -> ToolError:
@@ -1256,6 +1262,28 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # long silence. Only a confirmed stop keeps this observation.
             self._stopping.wall = self.services.wall()
             self._stopping.at = ctx.clock()
+        elif (
+            not ctx.cleaning
+            and not self._count_checked
+            and self.stopped_single(ctx.unit.generation)
+            and self.supports("acquisition_counter")
+            and (form.internal is None or form.wire == "ACQuire:STOPAfter")
+        ):
+            # The first setting (direct or typed), or the mode write before
+            # RUN, can be our last chance to see a completion. A restore
+            # already reads the count in its status before the write.
+            self._settle_counts(ctx)
+            if self._settle_until is None:
+                self._count_checked = True
+                try:
+                    # observe_reply applies the usual evidence rules. Never
+                    # poll, wait for settling or require a usable answer.
+                    self.acquisition_counter(ctx)
+                except ContractViolation, Refused:
+                    # A fully consumed bad reply or an unsent query is safe
+                    # to continue past. Ambiguous I/O still needs recovery.
+                    pass
+                self._check_held(ctx)
         # A direct command, a tool or a clean-up can change what bench_status
         # shows. Drop the old readings before the send, even if it later times out.
         ctx.unit.snapshot = None
@@ -1274,8 +1302,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._check_held(ctx)
 
     def _check_held(self, ctx: SequenceContext) -> None:
-        """Refuse a STOP's write, or a restore's, on a unit taken back or a call
-        cancelled but a clean-up's: the last check before it goes."""
+        """Recheck takeover and cancellation after a pre-write read.
+        A clean-up's put-backs still go on a cancelled call."""
         if self.services.taken_back(self.unit.name):
             raise self._taken_back(ctx)
         if not ctx.cleaning:
@@ -1856,6 +1884,16 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             finally:
                 ctx.skip_error_collection()
 
+    def _settle_counts(self, ctx: SequenceContext) -> None:
+        """Apply a pending reset once we know the next query starts settled."""
+        if self._settle_until is not None and ctx.clock() >= self._settle_until:
+            self._settle_until = None
+            if self._zero_pending:
+                self._zero_pending = False
+                for since in (self._stop_since, self._restore_since):
+                    if since is not None:
+                        since.zeroed()
+
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         """Use existing setup and count reads, including configure read-back,
         both sides of a restore and counts during a refused transfer."""
@@ -1901,16 +1939,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # the reset or the last Average constituent landed, or before a
             # put-back's zero. Once a reply has crossed the settle interval,
             # the *next* query is safe.
-            if ctx.clock() >= self._settle_until:
-                self._settle_until = None
-                if self._zero_pending:
-                    self._zero_pending = False
-                    for since in (self._stop_since, self._restore_since):
-                        if since is not None:
-                            since.zeroed()
+            self._settle_counts(ctx)
             return
         if entry_id != "acquire.numacq":
             return
+        self._count_checked = True
         if not self._restored_channels and not self.stopped_single(ctx.unit.generation):
             return
         # As in the family's count hook (Prog 2-60).
