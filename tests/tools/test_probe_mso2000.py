@@ -539,6 +539,36 @@ def rejected_reply(port, query, capsys, *, received_serial=None):
     return report["queries"][-1]["reply"], report["error"]
 
 
+@pytest.mark.parametrize("bad", QUERIES[1:])
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "TEKTRONIX,MSO2024B,C999999,FV:v1.56\n",
+        "OTHER,MODEL,C999999,1.23\r\n",
+        "TEKTRONIX,MSO2024B,extra,C999999,FV:v1.56\n",
+    ],
+)
+def test_unexpected_identity_stops_the_probe(config, device, capsys, bad, identity):
+    tap, port = device()
+
+    def rewrite(query):
+        if query == bad:
+            return lambda raw: identity.encode()
+        if query == "DATa:ENCdg?":
+            return lambda raw: b"UNFAMILIAR,WORD\n"
+        if query == "CH1:POSition?":
+            return lambda raw: b":CH1:POS +1/2 div\n"
+        return None
+
+    tap.rewrite = rewrite
+    reply, error = rejected_reply(port, bad, capsys, received_serial="C999999")
+    assert "identity" in error
+    if "extra" in identity:
+        assert "withheld" in reply
+    else:
+        assert reply == identity.replace("C999999", "<serial>")
+
+
 @pytest.mark.parametrize(
     "identity",
     [

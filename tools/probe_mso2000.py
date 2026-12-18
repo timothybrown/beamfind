@@ -10,8 +10,9 @@ MSO2000B and DPO2000B Series Programmer Manual, pp. 2-127 and 2-102.
 Leave the scope's settings, including response headers, alone. Send no
 USBTMC class requests. Stop without retrying or clearing the interface if
 a reply is late, missing or not one nonblank line of printable ASCII.
-Every explicit channel position header in a compound reply must match the
-query. Leave the encoding and position values uninterpreted.
+An identity can only answer *IDN?. Every explicit channel position header
+in a compound reply must match the query. Leave the encoding and position
+values uninterpreted.
 JSON preserves the raw bytes as Latin-1 text, including line endings.
 By default blank serials and withhold an identity whose serial field
 cannot be located safely. The report must be a new file.
@@ -109,6 +110,14 @@ def queries(channels: int) -> list[str]:
     return ["DATa:ENCdg?", *(f"CH{n}:POSition?" for n in range(1, channels + 1))]
 
 
+def looks_like_identity(reply: str) -> bool:
+    fields = [part.strip(FAMILY.idn_padding) for part in reply.split(",", 4)]
+    # A listed maker and model can also give away a malformed identity.
+    if len(fields) >= 3 and FAMILY.row_for(fields[0], fields[1]) is not None:
+        return True
+    return len(fields) == 4 and all(fields) and fields[0][0].isalpha()
+
+
 def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
     driver = FAMILY(unit)
     driver.validate_unit(unit)
@@ -149,9 +158,12 @@ def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
         deadline = monotonic() + RAW.deadline_s
         raw = link.receive(RAW, deadline)
         reply = raw.decode("latin-1")
-        entry["reply"] = visible(reply, identity=query == IDN)
+        identity = query == IDN or looks_like_identity(reply)
+        entry["reply"] = visible(reply, identity=identity)
         if monotonic() > deadline:
             raise AmbiguousIO("read", query, "no answer within the deadline")
+        if identity and query != IDN:
+            raise InvalidReply(f"{query} received an unexpected identity")
         if not raw.strip() or not re.fullmatch(rb"[ -~]+\r?\n", raw):
             raise InvalidReply(f"{query} expected one nonblank line of printable ASCII")
         for part in reply.split(";"):
