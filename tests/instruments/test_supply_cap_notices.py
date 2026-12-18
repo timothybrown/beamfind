@@ -9,6 +9,7 @@ from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_targets import VALUES, pending, reclaim, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
 from tests.instruments.test_supply_limits_raise import (
+    cap_writes,
     optional_before_off,
     raise_to,
     stop_after_command,
@@ -309,6 +310,39 @@ async def test_release_at_the_representable_limit(bench, session, limit, want, r
         assert not any(
             s.startswith("VOLTAGE:LIMIT") for s in stop[: stop.index("OUTPUT OFF")]
         )
+
+
+@pytest.mark.parametrize(
+    "change, fields, target",
+    [
+        ("lower", {"amps": 0.1}, 5),
+        ("raise", {"amps": 1.2}, 5),
+        ("raise", {"volts": 6}, 6),
+    ],
+)
+async def test_paired_limit_change_explains_the_pending_cap(
+    bench, change, fields, target
+):
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_combine("PARALLEL")
+        mark = len(sim.sent)
+        if change == "lower":
+            result = await lower(client, {"CH1": fields})
+        else:
+            result = await raise_to(app, client, {"CH1": fields})
+        assert not result.is_error, text(result)
+        assert not cap_writes(sim, mark)
+        lines = await supply_notices(client)
+        assert targets(lines) == [f"{target} V"]
+        [reason] = [n for n in lines if "CH1's cap wasn't installed" in n]
+        assert "Parallel" in reason and "not NONE (independent)" in reason
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert reason in await supply_notices(client)
+        sim.panel_combine("NONE")
+        sim.panel_set_vlimit("CH1", target, True)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        confirmed = await supply_notices(client)
+        assert reason not in confirmed and not targets(confirmed)
 
 
 async def test_unchanged_mode_and_failed_write_keep_their_reasons(bench, session):

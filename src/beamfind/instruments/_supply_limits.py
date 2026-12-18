@@ -316,7 +316,9 @@ class SupplyLimitsTools:
             self._publish_explanations(ctx, name)
         return notices
 
-    def _changed_cap_targets(self, ctx: SequenceContext, channels: list[str]) -> None:
+    def _changed_cap_targets(
+        self, ctx: SequenceContext, channels: list[str], members: tuple[str, ...]
+    ) -> None:
         """Replace the target and retire explanations about the old policy
         before a waiting turn-off can pre-empt the next cap reading."""
         for name in channels:
@@ -324,6 +326,13 @@ class SupplyLimitsTools:
             seen = self._readings[name]
             seen.attempt = None
             seen.skip = None
+        # Even a current-only change can be the first sign of pairing.
+        # Keep an existing target's wording when its policy hasn't changed.
+        for name in members:
+            if self._stored_policy(ctx, name)["supply_volts_cap"] is True:
+                if name not in channels:
+                    self._cap_target(ctx, name)
+                self._readings[name].defer_for_mode(self._combine_reply)
         # Current-only edits can change advice without another full read.
         self._publish_explanations(ctx)
 
@@ -541,7 +550,7 @@ class SupplyLimitsTools:
                         for k in ("volts", "supply_volts_cap")
                     )
                 ]
-                self._changed_cap_targets(ctx, changed_targets)
+                self._changed_cap_targets(ctx, changed_targets, members)
                 policies = {name: self._read_policy(source, name) for name in after}
                 result = self._protect_lower(
                     ctx, call, op_id, detail, policies, independent, outcome
@@ -854,7 +863,7 @@ class SupplyLimitsTools:
                 )
             except RenamedButUnfinished as e:
                 self._unfinished_unit = candidate.config.units[unit]
-                self._changed_cap_targets(ctx, affected)
+                self._changed_cap_targets(ctx, affected, members)
                 return self._raise_unfinished(ctx, app, outcome, e, notes)
             except SystemExit, KeyboardInterrupt:
                 # After rename the writer freezes but propagates an interrupt
@@ -862,7 +871,7 @@ class SupplyLimitsTools:
                 if app.frozen_reason != frozen:
                     self._unfinished_unit = candidate.config.units[unit]
                     try:
-                        self._changed_cap_targets(ctx, affected)
+                        self._changed_cap_targets(ctx, affected, members)
                     except Exception:  # noqa: BLE001 - preserve the original interrupt
                         self._invalidate_notices(ctx)
                 raise
@@ -870,14 +879,14 @@ class SupplyLimitsTools:
                 if app.frozen_reason != frozen:
                     # A freeze alone need not be this unit's rename.
                     if ctx.frozen_limit_units is not None:
-                        self._changed_cap_targets(ctx, affected)
+                        self._changed_cap_targets(ctx, affected, members)
                     return self._raise_unfinished(ctx, app, outcome, e, notes)
                 outcome["reason"] = str(e)
                 ctx.set_outcome("failed", outcome)
                 return _Raised(None, ToolError(f"{e}; {RAISE_UNCHANGED}"), notes)
             outcome["file"] = "written"
             try:
-                self._changed_cap_targets(ctx, affected)
+                self._changed_cap_targets(ctx, affected, members)
                 if members:
                     notes.append(self._deferred_note(members))
                 return self._raise_caps(

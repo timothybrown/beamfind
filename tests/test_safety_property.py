@@ -9726,6 +9726,43 @@ def test_valid_combined_grant_cannot_be_refused(monkeypatch, tool):
         bench.teardown()
 
 
+def test_current_only_lower_leaves_a_notice_for_the_paired_cap(monkeypatch):
+    """Replay the WithRaise draw that lost CH1's standing cap notice."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = WithRaise()
+    try:
+        bench.start(
+            BenchFile(
+                limits={
+                    "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+                    "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
+                    "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
+                },
+                envelope={"CH1": {"volts": 5.0, "amps": 0.5}},
+            )
+        )
+        bench.safe_bench()
+        bench.panel_combine(mode="TRACK")
+        bench.safe_bench()
+        bench.panel_combine(mode="NONE")
+        bench.safe_bench()
+        bench.menu(then_status=True)
+        bench.safe_bench()
+        bench.panel_set(amps=0.0, name="CH1", volts=1.0)
+        bench.safe_bench()
+        for mode in ("TRACK", "NONE", "SERIES"):
+            bench.panel_combine(mode=mode)
+            bench.safe_bench()
+        chosen = {"lowered": ["CH1"], "CH1's changes": [0], "CH1": {"amps": 0.1}}
+        bench.lower_limits(
+            data=SimpleNamespace(draw=lambda strategy, label: chosen[label])
+        )
+        bench.safe_bench()
+        assert bench.limits["CH1"]["amps"] == 0.1
+    finally:
+        bench.teardown()
+
+
 def test_refused_parallel_turn_on_keeps_the_2220_carrier_enabled(monkeypatch):
     """The saved WithRaise2220 draw. The pair holds 0.2 A on a 0 A grant."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)

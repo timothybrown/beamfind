@@ -1239,6 +1239,12 @@ class _CapReadings:
             return attempt
         return None
 
+    def defer_for_mode(self, reply: str) -> None:
+        """A cap read before pairing cannot confirm a member's current cap."""
+        self.cap = self.active = None
+        self.attempt = None
+        self.skip = _CapSkip("mode", at_connect=False, mode=reply)
+
     def policy_changed(self, limit: float | None) -> None:
         """Keep only installation and raise evidence that still applies."""
         if limit is None:
