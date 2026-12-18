@@ -1328,3 +1328,58 @@ async def test_a_restart_waits_out_a_restore_marker_left_standing(
             assert arrived[0][0] >= until, (arrived[0], until)
     finally:
         srv.current_session.reset(reset)
+
+
+# Level, slope and source as read on each side of a restore.
+EDGE_VALUES = {
+    "channel": (1.0, "rising", "CH2"),
+    "line": (DOESNT_APPLY, "rising", "line"),
+    "video": (DOESNT_APPLY,) * 3,
+    "unread": ("not read",) * 3,
+}
+
+
+@pytest.mark.parametrize("before", EDGE_VALUES)
+@pytest.mark.parametrize("after", EDGE_VALUES)
+async def test_restore_reports_edge_applicability_on_each_side(bench, before, after):
+    async with bench() as (client, sim, tap, _app, _clock):
+        sim.turn("TRIG:A:TYP", "VID" if after == "video" else "EDG")
+        sim.trigger_source = "LINE" if after == "line" else "CH2"
+        sim.channels["CH2"].trigger_level = 1.0
+        setup_id = await snapshot(client)
+        if before == "video":
+            sim.turn("TRIG:A:TYP", "VID")
+        else:
+            trigger = (
+                {"source": "line"}
+                if before == "line"
+                else {"source": "CH2", "level_v": 1}
+            )
+            configured = await client.call_tool("scope_configure", {"trigger": trigger})
+            assert not configured.is_error, srv.text(configured)
+
+        side = before
+
+        def unread(text):
+            nonlocal side
+            if text.startswith("*RST"):
+                side = after
+            if text == "TRIGger:A:TYPe?" and side == "unread":
+                return lambda reply: b"WHAT\n"
+
+        tap.rewrite = unread
+        out = await restored(client, setup_id)
+        assert sim.trigger_type == ("VID" if after == "video" else "EDG")
+        fields = ["trigger.level_v", "trigger.slope", "trigger.source"]
+        changes = {
+            c["setting"]: (c["before"], c["after"])
+            for c in out["changed"]
+            if c["setting"] in fields
+        }
+        assert changes == {
+            name: (old, new)
+            for name, old, new in zip(
+                fields, EDGE_VALUES[before], EDGE_VALUES[after], strict=True
+            )
+            if old != new or new == "not read"
+        }

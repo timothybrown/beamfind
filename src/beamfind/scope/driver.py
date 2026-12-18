@@ -2790,12 +2790,10 @@ def _record_note(
     )
 
 
-def _settings(status: ScopeStatus, edge: bool) -> dict[str, object]:
-    """``status``'s settings by flat name (``CH1.volts_per_div``), as read; the
-    acquisition counter, which moves by itself, is left out, and so are the
-    edge-only trigger fields unless ``edge``. An edge level is a channel's: where
-    the source reads as something else it doesn't apply; where the source wasn't
-    read, the level stays unknown."""
+def _settings(status: ScopeStatus) -> dict[str, object]:
+    """Flatten the settings, leaving out the moving acquisition counter.
+    A known non-edge type rules out all edge fields. A known non-channel
+    edge source rules out only the level. Unread values stay unknown."""
     flat: dict[str, object] = {}
     for ch, settings in status.channels.items():
         for f in dataclasses.fields(settings):
@@ -2808,9 +2806,9 @@ def _settings(status: ScopeStatus, edge: bool) -> dict[str, object]:
         for f in dataclasses.fields(part):
             flat[f"{name}.{f.name}"] = getattr(part, f.name)
     del flat["acquisition.numacq"]
-    if not edge:
+    if status.trigger.type != "edge":
         for f in ("source", "slope", "level_v"):
-            del flat[f"trigger.{f}"]
+            flat[f"trigger.{f}"] = None if status.trigger.type is None else DOESNT_APPLY
     else:
         source = status.trigger.source
         if (
@@ -2824,12 +2822,9 @@ def _settings(status: ScopeStatus, edge: bool) -> dict[str, object]:
 
 def _changes(before: ScopeStatus, after: ScopeStatus) -> list[SettingChange]:
     """Each setting that reads differently after than before, or wasn't read
-    after: unknown is "not read", never a value. The edge fields count when
-    either side was on edge; a setting that doesn't apply on both sides isn't
-    listed, and one that applies on one side only says "doesn't apply" on the
-    other."""
-    edge = "edge" in (before.trigger.type, after.trigger.type)
-    old, new = _settings(before, edge), _settings(after, edge)
+    after. Unknown is "not read". Settings inapplicable on both sides
+    drop out as unchanged."""
+    old, new = _settings(before), _settings(after)
     changes = []
     for name in sorted(old.keys() | new.keys()):
         was, now = old.get(name), new.get(name)
