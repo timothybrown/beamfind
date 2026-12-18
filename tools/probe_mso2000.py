@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 
-from beamfind.config import BenchConfig, ConfigError, UnitConfig, load_bench
+from beamfind.config import IDN_FIELD, BenchConfig, ConfigError, UnitConfig, load_bench
 from beamfind.daemon import DEFAULT_CONFIG
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
@@ -45,6 +45,10 @@ FAMILY = TekMSO2000Family
 RAW = ReplyContract(ReplyKind.BINARY, deadline_s=2.0)
 IDN = "*IDN?"
 POSITION = re.compile(r" *:?(CH[0-9]+):POS(?:ITION)?(?:\s|$)", re.IGNORECASE)
+# A Tek-style serial outside the serial field makes the reply unsafe to
+# publish. This is only a redaction hint, never an identity requirement.
+SERIAL_LIKE = re.compile(r"[A-Za-z][0-9]{6,}")
+WITHHELD = "<identity withheld because the serial field is unclear>"
 REPORT_EXISTS = (
     "The report path already exists. The report needs a new regular file. "
     "Pick a new name or omit --report for the timestamped default."
@@ -118,34 +122,49 @@ def looks_like_identity(reply: str) -> bool:
     return len(fields) == 4 and all(fields) and fields[0][0].isalpha()
 
 
-def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
-    driver = FAMILY(unit)
-    driver.validate_unit(unit)
-    serials = {unit.usb_serial.strip(), unit.instrument_serial}
+class _SerialRedactor:
+    def __init__(self, keep_serials: bool):
+        self.keep = keep_serials
+        self.serials: set[str] = set()
 
-    def visible(text: str, *, identity: bool = False) -> str:
-        if keep_serials:
+    def identity(self, reply: str) -> str:
+        """Learn serials for the final pass, withholding ambiguous replies."""
+        if self.keep:
+            return reply
+        line = reply.removesuffix("\n").removesuffix("\r")
+        fields = [part.strip(FAMILY.idn_padding) for part in line.split(",", 4)]
+        candidates = SERIAL_LIKE.findall(line)
+        self.serials.update(candidates)
+        if (
+            "\n" in line
+            or "\r" in line
+            or len(candidates) > 1
+            or len(fields) not in (3, 4)
+            or not all(fields)
+            or not IDN_FIELD.fullmatch(fields[2])
+            or (len(fields) == 3 and FAMILY.row_for(*fields[:2]) is None)
+        ):
+            return WITHHELD
+        serial = fields[2]
+        self.serials.add(serial)
+        if line.count(serial) != 1 or (candidates and candidates[0] not in serial):
+            return WITHHELD
+        return reply
+
+    def visible(self, text: str) -> str:
+        if self.keep or not self.serials:
             return text
-        if identity:
-            # Commas delimit the serial even if a line break split the reply.
-            # With only three fields, require a known maker and model so a
-            # missing model cannot put the serial in the second field.
-            fields = [part.strip(driver.idn_padding) for part in text.split(",", 4)]
-            if (
-                len(fields) not in (3, 4)
-                or not all(fields[:3])
-                or (len(fields) == 3 and driver.row_for(*fields[:2]) is None)
-            ):
-                return "<identity withheld because the serial field is unclear>"
-            serial = fields[2]
-            serials.add(serial)
-            serials.add(serial.replace("\r", "").replace("\n", ""))
         # A USB serial can contain the whole instrument serial.
-        longest_first = sorted(serials, key=len, reverse=True)
+        longest_first = sorted(self.serials, key=len, reverse=True)
         return re.sub("|".join(map(re.escape, longest_first)), "<serial>", text)
 
-    report["unit"] = visible(unit.name)
-    report["usb_serial"] = unit.usb_serial if keep_serials else "<serial>"
+
+def run_probe(unit: UnitConfig, report: dict, redact: _SerialRedactor) -> None:
+    driver = FAMILY(unit)
+    driver.validate_unit(unit)
+    redact.serials.update((unit.usb_serial.strip(), unit.instrument_serial))
+    report["unit"] = unit.name
+    report["usb_serial"] = unit.usb_serial if redact.keep else "<serial>"
     link = NoClassRequests(
         open_usbtmc(FAMILY.vid, FAMILY.pids(), unit.usb_serial, StbMode.NONE),
         "The scope probe permits no USBTMC class requests",
@@ -159,7 +178,7 @@ def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
         raw = link.receive(RAW, deadline)
         reply = raw.decode("latin-1")
         identity = query == IDN or looks_like_identity(reply)
-        entry["reply"] = visible(reply, identity=identity)
+        entry["reply"] = redact.identity(reply) if identity else reply
         if monotonic() > deadline:
             raise AmbiguousIO("read", query, "no answer within the deadline")
         if identity and query != IDN:
@@ -222,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     started = datetime.now(UTC)
+    redact = _SerialRedactor(args.keep_serials)
     path = (
         args.report or Path(f"probe-mso2000-{started:%Y%m%dT%H%M%SZ}.json")
     ).expanduser()
@@ -239,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             # A parser error can quote a serial from the file.
             raise ConfigError("Couldn't read the bench configuration") from None
         unit = choose_unit(config, args.unit)
-        run_probe(unit, report, args.keep_serials)
+        run_probe(unit, report, redact)
         report["complete"] = True
     except InvalidPath as error:
         report["error"] = str(error)
@@ -261,6 +281,12 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         report["error"] = "Interrupted"
 
+    # An unexpected identity can reveal a serial echoed in an earlier reply.
+    if "unit" in report:
+        report["unit"] = redact.visible(report["unit"])
+    for entry in report["queries"]:
+        if entry["reply"] is not None:
+            entry["reply"] = redact.visible(entry["reply"])
     text = json.dumps(report, indent=2) + "\n"
     try:
         write_report(path, text)

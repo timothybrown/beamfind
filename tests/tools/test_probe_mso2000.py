@@ -583,11 +583,14 @@ def test_mismatched_serial_is_masked_everywhere_in_the_identity(
     tap, port = device()
     tap.rewrite = lambda query: lambda raw: identity.encode()
     reply, _ = rejected_reply(port, "*IDN?", capsys, received_serial="mismatch")
-    assert reply == identity.replace("mismatch", "<serial>")
+    if identity.count("mismatch") > 1:
+        assert "withheld" in reply and "TEKTRONIX" not in reply
+    else:
+        assert reply == identity.replace("mismatch", "<serial>")
 
 
 @pytest.mark.parametrize("field,echo", [("\nC999999", ""), ("C99\r\n9999", " C999999")])
-def test_received_serial_is_masked_across_line_breaks(
+def test_received_identity_is_withheld_across_line_breaks(
     config, device, capsys, field, echo
 ):
     tap, port = device()
@@ -595,9 +598,7 @@ def test_received_serial_is_masked_across_line_breaks(
     tap.rewrite = lambda query: lambda raw: identity.encode()
     reply, error = rejected_reply(port, "*IDN?", capsys, received_serial="C999999")
     assert "printable ASCII" in error
-    assert reply == identity.replace(field.strip(), "<serial>").replace(
-        "C999999", "<serial>"
-    )
+    assert "withheld" in reply and "TEKTRONIX" not in reply
 
 
 @pytest.mark.parametrize(
@@ -607,6 +608,12 @@ def test_received_serial_is_masked_across_line_breaks(
         "TEKTRONIX,C999999,FV:v1.56\n",
         "TEKTRONIX,MSO2024B, ,FV:v1.56 C999999\n",
         "TEKTRONIX,MSO2024B,extra,C999999,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,C999999\nJUNK,FV:v1.56 C999999\n",
+        "TEKTRONIX,C999999,MSO2024B,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,FV:v1.56,C999999\n",
+        "TEKTRONIX,MSO2024B,C999999,FV:v1.56 C999999\n",
+        "TEKTRONIX,MSO2024B,C999999,FV:v1.56 C888888\n",
+        "TEKTRONIX,MSO2024B,C999999/C999999,FV:v1.56\n",
     ],
 )
 def test_ambiguous_identity_is_only_shown_with_keep_serials(
@@ -615,7 +622,7 @@ def test_ambiguous_identity_is_only_shown_with_keep_serials(
     tap, port = device()
     tap.rewrite = lambda query: lambda raw: identity.encode()
     reply, _ = rejected_reply(port, "*IDN?", capsys, received_serial="C999999")
-    assert "withheld" in reply
+    assert "withheld" in reply and "TEKTRONIX" not in reply
 
     tap, port = device()
     tap.rewrite = lambda query: lambda raw: identity.encode()
@@ -625,6 +632,18 @@ def test_ambiguous_identity_is_only_shown_with_keep_serials(
     stdout = capsys.readouterr().out
     assert stdout == path.read_text()
     assert json.loads(stdout)["queries"][0]["reply"] == identity
+
+
+def test_late_identity_masks_its_serial_in_earlier_readings(config, device, capsys):
+    tap, port = device()
+    replies = {
+        "DATa:ENCdg?": b"value C999999\n",
+        "CH4:POSition?": b"TEKTRONIX,MSO2024B,C999999,FV:v1.56\n",
+    }
+    tap.rewrite = lambda query: lambda raw: replies.get(query, raw)
+    rejected_reply(port, "CH4:POSition?", capsys, received_serial="C999999")
+    report = json.loads(Path("refused.json").read_text())
+    assert report["queries"][1]["reply"] == "value <serial>\n"
 
 
 @pytest.mark.parametrize("late", QUERIES)
@@ -674,7 +693,7 @@ def test_reply_must_be_one_printable_ascii_line(config, device, capsys, bad, fau
     tap.rewrite = lambda query: malformed if query == bad else None
     reply, error = rejected_reply(port, bad, capsys)
     assert "printable ASCII" in error
-    if bad == "*IDN?" and fault == "blank":
+    if bad == "*IDN?" and fault in ("blank", "extra line"):
         assert "withheld" in reply
     else:
         assert reply == received[0].replace(SERIAL, "<serial>")
