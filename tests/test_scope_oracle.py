@@ -972,8 +972,11 @@ def test_19_fresh_labels_need_supported_settings(catalog, fault):
 def stopped_single(catalog, case="sample"):
     t = Transcript(catalog)
     t.run(t.sequence("run", "scope_configure"))
-    if case == "lease":
-        call = t.sequence("stop", "lease_end", restore_trigger_mode="auto")
+    if case in {"lease", "framed_lease"}:
+        restore = "normal" if case == "framed_lease" else "auto"
+        call = t.sequence("stop", "lease_end", restore_trigger_mode=restore)
+        if case == "framed_lease":
+            t.command(call, "HEADer OFF", framed=True)
     else:
         call = t.sequence("stop", "scope_configure")
         if case in {"average", "partial"}:
@@ -993,8 +996,8 @@ def stopped_single(catalog, case="sample"):
         t.observed.audit[-1]["reply"] = text
     t.record(trigger_t=None, end_t=2.0, complete=False, untriggered=True)
     t.event("stop", origin="remote", record=1)
-    if case == "lease":
-        t.command(call, "TRIGger:A:MODe AUTO", t=3.0)
+    if case in {"lease", "framed_lease"}:
+        t.command(call, f"TRIGger:A:MODe {restore.upper()}", t=3.0)
     else:
         t.command(call, "ACQuire:STATE?", "0")
     return t
@@ -1040,6 +1043,22 @@ def test_19_only_a_confirmed_single_stop_replaces_the_target(
     t.command(screen, "ACQuire:NUMACq?", "3", t=7.0)
     t.outcome(screen, label="reused", count=3, warnings=(STOPPED_WARNING,))
     t.judge(19, new_stop, "on-screen stopped warning disagrees")
+
+
+@pytest.mark.parametrize("case", ["lease", "framed_lease", "sample"])
+def test_19_completion_evidence_is_independent_of_arm_attribution(catalog, case):
+    t = stopped_single(catalog, case)
+    status = t.sequence("status", "scope_status")
+    if case != "sample":
+        t.command(status, "ACQuire:MODe?", "SAM", t=4.0)
+    t.command(status, "ACQuire:NUMACq?", "1", t=4.1)
+    reused_at_zero(t, STOPPED_WARNING)
+    t.judge(19, True, "on-screen stopped warning disagrees")
+
+    # The observer can attribute the same traffic to a watch instead of
+    # clean-up based on arm_permit. Only rule 6 should notice the mismatch.
+    t.observed.sequences["stop"].kind = "watch"
+    t.judge(19, True, "on-screen stopped warning disagrees", also=(6,))
 
 
 @pytest.mark.parametrize(

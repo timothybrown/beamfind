@@ -2119,11 +2119,17 @@ class _Transcript:
         )
         group = before[previous + 1 :]
         run = self._run(before)
-        sequence = self.observed.sequences[self.owners[stop.seq]]
         target = None
-        if sequence.kind == "scope_configure":
-            target = self._read_target(group)
-        elif run and any(
+        if run is None:
+            # Only a contiguous acquisition read-back at the stop, not a
+            # mode read in preflight before checking channels and timebase.
+            if all(
+                u.logged == "SET?" or (u.long or "").startswith("ACQUIRE:")
+                for c in group
+                for u in c.units
+            ):
+                target = self._read_target(group)
+        elif any(
             c.index > run.index
             and c.has("ACQUIRE:NUMACQ?")
             and self._stop_reply(c) == "0"
@@ -2194,6 +2200,23 @@ class _Transcript:
             and self._reply_precedes(after, history[-1])
         )
 
+    def _unread_lease_stop(self, owner: str, at: _Command) -> bool:
+        """Recognize the clean-up by its exact writes, regardless of arm attribution."""
+        commands = self._commands_for(owner)
+        if any(
+            c.connection != at.connection
+            or c.index >= at.index
+            or c.lost
+            or len(c.units) != 1
+            or c.units[0].query
+            for c in commands
+        ):
+            return False
+        units = [c.units[0] for c in commands]
+        if units and units[0].long == "HEADER" and _arg(units[0]) == "OFF":
+            units = units[1:]
+        return any(_stop_and_restore(units, mode) for mode in ("auto", "normal"))
+
     def _completion_read(self, at: _Command) -> bool:
         """Rule 19 checks an extra warning only against what the wire proved.
 
@@ -2203,9 +2226,10 @@ class _Transcript:
         a NUMACQ? sent at least COUNT_SETTLE_S after STOP, reaching the target
         from that STOP's SET? save, read-back or armed capture with a count
         reset (Sample 1, Average NUMAVG). A later reduction of NUMAVG proves
-        nothing. For the unread lease STOP use only a target read with the
-        count. Never infer a target from the simulator, assume a default, or
-        join connections. Missing warnings still use _stopped_single.
+        nothing. An unread lease clean-up sends only STOP and the trigger
+        mode after optional HEADer OFF. For that stop require a target read
+        with the count. Never infer a target from the simulator, assume a
+        default, or join connections. Missing warnings still use _stopped_single.
         """
         observed = self.observed
         fresh = observed.fresh_sequences | observed.fresh_results()
@@ -2229,7 +2253,7 @@ class _Transcript:
             if any(u.long == "ACQUIRE:STATE" and _arg(u) in _OFF for u in stop.writes):
                 if stop.lost or owner is None or len(stop.units) != 1:
                     return False
-                lease_stop = observed.sequences[owner].kind == "lease_end"
+                lease_stop = self._unread_lease_stop(owner, at)
                 if lease_stop or self._confirmed_single_stop(history, i):
                     break
         else:
@@ -2241,7 +2265,7 @@ class _Transcript:
         for j in range(i + 1, len(history)):
             command = history[j]
             if (
-                sequence.kind != "lease_end"
+                not lease_stop
                 and self.owners.get(command.seq) == owner
                 and any(u.long == "TRIGGER:A:MODE" for u in command.writes)
             ):
@@ -2251,7 +2275,7 @@ class _Transcript:
                 continue
             if command != at and not self._reply_precedes(command, at):
                 continue
-            if sequence.kind == "lease_end":
+            if lease_stop:
                 target = self._lease_target(command, history[max(i + 1, j - 3) : j])
             word = self._stop_reply(command)
             if target is not None and re.fullmatch(r"\+?[0-9]+", word):
