@@ -1,6 +1,7 @@
 """Exercise the bench probe through the simulated kernel and Tek scope only."""
 
 import json
+from pathlib import Path
 
 import pytest
 from conftest import FakeClock
@@ -188,3 +189,42 @@ def test_default_report_masks_serials_echoed_outside_the_idn_field(
     stdout, stderr = capsys.readouterr()
     assert SERIAL not in stdout + stderr
     assert json.loads(stdout)["queries"][1]["reply"].startswith("<serial> <serial> ")
+
+
+def rejected_reply(port, query, capsys):
+    """The bad reply ends the run and remains in both copies of the report."""
+    path = Path("refused.json")
+    assert probe.main(["--report", str(path)]) != 0
+    wire(port, QUERIES[: QUERIES.index(query) + 1])
+    stdout, stderr = capsys.readouterr()
+    assert stdout == path.read_text() and SERIAL not in stdout + stderr
+    report = json.loads(stdout)
+    assert not report["complete"] and query in report["error"]
+    assert [item["query"] for item in report["queries"]] == QUERIES[
+        : QUERIES.index(query) + 1
+    ]
+    return report["queries"][-1]["reply"], report["error"]
+
+
+@pytest.mark.parametrize("late", QUERIES)
+def test_reply_delivered_after_deadline_stops_the_probe(config, device, capsys, late):
+    tap, port = device()
+    received = []
+
+    def deliver_late(raw):
+        # The final read delivers a complete message, but returns too late.
+        port.sleep(2.01)
+        received.append(raw.decode("latin-1"))
+        return raw
+
+    tap.rewrite = lambda query: deliver_late if query == late else None
+    reply, error = rejected_reply(port, late, capsys)
+    assert "replug" in error and "USB cable" in error
+    assert reply == received[0].replace(SERIAL, "<serial>")
+
+
+def test_identity_without_firmware_stops_the_probe(config, device, capsys):
+    tap, port = device()
+    tap.rewrite = lambda query: lambda raw: raw.replace(b"FV:", b"missing:")
+    reply, error = rejected_reply(port, "*IDN?", capsys)
+    assert "identity" in error and "missing:" in reply and ",<serial>," in reply
