@@ -1842,6 +1842,7 @@ class Bench(RuleBasedStateMachine):
         self.worker_holds: list = []
         self.sends_seen = 0
         self.send_indices: dict[int, int] = {}
+        self.send_connections: dict[int, int] = {}
         self.combine_ends: dict[int, int] = {}
         self.panel_modes: list[PanelMode] = []
         self.marks: dict[str, Mark] = {}
@@ -2656,6 +2657,7 @@ class Bench(RuleBasedStateMachine):
         def record_send(text, channel, *, discarded=False) -> None:
             original_send(text, channel, discarded=discarded)
             self.send_indices[sim.sent[-1].seq] = len(sim.transitions)
+            self.send_connections[sim.sent[-1].seq] = sim.connection
 
         def execute(message, taken) -> None:
             with sim._lock:  # the sim's handle holds it already
@@ -3469,8 +3471,9 @@ class Bench(RuleBasedStateMachine):
             sends = sim.sent[self.sends_seen :]
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
-        # The driver's final off check immediately before a cap value
-        # write. Use replies for this channel with no intervening transition.
+            usb = {sent.seq: self.send_connections.pop(sent.seq) for sent in sends}
+        # The driver's off check immediately before a cap write, on
+        # this channel and connection with no intervening transition.
         cap_read_off = {}
         for i, send in enumerate(sends):
             if (
@@ -3484,6 +3487,7 @@ class Bench(RuleBasedStateMachine):
                 == ["OUTPUT?", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"]
                 and all(
                     r.channel == send.channel
+                    and usb[r.seq] == usb[send.seq]
                     and send_indices[r.seq] == send_indices[send.seq]
                     for r in reads
                 )

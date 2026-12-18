@@ -3200,3 +3200,163 @@ def test_rule_5_applies_the_combined_row_after_the_panel_switch():
     errors = t.check_limits(s, panel_modes=[switch], end={"combine": "SERIES"})
     assert len(errors) == 1
     t.fails(errors, "#1 server CH1 volts", "above the bench file's 0.0 (V1+V2)")
+
+
+def test_prompted_carrier_commit_still_owes_ch2_after_reentry():
+    s = t.Wire(CH2={"vlimit_on": False})
+    s.oracle.limits["CH1"] = {"volts": 12, "amps": 1}
+    s.oracle.limits["V1+V2"] = {"volts": 12, "amps": 1}
+    s.oracle.combine = "PARALLEL"
+    s.send("OUTPUT?")
+    leave = s.send("INSTRUMENT:COMBINE:OFF")
+    notices = [t.standing("CH2", target="6")]
+    assert not t.check_limits(s, combine_ends={leave.seq: 0}, end={"notices": notices})
+    assert s.oracle.leave_due == {"CH2"}
+    s.send("OUTPUT?")
+    enter = s.send("INSTRUMENT:COMBINE:SERIES")
+    assert not t.check_limits(
+        s, combine_ends={enter.seq: 0}, end={"notices": notices, "combine": "SERIES"}
+    )
+    assert s.oracle.combine == "SERIES"
+    s.intent(("CH1",), item=o.OUTPUT_ON)
+    t.fails(s.check(notices=notices, combine="SERIES"), "committed on CH2")
+
+
+def _member_install(*, mode="NONE", owner="connect", fault=None):
+    s = t.Wire(CH1={"vlimit": 6, "vlimit_on": False})
+    s.oracle.combine = mode
+    if mode == "NONE":
+        s.oracle.leave_due.add("CH1")
+    start = next(s.order)
+    install = o.Install("CH1", next(s.order), target=12)
+    off = {}
+    replies = {}
+    for stage, text in (
+        ("value", "VOLTAGE:LIMIT 12"),
+        ("enable", "VOLTAGE:LIMIT:STATE ON"),
+    ):
+        for query in ("OUTPUT?", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"):
+            s.send(query)
+        send = s.send(text)
+        off[send.seq] = "CH1"
+        if fault == stage:
+            s.connection_seqs[len(s.connections)] = send.seq
+            s.reconnect()
+        if stage == "value":
+            if fault != "ignored":
+                s.set("server", "CH1", "vlimit", 12)
+            replies[s.send("VOLTAGE:LIMIT?").seq] = str(s.channels["CH1"]["vlimit"])
+        else:
+            s.set("server", "CH1", "vlimit_on", True)
+            replies[s.send("VOLTAGE:LIMIT:STATE?").seq] = "1"
+    install.end = next(s.order)
+    s.cap_calls.append(
+        o.CapCall(owner, start, o.Boundary(next(s.order), len(s.transitions)))
+    )
+    return t.check_limits(
+        s,
+        installs=[install],
+        cap_read_off=off,
+        cap_replies=replies,
+        end={"combine": mode},
+    )
+
+
+@pytest.mark.parametrize("fault", ["value", "enable", "ignored", None])
+def test_leave_install_needs_current_off_and_the_written_value(fault):
+    errors = _member_install(fault=fault)
+    if fault is None:
+        assert not errors
+    elif fault == "ignored":
+        t.fails(errors, "enabled CH1's cap without verifying its value")
+    else:
+        t.fails(errors, "no fresh off reading for CH1")
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize("owner", ["connect", "output_on"])
+def test_no_install_allowance_for_paired_members(mode, owner):
+    t.fails(_member_install(mode=mode, owner=owner), "CH1", "while paired")
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_combined_intent_preserves_the_connect_notice(committed):
+    s = t.Transcript(CH1={"vlimit_on": False})
+    s.oracle.combine = "SERIES"
+    s.connects.append(o.Connect(0, next(s.order), frozenset(), "SERIES", done=True))
+    assert not s.check(combine="SERIES", notices=[t.standing(target="12")])
+    s.connects.clear()
+    s.intent(("V1+V2",), item=o.OUTPUT_ON, committed=committed)
+    t.fails(
+        s.check(combine="SERIES"), "CH1's cap wasn't installed at connect", "no notice"
+    )
+
+
+def test_restart_can_confirm_the_install_after_a_lost_state_reply(b):
+    b.configure_combine("series")
+    b._end_step()
+    hold = b.sim.hold_next("VOLTAGE:LIMIT:STATE ON")
+    hold.wait = lambda timeout: b.sim.garble_next("VOLTAGE:LIMIT:STATE?") or True
+    b.configure_combine("off")
+    b._end_step()
+    assert b.oracle.leave_due == {"CH1"} and b.oracle.installed("CH1")
+    b.restart()
+    x = b._observed()
+    assert not any(
+        q.channel == "CH1" and q.text.startswith("VOLTAGE:LIMIT ") for q in x.sends
+    )
+    assert not b.oracle.check(x)
+    assert not b.oracle.leave_due
+
+
+def test_drop_management_releases_the_leave_notice_at_shutdown():
+    s = t.raise_wire(t.CHANNELS, "prompt intent commit rename", drop=True)
+    s.oracle.leave_due.add("CH1")
+    s.set("panel", "CH1", "vlimit_on", False)
+    assert not t.check_limits(s)
+    s.step.restarted = True
+    s.step.startup = o.Boundary(next(s.order), len(s.transitions))
+    s.step.shutdown_notices = ()
+    assert not t.check_limits(s)
+    assert not s.oracle.leave_due
+
+
+def test_replug_before_the_cap_write_loses_its_off_proof(b):
+    b.configure_combine("series")
+    b._end_step()
+    hold = b.sim.hold_next("VOLTAGE:LIMIT 12")
+
+    def replug(timeout):
+        b.sim.gone = True
+        b.sim.gone = False
+        return True
+
+    hold.wait = replug
+    b.configure_combine("off")
+    x = b._observed()
+    write = next(q for q in x.sends if q.text == "VOLTAGE:LIMIT 12")
+    assert write.seq not in x.cap_read_off
+    t.fails(b.oracle.check(x), "no fresh off reading for CH1")
+
+
+@pytest.mark.parametrize("gap", ["value", "state", "connection", "above", None])
+def test_only_fresh_confirmation_releases_a_later_commit(gap):
+    s = t.Wire(CH1={"vlimit": 13 if gap == "above" else 12})
+    s.oracle.leave_due.add("CH1")
+    value = s.send("VOLTAGE:LIMIT?")
+    state = s.send("VOLTAGE:LIMIT:STATE?")
+    if gap == "connection":
+        s.connection_seqs[0] = state.seq
+        s.reconnect()
+    s.intent(item=o.OUTPUT_ON)
+    errors = t.check_limits(
+        s,
+        cap_replies={
+            value.seq: "?" if gap == "value" else str(s.channels["CH1"]["vlimit"]),
+            state.seq: "?" if gap == "state" else "1",
+        },
+    )
+    if gap:
+        t.fails(errors, "committed on CH1")
+    else:
+        assert not errors

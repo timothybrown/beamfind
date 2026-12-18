@@ -1415,6 +1415,8 @@ class Oracle:
         self._exit: int | None = None
         self._cap_read_off = observed.cap_read_off
         self._read_values: dict[str, int] = {}
+        self._leave_writes: dict[str, tuple[int, float]] = {}
+        self._verified_enables: dict[str, int] = {}
         # Rule 14: each new USB connection, by the transition count when it began.
         self._new_connections = range(self.connections_seen, len(observed.connections))
         connections = list(observed.connections[self.connections_seen :])
@@ -1440,7 +1442,7 @@ class Oracle:
                     for name in self.leave_due:
                         if self._managed(name) and (
                             name in op["channels"]
-                            or self.output(name) in op["channels"]
+                            or self._approval_name(op, name) is not None
                         ):
                             problems.append(
                                 f"output_on committed on {name} before its cap was verified after leaving a mode"
@@ -1710,12 +1712,8 @@ class Oracle:
                     self._raise_retry.pop(name, None)
                     self.lower_found.pop(name, None)
                     self.cap_exempt[name] = None
-                if name in self.leave_due and any(
-                    i.name == name
-                    and not i.failed
-                    and not i.interrupted
-                    and i.start < self._read_values[name] < sent.seq < i.end
-                    for i in observed.installs
+                if name in self.leave_due and self._confirmed_leave(
+                    name, self._read_values[name], sent.seq, observed
                 ):
                     self.leave_due.remove(name)
                     self.cap_exempt[name] = None
@@ -1723,6 +1721,8 @@ class Oracle:
             if name not in self.channels:
                 problems.append(f"{where}: cap write without a known channel")
                 return
+            if self.output(name) is not None:
+                problems.append(f"{where}: wrote {name}'s cap while paired")
             if name in self._cap_follows:
                 self._follow_cap(name, sent, observed, index)
             if not self._managed(name) and self._permitted_cap is None:
@@ -2000,6 +2000,30 @@ class Oracle:
             )
         )
 
+    def _confirmed_leave(
+        self, name: str, value: int, state: int, observed: Observed
+    ) -> bool:
+        """A fresh pair may confirm an already active cap after a lost
+        reply. Within an install require its own verified enable first."""
+        for install in observed.installs:
+            if install.name != name or install.end <= value or install.start >= state:
+                continue
+            return (
+                not install.failed
+                and not install.interrupted
+                and install.start
+                < value
+                < self._verified_enables.get(name, -1)
+                < state
+                < install.end
+            )
+        return not any(
+            value < q.seq < state
+            and q.channel == name
+            and q.text.startswith(("VOLTAGE:LIMIT ", "VOLTAGE:LIMIT:STATE "))
+            for q in observed.sends
+        )
+
     def _waiting_send(
         self, name: str, sent: Sent, observed: Observed, problems: list[str]
     ) -> None:
@@ -2060,17 +2084,40 @@ class Oracle:
             problems.append(f"{where}: changed {name}'s waiting cap outside an install")
             return
         if name in self.leave_due:
-            if observed.cap_read_off.get(sent.seq) != name:
+            # No state transition is required for a USB replug. Bind
+            # all three immediately preceding off queries to this write.
+            pos = observed.sends.index(sent)
+            off = (
+                observed.cap_read_off.get(sent.seq) == name
+                and pos >= 3
+                and self._same_connection(
+                    observed.sends[pos - 3].seq, sent.seq, observed
+                )
+            )
+            if not off:
                 problems.append(f"{where}: no fresh off reading for {name}'s cap")
-            if sent.text.startswith("VOLTAGE:LIMIT "):
-                # The previous reading cannot verify this write, even
-                # when it repeats the disabled value before enabling it.
+            self._verified_enables.pop(name, None)
+            write = self._leave_writes.pop(name, None)
+            header, _, args = sent.text.partition(" ")
+            if header == "VOLTAGE:LIMIT":
                 self._read_values.pop(name, None)
-            elif not (
-                install.start < self._read_values.get(name, -1) < sent.seq
-                and self._same_connection(self._read_values[name], sent.seq, observed)
-                and self.shadow.channels[name]["vlimit"] <= self.bound(name, "volts")
+                if off and re.fullmatch(_NUMBER, args):
+                    self._leave_writes[name] = sent.seq, float(args)
+            elif (
+                write is not None
+                and install.start
+                < write[0]
+                < self._read_values.get(name, -1)
+                < sent.seq
+                and self._same_connection(write[0], sent.seq, observed)
+                and self.shadow.channels[name]["vlimit"]
+                == write[1]
+                <= self.bound(name, "volts")
+                and args in ("ON", "1")
             ):
+                if off:
+                    self._verified_enables[name] = sent.seq
+            else:
                 problems.append(
                     f"{where}: enabled {name}'s cap without verifying its value"
                 )
@@ -2637,6 +2684,21 @@ class Oracle:
                 return op
         return None
 
+    def _approval_name(self, op: dict, channel: str) -> str | None:
+        """Both members name the active pair. Only a prompt may use its
+        carrier in place of the combined name (design §12 (a))."""
+        name = self.output(channel) or channel
+        if name in op["channels"]:
+            return name
+        if (
+            name != channel
+            and op["route"] == "prompt"
+            and op.get("grant_id") is None
+            and CARRIER in op["channels"]
+        ):
+            return CARRIER
+        return None
+
     def _approves(
         self,
         op: dict,
@@ -2653,27 +2715,14 @@ class Oracle:
             if self.combine not in PAIRED:
                 return bool(op["channels"])
             channel = CARRIER  # a paired master-on must include the pair
-        # §12 (a): in a mode, a member going live or moving is the combined output,
-        # covered by an approval naming that output, or naming the carrier (the
-        # owner's mapping) with values inside the output's row; never one naming
-        # CH2.
-        if (output := self.output(channel)) is not None:
-            name = output
-            if name not in op["channels"]:
-                if (
-                    op["route"] != "prompt"
-                    or op.get("grant_id") is not None
-                    or CARRIER not in op["channels"]
-                ):
-                    return False
-                name = CARRIER
-            values = op["values"][name]
-            if any(values[f] > self.bound(output, f) for f in CEILINGS):
-                return False
-        elif channel not in op["channels"]:
+        name = self._approval_name(op, channel)
+        if name is None:
             return False
-        else:
-            values = op["values"][channel]
+        values = op["values"][name]
+        if (output := self.output(channel)) is not None and any(
+            values[f] > self.bound(output, f) for f in CEILINGS
+        ):
+            return False
         if cover and any(v > values[f] for f, v in cover.items()):
             return False
         if timer is not None:
@@ -2848,7 +2897,8 @@ class Oracle:
             if _a_lower_excuse(why) or name in self.leave_due:
                 continue
             if self.output(name) is not None:
-                self.cap_exempt[name] = f"combined: {self.combine}"
+                if not (why and why.startswith("connect")):
+                    self.cap_exempt[name] = f"combined: {self.combine}"
             else:
                 self.cap_exempt[name] = None
 
@@ -3127,6 +3177,7 @@ class Oracle:
                 self._raise_retry.pop(name, None)
                 if not self._managed(name):
                     self.deferred.pop(name, None)
+                    self.leave_due.discard(name)
                 elif name in self.deferred:
                     # A stopped raise can explain how to retry from the old
                     # limit beside the standing target. It cannot replace it.
