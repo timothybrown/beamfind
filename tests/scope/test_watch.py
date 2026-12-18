@@ -13,7 +13,7 @@ from scope import test_capture
 from scope.test_arm_fetch import LEASE_ENDED, MAY_BE_ARMED, MODE, arm, disarmed, tool
 from scope.test_arm_fetch_recheck import gate, start
 from scope.test_capture import RUN, STATE, STOP, TRIGGER, WAVE
-from scope.test_on_screen import ZERO, panel_single, screen, stop_warning
+from scope.test_on_screen import ZERO, interrupted, panel_single, screen, stop_warning
 from scope_oracle import ScopeSequence
 from test_app_writes import CH1, finish
 from test_app_writes import Rig as WritesRig
@@ -790,6 +790,46 @@ async def test_status_sees_a_whole_single_after_lease(bench, target):
         assert status["acquisition"]["numacq"] == target
         r.clock.sleep(5)
         assert ZERO in (await screen(r))["warnings"]
+
+
+@pytest.mark.parametrize(
+    "case", ["completed", "panel", "panel_after_stop", "running", "restarted"]
+)
+async def test_first_screen_a_minute_after_lease_end(bench, case):
+    async with bench() as r:
+        warning = ZERO
+        if case == "panel_after_stop":
+            await interrupted(r)
+            warning = stop_warning(r)
+        await armed(r)
+        if case in {"completed", "restarted"}:
+            await triggered(r)
+            assert r.sim.record.complete
+            if case == "restarted":
+                r.sim.press_single()
+                await poll(r)
+                assert r.sim.running
+                r.sim.signals["CH4"] = Signal()
+        elif case != "running":
+            r.sim.press_stop()
+            await poll(r)
+            assert not r.sim.record.complete
+            assert r.events("stop")[-1].detail["origin"] == "panel"
+        r.mark = len(r.tap.received)
+        await poll(r, step=181, kind="lease_end", restore_trigger_mode="auto")
+        if case in {"running", "restarted"}:
+            assert STOP in r.sent and r.events("stop")[-1].detail["origin"] == "remote"
+            warning = stop_warning(r)
+        else:
+            # Seen stopped without a restart. The watch only restores the
+            # mode, so a panel stop cannot create a new Beamfind warning.
+            assert STOP not in r.sent
+        r.clock.sleep(60)
+        assert r.sim.numacq == 0
+        warnings = [warning]
+        if case != "completed":
+            warnings.append(f"CH4 has {r.sim.record.length} clipped samples")
+        assert (await screen(r))["warnings"] == warnings
 
 
 async def test_lease_stop_then_screen(bench):
