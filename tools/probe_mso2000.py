@@ -44,6 +44,7 @@ from beamfind.transports.usbtmc import NoClassRequests, StbMode
 FAMILY = TekMSO2000Family
 RAW = ReplyContract(ReplyKind.BINARY, deadline_s=2.0)
 IDN = "*IDN?"
+IDN_HEADER = re.compile(r"^ *:?\*?IDN\s+", re.IGNORECASE)
 POSITION = re.compile(r" *:?(CH[0-9]+):POS(?:ITION)?(?:\s|$)", re.IGNORECASE)
 # A Tek-style serial outside the serial field makes the reply unsafe to
 # publish. This is only a redaction hint, never an identity requirement.
@@ -115,6 +116,7 @@ def queries(channels: int) -> list[str]:
 
 
 def looks_like_identity(reply: str) -> bool:
+    reply = IDN_HEADER.sub("", reply)
     fields = [part.strip(FAMILY.idn_padding) for part in reply.split(",", 4)]
     # A listed maker and model can also give away a malformed identity.
     if len(fields) >= 2 and FAMILY.row_for(fields[0], fields[1]) is not None:
@@ -138,7 +140,7 @@ class _SerialRedactor:
         """Learn serials for the final pass, withholding ambiguous replies."""
         if self.keep:
             return reply
-        line = reply.removesuffix("\n").removesuffix("\r")
+        line = IDN_HEADER.sub("", reply).removesuffix("\n").removesuffix("\r")
         # A damaged identity may be the only place we can learn a serial
         # echoed earlier. Join broken fields for learning only.
         joined = line.replace("\r", "").replace("\n", "")

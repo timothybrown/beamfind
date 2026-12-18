@@ -644,19 +644,20 @@ def rejected_reply(port, query, capsys, *, received_serial=None):
     "bad,prefix",
     [("CH4:POSition?", ":CH4:POS 0"), ("DATa:ENCdg?", ":DAT:ENC RIB")],
 )
+@pytest.mark.parametrize("header", ["", "*IDN ", ":IDN ", "  :idn  "])
 def test_identity_inside_compound_reply_stops_the_probe(
-    config, device, capsys, bad, prefix
+    config, device, capsys, bad, prefix, header
 ):
     tap, port = device()
     replies = {
         "DATa:ENCdg?": b"UNKNOWN;OTHER\n",
         "CH1:POSition?": b":CH1:POS unknown;ch1:position +1/2 div\r\n",
-        bad: f"{prefix};TEKTRONIX,MSO2024B,C999999,FV:v1.56\n".encode(),
+        bad: f"{prefix};{header}TEKTRONIX,MSO2024B,C999999,FV:v1.56\n".encode(),
     }
     tap.rewrite = lambda query: lambda raw: replies.get(query, raw)
     reply, error = rejected_reply(port, bad, capsys, received_serial="C999999")
     assert "unexpected identity" in error
-    assert reply == f"{prefix};TEKTRONIX,MSO2024B,<serial>,FV:v1.56\n"
+    assert reply == f"{prefix};{header}TEKTRONIX,MSO2024B,<serial>,FV:v1.56\n"
 
 
 @pytest.mark.parametrize("bad", QUERIES[1:])
