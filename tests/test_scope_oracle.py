@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from scope.xfails import assert_no_findings, stopped_xfail
 from scope_oracle import (
     COUNT_ZERO_WARNING,
     PANEL_NOTE,
@@ -208,7 +209,7 @@ class Transcript:
                 f"Rule {number}" for number in (rule, *also)
             }, problems
         else:
-            assert problems == []
+            assert_no_findings(problems)
 
 
 @pytest.mark.parametrize("broken", [False, True], ids=["keeps", "breaks"])
@@ -1005,11 +1006,7 @@ def test_19_on_screen_warning_describes_beamfinds_unfinished_single(catalog, fau
     )
 
 
-REPLUG_XFAIL = pytest.mark.xfail(
-    strict=True,
-    raises=pytest.RaisesExc(AssertionError, match="Rule 19 at synthetic scope step"),
-    reason="Open Questions 29: rule 19 ignores a Single across a USB replug of the same scope",
-)
+REPLUG_XFAIL = stopped_xfail("synthetic scope step")
 
 
 @pytest.mark.parametrize(

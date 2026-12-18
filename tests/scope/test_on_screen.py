@@ -11,6 +11,7 @@ from scope import test_capture
 from scope.capture_observer import NOTE
 from scope.test_arm_fetch import TRIGGERING, arm, tool
 from scope.test_capture import COUNT, PANEL, RUN, STATE, STOP, WAVE
+from scope.xfails import stopped_xfail
 from scope_oracle import COUNT_ZERO_WARNING, STOPPED_WARNING
 
 from beamfind.sim.tek_mso2000 import LINE
@@ -613,18 +614,7 @@ async def test_positive_count_on_a_stop_by_restore_can_belong_to_that_stop(bench
         assert r.driver.stopped_single(r.worker.state.generation)
 
 
-REPLUG_XFAIL = pytest.mark.xfail(
-    strict=True,
-    raises=pytest.RaisesGroup(
-        pytest.RaisesExc(
-            AssertionError,
-            match=r"Rule 19 at .*: scope_capture on-screen stopped warning disagrees",
-        ),
-        flatten_subgroups=True,
-        allow_unwrapped=True,
-    ),
-    reason="Open Questions 29: rule 19 ignores a Single across a USB replug of the same scope",
-)
+REPLUG_XFAIL = stopped_xfail("capture")
 
 
 @pytest.mark.parametrize("same_scope", [pytest.param(True, marks=REPLUG_XFAIL), False])

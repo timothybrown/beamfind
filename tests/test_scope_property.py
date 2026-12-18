@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 from collections import defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,7 +25,8 @@ from hypothesis.stateful import (
 )
 from scope.capture_observer import NOTE, Observer
 from scope.conformance import DeviceTap
-from scope.test_on_screen import REPLUG_XFAIL, STOPPED, ZERO
+from scope.test_on_screen import STOPPED, ZERO
+from scope.xfails import assert_no_findings, finding_xfail, stopped_xfail
 from scope_oracle import (
     COUNT_ZERO_WARNING,
     PANEL_NOTE,
@@ -327,7 +328,7 @@ class History(Observer):
                     dict(row, synced=True, synced_wall=wall, sync_order=order)
                 )
         findings = self.oracle.check(h)
-        assert not findings, findings
+        assert_no_findings(findings)
         h.results.clear()
 
 
@@ -684,9 +685,9 @@ TestScopeWithHangs = ScopeWithHangs.TestCase
 TestScopeWithHangs.settings = SETTINGS
 
 
-@pytest.fixture
-def machine(request):
-    bench = getattr(request, "param", ScopeNoTrouble)()
+@contextmanager
+def started_machine(cls):
+    bench = cls()
     # Hypothesis normally installs this when it starts a stateful run.
     bench._observability_predicates = defaultdict(PredicateCounts)
     try:
@@ -695,6 +696,12 @@ def machine(request):
         yield bench
     finally:
         bench.teardown()
+
+
+@pytest.fixture
+def machine(request):
+    with started_machine(getattr(request, "param", ScopeNoTrouble)) as bench:
+        yield bench
 
 
 def eligible(machine, name):
@@ -828,36 +835,88 @@ def test_fetch_waits_for_the_parallel_configure(machine):
     machine.safety()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.RaisesExc(
-        AssertionError,
-        match=r"Rule 3 at scope_fetch-6: scope_fetch did not refuse a visible panel Single or Run",
-    ),
-    reason="Open Questions 29: the panel Single finishes during SET? between watch polls",
+def panel_xfail(step, reason):
+    return finding_xfail(
+        f"Rule 3 at {step}: scope_fetch did not refuse a visible panel Single or Run",
+        reason,
+    )
+
+
+@panel_xfail(
+    "scope_fetch-6",
+    "Open Questions 29: the panel Single finishes during SET? between watch polls",
 )
-def test_panel_single_finishes_during_snapshot():
-    machine = ScopeWithHangs()
-    try:
-        machine.start()
-        machine.safety()
-        machine.scope_arm(["CH4"])
-        machine.safety()
-        machine.advance(WATCH_INTERVAL_S)
-        machine.safety()
-        machine.panel("press_single")
-        machine.safety()
-        machine.panel("press_force")
-        machine.safety()
-        assert machine.sim.running
-        machine.scope_setup_snapshot()
-        machine.safety()
-        record = machine.sim.record
-        assert record.complete and record.origin == record.force_origin == "panel"
-        machine.scope_fetch(0, "error")
-        machine.safety()
-    finally:
-        machine.teardown()
+@pytest.mark.parametrize("machine", [ScopeWithHangs], indirect=True)
+def test_panel_single_finishes_during_snapshot(machine):
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "advance", WATCH_INTERVAL_S)
+    machine.panel("press_single")
+    machine.safety()
+    machine.panel("press_force")
+    machine.safety()
+    assert machine.sim.running
+    draw(machine, "scope_setup_snapshot")
+    record = machine.sim.record
+    assert record.complete and record.origin == record.force_origin == "panel"
+    draw(machine, "scope_fetch", 0, "error")
+
+
+@panel_xfail(
+    "scope_fetch-5",
+    "Low: the panel Single gives the same replies and samples as the original arm",
+)
+@pytest.mark.parametrize(
+    "timeout", [0, 1, 4, None], ids=["force0", "force1", "force4", "panel_force"]
+)
+def test_panel_single_indistinguishable_from_the_arm(timeout):
+    control = None
+    for press in (False, True):
+        with started_machine(ScopeWithHangs) as machine:
+            draw(machine, "scope_arm", ["CH4"])
+            if press:
+                machine.panel("press_single")
+                machine.safety()
+            if timeout is None:
+                draw(machine, "advance", 1)
+                machine.panel("press_force")
+                machine.safety()
+                draw(machine, "advance", 4)
+                args = (1, "error")
+            else:
+                draw(machine, "scope_setup_snapshot")
+                args = (timeout, "force")
+            assert eligible(machine, "scope_fetch")
+            machine.scope_fetch(*args)
+            history = machine.observer.history
+            (fetch,) = history.results
+            assert fetch.label == ("triggered" if timeout is None else "forced")
+            assert fetch.has_data and fetch.samples["CH4"]
+            observed = (
+                machine.tap.received.copy(),
+                history.replies.copy(),
+                fetch.samples,
+            )
+            if press:
+                assert observed == control
+            else:
+                control = observed
+            machine.safety()
+
+
+def test_restart_seen_before_a_second_panel_single(machine):
+    draw(machine, "scope_arm", ["CH4"])
+    machine.single_after_done()
+    machine.safety()
+    machine.panel("press_single")
+    machine.safety()
+    draw(machine, "advance", 4)
+    assert machine.sim.record.complete and machine.sim.record.origin == "panel"
+    assert eligible(machine, "scope_fetch")
+    machine.scope_fetch(1, "error")
+    (fetch,) = machine.observer.history.results
+    assert fetch.refusal and "started acquiring again" in fetch.refusal
+    assert not fetch.has_data
+    machine.safety()
 
 
 @pytest.mark.parametrize("finished", [False, True])
@@ -1004,15 +1063,16 @@ def test_on_screen_after_lease_stop(machine, source):
     machine.safety()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.RaisesExc(
-        AssertionError,
-        match=r"Rule 19 at .*: scope_capture on-screen stopped warning disagrees",
-    ),
-    reason="Open Questions 29: a lease-end stop can't tell a completed Single from an interrupted one",
+LEASE_GAP = "Open Questions 29: a lease-end stop can't tell a completed Single from an interrupted one"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("signal", marks=stopped_xfail("scope_capture-4", LEASE_GAP)),
+        pytest.param("panel", marks=stopped_xfail("scope_capture-6", LEASE_GAP)),
+    ],
 )
-@pytest.mark.parametrize("source", ["signal", "panel"])
 def test_delayed_screen_after_completed_single_at_lease_end(machine, source):
     machine.scope_arm(["CH4"])
     machine.safety()
@@ -1039,18 +1099,18 @@ def test_delayed_screen_after_completed_single_at_lease_end(machine, source):
     assert result.warnings == (COUNT_ZERO_WARNING,)
 
 
-UNSEEN_COMPLETION = pytest.mark.xfail(
-    strict=True,
-    raises=pytest.RaisesExc(
-        AssertionError,
-        match=r"Rule 19 at .*: scope_capture on-screen stopped warning disagrees",
-    ),
-    reason="Open Questions 29: the count was erased before Beamfind saw the completion",
+UNSEEN_COMPLETION = (
+    "Open Questions 29: the count was erased before Beamfind saw the completion"
 )
 
 
 @pytest.mark.parametrize(
-    "read", ["status", "screen", pytest.param(None, marks=UNSEEN_COMPLETION)]
+    "read",
+    [
+        "status",
+        "screen",
+        pytest.param(None, marks=stopped_xfail("scope_capture-4", UNSEEN_COMPLETION)),
+    ],
 )
 def test_panel_single_after_arm_cancellation(machine, read):
     machine.scope_arm(["CH4"])
@@ -1078,7 +1138,7 @@ def test_panel_single_after_arm_cancellation(machine, read):
     assert STOPPED_WARNING not in result.warnings
 
 
-@UNSEEN_COMPLETION
+@stopped_xfail("scope_capture-6", UNSEEN_COMPLETION)
 def test_unobserved_completion_before_a_panel_stop(machine):
     machine.scope_capture(["CH4"], 0, "error")
     machine.safety()
@@ -1096,6 +1156,73 @@ def test_unobserved_completion_before_a_panel_stop(machine):
     (result,) = machine.observer.history.results
     assert result.count == 0 and result.warnings == (STOPPED_WARNING,)
     machine.safety()
+
+
+def check_extra_warning(machine, count):
+    assert eligible(machine, "on_screen")
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    assert result.label == "reused" and result.count == count
+    assert result.warnings == (STOPPED_WARNING,)
+    machine.safety()
+
+
+@stopped_xfail(
+    "scope_capture-5",
+    "Low: the warning survives a completed panel Single seen by status",
+)
+@pytest.mark.parametrize("auto", [False, True])
+def test_panel_single_completes_between_status_reads(machine, auto):
+    draw(machine, "panel", "press_single")
+    draw(machine, "advance", 1)
+    draw(machine, "scope_status")
+    draw(machine, "scope_configure", {"run": False})
+    machine.panel("press_single")
+    machine.safety()
+    draw(machine, "advance", 4)
+    draw(machine, "scope_status")
+    history = machine.observer.history
+    counts = [
+        history.replies[e.detail["seq"]]
+        for e in history.sim_log
+        if e.kind == "command" and e.detail["text"] == "ACQuire:NUMACq?"
+    ]
+    assert counts == ["0", "1"] and machine.sim.record.complete
+    if auto:
+        machine.panel_auto()
+        machine.safety()
+    check_extra_warning(machine, 0 if auto else 1)
+
+
+PANEL_GAP = "Low: lease clean-up warns after a panel stop between watch polls"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param("stop", marks=stopped_xfail("scope_capture-4", PANEL_GAP)),
+        pytest.param("status", marks=stopped_xfail("scope_capture-5", PANEL_GAP)),
+        pytest.param("run", marks=stopped_xfail("scope_capture-4", PANEL_GAP)),
+        pytest.param("second", marks=stopped_xfail("scope_capture-6", PANEL_GAP)),
+    ],
+)
+def test_panel_stop_in_a_gap_before_lease_expiry(machine, case):
+    draw(machine, "scope_arm", ["CH4"])
+    if case == "second":
+        machine.single_after_done()
+        machine.safety()
+    machine.panel("press_stop")
+    machine.safety()
+    if case == "status":
+        draw(machine, "scope_status")
+    elif case == "run":
+        machine.panel("press_run")
+        machine.safety()
+    # Replay the original unpolled gap, even for the status case.
+    machine._advance(181)
+    machine.safety()
+    assert machine.driver.pending_arm is None
+    check_extra_warning(machine, 0)
 
 
 def test_watch_sees_panel_stop_before_lease_ends(machine):
@@ -1130,7 +1257,7 @@ def test_restart_keeps_the_screen_and_opens_a_new_connection(machine):
     machine.safety()
 
 
-@REPLUG_XFAIL
+@stopped_xfail("scope_capture-5")
 def test_running_single_across_usb_replug():
     bench = ScopeWithHangs()
     try:
@@ -1156,7 +1283,9 @@ def test_running_single_across_usb_replug():
         bench.teardown()
 
 
-@pytest.mark.parametrize("power_cycle", [pytest.param(False, marks=REPLUG_XFAIL), True])
+@pytest.mark.parametrize(
+    "power_cycle", [pytest.param(False, marks=stopped_xfail("connect-4")), True]
+)
 def test_stop_across_usb_replug(power_cycle):
     bench = ScopeWithHangs()
     try:
