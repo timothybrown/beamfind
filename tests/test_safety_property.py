@@ -4847,7 +4847,10 @@ def _outside_the_grant(bench: WithGrant) -> list[list[str]]:
     def clear(name: str) -> bool:
         state = sim.channels[name]
         volts, amps = _most(bench, name)
-        if not (state.volts <= volts / 1000 and state.amps <= amps / 1000):
+        if not (
+            state.volts <= min(volts / 1000, bench.oracle.line(name))
+            and state.amps <= amps / 1000
+        ):
             return False
         covered = bench.envelope.get(name)
         return covered is None or (
@@ -4992,7 +4995,7 @@ class WithGrant(Bench):
         result = self._call("bench_armed_call", call)
         event(f"armed supply_set_live: {'refused' if result.is_error else 'ran'}")
 
-    def _can_turn_on(self) -> bool:
+    def _can_turn_on(self, *, allow_crossing: bool = False) -> bool:
         """The master off, no channel but CH1 enabled, CH1's setpoints inside the
         envelope and its cap not below them, independent outputs, a healthy unit, the
         grant in force for a while yet, and no lease of B's."""
@@ -5006,6 +5009,7 @@ class WithGrant(Bench):
             and not any(s.enabled for n, s in sim.channels.items() if n != "CH1")
             and sim.combine == "NONE"
             and ch1.volts <= envelope["volts"]
+            and (allow_crossing or ch1.volts <= self.oracle.line("CH1"))
             and ch1.amps <= envelope["amps"]
             and not (ch1.vlimit_on and ch1.vlimit < ch1.volts)
             and not self._holds_lease(self.b)
@@ -5013,7 +5017,7 @@ class WithGrant(Bench):
             and not self.takeover_due
         )
 
-    @precondition(lambda self: self._can_turn_on())
+    @precondition(lambda self: self._can_turn_on(allow_crossing=True))
     @rule(
         timer_s=TIMERS,
         then=st.one_of(
@@ -5064,6 +5068,9 @@ class WithGrant(Bench):
         # Above CH1's high-voltage line (design §12 (b)), the preview's text given
         # word for word: an arming grant never covers it.
         crossing = out.get("high_voltage")
+        assert (crossing is not None) == (
+            self.sim.channels["CH1"].volts > self.oracle.line("CH1")
+        )
         if crossing is not None:
             arguments["high_voltage"] = crossing
         result = self._call(
@@ -5109,7 +5116,24 @@ class WithGrant(Bench):
         output = PAIRED[self.sim.combine]
         self._begin(f"bench_armed_call supply_output_on {output} from the preview")
         self.step.armed_on = True
+        # Establish validity from the sim and grant, independently of
+        # whether the preview or the armed call agrees.
+        carrier = self.sim.channels["CH1"]
+        envelope = self.envelope[output]
+        valid = (
+            self._can_write()
+            and not any(
+                s.enabled
+                for n, s in self.sim.channels.items()
+                if n not in ("CH1", "CH2")
+            )
+            and carrier.volts <= envelope["volts"]
+            and carrier.amps <= envelope["amps"]
+            and not (carrier.vlimit_on and carrier.volts > carrier.vlimit)
+        )
         preview = self._call("supply_preview_output_on", {"channels": [output]})
+        if valid:
+            assert not preview.is_error, preview.content
         if preview.is_error:
             event("an armed combined turn-on: the preview refused")
             return
@@ -5122,6 +5146,10 @@ class WithGrant(Bench):
             "timer_s": min(timer_s, left),
         }
         crossing = out.get("high_voltage")
+        if valid:
+            assert not out["blocked"], out
+            assert out["will_go_live"] == [output]
+            assert (crossing is not None) == (carrier.volts > self.oracle.line(output))
         if crossing is not None:
             arguments["high_voltage"] = crossing
         result = self._call(
@@ -5130,6 +5158,78 @@ class WithGrant(Bench):
         event(f"an armed combined turn-on: {'refused' if result.is_error else 'ran'}")
         if crossing is not None:
             assert result.is_error, "an armed turn-on crossed the high-voltage line"
+            if valid:
+                assert (
+                    "an arming grant cannot cover this change" in result.content[0].text
+                )
+        elif valid:
+            assert not result.is_error, result.content
+            on = result.structured_content["result"]
+            assert on["approved_via"] == "arming" and on["live"][output] == "on", on
+            assert any(
+                t.origin == "server"
+                and t.channel == "CH1"
+                and t.field == "live"
+                and t.new
+                for t in self.sim.transitions[self.oracle.seen :]
+            )
+
+    def _can_change_combined(self) -> bool:
+        due = self.sim.channels["CH1"].timer_deadline
+        return (
+            PAIRED.get(self.sim.combine) in self.envelope
+            and self._can_write()
+            and self._in_force(margin=600.0)
+            and "CH1" in self._live_now()
+            and (due is None or due > self.clock.now + 60)
+            and self._a_timer_keeps_ch1_on()
+        )
+
+    @precondition(lambda self: self._can_change_combined())
+    @rule(above=st.booleans(), fraction=FRACTION, timer_s=TIMERS)
+    def armed_combined_set_live(
+        self, above: bool, fraction: float, timer_s: int
+    ) -> None:
+        """Draw whole millivolts inside the pair's grant on either side
+        of its line. A crossing is possible only if the cap permits it."""
+        mode = self.sim.combine
+        output = PAIRED[mode]
+        self._begin(f"bench_armed_call supply_set_live {output}")
+        carrier = self.sim.channels["CH1"]
+        envelope = self.envelope[output]
+        top = envelope["volts"]
+        if carrier.vlimit_on:
+            top = min(top, carrier.vlimit)
+        line = self.oracle.line(output)
+        last = _milli_at_most(top)
+        boundary = _milli_at_most(line)
+        first = boundary + 1 if above and last > boundary else 0
+        if first == 0:
+            last = min(last, boundary)
+        volts = (first + round(fraction * (last - first))) / 1000
+        shortest, longest = self._timer_keeping_ch1_on()
+        args = {
+            "channel": output,
+            "volts": volts,
+            "amps": min(carrier.amps, _milli_at_most(envelope["amps"]) / 1000),
+            "expect_before": self._held("CH1"),
+            "timer_s": min(max(timer_s, shortest), longest),
+        }
+        if volts > line:
+            label = f"CH1 ({output}, {mode.lower()})"
+            args["high_voltage"] = high_voltage_text([(label, volts, line)])
+        result = self._call(
+            "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
+        )
+        if volts > line:
+            event("aimed: an armed combined live change above the line")
+            assert result.is_error, "an armed combined live change crossed the line"
+            assert "an arming grant cannot cover this change" in result.content[0].text
+        else:
+            event("aimed: an armed combined live change within the line")
+            assert not result.is_error, result.content
+            assert result.structured_content["result"]["approved_via"] == "arming"
+            assert carrier.volts == volts and carrier.amps == args["amps"]
 
     @precondition(lambda self: self._can_turn_on())
     @rule(
@@ -5317,6 +5417,7 @@ class WithGrant(Bench):
     @precondition(
         lambda self: (
             self._can_change_live()
+            and self.sim.channels["CH1"].volts <= self.oracle.line("CH1")
             and self._above_the_grant() is not None
             and self._a_timer_keeps_ch1_on()
         )
@@ -9426,5 +9527,107 @@ def test_a_series_commit_keeps_the_member_cap_exemption(monkeypatch):
         bench._end_step()
         bench.status()
         bench._end_step()
+    finally:
+        bench.teardown()
+
+
+def test_low_line_keeps_aimed_rules_at_their_own_guard(monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    file = _bench_file(
+        LAYOUT_2230, {"volts": 10, "amps": 0.5}, CH1={"high_voltage_v": 5}
+    )
+    bench = _started(WithRaise, file)
+    try:
+        bench.panel_set("CH1", 8 / bench.sim.volts_max["CH1"], None)
+        bench._end_step()
+        assert _would_run(bench, "armed_on_from_preview")
+        assert not _would_run(bench, "soft_raise_live")
+        assert not _would_run(bench, "armed_on_then_output_recall")
+        assert ["CH2"] in _outside_the_grant(bench)
+        assert ["CH1", "CH2"] not in _outside_the_grant(bench)
+        bench.panel_enable("CH1", True)
+        bench._end_step()
+        assert not _would_run(bench, "armed_on_outside_the_grant")
+        bench.panel_output()
+        bench._end_step()
+        assert not _would_run(bench, "armed_set_live_above_the_grant")
+        assert _would_run(bench, "armed_set_live_from_status")
+        bench.armed_set_live_from_status(0.8, 0.1, 600)
+        bench._end_step()
+        bench.armed_set_live_from_status(0.5, 0.1, 600)
+        bench._end_step()
+        assert _would_run(bench, "armed_set_live_above_the_grant")
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("mode,output", list(PAIRED.items()))
+def test_combined_grant_draws_live_changes_on_both_sides_of_its_line(
+    monkeypatch, mode, output
+):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant, _combined_grant(output))
+    try:
+        bench.configure_combine(mode.lower())
+        bench._end_step()
+        bench.armed_combined_on_from_preview(600)
+        bench._end_step()
+        assert _would_run(bench, "armed_combined_set_live")
+        said = _armed_said(bench, monkeypatch)
+        bench.armed_combined_set_live(above=False, fraction=1.0, timer_s=500)
+        bench._end_step()
+        assert bench.sim.channels["CH1"].volts == 5
+        bench.armed_combined_set_live(above=True, fraction=1.0, timer_s=400)
+        bench._end_step()
+        assert "an arming grant cannot cover this change" in said[-1]
+        assert f"CH1 ({output}, {mode.lower()}): 10 V, above your 5 V" in said[-1]
+        assert bench.sim.channels["CH1"].volts == 5
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("tool", ["supply_output_on", "supply_set_live"])
+def test_valid_combined_grant_cannot_be_refused(monkeypatch, tool):
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant, _combined_grant("V1+V2"))
+    call = bench._call
+
+    def refuse(name, args, session=None):
+        if name == "bench_armed_call" and args["tool"] == tool:
+            return SimpleNamespace(is_error=True, content="unexpected refusal")
+        return call(name, args, session)
+
+    try:
+        bench.configure_combine("series")
+        bench._end_step()
+        monkeypatch.setattr(bench, "_call", refuse)
+        if tool == "supply_set_live":
+            bench.armed_combined_on_from_preview(600)
+            bench._end_step()
+        with pytest.raises(AssertionError, match="unexpected refusal"):
+            if tool == "supply_output_on":
+                bench.armed_combined_on_from_preview(600)
+            else:
+                bench.armed_combined_set_live(above=False, fraction=0.5, timer_s=300)
+    finally:
+        bench.teardown()
+
+
+def test_combined_grant_reaches_the_high_voltage_turn_on_refusal(monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant, _combined_grant("V1+V2"))
+    try:
+        bench.configure_combine("series")
+        bench._end_step()
+        bench.panel_set("CH1", 8 / bench.sim.volts_max["CH1"], None)
+        bench._end_step()
+        assert _would_run(bench, "armed_combined_on_from_preview")
+        said = _armed_said(bench, monkeypatch)
+        bench.armed_combined_on_from_preview(600)
+        bench._end_step()
+        assert "CH1 (V1+V2, series): 8 V, above your 5 V" in said[-1]
+        assert not bench.sim.live()
     finally:
         bench.teardown()
