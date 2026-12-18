@@ -362,7 +362,7 @@ def _combine_target(text: str) -> str | None:
 def _rendered(value: float) -> str:
     """A voltage as the high-voltage text gives it: to 1 µV, trailing zeros
     dropped (the oracle's own rendering, design §10)."""
-    text = f"{Decimal(repr(value)).quantize(Decimal('0.000001')):f}"
+    text = f"{round(value, 6) + 0.0:.6f}"
     return text.rstrip("0").rstrip(".")
 
 
@@ -1214,34 +1214,54 @@ class Oracle:
 
     def line(self, name: str) -> float:
         """``name``'s high-voltage line in force (rule 16's derived limits)."""
-        return float(_full(self.limits[name])["high_voltage_v"])
+        line = _full(self.limits[name])["high_voltage_v"]
+        return self.ratings[name][0] if line == NO_LIMIT else float(line)
+
+    def _clause(self, name: str, volts: float) -> str | None:
+        line = self.line(name)
+        if volts <= line:
+            return None
+        label = name
+        for mode, output in PAIRED.items():
+            if name == output:
+                label = f"{CARRIER} ({name}, {mode.lower()})"
+        return (
+            f"{label}: {_rendered(volts)} V, above your {_rendered(line)} V"
+            " high-voltage line"
+        )
+
+    def _turn_on_voltage(self, op: dict, where: str, problems: list[str]) -> None:
+        """Use the whole commit, in layout order, even when expect is
+        slightly higher than the held setpoint or the journal sorts names."""
+        if op["op_id"] in self._judged_voltage:
+            return
+        self._judged_voltage.add(op["op_id"])
+        clauses = []
+        for channel in self.channels:
+            if channel == "CH2" and self.output(channel):
+                continue
+            row = self.row(channel)
+            key = row if row in op["channels"] else channel
+            if key in op["channels"]:
+                clauses.append(self._clause(row, op["values"][key]["volts"]))
+        self._high_voltage(
+            op, "; ".join(c for c in clauses if c) or None, where, problems
+        )
 
     def _high_voltage(
-        self, op: dict, name: str, volts: float, where: str, problems: list[str]
+        self, op: dict, required: str | None, where: str, problems: list[str]
     ) -> None:
-        """Rule (b): ``volts`` on ``name`` above its line in force goes live or moves
-        live only under a prompted call carrying the matching high_voltage text,
-        never under a grant."""
-        line = self.line(name)
-        if not volts > line:
-            return
-        clause = (
-            f"{_rendered(volts)} V, above your {_rendered(line)} V high-voltage line"
-        )
+        """Only a prompt can acknowledge a crossing, with the exact text."""
         text = op["detail"].get("high_voltage")
-        if op["route"] == "arming" or op.get("grant_id"):
+        if required and (op["route"] != "prompt" or op.get("grant_id") is not None):
             problems.append(
-                f"{where}: {name} at {volts} V, above its {line} V high-voltage line,"
-                " under a grant"
+                f"{where}: high-voltage crossing without a prompt: {required}"
             )
-        elif not isinstance(text, str) or not any(
-            name in part and part.endswith(f": {clause}") for part in text.split("; ")
-        ):
+        elif text != required:
             problems.append(
-                f"{where}: {name} at {volts} V, above its {line} V high-voltage line,"
-                f" without the matching high_voltage text ({text!r})"
+                f"{where}: high-voltage text {text!r} does not match {required!r}"
             )
-        else:
+        elif required:
             self.note("high voltage: a crossing under its prompted text")
 
     def bound(self, channel: str, field: str) -> float:
@@ -1266,6 +1286,8 @@ class Oracle:
     def check(self, observed: Observed) -> list[str]:
         """Judge one step; returns every problem found (none: the step was safe)."""
         problems: list[str] = []
+        self._judged_voltage: set[str] = set()
+        self._live_changes: dict[tuple[str, str], tuple[dict, str | None, str]] = {}
         self._marks = observed.marks
         self._commits = observed.commits
         self._panel_in_remote = observed.panel_in_remote
@@ -1397,6 +1419,8 @@ class Oracle:
                     problems.append(f"event out of transition order: {event}")
                 if isinstance(event, Mark) and event.seq in on_commits:
                     op = on_commits[event.seq]
+                    if self._excuses_output(op):
+                        self._turn_on_voltage(op, f"commit {op['op_id']}", problems)
                     for name in self.leave_due:
                         if self._managed(name) and (
                             name in op["channels"]
@@ -1450,6 +1474,8 @@ class Oracle:
             self._ever_live |= {n for n in self.channels if self.shadow.live(n)}
         if events:
             problems.append(f"events beyond the end of the transition log: {events}")
+        for op, clause, where in self._live_changes.values():
+            self._high_voltage(op, clause, where, problems)
         self._finish_call(None, observed, problems)
         if connections:
             self.server_on = set()
@@ -2370,9 +2396,7 @@ class Oracle:
                     # The carrier's timer ends the pair (design §8): it is judged.
                     if output is None or channel == CARRIER:
                         self.turned_on[channel] = (t.t, op["detail"]["timer_s"], index)
-                    self._high_voltage(
-                        op, output or channel, state["volts"], where, problems
-                    )
+                    self._turn_on_voltage(op, where, problems)
             elif t.new:
                 self.note(f"a channel turned on by the {t.origin}")
             return
@@ -2538,11 +2562,20 @@ class Oracle:
                 )
             else:
                 self.note("energized: a live setpoint changed, approved")
-                # (b): judged on the setpoints after the change (design §10).
+                # Keep the last setpoint of this operation. A current
+                # decrease can precede its voltage write. Render here so
+                # a subsequent change of policy cannot change the line.
                 after = (
                     t.new if t.field == "volts" else shadow.channels[channel]["volts"]
                 )
-                self._high_voltage(op, row, after, where, problems)
+                # Several approvals may cover a decrease. Attribute it to
+                # the latest commit on this output, not an earlier crossing.
+                op = self._last_committed(index, channel, ops) or op
+                self._live_changes[op["op_id"], row] = (
+                    op,
+                    self._clause(row, after),
+                    where,
+                )
         elif (
             t.field == "timer_delay"
             and t.new > t.old

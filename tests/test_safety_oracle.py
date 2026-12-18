@@ -4918,3 +4918,118 @@ def test_deferred_raise_notice(names, variant):
         fails(check_limits(w, end={"notices": [DEFERRED_NOTICE]}), "no notice says so")
     else:
         fails(problems, "no notice says so")
+
+
+@pytest.mark.parametrize(
+    "row,rating", [("CH1", 30), ("CH3", 6), ("V1+V2", 60), ("I1+I2", 30)]
+)
+def test_high_voltage_none_uses_the_rows_rating(row, rating):
+    s = Transcript()
+    s.oracle.limits[row] = LIMITS[row] | {"high_voltage_v": "none"}
+    assert s.oracle.line(row) == rating
+
+
+_HIGH_1 = "CH1: 5.0004 V, above your 5 V high-voltage line"
+_HIGH_2 = "CH2: 6 V, above your 5 V high-voltage line"
+
+
+@pytest.mark.parametrize(
+    "route,text,ok",
+    [
+        ("prompt", _HIGH_1 + "; " + _HIGH_2, True),
+        ("prompt", _HIGH_2, False),
+        ("prompt", _HIGH_2 + "; " + _HIGH_1, False),
+        ("prompt", _HIGH_1 + "; bogus " + _HIGH_2, False),
+        ("prompt", _HIGH_1 + "; " + _HIGH_2 + "; extra", False),
+        ("arming", _HIGH_1 + "; " + _HIGH_2, False),
+        ("other", _HIGH_1 + "; " + _HIGH_2, False),
+    ],
+)
+def test_high_voltage_uses_the_whole_turn_on_commit_in_layout_order(route, text, ok):
+    s = Transcript(CH1={"volts": 5.0}, CH2={"volts": 6.0})
+    for name in ("CH1", "CH2"):
+        s.oracle.limits[name] = LIMITS[name] | {"high_voltage_v": 5}
+    s.intent(
+        ("CH1", "CH2"),
+        {"CH2": {"volts": 6.0, "amps": 0.1}, "CH1": {"volts": 5.0004, "amps": 0.1}},
+        item=OUTPUT_ON,
+        route=route,
+        detail={"timer_s": 60, "high_voltage": text},
+    )
+    s.set("server", "CH2", "timer_on", True)
+    s.set("server", "CH2", "enabled", True)
+    s.deadlines["CH2"] = START + 60
+    s.turn_on("server", "CH1")
+    errors = s.check()
+    if ok:
+        assert not errors
+    else:
+        fails(errors, "high-voltage")
+
+
+@pytest.mark.parametrize(
+    "volts,route,ack,ok",
+    [
+        (9, "prompt", 9, True),
+        (9, "prompt", 8, False),
+        (8, "prompt", None, False),
+        (8, "arming", 8, False),
+        (5, "arming", None, True),
+        (4, "prompt", None, True),
+        (5, "prompt", 8, False),
+    ],
+)
+def test_high_voltage_judges_the_live_change_after_both_writes(volts, route, ack, ok):
+    s = Transcript(master=True, CH1={"enabled": True, "volts": 8, "amps": 0.5})
+    s.oracle.limits["CH1"] = LIMITS["CH1"] | {"high_voltage_v": 5}
+    detail = {"timer_s": 60}
+    if ack is not None:
+        detail["high_voltage"] = f"CH1: {ack} V, above your 5 V high-voltage line"
+    s.intent(
+        values={"CH1": {"volts": volts, "amps": 0.1}},
+        item=SET_LIVE,
+        route=route,
+        detail=detail,
+    )
+    s.deadlines["CH1"] = START + 60
+    s.set("server", "CH1", "amps", 0.1)
+    if volts != 8:
+        s.set("server", "CH1", "volts", volts)
+    errors = s.check()
+    if ok:
+        assert not errors
+    else:
+        fails(errors, "high-voltage")
+
+
+@pytest.mark.parametrize(
+    "label", ["V1+V2", "CH1 (V1+V2, parallel)", "CH1 (V1+V2, series)"]
+)
+def test_high_voltage_requires_the_combined_label_even_for_a_prompt_naming_ch1(label):
+    s = Transcript(CH1={"volts": 8})
+    s.oracle.combine = "SERIES"
+    s.oracle.limits["V1+V2"] = {"volts": 10, "amps": 1, "high_voltage_v": 5}
+    text = f"{label}: 8 V, above your 5 V high-voltage line"
+    s.intent(
+        values={"CH1": {"volts": 8, "amps": 0.1}},
+        item=OUTPUT_ON,
+        detail={"timer_s": 60, "high_voltage": text},
+    )
+    s.turn_on("server", "CH1")
+    errors = s.check(combine="SERIES")
+    if label == "CH1 (V1+V2, series)":
+        assert not errors
+    else:
+        fails(errors, "high-voltage")
+
+
+def test_a_later_live_change_cannot_hide_an_earlier_armed_crossing():
+    s = Transcript(master=True, CH1={"enabled": True, "volts": 4})
+    s.oracle.limits["CH1"] = LIMITS["CH1"] | {"high_voltage_v": 5}
+    for volts in (8, 4):
+        s.intent(
+            values={"CH1": {"volts": volts, "amps": 0.1}}, item=SET_LIVE, route="arming"
+        )
+        s.set("server", "CH1", "volts", volts)
+    s.deadlines["CH1"] = START + 60
+    fails(s.check(), "high-voltage")
