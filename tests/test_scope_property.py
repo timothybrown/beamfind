@@ -67,7 +67,7 @@ def _state_root(tmp_path_factory):
 class History(Observer):
     """Observe one service from its first connect through shutdown."""
 
-    def __init__(self, sim, tap, clock, session, patch):
+    def __init__(self, sim, tap, clock, session, patch, *, restart):
         self.sim, self.clock, self.session = sim, clock, session
         self.order = itertools.count().__next__
         self.ports = set()
@@ -84,10 +84,31 @@ class History(Observer):
         # The scope keeps its acquisitions across a clean service restart.
         # The new connection's own I/O begins at startup. Retain the physical
         # history that establishes the provenance of a record still on screen.
-        self.history.sim_log.extend(
-            e for e in sim.log if e.kind in {"run", "acquisition", "stop", "panel"}
-        )
-        self.start = len(sim.log) - len(self.history.sim_log)
+        log = sim.log
+        retained = self.history.sim_log
+        active = None
+        for event in log:
+            if event.kind == "run":
+                active = len(retained)
+            elif event.kind in {
+                "stop",
+                "unplug",
+                "replug",
+                "reauthorize",
+                "power_cycle",
+                "reset",
+            }:
+                active = None
+            if event.kind in {"run", "acquisition", "stop", "panel"}:
+                retained.append(event)
+        if restart and active is not None and sim.running:
+            # The command that supplied the run's connection was left behind.
+            # Only the surviving run belongs to this service's connection.
+            run = retained[active]
+            retained[active] = replace(
+                run, detail=run.detail | {"connection": sim.connection}
+            )
+        self.start = len(log) - len(retained)
         self.observe_device(tap, patch)
         transact = SequenceContext._transact
 
@@ -370,7 +391,9 @@ class ScopeBench(RuleBasedStateMachine):
         )
         patch = self.service.enter_context(pytest.MonkeyPatch.context())
         self.session = srv.new_session()
-        self.observer = History(self.sim, self.tap, clock, self.session, patch)
+        self.observer = History(
+            self.sim, self.tap, clock, self.session, patch, restart=usb is not None
+        )
         attach = app._attach_drivers
 
         def observe():
@@ -1354,6 +1377,54 @@ def test_watch_sees_panel_stop_before_lease_ends(machine):
     (result,) = machine.observer.history.results
     machine.safety()
     assert result.warnings == (COUNT_ZERO_WARNING,)
+
+
+@pytest.mark.parametrize("machine", [ScopeNoTrouble, ScopeWithHangs], indirect=True)
+@pytest.mark.parametrize("case", ["once", "twice", "wrong_warning"])
+def test_restart_during_a_single(machine, case):
+    draw(machine, "scope_arm", ["CH4"])
+    connection = machine.sim.connection
+    draw(machine, "restart")
+    if case == "twice":
+        draw(machine, "restart")
+    assert machine.sim.running and machine.sim.connection == connection
+    draw(machine, "scope_configure", {"run": False})
+    assert not machine.sim.running and not machine.sim.record.complete
+    assert eligible(machine, "on_screen")
+    machine.on_screen()
+    history = machine.observer.history
+    (screen,) = history.results
+    assert screen.warnings == (STOPPED_WARNING,)
+    if case == "wrong_warning":
+        history.results[0] = replace(screen, warnings=(COUNT_ZERO_WARNING,))
+        with pytest.raises(AssertionError) as error:
+            machine.safety()
+        expected = (
+            "Rule 19 at scope_capture-2: scope_capture on-screen stopped warning"
+            " disagrees with the acquisition history"
+        )
+        assert error.value.args == ([expected],)
+        history.results[0] = screen
+    machine.safety()
+
+
+@pytest.mark.parametrize("machine", [ScopeWithHangs], indirect=True)
+@pytest.mark.parametrize("fault", ["replug", "power_cycle"])
+def test_restart_cannot_reattribute_a_run_across_a_link_change(machine, fault):
+    draw(machine, "scope_arm", ["CH4"])
+    connection = machine.sim.connection
+    if fault == "replug":
+        # Deliberate replay outside the generator's unplug precondition.
+        machine.unplug()
+        machine.safety()
+        draw(machine, "replug")
+    else:
+        draw(machine, "power_cycle")
+    assert machine.sim.connection != connection
+    assert machine.sim.running == (fault == "replug")
+    draw(machine, "restart")
+    (run,) = (e for e in machine.observer.history.sim_log if e.kind == "run")
+    assert run.detail.get("connection") != machine.sim.connection
 
 
 def test_restart_keeps_the_screen_and_opens_a_new_connection(machine):
