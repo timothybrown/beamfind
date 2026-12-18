@@ -760,6 +760,39 @@ def test_on_screen_after_lease_stop(machine, source):
     machine.safety()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.RaisesExc(
+        AssertionError,
+        match=r"Rule 19 at .*: scope_capture on-screen stopped warning disagrees",
+    ),
+    reason="Open Questions 29: a lease-end stop can't tell a completed Single from an interrupted one",
+)
+@pytest.mark.parametrize("source", ["signal", "panel"])
+def test_delayed_screen_after_completed_single_at_lease_end(machine, source):
+    machine.scope_arm(["CH4"])
+    machine.safety()
+    assert machine.driver.pending_arm is not None
+    if source == "signal":
+        machine.signal(True)
+    else:
+        machine.single_after_done()
+    machine.safety()
+    machine.advance(181)
+    machine.safety()
+    assert machine.driver.pending_arm is None
+    assert [a.complete for a in machine.sim.acquisitions] == (
+        [True] if source == "signal" else [True, True]
+    )
+    machine.advance(60)
+    machine.safety()
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    assert result.count == 0
+    machine.safety()
+    assert result.warnings == (COUNT_ZERO_WARNING,)
+
+
 def test_restart_keeps_the_screen_and_opens_a_new_connection(machine):
     machine.scope_capture(["CH4"], 0, "error")
     machine.safety()
