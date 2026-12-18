@@ -705,6 +705,28 @@ async def test_a_stopped_turn_on_never_clears_the_carriers_enable(bench, rows, c
         assert sim.combine == "SERIES" and not enable_0(sim)
 
 
+async def test_a_lost_enable_reply_leaves_the_paired_master_unknown(bench, rows):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
+        sim.panel_enable("CH1", True)
+        release = sim.hold_next("OUTPUT:ENABLE 1")
+        task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
+        await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE 1"])
+        sim.panel_press_output()
+        sim.ignore_next("OUTPUT:ENABLE?")
+        release.set()
+        result = await task
+        assert result.is_error and sim.master and "CH1" in sim.live()
+        assert sim.received[-1] == "OUTPUT:ENABLE?"
+        assert "OUTPUT ON" not in sim.received and not enable_0(sim)
+        assert not app.journal.operations()
+        said = text(result)
+        assert "master off" not in said and "master read off" not in said, said
+        assert "V1+V2 may be live" in said and "master is unknown" in said, said
+        assert "couldn't send or verify OUTPUT OFF" in said, said
+        assert "bench_safe still turns the outputs off" in said, said
+
+
 async def test_a_paired_put_back_stop_is_verified_before_it_is_claimed(
     bench, rows, monkeypatch
 ):

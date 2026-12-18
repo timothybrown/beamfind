@@ -5222,7 +5222,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             else set()
         )
         parts = []
-        stopped: tuple[str, str, str] | None = None  # the whole unit's stop was sent
+        stopped = False  # the whole unit's stop was sent
         if paired:
             # A member's OUTPUT:ENABLE 0 takes the supply out of the pair (design
             # §8; a panel combine found at the recheck too, session A): never sent.
@@ -5230,43 +5230,35 @@ class Keithley2230(SupplyLimitsTools, Driver):
             pair = self._combination()
             members = ", ".join(sorted(paired))
             what = members if pair is None else pair.output
-            why = (
+            keep_enable = (
                 f"clearing {members}'s enable would take {self._name(ctx)} out of"
                 f" {'a combined mode' if pair is None else pair.mode}"
             )
             transport = ctx.transport
-            if transport is not None and not transport.poisoned:
+            # A panel Output press can invalidate the earlier reading.
+            if transport is None or transport.poisoned:
+                master = None
+            else:
                 try:
                     master = _bit(ctx.query("output.state"))
                 except Exception:  # noqa: BLE001 - unread: turned off below
                     master = None
             # Enabled is known only where it read back so, or was read so before.
             if all(enabled_here.get(name, True) for name in paired):
-                state = "is left enabled"
+                pair_state = "is left enabled"
             else:
-                state = "may be left enabled (OUTPUT:ENABLE 1 wasn't confirmed)"
-            if master is False:
-                parts.append(
-                    f"{what} {state} with the master off: {why};"
-                    f" {unit}_output_off turns it off"
-                )
-            elif transport is None or transport.poisoned:
-                parts.append(
-                    f"{what} may be live, enabled with the master"
-                    f" {'on' if master else 'unread'}, and the transport needs recovery"
-                    f" after ambiguous I/O: {why}; {unit}_output_off turns it off"
-                )
-            else:
+                pair_state = "may be left enabled (OUTPUT:ENABLE 1 wasn't confirmed)"
+            if transport is not None and not transport.poisoned and master is not False:
                 try:
                     ctx.send("output.state", {"state": False})
                 except Exception as e:  # noqa: BLE001 - keep the original failure
                     master = None
                     parts.append(
                         f"OUTPUT OFF to the whole unit failed ({_described(e)}):"
-                        f" {what} may be live: {why}; {unit}_output_off turns it off"
+                        f" {what} may be live: {keep_enable}"
                     )
                 else:
-                    stopped = (what, state, why)
+                    stopped = True
         for name, confirmed in enabled_here.items():
             if name in paired:
                 continue
@@ -5316,10 +5308,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" {name} {state}, with its output timer {_timer_setting(timer_s)};"
                 f" {unit}_configure disables it"
             )
-        if stopped is not None:
+        transport = ctx.transport
+        if paired and (transport is None or transport.poisoned):
+            stop = (
+                "sent OUTPUT OFF but couldn't verify it"
+                if stopped
+                else "couldn't send or verify OUTPUT OFF"
+            )
+            parts.insert(
+                0,
+                f"{what} may be live. Beamfind {stop} after ambiguous I/O."
+                f" Beamfind left the enable alone because {keep_enable}",
+            )
+        elif stopped:
             # The stop sent is verified as a turn-off's is, after the put-back's own
             # disables; its readings go into the snapshot output_on stores.
-            what, state, why = stopped
             try:
                 self.sleep(SETTLE_S)
                 outputs, _ = self._off_check(ctx, snap, {})
@@ -5337,16 +5340,28 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 parts.insert(
                     0,
                     f"Beamfind sent OUTPUT OFF to the whole unit but couldn't verify it"
-                    f" off ({unverified}): {what} may be live: {why};"
-                    f" {unit}_output_off turns it off",
+                    f" off ({unverified}): {what} may be live: {keep_enable}",
                 )
+                if master is False:
+                    parts.append(f"{unit}_output_off turns it off")
             else:
                 parts.insert(
                     0,
-                    f"{what} {state}, and Beamfind turned the whole unit off, verified"
-                    f" off: {why}",
+                    f"{what} {pair_state}, and Beamfind turned the whole unit off,"
+                    f" verified off: {keep_enable}",
                 )
-        parts.append(self._master_text(master))
+        elif paired and master is False:
+            parts.insert(
+                0,
+                f"{what} {pair_state} with the master off: {keep_enable};"
+                f" {unit}_output_off turns it off",
+            )
+        # Verification itself can lose a reply.
+        if paired and (transport is None or transport.poisoned):
+            snap["master"] = None
+            parts.append(f"the master is unknown. {STILL_OFF}")
+        else:
+            parts.append(self._master_text(master))
         return "; ".join(parts)
 
     def _prepare_cap(
