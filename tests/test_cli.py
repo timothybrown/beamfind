@@ -1344,11 +1344,12 @@ def test_sigterm_and_sighup_end_the_drain(laptop, fake, signum):
     )
     try:
         deadline = time.monotonic() + PROCESS_S
-        while fake.ops() != ["drain_if_idle"]:
-            assert time.monotonic() < deadline, "the CLI never asked"
+        # The fake records the request before it starts draining.
+        while not fake.draining:
+            assert time.monotonic() < deadline, "the service never started draining"
             assert process.poll() is None, process.communicate()
             time.sleep(0.02)
-        assert fake.draining
+        assert fake.ops() == ["drain_if_idle"]
         process.send_signal(signum)
         out, err = process.communicate(timeout=PROCESS_S)
     finally:

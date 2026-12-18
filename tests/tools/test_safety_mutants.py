@@ -1020,9 +1020,13 @@ def test_jobs_stop_children_and_remove_copies(stop, tmp_path, monkeypatch):
     # tempfile probes TMPDIR with random names, which can start with digits.
     (tmp_path / "123probe").touch()
     outer = """
-import os, sys, time
+import os, signal, sys, time
 from pathlib import Path
 from tools import safety_mutants as sm
+
+# A background pytest can inherit SIGINT ignored. Install the handler before
+# either child can publish its PID and prompt the test to send Ctrl-C.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 def copy(root):
     (root / 'tools').mkdir(parents=True)
