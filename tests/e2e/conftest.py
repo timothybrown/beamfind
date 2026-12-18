@@ -54,6 +54,23 @@ ROOT = Path(__file__).resolve().parents[2]
 # cap asked for on every channel.
 FIXTURE = ROOT / "tests" / "fixtures" / "bench.toml"
 LIMITS_HEADER = "[units.supply.limits]"
+# The shipped example's scope unit, wired to nothing but the line on CH4, for a
+# bench with both units (``scope=True``). It is opt-in: the supply-only tests take
+# the bench's one unit.
+SCOPE_UNIT = """\
+[units.scope]
+driver = "tek_mso2000"
+usb_serial = "C000000"
+instrument_serial = "C000000"
+fixture_revision = 1
+wiring_date = 2026-12-13
+
+[units.scope.wiring]
+CH1 = "nothing"
+CH2 = "nothing"
+CH3 = "nothing"
+CH4 = "mains transformer"
+"""
 # Real seconds: a process to start and answer, or to exit; a daemon told to stop at
 # the end before it is killed; how often to look again.
 PROCESS_S = 60.0
@@ -76,17 +93,24 @@ LOGGED_SESSION = re.compile(r"\bsession ([0-9a-f]{12})\b")
 
 
 def write_bench(
-    directory: Path, state_dir: Path, limits: Mapping[str, str] | None = None
+    directory: Path,
+    state_dir: Path,
+    limits: Mapping[str, str] | None = None,
+    *,
+    scope: bool = False,
 ) -> Path:
     """The tests' bench file, with its unit and wiring_date as they are and
     ``state_dir`` set, as ``directory/bench.toml``. ``limits``, if given, replaces
     the fixture's limits table: each channel's inline table as TOML text, such as
-    ``{"CH1": "{ volts = 5.5, amps = 0.5 }", ...}``, naming every channel."""
+    ``{"CH1": "{ volts = 5.5, amps = 0.5 }", ...}``, naming every channel.
+    ``scope`` adds a scope unit (``SCOPE_UNIT``) after the supply."""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "bench.toml"
     bench = FIXTURE.read_text()
     if limits is not None:
         bench = _with_limits(bench, limits)
+    if scope:
+        bench = f"{bench.rstrip()}\n\n{SCOPE_UNIT}"
     path.write_text(f"state_dir = {json.dumps(str(state_dir))}\n\n{bench}")
     return path
 
@@ -220,7 +244,9 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
       left it, rather than writing it afresh: a restart on the same file.
     - ``kill_before_rename`` and ``kill_after_rename``: the daemon SIGKILLs itself
       just before, or just after, its bench-file writer's rename
-      (``KILL_BEFORE_RENAME_ENV``, ``KILL_AFTER_RENAME_ENV``)."""
+      (``KILL_BEFORE_RENAME_ENV``, ``KILL_AFTER_RENAME_ENV``).
+    - ``scope``: the bench has the simulated scope too (``write_bench``). The
+      scope's simulator keeps no state across daemons: a new one finds it fresh."""
     started: list[Daemon] = []
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
@@ -236,13 +262,15 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
         keep_bench: bool = False,
         kill_before_rename: bool = False,
         kill_after_rename: bool = False,
+        scope: bool = False,
     ) -> Daemon:
         if keep_bench:
             assert limits is None, "a kept bench file keeps its limits"
+            assert not scope, "a kept bench file keeps its units"
             config = folder / "bench.toml"
             assert config.is_file(), f"no bench file to keep at {config}"
         else:
-            config = write_bench(folder, state_dir, limits)
+            config = write_bench(folder, state_dir, limits, scope=scope)
         environment = {
             key: value
             for key, value in os.environ.items()
