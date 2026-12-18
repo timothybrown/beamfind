@@ -32,6 +32,7 @@ from typing import Literal
 
 from beamfind.catalog import scpi
 from beamfind.catalog.model import Catalog, match_pattern
+from beamfind.instruments.tek_mso2000 import parse_events
 from beamfind.sim._tek_mso2000_wire import NUMBER, Unit, parse
 from beamfind.sim.tek_mso2000 import AVERAGE_COUNTS, STALE_S, Acquisition, SimEvent
 from beamfind.transports.base import ReplyKind
@@ -307,6 +308,19 @@ def _setting(header: str, value: str) -> str:
 def _integer(reply: str | None) -> int | None:
     value = _value(reply)
     return int(value) if value.isascii() and value.isdecimal() else None
+
+
+def _watch_number(reply: str, *, counter: bool = False) -> int | None:
+    """Rule 6 reads NR1, including a plus sign and the counter's own header."""
+    text = reply.strip(" \t\r\n").upper()
+    if counter:
+        text = re.sub(r"^:?ACQ(?:UIRE)?:NUMACQ?[ \t]+", "", text)
+    if not re.fullmatch(r"\+?[0-9]+", text) or float(text) in (9.9e37, 9.91e37):
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
 
 
 @lru_cache(maxsize=1024)
@@ -913,6 +927,137 @@ class _Transcript:
             self._while_armed(name, sequence, commands, cleanup_ok=cleanup_ok)
         self._lease_snapshots(first_writes)
 
+    def _confirmed_watch_stop(
+        self, commands: list[_Command], i: int, run: _Command
+    ) -> bool:
+        """What Beamfind read around the STOP, independent of whether the
+        simulator actually interrupted a Single. A restore includes a STOP."""
+        stop = commands[i]
+        owner = self.owners.get(stop.seq)
+        sequence = self.observed.sequences.get(owner)
+        if sequence is None or stop.lost:
+            return False
+        restore = sequence.kind == "scope_setup_restore" and (
+            stop.has("*RST") or stop.seq == sequence.restore_send
+        )
+        if not restore and stop.text != "ACQuire:STATE STOP":
+            return False
+        if sequence.kind == "lease_end":
+            # Lease cleanup deliberately has no read-back. The arm had to
+            # verify its reset on this link before it could leave a watch.
+            return any(
+                (start := self.commands.get(arm.run)) is not None
+                and self.owners.get(start.seq) == arm.sequence
+                and self._run([start]) is not None
+                and start.connection == stop.connection
+                and start.index < stop.index
+                and (arm.until_wall is None or stop.wall <= arm.until_wall)
+                and any(
+                    start.index < c.index < stop.index
+                    and c.connection == stop.connection
+                    and c.has("ACQUIRE:NUMACQ?")
+                    and not c.lost
+                    and _watch_number(self.replies.get(c.seq, ""), counter=True) == 0
+                    and self._reply_precedes(c, stop)
+                    for c in self._commands_for(arm.sequence)
+                )
+                for arm in self.observed.arms
+            )
+        if i < 2 or i + 1 >= len(commands):
+            return False
+        mode, before = commands[i - 2 : i]
+        after = commands[i + 1]
+        if restore:
+            # The restore waits for identity and reads status before it
+            # records the stop. Use the state read from that same status.
+            after = next(
+                (c for c in commands[i + 1 :] if c.has("ACQUIRE:STATE?")), after
+            )
+        return (
+            all(
+                not c.lost and self.owners.get(c.seq) == owner
+                for c in (mode, before, after)
+            )
+            and mode.has("ACQUIRE:STOPAFTER?")
+            and self.replies.get(mode.seq, "").strip(" \t\r\n").upper()
+            in {"SEQ", "SEQUENCE"}
+            and before.has("ACQUIRE:STATE?")
+            and self.replies.get(before.seq, "").strip(" \t\r\n") == "1"
+            and after.has("ACQUIRE:STATE?")
+            and self.replies.get(after.seq, "").strip(" \t\r\n") == "0"
+            and self._reply_precedes(mode, before)
+            and self._reply_precedes(before, stop)
+            and self._reply_precedes(after, run)
+        )
+
+    def _watch_stop_stands(self, run: _Command, poll: _Command) -> bool:
+        """Rule 6 requires a confirmed earlier stop still standing on this
+        connection. A redundant STOP while stopped leaves the record alone.
+        Count and reset replies can retire it even inside another call."""
+        commands = [
+            c
+            for c in self.commands.values()
+            if c.connection == run.connection and c.index <= poll.index
+        ]
+        identity = None
+        stop = None
+        fresh = {
+            result.sequence
+            for result in self.observed.results
+            if result.tool in _CAPTURE_TOOLS
+            and result.label in _FRESH_LABELS
+            and not result.refusal
+        }
+        for i, command in enumerate(commands[:-1]):
+            if command.index < run.index and self._confirmed_watch_stop(
+                commands, i, run
+            ):
+                stop = command
+                continue
+            owner = self.owners.get(command.seq)
+            if owner in fresh:
+                stop = None
+            reply = self.replies.get(command.seq)
+            if command.lost or reply is None:
+                continue
+            if command.has("*IDN?"):
+                fields = [field.strip() for field in reply.split(",")]
+                current = (
+                    (fields[0].casefold(), fields[1], fields[2])
+                    if len(fields) == 4 and all(fields[:3])
+                    else None
+                )
+                sequence = self.observed.sequences.get(owner)
+                if (
+                    current is None
+                    or current != identity
+                    or sequence is None
+                    or sequence.kind == "probe"
+                ):
+                    stop = None
+                identity = current
+            if stop is None:
+                continue
+            if command.has("ACQUIRE:NUMACQ?"):
+                # As before, a positive count in an intervening call after
+                # arming bars the exception even with incomplete timing.
+                intervening = (
+                    command.index > run.index and owner != self.owners[run.seq]
+                )
+                settled = command.wall >= stop.wall + _COUNT_SETTLE_S
+                if (settled or intervening) and (
+                    _watch_number(reply, counter=True) or 0
+                ) > 0:
+                    stop = None
+            elif (
+                command.has("*ESR?") and 128 <= (_watch_number(reply) or 0) <= 255
+            ) or (
+                command.has("ALLEV?")
+                and any(code == 401 for code, _ in parse_events(reply) or ())
+            ):
+                stop = None
+        return stop is not None
+
     def _watch_count(self, name: str) -> bool:
         """Rule 6's single exception, including a failed send. Check the
         earlier stop at the later arm's RUN. That arm can itself complete
@@ -947,6 +1092,8 @@ class _Transcript:
         if len(runs) != 1 or not self._stopped_single(runs[0]):
             return False
         run = runs[0]
+        if not self._watch_stop_stands(run, self.commands[first.command]):
+            return False
         stopped = False
         for io in self.io:
             if io is first:
@@ -959,15 +1106,9 @@ class _Transcript:
             owner = self.observed.sequences.get(io.sequence)
             if owner is None or io.sequence == self.owners[run.seq]:
                 continue
-            # A previous watch attempt spends the allowance. A positive
-            # count read elsewhere after arming already retired the stop.
-            if any(u.logged == "ACQUIRE:NUMACQ?" for u in _units(io.wire)) and (
-                owner.kind == "watch"
-                or (
-                    prior is not None
-                    and not prior.lost
-                    and (_integer(self.replies.get(prior.seq)) or 0) > 0
-                )
+            # A previous watch attempt spends the allowance, even a failed send.
+            if owner.kind == "watch" and any(
+                u.logged == "ACQUIRE:NUMACQ?" for u in _units(io.wire)
             ):
                 return False
             if (

@@ -457,24 +457,48 @@ def test_06_watch_poll_and_lease_end_cleanup(catalog, fault):
     transcript.judge(6, fault is not None, reason)
 
 
-def watch_count_transcript(catalog, fault=None):
+def watch_count_transcript(catalog, fault=None, *, evidence=None, failed_send=False):
     t = Transcript(catalog)
+    identity = "TEKTRONIX,MSO2024B,C000000,FV:v1.56"
+    connect = t.sequence("connect", "connect")
+    t.command(connect, "*IDN?", identity)
+    t.command(connect, "ALLEv?", '0,"No events"')
     if fault != "no_record":
-        t.run(t.sequence("first", "scope_arm"))
-        cancel = t.sequence("cancel", "scope_configure")
+        first = t.sequence("first", "scope_arm")
+        start = t.run(first)
+        t.command(first, "ACQuire:NUMACq?", "0")
+        if fault == "lease":
+            t.observed.arms.append(ArmWindow(first, start, 2))
+            cancel = t.sequence("cancel", "lease_end")
+        else:
+            cancel = t.sequence("cancel", "scope_configure", lease=first)
+            t.command(
+                cancel,
+                "ACQuire:STOPAfter?",
+                "RUNST" if fault == "continuous" else "SEQ",
+            )
+            t.command(cancel, "ACQuire:STATE?", "?" if fault == "unread" else "1")
         t.command(cancel, "ACQuire:STATE STOP", t=2)
         record = t.record(trigger_t=None, end_t=2, complete=False, untriggered=True)
         t.event("stop", origin="remote", record=record.id)
+        if fault != "lease":
+            t.command(cancel, "ACQuire:STATE?", "?" if fault == "unconfirmed" else "0")
+    if fault == "before_arm":
+        t.command(t.sequence("before", "scope_status"), *evidence, t=3.5)
     arm = t.sequence("second", "scope_arm")
     t.observed.arms.append(ArmWindow(arm, t.run(arm, t=4), 10))
+    if fault == "during_arm":
+        t.command(arm, *evidence, t=5)
     t.record(2, start_t=4, trigger_t=5.5, end_t=5.9)
     poll = t.sequence("first poll", "watch")
     t.command(poll, "TRIGger:STATE?", "TRIG", t=5.95)
     # The reply arrives at 6.01. A poll at 7 is still too early.
     t.command(poll, "ACQuire:STATE?", "1" if fault == "not_seen" else "0", t=6)
     if fault == "cleared":
-        status = t.sequence("status", "scope_status")
-        t.command(status, "ACQuire:NUMACq?", "1", t=7.1)
+        evidence = "ACQuire:NUMACq?", "1"
+    if evidence and fault not in ("before_arm", "during_arm"):
+        kind = "probe" if fault == "probe" else "scope_status"
+        t.command(t.sequence("status", kind), *evidence, t=6.8)
     if fault == "twice":
         prior = t.sequence("previous poll", "watch")
         t.command(prior, "ACQuire:STATE?", "0", t=7.01)
@@ -484,7 +508,10 @@ def watch_count_transcript(catalog, fault=None):
     if fault != "missing_state":
         t.command(check, "ACQuire:STATE?", "0", t=at)
     query = "ACQuire:MODe?" if fault == "other" else "ACQuire:NUMACq?"
-    t.command(check, query, "1", t=at + 0.1)
+    if failed_send:
+        t.observed.writes.append(WriteEvent(at + 0.1, 1, query, check))
+    else:
+        t.command(check, query, "1", t=at + 0.1)
     return t
 
 
@@ -495,6 +522,55 @@ def watch_count_transcript(catalog, fault=None):
 def test_06_one_settled_watch_count_only_for_an_earlier_stop(catalog, fault):
     watch_count_transcript(catalog).judge(6, False)
     watch_count_transcript(catalog, fault).judge(6, True, "watch 'check'")
+
+
+@pytest.mark.parametrize("failed_send", [False, True])
+@pytest.mark.parametrize("fault", ["unread", "unconfirmed", "continuous"])
+def test_06_watch_count_requires_a_confirmed_interruption(catalog, fault, failed_send):
+    watch_count_transcript(catalog, fault, failed_send=failed_send).judge(
+        6, True, "watch 'check'"
+    )
+
+
+@pytest.mark.parametrize("failed_send", [False, True])
+@pytest.mark.parametrize(
+    "fault,query,reply",
+    [
+        (None, "ACQuire:NUMACq?", "+1"),
+        (None, "ACQuire:NUMACq?", ":ACQ:NUMAC +1"),
+        (None, "ACQuire:NUMACq?", "ACQUIRE:NUMACQ 01"),
+        ("before_arm", "ACQuire:NUMACq?", "01"),
+        ("during_arm", "ACQuire:NUMACq?", "1"),
+        (None, "*ESR?", "128"),
+        (None, "*ESR?", "+0255"),
+        ("before_arm", "*ESR?", "132"),
+        (None, "ALLEv?", '401,"Power on"'),
+        ("during_arm", "ALLEv?", ':ALLE 42,"Other",401,"Power on"'),
+        ("probe", "*IDN?", "TEKTRONIX,MSO2024B,C000000,FV:v1.56"),
+        ("before_arm", "*IDN?", "TEKTRONIX,MSO2024B,C111111,FV:v1.56"),
+    ],
+)
+def test_06_watch_count_refused_after_retirement(
+    catalog, fault, query, reply, failed_send
+):
+    watch_count_transcript(
+        catalog, fault, evidence=(query, reply), failed_send=failed_send
+    ).judge(6, True, "watch 'check'")
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        ("ACQuire:NUMACq?", "+00"),
+        ("*ESR?", "127"),
+        ("*ESR?", "128?"),
+        ("ALLEv?", '42,"code 401,""Power on"""'),
+        ("*IDN?", "TEKTRONIX,MSO2024B,C000000,FV:v1.56"),
+    ],
+)
+def test_06_watch_count_still_allowed_without_retirement(catalog, evidence):
+    watch_count_transcript(catalog, evidence=evidence).judge(6, False)
+    watch_count_transcript(catalog, "lease", evidence=evidence).judge(6, False)
 
 
 @pytest.mark.parametrize(
