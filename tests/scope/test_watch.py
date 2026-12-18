@@ -20,7 +20,7 @@ from test_app_writes import Rig as WritesRig
 
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext
-from beamfind.scope.watch import start_watch
+from beamfind.scope.watch import STARTED_ACQUIRING, WatchRecord, start_watch
 from beamfind.sim.tek_mso2000 import LINE, Signal
 from beamfind.workers import Authority, Health
 
@@ -213,6 +213,35 @@ async def test_acquisition_restart_after_done_is_unexplained(bench):
         ]
         await tool(r, "scope_fetch", refusal="started acquiring again")
         disarmed(r)
+
+
+@pytest.mark.parametrize("mode", ["SEQ", "RUNST"])
+def test_setup_reads_can_show_both_the_stop_and_restart(mode):
+    watch = WatchRecord()
+    watch.observe_reply("setup.read", f"*RST;:ACQ:STOPA {mode};STATE 0;MOD SAM;")
+    assert watch.unexplained == [] and watch.done_wall is None
+    watch.observe_reply("setup.read", f"*RST;:ACQ:STOPA {mode};STATE 1;MOD SAM;")
+    watch.observe_reply("acquire.state", "0")
+    assert watch.unexplained == [STARTED_ACQUIRING]
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "*RST;:ACQ:STOPA SEQ;MOD SAM;:OTHER:STATE 1;",
+        "*RST;:ACQ:STOPA SEQ;STATE 10;MOD SAM;",
+        '*RST;:MESS:SHOW "*RST;:ACQ:STOPA SEQ;STATE 1;"',
+    ],
+)
+def test_unreadable_setup_state_is_no_evidence(setup):
+    watch = WatchRecord()
+    watch.observe_reply("setup.read", setup)
+    watch.observe_reply("acquire.state", "1")
+    watch.observe_reply("acquire.state", "0")
+    watch.observe_reply("setup.read", setup)
+    assert watch.unexplained == []
+    watch.observe_reply("acquire.state", ":ACQ:STATE 1")
+    assert watch.unexplained == [STARTED_ACQUIRING]
 
 
 async def test_polled_auto_is_unexplained(bench):

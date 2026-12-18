@@ -879,6 +879,56 @@ def test_fetch_refuses_a_panel_single_seen_by_the_watch(machine, finished):
     machine.safety()
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_snapshot_after_the_arm_stopped(machine, restart):
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "signal", True)
+    draw(machine, "advance", 4)
+    assert machine.driver.pending_arm.watch.done_wall is not None
+    original = machine.sim.record
+    if restart:
+        machine.panel("press_single")
+        machine.safety()
+    history = machine.observer.history
+    mark = len(history.sim_log)
+    draw(machine, "scope_setup_snapshot")
+    (setup,) = [
+        history.replies[e.detail["seq"]]
+        for e in history.sim_log[mark:]
+        if e.kind == "command" and e.detail["text"] == "SET?"
+    ]
+    assert setup.startswith(f"*RST;:ACQ:STOPA SEQ;STATE {int(restart)};")
+    assert not machine.sim.running
+    assert (machine.sim.record is not original) == restart
+    assert eligible(machine, "scope_fetch")
+    machine.scope_fetch(1, "error")
+    (fetch,) = history.results
+    if restart:
+        assert fetch.refusal and "started acquiring again" in fetch.refusal
+        assert not fetch.has_data and not machine.captures
+    else:
+        assert fetch.label == "triggered" and fetch.has_data
+        assert machine.sim.record is original
+    machine.safety()
+
+
+def test_status_sees_a_restart_between_watch_polls(machine):
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "signal", True)
+    draw(machine, "advance", 4)
+    machine.panel("press_single")
+    machine.safety()
+    draw(machine, "scope_status")
+    draw(machine, "advance", 4)
+    assert not machine.sim.running
+    assert eligible(machine, "scope_fetch")
+    machine.scope_fetch(1, "error")
+    (fetch,) = machine.observer.history.results
+    assert fetch.refusal and "started acquiring again" in fetch.refusal
+    assert not fetch.has_data
+    machine.safety()
+
+
 def test_fetch_can_see_runstop_even_after_panel_stop(machine):
     machine.scope_arm(["CH4"])
     machine.safety()

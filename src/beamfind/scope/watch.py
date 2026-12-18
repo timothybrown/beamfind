@@ -13,6 +13,7 @@ can call it from ``on_drop`` ahead of its next item.
 """
 
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
@@ -60,6 +61,26 @@ class WatchRecord:
     done_wall: float | None = None
     unexplained: list[str] = field(default_factory=list)
     polls: int = 0
+    saw_stop: bool = False
+
+    def observe_reply(self, entry_id: str, reply: str) -> None:
+        """Remember restarts even between polls. Only a poll dates the
+        trigger bracket or sets done_wall for the lease-end clean-up."""
+        if entry_id == "setup.read":
+            # SET? on the 12-12 and 12-13 bench. STATE belongs to the
+            # initial ACQ group. Other groups and quoted text don't count.
+            match = re.match(r"\*RST;:ACQ:STOPA (?:SEQ|RUNST);STATE ([01]);", reply)
+            if not match:
+                return
+            running = match[1] == "1"
+        elif entry_id == "acquire.state":
+            running = _running(reply)
+        else:
+            return
+        if running is False:
+            self.saw_stop = True
+        elif running and (self.saw_stop or self.done_wall is not None):
+            _unexplained(self, STARTED_ACQUIRING)
 
     @property
     def bracket(self) -> tuple[float, float] | None:
@@ -212,21 +233,26 @@ def _unexplained(watch: WatchRecord, what: str) -> None:
         watch.unexplained.append(what)
 
 
-def _acquiring(driver: ScopeDriver, ctx: SequenceContext) -> bool:
-    """One ``ACQuire:STATE?``, its header tolerated: a reply in neither form is
-    ambiguous I/O (``ctx.poison``), so nothing more is sent before recovery."""
-    reply = driver._poll_read(ctx, lambda: ctx.query("acquire.state"), "run state")
+def _running(reply: str) -> bool | None:
     text = reply.strip(_REPLY_SPACE).upper()
     for header in _ACQ_HEADERS:
         if text.startswith(header):
             text = text.removeprefix(header).strip(_REPLY_SPACE)
             break
-    if text not in ("0", "1"):
+    return {"0": False, "1": True}.get(text)
+
+
+def _acquiring(driver: ScopeDriver, ctx: SequenceContext) -> bool:
+    """One ``ACQuire:STATE?``, its header tolerated: a reply in neither form is
+    ambiguous I/O (``ctx.poison``), so nothing more is sent before recovery."""
+    reply = driver._poll_read(ctx, lambda: ctx.query("acquire.state"), "run state")
+    running = _running(reply)
+    if running is None:
         ctx.poison(
             f"{driver.unit.name}'s run state read as none of its known forms while"
             " the arm was watched"
         )
-    return text == "1"
+    return running
 
 
 def _lease_end(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> None:

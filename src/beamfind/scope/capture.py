@@ -1668,7 +1668,11 @@ def fetch_new(
     def note(seq: CaptureSequence) -> None:
         nonlocal polls
         polls += 1
-        if polls == 1 and watch.done_wall is not None and seq.running:
+        if (
+            polls == 1
+            and (watch.done_wall is not None or watch.saw_stop)
+            and seq.running
+        ):
             raise ToolError(STARTED_AGAIN, unit=unit)
         watch.polls += 1
         if (

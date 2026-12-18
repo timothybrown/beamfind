@@ -1859,6 +1859,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         """Use existing setup and count reads, including configure read-back,
         both sides of a restore and counts during a refused transfer."""
+        arm = self._pending_arm
+        if arm is not None and arm.generation == ctx.unit.generation:
+            arm.watch.observe_reply(entry_id, reply)
         if entry_id == IDN_ENTRY and self._stop_identity is not None:
             # The worker has already validated this identity against the bench.
             old, new = self._stop_identity, ctx.unit.identity
