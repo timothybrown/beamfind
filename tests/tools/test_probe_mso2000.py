@@ -1,6 +1,7 @@
 """Exercise the bench probe through the simulated kernel and Tek scope only."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -161,6 +162,79 @@ def test_dry_run_opens_nothing(monkeypatch, tmp_path, capsys):
     plan = capsys.readouterr().out
     assert all(query in plan for query in QUERIES)
     assert "two" in plan and "four" in plan and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("kind", ["fifo", "symlink", "dangling symlink"])
+def test_unsafe_report_path_stops_before_opening_anything(
+    tmp_path, monkeypatch, capsys, kind
+):
+    path = tmp_path / "usbtmc0"
+    target = tmp_path / "target"
+    if kind == "fifo":
+        os.mkfifo(path)
+    else:
+        if kind == "symlink":
+            target.write_text("untouched")
+        path.symlink_to(target)
+
+    def forbidden(*args):
+        pytest.fail("opened the bench file or looked for the device")
+
+    monkeypatch.setattr(probe, "load_bench", forbidden)
+    monkeypatch.setattr(probe, "open_usbtmc", forbidden)
+    assert probe.main(["--report", str(path)]) != 0
+    stdout, stderr = capsys.readouterr()
+    assert "regular file" in stderr
+    assert not json.loads(stdout)["complete"]
+    if kind == "fifo":
+        assert path.is_fifo()
+    else:
+        assert path.is_symlink()
+        if kind == "symlink":
+            assert target.read_text() == "untouched"
+        else:
+            assert not target.exists()
+
+
+def test_report_does_not_follow_a_symlink_substituted_during_a_query(
+    config, device, tmp_path, capsys
+):
+    tap, port = device()
+    path = tmp_path / "report"
+    target = tmp_path / "target"
+    target.write_text("untouched")
+
+    def substitute(query):
+        if query == QUERIES[-1]:
+            path.symlink_to(target)
+
+    tap.after = substitute
+    assert probe.main(["--report", str(path)]) != 0
+    wire(port, QUERIES)
+    assert target.read_text() == "untouched"
+    assert "report" in capsys.readouterr().err
+
+
+def test_report_checks_the_open_descriptor_before_writing(
+    config, device, tmp_path, monkeypatch, capsys
+):
+    _, port = device()
+    path = tmp_path / "report"
+    original_open = os.open
+    reader, writer = os.pipe()
+
+    def substitute(name, *args, **kwargs):
+        if Path(name) == path:
+            return os.dup(writer)
+        return original_open(name, *args, **kwargs)
+
+    with os.fdopen(reader, "rb") as stream:
+        with os.fdopen(writer, "wb"):
+            monkeypatch.setattr(os, "open", substitute)
+            assert probe.main(["--report", str(path)]) != 0
+            wire(port, QUERIES)
+            assert "regular file" in capsys.readouterr().err
+        assert stream.read() == b""
 
 
 def test_ambiguous_units_require_a_named_scope(config, device, capsys):

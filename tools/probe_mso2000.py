@@ -17,8 +17,11 @@ with serials blanked by default.
 """
 
 import argparse
+import errno
 import json
+import os
 import re
+import stat
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -117,6 +120,24 @@ def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
         link.close()
 
 
+def require_regular_file(info: os.stat_result) -> None:
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(
+            errno.EINVAL, "The report must be a regular file, with no symlink"
+        )
+
+
+def write_report(path: Path, text: str) -> None:
+    # The path may have changed during the probe. Never follow a symlink,
+    # block on a pipe or truncate anything before checking the descriptor.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "w") as output:
+        require_regular_file(os.fstat(fd))
+        output.truncate(0)
+        output.write(text)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Probe a Tek MSO/DPO2000(B) by hand with Beamfind stopped."
@@ -134,13 +155,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     started = datetime.now(UTC)
-    path = args.report or Path(f"probe-mso2000-{started:%Y%m%dT%H%M%SZ}.json")
+    path = (
+        args.report or Path(f"probe-mso2000-{started:%Y%m%dT%H%M%SZ}.json")
+    ).expanduser()
     report = {
         "probe": FAMILY.model,
         "date": started.isoformat(timespec="seconds"),
         "complete": False,
         "queries": [],
     }
+    try:
+        require_regular_file(path.lstat())
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        report["error"] = f"Invalid report path ({error.strerror})"
+        print(report["error"], file=sys.stderr)
+        print(json.dumps(report, indent=2))
+        return 1
+
     try:
         try:
             config = load_bench(args.config.expanduser())
@@ -167,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
 
     text = json.dumps(report, indent=2) + "\n"
     try:
-        path.expanduser().write_text(text)
+        write_report(path, text)
     except OSError as error:
         print(f"Couldn't write the report ({error.strerror})", file=sys.stderr)
         return 1
