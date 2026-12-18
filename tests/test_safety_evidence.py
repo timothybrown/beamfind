@@ -3190,3 +3190,13 @@ def test_combined_commit_still_checks_ch3_and_the_members_lower():
     t.fails(
         errors, "CH3's cap isn't installed", "CH1's cap wasn't installed by the lower"
     )
+
+
+def test_rule_5_applies_the_combined_row_after_the_panel_switch():
+    s = t.Transcript(CH1={"volts": 11})
+    s.set("server", "CH1", "volts", 12)
+    switch = o.PanelMode(next(s.order), len(s.transitions), "SERIES")
+    s.set("server", "CH1", "volts", 10)
+    errors = t.check_limits(s, panel_modes=[switch], end={"combine": "SERIES"})
+    assert len(errors) == 1
+    t.fails(errors, "#1 server CH1 volts", "above the bench file's 0.0 (V1+V2)")

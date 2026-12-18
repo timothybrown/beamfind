@@ -212,6 +212,7 @@ from safety_oracle import (
     Mark,
     Observed,
     Oracle,
+    PanelMode,
     Reentry,
     Rename,
     Shadow,
@@ -1842,6 +1843,7 @@ class Bench(RuleBasedStateMachine):
         self.sends_seen = 0
         self.send_indices: dict[int, int] = {}
         self.combine_ends: dict[int, int] = {}
+        self.panel_modes: list[PanelMode] = []
         self.marks: dict[str, Mark] = {}
         self.connects: list[Connect] = []
         self.cap_calls: list[CapCall] = []
@@ -2375,7 +2377,14 @@ class Bench(RuleBasedStateMachine):
         def operation(origin):
             remote, start = sim.remote, len(sim.transitions)
             with original(origin):
+                mode = sim.combine
                 yield
+                if origin == "panel" and mode != sim.combine:
+                    # A step can contain server work on both sides of the
+                    # switch. Preserve that order under the simulator lock.
+                    self.panel_modes.append(
+                        PanelMode(next(self.order), len(sim.transitions), sim.combine)
+                    )
             if origin == "panel" and remote:
                 self.panel_in_remote.update(range(start, len(sim.transitions)))
 
@@ -3456,6 +3465,7 @@ class Bench(RuleBasedStateMachine):
             read = self.read if self.read_connection == sim.connection else set()
             read, connections = frozenset(read), list(self.connections)
             connection_seqs = dict(self.connection_seqs)
+            panel_modes, self.panel_modes = self.panel_modes, []
             sends = sim.sent[self.sends_seen :]
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
@@ -3514,6 +3524,7 @@ class Bench(RuleBasedStateMachine):
             messages=sim.received,
             sends=sends,
             send_indices=send_indices,
+            panel_modes=panel_modes,
             combine_ends={
                 q.seq: self.combine_ends.pop(q.seq)
                 for q in sends
@@ -3821,7 +3832,6 @@ class Bench(RuleBasedStateMachine):
     def panel_combine(self, mode: str) -> None:
         self._begin(f"the panel sets {mode}")
         self.sim.panel_combine(mode)
-        self.oracle.combine = mode
 
     # Rules: time, replugs and power cycles
 
@@ -4419,7 +4429,6 @@ class Bench(RuleBasedStateMachine):
         assert self.sim.remote is (self.worker.state.remote == "held")
         assert self.holder in self._live_now()
         self.sim.panel_combine("SERIES")
-        self.oracle.combine = "SERIES"
         clears = len(self.sim.clear_log)
         self.sim.ignore_next(lost_at)
         assert self._call("supply_status", {}).is_error
@@ -4450,7 +4459,6 @@ class Bench(RuleBasedStateMachine):
             if message == b"SYSTEM:LOCAL\n" and not armed:
                 armed = True
                 self.sim.panel_combine(mode)
-                self.oracle.combine = mode
                 self.sim.ignore_next("SYSTEM:ERROR?")
 
         with patch.object(self.sim, "handle", handle):
@@ -4639,7 +4647,6 @@ class Bench(RuleBasedStateMachine):
         live through the rule, the query timeout of a lost reply included."""
         self._begin(f"R67 live recovery {scenario}", fault=True)
         self.sim.panel_combine(mode)
-        self.oracle.combine = mode
         # A holder whose timer ran out keeps its enable, and another channel may
         # keep the master on: the user turns the enable off and on again, as in
         # _panel_turns_on.
@@ -9629,5 +9636,52 @@ def test_combined_grant_reaches_the_high_voltage_turn_on_refusal(monkeypatch):
         bench._end_step()
         assert "CH1 (V1+V2, series): 8 V, above your 5 V" in said[-1]
         assert not bench.sim.live()
+    finally:
+        bench.teardown()
+
+
+def test_recovery_clamp_uses_the_mode_at_the_write(monkeypatch):
+    """Replay the 2220 loss at SYSTEM:ERROR? after a panel combine."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval2220)
+    try:
+        bench.clears_drop_outputs(False)
+        bench.bench_safe()
+        bench._end_step()
+        bench.panel_combine("TRACK")
+        bench._end_step()
+        bench.live_recovery_without_current_proof(
+            "rejected identity", SimpleNamespace(draw=lambda *a, **kw: "serial")
+        )
+        bench._end_step()
+        bench.bench_safe()
+        bench._end_step()
+        bench.panel_set("CH1", 1.0, 0.0)
+        bench._end_step()
+        sim = bench.sim
+        assert sim.channels["CH1"].volts == 30.1
+        assert bench.oracle.bound("V1+V2", "volts") == 0
+        set_field = sim._set
+        writes = []
+
+        def record(channel, field, value):
+            if (
+                sim._origin == "server"
+                and channel == "CH1"
+                and field in ("vlimit", "vlimit_on", "volts")
+            ):
+                writes.append((sim.combine, bench._live_now(), field, value))
+            set_field(channel, field, value)
+
+        monkeypatch.setattr(sim, "_set", record)
+        bench.combine_between_calls_before_a_lost_mode_read("SYSTEM:ERROR?")
+        assert sim.combine == "SERIES"
+        assert writes == [
+            ("NONE", {"CH2"}, "vlimit", 12),
+            ("NONE", {"CH2"}, "vlimit_on", True),
+            ("NONE", {"CH2"}, "volts", 12),
+        ]
+        bench._end_step()
+        assert bench.oracle.combine == "SERIES"
     finally:
         bench.teardown()

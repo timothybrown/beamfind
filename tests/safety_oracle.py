@@ -524,6 +524,15 @@ class Boundary:
 
 
 @dataclass(frozen=True)
+class PanelMode:
+    """A panel mode change, ordered with sends even when no setting moved."""
+
+    seq: int
+    index: int
+    mode: str
+
+
+@dataclass(frozen=True)
 class CapCall:
     """One driver call that can install caps, excluding worker setup."""
 
@@ -973,6 +982,7 @@ class Observed:
     send_indices: Mapping[int, int] = field(default_factory=dict)
     # Exclusive transition count when the sim finished each remote combine.
     combine_ends: Mapping[int, int] = field(default_factory=dict)
+    panel_modes: Sequence[PanelMode] = ()
     # When each commit passed its second check (the worker's commit returned), by
     # op ID: an intent refused there sent nothing.
     commits: Mapping[str, Mark] = field(default_factory=dict)
@@ -1154,7 +1164,7 @@ class Oracle:
         self.limits = limits
         self.ratings = ratings[0]
         self.shadow = shadow
-        # The combine mode as the panel last set it: the machine updates it.
+        # The mode in force at the current position in the replay.
         self.combine = combine
         self.approval = approval
         self.seen = seen  # transitions read
@@ -1383,7 +1393,13 @@ class Oracle:
             and commit.item == OUTPUT_ON
         }
         intents = {mark.seq for mark in committed_on}
-        events = [*observed.connects, *committed_on, *renames, *observed.sends]
+        events = [
+            *observed.connects,
+            *committed_on,
+            *renames,
+            *observed.sends,
+            *observed.panel_modes,
+        ]
         events.extend(
             observed.commits[op["op_id"]]
             for seq, op in on_commits.items()
@@ -1457,6 +1473,10 @@ class Oracle:
                 elif event is failure:
                     self.note("memory couldn't take a lower: frozen")
                     self.lagging = True
+                elif isinstance(event, PanelMode):
+                    self.combine = event.mode
+                    self._master_read_off = False
+                    self._read_values.clear()
                 elif isinstance(event, Boundary):
                     self._finish_call(endings[event], observed, problems)
                 elif isinstance(event, Sent):
