@@ -61,3 +61,69 @@ async def test_quiet_average_control(bench, count, scale):
             assert (await r.call(**test_capture.FORCING))["trigger"] == "forced"
             assert len(r.sim.acquisitions) == count
             r.stopped()
+
+
+@pytest.mark.parametrize(
+    "scale,count,timeout",
+    [
+        (1, 4, None),
+        (0.1, 16, None),
+        (0.1, 64, None),
+        (0.001, 512, None),
+        (0.01, 16, None),
+        (0.1, 16, 30),
+        (0.04, 16, 0),
+        (0.1, 4, 0),
+        (1, 4, 0),
+    ],
+)
+async def test_natural_average_can_outlast_the_trigger_timeout(
+    bench, scale, count, timeout
+):
+    async with bench() as r:
+        await tool(
+            r,
+            "scope_configure",
+            acquisition={"mode": "average", "averages": count},
+            timebase={"seconds_per_div": scale},
+            trigger={"source": "line"},
+        )
+        options = {} if timeout is None else {"timeout_s": timeout}
+        data = await r.call(**options)
+        assert data["trigger"] == "triggered" and FORCE not in r.sent
+        assert data["settings"]["acquisition"]["numacq"] == count
+        assert len(r.sim.acquisitions) == count and r.sim.record.complete
+        if timeout == 30:
+            assert data["waited_s"] < 25
+        r.stopped()
+
+
+@pytest.mark.parametrize("count", [16, 32, 64])
+async def test_short_timeout_average_budgets_each_rearm(bench, count, monkeypatch):
+    async with bench() as r:
+        r.average(count)
+        r.sim.trigger_mode = "NORM"
+        deadlines = []
+        start = r.clock.now
+        stop = r.driver.stop
+
+        def stopping(ctx):
+            deadlines.append(ctx.deadline - start)
+            return stop(ctx)
+
+        monkeypatch.setattr(r.driver, "stop", stopping)
+        data = await r.call(timeout_s=0.25)
+        run = r.events("run")[-1].t
+        assert r.sim.acquisitions[0].trigger_t - run <= 1.505 + 0.25
+        assert data["settings"]["acquisition"]["numacq"] == count
+        # One 10 ms record per acquisition, including the first, plus the
+        # simulator's unsettled rearm allowance between acquisitions.
+        assert deadlines[0] == pytest.approx(
+            5
+            + 1.5
+            + 0.25
+            + count * 0.01
+            + (count - 1) * r.sim.rearm_s
+            + 3 * 250000 / 505000
+            + 10
+        )

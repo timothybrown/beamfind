@@ -124,3 +124,16 @@ def test_ready_once_stopped_is_not_a_restart():
 def test_auto_counts_once_the_display_window_has_passed(t, restarted):
     seq = timelines.replay(0.1, False, [(0, "ARMED", 0), (t, "AUTO", 0)])
     assert seq.restarted is restarted
+
+
+def test_first_fresh_ready_bounds_the_average_after_its_trigger(monkeypatch):
+    monkeypatch.setattr(
+        timelines, "CaptureSequence", partial(CaptureSequence, average=True)
+    )
+    seq = timelines.replay(
+        0.1,
+        False,
+        [(0, "SAV", 0), (0.6, "READY", 0), (0.7, "TRIG", 0), (1.55, "READY", 0)],
+    )
+    assert seq.ready_at == 0.6 and seq.triggered_at == 0.7
+    assert seq.restarted

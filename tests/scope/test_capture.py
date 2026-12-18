@@ -437,8 +437,12 @@ async def test_too_big_or_too_slow_refused_before_arming(bench, monkeypatch, cau
         if cause == "disk":
             assert str(4 * (1250000 * 2 + 65536)) in message
         else:
-            # 135.92 s before the three records after the first were charged.
-            assert "1250000" in message and "60" in message and "135.95" in message
+            # 135.92 s plus three 10 ms records and three 60 ms rearms.
+            assert "1250000" in message and "60 s timeout" in message
+            assert "capture needs 136.13 s" in message
+            assert (
+                "0.03 s for the 3 records after the first + 0.18 s to rearm" in message
+            )
         r.unchanged()
 
 
@@ -544,23 +548,31 @@ def test_mode_change_does_not_show_armed_below_roll():
     assert sim.trigger_state != "ARMED"
 
 
-@pytest.mark.parametrize("finishes", [True, False])
-async def test_slow_timebase_trigger_still_filling_waits_and_says_so(bench, finishes):
+@pytest.mark.parametrize("count,finishes", [(1, True), (2, True), (2, False)])
+async def test_slow_timebase_trigger_still_filling_waits_and_says_so(
+    bench, count, finishes
+):
     async with bench() as r:
+        if count == 2:
+            r.average(2)
         r.quiet()
         r.sim.time_scale = 1
 
-        def late():
-            return r.sim.running and r.clock.now - r.events("run")[0].t >= 7.3
+        def signal(cmd):
+            if cmd != TRIGGER or not r.sim.running:
+                return
+            if r.clock.now - r.events("run")[0].t >= 7.3:
+                r.sim.signals["CH4"] = (
+                    LINE if finishes or not r.sim.acquisitions else Signal()
+                )
 
-        r.after(TRIGGER, lambda: r.sim.signals.__setitem__("CH4", LINE), when=late)
+        r.tap.after = signal
         if finishes:
             data = await r.call(timeout_s=1)
-            assert data["waited_s"] >= 12.3
+            assert data["waited_s"] >= 12.3 + 10 * (count - 1)
             assert data["trigger"] == "triggered" and data["trigger_wall"] is not None
+            assert data["settings"]["acquisition"]["numacq"] == count
         else:
-            r.sim.acq_mode = "AVE"
-            r.sim.num_avg = 2
             await r.call(
                 timeout_s=1,
                 refusal="the scope triggered but the record didn't complete in time",

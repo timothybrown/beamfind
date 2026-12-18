@@ -43,6 +43,9 @@ STALE_DISPLAY_S = 1.4
 # interval (ARMED first at 1.249 to 1.416 s after a RUN, bench 2026-12-13).
 SETTLED_S = 2.0
 FILL_MARGIN_S = 1.5
+# The simulator's estimate between Average acquisitions (SIM_ASSUMPTIONS,
+# Acquisition timing). The bench hasn't settled the rearm time.
+REARM_S = 0.06
 FORCE_S = 0.4
 # An arm's READY must then hold this long, over at least HOLD_POLLS polls, with
 # no trigger and no stop: a source triggering more than about twice a second
@@ -404,12 +407,6 @@ class CaptureSequence:
         # Neither READY nor TRIG can belong to this Single before the
         # pre-trigger data could have filled (Prog 2-347).
         filled = state_at >= self.started + self.earliest
-        if (
-            state != "triggered"
-            and self.triggered_at is None
-            and self._current(state_at, 0.0)
-        ):
-            self._untriggered_at = state_at
         # Without a visible change, a READY read once the display has settled
         # is still this Single's (bench 2026-12-13), and ARMED after it is a
         # rearm.
@@ -436,6 +433,14 @@ class CaptureSequence:
             self.ready_held = not self.fresh
             shown = now if self.ready_held else self._ready_since
             self.ready_shown_at = max(shown, self.started + self.earliest)
+        # A fresh READY makes its own poll current, even inside the stale
+        # interval. Include it in the lower bound for a later Average trigger.
+        if (
+            state != "triggered"
+            and self.triggered_at is None
+            and self._current(state_at, 0.0)
+        ):
+            self._untriggered_at = state_at
         if (
             (self.possible_trigger or held_trigger)
             and self.triggered_at is None
@@ -643,9 +648,16 @@ class _Plan(_Transfer):
         return deadline
 
     def end(self, started: float) -> float:
-        """The latest a record waited for without a force may complete: the margin,
-        the timeout and one record after the RUN, as the budget admits."""
+        """Bound the first acquisition alone until a trigger is established."""
         return started + FILL_MARGIN_S + self.timeout_s + self.spans.longest + 1
+
+    @property
+    def remaining_average_s(self) -> float:
+        """Time for the natural acquisitions after the first trigger's record.
+        Forced captures reserve their own cadence for the missing records."""
+        if self.force:
+            return 0.0
+        return (self.expected - 1) * (self.spans.longest + REARM_S)
 
     @property
     def force_gap_s(self) -> float:
@@ -659,12 +671,11 @@ class _Plan(_Transfer):
             extra = self.force_gap_s * (self.expected - 1) if self.force else 0
             more = f"{extra:g} s for forces, {self.expected} acquisitions"
         else:
-            # Triggered naturally, an Average still makes a whole record for
-            # each acquisition after the first, at the least.
-            extra = self.spans.longest * (self.expected - 1)
+            extra = self.remaining_average_s
+            later = self.expected - 1
             more = (
-                f"{extra:g} s for the {self.expected - 1} records after the first, "
-                f"{self.expected} acquisitions"
+                f"{self.spans.longest * later:g} s for the {later} records after the first"
+                f" + {REARM_S * later:g} s to rearm, {self.expected} acquisitions"
             )
         transfer = channels * self.transfer_s
         if self.placed:
@@ -873,7 +884,7 @@ def _wait(
         # Allow the rest of a record triggered just before the timeout to fill,
         # within the time admitted.
         end = min(seq.triggered_at + plan.fill_s + 1, plan.end(seq.started))
-        return max(latest, end)
+        return max(latest, end) + plan.remaining_average_s
 
     # The last state read goes out at or after the deadline, so a trigger just
     # before it is seen, and then given its fill.
