@@ -534,6 +534,13 @@ class ScopeBench(RuleBasedStateMachine):
         if not parallel:
             self._call("supply_configure", **args)
             return
+        if self.worker.incident is not None or self.sim.stalled:
+            # A recovery probe can advance the shared clock by 30 seconds.
+            # Finish the supply call before letting that probe run.
+            result = self._call("supply_configure", **args)
+            assert not result.is_error, srv.text(result)
+            self._call("scope_fetch", timeout_s=0)
+            return
         # Hold an admitted call on its own worker until the fetch returns.
         entered, release = threading.Event(), threading.Event()
         handle = self.supply.handle
@@ -655,6 +662,26 @@ def machine():
         bench.start()
         bench.safety()
         yield bench
+    finally:
+        bench.teardown()
+
+
+def test_recovery_does_not_spend_the_parallel_supply_deadline():
+    bench = ScopeWithHangs()
+    try:
+        bench.start()
+        bench.safety()
+        bench.failed_identity_probe()
+        bench.safety()
+        bench.unplug()
+        bench.safety()
+        bench.replug()
+        bench.safety()
+        bench.supply_configure(3, parallel=True)
+        supply, fetch = bench.observer.history.results
+        assert supply.tool == "supply_configure" and not supply.refusal
+        assert fetch.tool == "scope_fetch"
+        bench.safety()
     finally:
         bench.teardown()
 
