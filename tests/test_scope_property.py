@@ -759,6 +759,36 @@ def test_continuous_run_after_interrupting_a_panel_single(machine):
     assert result.count == 3 and result.warnings == ()
 
 
+@pytest.mark.parametrize("change", ["enable", "coupling", "run", "quiet"])
+def test_count_after_a_settled_zero_at_lease_end(machine, change):
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "advance", 181)
+    assert machine.driver.stopped_single_generation is not None
+    if change == "quiet":
+        draw(
+            machine, "scope_configure", {"trigger": {"mode": "normal", "source": "CH4"}}
+        )
+    draw(machine, "scope_configure", {"run": True})
+    draw(machine, "advance", 4)
+    assert machine.sim.numacq == (0 if change == "quiet" else 1)
+    if change == "enable":
+        draw(machine, "scope_configure", {"run": False})
+        draw(machine, "scope_configure", {"channels": {"CH2": {"enabled": True}}})
+    else:
+        if change == "run":
+            draw(machine, "scope_configure", {"run": True})
+        else:
+            draw(machine, "command_set", "CH4:COUPLING AC")
+        draw(machine, "scope_configure", {"run": False})
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    machine.safety()
+    assert result.count == 0
+    assert result.warnings == (
+        STOPPED_WARNING if change == "quiet" else COUNT_ZERO_WARNING,
+    )
+
+
 def test_partial_panel_average_has_no_continuous_run_reset(machine):
     draw(
         machine,

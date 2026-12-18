@@ -594,8 +594,10 @@ def unchanged(ctx: SequenceContext) -> str:
 #   on this connection from the STOP's send, based on the Sample reset
 #   scope_arm verified. Let STOP settle before putting back the trigger mode. The
 #   panel can have changed to Average. Only a count reaching the target read
-#   with it (1 in Sample, NUMAVG in Average) proves completion, even if the
-#   put-back later zeroes it. The transfer still requires every count to agree.
+#   with it (1 in Sample, NUMAVG in Average) proves completion until a zero
+#   read after both the STOP and put-back settle establishes a baseline. Then
+#   any later positive count proves completion. The transfer still requires
+#   every count to agree.
 #   Safe unread: a scope that ignored STOP still reads running, so an on-screen fetch
 #   refuses. Doesn't: a clean-up with no STOP, nor an arm from an earlier
 #   connection (no source here, so a record could never end: nothing).
@@ -1988,8 +1990,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 self._restore_since = None
         if not self.stopped_single(ctx.unit.generation):
             return
-        if self._lease_mode_until is not None and (target is None or count < target):
-            return
+        if self._lease_mode_until is not None:
+            if count == 0 and ctx.clock() >= self._lease_mode_until:
+                # No constituent from before the lease STOP can still land.
+                self._lease_mode_until = None
+            elif target is None or count < target:
+                return
         if self._stop_since is None:
             self._stop_since = _Since()
         if self._stop_since.completed(count):
