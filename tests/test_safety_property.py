@@ -9404,3 +9404,27 @@ def test_an_armed_turn_on_above_the_line_is_refused(monkeypatch):
         bench._end_step()
     finally:
         bench.teardown()
+
+
+def _combined_grant(output: str) -> BenchFile:
+    limits = {name: dict(LIMITS[name]) for name in WithGrant.LAYOUT.channels}
+    limits[output] = {"volts": 12, "amps": 1, "high_voltage_v": 5}
+    return BenchFile(limits, {**GRANT, output: {"volts": 10, "amps": 0.5}})
+
+
+def test_a_series_commit_keeps_the_member_cap_exemption(monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant, _combined_grant("V1+V2"))
+    try:
+        bench.configure_combine("series")
+        bench._end_step()
+        assert bench.sim.combine == "SERIES"
+        assert _would_run(bench, "armed_combined_on_from_preview")
+        bench.armed_combined_on_from_preview(600)
+        assert "CH1" in bench.sim.live()
+        assert all(not bench.sim.channels[n].vlimit_on for n in ("CH1", "CH2"))
+        bench._end_step()
+        bench.status()
+        bench._end_step()
+    finally:
+        bench.teardown()

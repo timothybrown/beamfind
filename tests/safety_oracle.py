@@ -2780,17 +2780,17 @@ class Oracle:
             self._committed_on()
 
     def _committed_on(self) -> None:
-        """A supply_output_on committed: before it, its preparation installed every
-        managed cap (``_prepare_cap``, read back), so no exception stands from
-        here; a later panel change makes one again. A lower's excuse stands: the
-        commit clears it only if that call installed the cap, and an install clears
-        it as it happens (rule 7). A missing put-back is checked separately
-        at the actual commit for the channel concerned."""
-        self.note("output_on committed: the cap exceptions cleared")
-        self.cap_exempt = {
-            name: why if _a_lower_excuse(why) or name in self.leave_due else None
-            for name, why in self.cap_exempt.items()
-        }
+        """Preparation answers for every independent managed cap. A lower
+        or an unverified put-back keeps its own obligation. The two members
+        have no independent preparation while the pair is active."""
+        self.note("output_on committed: checked independent cap exceptions")
+        for name, why in self.cap_exempt.items():
+            if _a_lower_excuse(why) or name in self.leave_due:
+                continue
+            if self.output(name) is not None:
+                self.cap_exempt[name] = f"combined: {self.combine}"
+            else:
+                self.cap_exempt[name] = None
 
     # Rule 16: the limits in force
 

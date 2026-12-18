@@ -3177,3 +3177,16 @@ def test_a_later_verified_install_ends_the_leave_obligation(b, monkeypatch):
     b._end_step()
     assert not b.oracle.leave_due
     assert all(b.oracle.installed(name) for name in ("CH1", "CH2"))
+
+
+def test_combined_commit_still_checks_ch3_and_the_members_lower():
+    s = t.Transcript(CH1={"vlimit_on": False}, CH3={"vlimit_on": False})
+    s.oracle.combine = "SERIES"
+    s.oracle.cap_exempt["CH3"] = "the panel changed it"
+    s.oracle.lower_found["CH1"] = (12, False)
+    s.oracle.cap_exempt["CH1"] = "the lower owed a cap"
+    s.intent(("V1+V2",), item=o.OUTPUT_ON)
+    errors = s.check(combine="SERIES")
+    t.fails(
+        errors, "CH3's cap isn't installed", "CH1's cap wasn't installed by the lower"
+    )
