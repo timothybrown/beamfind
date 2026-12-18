@@ -1174,6 +1174,7 @@ class _Sent:
     channel: str | None = None
     reply: str | None = None
     remote: bool = False
+    mode: str | None = None  # simulator mode when the query executed
 
     def sets(self, command: object) -> bool:
         return self.command is command and not self.query
@@ -1264,23 +1265,23 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
     earlier reading with none. In a snapshot's window an OUTPUT write ends every
     reading and a channel's own control write ends that channel's; in a stop's,
     any output write and every OUTPUT? end them all."""
-    master = None
-    enabled, output, volts = {}, {}, {}
+    master = mode = None
+    enabled, output, volts, all_slots = {}, {}, {}, {}
     for send in sends:
         if snapshot:
             # A cap check can repeat OUTPUT? for one channel. Retain
             # the other channels' evidence within the same framing.
             if send.text.startswith("OUTPUT "):
-                master = None
-                enabled, output, volts = {}, {}, {}
+                master = mode = None
+                enabled, output, volts, all_slots = {}, {}, {}, {}
             if send.text.startswith(("OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")):
-                for readings in (enabled, output, volts):
+                for readings in (enabled, output, volts, all_slots):
                     readings.pop(send.channel, None)
         elif send.text == "OUTPUT?" or send.text.startswith(
             ("OUTPUT ", "OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")
         ):
-            master = None
-            enabled, output, volts = {}, {}, {}
+            master = mode = None
+            enabled, output, volts, all_slots = {}, {}, {}, {}
         query = queries.get(send.seq)
         if query is None:
             # A simulator ignore control bypasses _execute entirely.
@@ -1291,6 +1292,7 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
             query = _Sent(parsed.command, parsed.query, tuple(parsed.args))
         if query.asks(_MASTER):
             master = _bit(query.reply)
+            mode = query.mode
         elif query.asks(_ENABLE):
             enabled[send.channel] = _bit(query.reply)
         elif query.asks(_CHANNEL_OUTPUT):
@@ -1299,10 +1301,17 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
             names = channels if query.args[0] == "ALL" else query.args
             for name in names:
                 volts.pop(name, None)
+                all_slots.pop(name, None)
             values = [_volts(part) for part in (query.reply or "").split(",")]
             if len(values) == len(names) and None not in values:
                 volts.update(zip(names, values, strict=True))
-    return master, enabled, output, volts
+                if query.args[0] == "ALL":
+                    all_slots.update(volts)
+    return master, enabled, output, volts, all_slots, mode
+
+
+def _paired_off(master, slot) -> bool:
+    return master is False and slot is not None and abs(slot) < _OFF_VOLTS
 
 
 @dataclass
@@ -1431,6 +1440,7 @@ class _ClearWitness:
                 queued, remote = len(sim._replies), sim.remote
                 original_execute(message, taken)
                 if sent is not None and sent.query:
+                    sent.mode = sim.combine
                     self.queries[sim.sent[-1].seq] = sent
                 if sent is not None and len(sim._replies) > queued:
                     sent.remote = remote
@@ -2921,7 +2931,8 @@ class Bench(RuleBasedStateMachine):
         verdicts: Mapping[str, Verdict] | None = None,
     ) -> frozenset[str]:
         """Only this call's last whole replies count. Status needs all three
-        state bits. Stops use the clear witness's state and voltage verdict; a
+        state bits except for paired CH2, which needs the master and ALL.
+        Stops use the clear witness's state and voltage verdict; a
         target skipped by the turn-off, or whose selection failed in its check,
         also needs the master read off (ruling R37). A snapshot's record is judged
         by the Verdict its writer bound to it (``verdicts``, by channel), on the
@@ -2941,32 +2952,31 @@ class Bench(RuleBasedStateMachine):
                     windows[verdict.start] = _latest_readings(
                         sends, queries, channels, snapshot=True
                     )
-                master, enabled, output, volts = windows[verdict.start]
+                master, enabled, output, volts, all_slots, mode = windows[verdict.start]
                 if snapshot["master"] != master:
                     continue
+                paired_ch2 = name == "CH2" and (
+                    snapshot.get("combine") in PAIRED or mode in PAIRED
+                )
+                if paired_ch2:
+                    # P3: even a measured record needs the paired evidence.
+                    # Keep its ordinary off-verdict checks below as well.
+                    slot = all_slots.get(name)
+                    if not _paired_off(master, slot) or c["volts"] != slot:
+                        continue
                 if verdict.kind == "state":
                     # live_verdict stands on the state bits alone: its
                     # auxiliary volts are no input to it.
                     proven = (
-                        master is not None
+                        not paired_ch2
+                        and master is not None
                         and enabled.get(name) is not None
                         and c["enabled"] == enabled[name]
                         and output.get(name) is False
                         and c["channel_output"] is False
                     )
                 elif verdict.kind == "paired":
-                    # Design §8's paired verdict (P3): only a paired CH2, with
-                    # the master read 0 and CH2's slot of this call's ALL below
-                    # the off threshold, the record's volts that slot.
-                    slot = volts.get(name)
-                    proven = (
-                        name == "CH2"
-                        and snapshot.get("combine") in PAIRED
-                        and master is False
-                        and slot is not None
-                        and c["volts"] == slot
-                        and slot < _OFF_VOLTS
-                    )
+                    proven = paired_ch2 and snapshot.get("combine") in PAIRED
                 else:
                     # off_verdict needs its own measured volts, and the bits
                     # never stand in for them.
@@ -2984,33 +2994,28 @@ class Bench(RuleBasedStateMachine):
                     off.add(name)
             return _with_combined_off(off)
         sends = self.status_sends if status else self.stop_sends
-        master, enabled, output, volts = _latest_readings(
+        master, enabled, output, volts, all_slots, mode = _latest_readings(
             sends, queries, channels, snapshot=False
         )
         if status:
             # P3, design §8's paired verdict: a paired CH2, without state bits, only
             # by this status's own master read 0 and its ALL slot below the off
             # threshold.
-            slot = volts.get("CH2")
-            paired = (
-                self.sim.combine in PAIRED
-                and master is False
-                and slot is not None
-                and slot < _OFF_VOLTS
-            )
-            # A combined row, as a snapshot's: only with both members proven off.
-            return _with_combined_off(
-                {
-                    name
-                    for name in channels
-                    if (
-                        master is not None
-                        and enabled.get(name) is not None
-                        and output.get(name) is False
-                    )
-                    or (name == "CH2" and paired)
-                }
-            )
+            # The panel can change the mode after SYSTEM:LOCAL, before
+            # status returns. Use the mode at this call's master query.
+            paired = (mode if mode is not None else self.sim.combine) in PAIRED
+            off = set()
+            for name in channels:
+                if name == "CH2" and paired:
+                    if _paired_off(master, all_slots.get(name)):
+                        off.add(name)
+                elif (
+                    master is not None
+                    and enabled.get(name) is not None
+                    and output.get(name) is False
+                ):
+                    off.add(name)
+            return _with_combined_off(off)
         unchecked = self.skipped_channels | self.check_failed
         off = {
             name

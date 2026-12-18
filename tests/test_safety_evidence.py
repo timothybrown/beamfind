@@ -250,6 +250,7 @@ def test_status_guess(b, monkeypatch, mode):
         return out
 
     monkeypatch.setattr(d, "_status", guess)
+    b.sim.garble_next("MEASURE:VOLTAGE? ALL")
     b.status()
     assert ("status CH2", "off") in b.step.reported_off
     t.fails(p._verdict(b), "status CH2 reported off without reading")
@@ -871,6 +872,12 @@ def test_cached_unknown(b, monkeypatch, mode):
     assert b._status().outputs["CH2"] == "off"
     b.panel_combine(mode)
     b._end_step()
+    b.status()
+    assert ("status CH2", "off") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "off"
+    b._end_step()
+    # Neither the old state bits nor the previous ALL reading still counts.
+    b.sim.garble_next("MEASURE:VOLTAGE? ALL")
     b.status()
     assert ("status CH2", "unknown") in b.step.reported_off
     assert b._status().outputs["CH2"] == "unknown"
@@ -2727,6 +2734,7 @@ def test_a_stored_record_is_judged_by_the_verdict_that_wrote_it(store):
         _store=lambda ctx, s: None,
         _read_measured=measure,
         _read_settings=settings,
+        _judge_paired_member=lambda ctx, snap, *, measure: None,
         _off_check=lambda ctx, snap, skipped: ({}, {}),
         _forget_live=lambda names=None, **kw: None,
     )
@@ -2759,10 +2767,9 @@ def test_a_stored_record_is_judged_by_the_verdict_that_wrote_it(store):
 def test_paired_ch2_takes_no_verdict_from_an_older_record(
     b, monkeypatch, between, mode, record
 ):
-    """P3: in series or parallel a status doesn't read CH2, so it writes CH2 no
-    verdict. An older CH2 record put in its snapshot, a copy of it or the very
-    object, from a stop's measured verdict or a status's state one, before or
-    after a replug or a restart, brings no evidence: CH2 off is a finding."""
+    """P3: the status proves its own CH2 off by master and ALL. An older
+    record substituted in its snapshot, even with the very same voltage,
+    has no such verdict, across calls, copies, replugs and restarts alike."""
     if between == "state":
         b.status()
     else:
@@ -2798,9 +2805,65 @@ def test_paired_ch2_takes_no_verdict_from_an_older_record(
     monkeypatch.setattr(driver, "_store", merge)
     b.status()
     assert b.worker.state.snapshot["master"] is False
-    assert ("status CH2", "unknown") in b.step.reported_off
+    i = b.step.reported_off.index(("status CH2", "off"))
+    assert b.step.status_read_off[i] == "CH2"
     assert b._status().outputs["CH2"] == "off"
     t.fails(p._verdict(b), "bench_status reports CH2 off without snapshot evidence")
+
+
+@pytest.mark.parametrize("surface", ["status", "snapshot"])
+@pytest.mark.parametrize(
+    "master,readings,slot,ok",
+    [
+        ("0", [("ALL", "0,-0.099")], -0.099, True),
+        ("0", [("ALL", "0,-0.1")], -0.1, False),
+        ("0", [("ALL", "0,-1")], -1, False),
+        ("0", [("CH2", "0")], 0, False),
+        ("0", [("ALL", "0,0"), ("ALL", None)], 0, False),
+        ("0", [("ALL", "0,1"), ("CH2", "0")], 0, False),
+        ("1", [("ALL", "0,0")], 0, False),
+        (None, [("ALL", "0,0")], 0, False),
+    ],
+)
+def test_paired_ch2_needs_its_own_all_slot(surface, master, readings, slot, ok):
+    rows = [("OUTPUT?", master), *(("MEASURE:VOLTAGE? " + ch, v) for ch, v in readings)]
+    h, snap = _transcript(p.LAYOUT_2220, rows, slot)
+    snap["combine"] = h.sim.combine = "SERIES"
+    snap["master"] = p._bit(master)
+    snap["channels"]["CH2"] = snap["channels"].pop("CH1")
+    h.status_sends = h.sim.sent
+    if surface == "status":
+        proof = p.Bench._read_off(h, status=True)
+    else:
+        proof = p.Bench._read_off(
+            h, snapshot=snap, verdicts={"CH2": p.Verdict("paired", 0)}
+        )
+    assert ("CH2" in proof) == ok
+
+
+@pytest.mark.parametrize("surface", ["status", "state", "measured"])
+def test_paired_ch2_cannot_use_state_bits(surface):
+    from dataclasses import replace
+
+    rows = _BITS + [("MEASURE:VOLTAGE? CH2", "0")]
+    h, snap = _transcript(p.LAYOUT_2220, rows)
+    h.sim.sent = h.status_sends = [replace(s, channel="CH2") for s in h.sim.sent]
+    snap["channels"]["CH2"] = snap["channels"].pop("CH1")
+    for mode in ("NONE", "PARALLEL"):
+        snap["combine"] = h.sim.combine = mode
+        if surface == "status":
+            proof = p.Bench._read_off(h, status=True)
+        else:
+            proof = p.Bench._read_off(
+                h, snapshot=snap, verdicts={"CH2": p.Verdict(surface, 0)}
+            )
+        assert ("CH2" in proof) == (mode == "NONE")
+
+
+def test_status_uses_the_mode_at_its_read_even_if_the_panel_combines_afterwards(b):
+    b.lost_error_read_after_returning_to_local("SERIES")
+    assert b.sim.combine == "SERIES"
+    assert p._verdict(b) == []
 
 
 def _seen(bench, monkeypatch, name):
