@@ -6,12 +6,13 @@ import pytest
 from beamfind import daemon
 from beamfind.config import ConfigError
 from beamfind.instruments.keithley2230 import Keithley2230, _unit_layout
-from beamfind.workers import OWN_ITEM_S, Authority
+from beamfind.workers import OWN_ITEM_S, Authority, Health
 from tests.instruments import test_supply_limits_raise as raises
 from tests.instruments.test_keithley2230_base import wait_until
 from tests.test_app_swap import write_bench
+from tests.test_bench_tools import quarantine
 from tests.test_command_tools import panel_on
-from tests.test_server import settle, text
+from tests.test_server import connected, new_session, open_connection, settle, text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 session = raises.session
@@ -1343,6 +1344,51 @@ async def test_idle_resolves_ch2_after_the_pair_timer_expires(
         assert "MEASURE:VOLTAGE? ALL" in sim.received[mark:]
         assert all(c["live"] == "off" for c in snap["channels"].values())
         assert not app.drivers["supply"].busy_reasons(app.workers["supply"].state)
+
+
+@pytest.mark.parametrize("mode,pair", [("series", "V1+V2"), ("parallel", "I1+I2")])
+@pytest.mark.parametrize("block", ["lease", "drain", "quarantine"])
+async def test_combined_name_stop_goes_through_every_block(
+    bench, rows, session, mode, pair, block
+):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, mode, {pair: {"volts": 5, "amps": 0.1}})
+        on = await turn_on(client, {pair: (5, 0.1)})
+        assert not on.is_error, text(on)
+        worker = app.workers["supply"]
+        if block == "drain":
+            app.draining = True
+            worker.drain()
+        elif block == "quarantine":
+            await quarantine(app, client)
+        assert sim.live() == {"CH1", "CH2"}
+        mark, clears = len(sim.received), sim.clears
+        args = {"channels": [pair]}
+        if block == "lease":
+            [lease] = app.leases.snapshot()
+            assert lease["holder_id"] == session.public_id
+            other = new_session("session B")
+            await open_connection(app, other)
+            try:
+                async with connected(app, "legacy", other) as stopper:
+                    result = await stopper.call_tool("supply_output_off", args)
+            finally:
+                await app.lease_call(
+                    app.leases.connection_closed, other.token, other.connection_id
+                )
+            assert app.leases.snapshot() == [lease]
+        else:
+            result = await client.call_tool("supply_output_off", args)
+        assert not result.is_error, text(result)
+        outputs = result.structured_content["outputs"]
+        assert outputs[pair] == outputs["CH1"] == outputs["CH2"] == "off"
+        sent = sim.received[mark:]
+        assert "INSTRUMENT:COMBINE?" in sent[sent.index("OUTPUT OFF") + 1 :]
+        assert not sim.master and not sim.live()
+        if block == "quarantine":
+            assert sim.clears > clears
+            assert sent[0] == "*IDN?"
+            assert worker.state.health is Health.OK
 
 
 async def test_turning_off_v1v2_works_in_any_mode(bench, rows):

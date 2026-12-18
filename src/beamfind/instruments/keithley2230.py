@@ -122,7 +122,7 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
 - **Never sent:** any ``OUTPUT:PON`` form (ruling R26: it wedges this firmware), a
   ``SYSTem:POSetup`` setting (read and reported only), ``CHANNEL:OUTPUT ON``,
   ``*RCL`` (owner question O3), and a USBTMC clear unless every output was read off
-  in the same sequence, bench_safe is turning them off (Global Constraints), or
+  in the same sequence, emergency_off is turning them off (Global Constraints), or
   recovery holds an identity accepted on this connection, of any model and
   firmware the table accepts, and independent mode read in the failing remote
   framing, proven read in remote (R67/R69/R71/R72). The bench showed such a clear
@@ -3912,7 +3912,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return self._turn_off(ctx, None)
 
     def emergency_off(self, ctx: SequenceContext) -> SafeReport:
-        """bench_safe on a quarantined or wedged unit (ledger ruling R1): a USBTMC
+        """A safe stop on a quarantined or wedged unit (ledger ruling R1): a USBTMC
         clear, the identity check (which raises before any write on a mismatch),
         then the master off, verified, in remote. No on_connect and no replay.
 
@@ -3927,11 +3927,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if transport is None:
             raise ToolError("the transport isn't open", unit=self.unit.name)
         transport.clear(ctx.deadline)
-        ctx.note(
-            f"bench_safe sent {self._name(ctx)} a USBTMC clear before turning it off"
-        )
+        tool = ctx.unit.busy or "bench_safe"
+        ctx.note(f"{tool} sent {self._name(ctx)} a USBTMC clear before turning it off")
         self.identify(ctx)
-        return self._turn_off(ctx, None)
+        named = tool == f"{self.unit.name}_output_off"
+        return self._turn_off(ctx, None, advise_bench_safe=named, read_mode=named)
 
     # Channels the model lacks (design §8): the tools' schemas and the catalog name
     # CH1 to CH3, the whole family's, so a 2220 refuses CH3 at run time, before
@@ -6764,6 +6764,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             writes=writes,
             deadline_s=SEQUENCE_S,
             priority=priority,
+            allow_unhealthy=name == "output_off" and call.authority.route == "safe",
         )
 
     def _status(self, ctx: SequenceContext) -> SupplyStatus:
@@ -6888,6 +6889,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """Turn off the named channels, or every channel if no list is given.
         In series, parallel or an unreadable mode, naming CH1 or CH2 turns off
         the whole unit, including CH3 if present. Never asks and jumps the queue.
+        Naming V1+V2 or I1+I2 works past leases, drains and quarantine.
+        Emergency recovery stops the whole supply.
         Reports each channel as off, on or unknown, with its readings."""
         channels = None if args.channels is None else list(args.channels)
         skipped: list[str] = []
@@ -6919,6 +6922,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     f" has only {_listed(self.layout.channels)}), so there was"
                     " nothing to turn off there"
                 )
+            if ctx.identity_delegated:
+                return self.emergency_off(ctx)
             return self._turn_off(
                 ctx,
                 channels,
