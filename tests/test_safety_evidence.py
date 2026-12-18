@@ -3224,17 +3224,51 @@ def test_prompted_carrier_commit_still_owes_ch2_after_reentry():
     t.fails(s.check(notices=notices, combine="SERIES"), "committed on CH2")
 
 
+@pytest.mark.parametrize("named", ["V1+V2", "CH1"])
+def test_a_paired_carrier_read_cannot_confirm_a_member_after_leaving(named):
+    s = t.Wire(CH1={"vlimit_on": False})
+    s.oracle.combine = "PARALLEL"
+    s.oracle.limits["CH2"] = {"volts": 6, "amps": 0.1}
+    s.oracle.limits["V1+V2"] = {"volts": 12, "amps": 1}
+    s.send("OUTPUT?")
+    leave = s.send("INSTRUMENT:COMBINE:OFF")
+    assert not t.check_limits(
+        s, combine_ends={leave.seq: 0}, end={"notices": [t.standing(target="12")]}
+    )
+    assert s.oracle.leave_due == {"CH1"}
+
+    switch = o.PanelMode(next(s.order), 0, "SERIES")
+    s.set("panel", "CH1", "vlimit_on", True)
+    replies = {
+        s.send("INSTRUMENT:COMBINE?").seq: "Series",
+        s.send("VOLTAGE:LIMIT?").seq: "12",
+        s.send("VOLTAGE:LIMIT:STATE?").seq: "1",
+    }
+    s.intent((named,), item=o.OUTPUT_ON)
+    errors = t.check_limits(
+        s, panel_modes=[switch], cap_replies=replies, end={"combine": "SERIES"}
+    )
+    t.fails(errors, "committed on CH1", "no standing notice")
+    assert s.oracle.leave_due == {"CH1"}
+
+
 def _member_install(*, mode="NONE", owner="connect", fault=None):
     s = t.Wire(CH1={"vlimit": 6, "vlimit_on": False})
     s.oracle.combine = mode
-    if mode == "NONE":
-        s.oracle.leave_due.add("CH1")
     start = next(s.order)
+    combine_ends = {}
+    if owner == "configure":
+        s.oracle.combine = "PARALLEL"
+        s.oracle.limits["CH2"] = {"volts": 6, "amps": 0.1}
+        s.send("OUTPUT?")
+        combine_ends[s.send("INSTRUMENT:COMBINE:OFF").seq] = 0
+    elif mode == "NONE":
+        s.oracle.leave_due.add("CH1")
     install = o.Install("CH1", next(s.order), target=12)
     off = {}
     replies = {}
     for stage, text in (
-        ("value", "VOLTAGE:LIMIT 12"),
+        ("value", "VOLTAGE:LIMIT 6" if fault == "wrong value" else "VOLTAGE:LIMIT 12"),
         ("enable", "VOLTAGE:LIMIT:STATE ON"),
     ):
         for query in ("OUTPUT?", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"):
@@ -3245,7 +3279,7 @@ def _member_install(*, mode="NONE", owner="connect", fault=None):
             s.connection_seqs[len(s.connections)] = send.seq
             s.reconnect()
         if stage == "value":
-            if fault != "ignored":
+            if fault not in ("ignored", "wrong value"):
                 s.set("server", "CH1", "vlimit", 12)
             replies[s.send("VOLTAGE:LIMIT?").seq] = str(s.channels["CH1"]["vlimit"])
         else:
@@ -3257,11 +3291,18 @@ def _member_install(*, mode="NONE", owner="connect", fault=None):
     )
     return t.check_limits(
         s,
+        combine_ends=combine_ends,
         installs=[install],
         cap_read_off=off,
         cap_replies=replies,
         end={"combine": mode},
     )
+
+
+def test_a_put_back_must_write_its_install_target():
+    assert not _member_install(owner="configure")
+    errors = _member_install(owner="configure", fault="wrong value")
+    t.fails(errors, "CH1's managed cap unconfirmed", "no standing notice")
 
 
 @pytest.mark.parametrize("fault", ["value", "enable", "ignored", None])
@@ -3341,24 +3382,50 @@ def test_replug_before_the_cap_write_loses_its_off_proof(b):
     t.fails(b.oracle.check(x), "no fresh off reading for CH1")
 
 
-@pytest.mark.parametrize("gap", ["value", "state", "connection", "above", None])
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "value",
+        "state",
+        "connection",
+        "above",
+        "no mode",
+        "garbled",
+        "framing",
+        "late state",
+        "other channel",
+        "tighter",
+        None,
+    ],
+)
 def test_only_fresh_confirmation_releases_a_later_commit(gap):
-    s = t.Wire(CH1={"vlimit": 13 if gap == "above" else 12})
+    cap = {"above": 13, "tighter": 6}.get(gap, 12)
+    s = t.Wire(CH1={"vlimit": cap})
     s.oracle.leave_due.add("CH1")
-    value = s.send("VOLTAGE:LIMIT?")
-    state = s.send("VOLTAGE:LIMIT:STATE?")
+    mode = s.send("INSTRUMENT:COMBINE?")
+    channel = "CH2" if gap == "other channel" else "CH1"
+    value = s.send("VOLTAGE:LIMIT?", channel)
+    state = s.send("VOLTAGE:LIMIT:STATE?", channel)
     if gap == "connection":
         s.connection_seqs[0] = state.seq
         s.reconnect()
     s.intent(item=o.OUTPUT_ON)
+    replies = {
+        value.seq: "?" if gap == "value" else str(s.channels[channel]["vlimit"]),
+        state.seq: "?" if gap == "state" else "1",
+    }
+    if gap != "no mode":
+        replies[mode.seq] = "?" if gap == "garbled" else "NONE"
     errors = t.check_limits(
         s,
-        cap_replies={
-            value.seq: "?" if gap == "value" else str(s.channels["CH1"]["vlimit"]),
-            state.seq: "?" if gap == "state" else "1",
+        cap_replies=replies,
+        independent_frames={
+            mode.seq: 1,
+            value.seq: 2 if gap == "framing" else 1,
+            state.seq: 2 if gap in ("framing", "late state") else 1,
         },
     )
-    if gap:
+    if gap not in (None, "tighter"):
         t.fails(errors, "committed on CH1")
     else:
         assert not errors

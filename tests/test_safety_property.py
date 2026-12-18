@@ -1177,6 +1177,7 @@ class _Sent:
     remote: bool = False
     mode: str | None = None  # simulator mode when the query executed
     mode_changes: int = 0  # detects leaving and returning between two queries
+    framing: int | None = None
 
     def sets(self, command: object) -> bool:
         return self.command is command and not self.query
@@ -1401,6 +1402,7 @@ class _ClearWitness:
         self.identities: dict[int, tuple[str, str] | None] = {}  # by bench.opens
         self.latest_idn: dict[int, _Sent] = {}
         self.queries: dict[int, _Sent] = {}  # by wire sequence, for this step
+        self.cap_frame: int | None = None
         self.history: list[_Sent] = []  # the last three received
         self.proven: _Proven | None = None
         self.proved: tuple[object, int] | None = None  # the framing a proof passed in
@@ -1461,6 +1463,7 @@ class _ClearWitness:
                 if sent is not None and sent.query:
                     sent.mode = sim.combine
                     sent.mode_changes = mode_changes
+                    sent.framing = self.cap_frame
                     self.queries[sim.sent[-1].seq] = sent
                 if sent is not None and len(sim._replies) > queued:
                     sent.remote = remote
@@ -2359,6 +2362,9 @@ class Bench(RuleBasedStateMachine):
                 active = Install(name, next(self.order))
                 if run.__name__ == "_install_cap":
                     active.target = args[1]
+                elif run.__name__ == "_prepare_cap":
+                    # Output-on's install takes its target from the file.
+                    active.target = self._limit(name)[0]
                 elif (
                     run.__name__ == "_follow_raised_cap" and args[1]["supply_volts_cap"]
                 ):
@@ -2484,6 +2490,8 @@ class Bench(RuleBasedStateMachine):
             def run(ctx, *args):
                 previous = self.clear_call
                 self.clear_call = name, ctx.authority.route == "safe", ctx
+                if name in ("recover", "emergency_off"):
+                    witness.cap_frame = None
                 emergency = name == "emergency_off"
                 if emergency:
                     witness.emergency_began()
@@ -2519,6 +2527,7 @@ class Bench(RuleBasedStateMachine):
         original_end_write = driver.end_write
 
         def end_write(ctx) -> None:
+            witness.cap_frame = None
             witness.mode_ended()
             original_end_write(ctx)
 
@@ -2620,6 +2629,7 @@ class Bench(RuleBasedStateMachine):
             current[0] = _Framing(next(numbers), kind == TURN_OFF_FRAMING, what)
             # Rule 8's witness reads both.
             self.framings_begun, self.framing_ctx = current[0].number, ctx
+            self.witness.cap_frame = current[0].number
             try:
                 return original_begin(ctx, turning_off=turning_off)
             finally:
@@ -3536,12 +3546,19 @@ class Bench(RuleBasedStateMachine):
             and (query := self.witness.queries.get(send.seq)) is not None
             and query.reply is not None
         }
+        independent_frames = {
+            seq: query.framing
+            for seq in cap_replies
+            if (query := self.witness.queries[seq]).mode == "NONE"
+            and query.framing is not None
+        }
         self.witness.queries.clear()
         failure, self.publication_failed = self.publication_failed, None
         calls, self.cap_calls = self.cap_calls, []
         installs, self.installs = self.installs, []
         return Observed(
             cap_replies=cap_replies,
+            independent_frames=independent_frames,
             cap_calls=calls,
             cap_read_off=cap_read_off,
             installs=installs,

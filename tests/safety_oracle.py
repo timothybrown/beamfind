@@ -1011,6 +1011,8 @@ class Observed:
     active_grants: Sequence[dict] = ()  # the arming service's snapshot, all sessions
     # Replies to cap and combine queries, keyed by the send's sequence number.
     cap_replies: Mapping[int, str] = field(default_factory=dict)
+    # Framing of each such query the simulator executed in NONE.
+    independent_frames: Mapping[int, int] = field(default_factory=dict)
     # Rule 19: when each operation's outcome was journaled, by op ID.
     outcomes: Mapping[str, Mark] = field(default_factory=dict)
 
@@ -1423,6 +1425,7 @@ class Oracle:
         self._exit: int | None = None
         self._cap_read_off = observed.cap_read_off
         self._read_values: dict[str, int] = {}
+        self._independent_read: int | None = None
         self._leave_writes: dict[str, tuple[int, float]] = {}
         self._verified_enables: dict[str, int] = {}
         # Rule 14: each new USB connection, by the transition count when it began.
@@ -1458,6 +1461,7 @@ class Oracle:
                     self._permitted_cap = None
                 if isinstance(event, Connect) or event is startup:
                     self._read_values.clear()
+                    self._independent_read = None
                     self._master_read_off = False
                 if event is startup:
                     self._shutdown_notices(observed.step, problems)
@@ -1481,6 +1485,7 @@ class Oracle:
                     self.combine = event.mode
                     self._master_read_off = False
                     self._read_values.clear()
+                    self._independent_read = None
                 elif isinstance(event, Boundary):
                     self._finish_call(endings[event], observed, problems)
                 elif isinstance(event, Sent):
@@ -1689,7 +1694,15 @@ class Oracle:
             return  # lost to power, with no selected channel
         if header.upper() == "OUTPUT?":
             self._master_read_off = self.shadow.master is False
+        if header == "INSTRUMENT:COMBINE?":
+            self._independent_read = (
+                sent.seq
+                if self.combine == "NONE"
+                and observed.cap_replies.get(sent.seq, "").strip() == "NONE"
+                else None
+            )
         if (target := _combine_target(sent.text)) is not None and sent.remote:
+            self._independent_read = None
             self._combine_end = observed.combine_ends.get(sent.seq, -1)
             self._combined(target, sent.seq, where, problems)
         if name in self.deferred or name in self.leave_due:
@@ -2019,6 +2032,19 @@ class Oracle:
                 < state
                 < install.end
             )
+        # Outside an install the selected member's own pair can confirm
+        # protection only after this framing read independent mode (§9).
+        mode = self._independent_read
+        frames = observed.independent_frames
+        if (
+            mode is None
+            or mode >= value
+            or mode not in frames
+            or frames[mode] != frames.get(value)
+            or frames[mode] != frames.get(state)
+            or not self._same_connection(mode, state, observed)
+        ):
+            return False
         return not any(
             value < q.seq < state
             and q.channel == name
@@ -2103,7 +2129,17 @@ class Oracle:
             header, _, args = sent.text.partition(" ")
             if header == "VOLTAGE:LIMIT":
                 self._read_values.pop(name, None)
-                if off and re.fullmatch(_NUMBER, args):
+                # The install target is the bench limit. The instrument
+                # takes its whole millivolts, as for a verified tightening.
+                if (
+                    off
+                    and re.fullmatch(_NUMBER, args)
+                    and install.target is not None
+                    and Decimal(args)
+                    == Decimal(str(install.target)).quantize(
+                        Decimal("0.001"), ROUND_FLOOR
+                    )
+                ):
                     self._leave_writes[name] = sent.seq, float(args)
             elif (
                 write is not None
