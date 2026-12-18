@@ -246,6 +246,7 @@ class ScopeObserved:
 _IMAGE_SETTINGS = {"SAVE:IMAGE:FILEFORMAT", "HARDCOPY:INKSAVER"}
 _STATE_QUERIES = {"ACQUIRE:STATE?", "TRIGGER:STATE?"}
 _COUNT_SETTLE_S = 1.0  # Rule 6's minimum after a stopped poll reply.
+_WATCH_INTERVAL_S = 0.25  # Minimum between starts of successive watch polls.
 _PANEL_CHECKS = _STATE_QUERIES | {"ACQUIRE:NUMACQ?"}
 _CAPTURE_TOOLS = {"scope_capture", "scope_fetch"}
 _ARM_TOOLS = {"scope_arm", "scope_fetch"}
@@ -1058,26 +1059,32 @@ class _Transcript:
                 stop = None
         return stop is not None
 
+    def _watch_stopped(self, command: _Command) -> bool:
+        return (
+            not command.lost
+            and command.has("ACQUIRE:STATE?")
+            and re.fullmatch(
+                r"(?::?ACQ(?:UIRE)?:STATE +)?0",
+                self.replies.get(command.seq, "").strip(" \t\r\n").upper(),
+            )
+            is not None
+        )
+
     def _watch_count(self, name: str) -> bool:
         """Rule 6's single exception, including a failed send. Check the
         earlier stop at the later arm's RUN. That arm can itself complete
         before the watch gets to read the evidence for retiring the stop."""
         poll = [io for io in self.io if io.sequence == name and io.wire is not None]
-        if len(poll) < 2 or poll[-1].wire != "ACQuire:NUMACq?":
+        if [io.wire for io in poll] != ["ACQuire:STATE?", "ACQuire:NUMACq?"]:
             return False
-        first, count = poll[0], poll[-1]
-        for io in poll[:-1]:
-            command = self.commands.get(io.command)
-            if (
-                command is None
-                or command.connection != count.connection
-                or len(command.units) != 1
-                or command.units[0].logged not in _STATE_QUERIES
-                or command.lost
-                or not self._reply_precedes_at(command, (count.wall, count.order))
-            ):
-                return False
-        if not self.commands[poll[-2].command].has("ACQUIRE:STATE?"):
+        first, count = poll
+        state = self.commands.get(first.command)
+        if (
+            state is None
+            or state.connection != count.connection
+            or not self._watch_stopped(state)
+            or not self._reply_precedes_at(state, (count.wall, count.order))
+        ):
             return False
         runs = [
             run
@@ -1086,15 +1093,19 @@ class _Transcript:
             and self.owners.get(run.seq) == arm.sequence
             and self._run([run]) is not None
             and run.connection == count.connection
-            and run.index < self.commands[first.command].index
+            and run.index < state.index
             and (arm.until_wall is None or count.wall <= arm.until_wall)
         ]
         if len(runs) != 1 or not self._stopped_single(runs[0]):
             return False
         run = runs[0]
-        if not self._watch_stop_stands(run, self.commands[first.command]):
+        arm_name = self.owners[run.seq]
+        if self.observed.sequences[name].arm not in (None, arm_name):
+            return False
+        if not self._watch_stop_stands(run, state):
             return False
         stopped = False
+        starts = {}
         for io in self.io:
             if io is first:
                 break
@@ -1104,23 +1115,17 @@ class _Transcript:
             if prior is not None and prior.index <= run.index:
                 continue
             owner = self.observed.sequences.get(io.sequence)
-            if owner is None or io.sequence == self.owners[run.seq]:
+            if owner is None or owner.kind != "watch":
                 continue
             # A previous watch attempt spends the allowance, even a failed send.
-            if owner.kind == "watch" and any(
-                u.logged == "ACQUIRE:NUMACQ?" for u in _units(io.wire)
-            ):
+            if any(u.logged == "ACQUIRE:NUMACQ?" for u in _units(io.wire)):
                 return False
-            if (
-                owner.kind == "watch"
-                and prior is not None
-                and not prior.lost
-                and prior.has("ACQUIRE:STATE?")
-                and re.fullmatch(
-                    r"(?::?ACQ(?:UIRE)?:STATE +)?0",
-                    self.replies.get(prior.seq, "").strip().upper(),
-                )
-            ):
+            if owner.arm not in (None, arm_name):
+                continue
+            # A two-query poll starts at TRIGger:STATE?, even when the
+            # ACQuire:STATE? reply arrives much later.
+            starts.setdefault(io.sequence, io.wall)
+            if prior is not None and self._watch_stopped(prior):
                 reads = self.reads[prior.seq]
                 end = (
                     reads[-1].end_wall
@@ -1129,7 +1134,7 @@ class _Transcript:
                 )
                 if end is not None and all(r.outcome == "ok" for r in reads):
                     stopped |= first.wall >= end + _COUNT_SETTLE_S
-        return stopped
+        return stopped and first.wall >= max(starts.values()) + _WATCH_INTERVAL_S
 
     @staticmethod
     def _lease_end_cleanup(

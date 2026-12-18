@@ -457,7 +457,7 @@ def test_06_watch_poll_and_lease_end_cleanup(catalog, fault):
     transcript.judge(6, fault is not None, reason)
 
 
-def watch_count_transcript(catalog, fault=None, *, evidence=None, failed_send=False):
+def watched_stop(catalog, fault=None, *, evidence=None):
     t = Transcript(catalog)
     identity = "TEKTRONIX,MSO2024B,C000000,FV:v1.56"
     connect = t.sequence("connect", "connect")
@@ -503,6 +503,11 @@ def watch_count_transcript(catalog, fault=None, *, evidence=None, failed_send=Fa
         prior = t.sequence("previous poll", "watch")
         t.command(prior, "ACQuire:STATE?", "0", t=7.01)
         t.command(prior, "ACQuire:NUMACq?", "0")
+    return t
+
+
+def watch_count_transcript(catalog, fault=None, *, evidence=None, failed_send=False):
+    t = watched_stop(catalog, fault, evidence=evidence)
     check = t.sequence("check", "watch")
     at = 7 if fault == "early" else 7.01 if fault is None else 8
     if fault != "missing_state":
@@ -571,6 +576,46 @@ def test_06_watch_count_refused_after_retirement(
 def test_06_watch_count_still_allowed_without_retirement(catalog, evidence):
     watch_count_transcript(catalog, evidence=evidence).judge(6, False)
     watch_count_transcript(catalog, "lease", evidence=evidence).judge(6, False)
+
+
+@pytest.mark.parametrize("failed_send", [False, True])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "extra_poll",
+        "duplicate_state",
+        "extra_trigger",
+        "running_again",
+        "unread_state",
+        "wrong_arm",
+        "on_time",
+        "late",
+    ],
+)
+def test_06_count_only_on_a_scheduled_stopped_poll(catalog, fault, failed_send):
+    t = watched_stop(catalog)
+    for i in range(1, 5):
+        prior = t.sequence(f"poll {i}", "watch")
+        t.command(prior, "ACQuire:STATE?", "0", t=6 + 0.25 * i)
+    check = t.sequence(
+        "check", "watch", arm="first" if fault == "wrong_arm" else "second"
+    )
+    at = {"extra_poll": 7.02, "late": 8}.get(fault, 7.25)
+    if fault == "duplicate_state":
+        t.command(check, "ACQuire:STATE?", "0", t=at)
+        at += 0.02
+    if fault == "extra_trigger":
+        t.command(check, "TRIGger:STATE?", "TRIG", t=at)
+        at += 0.02
+    reply = {"running_again": "1", "unread_state": "?", "late": ":ACQ:STATE 0"}.get(
+        fault, "0"
+    )
+    t.command(check, "ACQuire:STATE?", reply, t=at)
+    if failed_send:
+        t.observed.writes.append(WriteEvent(at + 0.02, 1, "ACQuire:NUMACq?", check))
+    else:
+        t.command(check, "ACQuire:NUMACq?", "1", t=at + 0.02)
+    t.judge(6, fault not in ("on_time", "late"), "watch 'check'")
 
 
 @pytest.mark.parametrize(
