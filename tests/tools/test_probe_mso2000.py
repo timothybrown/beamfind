@@ -1,5 +1,6 @@
 """Exercise the bench probe through the simulated kernel and Tek scope only."""
 
+import errno
 import json
 import os
 import stat
@@ -149,6 +150,103 @@ def refuse_config(path, monkeypatch, capsys):
     assert "regular file" in result["error"] and not report.exists()
 
 
+@pytest.fixture(params=["linux", "fallback"])
+def config_access(request, monkeypatch, tmp_path):
+    if request.param == "fallback":
+        monkeypatch.delattr(os, "O_PATH", raising=False)
+    elif not hasattr(os, "O_PATH"):
+        # On macOS stand in for a Linux metadata handle with a directory
+        # descriptor. Only a reopen through /proc can read the target.
+        monkeypatch.setattr(os, "O_PATH", 1 << 40, raising=False)
+        original_open, fstat, close = os.open, os.fstat, os.close
+        pins = {}
+
+        def pin(name, flags, *args, **kwargs):
+            if flags & os.O_PATH:
+                target = Path(name).resolve(strict=True)
+                fd = original_open(tmp_path, os.O_RDONLY)
+                pins[fd] = target
+                return fd
+            for fd, target in pins.items():
+                if str(name) == f"/proc/self/fd/{fd}":
+                    name = target
+                    break
+            return original_open(name, flags, *args, **kwargs)
+
+        def unpin(fd):
+            pins.pop(fd, None)
+            close(fd)
+
+        monkeypatch.setattr(os, "open", pin)
+        monkeypatch.setattr(os, "close", unpin)
+        monkeypatch.setattr(
+            os, "fstat", lambda fd: pins[fd].stat() if fd in pins else fstat(fd)
+        )
+    return request.param
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_config_never_connects_a_fifo_reader(
+    config_access, tmp_path, monkeypatch, capsys, symlink
+):
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    path = tmp_path / "link" if symlink else fifo
+    if symlink:
+        path.symlink_to(fifo)
+    original_open = os.open
+    attempts = []
+
+    def try_writer():
+        try:
+            writer = original_open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as error:
+            attempts.append(error.errno)
+        else:
+            os.close(writer)
+            attempts.append(None)
+
+    def observe(name, flags, *args, **kwargs):
+        fd = original_open(name, flags, *args, **kwargs)
+        # Try while the probe still holds the descriptor, even if it
+        # would immediately close it without reading.
+        try_writer()
+        return fd
+
+    monkeypatch.setattr(os, "open", observe)
+    refuse_config(path, monkeypatch, capsys)
+    try_writer()
+    assert attempts == [errno.ENXIO] * (2 if config_access == "linux" else 1)
+
+
+@pytest.mark.parametrize("changed", [stat.ST_DEV, stat.ST_INO], ids=["device", "inode"])
+def test_config_rechecks_the_file_before_reading(
+    config_access, config, monkeypatch, capsys, changed
+):
+    original_open, fstat = os.open, os.fstat
+    readers = []
+
+    def observe(name, flags, *args, **kwargs):
+        fd = original_open(name, flags, *args, **kwargs)
+        if not flags & getattr(os, "O_PATH", 0):
+            readers.append(fd)
+        return fd
+
+    def substitute(fd):
+        info = fstat(fd)
+        if fd in readers:
+            assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+            fields = list(info)
+            fields[changed] += 1
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(os, "open", observe)
+    monkeypatch.setattr(os, "fstat", substitute)
+    refuse_config(config, monkeypatch, capsys)
+    assert len(readers) == 1
+
+
 def test_fifo_config_is_refused_without_consuming_a_byte(
     config, tmp_path, monkeypatch, capsys
 ):
@@ -178,7 +276,12 @@ def test_config_descriptor_is_checked_before_reading_a_device(
     def as_device(fd):
         info = fstat(fd)
         if os.path.samestat(info, node):
-            assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+            if hasattr(os, "O_PATH"):
+                with pytest.raises(OSError) as error:
+                    os.read(fd, 1)
+                assert error.value.errno == errno.EBADF
+            else:
+                assert os.lseek(fd, 0, os.SEEK_CUR) == 0
             checked.append(fd)
             return os.stat_result((stat.S_IFCHR, *info[1:]))
         return info
@@ -191,12 +294,25 @@ def test_config_descriptor_is_checked_before_reading_a_device(
 
 
 def test_symlink_config_uses_the_checked_file_even_if_retargeted(
-    config, device, tmp_path, monkeypatch
+    config_access, config, device, tmp_path, monkeypatch
 ):
     _, port = device()
     path = tmp_path / "bench"
     path.symlink_to(config)
-    fstat = os.fstat
+    original_open, fstat, original_stat = os.open, os.fstat, os.stat
+    opens = []
+    inspected = []
+
+    def inspect(name, *args, **kwargs):
+        if name == path and not opens:
+            inspected.append(name)
+        return original_stat(name, *args, **kwargs)
+
+    def observe(name, flags, *args, **kwargs):
+        fd = original_open(name, flags, *args, **kwargs)
+        if Path(name) == path or str(name).startswith("/proc/self/fd/"):
+            opens.append((Path(name), flags, fd))
+        return fd
 
     def retarget(fd):
         info = fstat(fd)
@@ -205,9 +321,20 @@ def test_symlink_config_uses_the_checked_file_even_if_retargeted(
             path.symlink_to(tmp_path / "missing")
         return info
 
+    monkeypatch.setattr(os, "open", observe)
+    monkeypatch.setattr(os, "stat", inspect)
     monkeypatch.setattr(os, "fstat", retarget)
     assert probe.main(["--config", str(path)]) == 0
     assert not path.exists()
+    if config_access == "linux":
+        assert opens[0][:2] == (path, os.O_PATH)
+        assert opens[1][:2] == (
+            Path(f"/proc/self/fd/{opens[0][2]}"),
+            os.O_RDONLY | os.O_NOCTTY,
+        )
+    else:
+        assert inspected == [path]
+        assert opens[0][:2] == (path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
     wire(port, QUERIES)
 
 

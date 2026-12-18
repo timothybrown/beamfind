@@ -62,10 +62,31 @@ class _BenchFile(Path):
     """Use load_bench's parser, restricting its one read to a regular file."""
 
     def read_bytes(self) -> bytes:
-        fd = os.open(self, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+        flags = os.O_RDONLY | os.O_NOCTTY
+        if not hasattr(os, "O_PATH"):
+            # macOS fallback. Only the Linux bench path below pins the
+            # target without opening it for I/O across the two checks.
+            return self._read_checked(self, os.stat(self), flags | os.O_NONBLOCK)
+
+        pin = os.open(self, os.O_PATH)
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise InvalidPath("The bench configuration must be a regular file")
+            return self._read_checked(f"/proc/self/fd/{pin}", os.fstat(pin), flags)
+        finally:
+            os.close(pin)
+
+    @staticmethod
+    def _read_checked(path: str | Path, expected: os.stat_result, flags: int) -> bytes:
+        if not stat.S_ISREG(expected.st_mode):
+            raise InvalidPath("The bench configuration must be a regular file")
+        fd = os.open(path, flags)
+        try:
+            actual = os.fstat(fd)
+            if not stat.S_ISREG(actual.st_mode) or not os.path.samestat(
+                expected, actual
+            ):
+                raise InvalidPath(
+                    "The bench configuration must be the same regular file"
+                )
             with os.fdopen(fd, "rb", closefd=False) as stream:
                 return stream.read()
         finally:
