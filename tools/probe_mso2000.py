@@ -12,8 +12,9 @@ USBTMC class requests. Stop without retrying or clearing the interface if
 a reply is late, missing or not one nonblank line of printable ASCII.
 Every explicit channel position header in a compound reply must match the
 query. Leave the encoding and position values uninterpreted.
-JSON preserves the raw bytes as Latin-1 text, including line endings,
-with serials blanked by default. The report must be a new file.
+JSON preserves the raw bytes as Latin-1 text, including line endings.
+By default blank serials and withhold an identity whose serial field
+cannot be located safely. The report must be a new file.
 """
 
 import argparse
@@ -92,9 +93,23 @@ def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
     driver.validate_unit(unit)
     serials = {unit.usb_serial.strip(), unit.instrument_serial}
 
-    def visible(text: str) -> str:
+    def visible(text: str, *, identity: bool = False) -> str:
         if keep_serials:
             return text
+        if identity:
+            # Commas delimit the serial even if a line break split the reply.
+            # With only three fields, require a known maker and model so a
+            # missing model cannot put the serial in the second field.
+            fields = [part.strip(driver.idn_padding) for part in text.split(",", 4)]
+            if (
+                len(fields) not in (3, 4)
+                or not all(fields[:3])
+                or (len(fields) == 3 and driver.row_for(*fields[:2]) is None)
+            ):
+                return "<identity withheld because the serial field is unclear>"
+            serial = fields[2]
+            serials.add(serial)
+            serials.add(serial.replace("\r", "").replace("\n", ""))
         # A USB serial can contain the whole instrument serial.
         longest_first = sorted(serials, key=len, reverse=True)
         return re.sub("|".join(map(re.escape, longest_first)), "<serial>", text)
@@ -113,14 +128,7 @@ def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
         deadline = monotonic() + RAW.deadline_s
         raw = link.receive(RAW, deadline)
         reply = raw.decode("latin-1")
-        if query == IDN and not keep_serials:
-            # Learn the received serial before recording even a rejected identity.
-            # It can also be echoed outside the serial field.
-            for line in reply.split("\n"):
-                fields = line.split(",", 3)
-                if len(fields) >= 3 and (serial := fields[2].strip(driver.idn_padding)):
-                    serials.add(serial)
-        entry["reply"] = visible(reply)
+        entry["reply"] = visible(reply, identity=query == IDN)
         if monotonic() > deadline:
             raise AmbiguousIO("read", query, "no answer within the deadline")
         if not raw.strip() or not re.fullmatch(rb"[ -~]+\r?\n", raw):

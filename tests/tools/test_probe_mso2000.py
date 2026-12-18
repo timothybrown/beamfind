@@ -412,6 +412,47 @@ def test_mismatched_serial_is_masked_everywhere_in_the_identity(
     assert reply == identity.replace("mismatch", "<serial>")
 
 
+@pytest.mark.parametrize("field,echo", [("\nC999999", ""), ("C99\r\n9999", " C999999")])
+def test_received_serial_is_masked_across_line_breaks(
+    config, device, capsys, field, echo
+):
+    tap, port = device()
+    identity = f"TEKTRONIX,MSO2024B,{field},FV:v1.56{echo}\n"
+    tap.rewrite = lambda query: lambda raw: identity.encode()
+    reply, error = rejected_reply(port, "*IDN?", capsys, received_serial="C999999")
+    assert "printable ASCII" in error
+    assert reply == identity.replace(field.strip(), "<serial>").replace(
+        "C999999", "<serial>"
+    )
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "C999999\n",
+        "TEKTRONIX,C999999,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B, ,FV:v1.56 C999999\n",
+        "TEKTRONIX,MSO2024B,extra,C999999,FV:v1.56\n",
+    ],
+)
+def test_ambiguous_identity_is_only_shown_with_keep_serials(
+    config, device, capsys, identity
+):
+    tap, port = device()
+    tap.rewrite = lambda query: lambda raw: identity.encode()
+    reply, _ = rejected_reply(port, "*IDN?", capsys, received_serial="C999999")
+    assert "withheld" in reply
+
+    tap, port = device()
+    tap.rewrite = lambda query: lambda raw: identity.encode()
+    path = Path("unmasked.json")
+    assert probe.main(["--keep-serials", "--report", str(path)]) != 0
+    wire(port, ["*IDN?"])
+    stdout = capsys.readouterr().out
+    assert stdout == path.read_text()
+    assert json.loads(stdout)["queries"][0]["reply"] == identity
+
+
 @pytest.mark.parametrize("late", QUERIES)
 def test_reply_delivered_after_deadline_stops_the_probe(config, device, capsys, late):
     tap, port = device()
@@ -459,7 +500,10 @@ def test_reply_must_be_one_printable_ascii_line(config, device, capsys, bad, fau
     tap.rewrite = lambda query: malformed if query == bad else None
     reply, error = rejected_reply(port, bad, capsys)
     assert "printable ASCII" in error
-    assert reply == received[0].replace(SERIAL, "<serial>")
+    if bad == "*IDN?" and fault == "blank":
+        assert "withheld" in reply
+    else:
+        assert reply == received[0].replace(SERIAL, "<serial>")
 
 
 @pytest.mark.parametrize("bad", QUERIES)
@@ -484,7 +528,11 @@ def test_position_header_must_match_the_query(config, device, capsys, bad, heade
 
     tap.rewrite = rewrite
     reply, error = rejected_reply(port, bad, capsys)
-    assert "channel" in error and reply == wrong
+    assert "channel" in error
+    if bad == "*IDN?":
+        assert "withheld" in reply
+    else:
+        assert reply == wrong
     recorded = json.loads(Path("refused.json").read_text())["queries"]
     for entry in recorded[1:-1]:
         assert entry["reply"] == unusual[entry["query"]]
