@@ -68,15 +68,14 @@ def queries(channels: int) -> list[str]:
 def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
     driver = FAMILY(unit)
     driver.validate_unit(unit)
-    serials = sorted(
-        {unit.usb_serial.strip(), unit.instrument_serial}, key=len, reverse=True
-    )
+    serials = {unit.usb_serial.strip(), unit.instrument_serial}
 
     def visible(text: str) -> str:
-        if not keep_serials:
-            for serial in serials:
-                text = text.replace(serial, "<serial>")
-        return text
+        if keep_serials:
+            return text
+        # A USB serial can contain the whole instrument serial.
+        longest_first = sorted(serials, key=len, reverse=True)
+        return re.sub("|".join(map(re.escape, longest_first)), "<serial>", text)
 
     report["unit"] = visible(unit.name)
     report["usb_serial"] = unit.usb_serial if keep_serials else "<serial>"
@@ -93,13 +92,13 @@ def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
         raw = link.receive(RAW, deadline)
         reply = raw.decode("latin-1")
         if query == IDN and not keep_serials:
-            # Mask the serial the instrument actually sent, even on a mismatch.
-            fields = reply.split(",", 3)
-            if len(fields) == 4:
-                fields[2] = "<serial>"
-            entry["reply"] = visible(",".join(fields))
-        else:
-            entry["reply"] = visible(reply)
+            # Learn the received serial before recording even a rejected identity.
+            # It can also be echoed outside the serial field.
+            for line in reply.split("\n"):
+                fields = line.split(",", 3)
+                if len(fields) >= 3 and (serial := fields[2].strip(driver.idn_padding)):
+                    serials.add(serial)
+        entry["reply"] = visible(reply)
         if monotonic() > deadline:
             raise AmbiguousIO("read", query, "no answer within the deadline")
         if not raw.strip() or not re.fullmatch(rb"[ -~]+\r?\n", raw):

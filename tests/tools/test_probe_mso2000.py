@@ -263,19 +263,38 @@ def test_default_report_masks_serials_echoed_outside_the_idn_field(
     assert reply.startswith("<serial> <serial>\n")
 
 
-def rejected_reply(port, query, capsys):
+def rejected_reply(port, query, capsys, *, received_serial=None):
     """The bad reply ends the run and remains in both copies of the report."""
     path = Path("refused.json")
     assert probe.main(["--report", str(path)]) != 0
     wire(port, QUERIES[: QUERIES.index(query) + 1])
     stdout, stderr = capsys.readouterr()
     assert stdout == path.read_text() and SERIAL not in stdout + stderr
+    if received_serial is not None:
+        assert received_serial not in stdout + stderr
     report = json.loads(stdout)
     assert not report["complete"] and query in report["error"]
     assert [item["query"] for item in report["queries"]] == QUERIES[
         : QUERIES.index(query) + 1
     ]
     return report["queries"][-1]["reply"], report["error"]
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "TEKTRONIX,MSO2024B, mismatch ,CF:91.1CT FV:v1.56 mismatch\r\n",
+        "TEKTRONIX,MSO2024B,mismatch,FV:v1.56\nJUNK mismatch\n",
+        "TEKTRONIX,MSO2024B,mismatch\n",
+    ],
+)
+def test_mismatched_serial_is_masked_everywhere_in_the_identity(
+    config, device, capsys, identity
+):
+    tap, port = device()
+    tap.rewrite = lambda query: lambda raw: identity.encode()
+    reply, _ = rejected_reply(port, "*IDN?", capsys, received_serial="mismatch")
+    assert reply == identity.replace("mismatch", "<serial>")
 
 
 @pytest.mark.parametrize("late", QUERIES)
