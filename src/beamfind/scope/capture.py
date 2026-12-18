@@ -939,6 +939,7 @@ def _settings(seq: CaptureSequence, plan: _Plan, channels: list[Channel]) -> dic
     if trigger.mode != "normal":
         raise ToolError(MODE_CHANGED, unit=ctx.unit.name)
     acq = driver.acquisition_get(ctx)
+    driver.observe_lease_acquisition(ctx, acq)
     base = driver.timebase_get(ctx)
     if (
         acq.running is not False
@@ -1224,7 +1225,7 @@ def capture_on_screen(
         numacq=count,
         running=running,
     )
-    driver.observe_count(ctx, count)
+    driver.observe_count(ctx, count, target=target)
     if after_lease_stop:
         driver.sleep(COUNT_SETTLE_S)
         ctx.check_cancelled()

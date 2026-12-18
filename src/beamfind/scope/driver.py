@@ -145,6 +145,7 @@ from beamfind.scope.configure import (
     ConfigureIn,
     ConfigureOut,
     Setting,
+    _per_record,
     apply_changes,
     check_request,
 )
@@ -589,12 +590,12 @@ def unchanged(ctx: SequenceContext) -> str:
 #   during a run.
 # - The lease-end clean-up's STOP of an arm's Single the watch didn't see done
 #   (or saw start again), nothing read (Design 5.4). Establishes: a stop record
-#   on this connection, the Single's count left 0 from the Sample reset
-#   scope_arm verified (as the cancel's), from the STOP's send (the settle
-#   interval too). Let STOP settle before putting back the trigger mode. A
-#   positive count after STOP settles proves completion even if the put-back
-#   later zeroes it. The transfer still requires every count to agree. Safe unread:
-#   a scope that ignored the STOP still reads running, so an on-screen fetch
+#   on this connection from the STOP's send, based on the Sample reset
+#   scope_arm verified. Let STOP settle before putting back the trigger mode. The
+#   panel can have changed to Average. Only a count reaching the target read
+#   with it (1 in Sample, NUMAVG in Average) proves completion, even if the
+#   put-back later zeroes it. The transfer still requires every count to agree.
+#   Safe unread: a scope that ignored STOP still reads running, so an on-screen fetch
 #   refuses. Doesn't: a clean-up with no STOP, nor an arm from an earlier
 #   connection (no source here, so a record could never end: nothing).
 # - Beamfind's put-back of the arm's trigger mode, confirmed by its read-back,
@@ -1638,6 +1639,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         timebase = self.timebase_get(ctx)
         trigger = self.trigger_get(ctx)
         acquisition = self.acquisition_get(ctx)
+        self.observe_lease_acquisition(ctx, acquisition)
         state = self.trigger_state(ctx)
         # A Single can finish between queries. Both views use the same readings.
         snap = self._compact(channels, acquisition.running, state)
@@ -1911,7 +1913,16 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return
         self.observe_count(ctx, count)
 
-    def observe_count(self, ctx: SequenceContext, count: int) -> None:
+    def observe_lease_acquisition(
+        self, ctx: SequenceContext, read: AcquisitionSettings
+    ) -> None:
+        """Pair a lease stop's count with the mode from this read-back."""
+        if self._lease_mode_until is not None and read.numacq is not None:
+            self.observe_count(ctx, read.numacq, target=_per_record(self, read))
+
+    def observe_count(
+        self, ctx: SequenceContext, count: int, *, target: int | None = None
+    ) -> None:
         """A settled count read, offered to both watches (the evidence table
         above _Since). None is taken within a settle interval."""
         if self._settle_until is not None:
@@ -1923,6 +1934,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 self._restored_channels.clear()
                 self._restore_since = None
         if not self.stopped_single(ctx.unit.generation):
+            return
+        if self._lease_mode_until is not None and (target is None or count < target):
             return
         if self._stop_since is None:
             self._stop_since = _Since()
@@ -1994,8 +2007,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> None:
         """A stop record for the lease-end clean-up's STOP of ``arm``'s Single,
         sent at clock ``at`` and wall ``wall``, nothing read (the evidence table
-        above _Since): the Sample reset scope_arm verified, its count left 0. An
-        arm from an earlier connection records nothing."""
+        above _Since). An arm from an earlier connection records nothing."""
         if not arm.ready.reset_seen or arm.generation != ctx.unit.generation:
             return
         self.stopped_single_generation = ctx.unit.generation

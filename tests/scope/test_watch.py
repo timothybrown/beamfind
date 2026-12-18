@@ -13,7 +13,7 @@ from scope import test_capture
 from scope.test_arm_fetch import LEASE_ENDED, MAY_BE_ARMED, MODE, arm, disarmed, tool
 from scope.test_arm_fetch_recheck import gate, start
 from scope.test_capture import RUN, STATE, STOP, TRIGGER, WAVE
-from scope.test_on_screen import panel_single, screen
+from scope.test_on_screen import ZERO, panel_single, screen, stop_warning
 from scope_oracle import ScopeSequence
 from test_app_writes import CH1, finish
 from test_app_writes import Rig as WritesRig
@@ -757,6 +757,39 @@ async def test_cancel_last_ready(bench):
         assert not r.app.leases.holds_lease("scope", r.session.token)
         ended = (r.driver.pending_arm is None, r.sim.running, r.sim.trigger_mode)
         assert ended == (True, False, "AUTO")
+
+
+async def test_partial_single_after_lease(bench):
+    async with bench() as r:
+        await armed(r)
+        r.sim.turn("ACQuire:MODe", "AVErage")
+        r.sim.turn("ACQuire:NUMAVg", "4")
+        r.sim.press_single()
+        r.sim.press_force()
+        await poll(r, step=181, kind="lease_end", restore_trigger_mode="auto")
+        assert r.events("stop")[-1].detail["origin"] == "remote"
+        assert not r.sim.record.complete
+        status = await tool(r, "scope_status")
+        assert status["acquisition"]["numacq"] == 1
+        r.clock.sleep(5)
+        assert stop_warning(r) in (await screen(r))["warnings"]
+
+
+@pytest.mark.parametrize("target", [1, 4])
+async def test_status_sees_a_whole_single_after_lease(bench, target):
+    async with bench() as r:
+        await armed(r)
+        if target == 4:
+            r.sim.turn("ACQuire:MODe", "AVErage")
+            r.sim.turn("ACQuire:NUMAVg", "4")
+            r.sim.press_single()
+        r.sim.signals["CH4"] = LINE
+        await poll(r, step=181, kind="lease_end", restore_trigger_mode="auto")
+        assert not r.sim.running and r.sim.record.complete
+        status = await tool(r, "scope_status")
+        assert status["acquisition"]["numacq"] == target
+        r.clock.sleep(5)
+        assert ZERO in (await screen(r))["warnings"]
 
 
 async def test_lease_stop_then_screen(bench):

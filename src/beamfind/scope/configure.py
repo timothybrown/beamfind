@@ -388,6 +388,7 @@ def apply_changes(
     read_back = None
     if acquisition := args.acquisition.model_dump(exclude_none=True):
         read_back = driver.acquisition_set(ctx, AcquisitionChange(**acquisition))
+        driver.observe_lease_acquisition(ctx, read_back)
         result.acquisition = _settings(acquisition, read_back)
 
     if args.run is not None:
