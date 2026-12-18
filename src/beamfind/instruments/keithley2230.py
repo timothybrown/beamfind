@@ -905,6 +905,11 @@ def cap_volts(limit: float) -> float:
     limit, such as 5.0006 V, installs 5.000 V, never 5.001 V. It is floored from
     the limit as written (its shortest decimal form), so binary rounding can't
     lose a step."""
+    return _floor_setpoint(limit)
+
+
+def _floor_setpoint(limit: float) -> float:
+    """The highest whole millivolt or milliamp at or below the limit."""
     floored = Decimal(repr(limit)).quantize(Decimal(repr(QUANTUM)), ROUND_FLOOR)
     return float(floored) + 0.0
 
@@ -2301,6 +2306,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._publish_explanations(ctx, self._selected)
         return live
 
+    def _read_setpoints(self, ctx: SequenceContext, channel: dict, name: str) -> None:
+        # A missing reading cannot supersede a warning. A write to
+        # that setting makes its old number obsolete even if the new
+        # one is unreadable. The snapshot always reports this read.
+        seen = self._readings[name]
+        channel["volts_set"] = _number(ctx.query("source.voltage"))
+        if (
+            channel["volts_set"] is not None
+            or (name, "volts") in self._setting_readbacks
+        ):
+            seen.volts = channel["volts_set"]
+            seen.volts_mode = self._combine
+        self._setting_readbacks.discard((name, "volts"))
+        channel["amps_set"] = _number(ctx.query("source.current"))
+        if channel["amps_set"] is not None or (name, "amps") in self._setting_readbacks:
+            seen.amps = channel["amps_set"]
+            seen.amps_mode = self._combine
+            seen.possible_amps = None
+        self._setting_readbacks.discard((name, "amps"))
+
     def _read_settings(
         self,
         ctx: SequenceContext,
@@ -2316,26 +2341,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         read just the output and timer, leaving setpoints and caps alone."""
         seen = self._readings[name]
         if not output_only:
-            # A missing reading cannot supersede a warning. A write to
-            # that setting makes its old number obsolete even if the new
-            # one is unreadable. The snapshot always reports this read.
-            channel["volts_set"] = _number(ctx.query("source.voltage"))
-            if (
-                channel["volts_set"] is not None
-                or (name, "volts") in self._setting_readbacks
-            ):
-                seen.volts = channel["volts_set"]
-                seen.volts_mode = self._combine
-            self._setting_readbacks.discard((name, "volts"))
-            channel["amps_set"] = _number(ctx.query("source.current"))
-            if (
-                channel["amps_set"] is not None
-                or (name, "amps") in self._setting_readbacks
-            ):
-                seen.amps = channel["amps_set"]
-                seen.amps_mode = self._combine
-                seen.possible_amps = None
-            self._setting_readbacks.discard((name, "amps"))
+            self._read_setpoints(ctx, channel, name)
         channel["enabled"] = _bit(ctx.query("output.enable"))
         channel["channel_output"] = _bit(ctx.query("channel.output"))
         channel["live"] = live_verdict(
@@ -4614,11 +4620,109 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if active and target not in ("NONE", self._combine):
             problems.append(f"leave {active.mode} first")
         if problems:
-            raise ToolError(
-                "combine refused: " + "; ".join(problems),
-                unit=self.unit.name,
-                next_step=f'use supply_configure(combine="off") to leave a mode; {STILL_OFF}',
-            )
+            raise self._combine_refused("; ".join(problems))
+
+    def _combine_refused(self, reason: str) -> ToolError:
+        return ToolError(
+            f"combine refused: {reason}",
+            unit=self.unit.name,
+            next_step=f'use supply_configure(combine="off") to leave a mode; {STILL_OFF}',
+        )
+
+    def _write_setpoints(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        volts: float | None,
+        amps: float | None,
+    ) -> None:
+        if volts is not None:
+            ctx.send("source.voltage", {"volts": volts})
+            self._setting_readbacks.add((channel, "volts"))
+        if amps is not None:
+            ctx.send("source.current", {"amps": amps})
+            self._setting_readbacks.add((channel, "amps"))
+
+    def _lower_for_combine(
+        self, ctx: SequenceContext, channels: dict, target: str
+    ) -> list[str]:
+        """Bound the transition itself, before any cap can be put back. Use the
+        simulator's conservative remote combine assumptions, still unconfirmed
+        on the bench. Plan both quantities before writing either."""
+        entering = self._combination(target)
+        active = self._combination()
+        if entering:
+            sources = entering.members
+            destinations = (entering.output,)
+        elif active:
+            sources = (active.carrier,)
+            destinations = active.members
+        elif self._may_be_paired():
+            # An unreadable mode can hide a pair. Only CH1 is safe to select.
+            sources = ("CH1",)
+            destinations = ("CH1", "CH2")
+        else:
+            return []  # Leaving TRACK doesn't copy setpoints.
+
+        limits = {name: self._limit(name) for name in destinations}
+        plan: dict[str, dict[str, float]] = {}
+        notes = []
+        action = "combining" if entering else "returning to independent channels"
+        for i, (field, unit) in enumerate(_QUANTITIES):
+            label = "voltage" if field == "volts" else "current"
+            held = {name: channels[name][f"{field}_set"] for name in sources}
+            for name, value in held.items():
+                if value is None:
+                    raise self._combine_refused(
+                        f"{name}'s {label} setpoint couldn't be read"
+                    )
+            summed = (target, field) in (("SERIES", "volts"), ("PARALLEL", "amps"))
+            result = quantized(sum(held.values())) if summed else max(held.values())
+            # On exit each member takes the carrier's value up to its own rating.
+            excess = [
+                (limit[i], row)
+                for row, limit in limits.items()
+                if min(result, self.layout.rating(row)[i]) > limit[i]
+            ]
+            if not excess:
+                continue
+            limit, row = min(excess)
+            bound = _floor_setpoint(limit / 2 if summed else limit)
+            for name, value in held.items():
+                if value <= bound:
+                    continue
+                # A panel setting can already exceed today's row. The lowering
+                # write must fit the row in force *before* the mode changes too.
+                if not entering and not active:
+                    raise self._combine_refused(
+                        f"couldn't read the mode to lower {name}'s {label} safely"
+                    )
+                source = output_for(self.layout, name, self._combine)
+                lowered = min(bound, _floor_setpoint(self._limit(source)[i]))
+                plan.setdefault(name, {})[field] = lowered
+                notes.append(
+                    f"lowered {name} to {lowered:g} {unit} before {action} to keep"
+                    f" {row} within its {limit:g} {unit} limit"
+                )
+
+        for name, changes in plan.items():
+            self._select(ctx, name)
+            channel = channels[name]
+            expected = {field: channel[f"{field}_set"] for field, _ in _QUANTITIES}
+            expected.update(changes)
+            for field in changes:
+                channel[f"{field}_set"] = None
+            self._write_setpoints(ctx, name, changes.get("volts"), changes.get("amps"))
+            self._read_setpoints(ctx, channel, name)
+            for field, unit in _QUANTITIES:
+                got = channel[f"{field}_set"]
+                if got != expected[field]:
+                    label = "voltage" if field == "volts" else "current"
+                    raise self._combine_refused(
+                        f"{name}'s {label} setpoint read back {_shown_number(got, unit)}, expected"
+                        f" {expected[field]:g} {unit}. Check supply_status for earlier changes"
+                    )
+        return notes
 
     def _combine_changes(self, before: dict, after: dict) -> list[str]:
         def show(value, unit):
@@ -4699,7 +4803,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 }
                 changed = target is not None and self._combine != target
                 if changed:
-                    previous = snap["channels"]
+                    previous = copy.deepcopy(snap["channels"])
+                    notes.extend(self._lower_for_combine(ctx, snap["channels"], target))
                     snap = _blank(self.layout.channels)
                     self._store(ctx, copy.deepcopy(snap))
                     if self.set_mode(ctx, target) != target:
@@ -4741,12 +4846,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     if enabled is False:
                         ctx.send("channel.output", {"state": False})
                         ctx.send("output.enable", {"enable": 0})
-                    if volts is not None:
-                        ctx.send("source.voltage", {"volts": volts})
-                        self._setting_readbacks.add((channel, "volts"))
-                    if amps is not None:
-                        ctx.send("source.current", {"amps": amps})
-                        self._setting_readbacks.add((channel, "amps"))
+                    self._write_setpoints(ctx, channel, volts, amps)
                     if enabled is True:  # last, and only with the master read off now
                         reply = ctx.query("output.state")
                         if _bit(reply) is not False:

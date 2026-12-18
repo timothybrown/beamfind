@@ -177,6 +177,209 @@ def combines(sim):
     return [m for m in sim.received if m.startswith("INSTRUMENT:COMBINE:")]
 
 
+def setpoint_writes(sim, mark):
+    return [
+        (s.channel, s.text)
+        for s in sim.sent[mark:]
+        if s.text.startswith(("VOLTAGE ", "CURRENT "))
+    ]
+
+
+@pytest.mark.parametrize(
+    "mode, output, limits, command, field, total, lowered",
+    [
+        (
+            "series",
+            "V1+V2",
+            "volts = 6.001, amps = 1",
+            "VOLTAGE 3",
+            "volts_set",
+            6,
+            "3 V",
+        ),
+        (
+            "parallel",
+            "I1+I2",
+            "volts = 5, amps = 0.151",
+            "CURRENT 0.075",
+            "amps_set",
+            0.15,
+            "0.075 A",
+        ),
+    ],
+)
+async def test_lower_both_members_before_summing(
+    bench, tmp_path, mode, output, limits, command, field, total, lowered
+):
+    body = raises.body("2230").replace(
+        f'"{output}" = {{ volts = 0, amps = 0 }}', f'"{output}" = {{ {limits} }}'
+    )
+    async with bench(path=write_bench(tmp_path, body)) as (_, sim, _, client):
+        for name in ("CH1", "CH2"):
+            sim.panel_set(name, volts=4, amps=0.1)
+        mark = len(sim.sent)
+        result = await enter(client, mode)
+        wire = sim.sent[mark:]
+        change = next(
+            i
+            for i, s in enumerate(wire)
+            if s.text == f"INSTRUMENT:COMBINE:{mode.upper()}"
+        )
+        assert setpoint_writes(sim, mark) == [("CH1", command), ("CH2", command)]
+        for name in ("CH1", "CH2"):
+            write = next(
+                i for i, s in enumerate(wire) if s.channel == name and s.text == command
+            )
+            assert any(
+                s.channel == name and s.text == command.split()[0] + "?"
+                for s in wire[write + 1 : change]
+            )
+        data = result.structured_content
+        assert data["after"]["CH1"][field] == total
+        notes = " ".join(n for n in data["notes"] if "lowered" in n)
+        assert all(word in notes for word in ("CH1", "CH2", lowered, output))
+        assert any(
+            "before the combine" in n and "afterwards" in n for n in data["notes"]
+        )
+
+
+async def test_lower_only_the_members_that_feed_an_excess(bench, tmp_path):
+    body = raises.body("2230").replace(
+        '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 6, amps = 0.08 }'
+    )
+    async with bench(path=write_bench(tmp_path, body)) as (_, sim, _, client):
+        sim.panel_set("CH1", volts=5, amps=0.05)
+        sim.panel_set("CH2", volts=2, amps=0.1)
+        mark = len(sim.sent)
+        result = await enter(client, "series")
+        assert setpoint_writes(sim, mark) == [
+            ("CH1", "VOLTAGE 3"),
+            ("CH2", "CURRENT 0.08"),
+        ]
+        pair = result.structured_content["after"]["CH1"]
+        assert (pair["volts_set"], pair["amps_set"]) == (5, 0.08)
+
+
+async def test_lowering_itself_must_fit_the_row_in_force(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        sim.panel_set("CH1", volts=30)
+        sim.panel_set("CH2", volts=30)
+        mark = len(sim.sent)
+        await enter(client, "series")
+        assert setpoint_writes(sim, mark) == [
+            ("CH1", "VOLTAGE 5.5"),
+            ("CH2", "VOLTAGE 22.5"),
+        ]
+
+
+async def test_no_lower_when_the_member_rating_already_bounds_the_exit(bench, tmp_path):
+    body = (
+        raises.body("2230")
+        .replace("volts = 5.5", 'volts = "none"')
+        .replace(
+            '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 45, amps = 1 }'
+        )
+    )
+    async with bench(path=write_bench(tmp_path, body)) as (_, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 45}})
+        mark = len(sim.sent)
+        result = await enter(client, "off")
+        assert setpoint_writes(sim, mark) == []
+        assert result.structured_content["after"]["CH2"]["volts_set"] == 30
+
+
+async def test_lower_the_carrier_before_leaving_series(bench, managed):
+    async with bench(path=managed) as (app, sim, _, client):
+        raised = await raises.raise_to(app, client, {"V1+V2": {"volts": 30, "amps": 1}})
+        assert not raised.is_error, text(raised)
+        await enter(client, "series", {"V1+V2": {"volts": 30, "amps": 0.5}})
+        mark = len(sim.sent)
+        result = await enter(client, "off")
+        wire = [s.text for s in sim.sent[mark:]]
+        assert setpoint_writes(sim, mark) == [
+            ("CH1", "VOLTAGE 4.5"),
+            ("CH1", "CURRENT 0.1"),
+        ]
+        assert wire.index("VOLTAGE 4.5") < wire.index("INSTRUMENT:COMBINE:OFF")
+        assert wire.index("CURRENT 0.1") < wire.index("INSTRUMENT:COMBINE:OFF")
+        data = result.structured_content
+        assert data["before"]["CH1"]["volts_set"] == 30
+        assert data["after"]["CH2"]["volts_set"] == 4.5
+        assert data["after"]["CH2"]["amps_set"] == 0.1
+        assert any("lowered CH1" in n and "CH2" in n for n in data["notes"])
+
+
+async def test_combine_that_fits_keeps_the_wire_sequence(bench, tmp_path):
+    body = raises.body("2230").replace(
+        '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 6, amps = 0.1 }'
+    )
+    async with bench(path=write_bench(tmp_path, body)) as (_, sim, _, client):
+        sim.panel_set("CH1", volts=5)
+        mark = len(sim.received)
+        await enter(client, "series")
+
+        def select(name):
+            return [f"INSTRUMENT:SELECT {name}", "INSTRUMENT:SELECT?"]
+
+        def read(name):
+            return [
+                *select(name),
+                "VOLTAGE?",
+                "CURRENT?",
+                "OUTPUT:ENABLE?",
+                "CHANNEL:OUTPUT?",
+                "VOLTAGE:LIMIT?",
+                "VOLTAGE:LIMIT:STATE?",
+                "OUTPUT:TIMER?",
+                "OUTPUT:TIMER:DELAY?",
+            ]
+
+        measure = ["MEASURE:VOLTAGE? ALL", "MEASURE:CURRENT? ALL"]
+        assert sim.received[mark:] == [
+            "SYSTEM:REMOTE",
+            "SYSTEM:ERROR?",
+            "INSTRUMENT:COMBINE?",
+            "*CLS",
+            "SYSTEM:ERROR?",
+            "INSTRUMENT:SELECT?",
+            *select("CH3"),
+            *select("CH1"),
+            "OUTPUT?",
+            *read("CH1"),
+            *read("CH2"),
+            *read("CH3"),
+            *measure,
+            "OUTPUT?",
+            "INSTRUMENT:COMBINE:SERIES",
+            "INSTRUMENT:COMBINE?",
+            "SYSTEM:ERROR?",
+            "OUTPUT?",
+            *read("CH1"),
+            *read("CH3"),
+            *measure,
+            *select("CH1"),
+            "SYSTEM:ERROR?",
+        ]
+
+
+@pytest.mark.parametrize("fault", ["unreadable", "ignored"])
+async def test_refuse_combine_without_verified_setpoints(bench, fault):
+    async with bench() as (_, sim, _, client):
+        if fault == "unreadable":
+            sim.garble_next("VOLTAGE?")
+        else:
+            sim.ignore_next("VOLTAGE ")
+        result = await combine(client, "series")
+        assert result.is_error, text(result)
+        assert not combines(sim)
+        message = text(result)
+        assert (
+            "combine refused" in message and "CH1" in message and "voltage" in message
+        )
+        assert 'supply_configure(combine="off")' in message
+        assert "bench_safe still turns the outputs off" in message
+
+
 async def test_configure_enters_series_and_reports_what_moved(bench, managed):
     async with bench(path=managed) as (app, sim, _, client):
         assert not app.registry.get("supply_configure").marked

@@ -499,7 +499,7 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 
 ### Series and parallel
 
-Check the wiring yourself before changing modes. Beamfind cannot tell how the terminals are connected. With the master and every output verified off, use `supply_configure(combine="series")` for `V1+V2` (60 V, 1.5 A) or `supply_configure(combine="parallel")` for `I1+I2` (30 V, 3 A). Use `combine="off"` to return to independent channels before switching modes. Check the resulting setpoints, enables and caps in `supply_status`.
+Check the wiring yourself before changing modes. Beamfind cannot tell how the terminals are connected. With the master and every output verified off, use `supply_configure(combine="series")` for `V1+V2` (60 V, 1.5 A) or `supply_configure(combine="parallel")` for `I1+I2` (30 V, 3 A). Use `combine="off"` to return to independent channels before switching modes. If entering or leaving a mode could put a setpoint above its new limit, Beamfind lowers and verifies the affected setpoints first. Check the resulting setpoints, enables and caps in `supply_status`.
 
 Name the combined output in calls. While paired, CH1 means that output and uses its limits and high-voltage line. A grant must name the combined output explicitly. CH2 accepts only a turn-off. Every turn-on must include the pair. Turning the pair off by either member or its combined name stops the whole supply, including CH3.
 
