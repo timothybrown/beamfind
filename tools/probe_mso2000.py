@@ -117,7 +117,7 @@ def queries(channels: int) -> list[str]:
 def looks_like_identity(reply: str) -> bool:
     fields = [part.strip(FAMILY.idn_padding) for part in reply.split(",", 4)]
     # A listed maker and model can also give away a malformed identity.
-    if len(fields) >= 3 and FAMILY.row_for(fields[0], fields[1]) is not None:
+    if len(fields) >= 2 and FAMILY.row_for(fields[0], fields[1]) is not None:
         return True
     return len(fields) == 4 and all(fields) and fields[0][0].isalpha()
 
@@ -142,7 +142,7 @@ class _SerialRedactor:
         # A damaged identity may be the only place we can learn a serial
         # echoed earlier. Join broken fields for learning only.
         joined = line.replace("\r", "").replace("\n", "")
-        fields = [part.strip(FAMILY.idn_padding) for part in joined.split(",")]
+        fields = [part.strip(FAMILY.idn_padding) for part in re.split("[,;]", joined)]
         candidates = SERIAL_LIKE.findall(joined)
         self.serials.update(candidates)
         known = len(fields) >= 2 and FAMILY.row_for(*fields[:2]) is not None
@@ -162,6 +162,7 @@ class _SerialRedactor:
             )
         if (
             joined != line
+            or ";" in joined
             or len(candidates) > 1
             or not positioned
             or not all(fields)
@@ -235,11 +236,17 @@ def run_probe(unit: UnitConfig, report: dict, redact: _SerialRedactor) -> None:
         parts = reply.split(";")
         unexpected = False
         for i, part in enumerate(parts):
-            if i == 0 and query == IDN:
-                parts[i] = redact.identity(part)
-            elif looks_like_identity(part):
-                parts[i] = redact.identity(part)
+            expected = i == 0 and query == IDN
+            if not expected and not looks_like_identity(part):
+                continue
+            # A semicolon can split the serial from its identity. Only a
+            # separate position header unambiguously starts another reply.
+            if any(not POSITION.match(unit) for unit in parts[i + 1 :]):
+                parts[i:] = [redact.identity(";".join(parts[i:]))]
                 unexpected = True
+                break
+            parts[i] = redact.identity(part)
+            unexpected = not expected
         entry["reply"] = ";".join(parts)
         if monotonic() > deadline:
             raise AmbiguousIO("read", query, "no answer within the deadline")

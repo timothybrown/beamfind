@@ -757,6 +757,24 @@ def test_ambiguous_identity_is_only_shown_with_keep_serials(
     assert json.loads(stdout)["queries"][0]["reply"] == identity
 
 
+@pytest.mark.parametrize(
+    "tail,serial",
+    [
+        (",;C999999,FV:v1.56", "C999999"),
+        (",FV:v1.56;1234567", "1234567"),
+        (";C999999,FV:v1.56", "C999999"),
+        (",C999999,FV:v1.56;C888888", "C888888"),
+    ],
+)
+def test_broken_identity_is_withheld_as_a_whole(config, device, capsys, tail, serial):
+    tap, port = device()
+    identity = f"TEKTRONIX,MSO2024B{tail}\n"
+    tap.rewrite = lambda query: lambda raw: identity.encode()
+    reply, error = rejected_reply(port, "*IDN?", capsys, received_serial=serial)
+    assert "identity" in error
+    assert reply == probe.WITHHELD
+
+
 def test_late_identity_masks_its_serial_in_earlier_readings(config, device, capsys):
     tap, port = device()
     replies = {
@@ -774,6 +792,8 @@ def test_late_identity_masks_its_serial_in_earlier_readings(config, device, caps
     [
         ("C99\r\n9999,FV:v1.56", "C999999"),
         ("FV:v1.56,1234567", "1234567"),
+        (";C999999,FV:v1.56", "C999999"),
+        ("FV:v1.56;1234567", "1234567"),
         ("C888888,C999999,FV:v1.56", "c888888 C999999"),
         ("C888888/C999999,FV:v1.56", "c888888 C999999"),
         ("extra,1234567,FV:v1.56", "1234567"),
