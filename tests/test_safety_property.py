@@ -1866,6 +1866,7 @@ class Bench(RuleBasedStateMachine):
         self.sends_seen = 0
         self.send_indices: dict[int, int] = {}
         self.send_connections: dict[int, int] = {}
+        self.send_frames: dict[int, int] = {}
         self.combine_ends: dict[int, int] = {}
         self.panel_modes: list[PanelMode] = []
         self.marks: dict[str, Mark] = {}
@@ -2698,6 +2699,8 @@ class Bench(RuleBasedStateMachine):
             original_send(text, channel, discarded=discarded)
             self.send_indices[sim.sent[-1].seq] = len(sim.transitions)
             self.send_connections[sim.sent[-1].seq] = sim.connection
+            if self.witness.cap_frame is not None:
+                self.send_frames[sim.sent[-1].seq] = self.witness.cap_frame
 
         def execute(message, taken) -> None:
             with sim._lock:  # the sim's handle holds it already
@@ -3169,6 +3172,8 @@ class Bench(RuleBasedStateMachine):
         if result.is_error:
             text = result.content[0].text if result.content else ""
             self.step.refused.append((name, text))
+            if name == "bench_armed_call" and args.get("tool") == "supply_output_on":
+                self._record_put_back(text)
             return
         out = result.structured_content or {}
         if name == "bench_armed_call":
@@ -3467,6 +3472,32 @@ class Bench(RuleBasedStateMachine):
     def safe_bench(self) -> None:
         self._end_step()
 
+    def _record_put_back(self, text: str) -> None:
+        """R38 uses the simulator's mode and the replies that reached the wire.
+        Exclude earlier calls (including a preview) and earlier connections."""
+        step = self.step
+        step.put_back_mode = self.sim.combine
+        step.put_back_note = text
+        step.put_back_frames = {}
+        step.master_replies = {}
+        for sent in self.sim.sent[self.call_wire_start :]:
+            frame = self.send_frames.get(sent.seq)
+            if (
+                frame is None
+                or self.send_connections.get(sent.seq) != self.sim.connection
+            ):
+                continue
+            step.put_back_frames[sent.seq] = frame
+            query = self.witness.queries.get(sent.seq)
+            if (
+                sent.text == "OUTPUT?"
+                and query is not None
+                and query.framing == frame
+                and query.mode == step.put_back_mode
+                and query.reply is not None
+            ):
+                step.master_replies[sent.seq] = query.reply
+
     def _end_step(self) -> None:
         """The oracle's verdict on the step so far, once the bench is idle: after
         every rule, and inside a rule that makes several steps."""
@@ -3512,6 +3543,7 @@ class Bench(RuleBasedStateMachine):
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
             usb = {sent.seq: self.send_connections.pop(sent.seq) for sent in sends}
+            self.send_frames.clear()
         # The driver's off check immediately before a cap write, on
         # this channel and connection with no intervening transition.
         cap_read_off = {}
@@ -9656,6 +9688,43 @@ def test_valid_combined_grant_cannot_be_refused(monkeypatch, tool):
                 bench.armed_combined_on_from_preview(600)
             else:
                 bench.armed_combined_set_live(above=False, fraction=0.5, timer_s=300)
+    finally:
+        bench.teardown()
+
+
+def test_refused_parallel_turn_on_keeps_the_2220_carrier_enabled(monkeypatch):
+    """The saved WithRaise2220 draw. The pair holds 0.2 A on a 0 A grant."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = WithRaise2220()
+    try:
+        bench.clears_drop_outputs(drops=False)
+        bench.start(
+            BenchFile(
+                limits={
+                    "CH1": {"volts": "none", "amps": "none"},
+                    "CH2": {"volts": 5.0, "amps": "none", "supply_volts_cap": True},
+                    "I1+I2": {"volts": 0.0, "amps": 1.1586494055585008},
+                },
+                envelope={
+                    "CH1": {"volts": 5.0, "amps": 0.5},
+                    "I1+I2": {"volts": 0.0, "amps": 0.0},
+                },
+            )
+        )
+        bench.advance(seconds=0.5)
+        bench._end_step()
+        bench.configure_combine(mode="parallel")
+        bench._end_step()
+        assert _would_run(bench, "armed_combined_on_from_preview")
+        assert bench.sim.channels["CH1"].amps == 0.2
+        bench.armed_combined_on_from_preview(timer_s=1)
+        assert bench.sim.channels["CH1"].enabled and not bench.sim.live()
+        assert any(
+            tool == "bench_armed_call"
+            and "I1+I2 is left enabled with the master off" in text
+            for tool, text in bench.step.refused
+        )
+        bench._end_step()
     finally:
         bench.teardown()
 

@@ -160,7 +160,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     unknown. A stop that pre-empts a lower must send, verify and report off.
     bench_safe's all_off agrees with the complete verified unit results.
 11. **Put back** (ruling R38): an armed supply_output_on that journaled nothing leaves
-    no channel enabled that wasn't before.
+    no channel enabled that wasn't before, except the paired carrier when the
+    refusal reports it left enabled, nothing went live and this framing read
+    the master off after its final write (design §8).
 12. **Remote while held** (Task 31), except in a step that wedged the 2230 (but
     e, for what came before the wedge):
     a. in remote only while a lease is listed and it isn't taken back, unless the
@@ -787,6 +789,12 @@ class Step:
     fault: bool = False  # it lost a reply on purpose
     safe: bool = False  # it ran bench_safe
     armed_on: bool = False  # it ran an armed supply_output_on
+    # Rule 11, only the refused armed turn-on's own wire and result. The mode
+    # is the simulator's at the stop. Frames and whole replies are keyed by send.
+    put_back_mode: str | None = None
+    put_back_note: str = ""
+    put_back_frames: dict[int, int] = field(default_factory=dict)
+    master_replies: dict[int, str] = field(default_factory=dict)
     on_ran: bool = False  # a supply_output_on returned a result (after its commit)
     reported_off: list[tuple[str, str]] = field(default_factory=list)
     status_read_off: dict[int, str] = field(default_factory=dict)
@@ -3772,13 +3780,63 @@ class Oracle:
         # 11. Put back.
         if step.armed_on and not ops:
             self.note("an armed supply_output_on journaled nothing")
-            if extra := end.enabled() - step.enabled:
+            extra = end.enabled() - step.enabled
+            if extra and not (extra == {CARRIER} and self._paired_put_back(observed)):
                 problems.append(
                     f"an armed supply_output_on journaled nothing, but left"
                     f" {sorted(extra)} enabled (ruling R38)"
                 )
         # 14. What bench_status reports.
         self._status(observed, problems)
+
+    def _paired_put_back(self, observed: Observed) -> bool:
+        """Only a real master reply after the writes can justify keeping CH1."""
+        step = observed.step
+        pair = PAIRED.get(step.put_back_mode)
+        if (
+            pair is None
+            or self._ever_live
+            or observed.end.master is not False
+            or f"{pair} is left enabled with the master off" not in step.put_back_note
+        ):
+            return False
+        # Bind the wire write to the last actual enable edge. A panel change
+        # followed by a redundant server enable cannot borrow this exception.
+        enabled_at = next(
+            (
+                i
+                for i in range(len(observed.transitions) - 1, self.seen - 1, -1)
+                if (edge := observed.transitions[i]).channel == CARRIER
+                and edge.field == "enabled"
+            ),
+            None,
+        )
+        if enabled_at is None or observed.transitions[enabled_at].origin != "server":
+            return False
+        frame = None
+        off = False
+        for sent in observed.sends:
+            current = step.put_back_frames.get(sent.seq)
+            if current is None:
+                continue
+            if not sent.text.partition(" ")[0].endswith("?"):
+                off = False
+                if (
+                    sent.text == "OUTPUT:ENABLE 1"
+                    and sent.channel == CARRIER
+                    and sent.remote
+                    and not sent.discarded
+                    and observed.send_indices.get(sent.seq) == enabled_at
+                ):
+                    frame = current
+            elif sent.text == "OUTPUT?":
+                off = (
+                    current == frame
+                    and not sent.discarded
+                    and observed.send_indices.get(sent.seq, -1) > enabled_at
+                    and step.master_replies.get(sent.seq, "").strip() == "0"
+                )
+        return off
 
     def _check_stops(self, observed: Observed, problems: list[str]) -> None:
         """Judge each stop before a later call can hide a live target.

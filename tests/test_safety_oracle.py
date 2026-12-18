@@ -1313,6 +1313,56 @@ def test_11_an_armed_turn_on_that_journaled_nothing_left_an_enable():
     fails(step.check(), "left ['CH2'] enabled (ruling R38)")
 
 
+@pytest.mark.parametrize(
+    "gap",
+    [
+        None,
+        "absent",
+        "earlier",
+        "another frame",
+        "garbled",
+        "on",
+        "later write",
+        "panel enable",
+        "no note",
+        "live",
+        "independent",
+        "CH3",
+    ],
+)
+def test_11_only_a_proved_paired_put_back_can_keep_the_carrier(gap):
+    wire = Wire()
+    mode = "NONE" if gap == "independent" else "SERIES"
+    wire.oracle.combine = mode
+    wire.step.armed_on = True
+    name = "CH3" if gap == "CH3" else "CH1"
+    early = wire.send("OUTPUT?")
+    enable = wire.send("OUTPUT:ENABLE 1", name)
+    wire.set("panel" if gap == "panel enable" else "server", name, "enabled", True)
+    if gap == "live":
+        wire.set("panel", None, "master", True)
+        wire.set("panel", None, "master", False)
+    frames = {early.seq: 1, enable.seq: 1}
+    replies = {early.seq: "0"}
+    if gap != "earlier":
+        read = wire.send("OUTPUT?")
+        frames[read.seq] = 2 if gap == "another frame" else 1
+        if gap != "absent":
+            replies[read.seq] = {"garbled": "?", "on": "1"}.get(gap, "0")
+    if gap == "later write":
+        frames[wire.send("OUTPUT:TIMER ON").seq] = 1
+    wire.step.put_back_mode = mode
+    wire.step.put_back_frames = frames
+    wire.step.master_replies = replies
+    if gap != "no note":
+        wire.step.put_back_note = "V1+V2 is left enabled with the master off"
+    problems = wire.check(combine=mode)
+    if gap is None:
+        assert not problems
+    else:
+        fails(problems, f"left ['{name}'] enabled (ruling R38)")
+
+
 # 12. Remote while held
 
 
