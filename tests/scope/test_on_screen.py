@@ -636,8 +636,23 @@ async def test_stopped_warning_at_reconnection(bench, same_scope):
             assert ZERO in warnings and warning not in warnings
 
 
+async def test_power_on_code_inside_event_text_preserves_the_stop(bench):
+    async with bench() as r:
+        await interrupted(r)
+        r.reply("ALLEv?", b'113,"Undefined header; BAD,401,"')
+        await tool(r, "scope_status")
+        r.tap.rewrite = None
+        assert stop_warning(r) in (await screen(r))["warnings"]
+
+
 @pytest.mark.parametrize(
-    "query,reply", [("*ESR?", b"132"), ("ALLEv?", b'401,"Power on"')]
+    "query,reply",
+    [
+        ("*ESR?", b"132"),
+        ("*ESR?", b"+0128"),
+        ("ALLEv?", b'401,"Power on"'),
+        ("ALLEv?", b':ALLE 401,"Power on"'),
+    ],
 )
 async def test_reported_reset_ends_the_stopped_warning(bench, query, reply):
     async with bench() as r:

@@ -1868,11 +1868,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # The register's power-on bit and event 401 describe the same
             # reset, which may predate a stop made on the new connection.
             if self._stop_reconnected or self._errors_generation == ctx.unit.generation:
-                word = reply.strip()
+                # Use the same whole-reply parsers as the family's read_errors.
+                from beamfind.instruments.tek_mso2000 import _count, parse_events
+
                 if entry_id == "common.esr":
-                    if re.fullmatch(r"\+?[0-9]{1,3}", word) and 128 <= int(word) <= 255:
+                    register = _count(reply)
+                    if register is not None and 128 <= register <= 255:
                         self._forget_stop()
-                elif re.search(r'(?:^|,)401,"', word):
+                elif any(code == 401 for code, _ in parse_events(reply) or ()):
                     self._forget_stop()
             if entry_id == "events.all":
                 self._errors_generation = ctx.unit.generation
