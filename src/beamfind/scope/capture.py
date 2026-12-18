@@ -562,6 +562,7 @@ class _Transfer:
     # Only for an on-screen transfer. Its count and current NUMAVG need
     # not coincide, and points is an upper bound, not a length we armed.
     screen_target: int | None = field(default=None, kw_only=True)
+    after_lease_stop: bool = field(default=False, kw_only=True)
 
     @property
     def transfer_s(self) -> float:
@@ -907,11 +908,24 @@ def _wait(
     return waited
 
 
-def _check_record(driver: ScopeDriver, ctx: SequenceContext, expected: int) -> None:
+def _check_record(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    expected: int,
+    *,
+    after_lease_stop: bool = False,
+) -> None:
     ctx.check_cancelled()
     running = driver.poll_running(ctx)
     count = driver.poll_acquisition_counter(ctx)
     if running or count != expected:
+        if after_lease_stop and not running and count == 0:
+            raise ToolError(
+                "the acquisition count changed after Beamfind sent the trigger"
+                " mode setting at lease end",
+                unit=ctx.unit.name,
+                next_step="read the record on screen again",
+            )
         raise ToolError(PANEL, unit=ctx.unit.name)
 
 
@@ -980,7 +994,9 @@ def _fetch(
     waves = {}
     transfer = ctx if plan.screen_target is None else _ScreenRead(ctx)
     for ch, channel in settings["channels"].items():
-        _check_record(driver, ctx, plan.expected)
+        _check_record(
+            driver, ctx, plan.expected, after_lease_stop=plan.after_lease_stop
+        )
         if ctx.remaining_s() < 3 * plan.transfer_s + 2:
             raise ToolError(
                 f"not enough time left to fetch {ch} safely", unit=ctx.unit.name
@@ -1189,8 +1205,12 @@ def capture_on_screen(
         )
     # NUMACq can lag both a completion and a stopped change (up to 1 s on
     # the bench, 2026-12-13), including our own trigger-mode put-back. Let
-    # it settle before the first count. All counts read must then agree.
-    driver.sleep(COUNT_SETTLE_S)
+    # it settle before the first count, except immediately after a lease
+    # STOP that already settled. Then take the first count before the mode
+    # change can erase evidence and wait before checking it again.
+    after_lease_stop = driver.lease_stop_settled(ctx)
+    if not after_lease_stop:
+        driver.sleep(COUNT_SETTLE_S)
     ctx.check_cancelled()
     target = _acquisitions_per_record(driver, ctx)
     average = target != 1
@@ -1205,6 +1225,9 @@ def capture_on_screen(
         running=running,
     )
     driver.observe_count(ctx, count)
+    if after_lease_stop:
+        driver.sleep(COUNT_SETTLE_S)
+        ctx.check_cancelled()
 
     def screen_warning() -> str | None:
         warning = None
@@ -1241,7 +1264,13 @@ def capture_on_screen(
     }
     # A restore can change the live length without changing the record.
     # Allow for the family's longest actual record (Prog 2-129, B-1).
-    plan = _Transfer(1_250_000, 2 if average else 1, count, screen_target=target)
+    plan = _Transfer(
+        1_250_000,
+        2 if average else 1,
+        count,
+        screen_target=target,
+        after_lease_stop=after_lease_stop,
+    )
     plan.check_space(store, len(channels))
     ctx.deadline -= MAX_SECONDS - (5 + 3 * len(channels) * plan.transfer_s + 10)
     taken = driver.services.wall()

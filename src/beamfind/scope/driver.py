@@ -591,7 +591,9 @@ def unchanged(ctx: SequenceContext) -> str:
 #   (or saw start again), nothing read (Design 5.4). Establishes: a stop record
 #   on this connection, the Single's count left 0 from the Sample reset
 #   scope_arm verified (as the cancel's), from the STOP's send (the settle
-#   interval too); a positive settled count, a completion, ends it. Safe unread:
+#   interval too). Let STOP settle before putting back the trigger mode. A
+#   positive count after STOP settles proves completion even if the put-back
+#   later zeroes it. The transfer still requires every count to agree. Safe unread:
 #   a scope that ignored the STOP still reads running, so an on-screen fetch
 #   refuses. Doesn't: a clean-up with no STOP, nor an arm from an earlier
 #   connection (no source here, so a record could never end: nothing).
@@ -722,6 +724,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._stop_identity: Identity | None = None
         self._stop_reconnected = False
         self._errors_generation: int | None = None
+        self._lease_mode_until: float | None = None
         self._stop_since: _Since | None = None
         # Counts read before this clock time may not have settled; the reply
         # that crosses it is dropped too, then a pending put-back zero applies.
@@ -1830,6 +1833,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self.stopped_single_wall = None
         self._stop_identity = None
         self._stop_reconnected = False
+        self._lease_mode_until = None
         self._stop_since = None
 
     def check_stop_reset(self, ctx: SequenceContext) -> None:
@@ -1978,6 +1982,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             self.stopped_single_wall = before.wall
             self._stop_identity = ctx.unit.identity
             self._stop_reconnected = False
+            self._lease_mode_until = None
             self._stop_since = _Since(*sources)
             settled = before.at + COUNT_SETTLE_S
             self._settle_until = max(self._settle_until or settled, settled)
@@ -2001,6 +2006,20 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         settled = at + COUNT_SETTLE_S
         self._settle_until = max(self._settle_until or settled, settled)
         self._zero_pending = False
+        # The watch cannot query the scope at lease end. Separate the STOP's
+        # settle from the trigger-mode write that can zero the count.
+        self.sleep(max(0.0, self._settle_until - ctx.clock()))
+        self._lease_mode_until = ctx.clock() + COUNT_SETTLE_S
+
+    def lease_stop_settled(self, ctx: SequenceContext) -> bool:
+        """The STOP has settled but its trigger-mode put-back may still zero
+        the count. The first state reply has crossed the STOP's interval."""
+        return (
+            self.stopped_single(ctx.unit.generation)
+            and self._settle_until is None
+            and self._lease_mode_until is not None
+            and ctx.clock() < self._lease_mode_until
+        )
 
     def stop_and_check(
         self,

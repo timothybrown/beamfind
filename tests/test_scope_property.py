@@ -678,6 +678,54 @@ def test_fetch_waits_for_the_parallel_configure(machine):
     machine.safety()
 
 
+@pytest.mark.parametrize("source", ["panel", "signal", "quiet"])
+def test_on_screen_after_lease_stop(machine, source):
+    machine.scope_arm(["CH4"])
+    machine.safety()
+    assert machine.driver.pending_arm is not None
+    if source == "panel":
+        machine.single_after_done()
+        machine.safety()
+    elif source == "signal":
+        machine.signal(True)
+        machine.safety()
+    machine.advance(181)
+    machine.safety()
+    assert machine.driver.pending_arm is None
+    assert [a.complete for a in machine.sim.acquisitions] == {
+        "panel": [True, True],
+        "signal": [True],
+        "quiet": [False],
+    }[source]
+    generation = machine.worker.state.generation
+    assert machine.driver.stopped_single(generation)
+    history = machine.observer.history
+    mark = len(history.sim_log)
+    machine.on_screen()
+    (result,) = history.results
+    counts = [
+        history.replies[e.detail["seq"]]
+        for e in history.sim_log[mark:]
+        if e.kind == "command" and e.detail["text"] == "ACQuire:NUMACq?"
+    ]
+    if source == "quiet":
+        assert counts == ["0"] * 4
+        assert result.warnings == (STOPPED_WARNING,)
+        assert machine.driver.stopped_single(generation)
+    else:
+        assert not machine.driver.stopped_single(generation)
+        # Putting Auto back drops the count from 1 to 0 between checks.
+        # A transfer cannot publish two different counts for one record.
+        assert counts == ["1", "0"]
+        assert result.refusal and "the acquisition count changed" in result.refusal
+        assert not result.has_data and not machine.captures
+        machine.safety()
+        machine.on_screen()
+        (result,) = machine.observer.history.results
+        assert result.warnings == (COUNT_ZERO_WARNING,)
+    machine.safety()
+
+
 def test_restart_keeps_the_screen_and_opens_a_new_connection(machine):
     machine.scope_capture(["CH4"], 0, "error")
     machine.safety()
