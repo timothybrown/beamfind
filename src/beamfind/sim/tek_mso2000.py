@@ -1190,11 +1190,14 @@ class SimMSO2000(SimDevice):
                 text, long_text, self.stall_after
             ):
                 self._stall_next = True
-            kill = self.kill_after is not None and self._starts(
+            if self.kill_after is not None and self._starts(
                 text, long_text, self.kill_after
-            )
-        if kill:
-            os.kill(os.getpid(), signal.SIGKILL)
+            ):
+                # Die holding the lock, so nothing more reaches the scope; on
+                # macOS kill can return before the process dies.
+                os.kill(os.getpid(), signal.SIGKILL)
+                while True:
+                    signal.pause()
 
     def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
         with self._mutex:

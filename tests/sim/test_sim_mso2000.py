@@ -23,6 +23,7 @@ import re
 import signal
 import struct
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -1995,18 +1996,33 @@ def test_stall_after_makes_the_next_message_sleep(monkeypatch):
 
 def test_kill_after_kills_the_process_after_the_message(monkeypatch):
     # Test-only: after handling a message starting with kill_after, the sim sends its
-    # own process SIGKILL; the message has taken effect by then.
+    # own process SIGKILL; the message has taken effect by then. If the kill
+    # returns before the process dies (macOS), the thread waits there, holding the
+    # sim's lock, so nothing more reaches the scope.
     kills = []
     scope = Scope(kill_after="SELect:CH1")
 
     def kill(pid: int, sig: int) -> None:
         kills.append((pid, sig, scope.sim.channels["CH1"].on))
 
+    def pause() -> None:
+        # Another thread must find the lock taken while SIGKILL is pending.
+        with ThreadPoolExecutor(max_workers=1) as other:
+            held = not other.submit(scope.sim._mutex.acquire, False).result()
+        kills.append(("pause", held))
+        raise ProcessDied
+
     monkeypatch.setattr(tek_mso2000.os, "kill", kill)
+    monkeypatch.setattr(tek_mso2000.signal, "pause", pause)
     scope.send("SELect:CH2 ON")
     assert kills == []
-    scope.send("SELect:CH1 ON")
-    assert kills == [(os.getpid(), signal.SIGKILL, True)]
+    with pytest.raises(ProcessDied):
+        scope.send("SELect:CH1 ON")
+    assert kills == [(os.getpid(), signal.SIGKILL, True), ("pause", True)]
+
+
+class ProcessDied(Exception):
+    """Stop the simulated scope where the process would die."""
 
 
 def test_the_hook_takes_model_and_firmware_from_the_environment(
