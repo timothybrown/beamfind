@@ -311,11 +311,9 @@ def _integer(reply: str | None) -> int | None:
     return int(value) if value.isascii() and value.isdecimal() else None
 
 
-def _watch_number(reply: str, *, counter: bool = False) -> int | None:
-    """Rule 6 reads NR1, including a plus sign and the counter's own header."""
-    text = reply.strip(" \t\r\n").upper()
-    if counter:
-        text = re.sub(r"^:?ACQ(?:UIRE)?:NUMACQ?[ \t]+", "", text)
+def _watch_number(reply: str) -> int | None:
+    """Only bare NR1 reaches the stop record (driver.py:1978–1989)."""
+    text = reply.strip(" \t\r\n")
     if not re.fullmatch(r"\+?[0-9]+", text) or float(text) in (9.9e37, 9.91e37):
         return None
     try:
@@ -958,7 +956,7 @@ class _Transcript:
                     and c.connection == stop.connection
                     and c.has("ACQUIRE:NUMACQ?")
                     and not c.lost
-                    and _watch_number(self.replies.get(c.seq, ""), counter=True) == 0
+                    and _watch_number(self.replies.get(c.seq, "")) == 0
                     and self._reply_precedes(c, stop)
                     for c in self._commands_for(arm.sequence)
                 )
@@ -991,6 +989,21 @@ class _Transcript:
             and self._reply_precedes(after, run)
         )
 
+    def _interrupted_count(self, stop: _Command, following: _Command) -> int:
+        """Count the constituents already finished when this STOP cut the
+        Single short. They can still appear in a settled reply, even after a
+        mode change (driver.py:579–591, 648–654, 1998–2022)."""
+        for _, connection, event in self.events[stop.index + 1 : following.index]:
+            if (
+                connection == stop.connection
+                and event.kind == "stop"
+                and event.detail["origin"] == "remote"
+            ):
+                record = self.records.get(event.detail["record"])
+                if record is not None and not record.complete:
+                    return self.average_counts.get(record.id, 0)
+        return 0
+
     def _watch_stop_stands(self, run: _Command, poll: _Command) -> bool:
         """Rule 6 requires a confirmed earlier stop still standing on this
         connection. A redundant STOP while stopped leaves the record alone.
@@ -1014,6 +1027,7 @@ class _Transcript:
                 commands, i, run
             ):
                 stop = command
+                interrupted = self._interrupted_count(stop, commands[i + 1])
                 continue
             owner = self.owners.get(command.seq)
             if owner in fresh:
@@ -1040,15 +1054,26 @@ class _Transcript:
             if stop is None:
                 continue
             if command.has("ACQUIRE:NUMACQ?"):
-                # As before, a positive count in an intervening call after
-                # arming bars the exception even with incomplete timing.
                 intervening = (
                     command.index > run.index and owner != self.owners[run.seq]
                 )
                 settled = command.wall >= stop.wall + _COUNT_SETTLE_S
-                if (settled or intervening) and (
-                    _watch_number(reply, counter=True) or 0
-                ) > 0:
+                if not (settled or intervening):
+                    continue
+                count = _watch_number(reply)
+                if count is None and command.seq not in self.observed.replies:
+                    # Without a wire reply, keep the audit-only veto on a
+                    # reported positive count. A header never proves a reset.
+                    reported = re.fullmatch(
+                        r":?ACQ(?:UIRE)?:NUMACQ?[ \t]+(\+?[0-9]+)",
+                        reply.strip(" \t\r\n").upper(),
+                    )
+                    if reported:
+                        count = _watch_number(reported[1]) or None
+                if count == 0:
+                    # Once a reset is visible even the old value would be new.
+                    interrupted = 0
+                elif count is not None and count != interrupted:
                     stop = None
             elif (
                 command.has("*ESR?") and 128 <= (_watch_number(reply) or 0) <= 255
@@ -1064,7 +1089,9 @@ class _Transcript:
             not command.lost
             and command.has("ACQUIRE:STATE?")
             and re.fullmatch(
-                r"(?::?ACQ(?:UIRE)?:STATE +)?0",
+                # watch.py:43–46,252–258 requires the header's literal
+                # space, then trims the same four characters as outside.
+                r"(?::?ACQ(?:UIRE)?:STATE [ \t\r\n]*)?0",
                 self.replies.get(command.seq, "").strip(" \t\r\n").upper(),
             )
             is not None

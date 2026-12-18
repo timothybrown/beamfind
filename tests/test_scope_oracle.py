@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import test_scope_property as scope_machine
 from scope.xfails import assert_no_findings, stopped_xfail
 from scope_oracle import (
     COUNT_ZERO_WARNING,
@@ -2703,3 +2704,99 @@ def test_rule_19_reports_missing_ch2_reply_after_ch1_fails_mode_verification(cat
         "Rule 19 at synthetic scope step: scope_capture returned triggered without supported TRIGGER:A:MODE? settings for CH1",
         f"Evidence at synthetic scope step: trigger-mode query {query} succeeded without a recorded reply for CH2",
     ]
+
+
+@pytest.fixture(params=[scope_machine.ScopeNoTrouble, scope_machine.ScopeWithHangs])
+def watch_machine(request, tmp_path, monkeypatch):
+    monkeypatch.setattr(scope_machine, "STATE_ROOT", tmp_path)
+    with scope_machine.started_machine(request.param) as machine:
+        yield machine
+
+
+def last_query(machine, query):
+    return next(
+        event.detail["seq"]
+        for event in reversed(machine.observer.history.sim_log)
+        if event.kind == "command" and event.detail["text"] == query
+    )
+
+
+def check_watch_pair(machine, query, actual, refused):
+    """Change just one reply in a copy of the real, count-bearing poll history."""
+    history = machine.observer.history
+    assert history.replies[query] == actual
+    assert machine.tap.received[-2:] == ["ACQuire:STATE?", "ACQuire:NUMACq?"]
+    poll = next(reversed(history.sequences))
+    assert history.sequences[poll].kind == "watch"
+    changed = replace(history, replies=history.replies | {query: refused})
+    assert machine.observer.oracle.check(changed) == [
+        f"Rule 6 at {history.step}: watch {poll!r} sent something other than the two state queries"
+    ]
+    machine.safety()
+
+
+@pytest.mark.parametrize("changed", ["2", "0"], ids=["complete", "zero_then_one"])
+def test_06_interrupted_average_keeps_its_count_until_reset(watch_machine, changed):
+    machine = watch_machine
+    draw = scope_machine.draw
+    draw(machine, "scope_configure", {"trigger": {"mode": "normal", "source": "CH4"}})
+    draw(
+        machine, "scope_configure", {"acquisition": {"mode": "average", "averages": 2}}
+    )
+    draw(machine, "panel", "press_single")
+    draw(machine, "panel", "press_force")
+    draw(machine, "advance", 4)
+    assert machine.sim.running
+    draw(machine, "scope_configure", {"run": False})
+    assert not machine.sim.record.complete
+    draw(machine, "advance", 4)
+    draw(machine, "scope_status")
+    count = last_query(machine, "ACQuire:NUMACq?")
+    draw(machine, "scope_configure", {"acquisition": {"mode": "sample"}})
+    draw(machine, "advance", 1)
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "signal", True)
+    draw(machine, "advance", 0.25)
+    machine.advance(1)
+    # Two reaches the target. A zero makes the next read of one new.
+    check_watch_pair(machine, count, "1", changed)
+
+
+@pytest.mark.parametrize(
+    "headed,bare", [(":ACQ:NUMAC +1", "+1"), ("ACQUIRE:NUMACQ 01", "01")]
+)
+def test_06_delivered_headed_count_against_a_bare_count(watch_machine, headed, bare):
+    machine = watch_machine
+    scope_machine.rearm_after_cancel(machine)
+    scope_machine.draw(machine, "signal", True)
+    for _ in range(4):
+        scope_machine.draw(machine, "advance", 0.25)
+    machine.tap.rewrite = lambda q: (
+        (lambda _: f"{headed}\n".encode()) if q == "ACQuire:NUMACq?" else None
+    )
+    scope_machine.draw(machine, "scope_status")
+    machine.tap.rewrite = None
+    count = last_query(machine, "ACQuire:NUMACq?")
+    machine.advance(1)
+    check_watch_pair(machine, count, headed, bare)
+
+
+@pytest.mark.parametrize("poll", ["first_stopped", "count"])
+def test_06_stopped_state_requires_a_space_before_the_tab(watch_machine, poll):
+    machine = watch_machine
+    scope_machine.rearm_after_cancel(machine)
+    scope_machine.draw(machine, "signal", True)
+
+    def headed(query):
+        if query == "ACQuire:STATE?":
+            return lambda _: b":ACQ:STATE \t0\n"
+
+    if poll == "first_stopped":
+        machine.tap.rewrite = headed
+    scope_machine.draw(machine, "advance", 0.25)
+    state = last_query(machine, "ACQuire:STATE?")
+    machine.tap.rewrite = headed if poll == "count" else None
+    machine.advance(1)
+    if poll == "count":
+        state = last_query(machine, "ACQuire:STATE?")
+    check_watch_pair(machine, state, ":ACQ:STATE \t0", ":ACQ:STATE\t0")
