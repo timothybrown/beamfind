@@ -1157,6 +1157,12 @@ class TekMSO2000Family(ScopeDriver):
     def acquisition_set(
         self, ctx: SequenceContext, change: AcquisitionChange
     ) -> AcquisitionSettings:
+        self.acquisition_write(ctx, change)
+        return self.acquisition_get(ctx)
+
+    def acquisition_write(
+        self, ctx: SequenceContext, change: AcquisitionChange
+    ) -> None:
         unit = self.unit.name
         if change.mode is not None and change.mode not in _SET_ACQ_MODE:
             raise ToolError(
@@ -1168,7 +1174,6 @@ class TekMSO2000Family(ScopeDriver):
             ctx.send("acquire.mode", {"mode": _SET_ACQ_MODE[change.mode]})
         if change.averages is not None:
             ctx.send("acquire.numavg", {"count": change.averages})
-        return self.acquisition_get(ctx)
 
     def run(self, ctx: SequenceContext) -> None:
         ctx.send("acquire.stopafter", {"mode": "RUNSTop"})

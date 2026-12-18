@@ -579,15 +579,15 @@ def unchanged(ctx: SequenceContext) -> str:
 #   just before the STOP, stopped after it). Establishes: a stop record on this
 #   connection, the Single's counts left (Sample: 0; Average of n: 0 to n-1)
 #   from each source: the SET? save just before the STOP (fields by name), the
-#   same call's acquisition read-back with no write between it and the STOP
-#   (configure), the capture's armed target, a Sample reset seen; their union
+#   targets configure reads before its acquisition writes and after STOP,
+#   the capture's armed target, a Sample reset seen; their union
 #   if several. Doesn't: any count with no source (the first settled read is
 #   then the reference); any read before COUNT_SETTLE_S after the STOP, nor the
 #   reply that crosses it. A stop not confirmed (unread or still running)
-#   records nothing. The read-back shows the call's own mode and NUMAVG writes,
-#   taken as the running Single's: right if those writes change nothing or
-#   start the run over, as the sim guesses; the bench hasn't settled a change
-#   during a run.
+#   records nothing. The bench hasn't settled whether changing mode or NUMAVG
+#   restarts a running Single. The old count can survive the writes, so
+#   neither target alone proves completion. A stale source in the union can
+#   only keep the watch longer.
 # - The lease-end clean-up's STOP of an arm's Single the watch didn't see done
 #   (or saw start again), nothing read (Design 5.4). Establishes: a stop record
 #   on this connection from the STOP's send, based on the Sample reset
@@ -1506,6 +1506,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Write only the fields ``change`` gives, then return the acquisition read
         back."""
 
+    def acquisition_write(
+        self, ctx: SequenceContext, change: AcquisitionChange
+    ) -> None:
+        """Send the settings. Families that can defer read-back until after
+        STOP implement the write separately."""
+        self.acquisition_set(ctx, change)
+
     @abstractmethod
     def run(self, ctx: SequenceContext) -> None:
         """Start acquiring continuously."""
@@ -1981,8 +1988,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """A stop record for a confirmed stop of a running Single, its counts
         left from each source (the evidence table above _Since): the STOP's
         own SET? save's target, ``target`` (a capture's armed one, or the
-        call's read-back) and ``count`` (a Sample reset seen, or the count a
-        restore kept, settled)."""
+        larger of configure's targets) and ``count`` (a Sample reset seen, or
+        the count a restore kept, settled)."""
         if (
             before.running is True
             and before.stop_after == "sequence"
@@ -2035,6 +2042,27 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             and self._lease_mode_until is not None
             and ctx.clock() < self._lease_mode_until
         )
+
+    def set_acquisition_and_stop(
+        self, ctx: SequenceContext, change: AcquisitionChange
+    ) -> tuple[AcquisitionSettings, bool | None]:
+        """Read the running target before changing it. Stop immediately after
+        the writes, then verify the settings left on the stopped scope."""
+        old = _per_record(self, self.acquisition_get(ctx))
+        self.acquisition_write(ctx, change)
+        before = self._send_stop(ctx)
+        running = self.running(ctx)
+        target = old
+        try:
+            read = self.acquisition_get(ctx)
+            new = _per_record(self, read)
+            # Both ranges start at zero, so the larger includes the other.
+            if new is not None and (old is None or new > old):
+                target = new
+        finally:
+            # Even a lost read-back must leave the confirmed stop on record.
+            self._record_stop(ctx, before, running, target=target)
+        return read, running
 
     def stop_and_check(
         self,

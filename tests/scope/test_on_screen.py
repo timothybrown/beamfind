@@ -1176,3 +1176,27 @@ async def test_restore_that_finds_the_scope_running_refuses_every_channel(
         assert {"CH1", "CH4"} <= set(r.sim.record.channels)
         warnings = [] if running == "single" else [ZERO]
         assert (await screen(r, "CH4", "CH1"))["warnings"] == warnings
+
+
+@pytest.mark.parametrize("change", [{"averages": 2}, {"mode": "sample"}, {}])
+async def test_configure_stop_keeps_the_target_before_its_acquisition_changes(
+    bench, change
+):
+    async with bench() as r:
+        await tool(
+            r,
+            "scope_configure",
+            acquisition={"mode": "average", "averages": 4},
+            timebase={"seconds_per_div": 1},
+            trigger={"mode": "normal", "source": "line"},
+        )
+        r.sim.press_single()
+        r.clock.sleep(24)
+        assert r.sim.running and r.sim.numacq == 2
+        await tool(r, "scope_configure", acquisition=change, run=False)
+        r.clock.sleep(3)
+        record = r.sim.record
+        assert not r.sim.running and not record.complete and r.sim.numacq == 2
+        data = await screen(r, "CH4")
+        assert r.sim.record is record
+        assert stop_warning(r) in data["warnings"]

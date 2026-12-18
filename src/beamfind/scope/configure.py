@@ -385,24 +385,24 @@ def apply_changes(
             trigger, driver.trigger_set(ctx, TriggerChange(**trigger))
         )
 
-    read_back = None
     if acquisition := args.acquisition.model_dump(exclude_none=True):
-        read_back = driver.acquisition_set(ctx, AcquisitionChange(**acquisition))
+        change = AcquisitionChange(**acquisition)
+        if args.run is False:
+            read_back, running = driver.set_acquisition_and_stop(ctx, change)
+            result.run = _setting(False, running)
+        else:
+            read_back = driver.acquisition_set(ctx, change)
         driver.observe_lease_acquisition(ctx, read_back)
         result.acquisition = _settings(acquisition, read_back)
+    elif args.run is False:
+        _, running = driver.stop_and_check(ctx)
+        result.run = _setting(False, running)
 
-    if args.run is not None:
-        if args.run:
-            driver.run(ctx)
-            after = driver.stop_after(ctx)
-            result.stop_after = _setting("runstop", after)
-            if after != "runstop":
-                result.notes.append("The scope didn't confirm continuous mode.")
-            running = driver.running(ctx)
-        else:
-            # The read-back is the last thing before the STOP, with no write
-            # between: the running Single's acquisitions per record.
-            target = _per_record(driver, read_back)
-            _, running = driver.stop_and_check(ctx, target=target)
-        result.run = _setting(args.run, running)
+    if args.run:
+        driver.run(ctx)
+        after = driver.stop_after(ctx)
+        result.stop_after = _setting("runstop", after)
+        if after != "runstop":
+            result.notes.append("The scope didn't confirm continuous mode.")
+        result.run = _setting(True, driver.running(ctx))
     return result
