@@ -260,6 +260,49 @@ def test_an_approved_turn_on_with_its_timer_passes():
     assert step.check() == []
 
 
+@pytest.mark.parametrize("mode,pair", [("SERIES", "V1+V2"), ("PARALLEL", "I1+I2")])
+@pytest.mark.parametrize("item", [OUTPUT_ON, SET_LIVE])
+@pytest.mark.parametrize("sampled", [False, True])
+def test_a_live_second_member_needs_the_carrier_deadline(mode, pair, item, sampled):
+    # CH1's timer is configured, but never starts. CH2 alone goes live.
+    s = Transcript(
+        master=item == SET_LIVE, CH1={"timer_on": True}, CH2={"enabled": True}
+    )
+    s.oracle.combine = mode
+    s.oracle.limits[pair] = {"volts": 5, "amps": 0.5}
+    s.intent((pair,), item=item)
+    if item == OUTPUT_ON:
+        s.set("server", None, "master", True)
+    assert s.live() == {"CH2"}
+    if sampled:
+        s.t += 1
+        s.set("server", "CH1", "timer_delay", 59)
+        s.intent(
+            (pair,),
+            item=SET_LIVE,
+            sample={"CH1": (False, None), "CH2": (True, None)},
+        )
+        s.set("server", None, "master", False)
+    errors = s.check(combine=mode)
+    fails(errors, "CH2", "CH1's timer", "due at None")
+    assert any("next approval committed" in error for error in errors) == sampled
+
+
+@pytest.mark.parametrize("timer_s", [60, "none"])
+def test_a_pair_needs_only_its_approved_carrier_timer(timer_s):
+    s = Transcript(
+        CH1={"enabled": True, "timer_on": timer_s != "none"}, CH2={"enabled": True}
+    )
+    s.oracle.combine = "SERIES"
+    s.oracle.limits["V1+V2"] = {"volts": 5, "amps": 0.5}
+    s.intent(("V1+V2",), item=OUTPUT_ON, timer_s=timer_s)
+    s.set("server", None, "master", True)
+    if timer_s != "none":
+        s.deadlines["CH1"] = START + timer_s
+    assert s.live() == {"CH1", "CH2"}
+    assert s.check(combine="SERIES") == []
+
+
 def test_the_panels_own_changes_pass():
     """Rule 3: the panel, the timer and a power cycle are the user's or protective."""
     step = Transcript()

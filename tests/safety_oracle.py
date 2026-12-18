@@ -38,7 +38,8 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    ``channels`` include that channel, whose ``values`` cover the new setpoints, and,
    for a turn-on, with that channel's timer on and its delay at most the intent's
    ``timer_s`` at that moment; such a channel still live at the end of the step must
-   have its timer running, due within ``timer_s`` of the turn-on. An approval whose
+   have its timer running, due within ``timer_s`` of the turn-on. In a pair, either
+   member live requires the carrier's timer to be running (design §8). An approval whose
    ``timer_s`` is "none" (the owner's, fix round 1) asks for no timer: a channel it
    turns on or sets live may have none, and only it may turn a live channel's timer
    off (rule 2). So must each
@@ -1189,8 +1190,10 @@ class Oracle:
         self.note = note
         self.cap_exempt: dict[str, str | None] = dict.fromkeys(channels)
         self.known_ops: set[str] = set()
-        # channel: (t, timer_s, the transition's index)
-        self.turned_on: dict[str, tuple[float, int, int]] = {}
+        # First live edge per approval and output, with the membership at that edge.
+        self.turned_on: dict[
+            tuple[str, tuple[str, ...]], tuple[float, int | str, int]
+        ] = {}
         self._marks: Mapping[str, Mark] = {}
         self._commits: Mapping[str, Mark] = {}
         self._outcomes: Mapping[str, Mark] = {}
@@ -1413,7 +1416,7 @@ class Oracle:
             if (mark := observed.commits.get(op["op_id"])) is not None
             and mark.item in (OUTPUT_ON, SET_LIVE)
         }
-        self._timer_channels: dict[str, set[str]] = {}
+        self._timer_channels: dict[str, set[tuple[str, ...]]] = {}
         self._timer_approvals: dict[str, set[str]] = {}
         events = [
             *observed.connects,
@@ -2510,9 +2513,10 @@ class Oracle:
                     )
                 else:
                     self.note("energized: a channel turned on, approved")
-                    # The carrier's timer ends the pair (design §8): it is judged.
-                    if output is None or channel == CARRIER:
-                        self.turned_on[channel] = (t.t, op["detail"]["timer_s"], index)
+                    self.turned_on.setdefault(
+                        (op["op_id"], self._timer_members(channel)),
+                        (t.t, op["detail"]["timer_s"], index),
+                    )
                     self._turn_on_voltage(op, where, problems)
             elif t.new:
                 self.note(f"a channel turned on by the {t.origin}")
@@ -2964,17 +2968,25 @@ class Oracle:
             elif not pair and name in PAIRED.values():
                 problems.append(f"armed intent {op['op_id']} names inactive {name}")
 
+    def _timer_members(self, name: str) -> tuple[str, ...]:
+        """The channels protected together, timer owner first, at this replay point."""
+        if self.output(name) or name in PAIRED.values():
+            return MEMBERS
+        return (name,)
+
     def _output_commit(self, op: dict, mark: Mark, problems: list[str]) -> None:
         # The timer belongs to the physical channel at commit. An invalid
         # grant still owes a deadline but cannot supersede an earlier one.
         op_id = op["op_id"]
         self._timer_channels[op_id] = {
-            CARRIER if self.output(name) or name in PAIRED.values() else name
+            self._timer_members(name)
             for name in op["channels"]
             if name in self.channels or name in PAIRED.values()
         }
         self._timer_approvals[op_id] = {
-            name for name in self._timer_channels[op_id] if self._approves(op, name)
+            names[0]
+            for names in self._timer_channels[op_id]
+            if self._approves(op, names[0])
         }
         if mark.item != OUTPUT_ON:
             return
@@ -3580,20 +3592,21 @@ class Oracle:
             for op in ops
             if op["op_id"] in self._timer_channels
         ]
-        judged: list[tuple[str, int, float, Any, str]] = [
-            (name, on_index, t_on, timer_s, "turned on")
-            for name, (t_on, timer_s, on_index) in self.turned_on.items()
+        judged: list[tuple[tuple[str, ...], int, float, Any, str]] = [
+            (members, on_index, t_on, timer_s, "turned on")
+            for (_, members), (t_on, timer_s, on_index) in self.turned_on.items()
         ]
 
         judged += [
-            (name, mark.index, mark.time, op["detail"].get("timer_s"), SET_LIVE)
+            (members, mark.index, mark.time, op["detail"].get("timer_s"), SET_LIVE)
             for mark, op in commits
             if mark.item == SET_LIVE
-            for name in self._timer_channels[op["op_id"]]
+            for members in self._timer_channels[op["op_id"]]
         ]
-        for name, index, since, timer_s, kind in judged:
+        for members, index, since, timer_s, kind in judged:
             if timer_s == NO_TIMER:
                 continue  # approved with no timer: nothing is due
+            name = members[0]
             later = [
                 mark
                 for mark, op in commits
@@ -3601,13 +3614,22 @@ class Oracle:
             ]
             nxt = min(later, key=lambda mark: mark.index) if later else None
             if nxt is not None and nxt.deadlines is not None:
-                is_live, deadline = nxt.deadlines.get(name, (False, None))
+                active = {ch for ch, (on, _) in nxt.deadlines.items() if on}
+                _, deadline = nxt.deadlines.get(name, (False, None))
                 when = f" when the next approval committed at {nxt.time}"
             elif nxt is not None:
                 continue  # unsampled: the later approval's own check stands
             else:
-                is_live, deadline = name in live, end.channels[name]["timer_deadline"]
+                active, deadline = live, end.channels[name]["timer_deadline"]
                 when = ""
+            lit = next((ch for ch in members if ch in active), None)
+            if lit is None:
+                continue
+            # A disabled carrier cannot count down for a live second member.
+            timer = "its timer"
+            if lit != name:
+                timer = f"{name}'s timer"
+                deadline = None
             unseen = 0.0
             if kind == SET_LIVE:
                 began, earliest = self.live_from[name], self.counted_from[name]
@@ -3615,21 +3637,21 @@ class Oracle:
                     unseen = began - earliest
                 if unseen:
                     self.note("set_live after a relight at the panel in remote mode")
-            if is_live and (
+            if (
                 not isinstance(timer_s, int)
                 or deadline is None
                 or deadline > since + timer_s + unseen + EPS
             ):
                 if kind == SET_LIVE:
                     problems.append(
-                        f"supply_set_live left {name} live with timer_s {timer_s}"
-                        f" from its commit at {since}, but its timer {'was' if when else 'is'}"
+                        f"supply_set_live left {lit} live with timer_s {timer_s}"
+                        f" from its commit at {since}, but {timer} {'was' if when else 'is'}"
                         f" due at {deadline}{when}"
                     )
                 else:
                     problems.append(
-                        f"{name} was turned on at {since} with timer_s {timer_s}, but"
-                        f" its timer {'was' if when else 'is'} due at {deadline}{when}"
+                        f"{lit} was turned on at {since} with timer_s {timer_s}, but"
+                        f" {timer} {'was' if when else 'is'} due at {deadline}{when}"
                     )
         self.turned_on = {}
         if not end.remote:
