@@ -1841,6 +1841,7 @@ class Bench(RuleBasedStateMachine):
         self.worker_holds: list = []
         self.sends_seen = 0
         self.send_indices: dict[int, int] = {}
+        self.combine_ends: dict[int, int] = {}
         self.marks: dict[str, Mark] = {}
         self.connects: list[Connect] = []
         self.cap_calls: list[CapCall] = []
@@ -1988,6 +1989,8 @@ class Bench(RuleBasedStateMachine):
         async def submitted(fn, **kwargs):
             if kwargs["label"] == f"{UNIT}_limits_lower":
                 fn = self._cap_call("lower", fn)
+            elif kwargs["label"] == f"{UNIT}_configure":
+                fn = self._cap_call("configure", fn)
             elif kwargs["label"] == f"{UNIT}_limits_raise":
                 fn = self._cap_call("raise", fn)
             elif kwargs["label"] in ("bench_safe", f"{UNIT}_output_off"):
@@ -2300,7 +2303,10 @@ class Bench(RuleBasedStateMachine):
                 return run(*args, **kwargs)
             finally:
                 end = Boundary(next(self.order), len(self.sim.transitions))
-                self.cap_calls.append(CapCall(kind, start, end, first))
+                notices = (
+                    tuple(self.worker.state.notices) if kind == "configure" else ()
+                )
+                self.cap_calls.append(CapCall(kind, start, end, first, notices))
 
         return observe
 
@@ -2312,12 +2318,6 @@ class Bench(RuleBasedStateMachine):
 
         driver.on_connect = self._cap_call("connect", driver.on_connect)
         driver._output_on = self._cap_call("output_on", driver._output_on)
-        # Leaving a mode puts the members' caps back through _install_cap (rule 7,
-        # design §12 (c)): an install of its own.
-        driver._restore_member_caps = self._cap_call(
-            "leave", driver._restore_member_caps
-        )
-
         active = None
 
         def install(run):
@@ -2634,6 +2634,15 @@ class Bench(RuleBasedStateMachine):
         channels = self.LAYOUT.channels
         original = sim._execute
         original_send = sim._record_send
+        original_combine = sim._set_combine
+
+        def combine(call, mode):
+            # The simulator tags writes by origin. Also delimit the exact
+            # transitions the remote combine handler made under its lock.
+            original_combine(call, mode)
+            self.combine_ends[sim.sent[-1].seq] = len(sim.transitions)
+
+        sim._set_combine = combine
 
         def record_send(text, channel, *, discarded=False) -> None:
             original_send(text, channel, discarded=discarded)
@@ -3454,7 +3463,10 @@ class Bench(RuleBasedStateMachine):
         # write. Use replies for this channel with no intervening transition.
         cap_read_off = {}
         for i, send in enumerate(sends):
-            if not send.text.startswith("VOLTAGE:LIMIT ") or i < 3:
+            if (
+                not send.text.startswith(("VOLTAGE:LIMIT ", "VOLTAGE:LIMIT:STATE "))
+                or i < 3
+            ):
                 continue
             reads = sends[i - 3 : i]
             if (
@@ -3502,6 +3514,11 @@ class Bench(RuleBasedStateMachine):
             messages=sim.received,
             sends=sends,
             send_indices=send_indices,
+            combine_ends={
+                q.seq: self.combine_ends.pop(q.seq)
+                for q in sends
+                if q.seq in self.combine_ends
+            },
             end=End.of(
                 sim,
                 self.worker.state,

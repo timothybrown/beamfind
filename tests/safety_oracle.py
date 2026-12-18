@@ -532,6 +532,7 @@ class CapCall:
     end: Boundary
     # Transition count on entry. Older synthetic calls omit the count.
     start_index: int | None = None
+    notices: tuple[str, ...] = ()  # standing notices when configure returned
 
     def contains(self, seq: int) -> bool:
         return self.start < seq < self.end.seq
@@ -970,6 +971,8 @@ class Observed:
     sends: Sequence[Sent] = ()  # the sim's commands recorded in this step
     # The transition count at each send, by its seq, before the command takes effect.
     send_indices: Mapping[int, int] = field(default_factory=dict)
+    # Exclusive transition count when the sim finished each remote combine.
+    combine_ends: Mapping[int, int] = field(default_factory=dict)
     # When each commit passed its second check (the worker's commit returned), by
     # op ID: an intent refused there sent nothing.
     commits: Mapping[str, Mark] = field(default_factory=dict)
@@ -1196,14 +1199,8 @@ class Oracle:
         self._restart_step: Step | None = None
         self._last_send: tuple[int | None, Sent] | None = None
         self._clamp: tuple[int, str, float] | None = None
-        # Design §12 (c). Rule 6: whether the master was read off (OUTPUT? read 0)
-        # in this step on this connection and has stayed off since; rule 7: whether
-        # the last send was a server combine command, whose effects on the members'
-        # caps are excused, and the managed members whose caps a server exit from a
-        # mode in this step must leave installed by its end, or reported.
-        self._master_read_off = False
-        self._by_combine = False
-        self._left_mode: set[str] = set()
+        # Rule 7. An exit's debt survives calls and unrelated cap exceptions.
+        self.leave_due: set[str] = set()
 
     def output(self, channel: str | None) -> str | None:
         """The combined output ``channel`` is a member of in the mode in force, or
@@ -1355,14 +1352,29 @@ class Oracle:
                 return observed.send_indices.get(event.seq, self.seen), event.seq
             return self.seen if event.index is None else event.index, event.seq
 
+        # The intent still checks preparation. Only a commit that passed
+        # the second check can break a leaving channel's prohibition.
+        on_commits = {
+            commit.seq: op
+            for op in ops
+            if (commit := observed.commits.get(op["op_id"])) is not None
+            and commit.item == OUTPUT_ON
+        }
+        intents = {mark.seq for mark in committed_on}
         events = [*observed.connects, *committed_on, *renames, *observed.sends]
+        events.extend(
+            observed.commits[op["op_id"]]
+            for seq, op in on_commits.items()
+            if seq not in intents
+        )
         endings = {c.end: c for c in observed.cap_calls}
         events.extend(endings)
         events.extend(e for e in (startup, failure) if e is not None)
         events.sort(key=lambda e: (e.seq, e is failure), reverse=True)
         self._last_send = self._clamp = None
-        self._master_read_off = self._by_combine = False
-        self._left_mode = set()
+        self._master_read_off = False
+        self._combine_end = -1
+        self._exit: int | None = None
         self._cap_read_off = observed.cap_read_off
         self._read_values: dict[str, int] = {}
         # Rule 14: each new USB connection, by the transition count when it began.
@@ -1383,6 +1395,18 @@ class Oracle:
                     not isinstance(event, Sent) or event.seq in observed.send_indices
                 ):
                     problems.append(f"event out of transition order: {event}")
+                if isinstance(event, Mark) and event.seq in on_commits:
+                    op = on_commits[event.seq]
+                    for name in self.leave_due:
+                        if self._managed(name) and (
+                            name in op["channels"]
+                            or self.output(name) in op["channels"]
+                        ):
+                            problems.append(
+                                f"output_on committed on {name} before its cap was verified after leaving a mode"
+                            )
+                    if event.seq not in intents:
+                        continue
                 if isinstance(event, (Connect, Mark, Boundary)):
                     # A send at a call's last transition count may be a
                     # refused attempt. It cannot own an edge after return.
@@ -1610,14 +1634,15 @@ class Oracle:
             problems.append(
                 f"{where}: a setting sent while the service's limits lag the bench file's"
             )
-        self._by_combine = False
+        self._combine_end = -1
         if sent.discarded:
             return  # lost to power, with no selected channel
         if header.upper() == "OUTPUT?":
             self._master_read_off = self.shadow.master is False
         if (target := _combine_target(sent.text)) is not None and sent.remote:
-            self._combined(target, where, problems)
-        if name in self.deferred:
+            self._combine_end = observed.combine_ends.get(sent.seq, -1)
+            self._combined(target, sent.seq, where, problems)
+        if name in self.deferred or name in self.leave_due:
             reply = observed.cap_replies.get(sent.seq, "").strip()
             if header == "VOLTAGE:LIMIT?":
                 self._read_values.pop(name, None)
@@ -1634,10 +1659,20 @@ class Oracle:
                 and self._same_connection(self._read_values[name], sent.seq, observed)
                 and self.installed(name)
             ):
-                del self.deferred[name]
-                self._raise_retry.pop(name, None)
-                self.lower_found.pop(name, None)
-                self.cap_exempt[name] = None
+                if name in self.deferred:
+                    del self.deferred[name]
+                    self._raise_retry.pop(name, None)
+                    self.lower_found.pop(name, None)
+                    self.cap_exempt[name] = None
+                if name in self.leave_due and any(
+                    i.name == name
+                    and not i.failed
+                    and not i.interrupted
+                    and i.start < self._read_values[name] < sent.seq < i.end
+                    for i in observed.installs
+                ):
+                    self.leave_due.remove(name)
+                    self.cap_exempt[name] = None
         if cap:
             if name not in self.channels:
                 problems.append(f"{where}: cap write without a known channel")
@@ -1652,7 +1687,13 @@ class Oracle:
                 and self._permitted_cap is None
             ):
                 problems.append(f"{where}: cap off outside an approved raise")
-            if name in self.lower_found:
+            call = self._owner(observed, sent.seq)
+            if (
+                name in self.lower_found
+                or name in self.leave_due
+                or self.output(name)
+                or (call is not None and call.kind in ("configure", "leave"))
+            ):
                 self._waiting_send(name, sent, observed, problems)
         settings = {}
         try:
@@ -1695,13 +1736,13 @@ class Oracle:
                 problems.append(f"{where}: no transition count in this step")
             self._above_cap(name, settings["volts"], where, problems)
 
-    def _combined(self, target: str, where: str, problems: list[str]) -> None:
+    def _combined(self, target: str, seq: int, where: str, problems: list[str]) -> None:
         """Design §12 (c), a server combine command. Rule 6: only into a mode the
         layout declares, or NONE, sent with the master read off and every output
         off in the same framing. Rule 7: the members' caps it changes are excused
-        (``_by_combine``), and so is a managed member's cap while the mode it
-        entered lasts; on leaving one, each managed member's cap must be installed
-        by the end of the step, or reported (``_end_of_step``)."""
+        within the simulator handler. Members are exempt while paired.
+        On exit each managed member needs verification or a standing
+        notice by the end of this call."""
         if target not in (*PAIRED, "NONE"):
             problems.append(
                 f"{where}: a server combine into {target}, which the layout doesn't"
@@ -1711,7 +1752,6 @@ class Oracle:
             problems.append(f"{where}: a server combine without the master read off")
         if live := [n for n in self.channels if self.shadow.live(n)]:
             problems.append(f"{where}: a server combine with {live} live")
-        self._by_combine = True
         if self.combine == target:
             return
         managed = {
@@ -1719,12 +1759,15 @@ class Oracle:
             for name in MEMBERS
             if self._managed(name) and not _a_lower_excuse(self.cap_exempt[name])
         }
-        if self.combine in PAIRED and target not in PAIRED:
-            self._left_mode |= managed
+        # The server can also leave TRACK set at the panel. The OFF
+        # command disables member caps there just as it does for a pair.
+        if self.combine in (*PAIRED, "TRACK") and target == "NONE":
+            self._exit = seq if self._combine_end >= 0 else None
+            self.leave_due.update(n for n in MEMBERS if self._managed(n))
+            self._read_values.clear()
             for name in managed:
                 self.cap_exempt[name] = f"leaving {self.combine}: a server combine"
         elif target in PAIRED:
-            self._left_mode -= managed
             for name in managed:
                 self.cap_exempt[name] = f"combined: {target}, entered by the server"
         self.combine = target
@@ -1742,6 +1785,7 @@ class Oracle:
             for name, why in self.cap_exempt.items():
                 if (
                     name not in self.deferred
+                    and name not in self.leave_due
                     and name not in self.lower_found
                     and not (why and why.startswith("connect"))
                 ):
@@ -1934,7 +1978,14 @@ class Oracle:
             or (
                 call.kind not in ("lower", "connect", "output_on")
                 # Leaving a mode, a member's put-back (rule 7, design §12 (c)).
-                and not (call.kind == "leave" and name in MEMBERS)
+                and not (
+                    call.kind == "configure"
+                    and name in self.leave_due
+                    and self._exit is not None
+                    and call.start < self._exit < install.start
+                    and self.combine == "NONE"
+                    and install.target == self.bound(name, "volts")
+                )
                 and not (
                     call.kind == "raise"
                     and name in self._cap_follows
@@ -1962,6 +2013,21 @@ class Oracle:
         ):
             problems.append(f"{where}: changed {name}'s waiting cap outside an install")
             return
+        if name in self.leave_due:
+            if observed.cap_read_off.get(sent.seq) != name:
+                problems.append(f"{where}: no fresh off reading for {name}'s cap")
+            if sent.text.startswith("VOLTAGE:LIMIT "):
+                # The previous reading cannot verify this write, even
+                # when it repeats the disabled value before enabling it.
+                self._read_values.pop(name, None)
+            elif not (
+                install.start < self._read_values.get(name, -1) < sent.seq
+                and self._same_connection(self._read_values[name], sent.seq, observed)
+                and self.shadow.channels[name]["vlimit"] <= self.bound(name, "volts")
+            ):
+                problems.append(
+                    f"{where}: enabled {name}'s cap without verifying its value"
+                )
         # Keep the enclosing submission responsible for order. Each nested
         # call must also answer for the work it returns from, before an
         # outer retry can complete or overwrite that installation.
@@ -2124,6 +2190,9 @@ class Oracle:
             or observed.end.health in UNHEALTHY
             or observed.end.combine != "NONE"
         )
+        if call is not None and self._exit is not None and call.contains(self._exit):
+            self._leave_notices(call.notices, problems)
+            self._exit = None
         yielded = set()
         for name, (op_id, live, since, interrupted) in list(self._lower_new.items()):
             if call is not None and not call.contains(since):
@@ -2364,7 +2433,7 @@ class Oracle:
         # command (§12 (c)): the commands rule 6 judges. Any other cap change is
         # judged as before.
         if (
-            self._by_combine
+            index < self._combine_end
             and channel in MEMBERS
             and t.field in ("vlimit", "vlimit_on")
             and self._last_send is not None
@@ -2376,7 +2445,12 @@ class Oracle:
         # 7. While a lower's excuse stands, the cap it found is never raised, and
         # none is turned on above the bench file's limit. But by the install: it
         # writes an off cap's value, up to the limit, before turning it on.
-        if channel in self.lower_found and t.field in ("vlimit", "vlimit_on"):
+        if (
+            channel in self.lower_found
+            or channel in self.leave_due
+            or self.output(channel)
+            or self._exit is not None
+        ) and t.field in ("vlimit", "vlimit_on"):
             if shadow.live(channel):
                 problems.append(f"{where}: changed the waiting cap on live {channel}")
             if self._last_send is None or not self._matches_cap_send(index, channel, t):
@@ -2710,10 +2784,11 @@ class Oracle:
         managed cap (``_prepare_cap``, read back), so no exception stands from
         here; a later panel change makes one again. A lower's excuse stands: the
         commit clears it only if that call installed the cap, and an install clears
-        it as it happens (rule 7)."""
+        it as it happens (rule 7). A missing put-back is checked separately
+        at the actual commit for the channel concerned."""
         self.note("output_on committed: the cap exceptions cleared")
         self.cap_exempt = {
-            name: why if _a_lower_excuse(why) else None
+            name: why if _a_lower_excuse(why) or name in self.leave_due else None
             for name, why in self.cap_exempt.items()
         }
 
@@ -3203,6 +3278,20 @@ class Oracle:
             else:
                 self.cap_exempt[name] = None
 
+    def _leave_notices(self, notices: Sequence[str], problems: list[str]) -> None:
+        """An unverified put-back needs a standing notice at return and
+        on every step until a later install reads back successfully."""
+        for name in sorted(self.leave_due):
+            if not self._managed(name):
+                continue
+            if not self._says_uninstalled(name, notices):
+                problems.append(
+                    f"leaving a mode left {name}'s managed cap unconfirmed"
+                    f" and no standing notice says so: {notices}"
+                )
+            elif not _a_lower_excuse(self.cap_exempt[name]):
+                self.cap_exempt[name] = "left a mode: a standing notice"
+
     def _end_of_step(
         self,
         observed: Observed,
@@ -3244,24 +3333,7 @@ class Oracle:
             if name in self.lower_found:
                 source = why if _a_lower_excuse(why) else "the lower"
                 self._lower_left(observed, name, source, problems)
-        # 7. On leaving a mode the server entered or found (§12 (c)), each managed
-        # member's cap reads as its file asks by the end of the same call, or a
-        # standing notice says it isn't; then it stays excused only until an
-        # output-on commit (``_committed_on``) or an install.
-        for name in sorted(self._left_mode):
-            if not self._managed(name) or self.installed(name):
-                continue
-            if self._says_uninstalled(name, notices):
-                self.cap_exempt[name] = "left a mode: a standing notice"
-                self.note("leaving a mode left a cap uninstalled, reported")
-            else:
-                state = actual.channels[name]
-                problems.append(
-                    f"leaving a mode left {name}'s managed cap uninstalled"
-                    f" ({state['vlimit']} V, on={state['vlimit_on']}), and no"
-                    f" standing notice says so: {notices}"
-                )
-        self._left_mode = set()
+        self._leave_notices(notices, problems)
         # 16. The bench file, and memory, hold the limits in force.
         self._limits_held(observed, problems)
         # Rule 5 checks the actual surviving and newly issued grants before

@@ -3053,3 +3053,127 @@ def test_a_driver_copy_keeps_its_records_evidence(b, monkeypatch):
     assert seen == [("off", True), ("off", True)], seen
     errors = p._verdict(b)
     assert not errors, errors
+
+
+# Rule 7 on a server exit. Only CH1 asks for a member cap.
+def _leave_without_ch1():
+    s = t.Transcript(CH1={"vlimit_on": False})
+    s.oracle.combine = "PARALLEL"
+    s.oracle.limits["CH2"] = {"volts": 6, "amps": 0.1}
+    sends = [
+        t.Sent(next(s.order), text, "CH1", True)
+        for text in ("OUTPUT?", "INSTRUMENT:COMBINE:OFF")
+    ]
+    return s, {
+        "sends": sends,
+        "send_indices": {q.seq: 0 for q in sends},
+        "combine_ends": {sends[-1].seq: 0},
+    }
+
+
+@pytest.mark.parametrize("when", ["leave", "later", "commit", "refused", "other"])
+def test_leaving_requires_a_continuing_notice_until_install(when):
+    s, leave = _leave_without_ch1()
+    notices = [t.standing(target="12")]
+    if when == "leave":
+        t.fails(t.check_limits(s, **leave), "standing notice")
+        return
+    assert not t.check_limits(s, end={"notices": notices}, **leave)
+    assert not s.check(notices=notices)
+    if when == "later":
+        t.fails(s.check(), "standing notice")
+        return
+    s.intent(
+        ("CH2" if when == "other" else "CH1",),
+        item=o.OUTPUT_ON,
+        committed=when != "refused",
+    )
+    errors = s.check(notices=notices)
+    if when == "commit":
+        t.fails(errors, "committed", "CH1")
+    else:
+        assert not errors
+
+
+@pytest.mark.parametrize(
+    "gap", ["value off", "enable off", "value", "state", "install", "target"]
+)
+def test_leaving_requires_the_off_checks_install_and_readback(b, gap):
+    b.configure_combine("series")
+    b._end_step()
+    b.configure_combine("off")
+    assert b.sim.combine == "NONE"
+    x = b._observed()
+    install = next(i for i in x.installs if i.name == "CH1")
+    assert install.target == 12
+    sends = {s.text: s.seq for s in x.sends if install.start < s.seq < install.end}
+    if gap == "install":
+        x.installs.remove(install)
+    elif gap == "target":
+        install.target = 13
+    elif gap.endswith(" off"):
+        text = "VOLTAGE:LIMIT 12" if gap == "value off" else "VOLTAGE:LIMIT:STATE ON"
+        x.cap_read_off.pop(sends[text], None)
+    else:
+        text = "VOLTAGE:LIMIT?" if gap == "value" else "VOLTAGE:LIMIT:STATE?"
+        del x.cap_replies[sends[text]]
+    t.fails(b.oracle.check(x), "CH1")
+
+
+def test_a_leave_label_without_an_exit_cannot_authorize_an_install():
+    s = t.Transcript()
+    s.oracle.lower_found["CH1"] = (12, True)
+    start = next(s.order)
+    install = o.Install("CH1", next(s.order), target=12)
+    send = t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", True)
+    s.set("server", "CH1", "vlimit", 5)
+    install.end = next(s.order)
+    call = o.CapCall("leave", start, o.Boundary(next(s.order), 1))
+    t.fails(
+        t.check_limits(
+            s,
+            sends=[send],
+            send_indices={send.seq: 0},
+            cap_calls=[call],
+            installs=[install],
+            cap_read_off={send.seq: "CH1"},
+        ),
+        "outside an install",
+    )
+
+
+def test_only_the_combine_commands_own_cap_changes_are_excused(b, monkeypatch):
+    combine = b.sim._set_combine
+
+    def extra(call, mode):
+        combine(call, mode)
+        # A separate change, before the next send, even within CH2's limit.
+        b.sim._set("CH2", "vlimit", 4)
+
+    monkeypatch.setattr(b.sim, "_set_combine", extra)
+    b.configure_combine("series")
+    assert b.sim.channels["CH2"].vlimit == 4
+    t.fails(p._verdict(b), "CH2", "cap")
+
+
+def test_leaving_panel_track_also_verifies_the_member_caps(b):
+    b.panel_combine("TRACK")
+    b._end_step()
+    b.configure_combine("off")
+    assert b.sim.combine == "NONE"
+    assert p._verdict(b) == []
+    assert all(b.oracle.installed(name) for name in ("CH1", "CH2"))
+
+
+def test_a_later_verified_install_ends_the_leave_obligation(b, monkeypatch):
+    b.configure_combine("parallel")
+    b._end_step()
+    driver = b.app.drivers[p.UNIT]
+    monkeypatch.setattr(driver, "_restore_member_caps", lambda ctx, snap: [])
+    b.configure_combine("off")
+    b._end_step()
+    assert b.oracle.leave_due == {"CH1", "CH2"}
+    b.restart()
+    b._end_step()
+    assert not b.oracle.leave_due
+    assert all(b.oracle.installed(name) for name in ("CH1", "CH2"))
