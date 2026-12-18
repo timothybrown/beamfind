@@ -488,3 +488,36 @@ def test_position_header_must_match_the_query(config, device, capsys, bad, heade
     recorded = json.loads(Path("refused.json").read_text())["queries"]
     for entry in recorded[1:-1]:
         assert entry["reply"] == unusual[entry["query"]]
+
+
+@pytest.mark.parametrize(
+    "bad,compound",
+    [
+        ("*IDN?", f"TEKTRONIX,MSO2024B,{SERIAL},FV:v1.56;:CH1:POSITION 0\n"),
+        ("DATa:ENCdg?", "NEW_ENCODING;CH2:POS 12\n"),
+        ("CH1:POSition?", ":CH1:POSITION 0;:CH2:POSITION 1\n"),
+        ("CH2:POSition?", "unknown;   ch4:pOs +1/2;:CH2:POSITION 0\r\n"),
+        ("CH3:POSition?", "CH3:POS 2;CH3:POS 3;:CH1:POS 4\n"),
+        ("CH4:POSition?", "unsettled;:CH2:POSITION;CH4:POS 3\n"),
+    ],
+)
+def test_wrong_position_header_anywhere_in_a_compound_reply_stops_the_probe(
+    config, device, capsys, bad, compound
+):
+    tap, port = device()
+    # Previous replies can contain unfamiliar words and matching headers.
+    earlier = {
+        "DATa:ENCdg?": "UNKNOWN;OTHER\n",
+        "CH1:POSition?": ":CH1:POS unknown;ch1:position +1/2 div\r\n",
+    }
+
+    def rewrite(query):
+        if query == bad:
+            return lambda raw: compound.encode()
+        if query in earlier:
+            return lambda raw: earlier[query].encode()
+        return None
+
+    tap.rewrite = rewrite
+    reply, error = rejected_reply(port, bad, capsys)
+    assert "channel" in error and reply == compound.replace(SERIAL, "<serial>")

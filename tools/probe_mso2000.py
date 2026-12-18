@@ -10,8 +10,8 @@ MSO2000B and DPO2000B Series Programmer Manual, pp. 2-127 and 2-102.
 Leave the scope's settings, including response headers, alone. Send no
 USBTMC class requests. Stop without retrying or clearing the interface if
 a reply is late, missing or not one nonblank line of printable ASCII.
-An explicit channel position header must match the query. Leave the
-encoding and position values uninterpreted.
+Every explicit channel position header in a compound reply must match the
+query. Leave the encoding and position values uninterpreted.
 JSON preserves the raw bytes as Latin-1 text, including line endings,
 with serials blanked by default. The report must be a new file.
 """
@@ -42,6 +42,7 @@ from beamfind.transports.usbtmc import NoClassRequests, StbMode
 FAMILY = TekMSO2000Family
 RAW = ReplyContract(ReplyKind.BINARY, deadline_s=2.0)
 IDN = "*IDN?"
+POSITION = re.compile(r" *:?(CH[0-9]+):POS(?:ITION)?(?:\s|$)", re.IGNORECASE)
 REPORT_EXISTS = (
     "The report path already exists. The report needs a new regular file. "
     "Pick a new name or omit --report for the timestamped default."
@@ -124,11 +125,12 @@ def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
             raise AmbiguousIO("read", query, "no answer within the deadline")
         if not raw.strip() or not re.fullmatch(rb"[ -~]+\r?\n", raw):
             raise InvalidReply(f"{query} expected one nonblank line of printable ASCII")
-        header = re.match(r" *:?(CH[0-9]+):POS(?:ITION)?\s", reply, re.IGNORECASE)
-        if header and not query.startswith(header[1].upper() + ":"):
-            raise InvalidReply(
-                f"{query} received an unexpected channel position header"
-            )
+        for part in reply.split(";"):
+            header = POSITION.match(part)
+            if header and not query.startswith(header[1].upper() + ":"):
+                raise InvalidReply(
+                    f"{query} received an unexpected channel position header"
+                )
         return reply
 
     link.open()
