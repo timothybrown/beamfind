@@ -851,6 +851,9 @@ class SequenceContext:
         cleared. Only a service that dies inside leaves the marker standing, and its
         next start-up then waits it out before anything is sent (``_startup_wait``).
 
+        An output-bearing driver must never use this. It would delay its own
+        unit's start-up and therefore its turn-off.
+
         It sends nothing, counts as no write and takes no lease: what the body
         sends is checked and counted as it would be outside it.
 
