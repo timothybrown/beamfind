@@ -5,6 +5,7 @@ import pytest
 
 from beamfind.config import ConfigError
 from beamfind.instruments.keithley2230 import Keithley2230, _unit_layout
+from beamfind.workers import OWN_ITEM_S, Authority
 from tests.instruments import test_supply_limits_raise as raises
 from tests.instruments.test_keithley2230_base import wait_until
 from tests.test_app_swap import write_bench
@@ -1053,13 +1054,39 @@ async def test_status_shows_the_combined_output(bench, rows):
         assert not status.is_error, text(status)
         channels = status.structured_content["channels"]
         pair = channels["V1+V2"]
-        # Never off on the carrier alone, and CH2 isn't readable while paired.
+        # CH2 has no state bits while paired: off by the master and ALL (§8).
         assert (pair["volts_set"], pair["amps_set"]) == (25, 0.5)
-        assert pair["live"] == "unknown" and channels["CH1"]["live"] == "off"
+        assert pair["live"] == channels["CH2"]["live"] == "off"
+        assert channels["CH1"]["live"] == "off"
         assert pair["limits"]["volts"] == 45
         for name in ("CH1", "CH2"):
             assert channels[name]["part_of"] == "CH1 (V1+V2, series)"
         assert channels["CH3"]["part_of"] is None
+        result = await turn_on(client, {"V1+V2": (25, 0.5)})
+        assert not result.is_error, text(result)
+        status = await client.call_tool("supply_status", {})
+        live = status.structured_content["channels"]
+        assert live["V1+V2"]["live"] == "on" and live["CH2"]["live"] == "unknown"
+
+
+async def test_an_off_combined_supply_reads_idle(bench, rows):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
+        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        assert not released.is_error, text(released)
+        await settle(app)
+        worker, driver = app.workers["supply"], app.drivers["supply"]
+        snapshot = await worker.submit(
+            driver.idle_snapshot,
+            label="idle",
+            authority=Authority(None, "idle", "none"),
+            writes=False,
+            deadline_s=OWN_ITEM_S,
+        )
+        assert snapshot is not None
+        assert "MEASURE:VOLTAGE? ALL" in sim.received[-6:]
+        lives = {n: c["live"] for n, c in snapshot["channels"].items()}
+        assert lives == dict.fromkeys(lives, "off"), lives
 
 
 async def test_turning_off_v1v2_works_in_any_mode(bench, rows):

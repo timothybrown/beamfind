@@ -2717,6 +2717,24 @@ class Bench(RuleBasedStateMachine):
                     snapshot=snap, verdicts=self._verdicts(snap)
                 )
 
+        # Design §8's paired verdict writes a paired CH2's off_verdict from the
+        # master and its ALL slot (P3: proven only by those, in the same call).
+        paired = driver._judge_paired_member
+
+        def judge_paired(ctx, snap, *, measure):
+            # Its evidence is this framing's (the call's own): the latest master
+            # and ALL readings in it, whichever came first.
+            verdict = Verdict("paired", self.snapshot_start)
+            channel = snap["channels"].get("CH2")
+            # It writes only a record still unknown; any other keeps its writer's.
+            writes = channel is not None and channel["live"] == "unknown"
+            try:
+                paired(ctx, snap, measure=measure)
+            finally:
+                if writes:
+                    self._bind(channel, verdict)
+
+        driver._judge_paired_member = judge_paired
         driver._read_measured = read_measured
         driver._read_settings = read_settings
         driver._off_check = checking
@@ -2936,6 +2954,19 @@ class Bench(RuleBasedStateMachine):
                         and output.get(name) is False
                         and c["channel_output"] is False
                     )
+                elif verdict.kind == "paired":
+                    # Design §8's paired verdict (P3): only a paired CH2, with
+                    # the master read 0 and CH2's slot of this call's ALL below
+                    # the off threshold, the record's volts that slot.
+                    slot = volts.get(name)
+                    proven = (
+                        name == "CH2"
+                        and snapshot.get("combine") in PAIRED
+                        and master is False
+                        and slot is not None
+                        and c["volts"] == slot
+                        and slot < _OFF_VOLTS
+                    )
                 else:
                     # off_verdict needs its own measured volts, and the bits
                     # never stand in for them.
@@ -2957,12 +2988,28 @@ class Bench(RuleBasedStateMachine):
             sends, queries, channels, snapshot=False
         )
         if status:
-            return frozenset(
-                name
-                for name in channels
-                if master is not None
-                and enabled.get(name) is not None
-                and output.get(name) is False
+            # P3, design §8's paired verdict: a paired CH2, without state bits, only
+            # by this status's own master read 0 and its ALL slot below the off
+            # threshold.
+            slot = volts.get("CH2")
+            paired = (
+                self.sim.combine in PAIRED
+                and master is False
+                and slot is not None
+                and slot < _OFF_VOLTS
+            )
+            # A combined row, as a snapshot's: only with both members proven off.
+            return _with_combined_off(
+                {
+                    name
+                    for name in channels
+                    if (
+                        master is not None
+                        and enabled.get(name) is not None
+                        and output.get(name) is False
+                    )
+                    or (name == "CH2" and paired)
+                }
             )
         unchecked = self.skipped_channels | self.check_failed
         off = {
