@@ -1,0 +1,167 @@
+"""Check two query spellings on a Tek MSO/DPO2000 or 2000B at the bench.
+
+Run by hand with Beamfind's service stopped. First send *IDN? to check the
+configured identity and determine the analog channel count. Then ask for
+the waveform transfer encoding (DATa:ENCdg?) and each analog channel's
+vertical position (CH<n>:POSition?). These are the headers to verify on
+hardware before using their replies in the driver. See the Tektronix
+MSO2000B and DPO2000B Series Programmer Manual, pp. 2-127 and 2-102.
+
+Leave the scope's settings, including response headers, alone. Send no
+USBTMC class requests. Stop on the first unanswered query without retrying
+or clearing the interface. JSON preserves the raw bytes as Latin-1 text,
+including line endings, with serials blanked by default.
+"""
+
+import argparse
+import json
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from time import monotonic
+
+from beamfind.config import BenchConfig, ConfigError, UnitConfig, load_bench
+from beamfind.daemon import DEFAULT_CONFIG
+from beamfind.instruments.base import ToolError
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ReplyContract,
+    ReplyKind,
+    TransportError,
+)
+from beamfind.transports.discovery import DiscoveryError, open_usbtmc
+from beamfind.transports.usbtmc import NoClassRequests, StbMode
+
+FAMILY = TekMSO2000Family
+RAW = ReplyContract(ReplyKind.BINARY, deadline_s=2.0)
+IDN = "*IDN?"
+
+
+def choose_unit(config: BenchConfig, name: str | None) -> UnitConfig:
+    scopes = [u for u in config.units.values() if u.driver == FAMILY.model]
+    if name is not None:
+        scopes = [u for u in scopes if u.name == name]
+    if len(scopes) != 1:
+        raise ConfigError(f"Select one {FAMILY.model} scope with --unit NAME")
+    unit = scopes[0]
+    if not unit.usb_serial.strip():
+        raise ConfigError("The scope needs a USB serial number in the bench file")
+    return unit
+
+
+def queries(channels: int) -> list[str]:
+    return ["DATa:ENCdg?", *(f"CH{n}:POSition?" for n in range(1, channels + 1))]
+
+
+def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
+    driver = FAMILY(unit)
+    driver.validate_unit(unit)
+    serials = sorted(
+        {unit.usb_serial.strip(), unit.instrument_serial}, key=len, reverse=True
+    )
+
+    def visible(text: str) -> str:
+        if not keep_serials:
+            for serial in serials:
+                text = text.replace(serial, "<serial>")
+        return text
+
+    report["unit"] = visible(unit.name)
+    report["usb_serial"] = unit.usb_serial if keep_serials else "<serial>"
+    link = NoClassRequests(
+        open_usbtmc(FAMILY.vid, FAMILY.pids(), unit.usb_serial, StbMode.NONE),
+        "The scope probe permits no USBTMC class requests",
+    )
+
+    def ask(query: str) -> str:
+        entry = {"query": query, "reply": None}
+        report["queries"].append(entry)
+        link.send(query, monotonic() + RAW.deadline_s)
+        deadline = monotonic() + RAW.deadline_s
+        raw = link.receive(RAW, deadline)
+        reply = raw.decode("latin-1")
+        if query == IDN and not keep_serials:
+            # Mask the serial the instrument actually sent, even on a mismatch.
+            fields = reply.split(",")
+            if len(fields) == 4:
+                fields[2] = "<serial>"
+                entry["reply"] = visible(",".join(fields))
+            else:
+                entry["reply"] = "<malformed identity withheld>"
+        else:
+            entry["reply"] = visible(reply)
+        if monotonic() > deadline or not raw.strip():
+            raise AmbiguousIO("read", query, "no answer within the deadline")
+        return reply
+
+    link.open()
+    try:
+        identity = driver.check_identity(ask(IDN))
+        for query in queries(identity.row.analog_channels):
+            ask(query)
+    finally:
+        link.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Probe a Tek MSO/DPO2000(B) by hand with Beamfind stopped."
+    )
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, metavar="PATH")
+    parser.add_argument("--unit", metavar="NAME", help="defaults to the only scope")
+    parser.add_argument("--report", type=Path, metavar="PATH")
+    parser.add_argument("--keep-serials", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    if args.dry_run:
+        print(f"Send {IDN} and stop unless the scope matches the bench file.")
+        for channels, name in [(2, "two"), (4, "four")]:
+            print(f"For {name} analog channels send {', '.join(queries(channels))}.")
+        return 0
+
+    started = datetime.now(UTC)
+    path = args.report or Path(f"probe-mso2000-{started:%Y%m%dT%H%M%SZ}.json")
+    report = {
+        "probe": FAMILY.model,
+        "date": started.isoformat(timespec="seconds"),
+        "complete": False,
+        "queries": [],
+    }
+    try:
+        try:
+            config = load_bench(args.config.expanduser())
+        except ConfigError:
+            # A parser error can quote a serial from the file.
+            raise ConfigError("Couldn't read the bench configuration") from None
+        unit = choose_unit(config, args.unit)
+        run_probe(unit, report, args.keep_serials)
+        report["complete"] = True
+    except ConfigError as error:
+        report["error"] = str(error)
+    except ToolError:
+        report["error"] = "*IDN? did not confirm the configured scope's identity"
+    except AmbiguousIO as error:
+        report["error"] = (
+            f"{error.command} hung during the {error.phase}. "
+            "You may need to replug the scope's USB cable."
+        )
+    except (DiscoveryError, TransportError, OSError) as error:
+        # Discovery errors can include the USB serial.
+        report["error"] = f"Scope communication failed ({type(error).__name__})"
+    except KeyboardInterrupt:
+        report["error"] = "Interrupted"
+
+    text = json.dumps(report, indent=2) + "\n"
+    try:
+        path.expanduser().write_text(text)
+    except OSError as error:
+        print(f"Couldn't write the report ({error.strerror})", file=sys.stderr)
+        return 1
+    finally:
+        print(text, end="")
+    return 0 if report["complete"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

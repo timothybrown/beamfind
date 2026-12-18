@@ -1,0 +1,190 @@
+"""Exercise the bench probe through the simulated kernel and Tek scope only."""
+
+import json
+
+import pytest
+from conftest import FakeClock
+from scope.conformance import DeviceTap
+
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.tek_mso2000 import SimMSO2000
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
+from tools import probe_mso2000 as probe
+
+SERIAL = "C000000"
+QUERIES = [
+    "*IDN?",
+    "DATa:ENCdg?",
+    "CH1:POSition?",
+    "CH2:POSition?",
+    "CH3:POSition?",
+    "CH4:POSition?",
+]
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = tmp_path / ".config/beamfind/bench.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        f"""state_dir = "{tmp_path}/state"
+[units.scope]
+driver = "tek_mso2000"
+usb_serial = "usb-{SERIAL}"
+instrument_serial = "{SERIAL}"
+wiring_date = 2026-12-13
+"""
+    )
+    return path
+
+
+@pytest.fixture
+def device(monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr(probe, "monotonic", clock.monotonic)
+
+    def connect(model="MSO2024B", channels=4):
+        sim = SimMSO2000(
+            clock=clock.monotonic, serial=SERIAL, model=model, channels=channels
+        )
+        tap = DeviceTap(sim)
+        port = SimKernelPort(tap, clock=clock.monotonic, sleep=clock.sleep)
+
+        def opener(vid, pids, usb_serial, stb_mode):
+            assert vid == TekMSO2000Family.vid and pids == TekMSO2000Family.pids()
+            assert usb_serial == f"usb-{SERIAL}" and stb_mode is StbMode.NONE
+            return UsbtmcTransport(
+                lambda: port, stb_mode, clock=clock.monotonic, sleep=clock.sleep
+            )
+
+        monkeypatch.setattr(probe, "open_usbtmc", opener)
+        return tap, port
+
+    return connect
+
+
+def wire(port, expected):
+    assert port.writes == [(command + "\n").encode() for command in expected]
+    assert port.read_calls == port.write_calls == len(expected)
+    assert port.clear_calls == port.stb_calls == 0 and port._closed
+
+
+@pytest.mark.parametrize("model,channels", [("DPO2002B", 2), ("MSO2024B", 4)])
+@pytest.mark.parametrize("headers", [False, True])
+def test_exact_queries_and_raw_replies(
+    config, device, capsys, tmp_path, model, channels, headers
+):
+    tap, port = device(model, channels)
+    tap.device.header = headers
+    replies = []
+
+    def observe(raw):
+        replies.append(raw.decode("latin-1"))
+        return raw
+
+    tap.rewrite = lambda command: observe
+    path = tmp_path / "report.json"
+    assert (
+        probe.main(["--config", str(config), "--report", str(path), "--keep-serials"])
+        == 0
+    )
+    queries = QUERIES[: 2 + channels]
+    wire(port, queries)
+    out = capsys.readouterr().out
+    assert out == path.read_text()
+    report = json.loads(out)
+    assert report["complete"] and report["usb_serial"] == f"usb-{SERIAL}"
+    assert report["queries"] == [
+        {"query": q, "reply": reply} for q, reply in zip(queries, replies, strict=True)
+    ]
+    assert SERIAL in replies[0] and all(reply.endswith("\n") for reply in replies)
+    assert tap.device.header is headers
+
+
+def test_default_config_and_report_blank_serials(config, device, capsys, tmp_path):
+    _, port = device()
+    assert probe.main([]) == 0
+    wire(port, QUERIES)
+    (path,) = tmp_path.glob("probe-mso2000-????????T??????Z.json")
+    stdout, stderr = capsys.readouterr()
+    assert stdout == path.read_text() and SERIAL not in stdout + stderr
+    report = json.loads(stdout)
+    assert report["usb_serial"] == "<serial>"
+    assert ",<serial>," in report["queries"][0]["reply"]
+
+
+@pytest.mark.parametrize("old", [b"TEKTRONIX", b"MSO2024B", SERIAL.encode()])
+def test_identity_mismatch_stops_and_masks_the_received_serial(
+    config, device, capsys, old
+):
+    tap, port = device()
+    tap.rewrite = lambda command: lambda raw: raw.replace(old, b"mismatch")
+    assert probe.main([]) == 1
+    wire(port, ["*IDN?"])
+    stdout, stderr = capsys.readouterr()
+    assert SERIAL not in stdout + stderr
+    if old == SERIAL.encode():
+        assert "mismatch" not in stdout + stderr
+    report = json.loads(stdout)
+    assert not report["complete"] and "*IDN?" in report["error"]
+
+
+@pytest.mark.parametrize("hung", QUERIES)
+def test_unanswered_query_is_the_last_message(config, device, capsys, tmp_path, hung):
+    tap, port = device()
+    tap.drop = lambda query: query == hung
+    path = tmp_path / "hung.json"
+    assert probe.main(["--report", str(path)]) == 1
+    wire(port, QUERIES[: QUERIES.index(hung) + 1])
+    assert port.clock() >= 1000 + 2
+    stdout, stderr = capsys.readouterr()
+    assert stdout == path.read_text() and SERIAL not in stdout + stderr
+    report = json.loads(stdout)
+    assert not report["complete"] and hung in report["error"]
+    assert "replug" in report["error"] and "USB cable" in report["error"]
+    assert report["queries"][-1] == {"query": hung, "reply": None}
+
+
+def test_dry_run_opens_nothing(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        probe, "open_usbtmc", lambda *args: pytest.fail("device lookup")
+    )
+    monkeypatch.setattr(
+        probe, "load_bench", lambda *args: pytest.fail("bench file opened")
+    )
+    assert probe.main(["--dry-run"]) == 0
+    plan = capsys.readouterr().out
+    assert all(query in plan for query in QUERIES)
+    assert "two" in plan and "four" in plan and not list(tmp_path.iterdir())
+
+
+def test_ambiguous_units_require_a_named_scope(config, device, capsys):
+    tap, port = device()
+    text = config.read_text()
+    config.write_text(
+        text + text[text.index("[units.") :].replace("units.scope", "units.other")
+    )
+    assert probe.main([]) == 1 and not tap.received
+    assert "--unit" in capsys.readouterr().out
+    assert probe.main(["--unit", "scope"]) == 0
+    wire(port, QUERIES)
+
+
+def test_default_report_masks_serials_echoed_outside_the_idn_field(
+    config, device, capsys
+):
+    tap, port = device()
+    tap.rewrite = lambda query: (
+        (lambda raw: f"usb-{SERIAL} {SERIAL} ".encode() + raw)
+        if query == "DATa:ENCdg?"
+        else None
+    )
+    assert probe.main([]) == 0
+    wire(port, QUERIES)
+    stdout, stderr = capsys.readouterr()
+    assert SERIAL not in stdout + stderr
+    assert json.loads(stdout)["queries"][1]["reply"].startswith("<serial> <serial> ")
