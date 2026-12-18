@@ -367,6 +367,13 @@ class CaptureSequence:
                 self.ctx.poison("couldn't read the trigger mode during the acquisition")
         if not self.reset_seen:
             return
+        # A continuous TRIG can hide the transition to this Single. Require
+        # two reads since reset, the latter requested past the stale interval.
+        # Only the latter can date a trigger, and only after the earliest fill.
+        held_trigger = (
+            self._previous == state == "triggered"
+            and state_at > self.started + STALE_DISPLAY_S
+        )
         self._previous = state
         # A poll isn't atomic. A rearm can show between the acquisition
         # state read and the trigger read, even on the completion poll. Once
@@ -430,7 +437,7 @@ class CaptureSequence:
             shown = now if self.ready_held else self._ready_since
             self.ready_shown_at = max(shown, self.started + self.earliest)
         if (
-            self.possible_trigger
+            (self.possible_trigger or held_trigger)
             and self.triggered_at is None
             and self._current(state_at, self.earliest)
         ):

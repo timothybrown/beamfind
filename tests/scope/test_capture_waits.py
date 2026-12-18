@@ -5,6 +5,7 @@ Single (recheck-4)."""
 from functools import partial
 
 import pytest
+from conftest import WALL_START
 from scope import test_capture, test_capture_timelines
 from scope.test_capture import RUN, TRIGGER, WAVE
 
@@ -172,3 +173,38 @@ async def test_impossible_average(bench):
         text = out.content[0].text
         assert "150 s for the 15 records after the first" in text, text
         r.unchanged()
+
+
+@pytest.mark.parametrize("fill,latency", [(1.5, 0.016), (1.25, 0)])
+async def test_line_trigger_held_across_reset_gets_the_post_trigger_fill(
+    bench, fill, latency
+):
+    from scope.test_stopped_single import tool
+
+    async with bench(fill_s=fill) as r:
+        await tool(
+            r,
+            "scope_configure",
+            trigger={"mode": "normal", "source": "line"},
+            timebase={"seconds_per_div": 2, "delay_s": 10},
+            run=True,
+        )
+        r.clock.sleep(4)
+        assert r.sim.trigger_state == "TRIG"
+        states = []
+
+        def delay(cmd):
+            if cmd == TRIGGER and RUN in r.sent:
+                states.append(r.sim.trigger_state)
+            if cmd.endswith("?") and cmd not in ("SET?", WAVE):
+                r.clock.sleep(latency)
+
+        r.tap.after = delay
+        data = await r.call()
+        record = r.sim.record
+        assert set(states) == {"TRIG"}
+        assert record.complete and record.origin == "remote"
+        assert record.end_t - record.trigger_t == pytest.approx(20)
+        assert data["trigger"] == "triggered" and data["waited_s"] >= 20
+        assert data["trigger_wall"] >= WALL_START + record.trigger_t
+        assert data["settings"]["acquisition"]["numacq"] == 1

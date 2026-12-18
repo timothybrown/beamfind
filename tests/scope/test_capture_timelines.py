@@ -185,3 +185,20 @@ def test_rearm_after_trigger_following_ready_refuses_inside_the_display_window()
         [(0, "ARMED", 0), (0.6, "READY", 0), (0.7, "TRIG", 0), (0.8, "AUTO", 0)],
     )
     assert seq.triggered_at == 0.7 and seq.restarted
+
+
+def test_held_trigger_is_dated_only_after_reset_staleness_and_fill():
+    # The first TRIG is old. With 2 s before the trigger even a settled
+    # display at 1.6 s is too early. A later ARMED must still refuse.
+    seq = replay(
+        0.4,
+        False,
+        [
+            (0, "TRIG", 1),
+            (0.4, "TRIG", 0),
+            (1.6, "TRIG", 0),
+            (2.1, "TRIG", 0),
+            (2.2, "ARMED", 0),
+        ],
+    )
+    assert seq.triggered_at == 2.1 and seq.restarted
