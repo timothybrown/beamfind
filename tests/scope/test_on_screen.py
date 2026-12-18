@@ -1200,3 +1200,25 @@ async def test_configure_stop_keeps_the_target_before_its_acquisition_changes(
         data = await screen(r, "CH4")
         assert r.sim.record is record
         assert stop_warning(r) in data["warnings"]
+
+
+async def test_completed_panel_average_cannot_be_judged_by_a_later_target(bench):
+    async with bench() as r:
+        await tool(
+            r,
+            "scope_configure",
+            acquisition={"mode": "average", "averages": 4},
+            trigger={"mode": "normal", "source": "line"},
+            timebase={"seconds_per_div": 0.001},
+        )
+        record = panel_single(r)
+        assert r.sim.numacq == 4
+        await tool(r, "scope_configure", acquisition={"averages": 16})
+        message = await screen(r, refusal="can't establish Average completion")
+        assert r.sim.record is record and record.complete
+        assert (
+            "from the current settings" in message and "partial Average" not in message
+        )
+        assert "acquisition count is 4, NUMAVG is 16" in message
+        assert "re-run the capture" in message
+        read_only(r)

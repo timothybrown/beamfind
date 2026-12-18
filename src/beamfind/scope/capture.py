@@ -1248,10 +1248,16 @@ def capture_on_screen(
         elif count == 0:
             warning = COUNT_ZERO
         elif count < target:
-            raise ToolError(
-                f"partial Average: the acquisition count is {count}, NUMAVG is {target}",
-                unit=unit,
-            )
+            # NUMAVG can change without clearing a completed record's count.
+            readings = f"the acquisition count is {count}, NUMAVG is {target}"
+            if count < min(driver.capabilities.average_counts):
+                reason = f"partial Average: {readings}"
+            else:
+                reason = (
+                    "can't establish Average completion from the current settings "
+                    f"({readings}). The record may be partial"
+                )
+            raise ToolError(reason, unit=unit, next_step="re-run the capture")
         return warning
 
     warning = screen_warning()
