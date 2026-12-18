@@ -204,9 +204,11 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
        turn on.
     c. Timers, each claim against the reading behind it: a live output whose
        snapshot read its timer on has its timer on and running (a deadline); one
-       listed with no timer (its timer read off) has its timer off. Absence from
-       ``no_timer`` claims nothing; a channel listed there that the unit hasn't is
-       a finding however old the report.
+       listed with no timer (its timer read off) has its timer off. A paired
+       carrier read on with its timer off requires both names. The pair needs
+       its own mode at the carrier's timer-off reply. Otherwise absence from
+       ``no_timer`` claims nothing. A channel listed there that the unit hasn't
+       is a finding however old the report.
     d. Read: an output it reports on or off was read on this connection
        (``End.read``: a state or measurement query naming it, or asked with it
        selected, from the wire), so after a held unit power-cycles and reconnects
@@ -889,6 +891,8 @@ class Status:
     since: int
     connection: int
     snapshot_off: frozenset[str] = frozenset()
+    # The pair active at the snapshot's CH1 timer-off reply, from the wire.
+    untimed_pair: str | None = None
 
 
 @dataclass
@@ -4056,14 +4060,33 @@ class Oracle:
                     self.note("bench_status: a live output's timer read on, running")
         # c. One listed with no timer has none, while its report is current; a
         # channel the unit hasn't is a finding however old the report.
+        pair = status.untimed_pair
+        if (
+            pair in COMBINED_RATINGS
+            and status.outputs.get(CARRIER) == "on"
+            and (pair not in status.no_timer or CARRIER not in status.no_timer)
+        ):
+            problems.append(
+                f"bench_status must list {pair} and {CARRIER} with no timer"
+            )
         for name in status.no_timer:
-            channel = end.channels.get(name)
+            source = name
+            if name in COMBINED_RATINGS:
+                if name != pair or any(
+                    status.outputs.get(n) != "on" or status.timers.get(n) is not False
+                    for n in (name, CARRIER)
+                ):
+                    problems.append(
+                        f"bench_status lists {name} with no timer without a live pair's timer-off reading"
+                    )
+                source = CARRIER
+            channel = end.channels.get(source)
             if channel is None:
                 problems.append(
                     f"bench_status lists {name} with no timer, but the unit has no"
                     f" {name}"
                 )
-            elif name in outdated:
+            elif source in outdated:
                 continue
             elif channel["timer_on"] is not False:
                 problems.append(

@@ -2784,10 +2784,26 @@ class Bench(RuleBasedStateMachine):
             original(ctx, snap)
             if snap is not None:
                 self.stored = self.call_began
+                # CH1's timer serves whichever pair the simulator had when it
+                # answered. Keep that evidence even if a later panel action
+                # changes mode without refreshing the cached report.
+                verdicts = self._verdicts(snap)
+                self.untimed_pair = None
+                if carrier := verdicts.get("CH1"):
+                    for send in reversed(self.sim.sent[carrier.start :]):
+                        if send.channel != "CH1":
+                            continue
+                        if send.text.startswith("OUTPUT:TIMER "):
+                            break
+                        if send.text == "OUTPUT:TIMER?":
+                            query = self.witness.queries.get(send.seq)
+                            if query and _bit(query.reply) is False:
+                                self.untimed_pair = PAIRED.get(query.mode)
+                            break
                 # Preserve evidence before bench_status projects the stored
                 # snapshot: each record by the Verdict bound to it.
                 self.snapshot_off = self.call_proof = self._read_off(
-                    snapshot=snap, verdicts=self._verdicts(snap)
+                    snapshot=snap, verdicts=verdicts
                 )
 
         # Design §8's paired verdict writes a paired CH2's off_verdict from the
@@ -3645,6 +3661,7 @@ class Bench(RuleBasedStateMachine):
         since, connection = self.stored
         return Status(
             snapshot_off=self.snapshot_off,
+            untimed_pair=self.untimed_pair,
             outputs=dict(unit.outputs),
             found_on=tuple(unit.found_on),
             no_timer=tuple(unit.no_timer),
@@ -7726,6 +7743,23 @@ def test_the_set_live_deadline_rule_for_a_panel_lit_channel(
         bench.teardown()
     assert deadline is not None and deadline <= commit.time + 600
     assert problems == []
+
+
+def test_panel_lit_pair_has_no_timer_in_bench_status(monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval)
+    try:
+        bench.panel_combine("SERIES")
+        bench._end_step()
+        bench.panel_enable("CH1", True)
+        bench._end_step()
+        bench.panel_output()
+        bench._end_step()
+        bench.status()
+        assert set(bench._status().no_timer) == {"CH1", "V1+V2"}
+        bench._end_step()
+    finally:
+        bench.teardown()
 
 
 def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):

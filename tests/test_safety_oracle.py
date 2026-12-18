@@ -1907,6 +1907,32 @@ def test_14_d_judges_an_out_of_date_report_too():
     )
 
 
+@pytest.mark.parametrize(
+    "gap",
+    [None, "wrong mode", "no reply", "running", "missing pair", "missing carrier"],
+)
+def test_14_an_untimed_pair_needs_its_carriers_evidence(gap):
+    step = Transcript(master=True, CH1={"enabled": True, "timer_on": gap == "running"})
+    step.oracle.combine = "SERIES"
+    pair = "V1+V2"
+    names = ("CH1", pair)
+    listed = {"missing pair": ("CH1",), "missing carrier": (pair,)}.get(gap, names)
+    status = report(
+        dict.fromkeys(names, "on"),
+        found_on=names,
+        no_timer=listed,
+        timers=dict.fromkeys(names, False),
+    )
+    status = replace(
+        status, untimed_pair={"wrong mode": "I1+I2", "no reply": None}.get(gap, pair)
+    )
+    problems = step.check(status=status, read=frozenset({"CH1"}), combine="SERIES")
+    if gap is None:
+        assert not problems
+    else:
+        fails(problems, "no timer")
+
+
 def test_14_no_timer_naming_a_channel_the_unit_hasnt():
     """A 2220's report listing CH3 with no timer names a channel it hasn't, however
     out of date the report is (here after the master changed at the panel)."""
