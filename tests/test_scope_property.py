@@ -8,6 +8,7 @@ import time
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 
 import anyio
@@ -44,6 +45,7 @@ from test_safety_property import SETTINGS, _call_as
 
 from beamfind.app import App
 from beamfind.config import load_bench
+from beamfind.scope.capture import COUNT_SETTLE_S
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.tek_mso2000 import LINE, Signal, SimMSO2000
@@ -54,6 +56,32 @@ STATE_ROOT: Path | None = None
 CHANNELS = st.sampled_from([["CH4"], ["CH1"], ["CH4", "CH2"]])
 TIMEOUT = st.sampled_from([0, 1, 4])
 POLICY = st.sampled_from(["error", "force"])
+RUN = "ACQuire:STATE RUN"
+DIRECT = ("CH1:SCALE 0.5", "CH4:COUPLING AC")
+
+
+@cache
+def resets_count(command):
+    # Ask the simulator's own setting handler on a separate, stopped scope.
+    # A reset schedules a zero even when the setting had the requested value.
+    sim = SimMSO2000(clock=lambda: 0.0)
+    sim.turn(*command.split(" ", 1))
+    return any(value == 0 for _, value in sim._counts)
+
+
+# Hypothesis checks the precondition before it draws the arguments. Separate
+# settings by whether their writes schedule a reset in the simulator.
+CONFIGURATIONS = [
+    ({"run": False}, "ACQuire:STATE STOP"),
+    ({"run": True}, RUN),
+    ({"trigger": {"mode": "auto", "source": "line"}}, "TRIGger:A:MODe AUTO"),
+    ({"trigger": {"mode": "normal", "source": "CH4"}}, "TRIGger:A:MODe NORMAL"),
+    ({"channels": {"CH2": {"enabled": True}}}, "SELect:CH2 ON"),
+    ({"acquisition": {"mode": "average", "averages": 2}}, "ACQuire:MODe AVERAGE"),
+    ({"acquisition": {"mode": "sample"}}, "ACQuire:MODe SAMPLE"),
+]
+RESET = [args for args, write in CONFIGURATIONS if resets_count(write)]
+PRESERVE = [args for args, write in CONFIGURATIONS if not resets_count(write)]
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -465,22 +493,36 @@ class ScopeBench(RuleBasedStateMachine):
     def scope_status(self):
         self._call("scope_status")
 
-    @rule(
-        settings=st.sampled_from(
-            [
-                {"run": False},
-                {"run": True},
-                {"trigger": {"mode": "auto", "source": "line"}},
-                {"trigger": {"mode": "normal", "source": "CH4"}},
-                {"channels": {"CH2": {"enabled": True}}},
-                {"acquisition": {"mode": "average", "averages": 2}},
-                {"acquisition": {"mode": "sample"}},
-            ]
-        )
-    )
+    def _can_reset_count(self):
+        if self.driver.stopped_single_generation is None:
+            return True
+        now = self.clock.monotonic()
+        # The first completion may still read as zero. Once a positive count
+        # is visible, further increments in continuous mode needn't delay a
+        # change. A remote stop itself always gets its full settle interval.
+        pending = self.sim.numacq == 0 and any(n for _, n in self.sim._counts)
+        for event in reversed(self.sim.log):
+            if now - event.t >= COUNT_SETTLE_S:
+                break
+            if event.kind == "stop" and event.detail["origin"] == "remote":
+                return False
+            if pending and event.kind == "acquisition" and event.detail["complete"]:
+                return False
+        return True
+
+    def _can_start_run(self):
+        return not resets_count(RUN) or self._can_reset_count()
+
+    @rule(settings=st.sampled_from(PRESERVE))
+    def configure_without_reset(self, settings):
+        self._call("scope_configure", **settings)
+
+    @precondition(_can_reset_count)
+    @rule(settings=st.sampled_from(RESET))
     def scope_configure(self, settings):
         self._call("scope_configure", **settings)
 
+    @precondition(_can_start_run)
     @rule(scale=st.sampled_from([0.001, 0.04, 0.1]))
     def roll_mode(self, scale):
         self._call(
@@ -490,6 +532,7 @@ class ScopeBench(RuleBasedStateMachine):
             run=True,
         )
 
+    @precondition(_can_start_run)
     @rule(channels=CHANNELS, timeout=TIMEOUT, policy=POLICY)
     def scope_capture(self, channels, timeout, policy):
         self._call(
@@ -501,6 +544,7 @@ class ScopeBench(RuleBasedStateMachine):
     def on_screen(self):
         self._call("scope_capture", channels=["CH4"], record="on_screen")
 
+    @precondition(_can_start_run)
     @rule(channels=CHANNELS)
     def scope_arm(self, channels):
         self._call("scope_arm", channels=channels)
@@ -550,7 +594,10 @@ class ScopeBench(RuleBasedStateMachine):
             max_points=20,
         )
 
-    @rule(command=st.sampled_from(["CH1:SCALE 0.5", "CH4:COUPLING AC"]))
+    @precondition(
+        lambda self: not any(map(resets_count, DIRECT)) or self._can_reset_count()
+    )
+    @rule(command=st.sampled_from(DIRECT))
     def command_set(self, command):
         self._call("command_set", unit="scope", command=command)
 
@@ -733,6 +780,8 @@ def eligible(machine, name):
 
 
 def draw(machine, name, *args):
+    if name == "scope_configure" and args[0] in PRESERVE:
+        name = "configure_without_reset"
     assert eligible(machine, name), name
     getattr(machine, name)(*args)
     machine.safety()
@@ -743,13 +792,99 @@ def check_panel(machine, allowed):
         assert eligible(machine, name) == allowed, name
 
 
+def replay_while_settling(machine, name, *args):
+    """Keep the exact directed sequence even inside the excluded second."""
+    if name == "scope_configure":
+        assert args[0] not in PRESERVE
+    assert not eligible(machine, name), name
+    getattr(machine, name)(*args)
+    machine.safety()
+
+
+def pending_count(machine, change):
+    draw(machine, "scope_capture", ["CH4"], 0, "error")
+    replay_while_settling(machine, "roll_mode", 0.001)
+    draw(machine, "scope_screenshot")
+    assert machine.sim.numacq == 0 and any(a.complete for a in machine.sim.acquisitions)
+    if change in ("enable", "wait_before_stop"):
+        if change == "enable":
+            draw(machine, "scope_configure", {"run": False})
+        return "scope_configure", {"channels": {"CH2": {"enabled": True}}}
+    if change == "coupling":
+        return "command_set", "CH4:COUPLING AC"
+    return "scope_configure", {"run": True}
+
+
+@pytest.mark.parametrize("change", ["enable", "coupling", "run"])
+@stopped_xfail("scope_capture-7", "Low: a setting erases a count before it arrives")
+def test_change_before_the_first_count(change):
+    # Check the same draw after the wait on a separate history, leaving the
+    # timing of the failure and the step at which it occurs untouched.
+    with started_machine(ScopeNoTrouble) as machine:
+        name, _ = pending_count(machine, change)
+        assert not eligible(machine, name)
+        draw(machine, "advance", 1)
+        assert eligible(machine, name)
+    with started_machine(ScopeNoTrouble) as machine:
+        name, arg = pending_count(machine, change)
+        replay_while_settling(machine, name, arg)
+        if change != "enable":
+            draw(machine, "scope_configure", {"run": False})
+        check_extra_warning(machine, 0)
+
+
+@pytest.mark.parametrize("change", ["enable", "coupling", "run", "wait_before_stop"])
+def test_change_after_the_first_count(machine, change):
+    name, arg = pending_count(machine, change)
+    draw(machine, "advance", 1)
+    assert machine.sim.numacq > 0
+    if change == "wait_before_stop":
+        # The count has arrived but the STOP starts another window.
+        draw(machine, "scope_configure", {"run": False})
+        replay_while_settling(machine, name, arg)
+    else:
+        draw(machine, name, arg)
+        if change != "enable":
+            draw(machine, "scope_configure", {"run": False})
+    machine.on_screen()
+    (screen,) = machine.observer.history.results
+    machine.safety()
+    assert screen.count == 0 and screen.warnings == (COUNT_ZERO_WARNING,)
+
+
+def test_count_reset_window_only_while_a_stop_stands(machine):
+    def check(allowed):
+        for name in (
+            "scope_configure",
+            "roll_mode",
+            "scope_capture",
+            "scope_arm",
+            "command_set",
+        ):
+            assert eligible(machine, name) == allowed, name
+
+    draw(machine, "roll_mode", 0.001)
+    draw(machine, "scope_screenshot")
+    draw(machine, "scope_configure", {"run": False})
+    assert machine.driver.stopped_single_generation is None
+    check(True)
+    draw(machine, "scope_capture", ["CH4"], 0, "error")
+    assert machine.driver.stopped_single_generation is not None
+    check(False)
+    assert eligible(machine, "configure_without_reset")
+    assert eligible(machine, "scope_setup_restore")
+    assert eligible(machine, "on_screen")
+    draw(machine, "advance", 1)
+    check(True)
+
+
 @pytest.mark.parametrize("machine", [ScopeNoTrouble, ScopeWithHangs], indirect=True)
 def test_continuous_run_after_interrupting_a_panel_single(machine):
     draw(machine, "single_after_done")
     assert machine.sim.running
     draw(machine, "scope_configure", {"run": False})
     assert machine.driver.stopped_single_generation is not None
-    draw(machine, "roll_mode", 0.001)
+    replay_while_settling(machine, "roll_mode", 0.001)
     draw(machine, "scope_screenshot")
     draw(machine, "scope_configure", {"run": False})
     assert sum(a.complete for a in machine.sim.acquisitions) == 3
@@ -773,7 +908,9 @@ def test_count_after_a_settled_zero_at_lease_end(machine, change):
     assert machine.sim.numacq == (0 if change == "quiet" else 1)
     if change == "enable":
         draw(machine, "scope_configure", {"run": False})
-        draw(machine, "scope_configure", {"channels": {"CH2": {"enabled": True}}})
+        replay_while_settling(
+            machine, "scope_configure", {"channels": {"CH2": {"enabled": True}}}
+        )
     else:
         if change == "run":
             draw(machine, "scope_configure", {"run": True})
@@ -829,10 +966,10 @@ def test_completion_before_a_setting_change(machine, case):
     assert machine.driver.stopped_single_generation is not None
     mark = len(machine.tap.received)
     if case == "quiet":
-        draw(
+        replay_while_settling(
             machine, "scope_configure", {"trigger": {"mode": "normal", "source": "CH4"}}
         )
-    draw(machine, "scope_configure", {"run": True})
+    replay_while_settling(machine, "scope_configure", {"run": True})
     # Still in the stop's settle interval. Don't wait or sample a stale count.
     assert "ACQuire:NUMACq?" not in machine.tap.received[mark:]
     draw(machine, "advance", 4)
@@ -850,7 +987,9 @@ def test_completion_before_a_setting_change(machine, case):
     elif case == "run_again":
         draw(machine, "scope_configure", {"run": True})
     elif case == "after_stop":
-        draw(machine, "scope_configure", {"timebase": {"seconds_per_div": 0.001}})
+        replay_while_settling(
+            machine, "scope_configure", {"timebase": {"seconds_per_div": 0.001}}
+        )
     elif case == "restore":
         assert eligible(machine, "scope_setup_restore")
         machine.scope_setup_restore()
@@ -967,6 +1106,8 @@ def test_panel_actions_around_a_beamfind_single(machine):
     draw(machine, "scope_configure", {"run": False})
     assert machine.driver.pending_arm is None
     assert machine.driver.stopped_single_generation is not None
+    check_panel(machine, False)
+    draw(machine, "advance", 1)
     check_panel(machine, False)
     draw(machine, "roll_mode", 0.04)
     draw(machine, "advance", 4)
