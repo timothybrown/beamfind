@@ -252,3 +252,31 @@ def test_reply_must_be_one_printable_ascii_line(config, device, capsys, bad, fau
     reply, error = rejected_reply(port, bad, capsys)
     assert "printable ASCII" in error
     assert reply == received[0].replace(SERIAL, "<serial>")
+
+
+@pytest.mark.parametrize("bad", QUERIES)
+@pytest.mark.parametrize("header", [":CH{}:POSITION", "ch{}:Pos"])
+def test_position_header_must_match_the_query(config, device, capsys, bad, header):
+    tap, port = device()
+    other = 2 if bad == "CH1:POSition?" else 1
+    wrong = header.format(other) + " 1.25\r\n"
+    unusual = {
+        "DATa:ENCdg?": "NEW_ENCODING\r\n",
+        "CH1:POSition?": ":CH1:POS +1/2 div\n",
+        "CH2:POSition?": "ch2:Position unknown\r\n",
+        "CH3:POSition?": "undetermined\n",
+    }
+
+    def rewrite(query):
+        if query == bad:
+            return lambda raw: wrong.encode()
+        if query in unusual:
+            return lambda raw: unusual[query].encode()
+        return None
+
+    tap.rewrite = rewrite
+    reply, error = rejected_reply(port, bad, capsys)
+    assert "channel" in error and reply == wrong
+    recorded = json.loads(Path("refused.json").read_text())["queries"]
+    for entry in recorded[1:-1]:
+        assert entry["reply"] == unusual[entry["query"]]
