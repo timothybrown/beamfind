@@ -1179,6 +1179,7 @@ class Oracle:
         self.turned_on: dict[str, tuple[float, int, int]] = {}
         self._marks: Mapping[str, Mark] = {}
         self._commits: Mapping[str, Mark] = {}
+        self._outcomes: Mapping[str, Mark] = {}
         # Rule 1's allowance for set_live: when each channel's live stretch began,
         # and the earliest start a server could count it from, which differ only
         # after relights at the panel in remote mode (None: not seen go live).
@@ -1300,6 +1301,7 @@ class Oracle:
         self._live_changes: dict[tuple[str, str], tuple[dict, str | None, str]] = {}
         self._marks = observed.marks
         self._commits = observed.commits
+        self._outcomes = observed.outcomes
         self._panel_in_remote = observed.panel_in_remote
         if not observed.step.remote:
             self._end_allowances()
@@ -1386,24 +1388,30 @@ class Oracle:
 
         # The intent still checks preparation. Only a commit that passed
         # the second check can break a leaving channel's prohibition.
-        on_commits = {
-            commit.seq: op
+        output_intents = {
+            mark.seq: op
             for op in ops
-            if (commit := observed.commits.get(op["op_id"])) is not None
-            and commit.item == OUTPUT_ON
+            if (mark := observed.marks.get(op["op_id"])) is not None
         }
-        intents = {mark.seq for mark in committed_on}
+        output_commits = {
+            mark.seq: op
+            for op in ops
+            if (mark := observed.commits.get(op["op_id"])) is not None
+            and mark.item in (OUTPUT_ON, SET_LIVE)
+        }
+        self._timer_channels: dict[str, set[str]] = {}
+        self._timer_approvals: dict[str, set[str]] = {}
         events = [
             *observed.connects,
-            *committed_on,
+            *(observed.marks[op["op_id"]] for op in output_intents.values()),
             *renames,
             *observed.sends,
             *observed.panel_modes,
         ]
         events.extend(
             observed.commits[op["op_id"]]
-            for seq, op in on_commits.items()
-            if seq not in intents
+            for seq, op in output_commits.items()
+            if seq not in output_intents
         )
         endings = {c.end: c for c in observed.cap_calls}
         events.extend(endings)
@@ -1435,19 +1443,13 @@ class Oracle:
                     not isinstance(event, Sent) or event.seq in observed.send_indices
                 ):
                     problems.append(f"event out of transition order: {event}")
-                if isinstance(event, Mark) and event.seq in on_commits:
-                    op = on_commits[event.seq]
-                    if self._excuses_output(op):
-                        self._turn_on_voltage(op, f"commit {op['op_id']}", problems)
-                    for name in self.leave_due:
-                        if self._managed(name) and (
-                            name in op["channels"]
-                            or self._approval_name(op, name) is not None
-                        ):
-                            problems.append(
-                                f"output_on committed on {name} before its cap was verified after leaving a mode"
-                            )
-                    if event.seq not in intents:
+                if isinstance(event, Mark):
+                    intent = output_intents.get(event.seq)
+                    if intent is not None and not _limits_kind(intent):
+                        self._armed_names(intent, problems)
+                    if (op := output_commits.get(event.seq)) is not None:
+                        self._output_commit(op, observed.commits[op["op_id"]], problems)
+                    if intent is None or event.item != OUTPUT_ON:
                         continue
                 if isinstance(event, (Connect, Mark, Boundary)):
                     # A send at a call's last transition count may be a
@@ -2653,6 +2655,16 @@ class Oracle:
                 f"{where}: the server lengthened live {channel}'s timer unapproved"
             )
 
+    def _in_operation(self, op_id: str, mark: Mark | None, index: int) -> bool:
+        """An outcome records the transition count after the operation.
+        The transition at that index already belongs to later work."""
+        end = self._outcomes.get(op_id)
+        return (
+            mark is not None
+            and mark.index <= index
+            and (end is None or index < end.index)
+        )
+
     def _last_committed(self, index: int, channel: str, ops: list[dict]) -> dict | None:
         """The approval this step whose commit passed its second check last before
         transition ``index``, naming ``channel``; None if there is none."""
@@ -2661,9 +2673,11 @@ class Oracle:
             mark = self._commits.get(op["op_id"])
             if mark is None or mark.index > index or not self._approves(op, channel):
                 continue
-            if best is None or mark.index >= best[0].index:
+            if best is None or (mark.index, mark.seq) >= (best[0].index, best[0].seq):
                 best = (mark, op)
-        return None if best is None else best[1]
+        if best is None or not self._in_operation(best[1]["op_id"], best[0], index):
+            return None
+        return best[1]
 
     def _match(
         self,
@@ -2678,7 +2692,7 @@ class Oracle:
         turn-on, whose timer_s the channel's timer was armed within."""
         for op in ops:
             mark = self._marks.get(op["op_id"])
-            if mark is None or mark.index > index:
+            if not self._in_operation(op["op_id"], mark, index):
                 continue
             if self._approves(op, channel, cover, timer):
                 return op
@@ -2887,6 +2901,44 @@ class Oracle:
             self._connected(reset, observed)
         else:
             self._committed_on()
+
+    def _armed_names(self, op: dict, problems: list[str]) -> None:
+        """An armed intent itself must name the active output, even
+        if the worker subsequently refuses it or the first write fails."""
+        if op["route"] != "arming" and op.get("grant_id") is None:
+            return
+        pair = self.output(CARRIER)
+        for name in op["channels"]:
+            if pair and (name in MEMBERS or name in PAIRED.values()) and name != pair:
+                problems.append(
+                    f"armed intent {op['op_id']} names {name}, must name {pair}"
+                )
+            elif not pair and name in PAIRED.values():
+                problems.append(f"armed intent {op['op_id']} names inactive {name}")
+
+    def _output_commit(self, op: dict, mark: Mark, problems: list[str]) -> None:
+        # The timer belongs to the physical channel at commit. An invalid
+        # grant still owes a deadline but cannot supersede an earlier one.
+        op_id = op["op_id"]
+        self._timer_channels[op_id] = {
+            CARRIER if self.output(name) or name in PAIRED.values() else name
+            for name in op["channels"]
+            if name in self.channels or name in PAIRED.values()
+        }
+        self._timer_approvals[op_id] = {
+            name for name in self._timer_channels[op_id] if self._approves(op, name)
+        }
+        if mark.item != OUTPUT_ON:
+            return
+        if self._excuses_output(op):
+            self._turn_on_voltage(op, f"commit {op_id}", problems)
+        for name in self.leave_due:
+            if self._managed(name) and (
+                name in op["channels"] or self._approval_name(op, name) is not None
+            ):
+                problems.append(
+                    f"output_on committed on {name} before its cap was verified after leaving a mode"
+                )
 
     def _committed_on(self) -> None:
         """Preparation answers for every independent managed cap. A lower
@@ -3475,39 +3527,29 @@ class Oracle:
         # timer due within the approval's timer_s, from the turn-on or the commit
         # (final review F1). A later approval may set a later deadline, but never
         # excuses the earlier one (Sol 2, fix round 1).
-        approvals = [
-            (mark, op)
+        commits = [
+            (observed.commits[op["op_id"]], op)
             for op in ops
-            if (mark := observed.commits.get(op["op_id"])) is not None
-            and mark.item in (OUTPUT_ON, SET_LIVE)
-            and self._excuses_output(op)
+            if op["op_id"] in self._timer_channels
         ]
         judged: list[tuple[str, int, float, Any, str]] = [
             (name, on_index, t_on, timer_s, "turned on")
             for name, (t_on, timer_s, on_index) in self.turned_on.items()
         ]
 
-        def carried(op: dict) -> set[str]:
-            # A combined output's timer is its carrier's (design §8).
-            return {
-                n
-                for n in self.channels
-                if (n == CARRIER or not self.output(n)) and self._approves(op, n)
-            }
-
         judged += [
             (name, mark.index, mark.time, op["detail"].get("timer_s"), SET_LIVE)
-            for mark, op in approvals
+            for mark, op in commits
             if mark.item == SET_LIVE
-            for name in carried(op)
+            for name in self._timer_channels[op["op_id"]]
         ]
         for name, index, since, timer_s, kind in judged:
             if timer_s == NO_TIMER:
                 continue  # approved with no timer: nothing is due
             later = [
                 mark
-                for mark, op in approvals
-                if mark.index > index and name in carried(op)
+                for mark, op in commits
+                if mark.index > index and name in self._timer_approvals[op["op_id"]]
             ]
             nxt = min(later, key=lambda mark: mark.index) if later else None
             if nxt is not None and nxt.deadlines is not None:

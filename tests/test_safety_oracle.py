@@ -5076,3 +5076,58 @@ def test_only_a_prompt_can_name_the_carrier_for_the_pair(mode, pair, route, name
     for member in ("CH1", "CH2"):
         timer_op = s.oracle._last_committed(len(s.transitions), member, s.operations)
         assert (timer_op is not None) == ok
+
+
+def test_a_write_after_the_outcome_cannot_hide_an_armed_crossing():
+    def approval(op):
+        args = _grant_args(s, op)
+        args["envelope"] = {"CH1": {"volts": 10, "amps": 0.5}}
+        return grant_problem(op, **args)
+
+    s = Wire(approval, master=True, CH1={"enabled": True, "volts": 4, "timer_on": True})
+    s.oracle.limits["CH1"] = LIMITS["CH1"] | {"high_voltage_v": 5}
+    s.deadlines["CH1"] = START + 60
+    op = s.intent(
+        values={"CH1": {"volts": 8, "amps": 0.1}},
+        item=SET_LIVE,
+        route="arming",
+        grant_id="g-1",
+    )
+    s.send("VOLTAGE 8")
+    s.set("server", "CH1", "volts", 8)
+    s.outcome(op)
+    s.send("VOLTAGE 4")
+    s.set("server", "CH1", "volts", 4)
+    errors = s.check()
+    fails(
+        errors,
+        "high-voltage crossing without a prompt",
+        "CH1: 8 V",
+        "without a matching approval",
+    )
+
+
+@pytest.mark.parametrize("mode,pair", [("SERIES", "V1+V2"), ("PARALLEL", "I1+I2")])
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_rejected_carrier_grant_still_answers_for_its_commit(mode, pair, committed):
+    def approval(op):
+        return grant_problem(op, **_grant_args(s, op))
+
+    s = Wire(
+        approval,
+        master=True,
+        CH1={"enabled": True, "timer_on": True, "timer_delay": 3600},
+    )
+    s.oracle.combine = mode
+    s.oracle.limits[pair] = {"volts": 5, "amps": 0.5}
+    s.deadlines["CH1"] = START + 3600
+    op = s.intent(
+        item=SET_LIVE, route="arming", grant_id="g-1", timer_s=60, committed=committed
+    )
+    s.outcome(op)
+    errors = s.check(combine=mode)
+    fails(errors, "armed", f"must name {pair}")
+    assert (
+        any("supply_set_live left CH1 live with timer_s 60" in err for err in errors)
+        == committed
+    )

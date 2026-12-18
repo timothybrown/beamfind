@@ -3402,3 +3402,14 @@ def test_paired_snapshot_needs_all_after_its_latest_master(fresh):
         h, snapshot=snap, verdicts={"CH2": p.Verdict("paired", 0)}
     )
     assert ("CH2" in proof) == fresh
+
+
+def test_grant_machine_records_the_end_of_a_live_change(g):
+    g.armed_on_from_preview(600, None, None)
+    g._end_step()
+    g.armed_set_live_from_status(0.5, 0.1, 500)
+    x = g._observed()
+    op = next(key for key, mark in x.commits.items() if mark.item == o.SET_LIVE)
+    assert op in x.outcomes
+    assert x.commits[op].seq < x.outcomes[op].seq
+    assert not g.oracle.check(x)

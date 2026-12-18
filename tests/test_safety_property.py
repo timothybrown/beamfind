@@ -1895,6 +1895,7 @@ class Bench(RuleBasedStateMachine):
         self.taken_back_seen = False
         # When each commit passed its second check, by op ID (rule 1's set_live).
         self.commits: dict[str, Mark] = {}
+        self.outcomes: dict[str, Mark] = {}
         # The transitions a panel action made with the 2230 in remote mode (rule 1's
         # allowance for set_live).
         self.panel_in_remote: set[int] = set()
@@ -2231,17 +2232,26 @@ class Bench(RuleBasedStateMachine):
         journal = self.app.journal
         assert journal is not None
         original = journal.intent
+        outcome = journal.outcome
 
-        def intent(op_id: str, **kwargs: Any) -> None:
-            original(op_id, **kwargs)
-            self.marks[op_id] = Mark(
+        def mark():
+            return Mark(
                 self.clock.now,
                 len(self.sim.transitions),
                 next(self.order),
                 self.worker.state.busy,
             )
 
+        def intent(op_id: str, **kwargs: Any) -> None:
+            original(op_id, **kwargs)
+            self.marks[op_id] = mark()
+
+        def finished(op_id, *args, **kwargs):
+            outcome(op_id, *args, **kwargs)
+            self.outcomes[op_id] = mark()
+
         journal.intent = intent
+        journal.outcome = finished
 
     def _observe_commits(self) -> None:
         """The moment each commit passes its second check, after its intent is
@@ -3564,6 +3574,7 @@ class Bench(RuleBasedStateMachine):
                 status=self._status(),
             ),
             commits=self.commits,
+            outcomes=self.outcomes,
             panel_in_remote=frozenset(self.panel_in_remote),
             connections=connections,
             connection_seqs=connection_seqs,
@@ -5767,32 +5778,18 @@ class WithRaise(WithGrant):
         super()._observe_commits()
         worker = self.worker
         commit_limits = worker._commit_limits
-        journal = self.app.journal
-        outcome = journal.outcome
-        self.outcomes: dict[str, Mark] = {}
 
-        def mark():
-            return Mark(
+        def committed(*args, **kwargs):
+            op_id = commit_limits(*args, **kwargs)
+            self.commits[op_id] = Mark(
                 self.clock.now,
                 len(self.sim.transitions),
                 next(self.order),
                 worker.state.busy,
             )
-
-        def committed(*args, **kwargs):
-            op_id = commit_limits(*args, **kwargs)
-            self.commits[op_id] = mark()
             return op_id
 
-        def finished(op_id, *args, **kwargs):
-            outcome(op_id, *args, **kwargs)
-            self.outcomes[op_id] = mark()
-
         worker._commit_limits = committed
-        journal.outcome = finished
-
-    def _observed(self) -> Observed:
-        return replace(super()._observed(), outcomes=self.outcomes)
 
     def _approval_problem(self, op: dict) -> str | None:
         if op["detail"].get("kind") == "limits_raise":
