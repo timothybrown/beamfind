@@ -511,6 +511,38 @@ class ScopeBench(RuleBasedStateMachine):
     def scope_arm(self, channels):
         self._call("scope_arm", channels=channels)
 
+    def _can_check_fetch(self):
+        """A panel Single can replace the arm entirely between two polls."""
+        arm = self.driver.pending_arm
+        if (
+            arm is None
+            or self.sim.running
+            or self.sim.stop_after != "SEQ"
+            or self.sim.trigger_mode != "NORM"
+        ):
+            # Run leaves RUNSTop visible even after Stop. A change to Auto
+            # is also visible when the fetch reads back the trigger mode.
+            return True
+        record = self.sim.record
+        if (
+            record is None
+            or not record.complete
+            or record.origin != "panel"
+            or record.start_t <= arm.run_at
+        ):
+            return True
+        # A setup snapshot can span the entire acquisition. Only count
+        # acquisition and trigger reads, not the intervening SET? reply.
+        return any(
+            record.start_t <= event.t < record.end_t
+            and event.kind == "command"
+            and event.detail["text"]
+            in {"ACQuire:STATE?", "TRIGger:STATE?", "ACQuire:NUMACq?"}
+            and event.detail["seq"] in self.observer.history.replies
+            for event in self.sim.log
+        )
+
+    @precondition(_can_check_fetch)
     @rule(timeout=TIMEOUT, policy=POLICY)
     def scope_fetch(self, timeout, policy):
         self._call("scope_fetch", timeout_s=timeout, if_no_trigger=policy)
@@ -755,6 +787,78 @@ def test_fetch_waits_for_the_parallel_configure(machine):
     (fetch,) = machine.observer.history.results
     assert fetch.label == "triggered"
     assert fetch.stimulus == machine.observer.history.other_writes[-1]
+    machine.safety()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.RaisesExc(
+        AssertionError,
+        match=r"Rule 3 at scope_fetch-6: scope_fetch did not refuse a visible panel Single or Run",
+    ),
+    reason="Open Questions 29: the panel Single finishes during SET? between watch polls",
+)
+def test_panel_single_finishes_during_snapshot():
+    machine = ScopeWithHangs()
+    try:
+        machine.start()
+        machine.safety()
+        machine.scope_arm(["CH4"])
+        machine.safety()
+        machine.advance(WATCH_INTERVAL_S)
+        machine.safety()
+        machine.panel("press_single")
+        machine.safety()
+        machine.panel("press_force")
+        machine.safety()
+        assert machine.sim.running
+        machine.scope_setup_snapshot()
+        machine.safety()
+        record = machine.sim.record
+        assert record.complete and record.origin == record.force_origin == "panel"
+        assert not machine._can_check_fetch()
+        machine.scope_fetch(0, "error")
+        machine.safety()
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_fetch_refuses_a_panel_single_seen_by_the_watch(machine, finished):
+    machine.scope_arm(["CH4"])
+    machine.safety()
+    machine.single_after_done()
+    machine.safety()
+    assert machine.sim.running
+    if finished:
+        machine.advance(4)
+        machine.safety()
+        assert machine.sim.record.complete and machine.sim.record.origin == "panel"
+    assert machine._can_check_fetch()
+    machine.scope_fetch(0, "error")
+    (fetch,) = machine.observer.history.results
+    assert fetch.refusal and "started acquiring again" in fetch.refusal
+    assert not fetch.has_data
+    machine.safety()
+
+
+def test_fetch_can_see_runstop_even_after_panel_stop(machine):
+    machine.scope_arm(["CH4"])
+    machine.safety()
+    machine.signal(True)
+    machine.safety()
+    machine.advance(4)
+    machine.safety()
+    assert not machine.sim.running
+    machine.panel("press_run")
+    machine.safety()
+    machine.panel("press_stop")
+    machine.safety()
+    assert machine._can_check_fetch()
+    machine.scope_fetch(0, "error")
+    (fetch,) = machine.observer.history.results
+    assert fetch.refusal and "set to run continuously at the panel" in fetch.refusal
+    assert not fetch.has_data
     machine.safety()
 
 
