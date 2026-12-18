@@ -404,5 +404,12 @@ def apply_changes(
         result.stop_after = _setting("runstop", after)
         if after != "runstop":
             result.notes.append("The scope didn't confirm continuous mode.")
-        result.run = _setting(True, driver.running(ctx))
+        running = driver.running(ctx)
+        result.run = _setting(True, running)
+        if (
+            after == "runstop"
+            and running
+            and driver.stopped_single(ctx.unit.generation)
+        ):
+            driver.count_reset_pending(ctx)
     return result

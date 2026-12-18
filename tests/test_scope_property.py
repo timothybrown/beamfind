@@ -743,6 +743,44 @@ def check_panel(machine, allowed):
         assert eligible(machine, name) == allowed, name
 
 
+@pytest.mark.parametrize("machine", [ScopeNoTrouble, ScopeWithHangs], indirect=True)
+def test_continuous_run_after_interrupting_a_panel_single(machine):
+    draw(machine, "single_after_done")
+    assert machine.sim.running
+    draw(machine, "scope_configure", {"run": False})
+    assert machine.driver.stopped_single_generation is not None
+    draw(machine, "roll_mode", 0.001)
+    draw(machine, "scope_screenshot")
+    draw(machine, "scope_configure", {"run": False})
+    assert sum(a.complete for a in machine.sim.acquisitions) == 3
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    machine.safety()
+    assert result.count == 3 and result.warnings == ()
+
+
+def test_partial_panel_average_has_no_continuous_run_reset(machine):
+    draw(
+        machine,
+        "scope_configure",
+        {
+            "timebase": {"seconds_per_div": 0.001},
+            "acquisition": {"mode": "average", "averages": 4},
+        },
+    )
+    draw(machine, "signal", True)
+    draw(machine, "panel", "press_single")
+    machine._advance(1.62)
+    machine.safety()
+    assert machine.sim.running and len(machine.sim.acquisitions) in (1, 2)
+    draw(machine, "scope_configure", {"run": False})
+    draw(machine, "advance", 4)
+    count = machine.sim.numacq
+    assert count in (1, 2)
+    draw(machine, "scope_configure", {"acquisition": {"averages": 2}})
+    check_extra_warning(machine, count)
+
+
 @pytest.mark.parametrize(
     "case",
     [

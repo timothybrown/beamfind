@@ -606,6 +606,9 @@ def unchanged(ctx: SequenceContext) -> str:
 #   or before a count query known to start after it). Doesn't: an unconfirmed
 #   put-back, a put-back to Normal (no change) or one without a confirmed stop:
 #   nothing (S2).
+# - A confirmed continuous RUN while the stop record stands. The count drops
+#   to zero after RUN (SIM_ASSUMPTIONS, Counting). Apply the same delayed zero
+#   as for the trigger put-back. An unconfirmed RUN establishes nothing.
 # - The automatic SET? save: only as a source above, when it is the STOP's own.
 #   An earlier save, or a later NUMAVG read, establishes nothing.
 # - A settled count read. Establishes: a completion, if outside a watch (the
@@ -613,7 +616,7 @@ def unchanged(ctx: SequenceContext) -> str:
 #   Doesn't: an unread, garbled or sentinel reply (S2), nor a read within a
 #   settle interval.
 # - A restore. Establishes: the count kept (no change to either watch); a
-#   zero still to come may be cancelled, so a pending put-back zero is dropped
+#   zero still to come may be cancelled, so a pending zero is dropped
 #   (the stricter guess). The restore watch, from the count read after it if
 #   that read began a settle interval after the write, else from the first
 #   settled read: channels it turned on (or may have) and, if it found the
@@ -730,7 +733,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._lease_mode_until: float | None = None
         self._stop_since: _Since | None = None
         # Counts read before this clock time may not have settled; the reply
-        # that crosses it is dropped too, then a pending put-back zero applies.
+        # that crosses it is dropped too, then a pending zero applies.
         self._settle_until: float | None = None
         self._zero_pending = False
         # At most one extra count query in a write sequence, even if the
@@ -1129,6 +1132,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         was Normal (the evidence table above _Since)."""
         if mode == "normal":
             return
+        self.count_reset_pending(ctx)
+
+    def count_reset_pending(self, ctx: SequenceContext) -> None:
+        """A confirmed change zeroes the count after a lag (see _Since)."""
         settled = ctx.clock() + COUNT_SETTLE_S
         self._settle_until = max(self._settle_until or settled, settled)
         self._zero_pending = True
