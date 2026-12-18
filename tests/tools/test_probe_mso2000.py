@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,81 @@ def test_default_config_and_report_blank_serials(config, device, capsys, tmp_pat
     report = json.loads(stdout)
     assert report["usb_serial"] == "<serial>"
     assert ",<serial>," in report["queries"][0]["reply"]
+
+
+def refuse_config(path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        probe, "open_usbtmc", lambda *args: pytest.fail("device lookup")
+    )
+    report = path.with_suffix(".json")
+    assert probe.main(["--config", str(path), "--report", str(report)]) != 0
+    stdout, stderr = capsys.readouterr()
+    assert SERIAL not in stdout + stderr
+    result = json.loads(stdout)
+    assert not result["complete"] and result["queries"] == []
+    assert "regular file" in result["error"] and not report.exists()
+
+
+def test_fifo_config_is_refused_without_consuming_a_byte(
+    config, tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "fifo"
+    os.mkfifo(path)
+    raw = config.read_bytes()
+    # Leave valid TOML in the pipe. A direct Path.read_bytes would block
+    # opening it once the writer has closed.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
+        path.write_bytes(raw)
+        monkeypatch.setattr(
+            Path, "read_bytes", lambda self: pytest.fail("unchecked config read")
+        )
+        refuse_config(path, monkeypatch, capsys)
+        assert reader.read() == raw
+
+
+def test_config_descriptor_is_checked_before_reading_a_device(
+    config, tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "usbtmc0"
+    path.symlink_to(config)
+    node = config.stat()
+    fstat = os.fstat
+    checked = []
+
+    def as_device(fd):
+        info = fstat(fd)
+        if os.path.samestat(info, node):
+            assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+            checked.append(fd)
+            return os.stat_result((stat.S_IFCHR, *info[1:]))
+        return info
+
+    monkeypatch.setattr(os, "fstat", as_device)
+    refuse_config(path, monkeypatch, capsys)
+    (fd,) = checked
+    with pytest.raises(OSError):
+        fstat(fd)
+
+
+def test_symlink_config_uses_the_checked_file_even_if_retargeted(
+    config, device, tmp_path, monkeypatch
+):
+    _, port = device()
+    path = tmp_path / "bench"
+    path.symlink_to(config)
+    fstat = os.fstat
+
+    def retarget(fd):
+        info = fstat(fd)
+        if os.path.samestat(info, config.stat()):
+            path.unlink()
+            path.symlink_to(tmp_path / "missing")
+        return info
+
+    monkeypatch.setattr(os, "fstat", retarget)
+    assert probe.main(["--config", str(path)]) == 0
+    assert not path.exists()
+    wire(port, QUERIES)
 
 
 @pytest.mark.parametrize("old", [b"TEKTRONIX", b"MSO2024B", SERIAL.encode()])

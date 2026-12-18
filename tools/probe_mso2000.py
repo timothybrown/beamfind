@@ -49,6 +49,24 @@ class InvalidReply(Exception):
     """The probe can no longer pair each reply with its query."""
 
 
+class InvalidPath(Exception):
+    """Stop before opening any other files or looking for the scope."""
+
+
+class _BenchFile(Path):
+    """Use load_bench's parser, restricting its one read to a regular file."""
+
+    def read_bytes(self) -> bytes:
+        fd = os.open(self, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise InvalidPath("The bench configuration must be a regular file")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                return stream.read()
+        finally:
+            os.close(fd)
+
+
 def choose_unit(config: BenchConfig, name: str | None) -> UnitConfig:
     scopes = [u for u in config.units.values() if u.driver == FAMILY.model]
     if name is not None:
@@ -175,13 +193,18 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         try:
-            config = load_bench(args.config.expanduser())
+            config = load_bench(_BenchFile(args.config.expanduser()))
         except ConfigError:
             # A parser error can quote a serial from the file.
             raise ConfigError("Couldn't read the bench configuration") from None
         unit = choose_unit(config, args.unit)
         run_probe(unit, report, args.keep_serials)
         report["complete"] = True
+    except InvalidPath as error:
+        report["error"] = str(error)
+        print(report["error"], file=sys.stderr)
+        print(json.dumps(report, indent=2))
+        return 1
     except (ConfigError, InvalidReply) as error:
         report["error"] = str(error)
     except ToolError:
