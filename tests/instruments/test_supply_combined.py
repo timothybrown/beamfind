@@ -968,6 +968,41 @@ async def test_a_stopped_turn_on_never_clears_the_carriers_enable(bench, rows, c
         assert sim.combine == "SERIES" and not enable_0(sim)
 
 
+@pytest.mark.parametrize("member", ["CH1", "CH2"])
+async def test_failed_member_cap_blocks_a_pair_until_restored(bench, rows, member):
+    rows.write_text(
+        rows.read_text().replace(
+            f"{member} = {{ volts =", f"{member} = {{ supply_volts_cap = true, volts ="
+        )
+    )
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "parallel")
+        sim.ignore_next("VOLTAGE:LIMIT:STATE ON")
+        left = await enter(client, "off")
+        assert f"{member}'s managed cap" in text(left)
+        assert not sim.channels[member].vlimit_on
+        points = {"V1+V2": {"volts": 5, "amps": 0.1}}
+        await enter(client, "series", points)
+        # A paired carrier cap cannot confirm even CH1's independent cap.
+        sim.panel_set_vlimit("CH1", 5, True)
+        mark = len(sim.sent)
+        result = await turn_on(client, {"V1+V2": (5, 0.1)})
+        assert result.is_error and f"{member}'s cap" in text(result), text(result)
+        assert not any(
+            s.text.startswith(
+                ("OUTPUT:TIMER ", "OUTPUT:TIMER:DELAY ", "OUTPUT:ENABLE ", "OUTPUT ON")
+            )
+            for s in sim.sent[mark:]
+        )
+        assert not raises.cap_writes(sim, mark)
+        assert not app.journal.operations()
+        await enter(client, "off")
+        assert sim.channels[member].vlimit_on
+        await enter(client, "series", points)
+        result = await turn_on(client, {"V1+V2": (5, 0.1)})
+        assert not result.is_error, text(result)
+
+
 async def test_a_failed_ch3_cap_stops_a_pair_enabled_before_preparation(bench, rows):
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})

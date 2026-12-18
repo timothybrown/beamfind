@@ -1372,6 +1372,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # The standing notices about conditions, by key, so each can be withdrawn
         # when its condition clears (``_condition``).
         self._conditions: dict[str, str] = {}
+        # Leaving a pair owes each managed member an independent cap check.
+        # Re-entering a mode cannot turn that debt into the usual exemption.
+        self._member_caps_due: set[str] = set()
         # A lower can discover a missing cap during its connection setup,
         # before its own sequence starts. Remember the opening operation
         # without keeping a completed worker item alive.
@@ -3028,6 +3031,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         policy = self._stored_policy(ctx, name)
         seen = self._readings[name]
         if policy["supply_volts_cap"] is not True:
+            self._member_caps_due.discard(name)
             seen.policy_changed(None)
             self._clear(ctx, key)
             return
@@ -3121,6 +3125,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if cap is not None and active is not None:
             seen.pairs += 1
             if bound is not None and _cap_installed(cap, active, bound):
+                self._member_caps_due.discard(name)
                 seen.confirmed = seen.pairs
                 seen.skip = None
                 seen.frozen_lower_waits = False
@@ -4563,6 +4568,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen = self._readings[name]
             seen.volts = seen.amps = seen.cap = seen.active = None
         ctx.send(entry)
+        if mode == "NONE":
+            # Record this before readback so an interrupted restoration counts.
+            self._member_caps_due.update(
+                name for name in COMBINED_CHANNELS if self._managed(name)
+            )
         actual = self.read_mode(ctx)
         errors = self._drain_errors(ctx)
         if actual in PAIRED_MODES and self._found_selection == "CH2":
@@ -5249,6 +5259,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 problems.append(f"{self._combine_read_text(ctx, combine_reply)}: {why}")
         channels = [name for name in channels if name in outputs]
         pair = combination_for(self.layout, combine)
+        if pair is not None and pair.output in channels:
+            for member in pair.members:
+                if member in self._member_caps_due and self._managed(member):
+                    problems.append(
+                        f"{member}'s cap wasn't confirmed after leaving a mode."
+                        f' Use {self.unit.name}_configure(combine="off") to restore'
+                        f" it before turning on {pair.output}"
+                    )
         if pair is not None and pair.output not in channels:
             # CH2's enable can't be read while paired (entering the mode may leave
             # it enabled), so the master may turn the pair on with what is asked.
