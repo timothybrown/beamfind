@@ -180,15 +180,13 @@ def test_default_report_masks_serials_echoed_outside_the_idn_field(
 ):
     tap, port = device()
     tap.rewrite = lambda query: (
-        (lambda raw: f"usb-{SERIAL} {SERIAL} ".encode() + raw)
+        (lambda raw: f"usb-{SERIAL} {SERIAL}\n".encode() + raw)
         if query == "DATa:ENCdg?"
         else None
     )
-    assert probe.main([]) == 0
-    wire(port, QUERIES)
-    stdout, stderr = capsys.readouterr()
-    assert SERIAL not in stdout + stderr
-    assert json.loads(stdout)["queries"][1]["reply"].startswith("<serial> <serial> ")
+    reply, error = rejected_reply(port, "DATa:ENCdg?", capsys)
+    assert "printable ASCII" in error
+    assert reply.startswith("<serial> <serial>\n")
 
 
 def rejected_reply(port, query, capsys):
@@ -228,3 +226,29 @@ def test_identity_without_firmware_stops_the_probe(config, device, capsys):
     tap.rewrite = lambda query: lambda raw: raw.replace(b"FV:", b"missing:")
     reply, error = rejected_reply(port, "*IDN?", capsys)
     assert "identity" in error and "missing:" in reply and ",<serial>," in reply
+
+
+@pytest.mark.parametrize("bad", QUERIES)
+@pytest.mark.parametrize(
+    "fault",
+    ["binary", "control", "extra line", "blank", "no terminator"],
+)
+def test_reply_must_be_one_printable_ascii_line(config, device, capsys, bad, fault):
+    tap, port = device()
+    received = []
+
+    def malformed(raw):
+        damaged = {
+            "binary": raw[:-1] + b"\xff\n",
+            "control": raw[:-1] + b"\x00\n",
+            "extra line": raw + b"JUNK\n",
+            "blank": b"   \r\n",
+            "no terminator": raw[:-1],
+        }[fault]
+        received.append(damaged.decode("latin-1"))
+        return damaged
+
+    tap.rewrite = lambda query: malformed if query == bad else None
+    reply, error = rejected_reply(port, bad, capsys)
+    assert "printable ASCII" in error
+    assert reply == received[0].replace(SERIAL, "<serial>")

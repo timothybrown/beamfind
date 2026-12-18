@@ -8,13 +8,15 @@ hardware before using their replies in the driver. See the Tektronix
 MSO2000B and DPO2000B Series Programmer Manual, pp. 2-127 and 2-102.
 
 Leave the scope's settings, including response headers, alone. Send no
-USBTMC class requests. Stop on the first unanswered query without retrying
-or clearing the interface. JSON preserves the raw bytes as Latin-1 text,
-including line endings, with serials blanked by default.
+USBTMC class requests. Stop without retrying or clearing the interface if
+a reply is late, missing or not one nonblank line of printable ASCII.
+JSON preserves the raw bytes as Latin-1 text, including line endings,
+with serials blanked by default.
 """
 
 import argparse
 import json
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +38,10 @@ from beamfind.transports.usbtmc import NoClassRequests, StbMode
 FAMILY = TekMSO2000Family
 RAW = ReplyContract(ReplyKind.BINARY, deadline_s=2.0)
 IDN = "*IDN?"
+
+
+class InvalidReply(Exception):
+    """The probe can no longer pair each reply with its query."""
 
 
 def choose_unit(config: BenchConfig, name: str | None) -> UnitConfig:
@@ -83,16 +89,16 @@ def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
         reply = raw.decode("latin-1")
         if query == IDN and not keep_serials:
             # Mask the serial the instrument actually sent, even on a mismatch.
-            fields = reply.split(",")
+            fields = reply.split(",", 3)
             if len(fields) == 4:
                 fields[2] = "<serial>"
-                entry["reply"] = visible(",".join(fields))
-            else:
-                entry["reply"] = "<malformed identity withheld>"
+            entry["reply"] = visible(",".join(fields))
         else:
             entry["reply"] = visible(reply)
-        if monotonic() > deadline or not raw.strip():
+        if monotonic() > deadline:
             raise AmbiguousIO("read", query, "no answer within the deadline")
+        if not raw.strip() or not re.fullmatch(rb"[ -~]+\r?\n", raw):
+            raise InvalidReply(f"{query} expected one nonblank line of printable ASCII")
         return reply
 
     link.open()
@@ -137,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
         unit = choose_unit(config, args.unit)
         run_probe(unit, report, args.keep_serials)
         report["complete"] = True
-    except ConfigError as error:
+    except (ConfigError, InvalidReply) as error:
         report["error"] = str(error)
     except ToolError:
         report["error"] = "*IDN? did not confirm the configured scope's identity"
