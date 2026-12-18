@@ -1612,9 +1612,12 @@ def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
     original = b._record_stop
 
     def damage(*args):
-        (mode,) = [s for s in b.stop_sends if s.text == "INSTRUMENT:COMBINE?"]
-        removed = b.witness.queries.pop(mode.seq)
-        assert removed.reply.strip().upper() == "SERIES"
+        before, after = [s for s in b.stop_sends if s.text == "INSTRUMENT:COMBINE?"]
+        (off,) = [s for s in b.stop_sends if s.text == "OUTPUT OFF"]
+        assert before.seq < off.seq < after.seq
+        for mode in (before, after):
+            removed = b.witness.queries.pop(mode.seq)
+            assert removed.reply.strip().upper() == "SERIES"
         return original(*args)
 
     monkeypatch.setattr(b, "_record_stop", damage)
