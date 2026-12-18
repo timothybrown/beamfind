@@ -1013,6 +1013,8 @@ def test_19_on_screen_warning_describes_beamfinds_unfinished_single(catalog, fau
         "power_cycle",
         "other_scope",
         "no_replug",
+        "duplicate",
+        "late_report",
         "register",
         "queue",
     ],
@@ -1044,15 +1046,22 @@ def test_19_single_across_a_usb_replug(catalog, case):
     if case == "other_scope":
         identity = identity.replace("C000000", "OTHER")
     t.command(reconnect, "*IDN?", identity, t=2.3, connection=connection)
+    if case in {"register", "queue"}:
+        t.event("reset", connection=connection)
     if case == "running":
         stop(connection, 2.5)
+    elif case == "duplicate":
+        t.command(reconnect, "*IDN?", identity, connection=connection)
+    elif case == "late_report":
+        t.command(reconnect, "*ESR?", "128", connection=connection)
+        t.command(reconnect, "ALLEv?", '401,"Power on"', connection=connection)
     elif case == "register":
         t.command(reconnect, "*ESR?", "132", connection=connection)
     elif case == "queue":
         t.command(reconnect, "ALLEv?", '401,"Power on"', connection=connection)
     screen = t.sequence("screen", "scope_capture")
     t.command(screen, "ACQuire:NUMACq?", "0", t=3.0, connection=connection)
-    expected = case in {"running", "stopped"}
+    expected = case in {"running", "stopped", "late_report"}
     for warned in (True, False):
         t.observed.results.clear()
         t.outcome(
@@ -1063,6 +1072,64 @@ def test_19_single_across_a_usb_replug(catalog, case):
             warnings=(STOPPED_WARNING if warned else COUNT_ZERO_WARNING,),
         )
         t.judge(19, warned != expected, "on-screen stopped warning disagrees")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "startup",
+        "text",
+        "blank",
+        "missing",
+        "lost",
+        "conflict",
+        "headed",
+        "pending",
+        "queued",
+    ],
+)
+def test_rule19(catalog, case):
+    t = Transcript(catalog)
+    n, c = 1, t.sequence("c", "scope_configure")
+
+    def ask(wire, reply=None):
+        t.command(c, wire, reply, connection=n)
+
+    pon = '401,"Power on"'
+    if case == "pending":
+        t.event("power_cycle", connection=1, was_hung=False)
+    serial = " " if case == "blank" else "C000000"
+    ident = f"TEKTRONIX,MSO2024B,{serial},CF:91.1CT FV:v1.56"
+    ask("*IDN?", ident)
+    if case != "startup":
+        ask("*ESR?", None if case == "pending" else "128")
+        if case != "queued":
+            ask("ALLEv?", pon)
+    t.run(c)
+    t.command(c, "ACQuire:STATE STOP", t=1.5)
+    t.record(trigger_t=None, end_t=1.5, complete=False, untriggered=True)
+    t.event("stop", origin="remote", record=1)
+    if case in ("startup", "text"):
+        ask("*ESR?", "128" if case == "startup" else "32")
+        ask("ALLEv?", pon if case == "startup" else '113,"Undefined header; BAD,401,"')
+    else:
+        if case in ("missing", "lost"):
+            ask("*IDN?")
+            t.observed.sim_log[-1].detail["lost"] = case == "lost"
+        n, c = 2, t.sequence("r", "connect")
+        t.event("unplug", connection=n)
+        t.event("replug", connection=n)
+        if case == "conflict":
+            ask("*IDN?", ident.replace(serial, "OTHER"))
+        ask("*IDN?", ident)
+        if case in ("headed", "pending", "queued"):
+            ask("*ESR?", "128" if case == "pending" else None)
+            ask("ALLEv?", ":ALLE " + pon if case == "headed" else pon)
+    c = t.sequence("s", "scope_capture")
+    ask("ACQuire:NUMACq?", "0")
+    warning = COUNT_ZERO_WARNING if n == 1 else STOPPED_WARNING
+    t.outcome(c, label="reused", count=0, warnings=(warning,))
+    t.judge(19, True, "on-screen stopped warning disagrees")
 
 
 def test_19_power_on_report_after_a_new_stop_is_the_same_reset(catalog):

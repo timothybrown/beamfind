@@ -2050,38 +2050,25 @@ class _Transcript:
             )
 
     def _stopped_single(self, count_read: _Command) -> bool:
-        # A USB replug changes the connection number. Match the instrument
-        # by maker, model and serial on both sides of the break.
+        # Only join complete histories with one unambiguous identity on
+        # each side. A gap in the replies leaves the connection uncertain.
         identities = {}
-        resets = set()
-        pending = queued = False
-        for index, _, event in self.events:
-            if index >= count_read.index:
+        for command in self.commands.values():
+            if command.index >= count_read.index:
                 break
-            if event.kind in {"power_cycle", "reset"}:
-                resets.add(index)
-                pending, queued = True, False
-            if event.kind != "command":
-                continue
-            command = self.commands[event.detail["seq"]]
-            if command.lost or command.seq not in self.replies:
-                continue
-            reply = self.replies[command.seq].strip()
-            if command.has("*IDN?"):
-                parts = reply.split(",")
-                if len(parts) == 4 and all(parts[:3]):
-                    identities[command.connection] = parts[:3]
-            # *ESR? moves the pending power-on event to the queue. Both
-            # replies can arrive after a new Single has run and stopped.
-            elif command.has("*ESR?"):
-                queued = bool((_integer(reply) or 0) & 128)
-                if queued and not pending:
-                    resets.add(index)
-                pending = False
-            elif command.has("ALLEV?"):
-                if re.search(r'(?:^|,)401,"', reply) and not (pending or queued):
-                    resets.add(index)
-                queued = False
+            connection = command.connection
+            if command.lost or (
+                any(unit.query for unit in command.units)
+                and command.seq not in self.replies
+                and command.seq not in self.waveforms
+            ):
+                identities[connection] = None
+            elif command.has("*IDN?"):
+                parts = [part.strip() for part in self.replies[command.seq].split(",")]
+                if connection in identities or len(parts) != 4 or not all(parts[:3]):
+                    identities[connection] = None
+                else:
+                    identities[connection] = parts[:3]
 
         single = stopped_single = False
         previous = unplugged = None
@@ -2096,7 +2083,7 @@ class _Transcript:
             elif (
                 connection != previous
                 or (unplugged is not None and event.kind == "command")
-                or index in resets
+                or event.kind in {"power_cycle", "reset"}
             ):
                 single = stopped_single = False
                 unplugged = None

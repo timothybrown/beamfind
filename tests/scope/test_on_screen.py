@@ -642,8 +642,18 @@ async def test_stopped_warning_at_reconnection(bench, same_scope):
 async def test_reported_reset_ends_the_stopped_warning(bench, query, reply):
     async with bench() as r:
         await interrupted(r)
-        r.reply(query, reply)
+        # Log the reset independently of the report being tested. Leave
+        # another incomplete record on screen, stopped at the panel.
+        r.sim.power_cycle()
+        r.sim.press_single()
+        r.sim.press_stop()
+        reports = {"*ESR?": b"0", "ALLEv?": b'0,"No events"'}
+        reports[query] = reply
+        r.tap.rewrite = lambda text: (
+            (lambda _: reports[text] + b"\n") if text in reports else None
+        )
         await tool(r, "scope_status")
+        r.tap.rewrite = None
         assert not r.driver.stopped_single(r.worker.state.generation)
         assert ZERO in (await screen(r))["warnings"]
 
