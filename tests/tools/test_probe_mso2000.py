@@ -619,12 +619,11 @@ def test_default_report_masks_serials_echoed_outside_the_idn_field(
         else None
     )
     reply, error = rejected_reply(port, "DATa:ENCdg?", capsys)
-    assert "printable ASCII" in error
-    assert reply.startswith("<serial> <serial>\n")
+    assert_withheld(reply, error)
 
 
 def rejected_reply(port, query, capsys, *, received_serial=None):
-    """The bad reply ends the run and remains in both copies of the report."""
+    """The bad reply ends the run. Check both copies of the report."""
     path = Path("refused.json")
     assert probe.main(["--report", str(path)]) != 0
     wire(port, QUERIES[: QUERIES.index(query) + 1])
@@ -640,24 +639,111 @@ def rejected_reply(port, query, capsys, *, received_serial=None):
     return report["queries"][-1]["reply"], report["error"]
 
 
+def assert_withheld(reply, error):
+    assert reply == probe.WITHHELD and "withheld" in reply
+    assert "didn't match the expected form" in error
+    assert "--keep-serials" in error and "by hand" in error
+
+
 @pytest.mark.parametrize(
     "bad,prefix",
     [("CH4:POSition?", ":CH4:POS 0"), ("DATa:ENCdg?", ":DAT:ENC RIB")],
 )
-@pytest.mark.parametrize("header", ["", "*IDN ", ":IDN ", "  :idn  "])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "TEKTRONIX,MSO2024B,C999999,FV:v1.56",
+        "  :idn  TEKTRONIX,MSO2024B,C999999,FV:v1.56",
+        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56",
+        ":IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56",
+        "*IDN TEKTRONIX;MSO2024B,C999999,FV:v1.56",
+        ":IDN TEKTRONIX,;MSO2024B,1234567,FV:v1.56",
+        "*IDN TEKTRONIX,MSO2024B,C99;9999,FV:v1.56",
+        "*IDN OTHER,MODEL,;C999999,1.23",
+        "*IDN;TEKTRONIX,MSO2024B,C999999,FV:v1.56",
+        "*IDN? TEKTRONIX,MSO2024B,C999999,FV:v1.56",
+        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56;:CH4:POS 0",
+        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56;:CH4:POS 0;1234567",
+        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56;*IDN TEKTRONIX,MSO2024B,1234567,FV:v1.56",
+        "*IDN TEKTRONIX,MSO2024B,;:CH4:POS C999999,FV:v1.56",
+        "\t*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56",
+        "\r\n*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56",
+    ],
+)
 def test_identity_inside_compound_reply_stops_the_probe(
-    config, device, capsys, bad, prefix, header
+    config, device, capsys, bad, prefix, tail
+):
+    tap, port = device()
+    damaged = f"{prefix};{tail}\n".encode()
+    tap.rewrite = lambda query: (lambda raw: damaged) if query == bad else None
+    reply, error = rejected_reply(port, bad, capsys, received_serial="C999999")
+    assert_withheld(reply, error)
+    assert "1234567" not in Path("refused.json").read_text()
+
+
+@pytest.mark.parametrize(
+    "query,text",
+    [
+        ("DATa:ENCdg?", "UNKNOWN;OTHER"),
+        ("DATa:ENCdg?", "RIB;OTHER;RPBinary"),
+        ("DATa:ENCdg?", "RIB;reply,withheld,form,--keep-serials"),
+        ("DATa:ENCdg?", "RIB;:CH4:POS 0"),
+        ("DATa:ENCdg?", "RIB;"),
+        ("CH4:POSition?", ":CH4:POS unknown;ch4:position +1/2 div"),
+        ("CH4:POSition?", "unknown"),
+        ("CH4:POSition?", "+1/2 div"),
+        ("CH4:POSition?", "0;1.23;unknown;:CH4:POS -2.0000E-1"),
+        ("CH4:POSition?", "0.5 V"),
+        ("CH4:POSition?", "1;:DATA:ENCDG RIB"),
+        ("CH4:POSition?", ":CH4:POS\t0"),
+        ("CH4:POSition?", ":CH4:POS 0\r;1"),
+    ],
+)
+def test_whole_reply_must_match_its_query(config, device, capsys, query, text):
+    tap, port = device()
+    tap.rewrite = lambda q: (lambda raw: (text + "\n").encode()) if q == query else None
+    assert_withheld(*rejected_reply(port, query, capsys))
+
+    tap, port = device()
+    tap.rewrite = lambda q: (lambda raw: (text + "\n").encode()) if q == query else None
+    assert probe.main(["--keep-serials", "--report", "raw.json"]) == 1
+    wire(port, QUERIES[: QUERIES.index(query) + 1])
+    out = capsys.readouterr().out
+    assert out == Path("raw.json").read_text()
+    report = json.loads(out)
+    assert not report["complete"] and report["queries"][-1]["reply"] == text + "\n"
+
+
+@pytest.mark.parametrize("firmware", ["CF:91.1CT FV:v1.56", "FV:v1.56"])
+@pytest.mark.parametrize(
+    "encoding,position",
+    [
+        ("RIBINARY", "-1.25E+0"),
+        (":DAT:ENC RIB;:DATA:ENCDG RPBinary", "0;1.23;2.5;:CH4:POS -2.0000E-1"),
+        ("dat:encdg ASC;data:enc ASCII", "CH4:position +1; .5; -2.;+1e-2"),
+    ],
+)
+def test_bench_forms_preserve_the_whole_masked_reply(
+    config, device, capsys, firmware, encoding, position
 ):
     tap, port = device()
     replies = {
-        "DATa:ENCdg?": b"UNKNOWN;OTHER\n",
-        "CH1:POSition?": b":CH1:POS unknown;ch1:position +1/2 div\r\n",
-        bad: f"{prefix};{header}TEKTRONIX,MSO2024B,C999999,FV:v1.56\n".encode(),
+        "*IDN?": f"TEKTRONIX,MSO2024B,{SERIAL},{firmware} \n",
+        "DATa:ENCdg?": encoding + "\n",
+        "CH4:POSition?": position + "\r\n",
     }
-    tap.rewrite = lambda query: lambda raw: replies.get(query, raw)
-    reply, error = rejected_reply(port, bad, capsys, received_serial="C999999")
-    assert "unexpected identity" in error
-    assert reply == f"{prefix};{header}TEKTRONIX,MSO2024B,<serial>,FV:v1.56\n"
+    tap.rewrite = lambda query: (
+        lambda raw: replies[query].encode() if query in replies else raw
+    )
+    assert probe.main(["--report", "valid.json"]) == 0
+    wire(port, QUERIES)
+    stdout, stderr = capsys.readouterr()
+    assert stdout == Path("valid.json").read_text() and SERIAL not in stdout + stderr
+    report = json.loads(stdout)
+    assert report["complete"]
+    for entry in report["queries"]:
+        if entry["query"] in replies:
+            assert entry["reply"] == replies[entry["query"]].replace(SERIAL, "<serial>")
 
 
 @pytest.mark.parametrize("bad", QUERIES[1:])
@@ -676,18 +762,14 @@ def test_unexpected_identity_stops_the_probe(config, device, capsys, bad, identi
         if query == bad:
             return lambda raw: identity.encode()
         if query == "DATa:ENCdg?":
-            return lambda raw: b"UNFAMILIAR,WORD\n"
+            return lambda raw: b"RIB;ASC\n"
         if query == "CH1:POSition?":
-            return lambda raw: b":CH1:POS +1/2 div\n"
+            return lambda raw: b":CH1:POS +0.5\n"
         return None
 
     tap.rewrite = rewrite
     reply, error = rejected_reply(port, bad, capsys, received_serial="C999999")
-    assert "identity" in error
-    if "extra" in identity:
-        assert "withheld" in reply
-    else:
-        assert reply == identity.replace("C999999", "<serial>")
+    assert_withheld(reply, error)
 
 
 @pytest.mark.parametrize(
@@ -703,11 +785,7 @@ def test_mismatched_serial_is_masked_everywhere_in_the_identity(
 ):
     tap, port = device()
     tap.rewrite = lambda query: lambda raw: identity.encode()
-    reply, _ = rejected_reply(port, "*IDN?", capsys, received_serial="mismatch")
-    if identity.count("mismatch") > 1:
-        assert "withheld" in reply and "TEKTRONIX" not in reply
-    else:
-        assert reply == identity.replace("mismatch", "<serial>")
+    assert_withheld(*rejected_reply(port, "*IDN?", capsys, received_serial="mismatch"))
 
 
 @pytest.mark.parametrize("field,echo", [("\nC999999", ""), ("C99\r\n9999", " C999999")])
@@ -718,13 +796,14 @@ def test_received_identity_is_withheld_across_line_breaks(
     identity = f"TEKTRONIX,MSO2024B,{field},FV:v1.56{echo}\n"
     tap.rewrite = lambda query: lambda raw: identity.encode()
     reply, error = rejected_reply(port, "*IDN?", capsys, received_serial="C999999")
-    assert "printable ASCII" in error
-    assert "withheld" in reply and "TEKTRONIX" not in reply
+    assert_withheld(reply, error)
 
 
 @pytest.mark.parametrize(
     "identity",
     [
+        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,C999999,FV:v1.56,extra\n",
         "C999999\n",
         "TEKTRONIX,C999999,FV:v1.56\n",
         "TEKTRONIX,MSO2024B, ,FV:v1.56 C999999\n",
@@ -745,8 +824,7 @@ def test_ambiguous_identity_is_only_shown_with_keep_serials(
 ):
     tap, port = device()
     tap.rewrite = lambda query: lambda raw: identity.encode()
-    reply, _ = rejected_reply(port, "*IDN?", capsys, received_serial="C999999")
-    assert "withheld" in reply and "TEKTRONIX" not in reply
+    assert_withheld(*rejected_reply(port, "*IDN?", capsys, received_serial="C999999"))
 
     tap, port = device()
     tap.rewrite = lambda query: lambda raw: identity.encode()
@@ -762,6 +840,8 @@ def test_ambiguous_identity_is_only_shown_with_keep_serials(
     "tail,serial",
     [
         (",;C999999,FV:v1.56", "C999999"),
+        (",C999999,FV:v1.56;:CH4:POS 0", "C999999"),
+        (",;:CH4:POS C999999,FV:v1.56", "C999999"),
         (",FV:v1.56;1234567", "1234567"),
         (";C999999,FV:v1.56", "C999999"),
         (",C999999,FV:v1.56;C888888", "C888888"),
@@ -772,26 +852,30 @@ def test_broken_identity_is_withheld_as_a_whole(config, device, capsys, tail, se
     identity = f"TEKTRONIX,MSO2024B{tail}\n"
     tap.rewrite = lambda query: lambda raw: identity.encode()
     reply, error = rejected_reply(port, "*IDN?", capsys, received_serial=serial)
-    assert "identity" in error
-    assert reply == probe.WITHHELD
+    assert_withheld(reply, error)
 
 
 def test_late_identity_masks_its_serial_in_earlier_readings(config, device, capsys):
     tap, port = device()
     replies = {
-        "DATa:ENCdg?": b"value C999999\n",
-        "CH4:POSition?": b"TEKTRONIX,MSO2024B,C999999,FV:v1.56\n",
+        "CH1:POSition?": b"1234567\n",
+        "CH4:POSition?": b"TEKTRONIX,MSO2024B,1234567,FV:v1.56\n",
     }
     tap.rewrite = lambda query: lambda raw: replies.get(query, raw)
-    rejected_reply(port, "CH4:POSition?", capsys, received_serial="C999999")
+    assert_withheld(
+        *rejected_reply(port, "CH4:POSition?", capsys, received_serial="1234567")
+    )
     report = json.loads(Path("refused.json").read_text())
-    assert report["queries"][1]["reply"] == "value <serial>\n"
+    assert report["queries"][0]["reply"].startswith("TEKTRONIX,MSO2024B,<serial>,")
+    assert report["queries"][2]["reply"] == "<serial>\n"
 
 
 @pytest.mark.parametrize(
     "tail,echo",
     [
         ("C99\r\n9999,FV:v1.56", "C999999"),
+        ("C99;9999,FV:v1.56", "C999999"),
+        ("123;4567,FV:v1.56", "1234567"),
         ("FV:v1.56,1234567", "1234567"),
         (";C999999,FV:v1.56", "C999999"),
         ("FV:v1.56;1234567", "1234567"),
@@ -803,17 +887,24 @@ def test_late_identity_masks_its_serial_in_earlier_readings(config, device, caps
 def test_withheld_identity_masks_all_earlier_candidates(
     config, device, capsys, tail, echo
 ):
+    # The unit name can echo a Tek serial. Only a number can also occur as
+    # a valid position, so use that for the earlier wire echo.
+    unit = "scope" if echo.isdigit() else echo.replace(" ", "").lower()
+    config.write_text(config.read_text().replace("units.scope", "units." + unit))
     tap, port = device()
     replies = {
-        "DATa:ENCdg?": f"value {echo}\n".encode(),
+        "CH1:POSition?": b"1234567\n" if echo.isdigit() else b"0\n",
         "CH4:POSition?": f"TEKTRONIX,MSO2024B,{tail}\n".encode(),
     }
     tap.rewrite = lambda query: lambda raw: replies.get(query, raw)
-    reply, error = rejected_reply(port, "CH4:POSition?", capsys, received_serial=echo)
-    assert "unexpected identity" in error and reply == probe.WITHHELD
+    assert_withheld(
+        *rejected_reply(port, "CH4:POSition?", capsys, received_serial=echo)
+    )
     report = json.loads(Path("refused.json").read_text())
-    masked = " ".join("<serial>" for _ in echo.split())
-    assert report["queries"][1]["reply"] == f"value {masked}\n"
+    if echo.isdigit():
+        assert report["queries"][2]["reply"] == "<serial>\n"
+    else:
+        assert report["unit"] == "<serial>" * len(echo.split())
 
 
 @pytest.mark.parametrize("late", QUERIES)
@@ -837,7 +928,7 @@ def test_identity_without_firmware_stops_the_probe(config, device, capsys):
     tap, port = device()
     tap.rewrite = lambda query: lambda raw: raw.replace(b"FV:", b"missing:")
     reply, error = rejected_reply(port, "*IDN?", capsys)
-    assert "identity" in error and "missing:" in reply and ",<serial>," in reply
+    assert_withheld(reply, error)
 
 
 @pytest.mark.parametrize("bad", QUERIES)
@@ -847,26 +938,18 @@ def test_identity_without_firmware_stops_the_probe(config, device, capsys):
 )
 def test_reply_must_be_one_printable_ascii_line(config, device, capsys, bad, fault):
     tap, port = device()
-    received = []
 
     def malformed(raw):
-        damaged = {
+        return {
             "binary": raw[:-1] + b"\xff\n",
             "control": raw[:-1] + b"\x00\n",
             "extra line": raw + b"JUNK\n",
             "blank": b"   \r\n",
             "no terminator": raw[:-1],
         }[fault]
-        received.append(damaged.decode("latin-1"))
-        return damaged
 
     tap.rewrite = lambda query: malformed if query == bad else None
-    reply, error = rejected_reply(port, bad, capsys)
-    assert "printable ASCII" in error
-    if bad == "*IDN?" and fault in ("blank", "extra line"):
-        assert "withheld" in reply
-    else:
-        assert reply == received[0].replace(SERIAL, "<serial>")
+    assert_withheld(*rejected_reply(port, bad, capsys))
 
 
 @pytest.mark.parametrize("bad", QUERIES)
@@ -876,10 +959,10 @@ def test_position_header_must_match_the_query(config, device, capsys, bad, heade
     other = 2 if bad == "CH1:POSition?" else 1
     wrong = header.format(other) + " 1.25\r\n"
     unusual = {
-        "DATa:ENCdg?": "NEW_ENCODING\r\n",
-        "CH1:POSition?": ":CH1:POS +1/2 div\n",
-        "CH2:POSition?": "ch2:Position unknown\r\n",
-        "CH3:POSition?": "undetermined\n",
+        "DATa:ENCdg?": "RPB\r\n",
+        "CH1:POSition?": ":CH1:POS +.5\n",
+        "CH2:POSition?": "ch2:Position -2.0\r\n",
+        "CH3:POSition?": "3.0E-2\n",
     }
 
     def rewrite(query):
@@ -891,11 +974,7 @@ def test_position_header_must_match_the_query(config, device, capsys, bad, heade
 
     tap.rewrite = rewrite
     reply, error = rejected_reply(port, bad, capsys)
-    assert "channel" in error
-    if bad == "*IDN?":
-        assert "withheld" in reply
-    else:
-        assert reply == wrong
+    assert_withheld(reply, error)
     recorded = json.loads(Path("refused.json").read_text())["queries"]
     for entry in recorded[1:-1]:
         assert entry["reply"] == unusual[entry["query"]]
@@ -916,10 +995,10 @@ def test_wrong_position_header_anywhere_in_a_compound_reply_stops_the_probe(
     config, device, capsys, bad, compound
 ):
     tap, port = device()
-    # Previous replies can contain unfamiliar words and matching headers.
+    # Previous replies have matching headers and allowed values.
     earlier = {
-        "DATa:ENCdg?": "UNKNOWN;OTHER\n",
-        "CH1:POSition?": ":CH1:POS unknown;ch1:position +1/2 div\r\n",
+        "DATa:ENCdg?": "RIB;ASCII\n",
+        "CH1:POSition?": ":CH1:POS 0;ch1:position +.5\r\n",
     }
 
     def rewrite(query):
@@ -931,4 +1010,4 @@ def test_wrong_position_header_anywhere_in_a_compound_reply_stops_the_probe(
 
     tap.rewrite = rewrite
     reply, error = rejected_reply(port, bad, capsys)
-    assert "channel" in error and reply == compound.replace(SERIAL, "<serial>")
+    assert_withheld(reply, error)

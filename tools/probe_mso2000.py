@@ -10,12 +10,11 @@ MSO2000B and DPO2000B Series Programmer Manual, pp. 2-127 and 2-102.
 Leave the scope's settings, including response headers, alone. Send no
 USBTMC class requests. Stop without retrying or clearing the interface if
 a reply is late, missing or not one nonblank line of printable ASCII.
-An identity can only answer *IDN?. Every explicit channel position header
-in a compound reply must match the query. Leave the encoding and position
-values uninterpreted.
-JSON preserves the raw bytes as Latin-1 text, including line endings.
-By default blank serials and withhold an identity whose serial field
-cannot be located safely. The report must be a new file.
+Check the entire reply against the query, including every compound unit.
+Withhold any reply outside these forms and stop. JSON preserves accepted
+replies and their line endings, masking serials. Use --keep-serials to see
+the original Latin-1 text, including the reply that stopped the run.
+The report must be a new file.
 """
 
 import argparse
@@ -32,6 +31,7 @@ from beamfind.config import IDN_FIELD, BenchConfig, ConfigError, UnitConfig, loa
 from beamfind.daemon import DEFAULT_CONFIG
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.numbers import parse_nr3
 from beamfind.transports.base import (
     AmbiguousIO,
     ReplyContract,
@@ -44,12 +44,16 @@ from beamfind.transports.usbtmc import NoClassRequests, StbMode
 FAMILY = TekMSO2000Family
 RAW = ReplyContract(ReplyKind.BINARY, deadline_s=2.0)
 IDN = "*IDN?"
-IDN_HEADER = re.compile(r"^ *:?\*?IDN\s+", re.IGNORECASE)
-POSITION = re.compile(r" *:?(CH[0-9]+):POS(?:ITION)?(?:\s|$)", re.IGNORECASE)
-# A Tek-style serial outside the serial field makes the reply unsafe to
-# publish. This is only a redaction hint, never an identity requirement.
+# Tek programmer manual pp. 2-127 and 2-102. A header, if present,
+# belongs to the same query as the value, including the channel number.
+ENCODING = re.compile(
+    r"(?::?DATA?:ENC(?:DG)? +)?(?:ASC(?:II)?|R[IP]B(?:INARY)?|SR[IP](?:BINARY)?)",
+    re.IGNORECASE,
+)
+POSITION = re.compile(r":?(CH[1-4]):POS(?:ITION)? +", re.IGNORECASE)
+FIRMWARE = re.compile(r"(?:CF:[A-Za-z0-9._+-]+ +)?FV:[A-Za-z0-9._+-]+")
 SERIAL_LIKE = re.compile(r"[A-Za-z][0-9]{6,}")
-WITHHELD = "<identity withheld because the serial field is unclear>"
+WITHHELD = "<reply withheld>"
 REPORT_EXISTS = (
     "The report path already exists. The report needs a new regular file. "
     "Pick a new name or omit --report for the timestamped default."
@@ -115,13 +119,18 @@ def queries(channels: int) -> list[str]:
     return ["DATa:ENCdg?", *(f"CH{n}:POSition?" for n in range(1, channels + 1))]
 
 
-def looks_like_identity(reply: str) -> bool:
-    reply = IDN_HEADER.sub("", reply)
-    fields = [part.strip(FAMILY.idn_padding) for part in reply.split(",", 4)]
-    # A listed maker and model can also give away a malformed identity.
-    if len(fields) >= 2 and FAMILY.row_for(fields[0], fields[1]) is not None:
-        return True
-    return len(fields) == 4 and all(fields) and fields[0][0].isalpha()
+def _measurement(query: str, part: str) -> bool:
+    if query == "DATa:ENCdg?":
+        return ENCODING.fullmatch(part) is not None
+    if header := POSITION.match(part):
+        if not query.startswith(header[1].upper() + ":"):
+            return False
+        part = part[header.end() :]
+    try:
+        parse_nr3(part)
+    except ValueError:
+        return False
+    return True
 
 
 class _SerialRedactor:
@@ -136,55 +145,48 @@ class _SerialRedactor:
             if usb := unit.usb_serial.strip():
                 self.serials.add(usb)
 
-    def identity(self, reply: str) -> str:
-        """Learn serials for the final pass, withholding ambiguous replies."""
-        if self.keep:
-            return reply
-        line = IDN_HEADER.sub("", reply).removesuffix("\n").removesuffix("\r")
-        # A damaged identity may be the only place we can learn a serial
-        # echoed earlier. Join broken fields for learning only.
-        joined = line.replace("\r", "").replace("\n", "")
-        fields = [part.strip(FAMILY.idn_padding) for part in re.split("[,;]", joined)]
-        candidates = SERIAL_LIKE.findall(joined)
-        self.serials.update(candidates)
-        known = len(fields) >= 2 and FAMILY.row_for(*fields[:2]) is not None
-        # A Tek identity has a recognizable maker/model pair and its last
-        # field, when present, carries the configuration or firmware tag.
-        # For another maker require an unmistakable serial and version.
-        tags = ("CF:", "FV:")
-        if known:
-            positioned = len(fields) == 3 or (
-                len(fields) == 4 and fields[3].upper().startswith(tags)
-            )
-        else:
-            positioned = (
-                len(fields) == 4
-                and SERIAL_LIKE.fullmatch(fields[2])
-                and re.fullmatch(r"v?\d+(?:\.\d+)+", fields[3])
-            )
+    def expected(self, query: str, reply: str) -> bool:
+        """Only a complete match can release any part of a reply."""
+        if not re.fullmatch(r"[ -~]+\r?\n", reply):
+            return False
+        line = reply.rstrip("\r\n")
+        if query != IDN:
+            return all(_measurement(query, part.strip()) for part in line.split(";"))
+
+        fields = [part.strip() for part in line.split(",")]
+        if ";" in line or len(fields) != 4:
+            return False
+        maker, model, serial, firmware = fields
         if (
-            joined != line
-            or ";" in joined
-            or len(candidates) > 1
-            or not positioned
-            or not all(fields)
-            or not IDN_FIELD.fullmatch(fields[2])
-            or any(f.upper().startswith(tags) for f in fields[:3])
-            or any(f.isdigit() for f in fields[:2])
-            or (candidates and candidates[0] not in fields[2])
-            or line.count(fields[2]) != 1
+            FAMILY.row_for(maker, model) is None
+            or not IDN_FIELD.fullmatch(serial)
+            or serial.upper().startswith(("CF:", "FV:"))
+            or not FIRMWARE.fullmatch(firmware)
+            or SERIAL_LIKE.search(firmware)
+            or len(SERIAL_LIKE.findall(serial)) > 1
         ):
-            # Shifted fields can hold a numeric or non-Tek serial too.
+            return False
+        self.serials.add(serial)
+        return True
+
+    def learn_withheld(self, reply: str) -> None:
+        """A late reply may identify a serial echoed earlier in the report.
+        Join broken fields for learning only, never for accepting a reply."""
+        joined = reply.replace("\r", "").replace("\n", "")
+        self.serials.update(SERIAL_LIKE.findall(reply))
+        for line in (joined, joined.replace(";", "")):
             self.serials.update(SERIAL_LIKE.findall(line))
-            for field in fields[2:] if known else fields:
+            if "," not in line:
+                continue
+            fields = [part.strip() for part in re.split("[,;]", line)]
+            if FAMILY.row_for(*fields[:2]) is not None:
+                fields = fields[2:]
+            for field in fields:
                 for token in field.split():
-                    if not token.upper().startswith(tags) and IDN_FIELD.fullmatch(
-                        token
-                    ):
+                    if not token.upper().startswith(
+                        ("CF:", "FV:", "*IDN", ":IDN")
+                    ) and IDN_FIELD.fullmatch(token):
                         self.serials.add(token)
-            return WITHHELD
-        self.serials.add(fields[2])
-        return reply
 
     def visible(self, text: str) -> str:
         if self.keep or not self.serials:
@@ -235,33 +237,19 @@ def run_probe(unit: UnitConfig, report: dict, redact: _SerialRedactor) -> None:
         deadline = monotonic() + RAW.deadline_s
         raw = link.receive(RAW, deadline)
         reply = raw.decode("latin-1")
-        parts = reply.split(";")
-        unexpected = False
-        for i, part in enumerate(parts):
-            expected = i == 0 and query == IDN
-            if not expected and not looks_like_identity(part):
-                continue
-            # A semicolon can split the serial from its identity. Only a
-            # separate position header unambiguously starts another reply.
-            if any(not POSITION.match(unit) for unit in parts[i + 1 :]):
-                parts[i:] = [redact.identity(";".join(parts[i:]))]
-                unexpected = True
-                break
-            parts[i] = redact.identity(part)
-            unexpected = not expected
-        entry["reply"] = ";".join(parts)
+        expected = redact.expected(query, reply)
+        if not expected and not redact.keep:
+            redact.learn_withheld(reply)
+            entry["reply"] = WITHHELD
+        else:
+            entry["reply"] = reply
+        if not expected:
+            raise InvalidReply(
+                f"{query} reply didn't match the expected form. "
+                "Rerun with --keep-serials to read it by hand."
+            )
         if monotonic() > deadline:
             raise AmbiguousIO("read", query, "no answer within the deadline")
-        if unexpected:
-            raise InvalidReply(f"{query} received an unexpected identity")
-        if not raw.strip() or not re.fullmatch(rb"[ -~]+\r?\n", raw):
-            raise InvalidReply(f"{query} expected one nonblank line of printable ASCII")
-        for part in reply.split(";"):
-            header = POSITION.match(part)
-            if header and not query.startswith(header[1].upper() + ":"):
-                raise InvalidReply(
-                    f"{query} received an unexpected channel position header"
-                )
         return reply
 
     link.open()
@@ -313,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
 
     started = datetime.now(UTC)
     redact = _SerialRedactor(args.keep_serials)
+    invalid_reply = None
     path = (
         args.report or Path(f"probe-mso2000-{started:%Y%m%dT%H%M%SZ}.json")
     ).expanduser()
@@ -338,7 +327,11 @@ def main(argv: list[str] | None = None) -> int:
         print(report["error"], file=sys.stderr)
         print(json.dumps(report, indent=2))
         return 1
-    except (ConfigError, InvalidReply) as error:
+    except InvalidReply as error:
+        # Only the fixed query and instructions. Candidate serials learned
+        # from a bad reply must not rewrite the diagnostic or its marker.
+        invalid_reply = str(error)
+    except ConfigError as error:
         report["error"] = str(error)
     except ToolError:
         report["error"] = "*IDN? did not confirm the configured scope's identity"
@@ -354,12 +347,14 @@ def main(argv: list[str] | None = None) -> int:
         report["error"] = "Interrupted"
 
     # An unexpected identity can reveal a serial echoed in an earlier reply.
-    if "error" in report:
+    if invalid_reply is not None:
+        report["error"] = invalid_reply
+    elif "error" in report:
         report["error"] = redact.error(report["error"])
     if "unit" in report:
         report["unit"] = redact.visible(report["unit"])
     for entry in report["queries"]:
-        if entry["reply"] is not None:
+        if entry["reply"] not in (None, WITHHELD):
             entry["reply"] = redact.visible(entry["reply"])
     text = json.dumps(report, indent=2) + "\n"
     try:
