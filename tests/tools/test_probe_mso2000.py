@@ -240,13 +240,15 @@ def test_dry_run_opens_nothing(monkeypatch, tmp_path, capsys):
     assert "two" in plan and "four" in plan and not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("kind", ["fifo", "symlink", "dangling symlink"])
+@pytest.mark.parametrize("kind", ["file", "fifo", "symlink", "dangling symlink"])
 def test_unsafe_report_path_stops_before_opening_anything(
     tmp_path, monkeypatch, capsys, kind
 ):
     path = tmp_path / "usbtmc0"
     target = tmp_path / "target"
-    if kind == "fifo":
+    if kind == "file":
+        path.write_text("keep this report")
+    elif kind == "fifo":
         os.mkfifo(path)
     else:
         if kind == "symlink":
@@ -254,15 +256,19 @@ def test_unsafe_report_path_stops_before_opening_anything(
         path.symlink_to(target)
 
     def forbidden(*args):
-        pytest.fail("opened the bench file or looked for the device")
+        pytest.fail("opened a file or looked for the device")
 
+    monkeypatch.setattr(os, "open", forbidden)
     monkeypatch.setattr(probe, "load_bench", forbidden)
     monkeypatch.setattr(probe, "open_usbtmc", forbidden)
     assert probe.main(["--report", str(path)]) != 0
     stdout, stderr = capsys.readouterr()
-    assert "regular file" in stderr
+    assert "regular file" in stderr and "already exists" in stderr
+    assert "new name" in stderr and "omit --report" in stderr
     assert not json.loads(stdout)["complete"]
-    if kind == "fifo":
+    if kind == "file":
+        assert path.read_text() == "keep this report"
+    elif kind == "fifo":
         assert path.is_fifo()
     else:
         assert path.is_symlink()
@@ -270,6 +276,36 @@ def test_unsafe_report_path_stops_before_opening_anything(
             assert target.read_text() == "untouched"
         else:
             assert not target.exists()
+
+
+def test_report_never_opens_a_fifo_substituted_during_a_query(
+    config, device, tmp_path, monkeypatch, capsys
+):
+    tap, port = device()
+    path = tmp_path / "report"
+    original_open = os.open
+    opened = []
+
+    def observe(name, flags, *args, **kwargs):
+        fd = original_open(name, flags, *args, **kwargs)
+        if Path(name) == path:
+            opened.append(flags)
+        return fd
+
+    def substitute(query):
+        if query == QUERIES[-1]:
+            fifo.rename(path)
+
+    # A waiting reader makes a mistaken write-open succeed immediately.
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    with os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
+        tap.after = substitute
+        monkeypatch.setattr(os, "open", observe)
+        assert probe.main(["--report", str(path)]) != 0
+        wire(port, QUERIES)
+        assert not opened and path.is_fifo() and reader.read() == b""
+        assert "already exists" in capsys.readouterr().err
 
 
 def test_report_does_not_follow_a_symlink_substituted_during_a_query(
@@ -320,8 +356,11 @@ def test_ambiguous_units_require_a_named_scope(config, device, capsys):
         text + text[text.index("[units.") :].replace("units.scope", "units.other")
     )
     assert probe.main([]) == 1 and not tap.received
-    assert "--unit" in capsys.readouterr().out
-    assert probe.main(["--unit", "scope"]) == 0
+    first = capsys.readouterr().out
+    assert "--unit" in first
+    (path,) = Path.cwd().glob("probe-mso2000-*.json")
+    assert probe.main(["--unit", "scope", "--report", "named.json"]) == 0
+    assert path.read_text() == first
     wire(port, QUERIES)
 
 

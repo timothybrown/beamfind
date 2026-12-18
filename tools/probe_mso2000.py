@@ -13,11 +13,10 @@ a reply is late, missing or not one nonblank line of printable ASCII.
 An explicit channel position header must match the query. Leave the
 encoding and position values uninterpreted.
 JSON preserves the raw bytes as Latin-1 text, including line endings,
-with serials blanked by default.
+with serials blanked by default. The report must be a new file.
 """
 
 import argparse
-import errno
 import json
 import os
 import re
@@ -43,6 +42,10 @@ from beamfind.transports.usbtmc import NoClassRequests, StbMode
 FAMILY = TekMSO2000Family
 RAW = ReplyContract(ReplyKind.BINARY, deadline_s=2.0)
 IDN = "*IDN?"
+REPORT_EXISTS = (
+    "The report path already exists. The report needs a new regular file. "
+    "Pick a new name or omit --report for the timestamped default."
+)
 
 
 class InvalidReply(Exception):
@@ -50,7 +53,7 @@ class InvalidReply(Exception):
 
 
 class InvalidPath(Exception):
-    """Stop before opening any other files or looking for the scope."""
+    """The config or report path cannot be used safely."""
 
 
 class _BenchFile(Path):
@@ -137,21 +140,25 @@ def run_probe(unit: UnitConfig, report: dict, keep_serials: bool) -> None:
         link.close()
 
 
-def require_regular_file(info: os.stat_result) -> None:
-    if not stat.S_ISREG(info.st_mode):
-        raise OSError(
-            errno.EINVAL, "The report must be a regular file, with no symlink"
-        )
+def check_report_path(path: Path) -> None:
+    """Refuse even dangling links before looking for the scope."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise InvalidPath(f"Invalid report path ({error.strerror})") from error
+    raise InvalidPath(REPORT_EXISTS)
 
 
 def write_report(path: Path, text: str) -> None:
-    # The path may have changed during the probe. Never follow a symlink,
-    # block on a pipe or truncate anything before checking the descriptor.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    # The name may have appeared during the probe. Never open an existing
+    # object for writing, even briefly to check its type.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     fd = os.open(path, flags, 0o600)
     with os.fdopen(fd, "w") as output:
-        require_regular_file(os.fstat(fd))
-        output.truncate(0)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise InvalidPath("The report must be a regular file")
         output.write(text)
 
 
@@ -182,16 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         "queries": [],
     }
     try:
-        require_regular_file(path.lstat())
-    except FileNotFoundError:
-        pass
-    except OSError as error:
-        report["error"] = f"Invalid report path ({error.strerror})"
-        print(report["error"], file=sys.stderr)
-        print(json.dumps(report, indent=2))
-        return 1
-
-    try:
+        check_report_path(path)
         try:
             config = load_bench(_BenchFile(args.config.expanduser()))
         except ConfigError:
@@ -223,6 +221,12 @@ def main(argv: list[str] | None = None) -> int:
     text = json.dumps(report, indent=2) + "\n"
     try:
         write_report(path, text)
+    except FileExistsError:
+        print(REPORT_EXISTS, file=sys.stderr)
+        return 1
+    except InvalidPath as error:
+        print(error, file=sys.stderr)
+        return 1
     except OSError as error:
         print(f"Couldn't write the report ({error.strerror})", file=sys.stderr)
         return 1
