@@ -1,5 +1,6 @@
 from beamfind.instruments.keithley2230 import LAYOUT_2230
 from beamfind.supply.combine import members_of, output_for, refusal, usable_outputs
+from beamfind.supply.high_voltage import crosses, high_voltage_text
 
 
 def test_usable_outputs_by_mode():
@@ -27,3 +28,14 @@ def test_ch1_maps_to_the_combined_output():
 def test_members_of():
     assert members_of(LAYOUT_2230, "I1+I2") == ("CH1", "CH2")
     assert members_of(LAYOUT_2230, "CH3") == ("CH3",)
+
+
+def test_high_voltage_text():
+    pair = ("CH1 (V1+V2, series)", 45.0, 30.0)
+    clause = "CH1 (V1+V2, series): 45 V, above your 30 V high-voltage line"
+    assert high_voltage_text([pair]) == clause
+    assert high_voltage_text([pair, ("CH3", 4.5, 3.0)]) == (
+        clause + "; CH3: 4.5 V, above your 3 V high-voltage line"
+    )
+    assert high_voltage_text([]) is None
+    assert crosses(30.0, 30.0) is False

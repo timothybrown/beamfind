@@ -74,7 +74,7 @@ If your supply is running an untested combination, run the [bench probe](DEVELOP
 
 The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't find your 2220, include its `idProduct` from `/sys/bus/usb/devices/` in your bug report.
 
-- **Independent mode only.** In series, parallel or track, Beamfind refuses every write except a turn-off. `supply_output_off` and `bench_safe` still turn outputs off.
+- **Independent, series and parallel outputs.** Beamfind can [combine CH1 and CH2](#series-and-parallel). In track mode it can turn outputs off and leave the mode.
 - **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`.
 
 **Tested setup:**
@@ -128,7 +128,7 @@ So **the human approval prompt is the trust boundary.** Everything else Beamfind
 
 For work that needs many energizing calls, `bench_arm` asks you once for a grant: named units and channels, the most volts and amps each may be left at (within the bench file's limits), for 1 to 60 minutes. `bench_arm` is itself a marked tool. Inside the grant, `bench_armed_call` runs an armable energizing tool with no prompt of its own, after the same checks, and refuses anything outside the envelope. An armed call's output timer must end within the grant, and a grant never covers turning a timer off (`timer_s` `"none"`).
 
-A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when a covered unit reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again. Lowering limits ends any grant that exceeds the new bounds. A grant can never authorize `supply_limits_raise`.
+A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when a covered unit reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again. Lowering limits ends any grant that exceeds the new bounds. A grant can never authorize `supply_limits_raise` or a turn-on or live change above an output's [high-voltage line](#the-high-voltage-line).
 
 ### Protections the instrument enforces itself
 
@@ -411,7 +411,8 @@ CH3 = "nothing"
 - **Units.** Each instrument is a unit, named by its table key: 2 to 16 lowercase letters and digits, starting with a letter, and not `bench`, `capture`, `command` or `job`. Its tools are named `<unit>_<tool>`, so this unit's are `supply_status`, `supply_output_on` and so on.
 - **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230) cat "$d/serial" ;; esac; done`.
 - **Channels.** List all three channels for a 2230. For a 2220, keep CH1 and CH2 and remove CH3 from both limits and wiring.
-- **Combined outputs.** Both layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits. The optional `high_voltage_v` on any row defaults to 30 V. Its confirmation prompt is still pending.
+- **Combined outputs.** Both layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits.
+- **High-voltage line.** Each row's optional `high_voltage_v` defaults to 30 V. Set it to a number at least zero or to `"none"` for the row's rated voltage. Lower it with `supply_limits_lower` to require [confirmation](#the-high-voltage-line) more often. Raising it or setting it to `"none"` needs approval through `supply_limits_raise`.
 - **Limits.** Give both `volts` and `amps` for each channel. Each can be a number from zero through the channel's rating or the exact string `"none"`. Beamfind checks setpoints against these limits. The supply's current setpoint is separate from the bench limit on what you can set.
 - **Wiring** is your description of each channel's connections, in your own words. `fixture_revision` and `wiring_date` are your record of which setup the limits and wiring describe. The service checks their form and acts on none of them. Update all of them, and the limits, whenever you rewire.
 - **`socket_path`** (optional, top level) is used only when the service runs without socket activation, as with the simulator.
@@ -469,9 +470,9 @@ With the example bench file there are 21 tools.
 | `supply_status` | PASSIVE | Master output, combine mode, and each channel's setpoints, enable, live state, measured volts and amps, cap and timer |
 | `supply_limits_lower` | CONFIGURE | Tighten bench limits or request a voltage cap |
 | `supply_limits_raise` | ENERGIZE, marked | Raise or remove bench limits or drop a managed cap, with approval on every call |
-| `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off |
+| `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off, or enter or leave series or parallel mode |
 | `supply_output_off` | CONFIGURE | Turn off and verify named channels, or the whole supply if no list is given, a series or parallel pair is targeted, or the combine mode can't be read |
-| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints and a proposed timer |
+| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints, a proposed timer and any required high-voltage text |
 | `supply_output_on` | ENERGIZE, marked | Turn channels on, each with its dead-man timer armed (or, approved in the prompt, none) |
 | `supply_set_live` | ENERGIZE, marked | Change a live channel's voltage setpoint or current limit, and its timer |
 | `supply_setup_save` | DESTRUCTIVE, marked | Save the settings in setup slot 1 to 30 |
@@ -495,6 +496,26 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 - **Output-on works only with the master off.** To add a channel while another is on, call `supply_output_off()` first to turn every output off. With the master on, a newly enabled channel would go live before its timer was set.
 - **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change. On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. So Beamfind sets the delay to the time the channel has been live plus `timer_s`, rounded down to a whole second, and reads it back armed before it writes the new values. For a channel Beamfind turned on and has held in remote since, the channel turns off at most `timer_s` after the change. Otherwise Beamfind can only count from when it first saw the channel live, so the timer may fire sooner, even at once if the channel had been on that long before Beamfind first saw it; the result's notes say so. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`. If what Beamfind has already seen shows the delay would switch the channel off at once, or the delay would pass the 2230's 60,000 s, the call is refused before the timer or the setpoints are written, and the refusal says what would fit. The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off. To keep an exact count from one call to the next, reserve the supply before turning the channel on: it then stays in remote, where nothing can restart the count unseen. `timer_s` `"none"` turns the channel's timer off instead, with your approval in the prompt only.
 - **Before the next example**, call `supply_output_off()`, verify every output reads off, then call `bench_release(units=["supply"])`.
+
+### Series and parallel
+
+Check the wiring yourself before changing modes. Beamfind cannot tell how the terminals are connected. With the master and every output verified off, use `supply_configure(combine="series")` for `V1+V2` (60 V, 1.5 A) or `supply_configure(combine="parallel")` for `I1+I2` (30 V, 3 A). Use `combine="off"` to return to independent channels before switching modes. Check the resulting setpoints, enables and caps in `supply_status`.
+
+Name the combined output in calls. While paired, CH1 means that output and uses its limits and high-voltage line. A grant must name the combined output explicitly. CH2 accepts only a turn-off. Every turn-on must include the pair. Turning the pair off by either member or its combined name stops the whole supply, including CH3.
+
+The combined rows start at zero in the example file. Beamfind enforces their limits in software. An active cap on CH1 can restrict the pair further. Check the preview for a missing cap and verify the member caps again after leaving the mode.
+
+### The high-voltage line
+
+A turn-on needs extra confirmation when any voltage setpoint is **strictly above** its row's line. A live change needs it whenever the resulting voltage exceeds the line, even if only the current changes. Both `supply_status` and `bench_status` warn about high setpoints even while the output is off.
+
+Copy `high_voltage` from `supply_preview_output_on` word for word into `supply_output_on` or `supply_set_live`. Omit it when the preview returns `null`. To preview new setpoints, pass them as `proposed`. For example, to check a live change from 5 V to 35 V in series, use this read-only call.
+
+```text
+supply_preview_output_on(channels=["V1+V2"], proposed={"V1+V2": {"volts": 35, "amps": 0.1}})
+```
+
+At the default line the text is `CH1 (V1+V2, series): 35 V, above your 30 V high-voltage line`. The preview leaves the supply settings alone. Its `expect` still shows held setpoints and `blocked` still describes a turn-on. Check the text in Claude Code's permission prompt. **Only that prompt can approve a crossing.** The text grants no authority, chat cannot approve it, and an armed call cannot cross even if its grant covers the voltage.
 
 ### Under an arming grant
 

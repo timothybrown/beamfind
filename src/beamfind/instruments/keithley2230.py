@@ -185,6 +185,12 @@ from beamfind.supply.combine import (
     refusal,
     usable_outputs,
 )
+from beamfind.supply.high_voltage import (
+    above_line,
+    crosses,
+    high_voltage_refusal,
+    high_voltage_text,
+)
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import (
@@ -713,7 +719,17 @@ class Expect(ToolInput):
     amps: Setting = Field(description="The current limit, in amps")
 
 
+_HIGH_VOLTAGE = (
+    "the preview's high_voltage text, word for word, when an output goes above"
+    " its high-voltage line"
+)
+
+
 class PreviewOnArgs(ToolInput):
+    proposed: dict[ChannelName, Expect] | None = Field(
+        None,
+        description="Setpoints to judge for high_voltage in place of the held ones",
+    )
     channels: list[ChannelName] = Field(
         description=f"Outputs to turn on. {_OUTPUT_NAMES}"
     )
@@ -725,6 +741,9 @@ class PreviewOnArgs(ToolInput):
 
 
 class PreviewOnResult(ToolResult):
+    high_voltage: str | None = Field(
+        description="Exact confirmation for output_on or set_live, absent when nothing crosses"
+    )
     expect: dict[ChannelName, Expect] = Field(
         description=f"The setpoints of every output that would go live, for output_on. {_OUTPUT_NAMES}"
     )
@@ -749,6 +768,7 @@ class OutputOnArgs(ToolInput):
         description=f"Each output's setpoints as the supply holds them now. {_OUTPUT_NAMES}"
     )
     timer_s: Timer
+    high_voltage: str | None = Field(None, description=_HIGH_VOLTAGE)
 
     @field_validator("channels")
     @classmethod
@@ -789,6 +809,7 @@ class SetLiveArgs(ToolInput):
     )
     expect_before: Expect = Field(description="The channel's setpoints as they are now")
     timer_s: Timer
+    high_voltage: str | None = Field(None, description=_HIGH_VOLTAGE)
 
     @model_validator(mode="after")
     def _something_to_change(self) -> SetLiveArgs:
@@ -2563,6 +2584,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
             )
         return line + "; kept"
 
+    def _pair_read_off(self, snap: dict | None, pair: Combination) -> bool:
+        """For notices, require master off and both settled ALL readings.
+        Status can't select CH2 and the carrier alone can't prove the pair off."""
+        if (
+            not snap
+            or combination_for(self.layout, snap["combine"]) != pair
+            or snap["master"] is not False
+        ):
+            return False
+        if snap["channels"][pair.carrier]["live"] != "off":
+            return False
+        for member in pair.members:
+            c = snap["channels"][member]
+            state, _ = off_verdict(
+                snap["master"], c["enabled"], c["channel_output"], c["volts"]
+            )
+            if state != "off":
+                return False
+        return True
+
     def _explanations(self, ctx: SequenceContext, name: str) -> dict[str, str]:
         """Derive this channel's entire standing explanation from its own
         readings and the current policy. The target has separate ownership:
@@ -2572,6 +2613,24 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # service can have a different stored policy for cap targets.
         unit = self.unit.name
         lines = {}
+        back = seen.handed_back
+        stale = seen.live_before_local or (back is not None and back is not ctx)
+        live = "unknown" if stale else seen.live
+        key = f"high-voltage:{name}"
+        judged = output_for(self.layout, name, seen.volts_mode)
+        line = self.high_voltage_v(judged)
+        if seen.volts is not None and crosses(seen.volts, line):
+            said = f"{self._shown(judged)} is set to {above_line(seen.volts, line)}"
+            self._neutral_advice[key] = f"{said} (output unknown)"
+            state = live
+            if judged != name and live == "off":
+                pair = combination_for(self.layout, seen.volts_mode)
+                if not pair or not self._pair_read_off(ctx.unit.snapshot, pair):
+                    state = "unknown"
+            lines[key] = f"{said} (output {state})"
+        else:
+            self._neutral_advice.pop(key, None)
+
         for quantity, symbol in _QUANTITIES:
             key = f"above-limit:{name}:{quantity}"
             value = getattr(seen, quantity)
@@ -2590,9 +2649,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
             )
             advice = f": its output state is unknown; check {unit}_status"
             self._neutral_advice[key] = said + advice
-            back = seen.handed_back
-            stale = seen.live_before_local or (back is not None and back is not ctx)
-            live = "unknown" if stale else seen.live
             if live == "on":
                 advice = (
                     f", while it is on: lower it ({unit}_set_live) or turn it"
@@ -2707,7 +2763,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         *,
         advice_only: bool = False,
     ) -> None:
-        prefixes = ("above-limit:",)
+        prefixes = ("above-limit:", "high-voltage:")
         if not advice_only:
             prefixes += ("cap-kept:", "cap-installed:", "cap-skipped:")
         previous = {
@@ -5133,6 +5189,23 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     )
         return list(dict.fromkeys(problems)), live, held, values
 
+    def _high_voltage(self, volts: Mapping[str, float]) -> str | None:
+        """Mapped outputs in the same order as the turn-on's commit values."""
+        return high_voltage_text(
+            (self._shown(name), value, line)
+            for name, value in volts.items()
+            if crosses(value, line := self.high_voltage_v(name))
+        )
+
+    def _check_high_voltage(
+        self, ctx: SequenceContext, volts: Mapping[str, float], supplied: str | None
+    ) -> None:
+        why = high_voltage_refusal(
+            self._high_voltage(volts), supplied, armed=ctx.authority.route == "arming"
+        )
+        if why:
+            raise ToolError(why, unit=self.unit.name, next_step=STILL_OFF)
+
     def _check_on(
         self,
         ctx: SequenceContext,
@@ -5527,6 +5600,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         channels: list[str],
         expect: dict[str, Expect],
         timer_s: int | str,
+        high_voltage: str | None,
     ) -> OutputOnResult:
         """output_on (brief steps 1 to 12). Nothing that could energize is sent before
         the commit; the commit comes only after every expect value, the set that
@@ -5569,8 +5643,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 # 3. Every channel, each with a verified selection.
                 self._read_channels(ctx, snap, master)
                 # 4 and 5. What goes live, its setpoints, the limits and caps.
-                self._check_on(
+                values = self._check_on(
                     ctx, snap, channels, stated, None, combine_reply=self._combine_reply
+                )
+                self._check_high_voltage(
+                    ctx, {name: v.volts for name, v in values.items()}, high_voltage
                 )
                 ctx.check_cancelled()
                 # Even the first cap write can fail after the panel's Output
@@ -5626,6 +5703,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         timer_s,
                         combine_reply=combine_reply,
                     )
+                    self._check_high_voltage(
+                        ctx, {name: v.volts for name, v in values.items()}, high_voltage
+                    )
                     # 9. The point of no return.
                     op_id = ctx.commit(
                         Effect.ENERGIZE,
@@ -5636,6 +5716,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                                 for name, (v, a) in stated.items()
                             },
                             "timer_s": timer_s,
+                            **({"high_voltage": high_voltage} if high_voltage else {}),
                         },
                         values=values,
                         timer_s=timer_s,
@@ -5810,7 +5891,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             notes=notes,
         )
 
-    def _preview(self, ctx: SequenceContext, channels: list[str]) -> PreviewOnResult:
+    def _preview(
+        self,
+        ctx: SequenceContext,
+        channels: list[str],
+        proposed: dict[str, Expect] | None,
+    ) -> PreviewOnResult:
         """preview_output_on: read as status does (owner question O1), and give what
         output_on needs, with every reason it would refuse now."""
         snap = None
@@ -5851,7 +5937,27 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     f"{pair.label} has no cap in the supply: only Beamfind's"
                     f" {limit:g} V limit and your approval bound it"
                 )
+        # Keep expect and blocked about the actual turn-on. A proposed live
+        # change judges only its own output, even if others are enabled.
+        judged = {name: v for name, (v, _) in held.items()}
+        if proposed is not None:
+            targets = dict(zip(self._mapped(list(proposed)), proposed.values()))
+            if not targets or not targets.keys() <= set(live):
+                raise ToolError(
+                    "proposed must name outputs in will_go_live", unit=self.unit.name
+                )
+            if master is True:
+                judged = {
+                    name: quantized(targets[name].volts)
+                    for name in live
+                    if name in targets
+                }
+            else:
+                # As in _on_problems, judge the larger of stated and held.
+                for name, target in targets.items():
+                    judged[name] = max(target.volts, quantized(target.volts))
         return PreviewOnResult(
+            high_voltage=self._high_voltage(judged),
             expect={
                 name: Expect(volts=volts, amps=amps)
                 for name, (volts, amps) in held.items()
@@ -6156,6 +6262,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         amps: float | None,
         expect_before: Expect,
         timer_s: int | str,
+        high_voltage: str | None,
     ) -> SetLiveResult:
         """set_live (brief steps 1 to 7). After the commit, with the selection
         verified again: the output timer (``_live_timer``), read back armed as
@@ -6200,6 +6307,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                             f" file's limit with the user; {STILL_OFF}"
                         ),
                     )
+                self._check_high_voltage(ctx, {output: final_v}, high_voltage)
                 # 5. The timer's delay, reckoned just before the commit; or none.
                 if timer_s == NO_TIMER:
                     timer = LiveTimer(None, "none", None, None)
@@ -6222,6 +6330,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         ),
                     )
                 # 6. The point of no return.
+                self._check_high_voltage(ctx, {output: final_v}, high_voltage)
                 snap = self._mark_unknown(ctx, snap, [channel])
                 op_id = ctx.commit(
                     Effect.ENERGIZE,
@@ -6235,6 +6344,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         },
                         "timer_s": timer_s,
                         "delay_s": timer.delay,
+                        **({"high_voltage": high_voltage} if high_voltage else {}),
                     },
                     values={output: ChannelLimit(volts=commit_v, amps=commit_a)},
                     timer_s=timer_s,
@@ -6650,15 +6760,20 @@ class Keithley2230(SupplyLimitsTools, Driver):
         seconds left less a minute, so an armed output_on with it fits. blocked lists every reason output_on would refuse now (such as "the master is
         on"). Output_on installs a cap only where the bench file asks for one.
         Call output_on with channels = will_go_live and this expect and
-        timer_s. Reads as status does: it briefly enters remote and hands the panel
+        timer_s. Pass high_voltage word for word when present. To preview a
+        live change, give its final setpoints in proposed. This changes only
+        high_voltage, leaving expect and blocked about the current settings.
+        Reads as status does: it briefly enters remote and hands the panel
         back as it was, which clears the supply's status event registers and error
         queue (*CLS)."""
         channels = list(args.channels)
-        self._refuse_lacking("preview_output_on", channels, limits=True)
+        self._refuse_lacking(
+            "preview_output_on", [*channels, *(args.proposed or {})], limits=True
+        )
         result = await self._submit(
             call,
             "preview_output_on",
-            lambda ctx: self._preview(ctx, channels),
+            lambda ctx: self._preview(ctx, channels, args.proposed),
             writes=False,
         )
         # If the worker also delivered this notice as the first connection note,
@@ -6717,7 +6832,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return await self._submit(
             call,
             "output_on",
-            lambda ctx: self._output_on(ctx, channels, expect, args.timer_s),
+            lambda ctx: self._output_on(
+                ctx, channels, expect, args.timer_s, args.high_voltage
+            ),
             writes=True,
         )
 
@@ -6726,6 +6843,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """Change the voltage setpoint, the current limit or both of a live output.
         While combined, name the combined output (V1+V2 in series or I1+I2 in
         parallel). CH1 means that output and CH2 accepts only a turn-off.
+        If the resulting voltage exceeds its line, even on an amps-only change,
+        pass high_voltage from preview_output_on with the proposed setpoints.
         The user approves each call. expect_before gives the output's
         setpoints as they are now (status gives them), and the call is refused if
         they differ; the new values must be within the bench limits and the supply's
@@ -6763,6 +6882,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 args.amps,
                 args.expect_before,
                 args.timer_s,
+                args.high_voltage,
             ),
             writes=True,
         )

@@ -553,6 +553,24 @@ async def test_ch1_means_v1v2_while_combined(bench, rows):
         assert set(app.journal.operations()[-1]["values"]) == {"V1+V2"}
         assert "CH1 (V1+V2, series)" in text(result)
 
+        stopped = await client.call_tool("supply_output_off", {"channels": ["CH1"]})
+        assert not stopped.is_error, text(stopped)
+        points = {"CH1": {"volts": 40, "amps": 0.5}}
+        changed = await client.call_tool("supply_configure", {"channels": points})
+        assert not changed.is_error, text(changed)
+        result = await client.call_tool(
+            "supply_output_on",
+            {
+                "channels": ["CH1"],
+                "expect": points,
+                "timer_s": 600,
+                "high_voltage": "CH1 (V1+V2, series): 40 V, above your 30 V high-voltage line",
+            },
+        )
+        assert not result.is_error, text(result)
+        assert result.structured_content["live"]["V1+V2"] == "on"
+        assert app.journal.operations()[-1]["values"] == {"V1+V2": points["CH1"]}
+
 
 async def test_a_ch3_only_turn_on_is_refused_while_paired(bench, rows):
     # Entering series may leave CH2 enabled, which can't be read while paired:

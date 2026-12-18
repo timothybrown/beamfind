@@ -103,7 +103,7 @@ class OutputAudit:
         def cap(name, channel, limit, master):
             return name, limit, set()
 
-        def output_on(channels, expect, timer_s):
+        def output_on(channels, expect, timer_s, high_voltage):
             return set(channels), timer_s
 
         def enabling(wanted, combine):
