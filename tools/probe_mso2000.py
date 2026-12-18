@@ -127,6 +127,13 @@ class _SerialRedactor:
         self.keep = keep_serials
         self.serials: set[str] = set()
 
+    def learn_config(self, config: BenchConfig) -> None:
+        # Validation errors can quote unit names and keys from the bench file.
+        for unit in config.units.values():
+            self.serials.add(unit.instrument_serial)
+            if usb := unit.usb_serial.strip():
+                self.serials.add(usb)
+
     def identity(self, reply: str) -> str:
         """Learn serials for the final pass, withholding ambiguous replies."""
         if self.keep:
@@ -158,11 +165,21 @@ class _SerialRedactor:
         longest_first = sorted(self.serials, key=len, reverse=True)
         return re.sub("|".join(map(re.escape, longest_first)), "<serial>", text)
 
+    def error(self, message: str) -> str:
+        # Argument and path errors can occur before the config is available.
+        if self.keep:
+            return message
+        return SERIAL_LIKE.sub("<serial>", self.visible(message))
+
+
+class _ProbeParser(argparse.ArgumentParser):
+    def error(self, message: str):
+        super().error(_SerialRedactor(keep_serials=False).error(message))
+
 
 def run_probe(unit: UnitConfig, report: dict, redact: _SerialRedactor) -> None:
     driver = FAMILY(unit)
     driver.validate_unit(unit)
-    redact.serials.update((unit.usb_serial.strip(), unit.instrument_serial))
     report["unit"] = unit.name
     report["usb_serial"] = unit.usb_serial if redact.keep else "<serial>"
     link = NoClassRequests(
@@ -225,7 +242,7 @@ def write_report(path: Path, text: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = _ProbeParser(
         description="Probe a Tek MSO/DPO2000(B) by hand with Beamfind stopped."
     )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, metavar="PATH")
@@ -258,11 +275,12 @@ def main(argv: list[str] | None = None) -> int:
         except ConfigError:
             # A parser error can quote a serial from the file.
             raise ConfigError("Couldn't read the bench configuration") from None
+        redact.learn_config(config)
         unit = choose_unit(config, args.unit)
         run_probe(unit, report, redact)
         report["complete"] = True
     except InvalidPath as error:
-        report["error"] = str(error)
+        report["error"] = redact.error(str(error))
         print(report["error"], file=sys.stderr)
         print(json.dumps(report, indent=2))
         return 1
@@ -282,6 +300,8 @@ def main(argv: list[str] | None = None) -> int:
         report["error"] = "Interrupted"
 
     # An unexpected identity can reveal a serial echoed in an earlier reply.
+    if "error" in report:
+        report["error"] = redact.error(report["error"])
     if "unit" in report:
         report["unit"] = redact.visible(report["unit"])
     for entry in report["queries"]:
@@ -291,17 +311,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         write_report(path, text)
     except FileExistsError:
-        print(REPORT_EXISTS, file=sys.stderr)
-        return 1
+        message = REPORT_EXISTS
     except InvalidPath as error:
-        print(error, file=sys.stderr)
-        return 1
+        message = str(error)
     except OSError as error:
-        print(f"Couldn't write the report ({error.strerror})", file=sys.stderr)
-        return 1
+        message = f"Couldn't write the report ({error.strerror})"
+    else:
+        return 0 if report["complete"] else 1
     finally:
         print(text, end="")
-    return 0 if report["complete"] else 1
+    print(redact.error(message), file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

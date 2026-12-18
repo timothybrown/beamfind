@@ -508,6 +508,74 @@ def test_ambiguous_units_require_a_named_scope(config, device, capsys):
     wire(port, QUERIES)
 
 
+def test_validation_error_masks_serials_in_unit_and_limit_names(
+    config, monkeypatch, capsys
+):
+    # The driver quotes both names when refusing output limits on a scope.
+    name = f"usb{SERIAL.lower()}"
+    config.write_text(
+        config.read_text()
+        .replace("units.scope", f"units.{name}")
+        .replace(f"usb-{SERIAL}", name)
+        + f"\n[units.{name}.limits.{SERIAL}]\nvolts = 1.0\n"
+    )
+    monkeypatch.setattr(
+        probe, "open_usbtmc", lambda *args: pytest.fail("device lookup")
+    )
+    path = Path("invalid.json")
+    assert probe.main(["--report", str(path)]) != 0
+    stdout, stderr = capsys.readouterr()
+    assert stdout == path.read_text() and SERIAL not in (stdout + stderr).upper()
+    report = json.loads(stdout)
+    assert not report["complete"] and report["queries"] == []
+    assert "unit <serial>" in report["error"]
+    assert "limits" in report["error"] and report["error"].count("<serial>") == 2
+
+
+def test_report_path_error_masks_serial_text_before_config_load(monkeypatch, capsys):
+    def fail_check(path):
+        raise probe.InvalidPath(f"unavailable report for {SERIAL}")
+
+    monkeypatch.setattr(probe, "check_report_path", fail_check)
+    assert probe.main([]) != 0
+    stdout, stderr = capsys.readouterr()
+    assert SERIAL not in stdout + stderr
+    assert (
+        json.loads(stdout)["error"]
+        == stderr.strip()
+        == "unavailable report for <serial>"
+    )
+
+
+def test_argument_error_masks_serial_text_before_config_load(capsys):
+    with pytest.raises(SystemExit) as error:
+        probe.main([f"--unexpected={SERIAL}"])
+    assert error.value.code != 0
+    stderr = capsys.readouterr().err
+    assert SERIAL not in stderr and "<serial>" in stderr
+
+
+@pytest.mark.parametrize("error_type", [OSError, probe.InvalidPath])
+def test_report_write_errors_mask_configured_and_received_serials(
+    config, device, monkeypatch, capsys, error_type
+):
+    tap, port = device()
+    tap.rewrite = lambda query: lambda raw: raw.replace(SERIAL.encode(), b"C999999")
+
+    def fail_write(path, text):
+        message = f"could not save usb-{SERIAL} or C999999"
+        if error_type is OSError:
+            raise OSError(errno.EIO, message)
+        raise error_type(message)
+
+    monkeypatch.setattr(probe, "write_report", fail_write)
+    assert probe.main([]) != 0
+    wire(port, ["*IDN?"])
+    stdout, stderr = capsys.readouterr()
+    assert SERIAL not in stdout + stderr and "C999999" not in stdout + stderr
+    assert "could not save <serial> or <serial>" in stderr
+
+
 def test_default_report_masks_serials_echoed_outside_the_idn_field(
     config, device, capsys
 ):
