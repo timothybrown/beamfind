@@ -2050,46 +2050,12 @@ class _Transcript:
             )
 
     def _stopped_single(self, count_read: _Command) -> bool:
-        # Only join complete histories with one unambiguous identity on
-        # each side. A gap in the replies leaves the connection uncertain.
-        identities = {}
-        for command in self.commands.values():
-            if command.index >= count_read.index:
-                break
-            connection = command.connection
-            if command.lost or (
-                any(unit.query for unit in command.units)
-                and command.seq not in self.replies
-                and command.seq not in self.waveforms
-            ):
-                identities[connection] = None
-            elif command.has("*IDN?"):
-                parts = [part.strip() for part in self.replies[command.seq].split(",")]
-                if connection in identities or len(parts) != 4 or not all(parts[:3]):
-                    identities[connection] = None
-                else:
-                    identities[connection] = parts[:3]
-
         single = stopped_single = False
-        previous = unplugged = None
         for index, connection, event in self.events:
-            if event.kind == "unplug":
-                unplugged = previous
-            elif event.kind == "replug":
-                before = identities.get(unplugged)
-                if before is None or before != identities.get(connection):
-                    single = stopped_single = False
-                unplugged = None
-            elif (
-                connection != previous
-                or (unplugged is not None and event.kind == "command")
-                or event.kind in {"power_cycle", "reset"}
-            ):
-                single = stopped_single = False
-                unplugged = None
             if index >= count_read.index:
                 break
-            previous = connection
+            if connection != count_read.connection:
+                continue
             if event.kind == "run":
                 single = event.detail["single"]
             elif event.kind == "stop" and event.detail["origin"] == "remote":

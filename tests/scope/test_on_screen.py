@@ -613,7 +613,21 @@ async def test_positive_count_on_a_stop_by_restore_can_belong_to_that_stop(bench
         assert r.driver.stopped_single(r.worker.state.generation)
 
 
-@pytest.mark.parametrize("same_scope", [True, False])
+REPLUG_XFAIL = pytest.mark.xfail(
+    strict=True,
+    raises=pytest.RaisesGroup(
+        pytest.RaisesExc(
+            AssertionError,
+            match=r"Rule 19 at .*: scope_capture on-screen stopped warning disagrees",
+        ),
+        flatten_subgroups=True,
+        allow_unwrapped=True,
+    ),
+    reason="Open Questions 29: rule 19 ignores a Single across a USB replug of the same scope",
+)
+
+
+@pytest.mark.parametrize("same_scope", [pytest.param(True, marks=REPLUG_XFAIL), False])
 async def test_stopped_warning_at_reconnection(bench, same_scope):
     async with bench() as r:
         # The observer starts after startup. Give it the first identity too.

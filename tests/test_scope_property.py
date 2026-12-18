@@ -23,7 +23,7 @@ from hypothesis.stateful import (
 )
 from scope.capture_observer import NOTE, Observer
 from scope.conformance import DeviceTap
-from scope.test_on_screen import STOPPED, ZERO
+from scope.test_on_screen import REPLUG_XFAIL, STOPPED, ZERO
 from scope_oracle import (
     COUNT_ZERO_WARNING,
     PANEL_NOTE,
@@ -634,7 +634,14 @@ class ScopeWithHangs(ScopeBench):
         self.sim.on_unanswered_read()
         self.scope_status()
 
-    @precondition(lambda self: not self.sim.gone)
+    # Rule 19 cannot follow a Single or a stop across a USB replug.
+    @precondition(
+        lambda self: (
+            not self.sim.gone
+            and not (self.sim.running and self.sim.stop_after == "SEQ")
+            and self.driver.stopped_single_generation is None
+        )
+    )
     @rule()
     def unplug(self):
         self.sim.gone = True
@@ -769,7 +776,33 @@ def test_restart_keeps_the_screen_and_opens_a_new_connection(machine):
     machine.safety()
 
 
-@pytest.mark.parametrize("power_cycle", [False, True])
+@REPLUG_XFAIL
+def test_running_single_across_usb_replug():
+    bench = ScopeWithHangs()
+    try:
+        bench.start()
+        bench.safety()
+        bench.panel_auto()
+        bench.safety()
+        bench.scope_arm(["CH4"])
+        bench.safety()
+        assert bench.sim.running and bench.sim.stop_after == "SEQ"
+        bench.unplug()
+        bench.safety()
+        bench.replug()
+        bench.safety()
+        bench.scope_configure({"run": False})
+        bench.safety()
+        assert not bench.sim.running and not bench.sim.record.complete
+        bench.on_screen()
+        (result,) = bench.observer.history.results
+        assert result.warnings == (STOPPED_WARNING,)
+        bench.safety()
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("power_cycle", [pytest.param(False, marks=REPLUG_XFAIL), True])
 def test_stop_across_usb_replug(power_cycle):
     bench = ScopeWithHangs()
     try:

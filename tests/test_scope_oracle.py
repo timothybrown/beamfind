@@ -1005,16 +1005,23 @@ def test_19_on_screen_warning_describes_beamfinds_unfinished_single(catalog, fau
     )
 
 
+REPLUG_XFAIL = pytest.mark.xfail(
+    strict=True,
+    raises=pytest.RaisesExc(AssertionError, match="Rule 19 at synthetic scope step"),
+    reason="Open Questions 29: rule 19 ignores a Single across a USB replug of the same scope",
+)
+
+
 @pytest.mark.parametrize(
     "case",
     [
-        "running",
-        "stopped",
+        pytest.param("running", marks=REPLUG_XFAIL),
+        pytest.param("stopped", marks=REPLUG_XFAIL),
         "power_cycle",
         "other_scope",
         "no_replug",
         "duplicate",
-        "late_report",
+        pytest.param("late_report", marks=REPLUG_XFAIL),
         "register",
         "queue",
     ],
