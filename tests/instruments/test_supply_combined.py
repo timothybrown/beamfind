@@ -1098,6 +1098,39 @@ async def test_set_live_moves_v1v2_and_keeps_series(bench, rows):
         assert "INSTRUMENT:SELECT CH2" not in sim.received[mark:]
 
 
+async def test_set_live_keeps_the_deadline_when_only_the_carrier_reads_off(bench, rows):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 5}})
+        ch3 = sim.channels["CH3"]
+        on = await turn_on(client, {"V1+V2": (5, 0.1), "CH3": (ch3.volts, ch3.amps)})
+        assert not on.is_error, text(on)
+        release = sim.hold_next("VOLTAGE 6")
+        change = asyncio.create_task(
+            client.call_tool(
+                "supply_set_live",
+                {
+                    "channel": "V1+V2",
+                    "expect_before": {"volts": 5, "amps": 0.1},
+                    "volts": 6,
+                    "timer_s": 2,
+                },
+            )
+        )
+        try:
+            await wait_until(lambda: sim.received[-1:] == ["VOLTAGE 6"])
+            app.sleep(3)
+        finally:
+            release.set()
+        result = await change
+        assert not result.is_error, text(result)
+        assert sim.live() == {"CH3"}
+        data = result.structured_content
+        outcome = app.journal.operations()[-1]["outcome_detail"]
+        assert data["after"]["live"] == outcome["live"] == "unknown"
+        assert data["due_by"] is not None and data["due_by"] == outcome["due_by"]
+        assert "nothing is due" not in text(result)
+
+
 async def test_a_panel_uncombine_during_set_live_refuses_before_the_commit(bench, rows):
     # V1+V2's 25 V would otherwise go to an independent CH1, whose row is 5.5 V.
     async with bench(path=rows) as (app, sim, _, client):
@@ -1144,6 +1177,20 @@ async def test_status_shows_the_combined_output(bench, rows):
         status = await client.call_tool("supply_status", {})
         live = status.structured_content["channels"]
         assert live["V1+V2"]["live"] == "on" and live["CH2"]["live"] == "unknown"
+
+
+async def test_bench_status_names_the_live_pair_without_a_timer(bench, rows):
+    async with bench(path=rows) as (_, _, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 5}})
+        on = await turn_on(client, {"V1+V2": (5, 0.1)}, timer_s="none")
+        assert not on.is_error, text(on)
+        for refresh in (False, True):
+            if refresh:
+                status = await client.call_tool("supply_status", {})
+                assert status.structured_content["channels"]["V1+V2"]["no_timer"]
+            bench_status = await client.call_tool("bench_status", {})
+            unit = bench_status.structured_content["units"][0]
+            assert set(unit["no_timer"]) == {"CH1", "V1+V2"}
 
 
 async def idle_snapshot(app):
@@ -1403,6 +1450,26 @@ async def test_the_mode_read_after_a_turn_off_is_reported(bench, rows, channels)
         result = await task
         assert not result.is_error, text(result)
         assert not sim.master and not enable_0(sim)
+        assert "the supply now reads NONE (independent), not SERIES" in text(result)
+
+
+async def test_ch3_only_stop_reports_a_mode_change(bench, rows):
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series")
+        panel_on(sim, "CH3")
+        mark = len(sim.received)
+        release = sim.hold_next("CHANNEL:OUTPUT OFF")
+        task = asyncio.create_task(
+            client.call_tool("supply_output_off", {"channels": ["CH3"]})
+        )
+        try:
+            await wait_until(lambda: sim.received[-1:] == ["CHANNEL:OUTPUT OFF"])
+            sim.panel_combine("NONE")
+        finally:
+            release.set()
+        result = await task
+        assert not result.is_error, text(result)
+        assert "CH3" not in sim.live() and "OUTPUT OFF" not in sim.received[mark:]
         assert "the supply now reads NONE (independent), not SERIES" in text(result)
 
 

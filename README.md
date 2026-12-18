@@ -505,6 +505,8 @@ Name the combined output in calls. While paired, CH1 means that output and uses 
 
 Before changing a combined setpoint, `supply_configure` must verify both members off. It checks the master, CH1's state and both voltage readings, then confirms the mode again. An unreadable or changed mode leaves CH2 unknown. The same checks apply to status and idle readings.
 
+CH1's timer controls the pair. If the carrier reads off but the pair remains unknown, `supply_set_live` keeps the verified timer's `due_by`. With the timer disabled, `bench_status` lists both CH1 and the live combined output under `no_timer`. After a turn-off, even one naming only CH3, `supply_output_off` reports any change in combine mode.
+
 The combined rows start at zero in the example file. Beamfind enforces their limits in software. An active cap on CH1 can restrict the pair further. Check the preview for a missing cap. When you leave the mode, Beamfind tries to restore each managed member cap. If a cap remains unconfirmed, turning the pair on is blocked until Beamfind verifies the cap in independent mode.
 
 ### The high-voltage line

@@ -2467,9 +2467,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return
         snap["observed_at"] = time.time()
         # Keep the physical readings separate for cap work and tool readbacks.
-        combined = {
-            pair.output: {"live": live} for pair, live in self._combined_states(snap)
-        }
+        combined: dict[str, dict[str, Any]] = {}
+        for pair, live in self._combined_states(snap):
+            combined[pair.output] = {"live": live}
+            if live == "on":
+                combined[pair.output]["timer_on"] = snap["channels"][pair.carrier][
+                    "timer_on"
+                ]
         ctx.unit.snapshot = snap | {"channels": snap["channels"] | combined}
         ctx.unit.snapshot_at = snap["observed_at"]
         stopped = self._turning_off is ctx
@@ -6588,7 +6592,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 snap["master"] = master = _bit(ctx.query("output.state"))
                 failed = self._read_each(ctx, snap, master)
                 self._read_measured(ctx, snap, master)
-                after = snap["channels"][channel]
+                after = self._output_reading(snap, output)
                 readings = (
                     after["volts_set"],
                     after["amps_set"],
@@ -6919,8 +6923,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ctx,
                 channels,
                 advise_bench_safe=True,
-                read_mode=channels is None
-                or not COMBINED_CHANNELS.isdisjoint(channels),
+                read_mode=True,
             )
 
         return await self._submit(
