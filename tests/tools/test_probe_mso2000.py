@@ -532,6 +532,20 @@ def test_validation_error_masks_serials_in_unit_and_limit_names(
     assert "limits" in report["error"] and report["error"].count("<serial>") == 2
 
 
+def test_lowercase_unit_masks_configured_instrument_serial_before_match(
+    config, device, capsys
+):
+    # Neither the USB serial nor the actual identity supplies this serial.
+    config.write_text(
+        config.read_text()
+        .replace("units.scope", "units.c999999")
+        .replace(f'instrument_serial = "{SERIAL}"', 'instrument_serial = "C999999"')
+    )
+    _, port = device()
+    rejected_reply(port, "*IDN?", capsys, received_serial="c999999")
+    assert json.loads(Path("refused.json").read_text())["unit"] == "<serial>"
+
+
 def test_report_path_error_masks_serial_text_before_config_load(monkeypatch, capsys):
     def fail_check(path):
         raise probe.InvalidPath(f"unavailable report for {SERIAL}")
@@ -698,6 +712,9 @@ def test_received_identity_is_withheld_across_line_breaks(
         "TEKTRONIX,MSO2024B,C999999\nJUNK,FV:v1.56 C999999\n",
         "TEKTRONIX,C999999,MSO2024B,FV:v1.56\n",
         "TEKTRONIX,MSO2024B,FV:v1.56,C999999\n",
+        "TEKTRONIX,MSO2024B,FV:v1.56,1234567\n",
+        "TEKTRONIX,otherSerial,MSO2024B,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,extra,otherSerial\n",
         "TEKTRONIX,MSO2024B,C999999,FV:v1.56 C999999\n",
         "TEKTRONIX,MSO2024B,C999999,FV:v1.56 C888888\n",
         "TEKTRONIX,MSO2024B,C999999/C999999,FV:v1.56\n",
@@ -731,6 +748,32 @@ def test_late_identity_masks_its_serial_in_earlier_readings(config, device, caps
     rejected_reply(port, "CH4:POSition?", capsys, received_serial="C999999")
     report = json.loads(Path("refused.json").read_text())
     assert report["queries"][1]["reply"] == "value <serial>\n"
+
+
+@pytest.mark.parametrize(
+    "tail,echo",
+    [
+        ("C99\r\n9999,FV:v1.56", "C999999"),
+        ("FV:v1.56,1234567", "1234567"),
+        ("C888888,C999999,FV:v1.56", "c888888 C999999"),
+        ("C888888/C999999,FV:v1.56", "c888888 C999999"),
+        ("extra,1234567,FV:v1.56", "1234567"),
+    ],
+)
+def test_withheld_identity_masks_all_earlier_candidates(
+    config, device, capsys, tail, echo
+):
+    tap, port = device()
+    replies = {
+        "DATa:ENCdg?": f"value {echo}\n".encode(),
+        "CH4:POSition?": f"TEKTRONIX,MSO2024B,{tail}\n".encode(),
+    }
+    tap.rewrite = lambda query: lambda raw: replies.get(query, raw)
+    reply, error = rejected_reply(port, "CH4:POSition?", capsys, received_serial=echo)
+    assert "unexpected identity" in error and reply == probe.WITHHELD
+    report = json.loads(Path("refused.json").read_text())
+    masked = " ".join("<serial>" for _ in echo.split())
+    assert report["queries"][1]["reply"] == f"value {masked}\n"
 
 
 @pytest.mark.parametrize("late", QUERIES)

@@ -139,23 +139,48 @@ class _SerialRedactor:
         if self.keep:
             return reply
         line = reply.removesuffix("\n").removesuffix("\r")
-        fields = [part.strip(FAMILY.idn_padding) for part in line.split(",", 4)]
-        candidates = SERIAL_LIKE.findall(line)
+        # A damaged identity may be the only place we can learn a serial
+        # echoed earlier. Join broken fields for learning only.
+        joined = line.replace("\r", "").replace("\n", "")
+        fields = [part.strip(FAMILY.idn_padding) for part in joined.split(",")]
+        candidates = SERIAL_LIKE.findall(joined)
         self.serials.update(candidates)
+        known = len(fields) >= 2 and FAMILY.row_for(*fields[:2]) is not None
+        # A Tek identity has a recognizable maker/model pair and its last
+        # field, when present, carries the configuration or firmware tag.
+        # For another maker require an unmistakable serial and version.
+        tags = ("CF:", "FV:")
+        if known:
+            positioned = len(fields) == 3 or (
+                len(fields) == 4 and fields[3].upper().startswith(tags)
+            )
+        else:
+            positioned = (
+                len(fields) == 4
+                and SERIAL_LIKE.fullmatch(fields[2])
+                and re.fullmatch(r"v?\d+(?:\.\d+)+", fields[3])
+            )
         if (
-            "\n" in line
-            or "\r" in line
+            joined != line
             or len(candidates) > 1
-            or len(fields) not in (3, 4)
+            or not positioned
             or not all(fields)
             or not IDN_FIELD.fullmatch(fields[2])
-            or (len(fields) == 3 and FAMILY.row_for(*fields[:2]) is None)
+            or any(f.upper().startswith(tags) for f in fields[:3])
+            or any(f.isdigit() for f in fields[:2])
+            or (candidates and candidates[0] not in fields[2])
+            or line.count(fields[2]) != 1
         ):
+            # Shifted fields can hold a numeric or non-Tek serial too.
+            self.serials.update(SERIAL_LIKE.findall(line))
+            for field in fields[2:] if known else fields:
+                for token in field.split():
+                    if not token.upper().startswith(tags) and IDN_FIELD.fullmatch(
+                        token
+                    ):
+                        self.serials.add(token)
             return WITHHELD
-        serial = fields[2]
-        self.serials.add(serial)
-        if line.count(serial) != 1 or (candidates and candidates[0] not in serial):
-            return WITHHELD
+        self.serials.add(fields[2])
         return reply
 
     def visible(self, text: str) -> str:
@@ -163,7 +188,12 @@ class _SerialRedactor:
             return text
         # A USB serial can contain the whole instrument serial.
         longest_first = sorted(self.serials, key=len, reverse=True)
-        return re.sub("|".join(map(re.escape, longest_first)), "<serial>", text)
+        return re.sub(
+            "|".join(map(re.escape, longest_first)),
+            "<serial>",
+            text,
+            flags=re.IGNORECASE,
+        )
 
     def error(self, message: str) -> str:
         # Argument and path errors can occur before the config is available.
