@@ -3,6 +3,7 @@ import threading
 
 import pytest
 
+from beamfind import daemon
 from beamfind.config import ConfigError
 from beamfind.instruments.keithley2230 import Keithley2230, _unit_layout
 from beamfind.workers import OWN_ITEM_S, Authority
@@ -1233,6 +1234,42 @@ async def test_an_off_combined_supply_reads_idle(bench, rows):
         assert "MEASURE:VOLTAGE? ALL" in sim.received[-6:]
         lives = {n: c["live"] for n, c in snapshot["channels"].items()}
         assert lives == dict.fromkeys(lives, "off"), lives
+
+
+@pytest.mark.parametrize("failed_ch3", [False, True])
+async def test_idle_resolves_ch2_after_the_pair_timer_expires(
+    bench, rows, monkeypatch, failed_ch3
+):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 5}})
+        reading = sim._reading
+
+        def read(call, quantity, paired_measure=False):
+            reply = reading(call, quantity, paired_measure)
+            if failed_ch3 and quantity == "volts" and call.args == ("ALL",):
+                return reply.rsplit(",", 1)[0] + ",?"
+            return reply
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sim, "_reading", read)
+            on = await turn_on(client, {"V1+V2": (5, 0.1)}, timer_s=5)
+        assert not on.is_error, text(on)
+        app.sleep(6)
+        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        assert not released.is_error, text(released)
+        await settle(app)
+        assert not sim.live() and not sim.master
+        mark = len(sim.received)
+        if failed_ch3:
+            assert not (await daemon.idle_answer(app, drain=True))["idle"]
+            assert "MEASURE:VOLTAGE? ALL" not in sim.received[mark:]
+            status = await client.call_tool("supply_status", {})
+            assert not status.is_error, text(status)
+        assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+        snap = app.workers["supply"].state.snapshot
+        assert "MEASURE:VOLTAGE? ALL" in sim.received[mark:]
+        assert all(c["live"] == "off" for c in snap["channels"].values())
+        assert not app.drivers["supply"].busy_reasons(app.workers["supply"].state)
 
 
 async def test_turning_off_v1v2_works_in_any_mode(bench, rows):

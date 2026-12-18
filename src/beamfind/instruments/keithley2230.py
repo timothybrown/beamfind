@@ -5162,7 +5162,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
             channel["live"], reasons[name] = off_verdict(
                 master, channel["enabled"], channel["channel_output"], v
             )
-            self._record_voltage(name, channel, v)
+            if (
+                name == "CH2"
+                and snap["combine"] in PAIRED_MODES
+                and snap["channels"]["CH1"]["live"] == "on"
+                and v is not None
+                and v == snap["channels"]["CH1"]["volts"]
+            ):
+                # ALL repeats the live carrier in CH2's slot. This is neither
+                # a failed off check nor proof of CH2's independent state.
+                # Leave any earlier failed check pending.
+                channel["volts"] = v
+            else:
+                self._record_voltage(name, channel, v)
             self._readings[name].output(channel["live"])
             if channel["live"] != "on":
                 self._forget_live([name])
