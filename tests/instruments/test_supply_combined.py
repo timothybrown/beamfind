@@ -1,4 +1,5 @@
 import asyncio
+import threading
 
 import pytest
 
@@ -429,6 +430,56 @@ async def live_series(client, volts=25, amps=0.5):
 
 def enable_0(sim):
     return [m for m in sim.received if m == "OUTPUT:ENABLE 0"]
+
+
+@pytest.mark.parametrize("recheck", [False, True], ids=["lower", "raise recheck"])
+async def test_combined_limits_yield_to_a_stop_before_reading_the_mode(
+    bench, rows, monkeypatch, recheck
+):
+    async with bench(path=rows) as (app, sim, path, client):
+        panel_on(sim, "CH1")
+        assert sim.combine == "NONE" and sim.live() == {"CH1"}
+        before = path.read_bytes()
+        worker = app.workers["supply"]
+        driver = app.drivers["supply"]
+        read_mode = driver.read_mode
+        held, release = threading.Event(), threading.Event()
+        reads = 0
+
+        def pause(ctx):
+            nonlocal reads
+            reads += 1
+            if reads == (2 if recheck else 1):
+                held.set()
+                assert release.wait(5)
+            return read_mode(ctx)
+
+        monkeypatch.setattr(driver, "read_mode", pause)
+        change = asyncio.create_task(
+            raises.raise_to(app, client, {"V1+V2": {"volts": 50}})
+            if recheck
+            else client.call_tool(raises.LOWER, {"limits": {"V1+V2": {"volts": 40}}})
+        )
+        try:
+            await wait_until(held.is_set)
+            mark = len(sim.received)
+            stop = asyncio.create_task(client.call_tool("supply_output_off", {}))
+            await wait_until(worker._turn_off_waiting)
+        finally:
+            release.set()
+        changed, stopped = await asyncio.gather(change, stop)
+        assert not stopped.is_error and not sim.live(), text(stopped)
+        assert changed.is_error and "turn-off was waiting" in text(changed), text(
+            changed
+        )
+        wire = sim.received[mark:]
+        # Only the stop's own framing reads the mode before OUTPUT OFF.
+        assert wire[: wire.index("OUTPUT OFF")].count("INSTRUMENT:COMBINE?") == 1
+        assert path.read_bytes() == before
+        if recheck:
+            assert raises.raise_op(app)["status"] == "failed"
+        else:
+            assert not app.journal.operations()
 
 
 async def test_changed_combined_limits_must_fit_the_live_carrier(bench, rows):

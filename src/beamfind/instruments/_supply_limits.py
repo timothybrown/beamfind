@@ -453,7 +453,15 @@ class SupplyLimitsTools:
         if combined:
             # A mode query also works in local. Only take remote for a row
             # in use, then judge by the mode the framing itself reads.
-            mode = self.read_mode(ctx)
+            try:
+                with ctx.optional_io([]):
+                    mode = self.read_mode(ctx)
+            except TurnOffFirst:
+                raise ToolError(
+                    "a turn-off was waiting, so the limits weren't changed"
+                    " and the bench file wasn't written",
+                    unit=self.unit.name,
+                ) from None
             pair = self._combination()
             if pair and pair.output in combined:
                 return self.write_sequence(ctx)
@@ -921,7 +929,12 @@ class SupplyLimitsTools:
             )
         if combined:
             mode = self._combine
-            if self.read_mode(ctx) != mode:
+            try:
+                with ctx.optional_io([]):
+                    current = self.read_mode(ctx)
+            except TurnOffFirst:
+                return f"a turn-off was waiting, so {not_applied}"
+            if current != mode:
                 return f"The supply mode changed after the intent was written. {not_applied}"
             if problems := self._check_combined_setpoints(ctx, combined, raising=True):
                 return (
