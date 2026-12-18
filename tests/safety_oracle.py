@@ -2592,10 +2592,9 @@ class Oracle:
         best: tuple[Mark, dict] | None = None
         for op in ops:
             mark = self._commits.get(op["op_id"])
-            if mark is None or mark.index > index or not self._excuses_output(op):
+            if mark is None or mark.index > index or not self._approves(op, channel):
                 continue
-            named = channel in op["channels"] or self.output(channel) in op["channels"]
-            if named and (best is None or mark.index >= best[0].index):
+            if best is None or mark.index >= best[0].index:
                 best = (mark, op)
         return None if best is None else best[1]
 
@@ -2631,15 +2630,23 @@ class Oracle:
         if not self._excuses_output(op):
             return False
         if channel is None:
-            return bool(op["channels"])
+            if self.combine not in PAIRED:
+                return bool(op["channels"])
+            channel = CARRIER  # a paired master-on must include the pair
         # §12 (a): in a mode, a member going live or moving is the combined output,
         # covered by an approval naming that output, or naming the carrier (the
         # owner's mapping) with values inside the output's row; never one naming
         # CH2.
         if (output := self.output(channel)) is not None:
-            name = next((n for n in (output, CARRIER) if n in op["channels"]), None)
-            if name is None:
-                return False
+            name = output
+            if name not in op["channels"]:
+                if (
+                    op["route"] != "prompt"
+                    or op.get("grant_id") is not None
+                    or CARRIER not in op["channels"]
+                ):
+                    return False
+                name = CARRIER
             values = op["values"][name]
             if any(values[f] > self.bound(output, f) for f in CEILINGS):
                 return False
@@ -3411,7 +3418,11 @@ class Oracle:
 
         def carried(op: dict) -> set[str]:
             # A combined output's timer is its carrier's (design §8).
-            return {CARRIER if n in COMBINED_RATINGS else n for n in op["channels"]}
+            return {
+                n
+                for n in self.channels
+                if (n == CARRIER or not self.output(n)) and self._approves(op, n)
+            }
 
         judged += [
             (name, mark.index, mark.time, op["detail"].get("timer_s"), SET_LIVE)

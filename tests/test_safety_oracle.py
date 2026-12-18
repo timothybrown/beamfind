@@ -5033,3 +5033,46 @@ def test_a_later_live_change_cannot_hide_an_earlier_armed_crossing():
         s.set("server", "CH1", "volts", volts)
     s.deadlines["CH1"] = START + 60
     fails(s.check(), "high-voltage")
+
+
+@pytest.mark.parametrize("mode,pair", [("SERIES", "V1+V2"), ("PARALLEL", "I1+I2")])
+@pytest.mark.parametrize(
+    "route,named,ok",
+    [
+        ("prompt", "CH1", True),
+        ("prompt", "CH2", False),
+        ("arming", "CH1", False),
+        ("arming", "CH2", False),
+        ("arming", "pair", True),
+        ("arming", "other pair", False),
+    ],
+)
+def test_only_a_prompt_can_name_the_carrier_for_the_pair(mode, pair, route, named, ok):
+    name = {"pair": pair, "other pair": next(n for n in COMBINED if n != pair)}.get(
+        named, named
+    )
+
+    def approval(op):
+        if route == "arming":
+            args = _grant_args(s, op)
+            args["envelope"] = {name: ENVELOPE["CH1"]}
+            return grant_problem(op, **args)
+
+    s = Transcript(approval)
+    s.oracle.combine = mode
+    s.oracle.limits[pair] = {"volts": 5, "amps": 0.5}
+    s.intent(
+        (name,),
+        item=OUTPUT_ON,
+        route=route,
+        grant_id="g-1" if route == "arming" else None,
+    )
+    s.turn_on("server", "CH1")
+    errors = s.check(combine=mode)
+    if ok:
+        assert not errors
+    else:
+        fails(errors, "without a matching approval")
+    for member in ("CH1", "CH2"):
+        timer_op = s.oracle._last_committed(len(s.transitions), member, s.operations)
+        assert (timer_op is not None) == ok
