@@ -503,6 +503,8 @@ Check the wiring yourself before changing modes. Beamfind cannot tell how the te
 
 Name the combined output in calls. While paired, CH1 means that output and uses its limits and high-voltage line. A grant must name the combined output explicitly. CH2 accepts only a turn-off. Every turn-on must include the pair. Turning the pair off by either member or its combined name stops the whole supply, including CH3.
 
+Before changing a combined setpoint, `supply_configure` must verify both members off. It checks the master, CH1's state and both voltage readings, then confirms the mode again. An unreadable or changed mode leaves CH2 unknown. The same checks apply to status and idle readings.
+
 The combined rows start at zero in the example file. Beamfind enforces their limits in software. An active cap on CH1 can restrict the pair further. Check the preview for a missing cap and verify the member caps again after leaving the mode.
 
 ### The high-voltage line

@@ -137,7 +137,7 @@ import math
 import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
@@ -2435,6 +2435,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 state = "unknown"
             yield pair, state
 
+    def _output_reading(self, snap: dict, name: str) -> dict:
+        """A combined output has its carrier's settings and the pair's verdict."""
+        pair = combination_named(self.layout, name)
+        if pair is None:
+            return snap["channels"][name]
+        return snap["channels"][pair.carrier] | {
+            "live": dict(self._combined_states(snap))[pair]
+        }
+
     def _store(self, ctx: SequenceContext, snap: dict[str, Any] | None) -> None:
         """Make ``snap`` the unit's snapshot; drop each channel seen off from
         ``turned_on_by``. Both are replaced, never changed, so a reader on another
@@ -2599,10 +2608,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             or snap["master"] is not False
         ):
             return False
-        if snap["channels"][pair.carrier]["live"] != "off":
-            return False
         for member in pair.members:
             c = snap["channels"][member]
+            if c["live"] != "off":
+                return False
             state, _ = off_verdict(
                 snap["master"], c["enabled"], c["channel_output"], c["volts"]
             )
@@ -4790,12 +4799,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 wanted = self._configure_targets(
                     ctx, wanted, target or self._combine, found
                 )
+                wants_pair = not wanted.keys().isdisjoint(self.layout.combined_outputs)
                 snap = _blank(self.layout.channels)
                 if target:
                     self._unverified_voltage.update(self.layout.channels)
                 self._read_state(ctx, snap)
                 if target:
                     self._check_combine(ctx, snap, target)
+                elif wants_pair:
+                    self._judge_paired_member(ctx, snap, measure=True)
                 names = list(
                     dict.fromkeys(
                         [*self.layout.channels, *wanted] if combine else wanted
@@ -4804,7 +4816,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 # A combined output reads through its carrier (design §5).
                 carrier = {name: self._carrier(name) for name in names}
                 before = {
-                    name: _settings(snap["channels"][carrier[name]]) for name in names
+                    name: _settings(self._output_reading(snap, name)) for name in names
                 }
                 changed = target is not None and self._combine != target
                 if changed:
@@ -4837,6 +4849,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     notes.append(
                         f"the supply already reads {target}. No combine command was sent"
                     )
+                if target and wants_pair:
+                    # The combine already measured ALL. Confirm its mode before
+                    # using that measurement to authorize settings on the pair.
+                    self._judge_paired_member(ctx, snap, measure=False)
                 plan = self._plan(ctx, snap, wanted, changed)
                 if plan:
                     snap = self._mark_unknown(ctx, snap, [carrier[n] for n in plan])
@@ -4894,8 +4910,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     )
                 if plan:
                     self._read_state(ctx, snap)
+                    if wants_pair:
+                        self._judge_paired_member(ctx, snap, measure=True)
                 after = {
-                    name: _settings(snap["channels"][carrier[name]]) for name in names
+                    name: _settings(self._output_reading(snap, name)) for name in names
                 }
         except DeadlineExceeded:
             # Configure marks each setting after its send returns. A deadline
@@ -4935,16 +4953,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
         problems: list[str] = []
         plan = {}
         for name, setpoints in wanted.items():
-            # A combined output's carrier: its state, its cap (design §5, §7). A
-            # setpoint written with the carrier off can't energize; one on routes
-            # to set_live.
-            channel = snap["channels"][self._carrier(name)]
+            channel = self._output_reading(snap, name)
             live = channel["live"]
             setting = setpoints.volts is not None or setpoints.amps is not None
             if live == "unknown" and (setting or setpoints.enabled is True):
+                advice = (
+                    "both members must read off"
+                    if name in self.layout.combined_outputs
+                    else "disabling it is allowed"
+                )
                 problems.append(
-                    f"{name}'s state couldn't be read, so it isn't changed (disabling"
-                    " it is allowed)"
+                    f"{name}'s state couldn't be read, so it isn't changed ({advice})"
                 )
                 continue
             if setting and live == "on":
@@ -5083,27 +5102,32 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _judge_paired_member(
         self, ctx: SequenceContext, snap: dict[str, Any], *, measure: bool
     ) -> None:
-        """Design §8's paired-mode verdict on CH2, which has no state bits while
-        paired: off only with the master reading 0 and its slot in MEASURE:VOLTAGE?
-        ALL below OFF_VOLTS, as ``_off_check`` gives it; else it stays unknown.
-        With ``measure`` the reading is taken here, as optional I/O: a turn-off
-        waiting goes first, and CH2 stays unknown."""
+        """CH2 has no state bits while paired. Require master off, its settled
+        ALL slot and the same mode after the measurement. Check the carrier's
+        slot too, without promoting missing state bits to an off verdict.
+        When taking ALL here, yield both queries to a waiting turn-off."""
         channel = snap["channels"].get("CH2")
         if (
             channel is None
-            or self._combine not in PAIRED_MODES
+            or snap["combine"] not in PAIRED_MODES
             or snap["master"] is not False
-            or channel["live"] != "unknown"
         ):
             return
-        if measure:
-            try:
-                with ctx.optional_io([]):
+        channel["live"] = "unknown"
+        carrier = snap["channels"]["CH1"]
+        try:
+            with ctx.optional_io([]) if measure else nullcontext():
+                if measure:
                     reply = ctx.query("measure.voltage", {"channel": "ALL"})
-            except TurnOffFirst:
-                return
-            volts = _numbers(reply, len(self.layout.channels))
-            channel["volts"] = volts[self.layout.channels.index("CH2")]
+                    volts = _numbers(reply, len(self.layout.channels))
+                    carrier["volts"] = volts[self.layout.channels.index("CH1")]
+                    channel["volts"] = volts[self.layout.channels.index("CH2")]
+                self._record_voltage("CH1", carrier, carrier["volts"])
+                self._readings["CH1"].output(carrier["live"])
+                if _combine_mode(ctx.query("instrument.combine")) != snap["combine"]:
+                    return
+        except TurnOffFirst:
+            return
         channel["live"], _ = off_verdict(False, None, None, channel["volts"])
 
     def _read_measured(
@@ -6748,10 +6772,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         pair = combination_for(self.layout, snap["combine"])
         rows = dict(snap["channels"])
         if pair is not None:
-            combined = dict(self._combined_states(snap))
-            rows[pair.output] = snap["channels"][pair.carrier] | {
-                "live": combined[pair]
-            }
+            rows[pair.output] = self._output_reading(snap, pair.output)
         for name, c in rows.items():
             if c["vlimit"] is None or c["vlimit_on"] is None:
                 cap = "unread"

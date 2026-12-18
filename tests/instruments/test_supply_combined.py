@@ -776,6 +776,47 @@ async def test_ch1_means_v1v2_while_combined(bench, rows):
         assert app.journal.operations()[-1]["values"] == {"V1+V2": points["CH1"]}
 
 
+@pytest.mark.parametrize("name", ["CH1", "V1+V2"])
+async def test_configure_refuses_a_pair_with_only_ch2_live(bench, rows, name):
+    async with bench(path=rows) as (app, sim, _, client):
+        assert not any(sim.channels[ch].enabled for ch in ("CH1", "CH2"))
+        await enter(client, "series")
+        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        assert not released.is_error, text(released)
+        await settle(app)
+        sim.panel_press_output()
+        assert sim.live() == {"CH2"}
+        mark = len(sim.sent)
+        result = await client.call_tool(
+            "supply_configure", {"channels": {name: {"volts": 35}}}
+        )
+        assert result.is_error, text(result)
+        assert not setpoint_writes(sim, mark)
+        assert "V1+V2" in text(result)
+        snap = app.workers["supply"].state.snapshot
+        assert snap["channels"]["V1+V2"]["live"] == "unknown"
+        assert sim.live() == {"CH2"}
+
+
+async def test_configure_reports_the_pairs_own_readback(bench, rows, monkeypatch):
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series")
+        reading = sim._reading
+
+        def read(call, quantity, paired_measure=False):
+            if quantity == "volts" and sim.channels["CH1"].volts == 35:
+                return "0,?,0"
+            return reading(call, quantity, paired_measure)
+
+        monkeypatch.setattr(sim, "_reading", read)
+        result = await client.call_tool(
+            "supply_configure", {"channels": {"CH1": {"volts": 35}}}
+        )
+        assert not result.is_error, text(result)
+        assert result.structured_content["before"]["V1+V2"]["live"] == "off"
+        assert result.structured_content["after"]["V1+V2"]["live"] == "unknown"
+
+
 async def test_a_ch3_only_turn_on_is_refused_while_paired(bench, rows):
     # Entering series may leave CH2 enabled, which can't be read while paired:
     # the master would turn it on with CH3.
@@ -1069,20 +1110,90 @@ async def test_status_shows_the_combined_output(bench, rows):
         assert live["V1+V2"]["live"] == "on" and live["CH2"]["live"] == "unknown"
 
 
+async def idle_snapshot(app):
+    return await app.workers["supply"].submit(
+        app.drivers["supply"].idle_snapshot,
+        label="idle",
+        authority=Authority(None, "idle", "none"),
+        writes=False,
+        deadline_s=OWN_ITEM_S,
+    )
+
+
+@pytest.mark.parametrize("tool", ["status", "idle", "configure", "same mode"])
+@pytest.mark.parametrize("fault", ["carrier voltage", "changed mode", "unread mode"])
+async def test_pair_needs_settled_voltages_in_the_same_mode(
+    bench, rows, monkeypatch, tool, fault
+):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series")
+        if tool == "idle":
+            released = await client.call_tool("bench_release", {"units": ["supply"]})
+            assert not released.is_error, text(released)
+            await settle(app)
+        reading = sim._reading
+
+        def read(call, quantity, paired_measure=False):
+            if quantity == "volts" and call.args == ("ALL",):
+                if fault == "carrier voltage":
+                    return "1,0,0"
+                if fault == "changed mode":
+                    sim.panel_combine("PARALLEL")
+                else:
+                    sim.garble_next("INSTRUMENT:COMBINE?")
+            return reading(call, quantity, paired_measure)
+
+        monkeypatch.setattr(sim, "_reading", read)
+        mark = len(sim.sent)
+        if tool in ("configure", "same mode"):
+            result = await client.call_tool(
+                "supply_configure",
+                {"channels": {"V1+V2": {"amps": 0.2}}}
+                | ({"combine": "series"} if tool == "same mode" else {}),
+            )
+            assert result.is_error, text(result)
+            assert not setpoint_writes(sim, mark)
+            return
+        if tool == "status":
+            status = await client.call_tool("supply_status", {})
+            assert not status.is_error, text(status)
+            channels = status.structured_content["channels"]
+        else:
+            channels = (await idle_snapshot(app))["channels"]
+        assert channels["V1+V2"]["live"] == "unknown"
+        member = "CH1" if fault == "carrier voltage" else "CH2"
+        assert channels[member]["live"] == "unknown"
+
+
+async def test_idle_yields_the_second_mode_read_to_a_stop(bench, rows):
+    async with bench(path=rows) as (app, sim, _, client):
+        await enter(client, "series")
+        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        assert not released.is_error, text(released)
+        await settle(app)
+        release = sim.hold_next("MEASURE:VOLTAGE? ALL")
+        idle = asyncio.create_task(idle_snapshot(app))
+        try:
+            await wait_until(lambda: sim.received[-1:] == ["MEASURE:VOLTAGE? ALL"])
+            mark = len(sim.received)
+            stop = asyncio.create_task(client.call_tool("supply_output_off", {}))
+            await wait_until(app.workers["supply"]._turn_off_waiting)
+        finally:
+            release.set()
+        snap, result = await asyncio.gather(idle, stop)
+        assert not result.is_error, text(result)
+        assert snap["channels"]["CH2"]["live"] == "unknown"
+        wire = sim.received[mark:]
+        assert wire[: wire.index("OUTPUT OFF")].count("INSTRUMENT:COMBINE?") == 1
+
+
 async def test_an_off_combined_supply_reads_idle(bench, rows):
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
         released = await client.call_tool("bench_release", {"units": ["supply"]})
         assert not released.is_error, text(released)
         await settle(app)
-        worker, driver = app.workers["supply"], app.drivers["supply"]
-        snapshot = await worker.submit(
-            driver.idle_snapshot,
-            label="idle",
-            authority=Authority(None, "idle", "none"),
-            writes=False,
-            deadline_s=OWN_ITEM_S,
-        )
+        snapshot = await idle_snapshot(app)
         assert snapshot is not None
         assert "MEASURE:VOLTAGE? ALL" in sim.received[-6:]
         lives = {n: c["live"] for n, c in snapshot["channels"].items()}
