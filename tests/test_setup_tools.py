@@ -555,3 +555,18 @@ async def test_stalled_edit_never_holds_up_a_turn_off(tmp_path, monkeypatch):
         assert not added.is_error, text(added)
         lowered = await lowering
         assert lowered.is_error
+
+
+def test_a_removal_never_takes_the_writer_from_a_change_inside(tmp_path):
+    """A removal on a worker never waits, and never takes the writer from a change
+    already inside bench_access on another worker, which would then wait on the
+    writer's lock for the removal's disk work."""
+    app = from_file(example_path(tmp_path))
+    with (
+        app.bench_access(),
+        pytest.raises(ToolError, match="try again"),
+        app.bench_edit(on_worker=True),
+    ):
+        pytest.fail("the removal took the writer from a change inside")
+    with app.bench_edit(on_worker=True):
+        pass

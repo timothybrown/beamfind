@@ -154,6 +154,7 @@ from beamfind.scope.driver import ScopeDriver
 from beamfind.setup_tools import (
     EDIT_RUNNING,
     EDIT_WAITING,
+    WRITER_BUSY,
     removed_refusal,
     setup_tool_specs,
 )
@@ -640,11 +641,16 @@ class App:
         outcome. In the setup tools' thread it waits for an edit running on a
         worker, then claims the writer and waits for every caller already inside
         ``bench_access`` to leave, before it touches the writer's lock. On a
-        worker (a removal) it never waits: another edit running is a refusal."""
+        worker (a removal) it never waits: another edit running, or any caller
+        inside ``bench_access``, is a refusal, so a change already admitted on
+        another worker never waits on the writer's lock for the removal's disk
+        work."""
         me = threading.get_ident()
         with self._edit_gate:
             if on_worker and self._editor is not None:
                 raise ToolError(EDIT_RUNNING)
+            if on_worker and self._bench_users:
+                raise ToolError(WRITER_BUSY)
             while self._editor is not None:
                 self._edit_gate.wait()
             self._editor = me

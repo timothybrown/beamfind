@@ -76,6 +76,9 @@ EDIT_RUNNING = (
     "the bench file is being edited now (bench_file_edit): try again once that edit"
     " has finished"
 )
+WRITER_BUSY = (
+    "another change to the bench file is under way now: try again once it has finished"
+)
 PROMPT_ONLY = (
     "bench_file_edit needs the user's approval in Claude Code's prompt for each call:"
     " an arming grant never covers it"
