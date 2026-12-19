@@ -210,6 +210,7 @@ class CaptureSequence:
     # Average rearms between its acquisitions, and only its count tells a
     # restart there. A Sample Single acquires once.
     average: bool = False
+    expected: int | None = field(default=None, kw_only=True)
     # Normal trigger mode was confirmed before the RUN, so every running poll
     # reads the setting. Otherwise only once a trigger may have been seen.
     normal_set: bool = False
@@ -248,7 +249,8 @@ class CaptureSequence:
     # Called after each wait poll (a fetch's, to update its arm's watch). It may
     # refuse with a ToolError.
     on_poll: Callable[[CaptureSequence], None] | None = None
-    _count_rose: bool = False
+    _high_count: int = 0
+    _refill: tuple[float, int] | None = None
     _previous: str | None = None
     _ready_since: float | None = None
     # When the last poll that showed no trigger on a current display read the
@@ -295,9 +297,9 @@ class CaptureSequence:
         return at >= self.started + max(minimum, settling)
 
     def observe_count(self, count: int, at: float) -> None:
+        if count < self._high_count and (self.average or count == 0):
+            self.restarted = True
         if count == 0:
-            if self._count_rose:
-                self.restarted = True
             self.reset_seen = True
         elif self.reset_seen and (
             not self.running or self._current(at, self.shortest_record)
@@ -305,8 +307,17 @@ class CaptureSequence:
             # The old count can arrive even after a zero (2026-12-13,
             # 0, 1 at 0.179 s, 0 at 0.458 s). A running scope needs time
             # to acquire the whole of its first record.
-            self._count_rose = True
+            self._high_count = max(self._high_count, count)
         self.count = count
+        if self._refill is not None:
+            # A restart can show ARMED before NUMACq zeroes (0.46 s for
+            # Single, up to 1 s for settings). Its own READY takes at least
+            # 1.3 s, leaving about 0.3 s at zero to catch at 0.1 s polls.
+            # Require a later count past the last refill's, or a count
+            # requested at least 1 s later, before accepting completion.
+            shown, progress = self._refill
+            if count > progress or at >= shown + COUNT_SETTLE_S:
+                self._refill = None
 
     def poll(self) -> None:
         self._poll()
@@ -385,16 +396,27 @@ class CaptureSequence:
         armed_once = (
             self.ready_wall is not None or self.settled_at is not None or established
         )
+        # On 2026-12-19 a natural Average showed ARMED at count 5 of
+        # 16. An entire acquisition can pass between polls. A credible,
+        # nondecreasing partial count identifies an inter-record refill
+        # even if no TRIG was sampled. At the target it must be a new run.
+        progress = (
+            self.average
+            and self.expected is not None
+            and 0 < self.count == self._high_count
+        )
+        refill = state == "armed" and progress and self.count < self.expected
+        if refill:
+            self._refill = (now, self.count)
         if (
-            (state == "armed" and armed_once)
+            (state == "armed" and not refill and (armed_once or progress))
             or (state == "auto" and established)
             # Only Auto mode shows AUTO. Inside the display window it can be
             # the previous Single's.
             or (self.running and state == "auto" and self._current(state_at, 0.0))
             # Once a Sample Single has triggered it fills and stops, so READY
-            # again is a rearm. An Average Single shows TRIG from its first
-            # trigger to its end (bench 2026-12-13), so READY before it could
-            # have ended is another Single's. The reply came by now.
+            # again is a rearm. Keep the early READY guard for Average:
+            # it can't have finished two acquisitions yet.
             or (
                 self.running
                 and state == "ready"
@@ -438,12 +460,13 @@ class CaptureSequence:
         # interval. Include it in the lower bound for a later Average trigger.
         if (
             state != "triggered"
+            and not refill
             and self.triggered_at is None
             and self._current(state_at, 0.0)
         ):
             self._untriggered_at = state_at
         if (
-            (self.possible_trigger or held_trigger)
+            (self.possible_trigger or held_trigger or refill)
             and self.triggered_at is None
             and self._current(state_at, self.earliest)
         ):
@@ -521,7 +544,7 @@ def settle_count(
         seq.observe_count(count, at)
         if seq.restarted or count > expected:
             return None
-        if count == expected:
+        if count == expected and seq._refill is None:
             return count
         if not seq.pause(deadline):
             return None
@@ -807,7 +830,7 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
     )
     if seq.restarted or not seq.running or not ready.reset_seen:
         return
-    # Average reads TRIG between acquisitions (bench 2026-12-13). Even
+    # Average can read TRIG between acquisitions (bench 2026-12-13). Even
     # the first natural trigger may have preceded the first READY poll.
     if not ready.ready and not ready.triggered_first and seq.settled_at is None:
         return
@@ -1193,6 +1216,7 @@ def capture_new(
                 earliest_s=plan.spans.earliest,
                 shortest_record_s=plan.spans.shortest,
                 average=plan.width == 2,
+                expected=plan.expected,
                 normal_set=True,
             )
             if driver.stop_after(ctx) != "sequence":
