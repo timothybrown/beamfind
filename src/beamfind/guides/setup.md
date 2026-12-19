@@ -22,9 +22,9 @@ Say “instrument”, “supply”, “scope” or the name the owner chose. Avo
    what's connected. Stay within the ratings and what the wiring and load can
    safely take.
 
-   - Limits are optional. Give both the voltage (`volts`) and current (`amps`)
-     for every channel. With `"none"` for either, Beamfind allows up to the
-     channel's rated maximum for that value.
+   - A supply needs limits for every channel and for both combined rows. Give
+     both the voltage (`volts`) and current (`amps`) in each. With `"none"` for
+     either, Beamfind allows up to the rated maximum for that value.
    - For a board, suggest a little above its normal voltage, such as 3.6 V
      for 3.3 V or 5.5 V for 5 V. If the owner knows the current draw, suggest
      a little above it. If they're unsure, suggest a low starting limit and

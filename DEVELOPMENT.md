@@ -93,7 +93,7 @@ git push lab main                        # or HEAD:main from a branch
 - **After a deploy that changes tool arguments or descriptions,** reconnect Beamfind through `/mcp` in each Claude Code session. Until it reconnects, each session shows its old tool list.
 - **A busy bench** (a lease, an output on, a call running) leaves the release pending, and the push still succeeds. Run `beamfind restart` on the lab machine once the bench is idle.
 - **A failed build** also leaves the push accepted, with `current` and `pending` unchanged. The reasons are in the push's `remote:` lines.
-- **An instrument switched off or unplugged** is never idle, so `beamfind restart` needs `--force`. Check the bench first.
+- **An instrument with outputs switched off or unplugged** is never idle, so `beamfind restart` needs `--force`. Check the bench first. An unplugged instrument with no outputs doesn't keep the bench busy.
 - **Pushing an unchanged `main`** runs nothing. To rebuild, run `sh deploy/install.sh` in the lab clone, then `beamfind restart`.
 - **After changing `deploy/lib.sh` or the hook,** run `sh deploy/install.sh` on the lab machine again. The installed copies don't update themselves.
 - **Don't edit in the lab clone:** `updateInstead` refuses a push while its working tree has changes.
