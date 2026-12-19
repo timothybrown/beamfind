@@ -2377,7 +2377,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '            "SERIES": "instrument.combine.series",\n',
                 '            "SERIES": "instrument.combine.track",\n',
             ),
@@ -2387,12 +2387,12 @@ MUTANTS = (
                 (
                     '        "wire": "INSTRUMENT:COMBINE:TRACK",\n'
                     '        "effect": "ENERGIZE",\n'
-                    '        "refused": "use supply_configure(combine=...)"\n'
+                    '        "refused": "use <unit>_configure(combine=...)"\n'
                 ),
                 (
                     '        "wire": "INSTRUMENT:COMBINE:TRACK",\n'
                     '        "effect": "ENERGIZE",\n'
-                    '        "internal": "use supply_configure(combine=...)"\n'
+                    '        "internal": "use <unit>_configure(combine=...)"\n'
                 ),
             ),
         ),
@@ -2406,7 +2406,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '        if snap["master"] is not False:\n'
                     "            problems.append(\n"
@@ -2419,7 +2419,7 @@ MUTANTS = (
                 ),
             ),
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '        reply = ctx.query("output.state")\n'
                     "        if _bit(reply) is not False:\n"
@@ -2444,7 +2444,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '                    if target == "NONE":\n'
                     "                        notes.extend(self._restore_member_caps(ctx, snap))\n"

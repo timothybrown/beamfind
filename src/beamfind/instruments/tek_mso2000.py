@@ -680,17 +680,13 @@ class TekMSO2000Family(ScopeDriver):
     # The bench file
 
     def validate_unit(self, unit: UnitConfig) -> None:
-        """A scope has no outputs: refuse ``limits``, and a ``combine_allowed``
-        other than ``"none"``, which would have nothing to bound."""
+        """A scope has no outputs: refuse ``limits``, which would have nothing to
+        bound. The bench file has no combine key (Plan 1.2 removed it), so the
+        file's own model refuses one for any unit."""
         if unit.limits:
             raise ConfigError(
                 f"unit {unit.name}: a scope has no outputs, so it takes no limits;"
                 f" remove its limits for {', '.join(sorted(unit.limits))}"
-            )
-        if unit.combine_allowed != "none":
-            raise ConfigError(
-                f"unit {unit.name}: a scope has no outputs to combine, so its"
-                f' combine_allowed is "none", not {unit.combine_allowed!r}'
             )
 
     # Session

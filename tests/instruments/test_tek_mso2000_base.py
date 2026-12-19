@@ -965,16 +965,14 @@ async def test_no_clear_abort_or_stb_ever_sent(scope_app):
 
 
 def test_scope_refuses_limits_in_bench_file(tmp_path):
-    # A scope has no outputs: a limit, or a combine mode, has nothing to bound.
+    # A scope has no outputs: a limit has nothing to bound. The bench file has
+    # no combine key since Plan 1.2 (tests/test_config.py refuses one).
     limited = scope_unit(FAMILY, limits={"CH1": {"volts": 5.0, "amps": 0.1}})
     with pytest.raises(ConfigError, match="limits"):
         FAMILY(limited)
     with pytest.raises(ConfigError, match="limits"):
         App(BenchConfig(units={"scope": limited}, state_dir=tmp_path))
-    combined = scope_unit(FAMILY).model_copy(update={"combine_allowed": "series"})
-    with pytest.raises(ConfigError, match="combine_allowed"):
-        FAMILY(combined)
-    FAMILY(scope_unit(FAMILY))  # none of either: accepted
+    FAMILY(scope_unit(FAMILY))  # no limits: accepted
 
 
 # --- The instructions paragraph -------------------------------------------------------
