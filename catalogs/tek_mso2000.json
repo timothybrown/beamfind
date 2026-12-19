@@ -40,13 +40,13 @@
       "header": "ALLEv?",
       "page": "2-67",
       "group": "Status and Error",
-      "description": "Reads and removes every queued event as code and message pairs; an empty queue reads 0,\"No events to report - queue empty\". Query only.",
+      "description": "Returns and clears queued code/message pairs. The 65536-byte cap allows 512 bytes per event for up to 128 events (p. 3-4).",
       "pattern": "ALLEv",
       "query": {
         "wire": "ALLEv?",
         "effect": "CONFIGURE",
         "reply": "line",
-        "max_bytes": 4096,
+        "max_bytes": 65536,
         "verified_on_bench": "2026-12-13 fw v1.56",
         "internal": "sent or read only by the worker"
       }

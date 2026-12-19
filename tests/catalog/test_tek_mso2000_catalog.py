@@ -143,7 +143,7 @@ INTS: dict[str, tuple[int | None, int | None]] = {
 # Each form's reply: (kind, reply, max_bytes, deadline_s). Every other query is a
 # line of at most 256 bytes within the default 2 s.
 SPECIAL_REPLIES = {
-    ("events.all", "query"): (ReplyKind.LINE, 4096, 2.0),
+    ("events.all", "query"): (ReplyKind.LINE, 65_536, 2.0),
     ("waveform", "query"): (ReplyKind.BINARY, 2_700_000, 30.0),
     ("setup.read", "query"): (ReplyKind.LINE, 65_536, 15.0),
     ("image.capture", "set"): (ReplyKind.BINARY, 1_048_576, 10.0),

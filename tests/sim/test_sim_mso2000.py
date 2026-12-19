@@ -378,6 +378,24 @@ def test_allev_returns_what_esr_has_summarized(scope):
     assert scope.ask("ALLEv?") == NO_EVENTS
 
 
+@pytest.mark.parametrize("ready", [0, 64, 128])
+def test_event_overflow_counts_pending_and_ready_together(scope, ready):
+    # Prog p. 3-4. Read the two parts separately if *ESR? split them.
+    scope.events()
+    for i in range(140):
+        if i == ready:
+            scope.ask("*ESR?")
+        scope.send(f"BAD{i}")
+    parts = [scope.ask("ALLEv?")] if ready else []
+    if ready < 128:
+        parts.append(scope.events()[1])
+    expected = [f'113,"Undefined header; BAD{i}"' for i in range(127)]
+    assert ",".join(parts) == ",".join([*expected, '350,"Queue Overflow"'])
+    assert scope.events()[1] == NO_EVENTS
+    scope.send("BAD")
+    assert scope.events()[1] == '113,"Undefined header; BAD"'
+
+
 def test_a_new_message_interrupts_an_unread_reply(scope):
     # Bench 2026-12-13 13:13Z (and a SET? read in one transfer, 2026-12-09): the
     # unread part of a reply is dropped, and event 410 queued.

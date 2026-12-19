@@ -436,7 +436,7 @@ async def test_bad_error_reply_poisons_before_any_more_io(bench, wire, reply):
         assert sim.connection > old
 
 
-@pytest.mark.parametrize("wire,limit", [("*ESR?", 256), ("ALLEv?", 4096)])
+@pytest.mark.parametrize("wire,limit", [("*ESR?", 256), ("ALLEv?", 65536)])
 @pytest.mark.parametrize("extra", [b"\x85", b" "])
 async def test_complete_error_reply_over_cap_poisons_the_connection(
     bench, wire, limit, extra

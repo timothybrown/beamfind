@@ -271,7 +271,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " the next *ESR?, which drops any it summarized before that weren't read"
         " (p. 3-5, in the firmware's spelling of the empty reply). The bench always"
         " read *ESR? first. Other texts are the sim's, '<message>; <header>'. The"
-        " queue has no limit. Not yet settled on the bench."
+        " 2026-12-19 start-up reply exceeded 4096 bytes. Pending and readable"
+        " events share 128 slots (p. 3-4). Further events replace slot 128 with"
+        " 350 Queue Overflow. Not yet settled on the bench. Queue 129 errors"
+        " across an *ESR? and read both parts to check the limit and messages."
     ),
     (
         "Interrupted replies: a message arriving while part of a reply is unread"
@@ -1701,8 +1704,14 @@ class SimMSO2000(SimDevice):
         return bool(self._replies) and self._replies[0].ready(size, self.clock())
 
     def _queue_event(self, code: int, text: str) -> None:
-        self._events_pending.append((code, text))
         self.esr |= _esr_bit(code)
+        if len(self._events_ready) + len(self._events_pending) == 128:
+            # The last slot may already be readable after *ESR? (Prog p. 3-4).
+            last = self._events_pending or self._events_ready
+            last[-1] = (350, "Queue Overflow")
+            self.esr |= _esr_bit(350)
+            return
+        self._events_pending.append((code, text))
 
     @staticmethod
     def _starts(text: str, long_text: str, prefix: str) -> bool:

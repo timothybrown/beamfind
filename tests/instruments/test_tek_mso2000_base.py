@@ -423,6 +423,20 @@ async def test_a_panel_that_stays_locked_is_tried_once_a_call(tmp_path):
 # --- Errors -------------------------------------------------------------------------
 
 
+async def test_startup_logs_a_full_event_queue_without_quarantine(tmp_path, caplog):
+    # Bench 2026-12-19. A full queue can easily exceed 4096 bytes.
+    async with rig(tmp_path, initialize=False) as r:
+        connection = r.sim.connection
+        for i in range(127):  # plus Power on
+            r.sim.handle(f"NOT:A:VALID:COMMAND:HEADER:{i}\n".encode())
+        with caplog.at_level("INFO", logger="beamfind.workers"):
+            await r.initialize()
+        assert r.health is Health.OK and r.sim.connection == connection
+        assert "notes on start-up" in caplog.text
+        assert "401 Power on" in caplog.text
+        assert caplog.text.count("113 Undefined header") == 127
+
+
 async def test_collect_errors_reads_esr_then_allev(tmp_path):
     # *ESR? moves the events it summarizes to the queue, which ALLEv? then reads
     # and empties (Prog 2-147, 2-67): a new scope holds 401 "Power on" (bench
