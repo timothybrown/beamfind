@@ -715,10 +715,10 @@ class _Plan(_Transfer):
 
     @property
     def force_gap_s(self) -> float:
-        # The bench's 0.4 s cadence works at 1 ms/div. For slower averages
-        # allow a whole record between triggers, plus the model's force and
-        # rearm delays (0.27 s for the force plus 0.02 s margin).
-        return max(FORCE_S, self.spans.longest + 0.29 + self.spans.rearm_s)
+        # Allow a record plus 0.06 s to rearm, 0.27 s for a force in
+        # READY and 0.02 s margin. The extra 0.09 s before a delayed
+        # natural edge can trigger overlaps the force wait.
+        return max(FORCE_S, self.spans.longest + 0.35)
 
     def budget(self, ctx: SequenceContext, channels: int) -> None:
         if self.force or self.expected == 1:

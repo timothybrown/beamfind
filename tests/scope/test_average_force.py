@@ -177,3 +177,30 @@ async def test_first_lease_forced_average_keeps_time_for_all_four_channels(
         assert data["trigger"] == "forced"
         assert data["settings"]["acquisition"]["numacq"] == count
         assert r.sent.count(WAVE) == 4 and list(data["summaries"]) == channels
+
+
+@pytest.mark.parametrize("count,delay", [(128, 0.4), (256, 0.001)])
+async def test_delayed_forces_fit_the_worker_budget(bench, count, delay):
+    async with bench() as r:
+        r.average(count)
+        r.quiet()
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = delay
+        started = r.clock.now
+        data = await r.call(**FORCING)
+        assert r.clock.now - started < 120
+        assert len(r.events("force")) == count
+        assert data["trigger"] == "forced"
+        assert r.store.get(data["capture_id"]).numacq == count
+
+
+async def test_delayed_forces_over_budget_refuse_before_writes(bench):
+    async with bench() as r:
+        r.average(128)
+        r.quiet()
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = 0.5
+        message = await r.call(**FORCING, refusal="120 s limit")
+        # 127 more records, each 0.500002 s plus 0.35 s between forces.
+        assert "107.95 s for forces" in message
+        r.unchanged()
