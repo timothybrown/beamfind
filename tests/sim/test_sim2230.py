@@ -1661,6 +1661,22 @@ def test_remote_combine_resets_setpoints_and_restores_unequal_caps(
     assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
 
 
+def test_track_from_series_splits_the_cap_and_bounds_the_carrier(bench):
+    bench.remote("CH1")
+    bench.send(
+        "VOLTAGE:LIMIT 20",
+        "INSTRUMENT:COMBINE:SERIES",
+        "VOLTAGE 35",
+        "INSTRUMENT:COMBINE:TRACK",
+    )
+    assert bench.ask("INSTRUMENT:COMBINE?") == "TRACK"
+    assert bench.ask("VOLTAGE?") == "30"
+    assert bench.per_channel("VOLTAGE:LIMIT?") == ["25.05", "25.05", "6.1"]
+    note = entry("Remote combine assumptions:")
+    assert "splits a SERIES cap" in note and "bounds CH1" in note
+    assert "Beamfind refuses the direct TRACK command" in note
+
+
 def test_remote_off_restores_unequal_caps_unless_the_series_cap_changed(bench):
     bench.remote("CH1")
     bench.send(

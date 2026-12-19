@@ -415,7 +415,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " count on protection or on CH2 staying off with the master on."
         " It keeps CH2's timer settings and hidden cap value, applies the same"
         " rules even with live outputs and leaves the master alone. Entering"
-        " TRACK changes only the mode. Not yet settled on the bench."
+        " TRACK from a pair splits a SERIES cap equally and bounds CH1's"
+        " setpoints to the member rating. Beamfind refuses the direct TRACK"
+        " command. Not yet settled on the bench."
     ),
     (
         "Paired-mode extrapolations: neither per-channel write alone stops a"
