@@ -19,9 +19,8 @@ Beamfind is an MCP server that lets Claude Code drive USB bench instruments on a
 - **Writing a driver.** Follow [DRIVERS.md](DRIVERS.md) when adding an instrument family.
 - **uv only.** `uv sync`, `uv run …`, `uv add`. Never pip. `uv.lock` is committed, and `mcp` is pinned exactly. Python 3.14.
 - **Test first.** Write or change the test, see it fail, then change the code.
-- **Before calling work done,** run all five and read the results:
-  - `uv run pytest`
-  - `uv run pytest -W error`
+- **Before calling work done,** run all four and read the results:
+  - `uv run pytest -W error` (the whole suite, with warnings as errors)
   - `uv run python tools/safety_mutants.py` (every mutant must be caught)
   - `uv run ruff check`
   - `uv run ruff format --check`

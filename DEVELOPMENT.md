@@ -8,14 +8,13 @@ You can develop in your clone on the lab machine itself, or on any other compute
 
 ```sh
 uv sync
-uv run pytest                              # the whole suite
-uv run pytest -W error                     # again, with warnings as errors
+uv run pytest -W error                     # the whole suite, with warnings as errors
 uv run python tools/safety_mutants.py      # the mutation check; --list shows the mutants
 uv run ruff check
 uv run ruff format --check
 ```
 
-Those five are the checks for any change. Use uv for everything: dependencies are locked in `uv.lock`. The whole suite takes several minutes. No test touches real hardware.
+Those four are the checks for any change. Use uv for everything: dependencies are locked in `uv.lock`. The whole suite takes several minutes. No test touches real hardware.
 
 Pytest uses pytest-xdist with up to four workers by default, one for each
 full-length safety machine. Set `PYTEST_XDIST_AUTO_NUM_WORKERS` to choose
