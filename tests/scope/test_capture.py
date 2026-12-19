@@ -1009,3 +1009,27 @@ async def test_single_warning_cleared_by_a_success(bench):
         await r.call(**FORCING)
         assert not r.driver.stopped_single(generation)
         assert r.worker.state.generation == generation
+
+
+@pytest.mark.parametrize("count,timeout", [(16, 0.25), (32, 1), (64, 1)])
+async def test_delayed_average_allows_time_between_records(bench, count, timeout):
+    async with bench() as r:
+        r.average(count)
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = 0.5
+        r.sim.trigger_source = "CH1"
+        r.sim.channels["CH1"].on = True
+        r.sim.signals["CH1"] = Signal("sine", 1, 1e6)
+        data = await r.call(channels=["CH1"], timeout_s=timeout)
+        assert data["trigger"] == "triggered"
+        assert r.store.get(data["capture_id"]).numacq == count
+
+
+async def test_delayed_rearm_exceeds_worker_ceiling_before_writes(bench):
+    async with bench() as r:
+        r.average(128)
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = 0.7
+        message = await r.call(timeout_s=1, refusal="120 s limit")
+        assert "19.05 s to rearm" in message
+        r.unchanged()

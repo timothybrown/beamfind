@@ -43,9 +43,10 @@ STALE_DISPLAY_S = 1.4
 # interval (ARMED first at 1.249 to 1.416 s after a RUN, bench 2026-12-13).
 SETTLED_S = 2.0
 FILL_MARGIN_S = 1.5
-# The simulator's estimate between Average acquisitions (SIM_ASSUMPTIONS,
-# Acquisition timing). The bench hasn't settled the rearm time.
+# Fit to the two Average runs on 2026-12-19. With delay on and no
+# pre-trigger fill, each 0.5 s delay took about 0.65 s including rearm.
 REARM_S = 0.06
+DELAYED_REARM_S = 0.15
 FORCE_S = 0.4
 # An arm's READY must then hold this long, over at least HOLD_POLLS polls, with
 # no trigger and no stop: a source triggering more than about twice a second
@@ -538,6 +539,7 @@ class _Spans:
     after: float
     shortest: float
     longest: float
+    rearm_s: float = REARM_S
 
 
 def _spans(base: Timebase, unit: str) -> _Spans:
@@ -560,7 +562,10 @@ def _spans(base: Timebase, unit: str) -> _Spans:
         # Attribution relies on no more than a whole record before the trigger,
         # however far past the record's end the delay puts it: the manual's
         # account of such a delay hasn't been checked on the bench.
-        cases.append(_Spans(min(before, record), before, after, record, before + after))
+        rearm = DELAYED_REARM_S if before == 0 else REARM_S
+        cases.append(
+            _Spans(min(before, record), before, after, record, before + after, rearm)
+        )
     if base.delay_on is not True:
         cases.append(_Spans(0.0, record, record, record, record))
     return _Spans(
@@ -569,6 +574,7 @@ def _spans(base: Timebase, unit: str) -> _Spans:
         max(c.after for c in cases),
         record,
         max(c.longest for c in cases),
+        max(c.rearm_s for c in cases),
     )
 
 
@@ -665,14 +671,14 @@ class _Plan(_Transfer):
         Forced captures reserve their own cadence for the missing records."""
         if self.force:
             return 0.0
-        return (self.expected - 1) * (self.spans.longest + REARM_S)
+        return (self.expected - 1) * (self.spans.longest + self.spans.rearm_s)
 
     @property
     def force_gap_s(self) -> float:
         # The bench's 0.4 s cadence works at 1 ms/div. For slower averages
         # allow a whole record between triggers, plus the model's force and
-        # rearm delays (0.27 + 0.06 s rounded up to 0.35 s).
-        return max(FORCE_S, self.spans.longest + 0.35)
+        # rearm delays (0.27 s for the force plus 0.02 s margin).
+        return max(FORCE_S, self.spans.longest + 0.29 + self.spans.rearm_s)
 
     def budget(self, ctx: SequenceContext, channels: int) -> None:
         if self.force or self.expected == 1:
@@ -683,7 +689,7 @@ class _Plan(_Transfer):
             later = self.expected - 1
             more = (
                 f"{self.spans.longest * later:g} s for the {later} records after the first"
-                f" + {REARM_S * later:g} s to rearm, {self.expected} acquisitions"
+                f" + {self.spans.rearm_s * later:g} s to rearm, {self.expected} acquisitions"
             )
         transfer = channels * self.transfer_s
         if self.placed:
