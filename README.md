@@ -186,8 +186,8 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 
 - **One sequence at a time per instrument.** Each unit has its own worker thread and queue, so commands from different calls never interleave.
 - **Leases.** A session that writes to a unit holds it for 3 minutes after its last write. `bench_reserve` holds units for 1 to 240 minutes, all or none. While another session holds a unit, reads, `bench_safe` and stops naming a combined output stay open to everyone. Other writes are refused with who holds the unit and why. Leases survive a service restart, and end 5 minutes after a session's last connection closes.
-- **Remote while held.** While a session holds the 2230, it stays in remote mode, so its display shows REM and its panel ignores every key but Menu. REM on the display means software has control. When the last hold ends, the service hands the panel back.
-- **Taking the panel back.** Pressing Menu while a session holds the 2230 takes it back. Beamfind notices at the next call: the lease ends, writes are refused, and nothing takes remote mode back until you approve `bench_reclaim`, a marked tool. Turning outputs off still works. The panel may have changed the caps. Neither `bench_reclaim` itself nor a turn-off afterwards verifies them. [Check the cap readings](#protections-the-instrument-enforces-itself) before relying on them.
+- **Remote while held.** If the 2230 starts in local mode, `bench_reserve` and `supply_status` leave it there until the session's first write. Once in remote under a hold, it stays there across reads. The display shows REM and only Menu, the 2230's local key, works. When the last hold ends, the service hands the panel back.
+- **Taking the panel back.** Pressing Menu while REM is displayed takes the panel back. On the bench-tested 2230, you can reach the combine modes only through Menu, so changing mode at the panel always ends the remote hold. Beamfind notices at the next call. The lease ends, writes are refused, and nothing takes remote mode back until you approve `bench_reclaim`, a marked tool. Turning outputs off still works. The panel may have changed the caps. Neither `bench_reclaim` itself nor a turn-off afterwards verifies them. [Check the cap readings](#protections-the-instrument-enforces-itself) before relying on them.
 
 ### Identity, journal and crashes
 
@@ -662,7 +662,7 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 - **Claude Code only,** for the approval prompts.
 - **Strict identity checks.** The unit's maker and model must be listed, its layout and serial must match the bench file, and it must report a firmware version.
 - **A dead-man timer runs 1 to 60,000 s** (about 16.7 hours). An output that must stay on longer needs `timer_s` `"none"`, approved in the prompt, and then no timer turns it off: you have to. A channel turned on at the panel runs with whatever timer settings the 2230 already holds, which may be left from an earlier Beamfind call; Beamfind sets none for it until an approved `supply_set_live` does.
-- **The 2230's panel is locked while a session holds it** (REM), by design. Menu takes it back.
+- **The 2230's panel is locked while REM is displayed.** Menu takes it back.
 - **Beamfind owns the 2230's error queue.** Every sequence that enters remote clears its status registers and error queue (`*CLS`).
 - **No CI yet.** Run the checks yourself before sending a change.
 - **Not on PyPI.** It deploys from a git clone.

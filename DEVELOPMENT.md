@@ -90,6 +90,7 @@ git push lab main                        # or HEAD:main from a branch
 ```
 
 - **The hook** builds whatever `main` points at, smoke-tests it, points `pending` at it and runs `beamfind restart`, which promotes it only if the bench is idle.
+- **After a deploy that changes tool arguments or descriptions,** reconnect Beamfind through `/mcp` in each Claude Code session. Until it reconnects, each session shows its old tool list.
 - **A busy bench** (a lease, an output on, a call running) leaves the release pending, and the push still succeeds. Run `beamfind restart` on the lab machine once the bench is idle.
 - **A failed build** also leaves the push accepted, with `current` and `pending` unchanged. The reasons are in the push's `remote:` lines.
 - **An instrument switched off or unplugged** is never idle, so `beamfind restart` needs `--force`. Check the bench first.

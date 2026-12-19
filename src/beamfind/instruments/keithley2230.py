@@ -1140,9 +1140,11 @@ def _simulator(
 # refuses).
 INSTRUCTIONS_PARAGRAPH = """\
 Keithley 2220/2230 supplies:
-- Remote mode: a unit stays in it while a session holds it (bench_reserve, or for 3 \
-minutes after a write), so its panel shows REM and only its local key works; \
-bench_release hands the panel back. That key, pressed while held, takes it back.
+- If local, the supply stays local after bench_reserve and reads. A session's \
+first write keeps it in remote while held (by reservation or for 3 minutes after a write). \
+While REM shows, only the local key works. It takes the panel back. \
+Menu is the 2230's local key, so changing the combine mode at the panel ends the remote hold. \
+bench_release hands the panel back.
 - Turning on: the master switch turns on every enabled channel, so turn on every \
 channel you want in one <unit>_output_on call, from every output off; \
 <unit>_preview_output_on gives its arguments.
