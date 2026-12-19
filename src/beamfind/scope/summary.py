@@ -38,7 +38,7 @@ class Preview:
 
 
 def _clipped(wf: Waveform):
-    """The averaged Tek record can exceed the top eight-bit code (0x7F00)."""
+    """Use the record's inclusive clipping thresholds, including saved rails."""
     low, high = wf.provenance.get("rails", signed_rails(wf.codes.itemsize))
     return (wf.codes <= low) | (wf.codes >= high)
 

@@ -29,6 +29,7 @@ from beamfind.instruments.base import (
 from beamfind.instruments.loader import load_drivers
 from beamfind.instruments.tek_mso2000 import TEK_ROWS, TekMSO2000Family
 from beamfind.scope.driver import ScopeModelRow
+from beamfind.scope.summary import channel_summary
 from beamfind.scope.types import (
     AcquisitionChange,
     AcquisitionSettings,
@@ -1252,59 +1253,38 @@ async def test_width2_decodes_big_endian(tmp_path, unit_config):
     assert wf.codes.tolist() == [256, -256, 1]
 
 
-def test_rails_and_the_8_bit_top_are_never_valid(unit_config):
-    d = driver(unit_config)
-    one = RawWaveform(
-        "CH1",
-        preamble(NR_PT="4"),
-        bytes([0x80, 0x7F, 0x00, 0x7E]),
-        1,
-        None,
-    )
-    assert d.to_waveform(one).valid.tolist() == [False, False, True, True]
-    # In Sample the data has 8 bits and a 2-byte code's low byte is zero (Prog
-    # 2-59), so the top 8-bit code, 0x7F00, is clipped too.
-    two = RawWaveform(
-        "CH1",
-        preamble(BYT_NR="2", BIT_NR="16", NR_PT="5"),
-        b"\x80\x00\x7f\x00\x7f\xff\x7e\x00\x00\x00",
-        2,
-        None,
-    )
-    assert d.to_waveform(two).valid.tolist() == [False, False, False, True, True]
-    assert d.to_waveform(two).provenance["rails"] == [-32768, 32512]
-
-
-def test_averaged_points_clip_at_the_8_bit_top_too(unit_config):
-    # Average's SINGULAR_YT is 16-bit data (Prog 2-126), but it averages 8-bit
-    # samples scaled by 256, so it can't go above 0x7F00 and reaches it only when
-    # every sample sat at the top. Where averaged data clips is settled by neither
-    # the manual nor the bench, so the stricter guess: 0x7F00 and up are clipped,
-    # as at width 1. The codes below it are readings, 0x7EFF included.
+@pytest.mark.parametrize(
+    "composition,width,rail",
+    [
+        ("COMPOSITE_YT", 1, 127),
+        ("COMPOSITE_YT", 2, 32512),
+        ("SINGULAR_YT", 2, 32257),
+        ("SINGULAR_YT", 1, 126),
+    ],
+)
+def test_clip_bands(unit_config, composition, width, rail):
+    # Bench 2026-12-19. Include the signed extremes and both inner neighbours.
+    limit = 1 << (8 * width - 1)
+    codes = [-limit, -rail, -rail + 1, rail - 1, rail, limit - 1]
     fields = preamble(
-        BYT_NR="2",
-        BIT_NR="16",
-        NR_PT="6",
-        COMPOSITION="SINGULAR_YT",
-        WFID='"Ch1, DC coupling, 6 points, Average mode"',
+        BYT_NR=str(width), BIT_NR=str(8 * width), NR_PT="6", COMPOSITION=composition
     )
-    raw = RawWaveform(
-        "CH1", fields, bytes.fromhex("7eff 7f00 7ffe 7fff 8000 8001"), 2, None
-    )
-    wf = driver(unit_config).to_waveform(raw)
-    assert wf.codes.tolist() == [32511, 32512, 32766, 32767, -32768, -32767]
-    assert wf.valid.tolist() == [True, False, False, False, False, True]
-    assert wf.provenance["rails"] == [-32768, 32512]
-    assert wf.provenance["bits"] == 16
-    # At one byte a point, the 8-bit rails, as in Sample.
-    one = RawWaveform(
-        "CH1",
-        preamble(NR_PT="3", COMPOSITION="SINGULAR_YT"),
-        bytes([0x80, 0x7F, 0x7E]),
-        1,
-        None,
-    )
-    assert driver(unit_config).to_waveform(one).valid.tolist() == [False, False, True]
+    data = b"".join(c.to_bytes(width, "big", signed=True) for c in codes)
+    wf = driver(unit_config).to_waveform(RawWaveform("CH1", fields, data, width, None))
+    assert wf.codes.tolist() == codes
+    assert wf.valid.tolist() == [False, False, True, True, False, False]
+    assert wf.provenance["rails"] == [-rail, rail]
+    assert channel_summary(wf).clipped == 4
+
+
+def test_sample_summary_excludes_the_flat_trough(unit_config):
+    # Bench 2026-12-19 at 0.2 V/div, with 21 points at -127 between two at -126.
+    fields = preamble(NR_PT="23", YMULT="8.0E-3")
+    data = bytes([130, *([129] * 21), 130])
+    wf = driver(unit_config).to_waveform(RawWaveform("CH1", fields, data, 1, None))
+    stats = channel_summary(wf)
+    assert stats.min == pytest.approx(-1.008)
+    assert stats.clipped == 21
 
 
 @pytest.mark.parametrize(

@@ -36,14 +36,13 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   ``WAVFrm?``. The panel stays live, so this narrows the race rather than closing
   it; a hang that still happens is recovered by re-authorizing the device (Task
   6).
-- **Codes.** In Sample (COMPOSITE_YT) the data has 8 bits; asked for 2 bytes a
-  point, the scope sends each with a low byte of zero (Prog 2-59). The top 8-bit
-  code at width 2 is therefore 0x7F00, which ``to_waveform`` treats as clipped
-  along with the 16-bit rails. Average's SINGULAR_YT is 16-bit data (Prog 2-126
-  says only that), averaged from 8-bit samples, so it can't go above 0x7F00 and
-  reaches it only when every sample was at the top. Where averaged data clips is
-  settled by neither the manual nor the bench, so the stricter guess: at width 2,
-  0x7F00 and up are clipped in Average too, as at width 1.
+- **Codes.** On 2026-12-19 a 2.08 Vpp sine at 0.2 V/div clipped at both
+  -127 and 127 in Sample (COMPOSITE_YT). Troughs stayed at -127 for about
+  21 points between -126 readings. None reached -128. At width 2 the 8-bit
+  code occupies the high byte (Prog 2-59). Average 16 (SINGULAR_YT, 16 bits,
+  Prog 2-126) clipped near -32517 and from 32486 to 32512. No average
+  exceeded 0x7F00 or reached -32768. Exclude everything beyond ±126 levels
+  in Average to catch these plateaus, including those short of 0x7F00.
 - **The session.** ``on_connect`` turns response headers off first (framing: it
   isn't the caller's write), then reads the panel lock and, unless it reads
   unlocked, releases it (``UNLock ALL``, Prog 2-348), reads it again and leaves a
@@ -243,6 +242,16 @@ _COMPOSITION = {"sample": "COMPOSITE_YT", "average": "SINGULAR_YT"}
 # Each composition's native width in bits: Sample's COMPOSITE_YT is 8-bit, and
 # Average's SINGULAR_YT 16-bit (Prog 2-126).
 _NATIVE_BITS = {"COMPOSITE_YT": 8, "SINGULAR_YT": 16}
+
+# Inclusive clipping thresholds from the 2026-12-19 traces above. Average
+# retains ±126 * 256. At width 1 we conservatively exclude ±126 too, pending
+# a bench check of how the scope reduces averaged points to one byte.
+_CLIP_RAILS = {
+    ("COMPOSITE_YT", 1): (-127, 127),
+    ("COMPOSITE_YT", 2): (-32512, 32512),
+    ("SINGULAR_YT", 2): (-32257, 32257),
+    ("SINGULAR_YT", 1): (-126, 126),
+}
 
 TWENTY_MHZ = 20e6
 # The scope's one output (User p. 38).
@@ -1471,19 +1480,9 @@ class TekMSO2000Family(ScopeDriver):
         if composition not in _NATIVE_BITS:
             raise refuse("COMPOSITION", "isn't COMPOSITE_YT or SINGULAR_YT")
         codes = np.frombuffer(raw.codes, dtype=">i1" if width == 1 else ">i2")
-        rails = signed_rails(width)
+        rails = _CLIP_RAILS[composition, width]
         valid = validity(codes, rails=rails)
-        # The bits each code carries: at most the data's own, the high ones.
         bits = min(8 * width, _NATIVE_BITS[composition])
-        if width == 2:
-            # Sample's 8-bit data comes in the high byte with a zero low byte
-            # (Prog 2-59), so the top 8-bit code, 0x7F00, is its rail. Average's
-            # 16-bit data averages those 8-bit samples, so it reaches 0x7F00 only
-            # when every one sat at the top: the stricter guess clips it there too
-            # (neither the manual nor the bench settles it).
-            top = (rails[1] + 1) - 256
-            valid &= codes < top
-            rails = (rails[0], top)
         return Waveform(
             channel=raw.channel,
             codes=codes,

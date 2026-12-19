@@ -474,7 +474,7 @@ async def test_published_data_equals_sim_record(bench, average):
             if average:
                 assert not any(actual.tobytes()[1::2])
             settings = record.channels[ch].settings
-            assert settings["rails"] == ([-32768, 32512] if average else [-128, 127])
+            assert settings["rails"] == ([-32257, 32257] if average else [-127, 127])
             assert settings["sentinel_codes"] == []
         assert record.averages == (4 if average else None)
         assert record.settings == data["settings"]
