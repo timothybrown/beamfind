@@ -1034,7 +1034,7 @@ async def test_a_labelled_setup_keeps_its_labels_through_a_restore_and_undo(benc
 
 
 @pytest.mark.parametrize("offset", [1, 2, 25])
-async def test_a_labelled_setup_restores_an_offset_its_own_scale_allows(bench, offset):
+async def test_a_labelled_setup_clips_the_offset_before_restoring_scale(bench, offset):
     # R1c, through the tool: CH2 at 1 V/div, labelled, with an offset its reset
     # 2 mV/div wouldn't take beyond 1 V (Prog 2-102, 2-105).
     async with bench() as (client, sim, _tap, _app, _clock):
@@ -1046,7 +1046,7 @@ async def test_a_labelled_setup_restores_an_offset_its_own_scale_allows(bench, o
         sim.turn("CH1:LAB", '""')
         await restored(client, target)
         ch = sim.channels["CH2"]
-        assert (ch.scale, ch.offset, sim.channels["CH1"].label) == (1, offset, "Vout")
+        assert (ch.scale, ch.offset, sim.channels["CH1"].label) == (1, 1, "Vout")
 
 
 # The note on the record on screen (bench 2026-12-13: a restore sent stopped kept

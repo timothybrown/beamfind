@@ -146,6 +146,9 @@ NO_DATA = 0x80  # each code of a record cut short: -128 (bench 2026-12-13 13:06Z
 NOISE = (-1, 0, 0, 1)  # the codes' noise, drawn from the seed
 NOISE_POINTS = 4093  # how many noise draws a channel's record repeats
 SINE_STEPS = 1024  # a sine's table
+PROBE_RATIOS = tuple(
+    step * 10.0**power for power in range(-1, 4) for step in (1, 2, 5)
+) + (10000.0,)
 LINE_HZ = 60.0  # the line trigger's mains (the bench's)
 
 PNG_SIZE = (480, 234)  # the display's resolution (bench 2026-12-13 13:33Z)
@@ -224,23 +227,23 @@ SIM_ASSUMPTIONS: list[str] = [
         " are kept as sent. Not yet settled on the bench."
     ),
     (
-        "Channel limits: after a gain or scale change keep tip settings where"
-        " possible, clipping scale first to 2 mV to 5 V/div at the input and"
-        " offset next to +/-1 V through 200 mV/div or +/-25 V above it at the"
-        " input (pp. 2-102, 2-105). Refuse an explicit out-of-range offset with"
-        " 222. Not yet settled on the bench."
+        "Channel limits: on 2026-12-19 changing gain kept input V/div (CH1"
+        " 0.5 to 5 at gain 0.1, CH3 1 to 0.1 at gain 1). Keep input offset too."
+        " Ratio 2.8 became 2 without an event, and 1, 2 and 10 held. Assume the"
+        " nearest 1-2-5 ratio in log space from 0.1x to 10000x. Scale clips at"
+        " 2 mV to 5 V/div input. Offset clips at ±1 V through 200 mV/div and"
+        " ±25 V above (pp. 2-102, 2-105). Assume 222 for explicit out-of-range"
+        " offsets. Not yet settled on the bench. Sweep the ratio boundaries"
+        " and endpoints with nonzero offset, then try writes beyond both bands."
     ),
     (
-        "Saved channels: preserve extra digits in a learned gain, scale or offset"
-        " when the usual reply would lose them. A saved scale has already been"
-        " set and clipped, so restore it within the physical limits without"
-        " truncating it again. In a complete learn string, its labels aside"
-        " wherever they sit, check each offset where it appears against its"
-        " channel's saved scale. If that scale is"
-        " malformed use the current scale at that point. An interrupted restore"
-        " clips earlier offsets to the scales actually reached. A later reset or"
-        " a failed message discards a pending RUN."
-        " Not yet settled on the bench."
+        "Saved channels: on 2026-12-19 restoring CH1 at gain 0.5 and 1 V/div"
+        " brought 20 V back as 2 V. Apply OFFS at the reset 100 mV/div input"
+        " limit of 1 V, then POS, probe gain (doubling tip offset) and scale."
+        " Keep extra saved digits and avoid truncating scales twice. A later"
+        " reset or failed unit cancels a pending RUN. Not yet settled on the"
+        " bench. Restore fine settings with and without *RST, then interrupt"
+        " replay at each channel item and read back settings and run state."
     ),
     (
         "Record length: the scope takes 1.25 times the nominal length (125000 for"
@@ -312,14 +315,15 @@ SIM_ASSUMPTIONS: list[str] = [
         " the shorter one a message without *RST that sets every header of the sim's"
         " learn string but the labels; other messages bring none. Messages during"
         " the silence take effect at once and their replies come when it ends. A"
-        " *RST resets the"
-        " modelled settings to a new sim's, and leaves the run state, the record,"
+        " *RST resets CH1 to 100 mV/div (2026-12-19) and otherwise uses the"
+        " new sim's settings. It leaves the run state, the record,"
         " headers, the lock and the events. A restore's settings neither zero the"
         " count nor restart a run; its STATE 1 takes effect once the rest of it has"
         " applied, so a run it starts takes the setup it restores, while STATE 0"
         " stops the scope where it stands in the string; and it cancels a"
         " zeroing still to come: the bench changed V/div 0.08 s before one, and the"
         " count read 1 after it (13:30Z). Not yet settled on the bench."
+        " Read every setting after a bare reset and time queries during replay."
     ),
     (
         "Labels: CH<x>:LABel takes one double-quoted string (Prog 2-101), a"
@@ -333,9 +337,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " resets the other modelled settings. SET? carries each channel's label"
         " after the channels' scales and before :TRIG:A:MOD, where the bench's"
         ' header order has them (2026-12-12; it read only empty ones, :CH1:LAB "").'
-        " A learn string may hold its labels anywhere or not at all: the check of"
-        " an offset against its saved scale and the shorter silence without *RST"
-        " look past them. To settle: set CH1's label to plain text, then to text"
+        " Moving or omitting labels leaves offset clipping and the shorter"
+        " silence without *RST unchanged. To settle: set CH1's label to plain text, then to text"
         " holding a doubled quote, a ? and a ;, and read CH1:LAB? and SET? each"
         " time; send labels holding a tab, 0x7F and 0x80, each followed by"
         " :CH2:SCA 1, and read *ESR?, ALLEv?, CH1:LAB? and CH2:SCA?; set a label,"
@@ -586,9 +589,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " even of the value already set, and turning a channel off doesn't. A"
         " change during a run starts the run over, the count zeroing 1.0 s later"
         " and the previous state showing again for 1.4 s; a RUN while running and a"
-        " panel Single do the same, with the count zeroing 0.46 s later. A gain"
-        " change counts as one vertical change if it clips the scale or offset"
-        " or both. Otherwise it leaves the acquisition alone. On a trigger-mode"
+        " panel Single do the same, with the count zeroing 0.46 s later. Since"
+        " gain preserves input settings (2026-12-19), conservatively count any"
+        " actual gain change as a vertical change. Check NUMACq after changing"
+        " gain both stopped and running. On a trigger-mode"
         " change mid-Single, keep showing the previous state through the new fill"
         " so no new ARMED gives the restart away. To check, switch Normal to Auto"
         " in READY and poll the state and count above and below 40 ms/div. Not yet"
@@ -710,10 +714,10 @@ class ChannelState:
             return math.nextafter(tip, 0)
         return tip
 
-    def offset_limit(self, scale: float | None = None) -> float:
-        if scale is None:
-            scale = self.scale
-        low_band = Fraction(str(scale)) * Fraction(str(self.gain)) <= Fraction(1, 5)
+    def offset_limit(self) -> float:
+        low_band = Fraction(str(self.scale)) * Fraction(str(self.gain)) <= Fraction(
+            1, 5
+        )
         return self._tip_limit(1 if low_band else 25)
 
     def clip_settings(self) -> None:
@@ -1775,28 +1779,19 @@ class SimMSO2000(SimDevice):
             ready_at = max(now + delay, self._quiet_until)
             self._replies.append(_Reply(b";".join(replies) + b"\n", ready_at, rate))
 
-    def _saved_scales(self, units: list[Unit]) -> dict[int, Call]:
-        """Match only contiguous learn strings, with or without their *RST, the
-        labels aside wherever they sit. Pair each offset with its later scale by
-        position. No queries, resets or unrelated writes can intervene or borrow
-        a saved scale.
+    def _learned_settings(self, units: list[Unit]) -> set[int]:
+        """Only settings inside a complete learn string get restore semantics.
+        Labels can move. A separate write appended to the string stays explicit.
         """
         order = self._learn_order
         at = [i for i, unit in enumerate(units) if not _is_label(unit)]
-        rest = [units[i] for i in at]
-        saved = {}
-        for start, unit in enumerate(rest):
-            if unit.logged != order[0]:
+        saved = set()
+        for start, i in enumerate(at):
+            if units[i].logged != order[0]:
                 continue
-            block = rest[start : start + len(order)]
-            if tuple(u.logged for u in block) != order:
-                continue
-            for ch in self.channel_names:
-                i = order.index(f"{ch}:SCALE")
-                unit = block[i]
-                scale = Call(unit.args, unit.suffix, unit.header)
-                saved[at[start + i]] = scale
-                saved[at[start + order.index(f"{ch}:OFFSET")]] = scale
+            block = at[start : start + len(order)]
+            if tuple(units[j].logged for j in block) == order:
+                saved.update(block)
         return saved
 
     def _run_units(
@@ -1807,16 +1802,12 @@ class SimMSO2000(SimDevice):
         replies: list[bytes] = []
         delay, rate = 0.0, math.inf
         applied: set[str] = set()
-        saved = self._saved_scales(units) if self._in_restore else {}
+        saved = self._learned_settings(units) if self._in_restore else set()
         for index, unit in enumerate(units):
             try:
-                reply = self._run(unit, saved.get(index))
+                reply = self._run(unit, learned=index in saved)
             except Refused as refusal:
                 self._held_run = False
-                if saved:
-                    # Some earlier offsets may have preceded their scales.
-                    for state in self.channels.values():
-                        state.clip_settings()
                 self._queue_event(refusal.code, refusal.text)
                 return [], delay, rate, applied
             except _Hang as hang:
@@ -1832,7 +1823,7 @@ class SimMSO2000(SimDevice):
                     rate = self.transfer_bps
         return replies, delay, rate, applied
 
-    def _run(self, unit: Unit, saved_scale: Call | None = None) -> bytes | None:
+    def _run(self, unit: Unit, *, learned: bool = False) -> bytes | None:
         command = unit.command
         if command is None or (
             unit.suffix is not None and not 1 <= unit.suffix <= self.channel_count
@@ -1845,10 +1836,10 @@ class SimMSO2000(SimDevice):
         method, *fixed = handler
         assert method is not None
         call = Call(unit.args, unit.suffix, unit.header)
-        if saved_scale is None:
-            reply = getattr(self, method)(call, *fixed)
+        if learned and method in ("_set_scale", "_set_offset"):
+            reply = getattr(self, method)(call, *fixed, learned=True)
         else:
-            reply = getattr(self, method)(call, *fixed, saved_scale=saved_scale)
+            reply = getattr(self, method)(call, *fixed)
         if isinstance(reply, str):
             if unit.query and self.header and not unit.common:
                 reply = f":{unit.short} {reply}"
@@ -2042,11 +2033,11 @@ class SimMSO2000(SimDevice):
             for i, name in enumerate(names)
         ]
         for node, value in (
-            ("PRO:GAIN", lambda s: saved(s.gain)),
             ("BAN", lambda s: nr3(s.bandwidth)),
             ("COUP", lambda s: s.coupling),
             ("OFFS", lambda s: saved(s.offset)),
             ("POS", lambda s: nr3(s.position)),
+            ("PRO:GAIN", lambda s: saved(s.gain)),
             ("SCA", lambda s: saved(s.scale)),
         ):
             units += [f":{name}:{node} {value(chans[name])}" for name in names]
@@ -2086,6 +2077,9 @@ class SimMSO2000(SimDevice):
         call.none()
         self._held_run = False
         self._default_settings()
+        # CH1's reset scale in the December 19 restore experiment differs
+        # from the 500 mV/div found at startup on December 13.
+        self.channels["CH1"].scale = 0.1
 
     def _allev(self, call: Call) -> str:
         call.none()
@@ -2246,10 +2240,10 @@ class SimMSO2000(SimDevice):
         call.none()
         return str(int(self.channels[call.channel].on))
 
-    def _set_scale(self, call: Call, saved_scale: Call | None = None) -> None:
+    def _set_scale(self, call: Call, *, learned: bool = False) -> None:
         state = self.channels[call.channel]
         value = call.number()
-        state.scale = value if saved_scale is not None else truncate(value)
+        state.scale = value if learned else truncate(value)
         state.clip_settings()
         self._setting_changed()
 
@@ -2257,20 +2251,13 @@ class SimMSO2000(SimDevice):
         call.none()
         return nr3(self.channels[call.channel].scale)
 
-    def _set_offset(self, call: Call, saved_scale: Call | None = None) -> None:
+    def _set_offset(self, call: Call, *, learned: bool = False) -> None:
         state = self.channels[call.channel]
         offset = call.number()
-        scale = state.scale
-        if saved_scale is not None:
-            try:
-                scale = saved_scale.number()
-            except Refused:
-                # A malformed scale cannot widen the current band. Its own
-                # error belongs at its place in the message.
-                pass
-        if abs(offset) > state.offset_limit(scale):
+        limit = state.offset_limit()
+        if abs(offset) > limit and not learned:
             raise call.refuse(222, "Data out of range")
-        state.offset = offset
+        state.offset = min(max(offset, -limit), limit)
         self._setting_changed()
 
     def _offset(self, call: Call) -> str:
@@ -2311,10 +2298,15 @@ class SimMSO2000(SimDevice):
         if gain <= 0:
             raise call.refuse(222, "Data out of range")
         state = self.channels[call.channel]
-        before = state.scale, state.offset
-        state.gain = gain
-        state.clip_settings()
-        if (state.scale, state.offset) != before:
+        # Compare logarithms directly so even a very small gain can snap.
+        ratio = min(PROBE_RATIOS, key=lambda r: abs(math.log(r) + math.log(gain)))
+        snapped = 1 / ratio
+        if snapped != state.gain:
+            # Preserve the input values exactly at the 200 mV/div boundary.
+            factor = Fraction(str(state.gain)) / Fraction(str(snapped))
+            state.scale = float(Fraction(str(state.scale)) * factor)
+            state.offset = float(Fraction(str(state.offset)) * factor)
+            state.gain = snapped
             self._setting_changed()
 
     def _gain(self, call: Call) -> str:

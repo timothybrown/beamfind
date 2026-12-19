@@ -48,6 +48,16 @@ def scope_bench(tmp_path, unit_config):
     return start
 
 
+def accept_unsnapped_gain(tap):
+    """Inject a scope that keeps all gain digits for offset precision tests."""
+
+    def accept(wire):
+        if wire.startswith("CH1:PRObe:GAIN "):
+            tap.device.channels["CH1"].gain = float(wire.split()[1])
+
+    tap.after = accept
+
+
 async def read(client, tool="scope_status"):
     result = await client.call_tool(tool, {})
     assert not result.is_error, srv.text(result)

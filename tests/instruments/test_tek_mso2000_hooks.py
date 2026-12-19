@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from scope.bench import accept_unsnapped_gain
 from scope.conformance import CHECKS, SERIAL, run_conformance, scope_rig
 
 from beamfind.catalog.model import load_catalog
@@ -1614,6 +1615,7 @@ async def test_channel_set_uses_the_reported_offset_band(tmp_path, set_basis):
     async with rig(tmp_path) as r:
         ch = r.sim.channels["CH1"]
         if set_basis:
+            accept_unsnapped_gain(r.tap)
             change = ChannelChange(probe_ratio=11, volts_per_div=2.2001, offset_v=22)
         else:
             ch.gain, ch.scale = 0.09090909, 2.2

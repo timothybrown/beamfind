@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 import test_server as srv
-from scope.bench import read, scope_bench  # noqa: F401 - bench fixture
+from scope.bench import accept_unsnapped_gain, read, scope_bench  # noqa: F401 - bench fixture
 
 from beamfind.effects import Effect
 
@@ -444,6 +444,7 @@ async def test_offset_boundaries_precede_io(bench, channel):
 
 async def test_offset_at_exact_upper_limit_is_allowed(bench):
     async with bench() as (client, _, tap, *_rest):
+        accept_unsnapped_gain(tap)
         # Prog 2-102. The 25 V input limit is 25.325 V at 1.013×.
         # 25 * 1.013 rounds down as a binary float.
         gains = observe_gains(tap)
@@ -921,6 +922,7 @@ async def test_change_ratio_and_offset_on_bench_ch2(bench):
 @pytest.mark.parametrize("same_call", [False, True])
 async def test_hidden_gain_digits_leave_the_offset_to_the_scope(bench, same_call):
     async with bench() as (client, sim, tap, *_):
+        accept_unsnapped_gain(tap)
         change = {"offset_v": 22}
         if same_call:
             change.update(probe_ratio=11, volts_per_div=2.2001)
@@ -974,6 +976,7 @@ async def test_live_gain_includes_the_offset_endpoint(bench, scale, endpoint, in
 )
 async def test_offset_rounded_at_the_limit(bench, scale, volts, rounded, bad):
     async with bench() as (client, sim, tap, *_):
+        accept_unsnapped_gain(tap)
         change = {"probe_ratio": 1.5, "volts_per_div": scale, "offset_v": volts}
         result = await configure(client, channels={"CH1": change})
         ch = sim.channels["CH1"]
@@ -1217,7 +1220,13 @@ async def test_inclusive_offset_limits(
         ch = sim.channels["CH1"]
         ch.gain, ch.scale = gain, scale
         if path in ("ratio", "both"):
-            ch.gain = 0.1 if gain == 1 else 1
+            # Start at twice the requested ratio so both the preflight with
+            # the old tip scale and the readback cover the requested offset.
+            # Preserve the input V/div at the boundary under test.
+            ch.gain = gain / 2
+            ch.scale = float(
+                Decimal(str(scale)) * Decimal(str(gain)) / Decimal(str(ch.gain))
+            )
         if path in ("scale", "both"):
             ch.scale = 2.5 if scale in (0.2, 2) else 0.1
         volts = sign * limit
@@ -1305,6 +1314,7 @@ async def test_gain_and_offset_round_in_opposite_directions(bench):
     # exceeds 1 V at the input, even though the offset rounds down to
     # 1.000224 V. Both comparisons are possible before changing the gain.
     async with bench() as (client, sim, tap, *_):
+        accept_unsnapped_gain(tap)
         change = {"probe_ratio": 1.0002241, "volts_per_div": 0.1, "offset_v": 1.0002241}
         tap.received.clear()
         text = await refused(client, channels={"CH1": change})
@@ -1323,6 +1333,7 @@ async def test_changed_gain_reply_lists_only_the_basis_writes(bench):
     # At 1 V/div the narrow band applies. 11 V fits at the wire gain of
     # 0.09090909 but exceeds 1 V at the input at the read gain of 0.0909091.
     async with bench() as (client, _, tap, *_):
+        accept_unsnapped_gain(tap)
         gains = observe_gains(tap)
         change = {"probe_ratio": 11, "volts_per_div": 1, "offset_v": 11}
         text = await refused(client, channels={"CH1": change})

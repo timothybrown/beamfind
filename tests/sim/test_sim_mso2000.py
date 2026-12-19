@@ -438,7 +438,7 @@ def test_set_is_a_short_form_learn_string(scope):
     paths = resolve(learn)
     assert {":HEAD", ":LOC", ":ALI", ":ACQ:STATE"} <= set(paths)
     assert ";:HEAD 0;:LOC NON;" in learn and ";:ALI 0;" in learn
-    assert ";:CH3:POS -2.0000;:CH4:POS -60.0000E-3;:CH1:SCA " in learn
+    assert ";:CH3:POS -2.0000;:CH4:POS -60.0000E-3;:CH1:PRO:GAIN " in learn
     assert ":SET" not in learn
 
 
@@ -524,11 +524,11 @@ WHERE = ["bench", "first", "between", "last", "none"]
 
 @pytest.mark.parametrize("where", WHERE)
 @pytest.mark.parametrize("offset", [1, 2, 25])
-def test_a_saved_offset_is_checked_against_its_saved_scale_wherever_labels_sit(
+def test_a_saved_offset_clips_at_the_reset_scale_wherever_labels_sit(
     scope, where, offset
 ):
-    # CH2 at 1 V/div takes an offset up to 25 V (Prog 2-102, 2-105), its reset
-    # 2 mV/div only 1 V; the saved scale decides (SIM_ASSUMPTIONS: Saved channels).
+    # CH2 at 1 V/div takes an offset up to 25 V (Prog 2-102, 2-105), the reset
+    # input scale only 1 V. OFFS comes before SCA (bench 2026-12-19).
     scope.send(f"CH2:SCA 1;OFFS {offset}")
     text = moved_labels(scope.ask("SET?"), where)
     scope.send("*RST")
@@ -537,14 +537,12 @@ def test_a_saved_offset_is_checked_against_its_saved_scale_wherever_labels_sit(
     scope.send(text)
     ch = scope.sim.channels["CH2"]
     assert scope.events() == ("0", NO_EVENTS)
-    assert (ch.scale, ch.offset) == (1, offset)
+    assert (ch.scale, ch.offset) == (1, 1)
     assert scope.sim.channels["CH1"].label == ("" if where == "none" else "Vout")
 
 
 @pytest.mark.parametrize("where", WHERE)
-def test_a_saved_offset_too_wide_for_its_saved_scale_is_refused_wherever_labels_sit(
-    scope, where
-):
+def test_a_saved_offset_clips_without_an_event_wherever_labels_sit(scope, where):
     # CH1 at 200 mV/div takes an offset of 1 V at most (Prog 2-102, 2-105).
     scope.send("CH1:SCA 0.2;OFFS 1")
     learn = scope.ask("SET?")
@@ -553,9 +551,8 @@ def test_a_saved_offset_too_wide_for_its_saved_scale_is_refused_wherever_labels_
     scope.port.set_timeout(30000)
     scope.events()
     scope.send(text)
-    code, events = scope.events()
-    assert code != "0" and events.startswith('222,"Data out of range; :CH1:OFFS"')
-    assert scope.sim.channels["CH1"].offset != 2
+    assert scope.events() == ("0", NO_EVENTS)
+    assert scope.sim.channels["CH1"].offset == 1
 
 
 @pytest.mark.parametrize("byte", ["\x00", "\t", "\n", "\x1b", "\x7f", "\x80", "é"])
@@ -2193,7 +2190,52 @@ def test_no_real_serial_anywhere():
         assert not re.search(r"C0(?!00000)\d{5}", path.read_text()), path
 
 
-def test_gain_and_scale_keep_tip_settings_only_where_possible(scope):
+def test_gain_preserves_input_scale_on_both_channels(scope):
+    # Bench 2026-12-19, changing the ratio in both directions.
+    scope.send("CH1:PRO:GAIN 0.1")
+    assert float(scope.ask("CH1:SCA?")) == 5
+    scope.send("CH3:PRO:GAIN 0.1;:CH3:SCA 1;:CH3:PRO:GAIN 1")
+    assert float(scope.ask("CH3:SCA?")) == 0.1
+
+
+@pytest.mark.parametrize(
+    "gain,accepted",
+    [("3.571429E-01", 0.5), ("0.29", 0.2), ("1e-8", 0.0001), ("15", 10)],
+)
+def test_gain_snaps_without_an_event(scope, gain, accepted):
+    # Bench 2026-12-19 saw 2.8x become 2x. The extreme ratios are guesses.
+    scope.events()
+    scope.send(f"CH1:PRO:GAIN {gain}")
+    assert float(scope.ask("CH1:PRO:GAIN?")) == accepted
+    assert scope.events() == ("0", NO_EVENTS)
+
+
+def test_reset_uses_the_input_scale_from_the_restore_experiment(scope):
+    # Bench 2026-12-19. The found settings on December 13 were not a reset.
+    scope.port.set_timeout(30000)
+    scope.send("*RST")
+    assert float(scope.ask("CH1:SCA?")) == 0.1
+
+
+def test_restore_applies_offset_before_probe_gain_and_scale(scope):
+    # Bench 2026-12-19. The offset hits the reset band's input limit first.
+    scope.port.set_timeout(30000)
+    scope.events()
+    scope.send("CH1:PRO:GAIN 0.5;:CH1:SCA 1;:CH1:OFFS 20")
+    assert float(scope.ask("CH1:OFFS?")) == 20
+    learn = scope.ask("SET?")
+    scope.send("CH1:PRO:GAIN 1;:CH1:SCA 0.1;:CH1:OFFS 0")
+    scope.send(learn)
+    assert float(scope.ask("CH1:PRO:GAIN?")) == 0.5
+    assert float(scope.ask("CH1:SCA?")) == 1
+    assert float(scope.ask("CH1:OFFS?")) == 2
+    assert scope.events() == ("0", NO_EVENTS)
+    paths = resolve(learn)
+    order = [paths.index(f":CH1:{node}") for node in ("OFFS", "POS", "PRO:GAIN", "SCA")]
+    assert order == sorted(order)
+
+
+def test_gain_and_scale_keep_input_settings_within_limits(scope):
     # SIM_ASSUMPTIONS, input limits from pp. 2-102, 2-105.
     ch = scope.sim.channels["CH2"]
     scope.send("CH2:PRO:GAIN 0.1")
@@ -2206,7 +2248,7 @@ def test_gain_and_scale_keep_tip_settings_only_where_possible(scope):
     scope.send("CH2:SCA 0.2001")  # truncated to the lower band's endpoint
     assert (ch.scale, ch.offset) == (0.2, -1)
     scope.sim.turn("CH2:PRO:GAIN", "0.1")
-    assert (ch.scale, ch.offset) == (0.2, -1)
+    assert (ch.scale, ch.offset) == (2, -10)
 
 
 @pytest.mark.parametrize("scale,limit", [(0.2, 1), (0.202, 25)])
@@ -2221,17 +2263,17 @@ def test_sim_refuses_the_first_offset_outside_the_band(scope, scale, limit, sign
     assert scope.sim.channels["CH1"].offset == sign * limit
 
 
-def test_gain_can_narrow_the_offset_band_without_clipping_scale(scope):
+def test_gain_preserves_the_input_offset_band(scope):
     scope.send("CH1:SCA 0.4")
     scope.send("CH1:OFFS 20")
     scope.send("CH1:PRO:GAIN 0.5")
     ch = scope.sim.channels["CH1"]
-    assert (ch.scale, ch.offset) == (0.4, 2)
+    assert (ch.scale, ch.offset) == (0.8, 40)
     with pytest.raises(ValueError, match="Data out of range"):
-        scope.sim.turn("CH1:OFFS", "2.00001")
+        scope.sim.turn("CH1:OFFS", "50.00001")
 
 
-def test_learn_offsets_use_restored_scale_even_when_it_comes_later(scope):
+def test_learn_offsets_clip_before_a_malformed_scale(scope):
     scope.port.set_timeout(30000)
     scope.events()
     scope.send("CH2:PRO:GAIN 0.1")
@@ -2242,23 +2284,23 @@ def test_learn_offsets_use_restored_scale_even_when_it_comes_later(scope):
     scope.send(learn)
     assert scope.events() == ("0", NO_EVENTS)
     ch = scope.sim.channels["CH2"]
-    assert (ch.gain, ch.scale, ch.offset) == (0.1, 3, 20)
+    assert (ch.gain, ch.scale, ch.offset) == (0.1, 3, 10)
     # A failure on CH1 interrupts the restore before CH2's valid scale.
     scope.send(learn.replace(":CH1:SCA 500.0000E-3", ":CH1:SCA bad"))
     assert scope.events()[0] != "0"
     ch = scope.sim.channels["CH2"]
     assert ch.scale == 0.02 and ch.offset == 10
-    # When CH2's own scale is bad its 20 V offset has no such basis.
+    # A malformed scale fails at its own place after OFFS and PRO:GAIN.
     scope.send(learn.replace(":CH2:SCA 3.0000", ":CH2:SCA bad"))
-    assert "222," in scope.events()[1]
+    assert "104," in scope.events()[1]
     ch = scope.sim.channels["CH2"]
-    assert ch.scale == 0.02 and ch.offset == 0
+    assert ch.scale == 0.02 and ch.offset == 10
 
 
 @pytest.mark.parametrize("running", [False, True])
 @pytest.mark.parametrize("channel", ["CH2", "CH1"])
 @pytest.mark.parametrize("panel", [False, True])
-def test_gain_clip_is_a_vertical_change(scope, channel, running, panel):
+def test_gain_is_a_vertical_change(scope, channel, running, panel):
     scope.send(f"SEL:{channel} ON")
     if channel == "CH1":
         scope.send("CH1:OFFS 20")
@@ -2273,10 +2315,12 @@ def test_gain_clip_is_a_vertical_change(scope, channel, running, panel):
     else:
         scope.send(f"{channel}:PRO:GAIN 0.1")
     ch = scope.sim.channels[channel]
-    assert (ch.scale, ch.offset) == ((0.02, 0) if channel == "CH2" else (0.5, 10))
+    assert (ch.scale, ch.offset) == ((0.1, 0) if channel == "CH2" else (5, 200))
     # Refuse the next offset outside the new band without another restart.
     with pytest.raises(ValueError, match="Data out of range"):
-        scope.sim.turn(f"{channel}:OFFS", "10.00001")
+        scope.sim.turn(
+            f"{channel}:OFFS", "10.00001" if channel == "CH2" else "250.00001"
+        )
     if running:
         assert len(kinds(scope.sim, "run")) == runs + 1
         assert kinds(scope.sim, "run")[-1].detail["restart"]
@@ -2286,14 +2330,14 @@ def test_gain_clip_is_a_vertical_change(scope, channel, running, panel):
         assert scope.ask("ACQ:NUMACQ?") == "0"
 
 
-def test_gain_without_a_clip_leaves_acquisition_alone(scope):
+def test_only_an_actual_gain_change_restarts_acquisition(scope):
     scope.sim.acquire()
     scope.send("CH1:PRO:GAIN 0.5")
     scope.clock.sleep(scope.sim.zero_lag_s + 0.1)
-    assert scope.ask("ACQ:NUMACQ?") == "1"
+    assert scope.ask("ACQ:NUMACQ?") == "0"
     scope.send("ACQ:STATE RUN")
     runs = len(kinds(scope.sim, "run"))
-    scope.send("CH1:PRO:GAIN 1")
+    scope.send("CH1:PRO:GAIN 0.5")
     scope.send("CH1:PRO:GAIN 0")
     assert "222," in scope.events()[1]
     assert len(kinds(scope.sim, "run")) == runs
@@ -2301,39 +2345,27 @@ def test_gain_without_a_clip_leaves_acquisition_alone(scope):
 
 @pytest.mark.parametrize("with_rst", [True, False])
 @pytest.mark.parametrize(
-    "gain,scale,offset,final_scale",
+    "gain,accepted,offset",
     [
-        ("5.882353E-02", "4", "30", "3.4"),  # rounding gain crosses the band
-        ("0.6666667", "0.1", "-1.499999", "0.1"),  # offset rounds outside
-        ("3", "2", "1", "2"),  # clamped upper scale has more than three digits
+        ("5.882353E-02", 0.05, 20),
+        ("0.6666667", 0.5, -1.499999),
+        ("3", 2, 0.25),
     ],
 )
-def test_saved_offset_survives_rounded_gain(
-    scope, with_rst, gain, scale, offset, final_scale
-):
+def test_saved_offset_follows_snapped_gain(scope, with_rst, gain, accepted, offset):
     scope.port.set_timeout(30000)
     scope.events()
-    scope.send(f"CH1:PRO:GAIN {gain}")
-    scope.send(f"CH1:SCA {scale}")
-    scope.send(f"CH1:OFFS {offset}")
-    scope.send(f"CH1:SCA {final_scale}")
-    queries = ("CH1:PRO:GAIN?", "CH1:SCA?", "CH1:OFFS?")
-    before = [scope.ask(q) for q in queries]
-    assert float(before[-1]) == pytest.approx(float(offset), rel=1e-5)
-    assert scope.events() == ("0", NO_EVENTS)
+    scope.send(f"CH1:PRO:GAIN {gain};:CH1:SCA 0.1;:CH1:OFFS {offset}")
     learn = scope.ask("SET?")
-    scope.send("CH1:PRO:GAIN 1")
-    scope.send("CH1:SCA 0.01")
-    scope.send("CH1:OFFS 0")
+    scope.send("CH1:PRO:GAIN 1;:CH1:SCA 0.01;:CH1:OFFS 0")
     scope.send(learn if with_rst else learn.removeprefix("*RST;"))
     assert scope.events() == ("0", NO_EVENTS)
-    assert [scope.ask(q) for q in queries] == before
-    assert scope.ask("SET?") == learn
-    # The next offset outside the restored band's limit is still refused.
-    bad = {"5.882353E-02": "425", "0.6666667": "-1.5", "3": "8.333334"}[gain]
-    scope.send(f"CH1:OFFS {bad}")
+    ch = scope.sim.channels["CH1"]
+    assert ch.gain == accepted
+    assert ch.offset == pytest.approx(max(-1, min(offset, 1)) / accepted)
+    assert ch.scale == 0.1
+    scope.send(f"CH1:OFFS {1 / accepted + 0.001}")
     assert "222," in scope.events()[1]
-    assert scope.ask("CH1:OFFS?") == before[-1]
 
 
 @pytest.mark.parametrize("case", ["damaged", "extra", "query", "reset"])
@@ -2346,9 +2378,9 @@ def test_restored_offsets_follow_message_order(scope, case):
     assert ":CH1:OFFS 500.0000E-3" in learn
     if case == "damaged":
         scope.send(learn.replace(":CH1:OFFS 500.0000E-3", ":CH1:OFFS 500.0000"))
-        assert "222," in scope.events()[1]
-        assert scope.sim.channels["CH1"].offset == 0
-        assert scope.sim.channels["CH1"].position == 0  # later units dropped
+        assert scope.events() == ("0", NO_EVENTS)
+        assert scope.sim.channels["CH1"].offset == 1
+        assert scope.sim.channels["CH1"].position == 3
     elif case == "extra":
         scope.send(learn + ";:CH1:OFFS 100;:CH1:POS 2")
         assert "222," in scope.events()[1]
@@ -2378,10 +2410,10 @@ def test_saved_offset_uses_its_own_band_before_later_settings(scope, with_rst):
     scope.send("CH1:SCA 0.5")
     assert ":CH1:OFFS -1.0000" in learn
     scope.send(learn.replace(":CH1:OFFS -1.0000", ":CH1:OFFS -1.00001") + ";:CH1:SCA 1")
-    assert "222," in scope.events()[1]
-    assert scope.sim.channels["CH1"].offset == 0
-    assert scope.sim.channels["CH2"].offset == 0
-    assert scope.sim.channels["CH1"].scale == 0.5
+    assert scope.events() == ("0", NO_EVENTS)
+    assert scope.sim.channels["CH1"].offset == -1
+    assert scope.sim.channels["CH2"].offset == 0.5
+    assert scope.sim.channels["CH1"].scale == 1
     scope.send(learn + ";:CH1:SCA 1;:CH1:OFFS 2")
     assert scope.events() == ("0", NO_EVENTS)
     assert scope.sim.channels["CH1"].offset == 2
@@ -2407,9 +2439,9 @@ def test_bad_saved_scale_cannot_authorize_a_wider_offset(scope):
     learn = scope.ask("SET?")
     assert ":CH2:SCA 1.0000" in learn
     scope.send(learn.replace(":CH2:SCA 1.0000", ":CH2:SCA bad"))
-    assert '222,"Data out of range; :CH2:OFFS"' in scope.events()[1]
-    assert scope.sim.channels["CH2"].offset == 0
-    assert scope.sim.channels["CH3"].offset == 0
+    assert "104," in scope.events()[1]
+    assert scope.sim.channels["CH2"].offset == 1
+    assert scope.sim.channels["CH3"].offset == 0.5
 
 
 def test_refused_learned_offset_cancels_pending_run(scope):
@@ -2418,6 +2450,6 @@ def test_refused_learned_offset_cancels_pending_run(scope):
     scope.send("ACQ:STATE RUN")
     learn = scope.ask("SET?")
     scope.send("ACQ:STATE STOP")
-    scope.send(learn.replace(":CH1:OFFS 0.0E+0", ":CH1:OFFS 26"))
-    assert "222," in scope.events()[1]
+    scope.send(learn.replace(":CH1:OFFS 0.0E+0", ":CH1:OFFS bad"))
+    assert "104," in scope.events()[1]
     assert not scope.sim.running
