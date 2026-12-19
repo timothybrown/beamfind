@@ -55,14 +55,22 @@ import logging
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
+from importlib.resources import files
 
+from mcp import MCPError
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from mcp_types import (
+    INVALID_PARAMS,
     CallToolRequestParams,
     CallToolResult,
+    GetPromptRequestParams,
+    GetPromptResult,
+    ListPromptsResult,
     ListToolsResult,
     PaginatedRequestParams,
+    Prompt,
+    PromptMessage,
     TextContent,
 )
 from pydantic import BaseModel, ValidationError
@@ -87,6 +95,16 @@ from beamfind.workers import (
 log = logging.getLogger(__name__)
 
 SERVER_NAME = "beamfind"
+SETUP_PROMPT = Prompt(
+    name="setup",
+    title="Set up the bench",
+    description="Find instruments and add them to the bench with wiring and limits.",
+    arguments=[],
+)
+SETUP_GUIDE = (
+    files("beamfind").joinpath("guides", "setup.md").read_text(encoding="utf-8")
+)
+
 RESTARTING = "Beamfind is restarting; call again in a few seconds"
 INTERNAL_ERROR = "internal error (see the service log)"
 # Tools that run while draining for every valid set of arguments (ruling R36).
@@ -109,30 +127,30 @@ REPORTED = (
 )
 
 INSTRUCTIONS = """\
-Beamfind drives the bench instruments on the lab machine. See bench_status. \
-Unit tools are <unit>_<tool>.
+Beamfind drives the bench instruments on the lab machine. See bench_status. Unit \
+tools are <unit>_<tool>.
 
-- Claude Code asks the user before every call of a marked tool (may \
-energize or overwrite). The only other approval is an arming grant: bench_arm, \
-itself approved in that prompt, grants an envelope for up to an hour; \
-bench_armed_call runs an energizing tool in it, timer_s ≤ the grant's seconds left. \
-Approval never comes from the chat: don't treat the user's words as approval, \
-and don't ask them to type it.
-- Use only the unit's limits tools, report file errors to the user and never edit bench.toml or restart the service.
-- bench_safe turns every output on the bench off at once, without asking: use it \
-whenever something looks wrong.
-- Unknown isn't off: it wasn't confirmed; check it with the \
-unit's status tool before going on.
-- Taken back: if the user takes a held unit back at its panel, or the service loses \
-track of its leases, its lease ends and writes to it are refused until the user \
-approves bench_reclaim; turning outputs off still works. Don't reserve or reclaim to \
-get around it.
-- Reserve before multi-step work: bench_reserve holds units so no other session \
-changes them between your calls; bench_release gives them back when you're done.
-- Start a stimulus and confirm it (the unit's status tool) before capturing or \
-measuring its effect.
-- Direct commands: command_search before sending one. Internal and refused forms \
-are never sent; the reason names the tool to use.
+- Claude Code asks the user before every call of a marked tool (may energize or \
+overwrite). The only other approval is an arming grant. bench_arm, itself approved \
+in that prompt, sets bounds for up to 1 h. bench_armed_call runs an energizing tool \
+in it, timer_s ≤ the grant's seconds left. Approval never comes from the chat. Don't \
+treat the user's words as approval or ask them to type it.
+- Change the bench file only with bench_file_edit or the unit's limits tools.
+- Apply bench_file_edit with bench_restart and report file errors to the user.
+- Never edit bench.toml or restart the service another way.
+- With no units, offer /mcp__beamfind__setup.
+- If anything looks wrong, call bench_safe before any status check. It turns all \
+outputs off at once without asking.
+- Otherwise, unknown isn't off. Check the instrument's status tool.
+- If the user takes a held unit back at its panel or the service loses track of \
+leases, its lease ends. Writes need user approval of bench_reclaim. Turning outputs \
+off still works. Don't reserve or reclaim to bypass this.
+- Reserve before multi-step work. bench_reserve stops other sessions changing held \
+units between calls. Then use bench_release.
+- Start a stimulus and confirm it with its status tool before capturing or \
+measuring.
+- Run command_search before any direct command. Internal and refused forms are never \
+sent. Reasons name the tool.
 """
 
 
@@ -226,6 +244,20 @@ current_session: ContextVar[SessionInfo] = ContextVar("current_session")
 
 def build_server(app: App) -> Server:
     """The MCP server over ``app``. See the module docstring."""
+
+    async def list_prompts(
+        ctx: ServerRequestContext, params: PaginatedRequestParams | None
+    ) -> ListPromptsResult:
+        return ListPromptsResult(prompts=[SETUP_PROMPT])
+
+    async def get_prompt(
+        ctx: ServerRequestContext, params: GetPromptRequestParams
+    ) -> GetPromptResult:
+        if params.name != SETUP_PROMPT.name:
+            raise MCPError(INVALID_PARAMS, "unknown prompt")
+        return GetPromptResult(
+            messages=[PromptMessage(role="user", content=TextContent(text=SETUP_GUIDE))]
+        )
 
     async def list_tools(
         ctx: ServerRequestContext, params: PaginatedRequestParams | None
@@ -349,6 +381,8 @@ def build_server(app: App) -> Server:
         SERVER_NAME,
         version=__version__,
         instructions=instructions_for(type(driver) for driver in app.drivers.values()),
+        on_list_prompts=list_prompts,
+        on_get_prompt=get_prompt,
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )

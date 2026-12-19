@@ -16,7 +16,11 @@ Loading fails whole, with a ConfigError naming the file or entry point, and retu
 nothing:
 - when a module can't be loaded (an error in it, or a ``sys.exit()``; an interrupt
   stays an interrupt), or a driver fails ``check_driver``;
-- when two drivers have one model, so no driver can shadow another.
+- when two drivers have one model, so no driver can shadow another;
+- when a tool's own name (the suffix after a unit's) is marked in one driver and
+  unmarked in another: a unit removed and added again under another driver keeps
+  its tool names, so a name the user allowed while it was unmarked can never
+  become a marked tool's.
 
 Drop-in files are loaded under private module names (``DROP_IN_PREFIX``, the file's
 name and a hash of its path), never their own, and without touching ``sys.path``, so
@@ -36,7 +40,8 @@ from pathlib import Path
 from types import ModuleType
 
 from beamfind.config import ConfigError
-from beamfind.instruments.base import Driver, check_driver
+from beamfind.effects import MARKED_EFFECTS
+from beamfind.instruments.base import Driver, check_driver, tool_effects
 
 PACKAGE = "beamfind.instruments"
 ENTRY_POINT_GROUP = "beamfind.instruments"
@@ -64,6 +69,7 @@ def load_drivers(config_dir: Path | None) -> dict[str, type[Driver]]:
         for point in entry_points(group=ENTRY_POINT_GROUP):
             source = f"entry point {point.name} ({point.value})"
             _add(found, _drivers_from_entry_point(point, source), source)
+        _check_markings(found)
     except BaseException:
         for name, previous in reversed(loaded):
             if previous is None:
@@ -185,6 +191,26 @@ def _add(
                 f" in {first[1]} and {driver.__qualname__} in {source}; one driver"
                 " can't replace another"
             )
+
+
+def _check_markings(found: dict[str, tuple[type[Driver], str]]) -> None:
+    """Refuse a tool suffix marked in one driver and unmarked in another."""
+    seen: dict[str, tuple[bool, type[Driver], str]] = {}
+    for driver, source in found.values():
+        for suffix, effect in tool_effects(driver).items():
+            marked = effect in MARKED_EFFECTS
+            first = seen.setdefault(suffix, (marked, driver, source))
+            if first[0] is not marked:
+                raise ConfigError(
+                    f"the tool {suffix} is {_marking(first[0])} in the"
+                    f" {first[1].model} driver ({first[2]}) but {_marking(marked)} in"
+                    f" the {driver.model} driver ({source}): a tool name keeps one"
+                    " marking in every driver, so name the other tool differently"
+                )
+
+
+def _marking(marked: bool) -> str:
+    return "marked" if marked else "unmarked"
 
 
 def _describe(error: BaseException) -> str:

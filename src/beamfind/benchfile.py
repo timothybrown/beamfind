@@ -69,15 +69,16 @@ import stat
 import tempfile
 import threading
 import tomllib
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from itertools import pairwise
 from pathlib import Path
 
 import tomlkit
-from tomlkit.container import OutOfOrderTableProxy
+from tomlkit.container import Container, OutOfOrderTableProxy
 from tomlkit.exceptions import TOMLKitError
-from tomlkit.items import InlineTable, Table, Whitespace
+from tomlkit.items import Comment, InlineTable, Table, Whitespace
 
 from beamfind.config import BenchConfig, ConfigError
 
@@ -95,6 +96,7 @@ KILL_AFTER_RENAME_ENV = "BEAMFIND_TEST_KILL_AFTER_RENAME"
 # journal's are UUIDs), so it can't name another folder or add a colon.
 OP_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 RESTART = "check it with beamfindd --check, then load it with beamfind restart"
+NO_BENCH_FILE = "this service has no bench file to write"
 READ_CHUNK = 1 << 16
 
 
@@ -218,6 +220,35 @@ class BenchFile:
             except BenchFileChanged, OSError:
                 return False
             return True
+
+    def read_status(
+        self, published: Callable[[], BenchConfig]
+    ) -> tuple[BenchConfig, bool]:
+        """Return the published configuration and whether its file has changed.
+
+        A limits change can wait for this lock on a worker that also handles
+        turn-offs. Keep the entire disk check outside the lock and retry if a
+        publish crossed it. The callback only reads the configuration reference.
+        """
+        while True:
+            with self._lock:
+                target, digest, config = self._target, self._sha256, published()
+            try:
+                changed = (
+                    target is None
+                    or digest is None
+                    or self._resolved() != target
+                    or _sha256(_read(target).data) != digest
+                )
+            except BenchFileChanged, OSError:
+                changed = True
+            with self._lock:
+                if (
+                    target == self._target
+                    and digest == self._sha256
+                    and config is published()
+                ):
+                    return config, changed
 
     def prepare(
         self,
@@ -451,6 +482,160 @@ class BenchFile:
 # Editing
 
 
+def unit_tables(config: BenchConfig) -> dict[str, dict]:
+    """The file's units in order, with each name only as its table key."""
+    return {
+        name: unit.model_dump(mode="json", exclude={"name"})
+        for name, unit in config.units.items()
+    }
+
+
+def _scalar(key: str, value: object) -> object:
+    """Write the JSON spelling of a wiring date as a TOML date."""
+    if key == "wiring_date" and isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError as e:
+            raise BenchFileRefused(
+                "wiring_date must be a date in YYYY-MM-DD form"
+            ) from e
+    return value
+
+
+def _units_header(units: MutableMapping) -> Table:
+    """Keep an inline units table's trailing comment on its new header."""
+    header = tomlkit.table(is_super_table=False)
+    if isinstance(units, InlineTable):
+        header.trivia.comment_ws = units.trivia.comment_ws
+        header.trivia.comment = units.trivia.comment
+    return header
+
+
+def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) -> None:
+    """Append the unit, its limits and its wiring in the example file's layout."""
+    units = _table(doc, ("units",), "units table")
+    if unit in units:
+        raise BenchFileRefused(f"{unit} is already in the bench file")
+
+    added = tomlkit.table()
+    for key in (
+        "driver",
+        "usb_serial",
+        "instrument_serial",
+        "fixture_revision",
+        "timer_default_s",
+        "wiring_date",
+    ):
+        if key in table:
+            added[key] = _scalar(key, table[key])
+    rows = table.get("limits", {})
+    connections = table.get("wiring", {})
+    if not isinstance(rows, Mapping) or not isinstance(connections, Mapping):
+        raise BenchFileRefused("limits and wiring must be tables")
+    limits = tomlkit.table()
+    for channel, values in rows.items():
+        row = tomlkit.inline_table()
+        row.append(None, tomlkit.ws(" "))
+        row.update(values)
+        row.append(None, tomlkit.ws(" "))
+        limits[channel] = row
+    added["limits"] = limits
+    wiring = tomlkit.table()
+    wiring.update(connections)
+    added["wiring"] = wiring
+
+    # An inline units table is closed to further headers. Keep its entries
+    # under an explicit header before appending the new unit.
+    if isinstance(units, InlineTable):
+        expanded = _units_header(units)
+        expanded.update(units)
+        doc["units"] = expanded
+    # Append at the root so even a split or dotted units table grows at EOF.
+    parent = tomlkit.table(is_super_table=True)
+    parent[unit] = added
+    doc.append("units", parent)
+
+
+def _headers(
+    container: Container, path: tuple[str, ...] = ()
+) -> Iterator[tuple[tuple[str, ...], Table]]:
+    """Explicit table headers in file order, including parts of split tables."""
+    for key, item in container.body:
+        if key is not None and isinstance(item, Table):
+            keys = (*path, key.key)
+            if not item.is_super_table():
+                yield keys, item
+            yield from _headers(item.value, keys)
+
+
+def _trailing_lines(table: Table) -> list[Comment | Whitespace]:
+    """The comment and blank lines after a table's last entry, in file order."""
+    lines = []
+    for _, item in reversed(table.value.body):
+        if not isinstance(item, (Comment, Whitespace)):
+            break
+        lines.append(item)
+    return lines[::-1]
+
+
+def _keep_following_comments(
+    doc: tomlkit.TOMLDocument, unit: str
+) -> list[Comment | Whitespace]:
+    """tomlkit puts the lines introducing a header at the end of the preceding
+    table, and the lines after the file's last entry at the end of its last
+    table. If that table goes, carry those lines with the surviving header; with
+    none after it, return them, for the end of the file once the unit has gone (a
+    note on the whole file stays)."""
+    removed = ("units", unit)
+    headers = list(_headers(doc))
+    for (before, table), (after, following) in pairwise(headers):
+        if before[:2] != removed or after[:2] == removed:
+            continue
+        lines = "".join(item.as_string() for item in _trailing_lines(table))
+        following.trivia.indent = lines + following.trivia.indent
+    if headers and headers[-1][0][:2] == removed:
+        return _trailing_lines(headers[-1][1])
+    return []
+
+
+def remove_unit(doc: tomlkit.TOMLDocument, unit: str) -> None:
+    """Remove every part of a unit, keeping the required units table and the
+    comments that aren't the unit's own."""
+    units = _table(doc, ("units",), "units table")
+    if unit not in units:
+        raise BenchFileRefused(f"{unit} isn't in the bench file")
+    trailing = _keep_following_comments(doc, unit)
+    if len(units) == 1 and _headed(units) is None:
+        doc["units"] = _units_header(units)
+    elif isinstance(units, OutOfOrderTableProxy):
+        # Deleting through the proxy prunes empty parts, including an explicit
+        # [units] header. Delete from the parts themselves to keep it in place.
+        for part in units._tables:
+            if unit in part:
+                del part[unit]
+    else:
+        del units[unit]
+    for line in trailing:
+        doc.append(None, line)
+
+
+def set_unit_field(
+    doc: tomlkit.TOMLDocument, unit: str, key: str, value: object
+) -> None:
+    """Change one scalar in place, adding a missing key in the unit's own style."""
+    table = _table(doc, ("units", unit), f"instrument named {unit}")
+    value = _scalar(key, value)
+    if (
+        key in table
+        or isinstance(table, InlineTable)
+        or isinstance(doc["units"], InlineTable)
+    ):
+        _set(table, key, value)
+    else:
+        scope, rest = _scope(doc, ("units", unit))
+        scope.append(tomlkit.key([*rest, key]), value)
+
+
 def set_limits(
     doc: tomlkit.TOMLDocument,
     unit: str,
@@ -471,16 +656,17 @@ def set_limits(
 def set_wiring(doc: tomlkit.TOMLDocument, unit: str, channel: str, text: str) -> None:
     """Set ``unit``'s wiring for ``channel`` to ``text``, in place. A channel without
     wiring gets a key. A unit without wiring gets it in its own style: an inline
-    table in an inline unit, otherwise a dotted key (``wiring.CH1 = …``) in the
-    table that holds the unit's own keys, so no table header lands among them.
+    table in an inline unit or under an inline ``units`` (as ``set_unit_field``),
+    otherwise a dotted key (``wiring.CH1 = …``) in the table that holds the unit's
+    own keys, so no table header lands among them.
     tomlkit escapes the string, so no text can add a key. Refused if the file has
     no such unit."""
-    unit_table = _table(doc, ("units", unit), f"unit {unit}")
+    unit_table = _table(doc, ("units", unit), f"instrument named {unit}")
     if "wiring" in unit_table:
         _set(
             _table(doc, ("units", unit, "wiring"), f"wiring for {unit}"), channel, text
         )
-    elif isinstance(unit_table, InlineTable):
+    elif isinstance(unit_table, InlineTable) or isinstance(doc["units"], InlineTable):
         wiring = tomlkit.inline_table()
         wiring[channel] = text
         _set(unit_table, "wiring", wiring)

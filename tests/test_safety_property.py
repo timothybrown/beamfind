@@ -269,6 +269,7 @@ GRANT_MINUTES = 60
 # supply_limits_raise. It has WithGrant's bench_arm and no reclaim prompt.
 MARKED = {
     "bench_arm",
+    "bench_file_edit",
     "bench_reclaim",
     "command_live",
     "supply_limits_raise",
@@ -880,6 +881,7 @@ WINDOW_TIME = st.sampled_from([-1000.0, -0.25, 0.0, 0.25, 1000.0])
 # Every unmarked tool's arguments, valid or not: the registry must name exactly these.
 TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     "bench_armed_call": ARMED_CALL,
+    "bench_file_read": st.just({}),
     "bench_log": st.builds(lambda n: {"limit": n}, st.integers(0, 501)),
     "bench_release": st.builds(
         lambda units: {"units": units},
@@ -893,7 +895,10 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
             "label": st.just("fuzz"),
         }
     ),
+    # Refused: the machines' App isn't served by systemd's socket (app.restart None).
+    "bench_restart": st.just({}),
     "bench_safe": st.just({}),
+    "bench_scan": st.just({}),
     "bench_status": st.just({}),
     "capture_info": st.fixed_dictionaries({"capture_id": CAPTURE_ID}),
     "capture_list": st.just({}),

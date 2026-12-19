@@ -92,11 +92,21 @@ git push lab main                        # or HEAD:main from a branch
 - **After a deploy that changes tool arguments or descriptions,** reconnect Beamfind through `/mcp` in each Claude Code session. Until it reconnects, each session shows its old tool list.
 - **A busy bench** (a lease, an output on, a call running) leaves the release pending, and the push still succeeds. Run `beamfind restart` on the lab machine once the bench is idle.
 - **A failed build** also leaves the push accepted, with `current` and `pending` unchanged. The reasons are in the push's `remote:` lines.
-- **An instrument switched off or unplugged** is never idle, so `beamfind restart` needs `--force`. Check the bench first.
+- **An instrument with outputs switched off or unplugged** is never idle, so `beamfind restart` needs `--force`. Check the bench first. An unplugged instrument with no outputs doesn't keep the bench busy.
 - **Pushing an unchanged `main`** runs nothing. To rebuild, run `sh deploy/install.sh` in the lab clone, then `beamfind restart`.
 - **After changing `deploy/lib.sh` or the hook,** run `sh deploy/install.sh` on the lab machine again. The installed copies don't update themselves.
 - **Don't edit in the lab clone:** `updateInstead` refuses a push while its working tree has changes.
 - **Builds work offline** once uv's cache holds everything `uv.lock` names.
+
+## Bench file edits
+
+`bench_file_read` uses `unit_tables` in `src/beamfind/benchfile.py` to show the settings Beamfind last loaded or wrote. Each instrument's name is its table key. `bench_file_edit` uses the same writer as the limits tools. `add_unit` appends the instrument, its limits and its wiring. `set_unit_field` changes a single value and `set_wiring` updates one channel. `remove_unit` leaves an empty `[units]` table when the last instrument goes. The writer checks the proposed file before replacing the original.
+
+A removal with outputs runs on the instrument's worker before taking the file lock. `outputs_not_off(ctx)` reads the outputs afresh without changing them. Return an empty list only if every output reads off. Report each on or unknown output and let read failures propagate. Drivers without this hook still load, but `bench_file_edit` refuses to remove an instrument with outputs if its driver lacks the hook. Turning off remains available.
+
+The loader checks every driver's tool suffix, the name after the instrument's prefix. A suffix must be marked in every driver that uses it or unmarked in all of them. Otherwise, removing an instrument and adding another with the same name could give an old allow rule to a newly marked tool. The writer's check runs the loader too.
+
+See [supported instruments](INSTRUMENTS.md) for model coverage and [the setup instructions](README.md#5-set-up-the-bench-with-claude) for applying edits with `bench_restart`.
 
 ## Writing a driver
 

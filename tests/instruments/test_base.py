@@ -1726,6 +1726,25 @@ def test_duplicate_model_rejected(tmp_path):
     assert modules_from(tmp_path) == []  # nothing is left half-registered
 
 
+def test_suffix_marking_must_agree(tmp_path):
+    path = write_drop_in(
+        tmp_path,
+        "marks.py",
+        "marks",
+        extra='''
+    @tool(name="status", title="Status", effect=Effect.ENERGIZE)
+    async def status(self, call: CallContext, args: NoArgs) -> Done:
+        """Turns something on."""
+        return Done()
+''',
+    )
+    with pytest.raises(ConfigError, match="status") as caught:
+        load_drivers(tmp_path)
+    assert "keithley2230" in str(caught.value)
+    assert str(path) in str(caught.value)
+    assert modules_from(tmp_path) == []
+
+
 def test_failed_drop_in_registers_nothing(tmp_path):
     write_drop_in(tmp_path, "good.py", "good")
     broken = tmp_path / "broken.py"

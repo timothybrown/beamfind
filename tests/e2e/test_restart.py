@@ -9,6 +9,11 @@ eras. After each crash or restart it checks that the journal, the instrument and
 import os
 import re
 import signal
+import socket
+import subprocess
+import sys
+from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
 
 import anyio
 import pytest
@@ -16,15 +21,20 @@ from mcp import Client, MCPError
 from mcp_types import CallToolResult
 
 from beamfind.bridge import RESTARTED_CALL
+from tests.conftest import LIMITS_2220, WIRING_2220
 
 from .conftest import (
+    PROCESS_S,
     Bridges,
+    Daemon,
     assert_no_token,
     audit,
     bridge_pids,
+    control,
     intents,
     power_cycle,
     sim_state,
+    write_bench,
 )
 
 pytestmark = pytest.mark.anyio
@@ -642,3 +652,179 @@ async def test_stale_bridge_cannot_end_another_session(
     assert sim["received"].count("OUTPUT ON") == 1
     assert sim["master"] is False
     assert_no_token(tmp_path, {mine, theirs}, replies)
+
+
+# Restarting by tool, on a daemon systemd's socket started
+
+# How systemd starts the service (test_daemon's activation tests): LISTEN_PID is the
+# process's own ID, kept through exec; the shim moves the passed socket to fd 3,
+# then becomes the daemon.
+ACTIVATE = 'LISTEN_PID=$$ LISTEN_FDS=1 exec "$@"'
+SHIM = """\
+import os, sys
+fd = int(sys.argv[1])
+if fd != 3:
+    os.dup2(fd, 3)
+    os.close(fd)
+os.execv(sys.executable, [sys.executable, "-m", "beamfind.daemon", *sys.argv[2:]])
+"""
+ADD_SUPPLY2 = {
+    "unit": "supply2",
+    "after": {
+        "driver": "keithley2230",
+        "usb_serial": "7654321",
+        "instrument_serial": "7654321",
+        "wiring_date": "2026-12-19",
+        "limits": LIMITS_2220,
+        "wiring": WIRING_2220,
+    },
+    "reason": "a second supply on the bench",
+}
+
+
+async def answering_on(socket_path, started: Daemon) -> None:
+    """Wait until the daemon answers on systemd's socket; fail if it exits first. A
+    connection waits in the socket's queue until a daemon accepts it, so each try
+    has a time limit."""
+    with anyio.fail_after(PROCESS_S):
+        while True:
+            if started.process.poll() is not None:
+                pytest.fail(
+                    f"the daemon exited with {started.process.returncode}:\n"
+                    f"{started.stderr()}"
+                )
+            with anyio.move_on_after(1.0):
+                try:
+                    if "version" in await control(socket_path, "version"):
+                        return
+                except OSError, ValueError:
+                    pass
+            await anyio.sleep(POLL_S)
+
+
+def _spawn_activated(
+    command: list[str],
+    environment: dict[str, str],
+    cwd: Path,
+    out: Path,
+    err: Path,
+    fd: int,
+    bench: Path,
+) -> Daemon:
+    """The conftest's ``_spawn``, passing the listening socket's descriptor ``fd``
+    on to the child."""
+    with out.open("wb") as stdout, err.open("wb") as stderr:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            env=environment,
+            cwd=cwd,
+            pass_fds=(fd,),
+        )
+    return Daemon(process, out, err, bench)
+
+
+@pytest.fixture
+def activated(
+    tmp_path, short_socket_path
+) -> Iterator[Callable[..., Awaitable[Daemon]]]:
+    """``await activated(state_dir, sim_dir, keep_bench=False)`` starts ``python -m
+    beamfind.daemon --simulate --sim-state <sim_dir> --config <bench file>`` as
+    systemd's socket does: one listening socket at ``short_socket_path``, which this
+    fixture holds open for the whole test as systemd does, passed at fd 3 to each
+    daemon. ``keep_bench`` starts on the bench file as the last daemon left it. It
+    returns once the daemon answers. Every daemon still running at the end is
+    stopped and reaped; one that needed SIGKILL or didn't exit 0 fails the test."""
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(short_socket_path))
+    listener.listen()
+    started: list[Daemon] = []
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    folder = tmp_path / "config"
+
+    async def start(state_dir, sim_dir, *, keep_bench: bool = False) -> Daemon:
+        config = folder / "bench.toml"
+        if not keep_bench:
+            config = write_bench(folder, state_dir)
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("LISTEN_", "BEAMFIND_"))
+        }
+        environment["HOME"] = str(home)
+        fd = listener.fileno()
+        command = [
+            "/bin/sh",
+            "-c",
+            ACTIVATE,
+            "sh",
+            sys.executable,
+            "-c",
+            SHIM,
+            str(fd),
+            "--simulate",
+            "--sim-state",
+            str(sim_dir),
+            "--config",
+            str(config),
+        ]
+        number = len(started)
+        out = tmp_path / f"daemon{number}.out"
+        err = tmp_path / f"daemon{number}.err"
+        started.append(
+            _spawn_activated(command, environment, tmp_path, out, err, fd, config)
+        )
+        await answering_on(short_socket_path, started[-1])
+        return started[-1]
+
+    problems = []
+    try:
+        yield start
+    finally:
+        for number, running in enumerate(started):
+            if running.process.poll() is not None:
+                continue  # the test ended it, and checked how
+            code, killed = running.stop()
+            if killed or code != 0:
+                problems.append(
+                    f"daemon {number} exited {code} on SIGTERM"
+                    f"{' after SIGKILL' if killed else ''}; its log is {running.err}"
+                )
+        listener.close()
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_restart_tool_then_reconnect(
+    mode, tmp_path, activated, bridges: Bridges, replies, short_socket_path
+):
+    """On a daemon systemd's socket started, bench_file_edit adds supply2 and
+    bench_restart answers with that edit; the daemon exits 0, and a new one on the
+    same socket, as systemd starts it, loads the edited file. The bridge reconnects
+    by itself, and a new bridge lists supply2's tools."""
+    state, sim_dir = tmp_path / "state", tmp_path / "sim"
+    with anyio.fail_after(TEST_S):
+        first = await activated(state, sim_dir)
+        async with bridges.client(mode) as client:
+            await settled(client, read, "the supply read after start-up")
+            added = await ok(client, "bench_file_edit", ADD_SUPPLY2)
+            waiting = [f"supply2 added (op {added['op_id']})"]
+            restarted = await ok(client, "bench_restart", {})
+            assert restarted["applies"] == waiting
+            assert await first.exited() == 0, first.stderr()
+            assert "every committed sequence finished" in first.stderr()
+
+            await activated(state, sim_dir, keep_bench=True)
+            after = await status(client)  # through the bridge, reconnected
+            assert [unit["name"] for unit in after["units"]] == ["supply", "supply2"]
+        async with bridges.client(mode) as fresh:
+            names = {tool.name for tool in (await fresh.list_tools()).tools}
+            assert {"supply2_status", "supply2_output_off"} <= names
+
+    [event] = [e for e in audit(state) if e["type"] == "restart"]
+    assert event["detail"]["waiting_for_restart"] == waiting
+    assert AGAIN in bridges.stderr(0)
+    assert_no_token(tmp_path, {event["session_id"]}, replies)

@@ -1054,8 +1054,27 @@ class Driver:
 
     def busy_reasons(self, state: UnitState) -> list[str]:
         """Why the unit isn't idle, from its cached state alone (Design 6), such as
-        "CH1 on". The base gives its health when it isn't OK."""
-        return [] if state.health is Health.OK else [f"health {state.health}"]
+        "CH1 on". The base gives its health when it isn't OK, except ABSENT for a
+        driver that isn't output-bearing: an unplugged unit with no outputs leaves
+        nothing on that a restart could strand."""
+        if state.health is Health.OK:
+            return []
+        if state.health is Health.ABSENT and not self.output_bearing:
+            return []
+        return [f"health {state.health}"]
+
+    def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
+        """Each output not read off on a fresh read, one line naming it and why:
+        what removing the unit from the bench file needs to be empty. An output
+        whose state can't be read counts as not off; a read that fails raises. It
+        only reads, as ``snapshot`` does. The base reads nothing: with no outputs it
+        gives none, and for an output-bearing driver one line saying its outputs
+        can't be read off, so none ever counts as off. bench_file_edit refuses to
+        remove a unit whose output-bearing driver doesn't implement it; it isn't
+        required (``check_driver``), so a driver written before it still loads."""
+        if not self.output_bearing:
+            return []
+        return [f"{self.model}'s driver can't read its outputs off"]
 
     # Write sequences
 
@@ -1574,6 +1593,7 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "direct_snapshot": (("ctx", "parsed"), ()),
     "collect_errors": (("ctx",), ()),
     "busy_reasons": (("state",), ()),
+    "outputs_not_off": (("ctx",), ()),
 }
 # The hooks that are classmethods, so they can run on the driver class with no
 # instance (the setup assistant builds the untested notice for a device that isn't a
@@ -1647,6 +1667,12 @@ def _declaration(value: object) -> _Declaration | None:
         if isinstance(declaration, _Declaration):
             return declaration
     return None
+
+
+def tool_effects(cls: type[Driver]) -> dict[str, Effect]:
+    """Each tool ``cls`` declares, by its own name (the suffix after a unit's), with
+    its effect. Raises TypeError as ``check_driver`` does for a malformed tool."""
+    return {found.declaration.name: found.declaration.effect for found in _tools(cls)}
 
 
 def _tools(cls: type[Driver]) -> list[_Tool]:

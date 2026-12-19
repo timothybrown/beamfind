@@ -1,0 +1,50 @@
+name: Please support this instrument
+description: Tell us which instrument you want to use with Beamfind.
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        This issue is public. Remove all serial numbers and personal details.
+        For USB instruments, copy just the requested fields from `bench_scan`.
+  - type: input
+    id: instrument
+    attributes:
+      label: Maker and model
+      description: What do you call the instrument?
+    validations:
+      required: true
+  - type: input
+    id: usb-ids
+    attributes:
+      label: USB vendor and product IDs
+      description: Give the vendor ID (vid) and product ID (pid), if available.
+  - type: input
+    id: usb-strings
+    attributes:
+      label: Manufacturer and product names reported over USB
+      description: Copy the manufacturer and product names, omitting any serial numbers.
+  - type: dropdown
+    id: interface
+    attributes:
+      label: How does it connect?
+      options:
+        - USB test and measurement standard (USBTMC)
+        - Serial
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: identity
+    attributes:
+      label: "*IDN? reply with the serial number removed (optional)"
+      description: If you already have the reply, blank the serial number before pasting it.
+  - type: input
+    id: manual
+    attributes:
+      label: Link to the programming manual, if public
+  - type: textarea
+    id: use
+    attributes:
+      label: What would you like to do with it?
+    validations:
+      required: true

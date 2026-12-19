@@ -47,12 +47,28 @@ App is built once, before the first is accepted (Design 5.1).
   standing "raised by hand" line in that unit's notices, until Beamfind next
   changes that unit's limits. A file that is the newest unfinished limits change's
   own (a crash between its rename and its record) is adopted for that unit only.
+  A file that the newest bench-file change that didn't fail wrote (a limits change
+  or bench_file_edit) is Beamfind's own: a unit it has that the record doesn't, one
+  an edit added, is recorded with no notice. Every unit the record has is compared
+  as usual, so its standing lines stay.
 - **Bench-file changes and the freeze.** ``commit_bench`` renames a unit's change
   into the bench file and publishes it with ``swap_unit``, under the writer's lock.
   Any failure once the rename has landed freezes the service (``frozen_reason``,
   logged as an error, and a notice in bench_status and each unit's status): until
   a restart, the workers run only reads, turn-offs and hand-backs, and a connect
   installs only caps that tighten (``Keithley2230.on_connect``).
+- **Edits that wait for a restart.** ``commit_edit`` renames bench_file_edit's
+  change and publishes only the file's configuration (``file_config``) and a line
+  in ``waiting_for_restart``: the running units keep what they loaded. While a line
+  waits, the limits tools refuse (``check_writable_bench``). A unit an edit removed
+  is ``retiring``: ``authorize`` refuses its every energizing commit, so until the
+  restart it only reads and turns off. ``restart`` is bench_restart's way to that
+  restart, which the daemon sets only when systemd starts the service again.
+- **No turn-off waits on an edit's disk work.** An edit in the setup tools' thread
+  holds the writer's lock across reads, a check and writes. Every caller of the
+  writer on a worker goes through ``bench_access``, which refuses at once while an
+  edit runs, and such an edit (``bench_edit``) starts only once none is inside, so
+  a worker, and a bench_safe queued behind it, never waits on that lock for it.
 - **stop()** sets ``draining`` first, so no new call starts, drains every worker at
   once, then waits for them together. ``unfinished`` then names each unit whose work
   didn't finish, with why, in words that say whether anything was journaled.
@@ -112,7 +128,7 @@ import os
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -140,6 +156,13 @@ from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
 from beamfind.registry import Registry
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.driver import ScopeDriver
+from beamfind.setup_tools import (
+    EDIT_RUNNING,
+    EDIT_WAITING,
+    WRITER_BUSY,
+    removed_refusal,
+    setup_tool_specs,
+)
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
@@ -175,9 +198,14 @@ _RAISE_ROUTES = {
 }
 _FIELDS = (("volts", "V"), ("amps", "A"))
 _LIMITS_WRITTEN = "limits-written.json"
-_NO_BENCH_FILE = "this service has no bench file to write"
 # The freeze's reason until the failure is described (which can't fail either).
 _UNFINISHED = "the bench file was replaced, but the change didn't finish in memory"
+# How waiting_for_restart names each edit's action.
+_EDITED = {"add": "added", "change": "changed", "remove": "removed"}
+# The journal's kinds of intent that write the bench file: the limits tools', and
+# bench_file_edit's.
+_LIMITS_KINDS = ("limits_lower", "limits_raise")
+_BENCH_FILE_KINDS = (*_LIMITS_KINDS, "bench_edit")
 type _LimitsRecord = dict[str, dict[str, dict[str, PolicyValue]]]
 
 
@@ -239,19 +267,37 @@ class App:
             )
 
         self.config = config
+        self.file_config: BenchConfig = self.config
         self.bench_file = bench_file
         self.limits_revision = dict.fromkeys(config.units, 0)
         self.frozen_reason: str | None = None
         self.hand_raised: dict[str, list[str]] = {}
         self._frozen_limit_units: dict[str, tuple[UnitConfig, UnitConfig]] = {}
-        self._limits_written: _LimitsRecord = {}
+        # None until start-up records it (``_open_limits_record``); empty once
+        # Beamfind has written it with no unit's limits in it.
+        self._limits_written: _LimitsRecord | None = None
+        # The drivers folder the check loads from, for the setup tools.
+        self.drivers_dir = None if drivers_dir is None else Path(drivers_dir)
+        # One line for each edit bench_file_edit wrote since start-up, and the units
+        # it removed (module docstring).
+        self.waiting_for_restart: list[str] = []
+        self.retiring: set[str] = set()
+        # The thread running an edit (bench_edit), and how many worker-side callers
+        # of the writer are inside bench_access, under the gate's lock.
+        self._edit_gate = threading.Condition()
+        self._editor: int | None = None
+        self._bench_users = 0
         self.simulate = simulate
+        self.scan_root: Path | None = None if simulate else Path("/sys")
         self.sleep = sleep
         self.monotonic = monotonic
         self.wall = wall
         # Set first by stop(), or by the daemon's drain_if_idle, so the server
         # refuses new calls (Task 22).
         self.draining = False
+        # bench_restart's restart (``daemon.restart_if_idle``, bound), set by the
+        # daemon only when systemd starts the service again; None otherwise.
+        self.restart: Callable[..., Awaitable[dict]] | None = None
         # The calls past the server's draining check, by tool name (module
         # docstring); and after stop(), each unit that didn't finish, with why.
         self.calls: Counter[str] = Counter()
@@ -275,6 +321,7 @@ class App:
         # log, the command index): a disk that stalls them never holds a default
         # thread, which a turn-off needs (a lease check, a new connection).
         self.disk_read_limiter = anyio.CapacityLimiter(4)
+        self.setup_limiter = anyio.CapacityLimiter(1)
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
@@ -298,14 +345,14 @@ class App:
         self._started = False
         self._hand_back_poll_s = hand_back_poll_s
 
-        classes = load_drivers(None if drivers_dir is None else Path(drivers_dir))
+        self.driver_classes: dict[str, type[Driver]] = load_drivers(self.drivers_dir)
         catalogs: dict[type[Driver], Catalog] = {}
         for name, unit in config.units.items():
-            cls = classes.get(unit.driver)
+            cls = self.driver_classes.get(unit.driver)
             if cls is None:
                 raise ConfigError(
                     f"unit {name}: there is no driver for {unit.driver!r}; the drivers"
-                    f" are {', '.join(sorted(classes)) or 'none'}"
+                    f" are {', '.join(sorted(self.driver_classes)) or 'none'}"
                 )
             driver = cls(unit, sleep=sleep)
             catalog = catalogs.get(cls)
@@ -324,6 +371,7 @@ class App:
                 self.sims[name] = sim
         for spec in [
             *bench_tool_specs(self),
+            *setup_tool_specs(self),
             *command_tool_specs(self),
             *capture_tool_specs(),
         ]:
@@ -432,6 +480,16 @@ class App:
         if self.bench_file is not None:
             self._open_limits_record(self.bench_file)
 
+    def _limits_record_now(self) -> _LimitsRecord:
+        """The limits record as Beamfind last wrote it, which may be empty (every
+        unit with limits removed); only before start-up has recorded it, each
+        running driver's policies."""
+        if self._limits_written is not None:
+            return self._limits_written
+        return {
+            name: self._unit_policies(driver) for name, driver in self.drivers.items()
+        }
+
     def _unit_policies(self, driver: Driver) -> dict[str, dict[str, PolicyValue]]:
         if driver.limits_model is None:
             return {}
@@ -462,12 +520,15 @@ class App:
         else:
             # A crash between a limits change's rename and its record: the file is
             # that change's, so its unit's limits are adopted with no notice. Every
-            # other unit is compared with the record as usual.
-            adopted = self._adopt_limits(writer.sha256)
+            # other unit is compared with the record as usual. A unit that a file of
+            # Beamfind's own has and the record doesn't is recorded quietly.
+            adopted, own = self._adopt_limits(writer.sha256)
             baselines = raw
             if adopted in current:
                 baselines = {**raw, adopted: current[adopted]}
-            self._limits_written, repaired = self._compare_limits(baselines, current)
+            self._limits_written, repaired = self._compare_limits(
+                baselines, current, quiet_new=own
+            )
             # JSON numbers and booleans can compare equal even after type repair.
             if not repaired and self._limits_written == raw:
                 return
@@ -476,32 +537,37 @@ class App:
         except OSError as e:
             self._limits_record_problem(f"couldn't save {_LIMITS_WRITTEN}: {e}")
 
-    def _adopt_limits(self, loaded_hash: str | None) -> str | None:
-        """The unit whose limits change wrote the loaded file, if the newest limits
-        intent did and didn't fail (nothing is renamed on a failure); else None."""
+    def _adopt_limits(self, loaded_hash: str | None) -> tuple[str | None, bool]:
+        """What the journal says of the loaded file: the unit whose limits change
+        wrote it, if the newest limits intent did and didn't fail (nothing is
+        renamed on a failure), else None; and whether it is Beamfind's own, written
+        by the newest bench-file change that didn't fail (``_own_file``)."""
         assert self.journal is not None
         if loaded_hash is None:
-            return None
+            return None, False
         try:
             operations = self.journal.operations()
         except JournalError as e:
             self._limits_record_problem(f"couldn't check the last limits change: {e}")
-            return None
+            return None, False
+        own = _own_file(operations, loaded_hash)
         for op in reversed(operations):
             detail = op["detail"]
-            if detail.get("kind") in ("limits_lower", "limits_raise"):
+            if detail.get("kind") in _LIMITS_KINDS:
                 if (
                     op["status"] in ("pending", "done", "unknown")
                     and detail.get("sha256_after") == loaded_hash
                 ):
-                    return op["unit"]
-                return None
-        return None
+                    return op["unit"], own
+                return None, own
+        return None, own
 
     def _compare_limits(
-        self, raw: dict, current: _LimitsRecord
+        self, raw: dict, current: _LimitsRecord, *, quiet_new: bool = False
     ) -> tuple[_LimitsRecord, bool]:
-        """Keep comparable baselines and replace unusable entries from the file."""
+        """Keep comparable baselines and replace unusable entries from the file.
+        With ``quiet_new`` (the file is Beamfind's own), a unit the record lacks
+        is recorded with no notice: an edit added it."""
         baseline: _LimitsRecord = {}
         repaired = False
         for unit, policies in current.items():
@@ -512,6 +578,8 @@ class App:
                 # isn't a table: one line for the unit, and its limits recorded now.
                 baseline[unit] = dict(policies)
                 repaired = True
+                if previous is None and quiet_new:
+                    continue  # an edit added it to a file of Beamfind's own
                 self.hand_raised.setdefault(unit, []).append(
                     f"no limits are recorded for {unit} in {_LIMITS_WRITTEN} yet,"
                     " so none were compared; they are recorded now"
@@ -562,19 +630,131 @@ class App:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def check_writable_bench(self) -> None:
-        """Refuse limits changes unless the service can write its bench file."""
+    def check_writable_bench(self, *, edits_waiting_ok: bool = False) -> None:
+        """Refuse a change unless the service can write its bench file: the limits
+        tools also while an edit waits for a restart, which ``edits_waiting_ok``
+        (bench_file_edit's) allows."""
+        self.check_bench_state(edits_waiting_ok=edits_waiting_ok)
+        assert self.bench_file is not None
+        with self.bench_access(edits_waiting_ok=edits_waiting_ok):
+            unchanged = self.bench_file.unchanged()
+        if not unchanged:
+            raise ToolError(f"the bench file has changed on disk: {benchfile.RESTART}")
+
+    def check_bench_state(self, *, edits_waiting_ok: bool = False) -> None:
+        """``check_writable_bench``'s checks that read memory only, never the disk:
+        a removal's first step on a worker, before its outputs read off."""
         if self.bench_file is None:
-            raise ToolError(_NO_BENCH_FILE)
+            raise ToolError(benchfile.NO_BENCH_FILE)
         if self.frozen_reason is not None:
             raise ToolError(BENCH_FILE_FROZEN)
-        if not self.bench_file.unchanged():
-            raise ToolError(f"the bench file has changed on disk: {benchfile.RESTART}")
+        if self.waiting_for_restart and not edits_waiting_ok:
+            raise ToolError(EDIT_WAITING)
+
+    @contextmanager
+    def bench_access(self, *, edits_waiting_ok: bool = False) -> Iterator[None]:
+        """Around a use of the bench-file writer: refuse at once (ToolError) while
+        an edit runs on another thread (``bench_edit``), and, unless
+        ``edits_waiting_ok``, while one waits for a restart. It never waits, so a
+        worker never waits on the writer's lock for an edit's disk work. The thread
+        running the edit itself passes."""
+        with self._edit_gate:
+            if self._editor == threading.get_ident():
+                counted = False
+            elif self._editor is not None:
+                raise ToolError(EDIT_RUNNING)
+            elif self.waiting_for_restart and not edits_waiting_ok:
+                raise ToolError(EDIT_WAITING)
+            else:
+                self._bench_users += 1
+                counted = True
+        try:
+            yield
+        finally:
+            if counted:
+                with self._edit_gate:
+                    self._bench_users -= 1
+                    self._edit_gate.notify_all()
+
+    @contextmanager
+    def bench_edit(self, *, on_worker: bool) -> Iterator[None]:
+        """Around one bench_file_edit, from its first look at the file to its
+        outcome. In the setup tools' thread it waits for an edit running on a
+        worker, then claims the writer and waits for every caller already inside
+        ``bench_access`` to leave, before it touches the writer's lock. On a
+        worker (a removal) it never waits: another edit running, or any caller
+        inside ``bench_access``, is a refusal, so a change already admitted on
+        another worker never waits on the writer's lock for the removal's disk
+        work."""
+        me = threading.get_ident()
+        with self._edit_gate:
+            if on_worker and self._editor is not None:
+                raise ToolError(EDIT_RUNNING)
+            if on_worker and self._bench_users:
+                raise ToolError(WRITER_BUSY)
+            while self._editor is not None:
+                self._edit_gate.wait()
+            self._editor = me
+        try:
+            if not on_worker:
+                with self._edit_gate:
+                    while self._bench_users:
+                        self._edit_gate.wait()
+            yield
+        finally:
+            with self._edit_gate:
+                self._editor = None
+                self._edit_gate.notify_all()
+
+    def commit_edit(
+        self, candidate: Candidate, op_id: str, unit: str, action: str
+    ) -> Written:
+        """Rename bench_file_edit's change into the bench file and publish it
+        (``_publish_edit``), freezing on any failure once the rename has landed.
+        Run within ``bench_edit``."""
+        if self.bench_file is None:
+            raise ToolError(benchfile.NO_BENCH_FILE)
+        if self.frozen_reason is not None:
+            raise ToolError(BENCH_FILE_FROZEN)
+        renamed: list[bool] = []
+        try:
+            return self.bench_file.commit(
+                candidate,
+                op_id,
+                publish=partial(self._publish_edit, unit, action, op_id),
+                replaced=lambda: renamed.append(True),
+            )
+        except BaseException as e:
+            if not renamed and not isinstance(e, RenamedButUnfinished):
+                raise
+            if action == "remove":
+                self.retiring.add(unit)  # first: the file no longer has it
+            self._freeze(e)
+            raise
+
+    def _publish_edit(
+        self, unit: str, action: str, op_id: str, config: BenchConfig
+    ) -> None:
+        """Under the writer's lock, in rename order: a removed unit retires before
+        anything else; then the file's configuration and the line saying the edit
+        waits for a restart; last, a removed unit's limits leave the limits record
+        (a failure there freezes the service, with the rest already published). The
+        running units and their drivers are untouched."""
+        if action == "remove":
+            self.retiring.add(unit)
+        self.file_config = config
+        self.waiting_for_restart.append(f"{unit} {_EDITED[action]} (op {op_id})")
+        if action == "remove":
+            limits = self._limits_record_now()
+            if unit in limits:
+                limits = {name: kept for name, kept in limits.items() if name != unit}
+                self._write_limits_record(limits)
+                self._limits_written = limits
 
     def commit_bench(self, unit: str, candidate: Candidate, op_id: str) -> Written:
         """Rename and publish one unit's change, freezing on an unfinished rename."""
         if self.bench_file is None:
-            raise ToolError(_NO_BENCH_FILE)
+            raise ToolError(benchfile.NO_BENCH_FILE)
         if self.frozen_reason is not None:
             raise ToolError(BENCH_FILE_FROZEN)
         old = self.drivers[unit].unit
@@ -583,12 +763,13 @@ class App:
         # too) and whether or not it arrives as RenamedButUnfinished.
         renamed: list[bool] = []
         try:
-            return self.bench_file.commit(
-                candidate,
-                op_id,
-                publish=partial(self.swap_unit, unit),
-                replaced=lambda: renamed.append(True),
-            )
+            with self.bench_access():
+                return self.bench_file.commit(
+                    candidate,
+                    op_id,
+                    publish=partial(self.swap_unit, unit),
+                    replaced=lambda: renamed.append(True),
+                )
         except BaseException as e:
             if not renamed and not isinstance(e, RenamedButUnfinished):
                 raise
@@ -681,10 +862,8 @@ class App:
         if worker is not None:
             worker.unit = unit_config
         self.limits_revision[unit] += 1
-        limits = self._limits_written or {
-            name: self._unit_policies(other) for name, other in self.drivers.items()
-        }
-        limits = {**limits, unit: self._unit_policies(driver)}
+        self.file_config = config
+        limits = {**self._limits_record_now(), unit: self._unit_policies(driver)}
         self._write_limits_record(limits)
         self._limits_written = limits
         notices = self.hand_raised.pop(unit, [])
@@ -968,7 +1147,13 @@ class App:
         value is within the unit's bench limits, as its driver resolves them
         (``ceilings``: a "none" is the channel's rating), and an armed call's grant
         covers them on this connection generation, with its output timer
-        (``timer_s``) ending within the grant (ruling R76, D2(a)). In memory only."""
+        (``timer_s``) ending within the grant (ruling R76, D2(a)). First, on every
+        route: never for a unit an edit removed from the bench file (``retiring``).
+        In memory only."""
+        if unit in self.retiring:
+            driver = self.drivers.get(unit)
+            outputs = driver is None or driver.output_bearing
+            raise Refused(removed_refusal(unit, outputs=outputs))
         route = authority.route
         if route == "none":
             raise Refused(
@@ -1252,6 +1437,16 @@ def _session_hash(token: str) -> str:
     """The name a session's stamps and running calls are kept under: its token's
     SHA-256."""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _own_file(operations: list[dict], loaded_hash: str) -> bool:
+    """Whether the newest bench-file intent that didn't fail (nothing is renamed on
+    a failure) wrote the file whose hash is ``loaded_hash``: then nobody has edited
+    it since Beamfind did."""
+    for op in reversed(operations):
+        if op["detail"].get("kind") in _BENCH_FILE_KINDS and op["status"] != "failed":
+            return op["detail"].get("sha256_after") == loaded_hash
+    return False
 
 
 def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:

@@ -207,6 +207,8 @@ from beamfind.workers import (
 )
 
 PAIRED_MODES = frozenset({"SERIES", "PARALLEL"})
+# Every mode INSTRUMENT:COMBINE? reads as, once normalized (``_combine_mode``).
+KNOWN_MODES = frozenset({"NONE", "TRACK", *PAIRED_MODES})
 # The channels series and parallel join into one, carried by CH1.
 COMBINED_CHANNELS = frozenset({"CH1", "CH2"})
 
@@ -1099,6 +1101,13 @@ def _settings(channel: dict[str, Any]) -> ChannelSettings:
 
 def _shown_bit(value: bool | None) -> str:
     return "unreadable" if value is None else str(int(value))
+
+
+def _shown_mode(mode: str | None) -> str:
+    """A combine mode as a reason names it: unreadable, or quoted if unknown."""
+    if mode in KNOWN_MODES:
+        return mode
+    return "unreadable" if mode is None else f"{mode!r}, which isn't a mode"
 
 
 def _shown_number(value: float | None, unit: str) -> str:
@@ -3755,6 +3764,77 @@ class Keithley2230(SupplyLimitsTools, Driver):
         finally:
             self._store(ctx, snap)
         return ctx.unit.snapshot
+
+    def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
+        """Each channel not read off now, with why: a fresh read in remote, framed
+        as ``snapshot`` is, and each channel judged as turning off judges it
+        (``off_verdict``: its state, and its measured voltage below OFF_VOLTS), so
+        a state or voltage that can't be read counts as not off. Then the mode and
+        master are read again (``_confirm_measured``), so a panel change during the
+        measurement never passes as off. A combined output is off only when every
+        member is. Stored as the unit's snapshot; if the read doesn't finish, every
+        channel it had as off is stored unknown, since nothing confirmed it."""
+        snap = None
+        finished = False
+        try:
+            with self._reading(ctx):
+                snap = _blank(self.layout.channels)
+                self._read_state(ctx, snap, posetup=True)
+                reasons = self._read_measured(ctx, snap, snap["master"])
+                self._confirm_measured(ctx, snap, reasons)
+            finished = True
+        finally:
+            if snap is not None and not finished:
+                for channel in snap["channels"].values():
+                    if channel["live"] == "off":
+                        channel["live"] = "unknown"
+            self._store(ctx, snap)
+        return [
+            f"{name} reads {snap['channels'][name]['live']} ({why})"
+            for name, why in reasons.items()
+            if snap["channels"][name]["live"] != "off"
+        ]
+
+    def _confirm_measured(
+        self, ctx: SequenceContext, snap: dict[str, Any], reasons: dict[str, str]
+    ) -> None:
+        """After ``_read_measured``, before its off verdicts count: a paired CH2,
+        which has no state bits, judged as status judges it
+        (``_judge_paired_member``, which reads the mode again), then the master and
+        the mode read again. A channel whose verdict rests on a master or mode
+        that didn't read the same afterwards is unknown, with why in ``reasons``. A
+        mode that isn't one the driver knows (``KNOWN_MODES``), before or after,
+        counts as unreadable: two identical garbled replies say nothing about
+        whether it changed."""
+        paired = snap["channels"].get("CH2")
+        was = None if paired is None else paired["live"]
+        self._judge_paired_member(ctx, snap, measure=False)
+        if paired is not None and paired["live"] != was:
+            reasons["CH2"] = (
+                "it has no state of its own while paired, and the mode didn't read"
+                f" {snap['combine']} again after the measurement"
+            )
+        master = _bit(ctx.query("output.state"))
+        mode = _combine_mode(ctx.query("instrument.combine"))
+        if master is None or master != snap["master"]:
+            names = list(self.layout.channels)
+            why = (
+                f"the master read {_shown_bit(snap['master'])} before the measurement"
+                f" and {_shown_bit(master)} after it"
+            )
+        elif mode not in KNOWN_MODES or mode != snap["combine"]:
+            names = [name for name in self.layout.channels if name in COMBINED_CHANNELS]
+            why = (
+                f"the mode read {_shown_mode(snap['combine'])} before the measurement"
+                f" and {_shown_mode(mode)} after it"
+            )
+        else:
+            return
+        for name in names:
+            channel = snap["channels"][name]
+            if channel["live"] == "off":
+                channel["live"] = "unknown"
+                reasons[name] = why
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         """Drain the error queue: until code 0 or 32 entries, noting a truncation.

@@ -1,4 +1,5 @@
 # Beamfind bench file: an EXAMPLE to adapt, not a configuration to use as it is.
+# For guided setup in Claude Code, run /mcp__beamfind__setup.
 #
 # The service reads ~/.config/beamfind/bench.toml. Write yours from this example
 # with your bench in front of you: your instruments' serial numbers, the wiring

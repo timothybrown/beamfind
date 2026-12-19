@@ -9,7 +9,7 @@ Beamfind lets Claude Code read and drive the bench instruments on your Linux lab
 
 It's an MCP (Model Context Protocol) server. A service on the lab machine owns the instruments, and Claude Code on the same machine reaches it through a small bridge. Claude Code on another computer can reach it over ssh too. Reading an output or setting its voltage while it's off takes an ordinary tool call.
 
-To turn an output on or change what a live output delivers, you approve each call in Claude Code's own permission prompt or grant approval once for a bounded range of values and time. To raise a bench limit or drop a managed voltage cap through Beamfind, you approve each call individually.
+To turn an output on or change what a live output delivers, you approve each call in Claude Code's own permission prompt or grant approval once for a bounded range of values and time. To edit the bench with `bench_file_edit`, raise a bench limit or drop a managed voltage cap through Beamfind, you approve each call individually.
 
 Version 0.1.0 is a preview. It supports Keithley 2220/2230 power supplies and Tektronix MSO/DPO2000 and 2000B oscilloscopes.
 
@@ -86,7 +86,7 @@ Every tool, and every form of every instrument command, has one effect class. It
 
 ### The trust boundary: Claude Code's approval prompt
 
-Tools whose effect is ENERGIZE or DESTRUCTIVE carry `_meta["anthropic/requiresUserInteraction"]: true`. No other tool does. Seven tools are marked, both with the supply alone (24 tools) and with the example bench's supply and scope (33 tools). They are `bench_arm`, `bench_reclaim`, `command_live`, `supply_limits_raise`, `supply_output_on`, `supply_set_live` and `supply_setup_save`.
+Tools whose effect is ENERGIZE or DESTRUCTIVE carry `_meta["anthropic/requiresUserInteraction"]: true`. No other tool does. Eight tools are marked, both with the supply alone (28 tools) and with the example bench's supply and scope (37 tools). They are `bench_arm`, `bench_file_edit`, `bench_reclaim`, `command_live`, `supply_limits_raise`, `supply_output_on`, `supply_set_live` and `supply_setup_save`.
 
 For a marked tool, Claude Code's documentation says it:
 - shows the permission prompt on every call, even in the `acceptEdits`, `auto` and `bypassPermissions` modes;
@@ -106,7 +106,7 @@ So **the human approval prompt is the trust boundary.** Everything else Beamfind
 
 For work that needs many energizing calls, `bench_arm` asks you once for a grant: named units and channels, the most volts and amps each may be left at (within the bench file's limits), for 1 to 60 minutes. `bench_arm` is itself a marked tool. Inside the grant, `bench_armed_call` runs an armable energizing tool with no prompt of its own, after the same checks, and refuses anything outside the envelope. An armed call's output timer must end within the grant, and a grant never covers turning a timer off (`timer_s` `"none"`).
 
-A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when a covered unit reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again. Lowering limits ends any grant that exceeds the new bounds. A grant can never authorize `supply_limits_raise` or a turn-on or live change above an output's [high-voltage line](#the-high-voltage-line).
+A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when an instrument covered by the grant reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again. Lowering limits ends any grant that exceeds the new bounds. A grant can never authorize `bench_file_edit`, `supply_limits_raise` or a turn-on or live change above an output's [high-voltage line](#the-high-voltage-line).
 
 ### Protections the instrument enforces itself
 
@@ -168,7 +168,7 @@ These are the rules the project is developed under. Adapt them to your bench.
 - **Never let an agent answer its own approval prompts.** Don't give an agent control of the terminal or desktop where Claude Code runs while it can reach the bench.
 - **Choose limits for the wiring and load.** A disconnected channel can have a 0 V limit. Use `"none"` only if the channel's full rating is safe for that quantity.
 - **Use the [limits tools](#changing-limits-through-beamfind) for changes through Claude.** Lower freely with `supply_limits_lower`. Check the load and the proposed changes before approving `supply_limits_raise`, including any cap it would loosen or remove. Never ask Claude to edit the file or restart the service to change limits.
-- **When you rewire,** turn the outputs off and verify them. Update the wiring, limits, `fixture_revision` and `wiring_date` yourself before using the new setup. Follow the [hand-edit steps](#editing-the-file-by-hand).
+- **When you rewire,** turn the outputs off and verify them. Update the wiring, limits, `fixture_revision` and `wiring_date` before using the new setup. [Review the changes with Claude](#changing-the-bench-with-claude) or [edit the file yourself](#editing-the-file-by-hand).
 - **Check what's connected before you approve.** Something left on a channel from an earlier job gets powered too. The master switch turns on every enabled channel, and the prompt lists them all.
 - **Choose a timer for the job,** not the default hour, so a forgotten output turns itself off. Approve `"none"` only when you'll be there to turn the output off.
 - **Start a stimulus, confirm it's running, then capture or measure.** Never launch them in parallel: a capture can land before the stimulus starts and suggest a fault that isn't there.
@@ -234,7 +234,7 @@ flowchart LR
 
 ## Install
 
-Steps 1 to 4 run on the lab machine, as the user the service will run as. Steps 5 and 6 connect Claude Code, on the lab machine itself or on another computer.
+Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 4 to 6 set up the bench with Claude Code, on the lab machine itself or on another computer.
 
 ### 1. Clone
 
@@ -268,25 +268,12 @@ sh deploy/install.sh
 - builds a release from the clone's committed `HEAD` in `~/.local/share/beamfind/releases/<commit>/`, with its own `.venv` (`uv sync --frozen --no-dev`), and smoke-tests it;
 - points `current` at it on a first install, or `pending` after that;
 - installs the systemd user units, the shims `beamfind`, `beamfindd` and `beamfind-bridge` in `~/.local/bin`, and a git hook in the clone for deploying by push (see [DEVELOPMENT.md](DEVELOPMENT.md));
-- enables `beamfind.socket` only once a bench file exists and passes its check. On a first install it stops there and asks for one.
+- creates `~/.config/beamfind/bench.toml` with an empty `[units]` table if the file is missing. It leaves an existing file untouched.
+- checks the file with `beamfindd --check` and enables `beamfind.socket` only if the check passes.
 
 It writes only under your home directory and in the clone, and needs no `sudo`. The commands it installs are in `~/.local/bin`; if that folder isn't on your `PATH` yet, add it, or open a new login shell.
 
-### 4. Write the bench file
-
-```sh
-mkdir -p ~/.config/beamfind
-cp deploy/bench.example.toml ~/.config/beamfind/bench.toml
-$EDITOR ~/.config/beamfind/bench.toml
-beamfindd --check
-sh deploy/install.sh
-```
-
-Remove any unit you don't have, replace the serials and wiring and choose safe limits for every supply channel before you install. **The example leaves CH2 without a voltage or current limit below its rating** and asks for a hardware cap only on CH3. For a 2220 remove CH3 from both tables.
-
-`beamfindd --check` checks the file, drivers and catalogs, prints the tool count and lists quantities set to `"none"`. Review those warnings even if the check succeeds. It opens no device and writes nothing. Running `install.sh` again then enables the socket. See [The bench file](#the-bench-file).
-
-### 5. Connect Claude Code
+### 4. Connect Claude Code
 
 **On the lab machine itself,** register the bridge in Claude Code under the name `beamfind`:
 
@@ -325,6 +312,16 @@ Without a clone, pass the same JSON inline:
 claude mcp add-json --scope user beamfind '{"type": "stdio", "command": "ssh", "args": ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "lab-host", "~/.local/bin/beamfind-bridge"]}'
 ```
 
+### 5. Set up the bench with Claude
+
+Run `/mcp__beamfind__setup` in Claude Code or ask Claude to set up the bench. Have the instruments in front of you. Claude checks the bench file and lists connected USB instruments without sending them commands. Confirm each model and its channels. Give Claude each instrument's own serial from its label or menus, even if it looks like the USB serial. See [supported instruments](INSTRUMENTS.md) if a model is missing.
+
+Describe what's connected to each channel. For a supply, check the proposed limits against the wiring and load. A requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
+
+When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. Run `/mcp` in each Claude Code session to refresh its tool list. Ask Claude to show the instrument's status and offer the permission settings for its tools that never energize an output.
+
+To set up by hand instead, adapt [the example](deploy/bench.example.toml) using the [hand-edit steps](#editing-the-file-by-hand). Remove instruments you don't have, replace the serials and wiring and choose safe limits for every supply channel. **The example leaves CH2 without a voltage or current limit below its rating** and requests a hardware cap only on CH3. For a 2220 remove CH3 from both tables.
+
 ### 6. Allow the tools that never energize
 
 Claude Code would otherwise ask before every Beamfind call. On the lab machine, print the allow rules for your bench file:
@@ -343,7 +340,7 @@ sh deploy/install.sh
 beamfind restart
 ```
 
-`install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, every output confirmed off and no call running. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output keeps the bench busy. An instrument that's switched off or unplugged is never idle, so `restart` then needs `--force`; check the bench first.
+`install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, every output confirmed off and no call running. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output keeps the bench busy. An instrument with outputs, such as a supply, that's switched off or unplugged is never idle, so `restart` then needs `--force`; check the bench first. An unplugged instrument with no outputs, such as a scope, doesn't keep the bench busy.
 
 If your installed udev rule lacks the `05e6:2220` line, the Tek scope product IDs (vendor `0699`, including `03a4` for the MSO2024B) or their `authorized` rules, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). The user installer `sh deploy/install.sh` leaves the system rule alone.
 
@@ -393,8 +390,8 @@ CH3 = "nothing"
 ```
 
 - **Units.** Each instrument is a unit, named by its table key: 2 to 16 lowercase letters and digits, starting with a letter, and not `bench`, `capture`, `command` or `job`. Its tools are named `<unit>_<tool>`, so the supply's are `supply_status`, `supply_output_on` and so on.
-- **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230) cat "$d/serial" ;; esac; done`.
-- **Scope.** The [example bench](deploy/bench.example.toml) adds `[units.scope]` with `driver = "tek_mso2000"`, both serials set to `C000000` and a dated wiring table. The scope takes no limits. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
+- **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. Use `bench_scan` to find the USB serial. The two serials can differ. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230) cat "$d/serial" ;; esac; done`.
+- **Scope.** The [example bench](deploy/bench.example.toml) adds `[units.scope]` with `driver = "tek_mso2000"`, placeholder serials and a dated wiring table. The scope takes no limits. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
 - **Channels.** List all three channels for a 2230. For a 2220, keep CH1 and CH2 and remove CH3 from both limits and wiring.
 - **Combined outputs.** Both layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits.
 - **High-voltage line.** Each row's optional `high_voltage_v` defaults to 30 V. Set it to a number at least zero or to `"none"` for the row's rated voltage. Lower it with `supply_limits_lower` to require [confirmation](#the-high-voltage-line) more often. Raising it or setting it to `"none"` needs approval through `supply_limits_raise`.
@@ -409,6 +406,16 @@ CH3 = "nothing"
 On CH1, Beamfind enforces 5.5 V and 0.5 A in software. On CH3 it also manages the supply's own voltage cap because `supply_volts_cap = true`. The flag takes a boolean and defaults to `false`. Requesting a cap requires a numeric voltage. This family has no corresponding current cap and rejects `supply_amps_cap`.
 
 Check `supply_status` for the actual cap value (`vlimit`) and whether it's active (`vlimit_on`). An active cap the file doesn't request appears as `found, not managed by Beamfind`. Beamfind leaves it alone and respects it when checking voltage, even with `volts = "none"`.
+
+### Changing the bench with Claude
+
+Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the running bench. The second shows the file as Beamfind last loaded or wrote it, any edits waiting for a restart and whether the file changed on disk.
+
+- **Limits** change live through the [limits tools](#changing-limits-through-beamfind). Finish any pending restart first.
+- **Wiring, the date it was recorded, the setup version and the default output timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
+- **To remove an instrument**, turn off its outputs and verify them. Check that `before` matches its entire entry in `bench_file_read`. Until the restart, a removed instrument can still be read and turned off. To change a serial or driver, remove the instrument and add it again.
+
+Each `bench_file_edit` call needs its own approval. Apply edits with `bench_restart` once every output is confirmed off, all reservations and arming grants have ended, and no other tool is running. Claude can release its own reservations with `bench_release`. Check the result and refresh the tools as in [setup](#5-set-up-the-bench-with-claude). If the file changed by hand, Claude should report that to you and leave the restart to you.
 
 ### Changing limits through Beamfind
 
@@ -432,17 +439,21 @@ A raise writes nothing to a live channel's cap. On an off channel it may raise o
 
 ### Editing the file by hand
 
-You can still edit the file yourself. Avoid saving while a limits tool is writing. A save in the instant between the final file check and replacement can be lost. If the file's contents (even a comment) or resolved path differ from what Beamfind loaded or last wrote, it refuses tool edits. The running service keeps its current limits. Claude should report the conflict to you. Handle any edits and the restart yourself, even when a tool error gives the commands. Run `beamfindd --check`, review the warnings, then run `beamfind restart` when the bench is idle.
+You can still edit the file yourself. Avoid saving while a limits tool or `bench_file_edit` is writing. A save in the instant between the final file check and replacement can be lost. If the file's contents (even a comment) or resolved path differ from what Beamfind loaded or last wrote, it refuses tool edits. The running service keeps its current limits. Claude should report the conflict to you. Handle any edits and the restart yourself, even when a tool error gives the commands. Run `beamfindd --check` to check the file, drivers and catalogs without opening a device or writing anything. Review the tool count and warnings about limits set to `"none"` even if the check succeeds. Then run `beamfind restart` when the bench is idle.
 
 At start-up Beamfind compares the loaded limits with its record in `limits-written.json` in the state directory. The first run establishes a baseline. For a looser field, including a dropped cap request, look for a **raised by hand** notice with the old and new values in `bench_status`. It stays until Beamfind next changes that unit's limits. Raising a number or deleting a cap request by hand doesn't loosen an active cap on the supply.
 
 ## Using it
 
-The example bench has 33 tools, including [nine for the scope](#using-the-scope). Removing the scope leaves 24 tools. The three `capture_` tools read saved captures even when no scope is configured.
+The example bench has 37 tools, including [nine for the scope](#using-the-scope). Removing the scope leaves 28 tools. The three `capture_` tools read saved captures even when no scope is configured.
 
 | Tool | Effect | What it does |
 |---|---|---|
 | `bench_status` | PASSIVE | Units, limits, notices, cached outputs, leases, grants and unfinished operations, even while a unit is busy. After an ordinary hand-back, `panel_handed_back_since_read` is true and outputs show only the last readings at `observed_at`. During a takeover every output shows unknown. Use `supply_status` for fresh readings. |
+| `bench_scan` | PASSIVE | List the USB instruments connected to the lab machine without sending them anything. Only instruments using the USB test and measurement standard (USBTMC) appear. |
+| `bench_file_read` | PASSIVE | Show the instruments and settings in the bench file as Beamfind last loaded or wrote it. |
+| `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. |
+| `bench_restart` | CONFIGURE | Restart Beamfind to load the new instrument list and settings. The bench must be idle. |
 | `bench_log` | PASSIVE | The newest audit records |
 | `bench_reserve` | CONFIGURE | Hold units for this session, 1 to 240 minutes |
 | `bench_release` | CONFIGURE | Give them back, and hand the panel back |

@@ -83,7 +83,16 @@ _AUDIT_RECORDS = {
         "errors": (list,),
     },
     **dict.fromkeys(
-        ("cancelled", "refused", "safe", "notice", "taken_back", "reclaimed", "limits"),
+        (
+            "cancelled",
+            "refused",
+            "safe",
+            "notice",
+            "taken_back",
+            "reclaimed",
+            "limits",
+            "restart",
+        ),
         _EVENT_FIELDS,
     ),
     "busy": {
@@ -353,6 +362,7 @@ class Journal:
             "taken_back",
             "reclaimed",
             "limits",
+            "restart",
         ],
         unit: str | None,
         detail: dict,
