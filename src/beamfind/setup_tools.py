@@ -961,12 +961,17 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             title="Restart Beamfind",
             description=(
                 "Restart Beamfind to load the new instrument list and settings."
-                " This changes nothing on the instruments themselves. Wait"
-                " for calls, reservations and arming grants to end and every output to"
-                " read off. Release your own reservations with bench_release. If the"
-                " file was edited by hand, only the owner should run beamfind restart"
-                " on the lab machine. After the bridge reconnects automatically, check"
-                " bench_status. Ask the owner to run /mcp to see new tools."
+                " Beamfind restarts only when every output is confirmed off and all"
+                " other calls, reservations and arming grants have ended. Release"
+                " your own reservations with bench_release. The service stops and"
+                " closes its connections to the instruments. When it starts again,"
+                " it reconnects to each instrument in the bench file, checks its"
+                " identity and applies the file's settings, including approved limits."
+                " A requested voltage cap can lower the voltage setting on a channel"
+                " that's off. If the file was edited by hand, only the owner should"
+                " run beamfind restart on the lab machine. After Claude Code"
+                " reconnects automatically, check bench_status. Ask the owner to"
+                " run /mcp to see new tools."
             ),
             input_model=NoArgs,
             output_model=RestartResult,
