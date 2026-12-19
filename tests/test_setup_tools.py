@@ -947,3 +947,49 @@ async def test_restart_ignores_an_absent_scope(tmp_path):
         restarted = await client.call_tool("bench_restart")
         assert not restarted.is_error, text(restarted)
         assert app.draining and stop.is_set()
+
+
+@pytest.mark.anyio
+async def test_a_removal_reads_no_file_before_every_output_reads_off(
+    tmp_path, monkeypatch
+):
+    """With CH1 on and every read of the bench file stalled, a removal is refused
+    at the off check without reading the file, so bench_safe turns CH1 off while a
+    bench_file_read still waits on the disk."""
+    path = write_bench(tmp_path)
+    app = from_file(path)
+    session = new_session()
+    reads: list[str] = []
+    release = threading.Event()
+    read = benchfile._read
+
+    def stall_every_read(target):
+        reads.append(threading.current_thread().name)
+        if not release.wait(2 * WAIT_S):
+            raise TimeoutError("the bench file read was never released")
+        return read(target)
+
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await turn_on_ch1(client)
+        sim = app.sims["supply"]
+        assert sim.live() == {"CH1"}
+        whole = await table(client, "supply")
+        monkeypatch.setattr(benchfile, "_read", stall_every_read)
+        reading = asyncio.create_task(client.call_tool("bench_file_read"))
+        try:
+            await wait_for(lambda: len(reads) == 1)
+            removing = asyncio.create_task(edit(client, "supply", before=whole))
+            await wait_for(lambda: removing.done() or len(reads) > 1)
+            assert len(reads) == 1, "the removal read the bench file"
+            refused = await removing
+            assert refused.is_error
+            assert "must confirm every output is off" in text(refused)
+            assert "CH1" in text(refused)
+            safe = await asyncio.wait_for(client.call_tool("bench_safe"), WAIT_S)
+            assert not safe.is_error, text(safe)
+            assert sim.live() == set()
+            assert not reading.done(), "the bench_file_read wasn't stalled"
+        finally:
+            release.set()
+        assert not (await reading).is_error
+        assert bench_edits(app) == []

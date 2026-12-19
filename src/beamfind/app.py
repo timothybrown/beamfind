@@ -622,16 +622,22 @@ class App:
         """Refuse a change unless the service can write its bench file: the limits
         tools also while an edit waits for a restart, which ``edits_waiting_ok``
         (bench_file_edit's) allows."""
+        self.check_bench_state(edits_waiting_ok=edits_waiting_ok)
+        assert self.bench_file is not None
+        with self.bench_access(edits_waiting_ok=edits_waiting_ok):
+            unchanged = self.bench_file.unchanged()
+        if not unchanged:
+            raise ToolError(f"the bench file has changed on disk: {benchfile.RESTART}")
+
+    def check_bench_state(self, *, edits_waiting_ok: bool = False) -> None:
+        """``check_writable_bench``'s checks that read memory only, never the disk:
+        a removal's first step on a worker, before its outputs read off."""
         if self.bench_file is None:
             raise ToolError(benchfile.NO_BENCH_FILE)
         if self.frozen_reason is not None:
             raise ToolError(BENCH_FILE_FROZEN)
         if self.waiting_for_restart and not edits_waiting_ok:
             raise ToolError(EDIT_WAITING)
-        with self.bench_access(edits_waiting_ok=edits_waiting_ok):
-            unchanged = self.bench_file.unchanged()
-        if not unchanged:
-            raise ToolError(f"the bench file has changed on disk: {benchfile.RESTART}")
 
     @contextmanager
     def bench_access(self, *, edits_waiting_ok: bool = False) -> Iterator[None]:

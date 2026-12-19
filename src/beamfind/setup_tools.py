@@ -12,7 +12,9 @@
   values as loaded, under the writer's lock, journals a ``bench_edit`` intent, and
   records its outcome; a refusal writes nothing and journals nothing.
 - **A removal of a unit with outputs** runs as an item on its worker, which reads
-  every output off first (``Driver.outputs_not_off``): unknown counts as on, so a
+  every output off first (``Driver.outputs_not_off``), before anything touches the
+  disk, so a stalled disk never holds back a turn-off queued behind it on that
+  worker. Unknown counts as on, so a
   unit that can't be read can't be removed this way, nor one whose driver doesn't
   implement the hook (the user removes it by hand). Every other edit, and every
   read, runs in the setup tools' own thread (``App.setup_limiter``), never on the
@@ -470,11 +472,14 @@ def _remove_on_worker(
     driver: Driver,
     ctx: SequenceContext,
 ) -> EditResult:
-    """A removal of a unit with outputs, as an item on its worker: step 2, then
-    step 4 (nobody else holds the unit, the user hasn't taken it back, and every
-    output reads off now), then steps 5 to 8. It only reads the instrument."""
+    """A removal of a unit with outputs, as an item on its worker: step 2's checks
+    of memory, then step 4 (nobody else holds the unit, the user hasn't taken it
+    back, and every output reads off now), then, inside ``bench_edit``, step 2's
+    check of the file and steps 5 to 8. It only reads the instrument. Nothing
+    touches the disk until every output has read off, so a stalled disk never holds
+    back a turn-off queued behind it on this worker."""
     unit = plan.unit
-    app.check_writable_bench(edits_waiting_ok=True)
+    app.check_bench_state(edits_waiting_ok=True)
     _check_holder(app, unit, authority)
     lines = driver.outputs_not_off(ctx)
     if lines:
@@ -489,6 +494,7 @@ def _remove_on_worker(
     _check_holder(app, unit, authority)
     ctx.check_cancelled()
     with app.bench_edit(on_worker=True):
+        app.check_writable_bench(edits_waiting_ok=True)
         return _write(app, authority, plan, reason, check_cancelled=ctx.check_cancelled)
 
 
